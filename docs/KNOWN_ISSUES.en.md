@@ -1,6 +1,6 @@
 # Known issues
 
-Moved from the [README](../README.en.md). Issues that belong only to the earlier screen (`legacy.html`) are in [LEGACY_SCREEN.en.md](LEGACY_SCREEN.en.md#known-issues).
+Moved from the [README](../README.md). Issues that belong only to the earlier screen (`legacy.html`) are in [LEGACY_SCREEN.en.md](LEGACY_SCREEN.en.md#known-issues).
 
 - **Questions about a relation between objects of the same kind have no direction yet.** Relations such as employee reports-to or parent-child organisation can be modelled, verified and exported; but a question cannot say superior or subordinate, so it states the limit and stops.
 - **The relation check only requires one connected row.** In the data check, a relation passes as soon as it connects one row, even if the share of rows that connect is very low; the page states how many rows connect, so look at that number.

@@ -74,9 +74,9 @@
       <div>
         <p class="eyebrow">开源本体工具 · 团队应用 + MCP / Claude</p>
         <h1 id="h1"><span class="ph">团队数据和 AI 之间，</span><span class="ph">有一道确认关口。</span></h1>
-        <p class="lede">AI 只按具名同事对着当前数据确认过的定义回答；没确认的，就<strong>拒答，并说出谁能确认</strong>。OntoPoc 是一个开源的<strong>本体工具</strong>，给数据团队用，也能通过 MCP 接进 Claude：表里的字段和代码是什么意思，可以让模型先起草；代码拿全部数据核一遍；再由另一个人确认。数据一变，定义退回“需要再看”。</p>
+        <p class="lede">AI 只按具名同事对着当前数据确认过的定义回答；没确认的，就<strong>拒答，并说出谁能确认</strong>。OntoPoc 是一个开源的<strong>本体工具</strong>，给小数据团队用，也能通过 MCP 接进 Claude。部署在你们自己的机器上。</p>
         <div class="cta">
-          <!-- DEMO_URL：本页唯一的在线演示链接。临时域名，定了正式域名要改这里、docs/index.html，以及 README.md、README.en.md。 -->
+          <!-- DEMO_URL：本页唯一的在线演示链接。临时域名，定了正式域名要改这里、docs/index.html，以及 docs/REFUSALS.md、docs/REFUSALS.zh.md。 -->
           <a class="btn btn-primary" id="demo" href="https://35-229-236-140.sslip.io/">试用在线演示，免注册
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h11m-4-4 4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
           <a class="btn btn-ghost" href="https://github.com/Longado/ontopoc">
@@ -158,7 +158,6 @@
             <span class="no">第 1 步</span>
             <h3>先起草，再让代码逐行核对</h3>
             <p>写一个定义：对象类型、某个代码列每个取值的含义、一条关系，或者像“有效订单”（Valid orders）这样的视图；也可以让模型先起草。代码在全量数据上跑，不抽样：这个视图在 150 条订单里留下 107 条，每个状态码都有含义。</p>
-            <p>关系也这样数。仓库自带的演示工作簿里，160 行订单有 157 行连得上客户，剩下 3 行指向 <code>KH099</code>，客户表里没有这个编号。</p>
           </div>
           <figure class="shot">
             <a href="../images/site/zh-view.webp"><img src="../images/site/zh-view.webp" width="1300" height="306" loading="lazy" decoding="async" alt="OntoPoc 团队应用：视图 Valid orders 和代码读出的规则，现在留下 150 行里的 107 行；由 Demo builder 依据 orders 第 1 版确认。"></a>
@@ -169,7 +168,7 @@
           <div>
             <span class="no">第 2 步</span>
             <h3>由另一个人确认，提议人不能自己确认</h3>
-            <p>另一位建设者看过检查结果和每个取值的行数，再点确认。谁提的定义、上次确认之后谁改过它，谁就不能确认它；已确认的定义改了任何一处（名称也算）都退回等人确认。只有一位建设者时这条会放开，日志里写明。</p>
+            <p>另一位建设者看过检查结果和每个取值的行数，再点确认。提议的人自己不能确认。只有一位建设者时这条会放开，日志里写明。</p>
             <p>确认时记下是谁、依据哪一版数据。问答、看板和智能体只用已确认的定义。</p>
           </div>
           <figure class="shot">
@@ -182,7 +181,7 @@
             <span class="no">第 3 步</span>
             <h3>数据一变，退回去再看一次</h3>
             <p>每次上传都会重新检查已确认的定义。orders 第 2 版改了 6 行、新增 4 行，还冒出一个没写含义的代码 6。于是状态码含义、Order 类型和“有效订单”视图都回到“需再看”，各自写明原因。</p>
-            <p>重新确认之前，用到它们的问题一律拒答：建设者会看到是哪一项、谁能确认，查看者只看到答案在等确认。通过 MCP 接进来的智能体也一样拒答；看板显示它在等确认，以及上次的数。</p>
+            <p>重新确认之前，用到它们的问题一律拒答，通过 MCP 接进来的智能体也一样。看板显示它在等确认，以及上次的数。</p>
           </div>
           <figure class="shot">
             <a href="../images/site/zh-stale.webp"><img src="../images/site/zh-stale.webp" width="1300" height="593" loading="lazy" decoding="async" alt="OntoPoc 团队应用，上传 orders 第 2 版之后：status_code 的含义需要再看，因为冒出了没有含义的代码 6；表里列出上次确认时的行数和现在的行数。"></a>
@@ -237,7 +236,7 @@
       <div class="grid3 isnot">
         <article class="card">
           <h3><span class="x">对比</span> 自动生成本体</h3>
-          <p>最近有研究让语言模型从文本里搭出本体或图谱的大部分，也坦白写了哪些没测。OntoPoc 做的是起草之后那一步，主要面向表格：起草出来的定义，没经过代码检查、没人确认之前，什么都不算。</p>
+          <p>模型可以起草本体。OntoPoc 做的是起草之后那一步，主要面向表格。起草出来的定义，没经过代码检查、没人确认之前，不会被使用。</p>
         </article>
         <article class="card">
           <h3><span class="x">对比</span> 知识图谱</h3>
@@ -245,7 +244,7 @@
         </article>
         <article class="card">
           <h3><span class="x">对比</span> 语义层</h3>
-          <p>你们的指标也许已经在语义层里定义好了。谁签过字？底下的数据变了，谁会知道？OntoPoc 让每个定义带着确认人和数据版本；其中一样对不上了，AI 就不再拿它回答。目前还不能导出到某个具体的语义层。</p>
+          <p>语义层定义指标。OntoPoc 让每个定义带着确认人和数据版本，数据一动，AI 就不再拿它回答。目前还不能导出到某个具体的语义层。</p>
         </article>
       </div>
       <div class="is">
@@ -260,7 +259,7 @@
     <div class="wrap">
       <p class="label"><span>05</span> MCP / Claude</p>
       <h2 id="mcp-h"><span class="ph">通过 MCP 接入 Claude </span><span class="ph">和其他客户端。</span></h2>
-      <p class="intro">外部智能体以某位同事的身份接进来：管理员在应用里发一个个人令牌（<code>ONTOPOC_TOKEN</code>），设了 <code>ONTOPOC_TOOLSET=read</code>（如下）或令牌是只读的，智能体就只拿到 6 个只读工具。和问答一样，它只按这个人看得到的已确认定义回答，其余的拒答并说明原因。工具和页面共用本机服务，所以先把服务启动起来。</p>
+      <p class="intro">外部智能体以某位同事的身份接进来，用管理员在应用里发的个人令牌（<code>ONTOPOC_TOKEN</code>）。设了 <code>ONTOPOC_TOOLSET=read</code>，它只拿到 6 个只读工具，只按这个人看得到的已确认定义回答，其余的拒答并说明原因。先把服务启动起来。</p>
       <ul class="tools" aria-label="用只读令牌或设了 ONTOPOC_TOOLSET=read 时，智能体拿到的只读工具">
         <li>读定义</li><li>提问</li><li>运行本体查询</li><li>列出未确认项</li><li>读派生属性</li><li>看每条定义现在是否已确认</li>
       </ul>
@@ -269,7 +268,7 @@
           <h3>作为 MCP 服务接入（在仓库根目录运行）</h3>
 <pre><code>claude mcp add ontopoc -- env ONTOPOC_TOKEN=&lt;你的令牌&gt; ONTOPOC_TOOLSET=read \
   PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server</code></pre>
-          <p>Claude Code、Claude Desktop、Cursor 等支持 MCP 的客户端都能用，走本机 stdio；应用里的“AI 工具接入”页也给出 JSON（粘贴时在 env 里加上 <code>"ONTOPOC_TOOLSET": "read"</code>）。这 6 个工具不能上传、写定义或确认；范围“全部”的令牌如果不设 <code>ONTOPOC_TOOLSET=read</code>，还会带出早期界面的运行类工具。完整清单见 <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.md">docs/MCP.md</a>。</p>
+          <p>Claude Code、Claude Desktop、Cursor 等支持 MCP 的客户端都能用，走本机 stdio。请一直设着 <code>ONTOPOC_TOOLSET=read</code>：不设时，范围“全部”的令牌还会带出早期界面的写入类工具。完整清单见 <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.md">docs/MCP.md</a>。</p>
         </div>
         <div>
           <h3>Claude Code 插件</h3>
@@ -312,27 +311,15 @@ claude plugin install ontopoc@ontopoc</code></pre>
       <div class="faq">
         <details open>
           <summary>这里说的本体工程（ontology engineering）是什么？</summary>
-          <div><p>把业务里的对象、每个对象怎么识别、代码代表什么、对象之间允许什么关系，写成可以检查的定义。在 OntoPoc 里，模型或人起草，代码对照数据核对，再由另一个人确认。</p></div>
-        </details>
-        <details>
-          <summary>本体和知识图谱（knowledge graph）有什么不同？</summary>
-          <div><p>本体约定类型和允许的关系；知识图谱通常还包含具体的实例和它们之间的连接。OntoPoc 侧重本体这一侧，在你上传的数据上做检查。它不是知识图谱平台。</p></div>
-        </details>
-        <details>
-          <summary>这和语义层（semantic layer）是什么关系？</summary>
-          <div><p>语义层常指在数仓上定义业务含义和指标口径。你们的指标也许已经在那里了：谁签过字？底下的数据变了，谁会知道？OntoPoc 让每个定义带着确认人和数据版本，数据一动就退回“需要再看”，有人重新确认之前，AI 不会拿它回答。目前还不能导出到某个具体的语义层。</p></div>
+          <div><p>把业务对象写成可以检查的定义：每个对象怎么识别，代码代表什么，之间允许什么关系。在 OntoPoc 里，代码对照数据检查，再由另一个人确认。</p></div>
         </details>
         <details>
           <summary>什么是 ontology MCP？在 OntoPoc 里怎么用？</summary>
-          <div><p>就是智能体通过 MCP（Model Context Protocol）读一个团队已确认的本体。设了 <code>ONTOPOC_TOOLSET=read</code> 或用只读令牌时，OntoPoc 的 MCP 服务给智能体 6 个只读工具（读定义、提问、运行本体查询、列出未确认项、读派生属性、看每条定义现在是否已确认），供 Claude Code、Claude Desktop、Cursor 等客户端调用；用到未确认定义的，一律拒答。接法见上面的 <a href="#mcp">MCP / Claude</a>。</p></div>
-        </details>
-        <details>
-          <summary>这和自动生成本体有什么不同？</summary>
-          <div><p>自动生成得到的是草稿。OntoPoc 管的是草稿之后：代码对照数据检查每个定义，一位具名的人确认，数据变了就退回再看。模型可以起草定义，但没通过检查、没被确认之前，问答和智能体都不会用它；在那之前，看板只对建设者和管理员显示依赖它的数，标灰并写明原因。</p></div>
+          <div><p>就是智能体通过 MCP（Model Context Protocol）读一个团队已确认的本体。OntoPoc 给它 6 个只读工具，用到未确认定义的一律拒答。接法见上面的 <a href="#mcp">MCP / Claude</a>。</p></div>
         </details>
         <details>
           <summary>OntoPoc 现在适合谁用？</summary>
-          <div><p>想让 AI 回答自家表格问题、又希望它答不准时宁可拒答的小数据团队（三到八个人：运营、财务、数据）。建设者写定义、互相确认，查看者问问题、看看板。目前还没有作者以外的人独立用过。</p></div>
+          <div><p>想让 AI 回答自家表格问题、答不准时宁可拒答的小数据团队（三到八个人）。目前还没有作者以外的人用过。</p></div>
         </details>
       </div>
     </div>

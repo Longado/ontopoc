@@ -11,7 +11,7 @@ scripts/ontopoc-start.sh
 
 脚本会建虚拟环境、打包页面、问你第一个管理员的账号和密码（至少 12 个字符），然后在 **http://127.0.0.1:8767** 启动服务。以后再运行一次就是重新启动。
 
-如果你的代码里还没有这个脚本，手动来（见 [README.md](../../README.md)）：`python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[sources]'`，然后 `(cd landing-page && npm ci && npm run build)`，再 `PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin`，最后 `PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server`。
+如果你的代码里还没有这个脚本，手动来（见 [README.zh.md](../../README.zh.md)）：`python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[sources]'`，然后 `(cd landing-page && npm ci && npm run build)`，再 `PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin`，最后 `PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server`。
 
 服务只听本机。别的电脑上的同事要用，前面放一个做 HTTPS 的代理（[docs/DEPLOY.md](../DEPLOY.md) 有 Caddy 和 nginx 的写法和 `--origin` 设置）；不要把 8767 端口直接开到网络上。
 

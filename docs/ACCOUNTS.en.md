@@ -1,6 +1,6 @@
 # Sign-in and accounts
 
-Moved from the [README](../README.en.md).
+Moved from the [README](../README.md).
 
 The service asks for a sign-in by default, and there is no default account or password. Make the first admin on the machine that runs the service:
 

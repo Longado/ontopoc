@@ -73,9 +73,9 @@
       <div>
         <p class="eyebrow">Open-source ontology tool · team app + MCP / Claude</p>
         <h1 id="h1">A confirmation gate between your data and your AI.</h1>
-        <p class="lede">Agents answer only from definitions a named person confirmed against the current data. Otherwise they <strong>refuse, and say who can confirm</strong>. OntoPoc is an open-source <strong>ontology tool</strong> for data teams and for Claude over MCP: a model may draft what your tables mean, code checks every definition against all of the data, a second person confirms it, and when the data changes it goes back for another look.</p>
+        <p class="lede">Agents answer only from definitions a named person confirmed against the current data. Otherwise they <strong>refuse, and say who can confirm</strong>. OntoPoc is an open-source <strong>ontology tool</strong> for small data teams and for Claude over MCP. It is self-hosted.</p>
         <div class="cta">
-          <!-- DEMO_URL: the only link to the live demo on this page. Temporary host name: when a domain is chosen, change it here, in docs/zh/index.html and in README.md / README.en.md. -->
+          <!-- DEMO_URL: the only link to the live demo on this page. Temporary host name: when a domain is chosen, change it here, in docs/zh/index.html and in docs/REFUSALS.md and docs/REFUSALS.zh.md. -->
           <a class="btn btn-primary" id="demo" href="https://35-229-236-140.sslip.io/">Try the live demo — no sign-up
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h11m-4-4 4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
           <a class="btn btn-ghost" href="https://github.com/Longado/ontopoc">
@@ -157,7 +157,6 @@
             <span class="no">Step 1</span>
             <h3>Draft it, then let code check it against every row</h3>
             <p>Write a definition: an object type, what each code in a column means, a relation, or a view such as <em>Valid orders</em>. Or let a model draft one. Code then runs it on the full dataset, not a sample. This view keeps 107 of 150 orders, and every status code has a meaning.</p>
-            <p>Relations are counted the same way. In the bundled demo workbook, 157 of 160 order rows connect to a customer; the other 3 point to <code>KH099</code>, which is not in the customer table.</p>
           </div>
           <figure class="shot">
             <a href="images/site/en-view.webp"><img src="images/site/en-view.webp" width="1300" height="306" loading="lazy" decoding="async" alt="OntoPoc team app: the view Valid orders, its rule as the code reads it, now keeps 107 of 150 rows; confirmed by Demo builder based on orders v1."></a>
@@ -168,7 +167,7 @@
           <div>
             <span class="no">Step 2</span>
             <h3>A second person confirms it, never the one who proposed it</h3>
-            <p>Another builder reads the checks and the row count for each value, then confirms. Whoever proposed a definition, or changed it since it was last confirmed, cannot confirm it; any change to a confirmed definition, its name included, sends it back. With only one builder the rule opens up, and the log says so.</p>
+            <p>Another builder reads the checks and the row count for each value, then confirms. The person who proposed it cannot. With only one builder the rule opens up, and the log says so.</p>
             <p>The confirmation keeps who confirmed and on which data version. Q&amp;A, boards and agents use confirmed definitions only.</p>
           </div>
           <figure class="shot">
@@ -181,7 +180,7 @@
             <span class="no">Step 3</span>
             <h3>When the data changes, it goes back for another look</h3>
             <p>Every upload re-checks what was confirmed. In orders v2, six rows changed, four were added and code 6 appeared without a meaning. The meanings, the Order type and the Valid orders view all went back to “needs review”, each with its cause.</p>
-            <p>Until someone confirms them again, questions that use them are refused; builders are told which definition waits and who can confirm it, viewers only that the answer waits. Agents over MCP get the same refusal; a board shows that it waits, and the last number.</p>
+            <p>Until someone confirms them again, questions that use them are refused, and agents over MCP get the same refusal. A board shows that it waits, and the last number.</p>
           </div>
           <figure class="shot">
             <a href="images/site/en-stale.webp"><img src="images/site/en-stale.webp" width="1300" height="590" loading="lazy" decoding="async" alt="OntoPoc team app after orders v2: the meanings of status_code need review because code 6 appeared with no meaning; the table shows rows when last confirmed and rows now."></a>
@@ -236,7 +235,7 @@
       <div class="grid3 isnot">
         <article class="card">
           <h3><span class="x">vs</span> Generating an ontology automatically</h3>
-          <p>Recent research has a language model build most of an ontology or graph from text, and says openly what it leaves unmeasured. OntoPoc works on the step after the draft, mainly on tables: a drafted definition counts for nothing until code has checked it and a person has confirmed it.</p>
+          <p>A model can draft an ontology. OntoPoc works on the step after the draft, mainly on tables. A drafted definition is not used until code has checked it and a person has confirmed it.</p>
         </article>
         <article class="card">
           <h3><span class="x">vs</span> A knowledge graph</h3>
@@ -244,7 +243,7 @@
         </article>
         <article class="card">
           <h3><span class="x">vs</span> A semantic layer</h3>
-          <p>Your metrics may already be defined in a semantic layer. Who signed them? Who notices when the data changes underneath? OntoPoc keeps the person and the data version with each definition, and the AI refuses to use it once either no longer holds. It does not export to a specific semantic layer yet.</p>
+          <p>A semantic layer defines metrics. OntoPoc keeps the person who confirmed each definition and the data version, and the AI stops using it once the data moves. It does not export to a specific semantic layer yet.</p>
         </article>
       </div>
       <div class="is">
@@ -259,7 +258,7 @@
     <div class="wrap">
       <p class="label"><span>05</span> MCP / Claude</p>
       <h2 id="mcp-h">An ontology MCP server for Claude and other clients.</h2>
-      <p class="intro">An agent connects as a named person, with a personal token (<code>ONTOPOC_TOKEN</code>) an admin makes in the app. With <code>ONTOPOC_TOOLSET=read</code>, as below, or a read-only token, it gets only six read-only tools. Like Q&amp;A, it answers only from confirmed definitions that person may see, and refuses the rest with the reason. The tools share the local service with the page, so start the service first.</p>
+      <p class="intro">An agent connects as a named person, with a personal token (<code>ONTOPOC_TOKEN</code>) an admin makes in the app. With <code>ONTOPOC_TOOLSET=read</code> it gets six read-only tools. It answers only from confirmed definitions that person may see, and refuses the rest with the reason. Start the service first.</p>
       <ul class="tools" aria-label="The read-only tools an agent gets with a read token or ONTOPOC_TOOLSET=read">
         <li>read definitions</li><li>ask</li><li>run an OntoPoc Query</li><li>list unconfirmed items</li><li>read a derived property</li><li>see whether each definition is confirmed now</li>
       </ul>
@@ -268,7 +267,7 @@
           <h3>Add it as an MCP server (from the repo root)</h3>
 <pre><code>claude mcp add ontopoc -- env ONTOPOC_TOKEN=&lt;your token&gt; ONTOPOC_TOOLSET=read \
   PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server</code></pre>
-          <p>Works with MCP clients such as Claude Code, Claude Desktop and Cursor, over local stdio; the app’s AI tool access page gives a JSON block (add <code>"ONTOPOC_TOOLSET": "read"</code> to its env). These six tools cannot upload, write definitions or confirm; a token with the scope “all” used without <code>ONTOPOC_TOOLSET=read</code> also exposes the earlier screen’s run tools. Full list: <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.md">docs/MCP.md</a>.</p>
+          <p>Works with Claude Code, Claude Desktop, Cursor and other MCP clients over local stdio. Keep <code>ONTOPOC_TOOLSET=read</code> set: without it, a token with the scope “all” also exposes the earlier screen’s write tools. Full list: <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.md">docs/MCP.md</a>.</p>
         </div>
         <div>
           <h3>Claude Code plugin</h3>
@@ -311,27 +310,15 @@ claude plugin install ontopoc@ontopoc</code></pre>
       <div class="faq">
         <details open>
           <summary>What is ontology engineering here?</summary>
-          <div><p>Writing checkable definitions for business objects: how each is identified, what its codes mean and which relations are allowed. In OntoPoc a model or a person drafts, code validates against the data, and a different person confirms.</p></div>
-        </details>
-        <details>
-          <summary>Ontology vs knowledge graph?</summary>
-          <div><p>An ontology states the types and the allowed relations; a knowledge graph usually also holds concrete instances and their links. OntoPoc focuses on the ontology side, on the data you upload. It is not a knowledge-graph platform.</p></div>
-        </details>
-        <details>
-          <summary>How does this relate to a semantic layer?</summary>
-          <div><p>A semantic layer defines business meaning and metrics on a warehouse. Your metrics may already be there: who signed them, and who notices when the data changes underneath? OntoPoc keeps the confirming person and the data version with each definition, sends it back for another look when the data moves, and the AI will not use it until someone confirms it again. It does not export to a specific semantic layer yet.</p></div>
+          <div><p>Writing checkable definitions for business objects: how each is identified, what its codes mean, which relations are allowed. In OntoPoc, code checks them against the data and a second person confirms them.</p></div>
         </details>
         <details>
           <summary>What is ontology MCP in OntoPoc?</summary>
-          <div><p>An agent reading a team’s confirmed ontology through the Model Context Protocol. With <code>ONTOPOC_TOOLSET=read</code> or a read-only personal token, OntoPoc’s MCP server gives an agent six read-only tools (read definitions, ask, run an OntoPoc Query, list unconfirmed items, read a derived property, see whether each definition is confirmed now) for Claude Code, Claude Desktop, Cursor and similar clients, and refuses anything that rests on an unconfirmed definition. See <a href="#mcp">MCP / Claude</a> above.</p></div>
-        </details>
-        <details>
-          <summary>How is this different from generating an ontology automatically?</summary>
-          <div><p>Automatic generation produces a draft. OntoPoc works on what happens after the draft: code checks each definition against the data, a named person confirms it, and it goes back for another look when the data changes. A model may draft a definition, but Q&amp;A and agents do not use it before those checks and a confirmation. Until then a board shows a number that rests on it only to builders and admins, greyed out with the reason.</p></div>
+          <div><p>An agent reading a team’s confirmed ontology through the Model Context Protocol. OntoPoc gives it six read-only tools and refuses anything that rests on an unconfirmed definition. See <a href="#mcp">MCP / Claude</a> above.</p></div>
         </details>
         <details>
           <summary>Who is OntoPoc for today?</summary>
-          <div><p>A small data team (three to eight people: ops, finance, data) that wants an AI to answer questions about its own tables, and wants it to refuse rather than answer quietly wrong. Builders write definitions and confirm each other’s; viewers ask questions and read boards. Nobody outside the author has used it independently yet.</p></div>
+          <div><p>A small data team (three to eight people) that wants an AI to answer questions about its own tables, and to refuse rather than answer wrong. Nobody outside the author has used it yet.</p></div>
         </details>
       </div>
     </div>

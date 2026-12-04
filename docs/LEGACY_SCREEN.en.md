@@ -1,6 +1,6 @@
 # The earlier screen organised around runs
 
-Moved from the [README](../README.en.md). The team app is the main line now; this is the earlier screen organised around one run at a time (`legacy.html`).
+Moved from the [README](../README.md). The team app is the main line now; this is the earlier screen organised around one run at a time (`legacy.html`).
 
 This section is about the earlier screen (`legacy.html`): each upload is one run, kept in `output/ontology-runs/`.
 
@@ -66,7 +66,7 @@ The model only judges; loops and calculations are in code, with model calls chai
 
 ## Try it
 
-Once installed (see [Quick start](../README.en.md#quick-start)), open `legacy.html` and try the synthetic sample in the repository:
+Once installed (see [Quick start](../README.md#quick-start)), open `legacy.html` and try the synthetic sample in the repository:
 
 | Action | Expected result |
 |---|---|

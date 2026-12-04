@@ -1,6 +1,6 @@
 # OntoPoc 是什么 · 开发方向与边界
 
-这份文档写不常变的东西：OntoPoc 在试什么、站在哪一层、产出什么、一份定义怎么走完一生。现状看 [README](../README.md) 和 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)，开发红线看 `DEVELOPMENT_GUARDRAILS.md`。定位改了就改这份，不要在新文档里重新写一遍。
+这份文档写不常变的东西：OntoPoc 在试什么、站在哪一层、产出什么、一份定义怎么走完一生。现状看 [README](../README.zh.md) 和 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)，开发红线看 `DEVELOPMENT_GUARDRAILS.md`。定位改了就改这份，不要在新文档里重新写一遍。
 
 ## 1. 一句话
 
