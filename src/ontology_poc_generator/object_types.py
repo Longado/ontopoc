@@ -1401,7 +1401,7 @@ def _state_view(conn, row: dict, user: dict | None, ahead: dict | None = None, s
     producers = unconfirmed_producers(conn, _content(row)['dataset']) if row['element_id'].startswith(TYPE_PREFIX) and waiting else []   # and for the pipeline that writes its data
     blocked = meanings or producers or (row['state'] == 'needs_look' and conn.execute(
         "SELECT 1 FROM element_dep d JOIN element_state s ON s.element_id = d.depends_on WHERE d.element_id = ? AND s.state = 'needs_look'", (row['element_id'],)).fetchone())
-    last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, evidence_ref FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1',
+    last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, evidence_ref, self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1',
                         (row['element_id'],)).fetchone()
     limited = limited_on(conn, row, user)
     problems = [*_type_problems(conn, _content(row), record=False, ahead=ahead, saved_only=saved_only)[0], *_citation_problems(conn, _content(row))] if waiting and can and not blocked and not limited and row['element_id'].startswith(TYPE_PREFIX) else []
@@ -1418,6 +1418,7 @@ def _state_view(conn, row: dict, user: dict | None, ahead: dict | None = None, s
             'meanings_blocking': [c for c in meanings if c not in kept] if meanings and (kept := hidden_columns(conn, row['element_id'], user)) else meanings,   # a column kept from them is not named
             'confirmed_by': last[0] if last else None, 'confirmed_at': last[1] if last else None,
             'confirmed_on': json.loads(last[2]) if last else None, 'evidence': last[3] if last else None, 'written_at': row['confirmed_at'], **({'rules_unchecked': True} if unchecked else {}),
+            **({'self_confirmed': True} if last and last[4] else {}),   # the last confirmation was the proposer's own: the page says so beside who confirmed
             'held': held_note(conn, row, others) if waiting else None}   # who changed it since it was last confirmed and the ways out, for a person who may not confirm it
 
 

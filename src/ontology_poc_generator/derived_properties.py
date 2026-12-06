@@ -989,8 +989,9 @@ def derived_log(conn, english_type: str, english_name: str, user: dict | None) -
     """What happened to one property, newest first, and the confirmations it has had (the history an edit leaves): who, when, what they confirmed and the trial they read."""
     row = _derived_row(conn, english_type, english_name, user)
     limited = any(restriction(conn, t, user) is not None for t in (type_id(x) for x in _content(row)['types']))
-    history = [{'confirmed_by': by, 'confirmed_at': at, 'says': describe(conn, json.loads(content)), 'datasets': json.loads(versions), 'trial': None if limited or not snap else json.loads(snap).get('trial')}
-               for by, at, content, versions, snap in conn.execute('SELECT confirmed_by, confirmed_at, content_json, dataset_versions_json, snapshot_json FROM confirmation WHERE element_id = ? ORDER BY id DESC',
+    history = [{'confirmed_by': by, 'confirmed_at': at, 'says': describe(conn, json.loads(content)), 'datasets': json.loads(versions), 'trial': None if limited or not snap else json.loads(snap).get('trial'),
+                **({'self_confirmed': True} if own else {})}   # the proposer's own confirmation: the page says so
+               for by, at, content, versions, snap, own in conn.execute('SELECT confirmed_by, confirmed_at, content_json, dataset_versions_json, snapshot_json, self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC',
                                                                     (row['element_id'],))]
     return {'log': log_entries(conn, [row['element_id']], user), 'confirmations': history}
 

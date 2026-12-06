@@ -17,6 +17,7 @@ import json
 import re
 
 from ontology_poc_generator import action_drafts, document_answers, other_names
+from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
 from ontology_poc_generator.named_views import name_views
@@ -663,7 +664,9 @@ def _used_definitions(conn, sc: dict, parts: dict, read: list[str], walked: list
     lines = []
     for element_id, row in held.items():   # the rows the question was answered from (read before the model was asked), not what is on file when it comes back
         kind, name = _kind_and_name(conn, row, sc['types'])
+        own = row['state'] == 'confirmed' and row['confirmed_by'] and self_confirmed(conn, element_id)   # its proposer confirmed it: said, and only then a field
         lines.append({'id': element_id, 'kind': kind, 'name': name, 'state': row['state'], 'version': row['version'], 'confirmed_by': row['confirmed_by'], 'confirmed_at': row['confirmed_at'],
+                      **({'self_confirmed': True, 'confirmed_line': confirmed_words(row['confirmed_by'], None, True)} if own else {}),
                       **({'type': _content(row)['type']} if kind in ('view', 'derived') else {}),   # a view's and a derived property's page is on its type
                       **({'says': describe_derived(conn, _content(row))} if kind == 'derived' else {})})
     standing = [*read, *(t for element_id in held if element_id in sc['derived'] for t in sc['derived'][element_id]['content']['types'])]   # a derived value also stands on the datasets of the types its path crosses
@@ -1032,12 +1035,12 @@ def _finish(conn, user: dict | None, sc: dict, parts: dict, item: dict, applied:
         result['limited_by_rule'] = limited
     held = {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}
     as_of = [{'dataset': n, 'version': v, 'imported_at': held[n]['imported_at'] if n in held else None} for n, v in sorted(datasets.items())]   # the data the answer read: which version, and when it came
-    found = _beside(sc, parts, beside[0], item, beside[1], applied, fields) if ADD_BESIDE and beside is not None else None
+    found = _beside(conn, sc, parts, beside[0], item, beside[1], applied, fields) if ADD_BESIDE and beside is not None else None
     return {**result, 'steps': _steps({**item, **result}, types, [d['name'] for d in lines if d['kind'] == 'relation']), 'definitions': lines, 'types': types, 'datasets': datasets, 'data_as_of': as_of,
             **({'beside': found} if found else {})}
 
 
-def _beside(sc: dict, parts: dict, answer, item: dict, asked: str, applied: list, fields: set) -> dict | None:
+def _beside(conn, sc: dict, parts: dict, answer, item: dict, asked: str, applied: list, fields: set) -> dict | None:
     """{'views': [...], 'more': [names]}: the same query worked out on other rows, shown beside an answer whose rows are every row of one type the asker may read
     (then each confirmed view on that type they may see, by name, who confirmed it and its number) or exactly one such view (then every row first, as
     {'all_rows': True, 'name': the type}, and the other views). At most BESIDE_LIMIT views; the rest by name. None for any other answer: a condition, a walk
@@ -1063,7 +1066,8 @@ def _beside(sc: dict, parts: dict, answer, item: dict, asked: str, applied: list
         return {'answer': got['answer']} if isinstance(got.get('answer'), dict) else {'no_data': True}
     lines = [{'all_rows': True, 'name': sc['types'][query['start']]['content']['name'], **number(answer(query, asked, used, instead=[]))}] if read else []
     others = [n for n in on if n not in read]
-    lines += [{'id': by[n]['element'], 'name': n, 'confirmed_by': by[n]['confirmed_by'], 'version': sc['views'][n]['row']['version'], **number(answer(query, asked, used, instead=[by[n]]))}
+    lines += [{'id': by[n]['element'], 'name': n, 'confirmed_by': by[n]['confirmed_by'], 'version': sc['views'][n]['row']['version'], **number(answer(query, asked, used, instead=[by[n]])),
+               **({'self_confirmed': True, 'confirmed_line': confirmed_words(by[n]['confirmed_by'], None, True)} if self_confirmed(conn, by[n]['element']) else {})}   # its proposer confirmed it
               for n in others[:BESIDE_LIMIT]]
     return {'views': lines, 'more': others[BESIDE_LIMIT:]} if lines else None
 

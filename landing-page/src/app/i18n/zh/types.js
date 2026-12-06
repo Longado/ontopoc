@@ -158,6 +158,7 @@ export default {
   "state.none": "还没有含义",
   "line.versionOf": "{name} 第 {version} 版",
   "line.confirmed": "{who} 于 {time} 确认，依据 {versions}",
+  "line.self": "（自己提出，没有第二个人）",
   "line.rejectedBy": "{who} 提出的，被退回了；改好重新保存，再由另一位确认",
   "line.rejected": "被退回了；改好重新保存，再由另一位确认",
   "line.needsLookWas": "原来是 {confirmed}；之后数据变了，要再看一次",

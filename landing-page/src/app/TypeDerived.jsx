@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { checkDerivedExpression, confirmDerived, createDerived, getDerivedLog, getTypeDerived, shapeDerived, trialDerived, updateDerived } from "./api.js";
-import { timeText, typeLabel } from "./format.js";
+import { typeLabel } from "./format.js";
 import { t } from "./i18n/index.js";
 import { OP_LABEL, derivedPayload, derivedProblem, emptyDerivedForm, fnOptions, formFromLine, hopText, nextRelations, offerChange, sampleText, usedByText, waitingText } from "./derivedModel.js";
 import { fieldRef, insertAt } from "./pipelineModel.js";
 import { Select } from "./Select.jsx";
 import { State } from "./TypesPage.jsx";
-import { alsoCalled, confirmersText, joinList, stateLine } from "./typeModel.js";
+import { alsoCalled, confirmersText, derivedConfirmedLine, joinList, stateLine } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
 import { confirmWords, newValueChoices, newValueText } from "./viewModel.js";
 
@@ -40,7 +40,7 @@ function History({ type, name }) {
     <ul className="plain-list">
       {state.data.confirmations.map((c, i) => (
         <li key={i}>
-          {t("types.derived.confirmedLine", { who: c.confirmed_by, time: timeText(c.confirmed_at), says: c.says })}
+          {derivedConfirmedLine(c)}
           {c.trial?.lines?.[0] && <span className="muted small block">{t("types.derived.atConfirm", { text: c.trial.lines[0].text })}</span>}
         </li>
       ))}
