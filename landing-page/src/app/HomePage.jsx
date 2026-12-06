@@ -12,6 +12,7 @@ import { useLoad } from "./useLoad.js";
 import "./boards-home.css";
 import "./checked.css";
 import { Icon } from "./ui/Icon.jsx";
+import { useHelp } from "./ui/Help.jsx";
 
 /** What the home page shows, read at once (the question tally is read apart, see HomePage); a list this person may not read comes back as null instead of failing the page. */
 async function loadHome(user) {
@@ -172,9 +173,10 @@ function Recent({ history, examples }) {
 
 /** For builders and admins: how the team's questions of the last 7 days ended, and which unconfirmed definitions held the most back. */
 function Tally({ view }) {
+  const help = useHelp(t("home.tally.title"));
   return (
     <section className="card tally" aria-labelledby="tally-title">
-      <div className="card-head"><h2 id="tally-title">{t("home.tally.title")}</h2><span className="muted small">{view.before}</span></div>
+      <div className="card-head"><span className="help-row"><h2 id="tally-title">{t("home.tally.title")}</h2>{help.button}</span><span className="muted small">{view.before}</span></div>
       <dl className="tally-figures">
         {view.figures.map((f) => (
           <div key={f.key} className={`tally-figure tally-${f.key}`}><dt>{f.label}</dt><dd>{f.value}{f.note && <>{" "}<span className="muted small">{f.note}</span></>}</dd></div>
@@ -191,7 +193,7 @@ function Tally({ view }) {
         </>
       )}
       {view.checked && <p className="tally-checked">{view.checked}</p>}
-      <p className="tally-note muted small">{t("home.tally.note")}</p>
+      {help.panel(<p>{t("home.tally.note")}</p>)}
     </section>
   );
 }
