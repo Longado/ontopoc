@@ -61,3 +61,20 @@ test("a refusal that carries the model's reason beside the service's prints it u
   assert.equal(reasonSource({ reason: "r", reason_from_model: true }), reasonSource({ status: "query_limit", reason: "r", reason_from_model: true }));
   setLocale(before);
 });
+
+test("under an empty lookup's note the line about the model's words points up, in either language", () => {
+  const before = getLocale();
+  for (const [language, up, down] of [["zh", "上面", "下面"], ["en", "above", "below"]]) {
+    setLocale(language);
+    for (const label of [{ quotes_model: true }, { reason_from_model: true }]) {
+      const record = { status: "no_data", reason: "r", ...label };
+      assert.ok(reasonSource(record, "above").includes(up) && !reasonSource(record, "above").includes(down), JSON.stringify(label));
+      assert.ok(reasonSource(record).includes(down), JSON.stringify(label));   // the refusal card prints it above the reason
+    }
+    assert.equal(reasonSource({ status: "no_data", reason: "r" }, "above"), null);
+  }
+  setLocale(before);
+  const page = readFileSync(new URL("./QaPage.jsx", import.meta.url), "utf8");
+  const answer = page.slice(page.indexOf("export function Answer("));
+  assert.match(answer, /view\.note && reasonSource\(record, "above"\) && <p className="muted small">\{reasonSource\(record, "above"\)\}<\/p>/);   // it comes after the note
+});
