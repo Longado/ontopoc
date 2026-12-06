@@ -1,7 +1,7 @@
 // The words of the relation, review queue and permission pages, as plain functions of what the service sends, so they can be tested without a browser.
 import { t } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
-import { joinList } from "./typeModel.js";
+import { joinList, selfTag } from "./typeModel.js";
 
 export const CARDINALITY_LABEL = {};
 for (const k of ["many_to_one", "one_to_many", "one_to_one"]) Object.defineProperty(CARDINALITY_LABEL, k, { get: () => t(`relations.card.${k}`), enumerable: true });
@@ -168,3 +168,6 @@ export function summarise(relations) {
   }
   return out;
 }
+
+/** Who confirmed a relation, as its card in the list says it, with the tag when it was their own proposal; "" when nobody has. */
+export const confirmedByWho = (r) => (r.confirmed_by ? t("relations.list.confirmedByWho", { who: r.confirmed_by }) + selfTag(r) : "");

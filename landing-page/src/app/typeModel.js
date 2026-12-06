@@ -22,7 +22,7 @@ const versionsText = (on) => joinList(Object.entries(on ?? {}).map(([name, versi
 
 /** One sentence under the title: who stands behind it, or what it is waiting for. `noun` is what the item is ("This object type", "This set of meanings"). */
 export function stateLine(item, noun) {
-  const confirmed = item.confirmed_by ? t("types.line.confirmed", { who: item.confirmed_by, time: timeText(item.confirmed_at), versions: versionsText(item.confirmed_on) }) + (item.self_confirmed ? t("types.line.self") : "") : "";
+  const confirmed = item.confirmed_by ? t("types.line.confirmed", { who: item.confirmed_by, time: timeText(item.confirmed_at), versions: versionsText(item.confirmed_on) }) + selfTag(item) : "";
   if (item.state === "confirmed") return confirmed;
   if (item.state === "rejected") return item.proposed_by ? t("types.line.rejectedBy", { who: item.proposed_by }) : t("types.line.rejected");
   if (item.state === "needs_look") return confirmed ? t(item.cause === "definition" ? "types.line.needsLookWasDefinition" : "types.line.needsLookWas", { confirmed }) : t("types.line.needsLook", { noun });
@@ -277,3 +277,9 @@ export function suggestEnglish(name) {
   }
   return out.join("_");
 }
+
+/** The short tag after a confirmer's name when the confirmation was their own proposal (two-person confirmation off, or one person who can confirm); "" otherwise. */
+export const selfTag = (item) => (item?.self_confirmed ? t("types.line.self") : "");
+
+/** One confirmation in a derived property's history: who, when, what they confirmed, with the tag when it was their own proposal. */
+export const derivedConfirmedLine = (c) => t("types.derived.confirmedLine", { who: c.confirmed_by + selfTag(c), time: timeText(c.confirmed_at), says: c.says });

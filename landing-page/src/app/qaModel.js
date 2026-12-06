@@ -69,7 +69,7 @@ export function besideView(record) {
     key: v.all_rows ? "all-rows" : v.id ?? v.name, name: v.all_rows ? t("ask.beside.all", { unit }) : v.name,
     text: v.answer ? answerView({ ...record, status: "answered", answer: v.answer }).big : v.no_data ? t("ask.noData") : "",
     of: !v.all_rows && v.answer?.total != null && total != null ? t("ask.beside.of", { n: count(v.answer.total), total: count(total), unit }) : "",
-    by: v.confirmed_by ? t("ask.beside.by", { by: v.confirmed_by }) : "",
+    by: v.confirmed_by ? t("ask.beside.by", { by: v.confirmed_by }) + (v.self_confirmed ? t("ask.basis.self") : "") : "",
   }));
   const more = record.beside.more ?? [];
   return { title: t("ask.beside.title"), lines, more: more.length ? t("ask.beside.more", { n: more.length, names: more.join(t("ask.sep")) }) : "", hint: t(all ? "ask.beside.hintView" : "ask.beside.hint") };

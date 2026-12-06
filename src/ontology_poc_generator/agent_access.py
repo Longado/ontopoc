@@ -266,13 +266,18 @@ def _also(names) -> str:
     return f'（又称 {"、".join(names)}）' if names else ''
 
 
+def _confirmed(x: dict) -> str:
+    """Who confirmed a definition of the skill folder and on which data, as its files write it: the words with the tag when it was the proposer's own (_stamp)."""
+    return x.get('confirmed_line') or f'{x["confirmed_by"]} 确认于 {x["confirmed_on"]}'
+
+
 def _meaning_lines(t: dict) -> list[str]:
-    return [f'- {column}：' + tr('、', ', ').join(f'{v} = {label}{_also(m.get("other_names", {}).get(label))}' for v, label in m['values'].items()) + f'（{m["confirmed_by"]} 确认于 {m["confirmed_on"]}）' for column, m in t['meanings'].items()]
+    return [f'- {column}：' + tr('、', ', ').join(f'{v} = {label}{_also(m.get("other_names", {}).get(label))}' for v, label in m['values'].items()) + f'（{_confirmed(m)}）' for column, m in t['meanings'].items()]
 
 
 def _type_file(t: dict) -> str:
     props = [f'- {p["name"]}（{p["column"]}，{p["type"]}{"，代码列" if p["code"] else ""}）{_also(p.get("other_names"))}' for p in t['properties']]
-    return '\n'.join([f'# {t["name"]}（{t["id"]}）', '', *([f'又称：{"、".join(t["other_names"])}', ''] if t.get('other_names') else []), t['description'] or '', '', f'来自数据集 {t["dataset"]}；主键 {tr("、", ", ").join(t["key"])}；{t["confirmed_by"]} 确认于 {t["confirmed_on"]}。', '',
+    return '\n'.join([f'# {t["name"]}（{t["id"]}）', '', *([f'又称：{"、".join(t["other_names"])}', ''] if t.get('other_names') else []), t['description'] or '', '', f'来自数据集 {t["dataset"]}；主键 {tr("、", ", ").join(t["key"])}；{_confirmed(t)}。', '',
                       '## 属性', *props, *(['', '## 代码的含义', *_meaning_lines(t)] if t['meanings'] else []),
                       *(['', tr('## 值规则（每一行都要满足）', '## Value rules (every row holds them)'), *(f'- {r}' for r in t['value_rules'])] if t.get('value_rules') else []),
                       *(['', tr('## 只报告的规则（列出不满足的行，不要求每一行都满足）', '## Rules that are reported, not required (the rows that break them are listed)'), *(f'- {r}' for r in t['reported_rules'])] if t.get('reported_rules') else [])]).strip() + '\n'
@@ -285,10 +290,10 @@ def skill_files(conn, user: dict | None, today: date | None = None) -> dict[str,
     by_type = {t['id']: t for t in d['types']}
     files = {f'definitions/{t["id"]}.md': _type_file(t) for t in d['types']}
     files['definitions/relations.md'] = '# 关系\n\n' + ('\n'.join(
-        f'- {r["name"]}：{by_type[r["from"]]["name"]} → {by_type[r["to"]]["name"]}（{r["cardinality"]}，{r["from_column"]} = {r["to_column"]}；{r["confirmed_by"]} 确认于 {r["confirmed_on"]}）'
+        f'- {r["name"]}：{by_type[r["from"]]["name"]} → {by_type[r["to"]]["name"]}（{r["cardinality"]}，{r["from_column"]} = {r["to_column"]}；{_confirmed(r)}）'
         for r in d['relations']) or '还没有已确认的关系。') + '\n'
     files['definitions/views.md'] = '# 视图（取哪些行）\n\n' + ('\n'.join(f'- {v["name"]}{_also(v.get("other_names"))}：{v["line"]}' for v in d['views']) or '还没有已确认的视图。') + '\n'
-    files['definitions/derived.md'] = '# 派生属性\n\n' + ('\n'.join(f'- {x["name"]}{_also(x.get("other_names"))}：{x["says"] or "算法没有写出来（用到的列的含义不对模型开放），值用 read_derived_property 读"}（{x["confirmed_by"]} 确认于 {x["confirmed_on"]}）' for x in d['derived']) or '还没有已确认的派生属性。') + '\n'
+    files['definitions/derived.md'] = '# 派生属性\n\n' + ('\n'.join(f'- {x["name"]}{_also(x.get("other_names"))}：{x["says"] or "算法没有写出来（用到的列的含义不对模型开放），值用 read_derived_property 读"}（{_confirmed(x)}）' for x in d['derived']) or '还没有已确认的派生属性。') + '\n'
     files['refusal-rules.md'] = '# 什么时候该拒绝回答\n\n' + '\n'.join(f'{i}. {r}' for i, r in enumerate(d['rules'], 1)) + '\n'
     files['definitions/definitions.json'] = json.dumps({k: d[k] for k in ('types', 'relations', 'views', 'derived')}, ensure_ascii=False, indent=2) + '\n'
     index = '\n'.join(f'- [{t["name"]}](definitions/{t["id"]}.md)' for t in d['types']) or '还没有已确认的对象类型。'

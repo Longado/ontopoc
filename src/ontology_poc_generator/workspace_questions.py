@@ -1035,12 +1035,12 @@ def _finish(conn, user: dict | None, sc: dict, parts: dict, item: dict, applied:
         result['limited_by_rule'] = limited
     held = {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}
     as_of = [{'dataset': n, 'version': v, 'imported_at': held[n]['imported_at'] if n in held else None} for n, v in sorted(datasets.items())]   # the data the answer read: which version, and when it came
-    found = _beside(sc, parts, beside[0], item, beside[1], applied, fields) if ADD_BESIDE and beside is not None else None
+    found = _beside(conn, sc, parts, beside[0], item, beside[1], applied, fields) if ADD_BESIDE and beside is not None else None
     return {**result, 'steps': _steps({**item, **result}, types, [d['name'] for d in lines if d['kind'] == 'relation']), 'definitions': lines, 'types': types, 'datasets': datasets, 'data_as_of': as_of,
             **({'beside': found} if found else {})}
 
 
-def _beside(sc: dict, parts: dict, answer, item: dict, asked: str, applied: list, fields: set) -> dict | None:
+def _beside(conn, sc: dict, parts: dict, answer, item: dict, asked: str, applied: list, fields: set) -> dict | None:
     """{'views': [...], 'more': [names]}: the same query worked out on other rows, shown beside an answer whose rows are every row of one type the asker may read
     (then each confirmed view on that type they may see, by name, who confirmed it and its number) or exactly one such view (then every row first, as
     {'all_rows': True, 'name': the type}, and the other views). At most BESIDE_LIMIT views; the rest by name. None for any other answer: a condition, a walk
@@ -1066,7 +1066,8 @@ def _beside(sc: dict, parts: dict, answer, item: dict, asked: str, applied: list
         return {'answer': got['answer']} if isinstance(got.get('answer'), dict) else {'no_data': True}
     lines = [{'all_rows': True, 'name': sc['types'][query['start']]['content']['name'], **number(answer(query, asked, used, instead=[]))}] if read else []
     others = [n for n in on if n not in read]
-    lines += [{'id': by[n]['element'], 'name': n, 'confirmed_by': by[n]['confirmed_by'], 'version': sc['views'][n]['row']['version'], **number(answer(query, asked, used, instead=[by[n]]))}
+    lines += [{'id': by[n]['element'], 'name': n, 'confirmed_by': by[n]['confirmed_by'], 'version': sc['views'][n]['row']['version'], **number(answer(query, asked, used, instead=[by[n]])),
+               **({'self_confirmed': True, 'confirmed_line': confirmed_words(by[n]['confirmed_by'], None, True)} if self_confirmed(conn, by[n]['element']) else {})}   # its proposer confirmed it
               for n in others[:BESIDE_LIMIT]]
     return {'views': lines, 'more': others[BESIDE_LIMIT:]} if lines else None
 
