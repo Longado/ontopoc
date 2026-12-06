@@ -88,6 +88,7 @@ export default {
   "result.answerNoNumber": "The answer is not one number.",
   "result.answerBlocked": "It was refused. What blocks it: {lines}",
   "result.answerRefused": "It was refused: {reason}",
+  "result.fromModel": "The reason above is the model's reading of the question. Code has not checked it.",
   "result.moved": "Changed since it was confirmed: {moved}. The expectation goes back to be confirmed again; this is not counted as a failure.",
   "result.notRun": "Not asked: the run stopped before this question.",
   "result.reworded": "Asked before the question was reworded.",

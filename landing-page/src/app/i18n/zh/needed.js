@@ -88,6 +88,7 @@ export default {
   "result.answerNoNumber": "回答不是一个数。",
   "result.answerBlocked": "被拒答了。挡住它的是：{lines}",
   "result.answerRefused": "被拒答了：{reason}",
+  "result.fromModel": "上面的原因是模型对问题的理解，代码没有核对过。",
   "result.moved": "确认之后变了：{moved}。期望退回去等人再确认；这不算失败。",
   "result.notRun": "没有问：运行在这个问题之前停了。",
   "result.reworded": "这是改写问题之前问的。",

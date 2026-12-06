@@ -98,10 +98,6 @@ ALLOWED: list[tuple[str, str, str, str]] = [
 # on main, or a gap against the D-1 rule that is deliberate today. Neither is an allowance; each wants fixing.
 _ASKED = rf'{_ASK}|qa_question|ask'
 DEFECTS: dict[str, tuple[str, str, str, str]] = {   # id: (exit, path, key, what it is), all three matched in full
-    'D1': (r'http|record', r'GET /api/workspace/needed|needed_result', r'(questions\[\d+\]\.result\.)?(asks\[\d+\]\.)?(reason|steps\[\d+\]\.text)',
-           "Defect on main. A run of the team's question list (needed_result, GET /api/workspace/needed) keeps a question the "
-           "query cannot say (query_limit, ontology_gap) with the model's own reasoning as its reason, with no reason_from_model. "
-           "On Ask (the reply, the kept qa_question, the MCP ask tool) it is labelled since the D1 fix"),
     'D2': (r'http|record|mcp', _ASKED, r'(answer\.)?(reason|refusal\.(said|action)|steps\[\d+\]\.text)',
            "Gap against the D-1 rule, deliberate today; fix by labelling. Ask: an accepted action draft says in the service's "
            "own sentence (reason, the Result step) the action name, type, key or value the model wrote, unlabelled. A refused "
