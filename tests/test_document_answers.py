@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -284,9 +285,18 @@ class Answers(DocumentCase):
         body, [request] = self.ask(self.admin, '火星上的天气怎么样？')
         self.assertNotIn('documents', request)
         self.assertEqual(body['documents']['line'], '确认过的文档里没有说到这件事。')
-        self.assertTrue(body['reason'].startswith('确认过的文档里没有说到这件事。\n'), body['reason'])   # the service's sentence, then on a line of its own what main says
+        self.assertEqual(body['reason'], '确认过的文档里没有说到这件事。')   # the service's sentence; what main says of the reply is the model's here, beside it in the refusal
+        self.assertNotIn('reason_from_model', body)
+        self.assertEqual((body['refusal']['kind'], body['refusal']['reason'], body['refusal']['reason_from_model']), ('not_in_scope', 'test', True))
         body, _ = self.ask(self.demo.admin('en'), 'What is the weather on Mars?')
-        self.assertTrue(body['reason'].startswith('The confirmed documents say nothing about this.\n'), body['reason'])
+        self.assertEqual(body['reason'], 'The confirmed documents say nothing about this.')
+        said = '订单数据里没有天气这一项，回答不了'
+        body, _ = self.ask(self.admin, '火星上的天气怎么样？', reply={'reasoning': said, 'query': None, 'missing': 'ontology'})
+        self.assertEqual((body['reason'], body['refusal']['reason'], body['refusal']['reason_from_model']), ('确认过的文档里没有说到这件事。', said, True))
+        self.assertNotIn('reason_from_model', body)
+        body, _ = self.ask(self.admin, '火星上的天气怎么样？', reply={'reasoning': '', 'query': None, 'missing': 'ontology'})   # no reasoning: main's reason is the service's, on its own line as before
+        self.assertTrue(body['reason'].startswith('确认过的文档里没有说到这件事。\n'), body['reason'])
+        self.assertNotIn('reason', body['refusal'])
 
     def test_nothing_is_said_of_documents_when_the_asker_may_read_no_confirmed_one(self):
         self.put(confirm=False)   # only a document that waits, and the question does not match it
@@ -316,6 +326,56 @@ class Waiting(DocumentCase):
         self.assertNotIn('documents', request)
         self.assertNotIn('供货合同', json.dumps(guest, ensure_ascii=False))
         self.assertEqual(guest['status'], 'ontology_gap')
+
+    def test_the_models_reason_after_the_waiting_line_is_labelled_on_its_own(self):
+        """The refusal's reason is the service's sentence about the waiting document; what the model said of the reply follows in the refusal, labelled
+        as the model's there, so the service's sentence is not labelled as the model's."""
+        said = '订单数据里没有罚款这一项，回答不了'
+        self.put(confirm=False)
+        body, _ = self.ask(self.builder, '逾期交货怎么罚？', reply={'reasoning': said, 'query': None, 'missing': 'ontology'})
+        self.assertEqual((body['status'], body['refusal']['kind']), ('refused', 'document_unconfirmed'), body)
+        self.assertNotIn('reason_from_model', body)
+        self.assertNotIn(said, body['reason'])
+        self.assertIn('供货合同.md', body['reason'])
+        self.assertEqual((body['refusal']['reason'], body['refusal']['reason_from_model']), (said, True))
+        kept = self.builder.call('GET', f'/api/workspace/ask/{body["id"]}')[1]
+        self.assertEqual((kept['refusal'], kept.get('reason_from_model')), (body['refusal'], None))
+
+        class Session:
+            def request(self, path, payload=None):
+                return body
+        lean = mcp_server.ask(Session(), {'question': '逾期交货怎么罚？'})   # the agent is given it too, labelled
+        self.assertEqual((lean['refusal']['reason'], lean['refusal']['reason_from_model']), (said, True))
+        no_reason, _ = self.ask(self.builder, '逾期交货怎么罚？', reply={'reasoning': '', 'query': None, 'missing': 'ontology'})
+        self.assertNotIn('reason', no_reason['refusal'])   # no model sentence: the service's reason only, on one line as before
+        self.assertNotIn('reason_from_model', no_reason['refusal'])
+
+    def test_a_run_of_the_question_list_keeps_and_shows_the_models_reason_beside_the_waiting_line(self):
+        """The needed-questions run keeps what one ask came back as: for a document that waits, the service's reason and, beside it in the refusal, the
+        model's reason with its label, in the kept asks and in the result the page reads."""
+        said = '订单数据里没有罚款这一项，回答不了'
+        self.put(confirm=False)
+        self.demo.model.replies = [{'reasoning': said, 'query': None, 'missing': 'ontology'}]
+        status, _ = self.builder.call('POST', '/api/workspace/needed', {'question': '逾期交货怎么罚？'})
+        self.assertEqual(status, 200)
+        status, _ = self.builder.call('POST', '/api/workspace/needed/run', {'repeats': 1})
+        self.assertEqual(status, 200)
+        for _ in range(500):
+            listing = self.builder.call('GET', '/api/workspace/needed')[1]
+            if not listing.get('running'):
+                break
+            time.sleep(0.02)
+        result = next(q['result'] for q in listing['questions'] if q['question'] == '逾期交货怎么罚？')
+        self.assertEqual(result['outcome'], 'no_expectation', result)
+        self.assertNotIn(said, result['answer']['reason'])
+        self.assertNotIn('reason_from_model', result['answer'])
+        refusal = {'kind': 'document_unconfirmed', 'reason': said, 'reason_from_model': True}
+        conn = sqlite3.connect(self.demo.folder / 'workspace.sqlite')
+        try:
+            [(stored,)] = conn.execute('SELECT result_json FROM needed_result').fetchall()
+        finally:
+            conn.close()
+        self.assertEqual((result['answer']['refusal'], json.loads(stored)['asks'][0]['refusal']), (refusal, refusal))   # shown, and kept with the run
 
     def test_a_data_question_is_not_held_up_by_a_document_that_waits(self):
         self.put(confirm=False)

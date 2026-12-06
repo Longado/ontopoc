@@ -101,6 +101,8 @@ export default {
   "refusal.stepFromModel": "（模型的理解，代码没有核对过）",
   "refusal.quotesModel": "下面引的名字和值是模型写的，不一定是你问的那个。",
   "refusal.stepQuotesModel": "（引的名字或值是模型写的）",
+  "refusal.fromModelAbove": "上面的原因是模型对问题的理解，代码没有核对过。",
+  "refusal.quotesModelAbove": "上面引的名字和值是模型写的，不一定是你问的那个。",
   "refusal.inScope": "你能问的是 {list}，回答它需要的东西不在里面。",
   "refusal.noTypes": "（还没有已确认的对象类型）",
   "refusal.leftOut": "这些还不在范围里：",

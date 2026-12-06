@@ -628,12 +628,21 @@ def _ask_said(conn, result: dict) -> dict:
             'blocking': _blocking(conn, result) if result['status'] in GATE else [], 'query_text': result.get('query_text'), 'datasets': dict(result.get('datasets') or {}),
             'definitions': [{'id': d['id'], 'name': d['name'], 'version': d['version']} for d in result.get('definitions') or []], 'model': result.get('model'),
             **({'not_measured': {k: v for k, v in result['refusal'].items() if k != 'kind'}} if (result.get('refusal') or {}).get('kind') == 'not_measured' else {}),
-            **({'reason_from_model': True} if not answered and result.get('reason') and result.get('reason_from_model') is True else {})}   # the reason is the model's own words, as Ask labels it
+            **({'reason_from_model': True} if not answered and result.get('reason') and result.get('reason_from_model') is True else {}),   # the reason is the model's own words, as Ask labels it
+            **_refusal_reason(result.get('refusal') if not answered else None)}
+
+
+def _refusal_reason(refusal) -> dict:
+    """What a refusal says beside the reason (a document that waits, or none that speaks of it: the model's reason), kept with its label and kind."""
+    if not isinstance(refusal, dict) or not isinstance(refusal.get('reason'), str) or not refusal['reason']:
+        return {}
+    return {'refusal': {'kind': refusal.get('kind'), 'reason': refusal['reason'], **({'reason_from_model': True} if refusal.get('reason_from_model') is True else {})}}
 
 
 def _from_model(a: dict) -> dict:
-    """The label of an ask's reason, for a dict that repeats that reason: reason_from_model when it is the model's own words, nothing when it is the service's."""
-    return {'reason_from_model': True} if a.get('reason_from_model') is True else {}
+    """The label of an ask's reason, for a dict that repeats that reason: reason_from_model when it is the model's own words, nothing when it is the service's;
+    and the refusal's own reason with its label, when the ask kept one."""
+    return {**({'reason_from_model': True} if a.get('reason_from_model') is True else {}), **({'refusal': a['refusal']} if a.get('refusal') else {})}
 
 
 def _class(expect: dict | None, a: dict) -> str:

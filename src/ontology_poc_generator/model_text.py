@@ -13,7 +13,7 @@ characters, or 4+ words in 20+ characters, is noted. It is found again by any ru
 characters (a CJK sentence) or of 6 words (any other) taken from it; a sentence too short for a run is found whole, and
 only noted when it sits in a field that holds prose (PROSE_KEYS), so a short name the model proposes is not. All this after whitespace is collapsed on both sides: a reason the product
 re-joins, cuts or partly copies is still caught. What the model was sent is not noted, run by run. A mark comes off only
-when a person types the words (a free-text field of an HTTP request or MCP tool call, see TYPED), never when the product
+when a person types the words (a free-text field at the top of an HTTP request or MCP tool call, see TYPED), never when the product
 forwards them to the next model call.
 
 Check-only, behind guarded production hooks: on when ONTOPOC_MODEL_TEXT_CHECK is '1' (raise at the exit; tests/__init__.py
@@ -38,7 +38,8 @@ LABELS = {
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
 }
 
-# The free-text fields a person types (an HTTP request body, MCP tool arguments): words there are theirs from then on.
+# The free-text fields a person types, at the top of an HTTP request body or MCP tool arguments: words there are theirs from then on. The same key nested deeper (a card, a
+# spec, a list of items) is data the page or an agent forwards, often the model's own, and takes no mark off.
 TYPED = ('question', 'purpose', 'sentence', 'message', 'text', 'asked')
 
 # Where model text may go out as it is, each with its reason. One entry: (exit, path pattern, JSON key pattern, reason).
@@ -66,6 +67,10 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "a saved run reopened: the same draft ontology its build returned, still the model's proposal until confirmed item by item"),
     ('http', r'(POST|GET) /api/ontology/.*', _EVAL,
      "the questions the model wrote for the evaluation round and its reading of each, listed as the model's round"),
+    ('mcp', r'list_objects', r'(objects|left_out)\[\d+\]\.(label|definition)',
+     "the same draft ontology the HTTP run routes return, as list_objects gives it: the model's proposal, reviewed item by item before anyone confirms it"),
+    ('mcp', r'list_relations', r'relations\[\d+\]\.(label|meaning)',
+     "the same draft ontology the HTTP run routes return, as list_relations gives it: the model's proposal, reviewed item by item before anyone confirms it"),
     ('mcp', r'ask_question|confirm_derived|fix_question|list_questions',
      r'((asked\[\d+\]\.)?items|acceptance\.items|model_round|asked)\[\d+\]\.(question|reasoning)',
      "the same evaluation questions and readings, given to the agent as the model's round"),
@@ -120,7 +125,7 @@ SEEN_ALLOWED: list[tuple[str, str, str]] = []   # (exit, where, key) of each hit
 LEAKS: list[str] = []   # every leak raised, so a test harness can fail a test whose leak a broad except swallowed
 
 _CJK = re.compile(r'[㐀-鿿]')
-_REFERENCE = re.compile(r'[A-Za-z0-9_㐀-鿿-]{1,12}(?:[.=:][A-Za-z0-9_㐀-鿿-]{1,12})+')   # 订单.状态码=已取消: a name code resolves
+_REFERENCE = re.compile(r'[A-Za-z0-9_㐀-鿿-]{1,12}(?:[.=:][A-Za-z0-9_㐀-鿿-]{1,12})+')   # order.status=已取消: a name code resolves (a "." with CJK is prose: _prose)
 _SPLIT = re.compile(r'[。！？；!?;\n]+|\.(?=\s|$)')
 CHARS, WORDS = 12, 6
 
@@ -130,8 +135,9 @@ def _flat(text: str) -> str:
 
 
 def _prose(piece: str) -> bool:
-    """A sentence, not a label: a dotted name or a short code the model echoes or proposes is checked by the feature's own code."""
-    if not piece or _REFERENCE.fullmatch(piece):
+    """A sentence, not a label: a dotted name or a short code the model echoes or proposes is checked by the feature's own code. A piece joined by
+    an ASCII "." with CJK in a segment of it is Chinese prose with a full stop and no space (按周分组不支持.请改为按月分组), not a dotted name."""
+    if not piece or (_REFERENCE.fullmatch(piece) and not ('.' in piece and _CJK.search(piece))):
         return False
     return len(_CJK.findall(piece)) >= 6 or (len(piece) >= 20 and len(piece.split()) >= 4)
 
@@ -202,19 +208,8 @@ def note(reply, *sent) -> None:
 
 
 def typed(payload) -> None:
-    """At an entry: words a person typed in a free-text field are theirs, even where the model wrote the same."""
-    texts = []
-    def walk(value, key=None):
-        if isinstance(value, str):
-            if key in TYPED:
-                texts.append(_flat(value))
-        elif isinstance(value, dict):
-            for k, v in value.items():
-                walk(v, k)
-        elif isinstance(value, (list, tuple)):
-            for v in value:
-                walk(v, key)
-    walk(payload)
+    """At an entry: words a person typed in a free-text field at the top of the request are theirs, even where the model wrote the same."""
+    texts = [_flat(payload[k]) for k in TYPED if isinstance(payload, dict) and isinstance(payload.get(k), str)]
     if not texts:
         return
     with _lock:

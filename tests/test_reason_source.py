@@ -40,6 +40,7 @@ class ReasonSourceTests(unittest.TestCase):
         only = ask({'question': '上个月卖了多少？', 'reasoning': '所以 query 为 null，missing 为 query_language。', 'query': None, 'missing': 'query_language'})
         self.assertEqual(only['status'], 'query_limit')
         self.assertEqual(only['reason'], '现在的查询写法还表达不了这个问题。')
+        self.assertNotIn('reason_from_model', only)   # none of the model's sentences is left: the reason is the service's
         english = 'The ontology has no product type, so the query cannot group by product. Query is null.'
         self.assertTrue(ask({'question': 'Best product?', 'reasoning': english, 'query': None, 'missing': 'ontology'})['reason'].startswith('The ontology has no product type, so the query cannot group by product.'))
         self.assertEqual(ask({'question': '上个月卖了多少？', 'reasoning': '要限定时间段，order_line 上没有日期', 'query': None, 'missing': 'query_language'})['reason'], '要限定时间段，订单明细 上没有日期')   # nothing left out: the model's words as they were

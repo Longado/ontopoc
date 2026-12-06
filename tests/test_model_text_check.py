@@ -134,6 +134,38 @@ class ModelTextCheckTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(model_text.ModelTextLeak):
                 model_text.check('http', 'POST /api/fake/echo', payload)
 
+    def test_unspaced_chinese_joined_by_a_full_stop_is_prose_not_a_dotted_name(self):
+        said = '按周分组不支持.请改为按月分组后再问一次'
+        ask_model(Gateway(reply={'reasoning': said}), 'question_writer', 'v0', 'system', {'asked': '每周的订单'})
+        for shown in (said, '原因：' + said):
+            with self.subTest(shown=shown), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('record', 'notice', {'text': shown})
+        self.assertFalse(model_text._prose('order.status=cancelled'))   # a dotted name without CJK is still a name
+
+    def test_only_a_top_level_free_text_field_of_a_request_takes_the_mark_off(self):
+        for payload in ({'spec': {'text': SAID}}, {'card': {'steps': [{'message': SAID}]}}, {'items': [{'asked': SAID}]}, {'question': [SAID]}):
+            model_text.typed(payload)   # nested, or not a string: forwarded data, not words a person typed
+            with self.subTest(payload=payload), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('record', 'notice', {'text': SAID})
+        model_text.typed({'text': f'我想问：{SAID}'})
+        model_text.check('record', 'notice', {'text': SAID})   # typed at the top of the request: theirs
+
+    def test_the_mcp_run_readers_show_the_draft_ontology_as_the_http_run_routes_do(self):
+        types = [{'key': k, 'label': label, 'rationale': SAID, 'populated_from': [{'source': 'orders', 'identity': {'id': col}}], 'attributes': []}
+                 for k, label, col in (('order', '订单', '订单号'), ('customer', '客户', '客户编号'))]
+        run = {'saved_as': 'r.json', 'ontology': {'object_types': types, 'relations': [{'key': 'oc', 'from': 'order', 'to': 'customer', 'label': '属于', 'meaning': SAID, 'source': 'orders'}]},
+               'evaluation': {}}
+
+        class Service:
+            def run(self, saved_as):
+                return run
+        model_text.check('http', 'GET /api/ontology/runs/r.json', {'ontology': run['ontology']})   # the HTTP run route shows them as the model's draft
+        for tool, key in (('list_objects', 'objects[0].definition'), ('list_relations', 'relations[0].meaning')):
+            with self.subTest(tool=tool):
+                reply = mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': tool, 'arguments': {'saved_as': 'r.json'}}}, Service())
+                self.assertFalse(reply['result']['isError'], reply)
+                self.assertIn(('mcp', tool, key), model_text.SEEN_ALLOWED)
+
     def test_every_allowance_says_why(self):
         for exit, where, key, reason in model_text.ALLOWED:
             self.assertIn(exit, ('http', 'mcp', 'record'))
