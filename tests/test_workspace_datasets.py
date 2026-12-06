@@ -489,6 +489,27 @@ class DatasetApiTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, json.load(exc)
 
+    def test_csv_and_excel_keep_every_value_when_generated_headers_match_source_labels(self):
+        labels = ['case', 'result', 'result', 'result_2', 'RESULT_3', 'rEsUlT', None, '列7', '列7_2', 'note']
+        expected = ['case', 'result', 'result_4', 'result_2', 'RESULT_3', 'rEsUlT_5', '列7_3', '列7', '列7_2', 'note']
+        values = ['C1', 'pass', 'fail', 'pending', 'held', 'open', 'first', 'second', 'third', 'complete']
+        csv_text = io.StringIO()
+        csv.writer(csv_text).writerows([labels, values])
+        with OntologyServerTests().server(gateway=None) as (base, _):
+            for name, data in [('cases.csv', csv_text.getvalue().encode()), ('events.xlsx', small_xlsx([labels, values]))]:
+                with self.subTest(name=name):
+                    status, body = self.call(base, '/api/workspace/datasets/upload', {'files': [part(name, data)]})
+                    self.assertEqual(status, 200, body)
+                    path = '/api/workspace/datasets/' + quote(body['results'][0]['name'])
+                    status, page = self.call(base, path)
+                    self.assertEqual(status, 200, page)
+                    self.assertEqual([col['name'] for col in page['columns']], expected)
+                    self.assertEqual(page['preview']['columns'], expected)
+                    self.assertEqual(page['preview']['rows'], [values])
+                    with urlopen(base + path + '?format=csv', timeout=30) as response:
+                        rows = list(csv.reader(io.StringIO(response.read().decode('utf-8-sig'))))
+                    self.assertEqual(rows, [expected, values])
+
     def test_upload_update_and_read_over_http_with_no_run(self):
         with OntologyServerTests().server() as (base, out):
             status, body = self.call(base, '/api/workspace/datasets/upload', {'who': '小林', 'files': [planted('订单'), planted('客户')]})
