@@ -10,6 +10,7 @@ from __future__ import annotations
 from ontology_poc_generator.lang import tr
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -910,6 +911,26 @@ def _key_of(row: dict, columns: list[str]) -> tuple:
     return tuple(_canonical(row.get(c)) for c in columns)
 
 
+def rows_with_key(records: list[dict], columns: list[str], key: dict) -> list[dict]:
+    """The rows whose key is the one supplied, as every surface resolves a supplied key: each column compared in its plain form (_canonical: 7.0 is 7, 1.5 is
+    1.50, the text trimmed; case and inner spaces kept; 007 is not 7). A JSON number is its text (7.0 is '7.0'). More than one row only when the key check
+    no longer holds (it compares the same forms)."""
+    wanted = tuple(_canonical(None if key.get(c) is None else str(key[c])) for c in columns)
+    return [r for r in records if _key_of(r, columns) == wanted]
+
+
+def keys_made_one(pairs) -> list[dict]:
+    """pairs: (a key as it was checked, the same key as it will be stored), one per row. The stored keys, compared as they are resolved (_canonical), that more
+    than one distinct checked key becomes: a pipeline's numbers kept to fewer places (1.00000000001 and 1.00000000002 are both 1.0), or 3 and 3.00. Each is
+    {'stored': the stored spelling, 'from': [the checked keys it was made from, as text]}, at most KEY_LIST_LIMIT."""
+    found: dict[tuple, dict] = {}
+    for checked, stored in pairs:
+        made = found.setdefault(tuple(_canonical(v) for v in stored), {'stored': stored, 'from': {}})
+        made['from'].setdefault(tuple(checked), None)
+    return [{'stored': ' + '.join('' if v is None else str(v) for v in m['stored']), 'from': [' + '.join(format(Decimal(repr(v)), 'f') if isinstance(v, float) else str(v) for v in k) for k in m['from']]}
+            for m in found.values() if len(m['from']) > 1][:KEY_LIST_LIMIT]
+
+
 def _shown(key: tuple) -> str:
     return ' + '.join(str(v) for v in key)
 
@@ -1052,24 +1073,50 @@ def _record_check(conn, dataset, columns, check_type, query, rows_checked, viola
             'violations': violations, 'null_key_rows': null_key_rows, 'samples': samples, 'status': status}
 
 
+KEY_FORM = 'key_form'   # the SQL function a key check groups by: _canonical, registered on the connection that runs it (key_form)
+
+
+def key_form(conn) -> str:
+    """Register KEY_FORM on this connection (again is harmless) and return its name, for SQL that compares keys as every surface resolves them."""
+    conn.create_function(KEY_FORM, 1, _canonical, deterministic=True)
+    return KEY_FORM
+
+
+def _repeated_keys(conn, query: str, table: str, columns: list[str], limit: int | None = None) -> list[dict]:
+    """The rows of a key check's query: {'key': [the key in the form it is compared in], 'rows': n} and, when the rows spell it differently (3 and 3.00),
+    'spellings': [each spelling, as stored, in the order of the rows]."""
+    out = []
+    where = ' AND '.join(f'{KEY_FORM}({_quote(c)}) IS ?' for c in columns)
+    for row in conn.execute(query + (f' LIMIT {int(limit)}' if limit else '')):
+        key = [None if v is None else str(v) for v in row[:-1]]
+        spelled = list(dict.fromkeys(' + '.join('' if v is None else str(v) for v in r) for r in conn.execute(
+            f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {where} ORDER BY rowid', key)))
+        out.append({'key': key, 'rows': row[-1], **({'spellings': spelled} if len(spelled) > 1 else {})})
+    return out
+
+
 def check_key(conn, dataset_id: int, columns: list[str], record: bool = True) -> dict:
-    """Is this column set unique and filled across every stored row? Records the query, the rows looked at, the extra
-    rows beyond the first per key, up to five duplicated keys, and the rows with an empty key column. Either failure fails, and so does a
-    version with no rows: a check that looked at nothing has not passed. `record=False`: the same check read only (a page asking whether a type
-    can be confirmed now), kept nowhere, with no id."""
+    """Is this column set unique and filled across every stored row? Keys are compared as they are resolved (KEY_FORM, _canonical): 3 and 3.00 are one key, so
+    a column holding both fails, as an action asked for one of them could land on the other. Records the query, the rows looked at, the extra rows beyond the
+    first per key, up to five duplicated keys (with their spellings when the rows differ), and the rows with an empty key column. Either failure fails, and so
+    does a version with no rows: a check that looked at nothing has not passed. 'repeated': the first 20 repeated keys ({'key', 'rows', 'spellings'?}), and
+    'repeated_values' how many keys repeat. `record=False`: the same check read only (a page asking whether a type can be confirmed now), kept nowhere, with
+    no id."""
     dataset, cols, filled, table = _key_context(conn, dataset_id, columns)
-    query = (f'SELECT {cols}, COUNT(*) AS n FROM {table} WHERE {filled} GROUP BY {cols} HAVING COUNT(*) > 1 '
-             'ORDER BY n DESC, ' + cols)
+    forms = ', '.join(f'{key_form(conn)}({_quote(c)})' for c in columns)
+    query = (f'SELECT {forms}, COUNT(*) AS n FROM {table} WHERE {filled} GROUP BY {forms} HAVING COUNT(*) > 1 '
+             'ORDER BY n DESC, ' + forms)
     rows_checked = conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
     null_key_rows = conn.execute(f'SELECT COUNT(*) FROM {table} WHERE NOT ({filled})').fetchone()[0]
-    violations = conn.execute(f'SELECT COALESCE(SUM(n - 1), 0) FROM ({query})').fetchone()[0]
-    samples = [{'key': dict(zip(columns, row[:-1])), 'count': row[-1]}
-               for row in conn.execute(f'{query} LIMIT {SAMPLE_LIMIT}')]
+    violations, repeated_values = conn.execute(f'SELECT COALESCE(SUM(n - 1), 0), COUNT(*) FROM ({query})').fetchone()
+    repeated = _repeated_keys(conn, query, table, columns, 20) if violations else []
+    samples = [{'key': dict(zip(columns, g['key'])), 'count': g['rows'], **({'spellings': g['spellings']} if 'spellings' in g else {})} for g in repeated[:SAMPLE_LIMIT]]
     status = 'failed' if violations or null_key_rows or not rows_checked else 'passed'
+    found = {'repeated': repeated, 'repeated_values': repeated_values}
     if not record:
         return {'id': None, 'element_id': f'key:{dataset["name"]}({",".join(columns)})', 'check_type': 'key_unique', 'dataset': dataset['name'], 'dataset_id': dataset['id'], 'columns': list(columns),
-                'query': query, 'rows_checked': rows_checked, 'violations': violations, 'null_key_rows': null_key_rows, 'samples': samples, 'status': status}
-    return _record_check(conn, dataset, columns, 'key_unique', query, rows_checked, violations, null_key_rows, samples, status)
+                'query': query, 'rows_checked': rows_checked, 'violations': violations, 'null_key_rows': null_key_rows, 'samples': samples, 'status': status, **found}
+    return {**_record_check(conn, dataset, columns, 'key_unique', query, rows_checked, violations, null_key_rows, samples, status), **found}
 
 
 def check_distinct(conn, dataset_id: int, columns: list[str]) -> dict:

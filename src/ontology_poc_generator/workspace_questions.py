@@ -35,7 +35,7 @@ from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
 from ontology_poc_generator.row_rules import describe as describe_limit, keeps, limit_as_list, positions as row_positions, restriction
 from ontology_poc_generator.type_access import hidden_columns, hidden_values, reads_hidden, visible_type_ids
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, not_measured, shown_pipeline
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, key_form, not_measured, shown_pipeline
 from ontology_poc_generator.lang import english, tr
 
 MAX_QUESTION = 300
@@ -439,7 +439,7 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
     meanings = {f'{alias[sc["types"][k]["dataset"]["name"]]}.{column}': {'labels': m['labels']} for k, cols in sc['meanings'].items() for column, m in cols.items()}
     fan, unmeasured = _fanned(conn, sc, alias), _unmeasured(conn, sc, alias)
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'sources': sources, 'meanings': meanings, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {})},
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}
 
@@ -963,11 +963,12 @@ def _lookup(conn, sc: dict, parts: dict, query: dict, used, page, views: list | 
         return {'status': 'query_limit', 'reason': tr('按主键找的对象只能在它自己那张表上的视图里找', 'A lookup by key can only look in views on its own table')}
     given = {c: str(wanted[c]).strip() for c in key}
     q = lambda n: '"' + n.replace('"', '""') + '"'
-    params = [v for c in key for v in (given[c], _canonical(given[c]) or given[c])]
-    cursor = conn.execute(f'SELECT rowid, * FROM {q(t["dataset"]["table_name"])} WHERE {" AND ".join(f"TRIM(CAST({q(c)} AS TEXT)) IN (?, ?)" for c in key)} ORDER BY rowid', params)
+    form = key_form(conn)   # the key as every surface resolves it (workspace_store.rows_with_key): 1.5 finds 1.50, 7.0 finds 7
+    cursor = conn.execute(f'SELECT rowid, * FROM {q(t["dataset"]["table_name"])} WHERE {" AND ".join(f"{form}({q(c)}) IS ?" for c in key)} ORDER BY rowid',
+                          [_canonical(given[c]) for c in key])
     names = [d[0] for d in cursor.description]
     found = [(r[0], dict(zip(names[1:], r[1:]))) for r in cursor.fetchall()]
-    found = [(i, r) for i, r in found if all(_canonical(r.get(c)) == _canonical(given[c]) for c in key) and keeps(r, t['limit'])]
+    found = [(i, r) for i, r in found if keeps(r, t['limit'])]
     if views and found:   # only the rows every view keeps, of the rows this person may read (the positions the views give are of those rows)
         readable = [i for i, _ in _readable_rows(conn, sc, t['dataset']['name'], t['dataset'])]
         kept = set.intersection(*({readable[p - 1] for p in v['positions']} for v in views))

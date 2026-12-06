@@ -11,12 +11,12 @@ Each surface below is asked the same question for every case of the table, as th
 The verdict of a surface on a case is the stored keys it reached (COUNT, and the relation check, can only say how many). The test asserts every surface gives
 the same verdict: the same row, or the same refusal. It does not say which spelling policy is right, only that there is one.
 
-Disagreements found on main are real defects. Each is listed in KNOWN with what was seen, and its case is an expected failure: when a fix makes the surfaces
-agree, the case reports an unexpected success and its entry is taken out. No product code is changed here.
+Disagreements found are real defects. Each is listed in KNOWN with what was seen, and its case is an expected failure: when a fix makes the surfaces
+agree, the case reports an unexpected success and its entry is taken out. The twelve found on main a222558c are fixed (see KNOWN).
 
 New surfaces. Routes are dispatched by hand in ontology_server, so the routes that take a key cannot be listed mechanically. What can be: every function that
-calls one of the matching primitives (workspace_store._canonical / _key_of / merge_by_key, public_ontology.normalize_value, entity_names.matches_name /
-name_key). RESOLVER_SITES names each of them with the surface of the table that runs through it, or with why it is not one. A function that starts calling a
+calls one of the matching primitives (workspace_store._canonical / _key_of / merge_by_key / rows_with_key / key_form, public_ontology.normalize_value /
+key_matcher / workspace_key, entity_names.matches_name / name_key). RESOLVER_SITES names each of them with the surface of the table that runs through it, or with why it is not one. A function that starts calling a
 primitive, with no entry, fails `test_every_function_that_matches_keys_is_accounted_for`; so does an MCP tool that takes a `key`. What this cannot see: a
 surface that compares keys in SQL of its own (object_relations and relation_checks do; they are named in SQL_SITES by hand).
 
@@ -43,6 +43,9 @@ SRC = pathlib.Path(__file__).resolve().parents[1] / 'src' / 'ontology_poc_genera
 PARTS = [{'id': '7', 'team': 'west'}, {'id': '007', 'team': 'west'}, {'id': 'RX-A', 'team': 'west'}, {'id': '1.50', 'team': 'west'},
          {'id': 'R 7', 'team': 'west'}, {'id': '42', 'team': 'west'}, {'id': 'HID-9', 'team': 'east'}]   # HID-9 is outside the asker's row rule
 TWINS = [{'id': '3'}, {'id': '3.00'}, {'id': 'T-1'}]   # two rows whose keys differ as text and are one number (T-1 keeps the column text: a decimal column cannot be a key)
+# The key check compares keys as they are resolved, so a type cannot be confirmed on TWINS: it is confirmed on the rows without 3.00, and 3.00 arrives after
+# (an overwrite), as data that changes under a confirmed type does. The twin cases ask the surfaces about that type then.
+TWIN_LATE = '3.00'
 LOTS = [{'part': 'A', 'lot': '01'}, {'part': 'A', 'lot': '1'}, {'part': 'B|C', 'lot': 'D'}, {'part': 'B', 'lot': 'C|D'}, {'part': '10', 'lot': '2.0'}]
 for _rows in (PARTS, TWINS, LOTS):
     for _i, _r in enumerate(_rows):
@@ -98,177 +101,34 @@ READING_OF = {name: r['id'] for name, r in zip(WALKED, READINGS)}
 
 NOT_ASKED = 'not asked'   # the surface cannot be handed this case at all (said where it is returned)
 
-# --- known disagreements on main (a222558c) ------------------------------------------------------------------------------------------------------------------
-# case -> what was seen. Filled from the matrix this test prints with ONTOPOC_KEY_MATRIX=1.
-# Three families:
-#   NUMBER FORM   the explorer, the agent's derived read, an action, an update-by-key upload and the explorer's relation walk match a number in its plain form
-#                 (workspace_store._canonical: 7.0 is 7, 1.5 is 1.50). LIST, COUNT, GRAPH, the relation check and a derived statistic over the relation
-#                 (so the agent's confirmed number for part 7 leaves out a reading the explorer shows under it) match the text as written. ONE matches the plain
-#                 form only when the stored text is already plain: its SQL looks for the given text or its plain form, so 7.0 finds 7 and 1.5 does not find 1.50.
-#   CASE, SPACES  LIST, COUNT and GRAPH fold case and runs of spaces (public_ontology.normalize_value, the public graph's matching); every other surface keeps
-#                 them. The review of 2026-11-29 found this; codex/review-20261129 changes it and is not merged here (see WHEN THAT BRANCH LANDS below).
-#
-# WHEN codex/review-20261129 LANDS (seen on a scratch merge by the review of this branch, not on main), these entries must change in the same commit:
-#   - text_other_case, internal_space_doubled, composite_other_case leave KNOWN and SEEN (they become unexpected successes);
-#   - trailing_space_number, trailing_space_text, leading_space_text, composite_trailing_space enter KNOWN and SEEN as a new family (LIST and COUNT match the
-#     text exactly, the other surfaces trim): on main they agree only because the public graph's folding happens to equal the others' trimming;
-#   - RESOLVER_SITES loses answer_checks._left_in, answer_checks.column_values, ontology_questions._matcher, public_ontology._identities (no primitive call left);
-#   - every SEEN row whose LIST, COUNT or GRAPH verdict that branch changes is printed again with ONTOPOC_KEY_MATRIX=1.
-#   TWINS         the key check confirms a type whose key column holds 3 and 3.00 (they differ as text). After that: the explorer and the derived read answer
-#                 any spelling with both rows; ONE answers 3.00 with both rows and 3 with one; an action asked for 3.00 is taken on the row 3 (the first row
-#                 whose plain form matches); an update-by-key upload refuses the dataset; LIST and COUNT answer with the one row spelled as asked.
-NUMBER_FORM = 'NUMBER FORM: explorer, derived read, action, upload and the explorer walk match the plain number; LIST, COUNT, GRAPH, the relation check and a derived statistic over the relation match the text; ONE only when the stored text is plain'
-CASE_SPACES = 'CASE, SPACES: LIST, COUNT and GRAPH fold case and runs of spaces (the public graph matching); every other surface is exact'
-TWINS_SAID = 'TWINS: stored 3 and 3.00 pass the key check, then the surfaces answer with one row, two rows, the other row, or a refusal'
-KNOWN: dict[str, str] = {
-    'int_as_decimal_text': NUMBER_FORM + ". Seen: '7.0' -> ONE, explorer, derived, action, upload, explorer walk reach 7; LIST (), COUNT 0, GRAPH no edge, relation check unmatched",
-    'decimal_trimmed': NUMBER_FORM + ". Seen: '1.5' -> explorer, derived, action, upload, explorer walk reach 1.50; ONE (), LIST (), COUNT 0, GRAPH no edge, relation check unmatched",
-    'decimal_longer': NUMBER_FORM + ". Seen: '1.500' -> the same split as decimal_trimmed",
-    'decimal_as_json_float': NUMBER_FORM + '. Seen: the JSON number 1.5 -> derived and action reach 1.50; ONE (), LIST (), COUNT 0',
-    'composite_decimal_of_plain': NUMBER_FORM + ". Seen: (A, '1.0') -> ONE, explorer, derived, action, upload reach (A, 1); LIST (), COUNT 0",
-    'composite_number_forms': NUMBER_FORM + ". Seen: ('10.0', '2') -> explorer, derived, action, upload reach (10, 2.0); ONE (), LIST (), COUNT 0",
-    'text_other_case': CASE_SPACES + ". Seen: 'rx-a' -> LIST and GRAPH reach RX-A, COUNT 1; ONE, explorer, derived, action, upload, explorer walk (), relation check unmatched",
-    'internal_space_doubled': CASE_SPACES + ". Seen: 'R  7' -> LIST and GRAPH reach 'R 7', COUNT 1; every other surface ()",
-    'composite_other_case': CASE_SPACES + ". Seen: ('a', '01') -> LIST reaches (A, 01), COUNT 1; ONE, explorer, derived, action, upload ()",
-    'twin_plain': TWINS_SAID + ". Seen: '3' -> ONE, LIST, action reach 3, COUNT 1; explorer and derived reach 3 and 3.00; upload refuses",
-    'twin_padded_decimal': TWINS_SAID + ". Seen: '3.00' -> LIST reaches 3.00, COUNT 1; ONE, explorer and derived reach 3 and 3.00; the action is taken on 3; upload refuses",
-    'twin_third_spelling': TWINS_SAID + ". Seen: '3.0' -> ONE and action reach 3; explorer and derived reach 3 and 3.00; LIST (), COUNT 0; upload refuses",
-}
+# --- known disagreements -------------------------------------------------------------------------------------------------------------------------------------
+# case -> what was seen. Filled from the matrix this test prints with ONTOPOC_KEY_MATRIX=1. None are left: every surface resolves a supplied key as
+# workspace_store.rows_with_key does (a number in its plain form, the text trimmed, case and inner spaces kept), and the key check compares keys the same way.
+# Fixed on codex/one-key-fixes (from main 09a097f7):
+#   NUMBER FORM   LIST, COUNT, GRAPH, the relation check and a derived statistic over the relation matched the text as written, and ONE matched the plain form
+#                 only when the stored text was plain (7.0 found 7, 1.5 did not find 1.50); the other surfaces matched the plain form. Now: the workspace bundle's
+#                 graph keys (public_ontology.workspace_key), ONE's SQL, the relation check's and the derived joins' SQL (workspace_store.key_form) all compare
+#                 the plain form.
+#   CASE, SPACES  LIST, COUNT and GRAPH folded case and runs of spaces (public_ontology.normalize_value, the public graph's matching); every other surface
+#                 kept them. Now the workspace graph keeps them too (a run's draft graph still folds them). The trailing-space cases agree because every surface
+#                 trims.
+#   TWINS         the key check confirmed a type whose key column holds 3 and 3.00, and an action asked for 3.00 was then taken on the row 3. The key check
+#                 now compares keys as they are resolved (workspace_store.check_key), so the type is refused, and when 3.00 arrives after the confirmation the
+#                 type waits for another look and every surface refuses (TWIN_REFUSALS); object_actions._find never picks one of two rows that hold a key.
+KNOWN: dict[str, str] = {}
 
 
-# What each surface answered for each KNOWN case on main, as data (printed by ONTOPOC_KEY_MATRIX=1). The case stays an expected failure while the surfaces
-# disagree; `test_seen_<case>` is an ordinary test that the split is still this one, so a known case that gets worse (an action on another row, a row from
-# outside the row rule) fails instead of hiding under "expected failure". When a fix changes a split, this row changes with it, in the same commit.
-SEEN = {
-    'int_as_decimal_text': {
-        'query ONE': (('7',),),
-        'query LIST': (),
-        'query COUNT': 0,
-        'explorer = filter': (('7',),),
-        'agent derived read': (('7',),),
-        'action submit': (('7',),),
-        'update-by-key upload': (('7',),),
-        'explorer related objects': (('7',),),
-        'query GRAPH edge': (),
-        'relation check': 0,
-        'derived statistic walk': (),
-    },
-    'decimal_trimmed': {
-        'query ONE': (),
-        'query LIST': (),
-        'query COUNT': 0,
-        'explorer = filter': (('1.50',),),
-        'agent derived read': (('1.50',),),
-        'action submit': (('1.50',),),
-        'update-by-key upload': (('1.50',),),
-        'explorer related objects': (('1.50',),),
-        'query GRAPH edge': (),
-        'relation check': 0,
-        'derived statistic walk': (),
-    },
-    'decimal_longer': {
-        'query ONE': (),
-        'query LIST': (),
-        'query COUNT': 0,
-        'explorer = filter': (('1.50',),),
-        'agent derived read': (('1.50',),),
-        'action submit': (('1.50',),),
-        'update-by-key upload': (('1.50',),),
-        'explorer related objects': (('1.50',),),
-        'query GRAPH edge': (),
-        'relation check': 0,
-        'derived statistic walk': (),
-    },
-    'decimal_as_json_float': {
-        'query ONE': (),
-        'query LIST': (),
-        'query COUNT': 0,
-        'explorer = filter': 'not asked',
-        'agent derived read': (('1.50',),),
-        'action submit': (('1.50',),),
-        'update-by-key upload': 'not asked',
-    },
-    'composite_decimal_of_plain': {
-        'query ONE': (('A', '1'),),
-        'query LIST': (),
-        'query COUNT': 0,
-        'explorer = filter': (('A', '1'),),
-        'agent derived read': (('A', '1'),),
-        'action submit': (('A', '1'),),
-        'update-by-key upload': (('A', '1'),),
-    },
-    'composite_number_forms': {
-        'query ONE': (),
-        'query LIST': (),
-        'query COUNT': 0,
-        'explorer = filter': (('10', '2.0'),),
-        'agent derived read': (('10', '2.0'),),
-        'action submit': (('10', '2.0'),),
-        'update-by-key upload': (('10', '2.0'),),
-    },
-    'text_other_case': {
-        'query ONE': (),
-        'query LIST': (('RX-A',),),
-        'query COUNT': 1,
-        'explorer = filter': (),
-        'agent derived read': (),
-        'action submit': (),
-        'update-by-key upload': (),
-        'explorer related objects': (),
-        'query GRAPH edge': (('RX-A',),),
-        'relation check': 0,
-        'derived statistic walk': (),
-    },
-    'internal_space_doubled': {
-        'query ONE': (),
-        'query LIST': (('R 7',),),
-        'query COUNT': 1,
-        'explorer = filter': (),
-        'agent derived read': (),
-        'action submit': (),
-        'update-by-key upload': (),
-        'explorer related objects': (),
-        'query GRAPH edge': (('R 7',),),
-        'relation check': 0,
-        'derived statistic walk': (),
-    },
-    'composite_other_case': {
-        'query ONE': (),
-        'query LIST': (('A', '01'),),
-        'query COUNT': 1,
-        'explorer = filter': (),
-        'agent derived read': (),
-        'action submit': (),
-        'update-by-key upload': (),
-    },
-    'twin_plain': {
-        'query ONE': (('3',),),
-        'query LIST': (('3',),),
-        'query COUNT': 1,
-        'explorer = filter': (('3',), ('3.00',)),
-        'agent derived read': (('3',), ('3.00',)),
-        'action submit': (('3',),),
-        'update-by-key upload': 'refused: the stored keys are not told apart',
-    },
-    'twin_padded_decimal': {
-        'query ONE': (('3',), ('3.00',)),
-        'query LIST': (('3.00',),),
-        'query COUNT': 1,
-        'explorer = filter': (('3',), ('3.00',)),
-        'agent derived read': (('3',), ('3.00',)),
-        'action submit': (('3',),),
-        'update-by-key upload': 'refused: the stored keys are not told apart',
-    },
-    'twin_third_spelling': {
-        'query ONE': (('3',),),
-        'query LIST': (),
-        'query COUNT': 0,
-        'explorer = filter': (('3',), ('3.00',)),
-        'agent derived read': (('3',), ('3.00',)),
-        'action submit': (('3',),),
-        'update-by-key upload': 'refused: the stored keys are not told apart',
-    },
-}
+# What each surface answered for each KNOWN case, as data (printed by ONTOPOC_KEY_MATRIX=1). A case stays an expected failure while the surfaces disagree;
+# `test_seen_<case>` is an ordinary test that the split is still this one, so a known case that gets worse (an action on another row, a row from outside the
+# row rule) fails instead of hiding under "expected failure". When a fix changes a split, this row changes with it, in the same commit.
+SEEN: dict[str, dict] = {}
+
+# What every surface says about the twins once 3.00 has arrived under the confirmed type: a refusal on each, for the reason given (disagreement() reads any
+# refusal as the same verdict, so the reasons are held here).
+TWIN_REFUSED = {'query ONE': 'refused 200 refused', 'query LIST': 'refused 200 refused', 'query COUNT': 'refused 200 refused',
+                'explorer = filter': 'refused: drawn grey, the type is not confirmed', 'agent derived read': 'refused 409', 'action submit': 'refused 409',
+                'update-by-key upload': 'refused: the stored keys are not told apart'}
+TWIN_REFUSALS = {name: TWIN_REFUSED for name in ('twin_plain', 'twin_padded_decimal', 'twin_third_spelling')}
 
 # Cases where nothing may be reached: every surface that is asked must answer with no row, not only the same answer (a leak all surfaces share would agree).
 MUST_BE_EMPTY = {'outside_row_rule', 'absent', 'composite_absent', 'fullwidth_digit', 'fullwidth_letters', 'zero_padded_not_stored', 'zero_padded_of_plain',
@@ -290,7 +150,8 @@ class Matrix(SigningTestCase):
     def world(self, base):
         team = self.people(base, 'ann', 'bob', 'dana')
         ann, bob, admin = team['ann'], team['bob'], team['admin']
-        files = [csv_part(f'{name}.csv', rows) for name, rows in ROWS.items()] + [csv_part('readings.csv', READINGS)]
+        first = {**ROWS, 'twins': [r for r in TWINS if r['id'] != TWIN_LATE]}
+        files = [csv_part(f'{name}.csv', rows) for name, rows in first.items()] + [csv_part('readings.csv', READINGS)]
         status, body = ann.post('/api/workspace/datasets/upload', {'files': files})
         self.assertEqual(status, 200, body)
         for name in [*ROWS, 'readings']:
@@ -327,6 +188,8 @@ class Matrix(SigningTestCase):
         self.assertEqual(status, 200, body)
         dana_id = next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == 'dana')
         status, body = admin.post('/api/workspace/row-rules', {'type': 'parts', 'rules': [{'column': 'team', 'value': 'west', 'user_ids': [dana_id]}]})
+        self.assertEqual(status, 200, body)
+        status, body = ann.post('/api/workspace/datasets/upload', {'files': [{**csv_part('twins.csv', TWINS), 'target': 'twins', 'mode': 'overwrite'}]})   # 3.00 arrives
         self.assertEqual(status, 200, body)
         return team
 
@@ -366,6 +229,8 @@ class Matrix(SigningTestCase):
         status, body = ctx['dana'].post('/api/workspace/explore/table', {'query': {'type': kind, 'filters': filters}})
         if status != 200:
             return f'refused {status}'
+        if not body['standing']['confirmed']:
+            return 'refused: drawn grey, the type is not confirmed'   # the explorer shows the rows of a type waiting for another look, and says it stands on nothing
         at = [[c['column'] for c in body['columns']].index(c) for c in KEYS[kind]]
         return tuple(sorted(tuple(r[i] for i in at) for r in body['rows']))
 
@@ -472,14 +337,16 @@ class Matrix(SigningTestCase):
 
 
 def disagreement(verdicts: dict) -> str | None:
-    """None when every surface that was asked gives the same verdict (a count agrees with a list of that many), else the verdicts side by side."""
-    asked = {s: v for s, v in verdicts.items() if v != NOT_ASKED}
+    """None when every surface that was asked gives the same verdict (a count agrees with a list of that many; a refusal agrees with a refusal, whatever its
+    words), else the verdicts side by side."""
+    shown = {s: v for s, v in verdicts.items() if v != NOT_ASKED}
+    asked = {s: 'refused' if isinstance(v, str) and v.startswith('refused') else v for s, v in shown.items()}
     full = {s: v for s, v in asked.items() if not isinstance(v, int)}
     counts = {s: v for s, v in asked.items() if isinstance(v, int)}
     sizes = {len(v) if isinstance(v, tuple) else v for v in full.values()} | set(counts.values())
     if len(set(full.values())) <= 1 and len(sizes) <= 1:
         return None
-    return '; '.join(f'{s}: {v!r}' for s, v in asked.items())
+    return '; '.join(f'{s}: {v!r}' for s, v in shown.items())
 
 
 class OneKeyResolver(Matrix):
@@ -509,6 +376,54 @@ class OneKeyResolver(Matrix):
                 conn.close()
         for name, rows in {**ROWS, 'readings': READINGS}.items():
             self.assertEqual([{c: r[c] for c in rows[0]} for r in stored[name]], [{c: v.strip() for c, v in r.items()} for r in rows], name)
+
+    def test_the_relation_check_counts_the_readings_the_resolver_matches(self):
+        """The counts a person confirms the relation on (rows, matched, unmatched), not only the sample of unmatched rows the matrix reads: a reading counts as
+        matched when rows_with_key finds its part, as the stored text says (the reader trims it). Compared as text, 7.0, 1.5 and 1.500 would miss too."""
+        stored = [r['part'].strip() for r in READINGS]
+        unmatched = sum(1 for part in stored if not workspace_store.rows_with_key(PARTS, ['id'], {'id': part}))
+        self.assertLess(unmatched, sum(1 for part in stored if part not in {p['id'] for p in PARTS}))   # the case would not tell the two apart otherwise
+        with self.service(gateway=None) as (base, out):
+            self.world(base)
+            conn = self.db(out)
+            try:
+                content = {'english_name': 'measures', 'name': 'measures', 'from': 'readings', 'to': 'parts', 'cardinality': 'many_to_one', 'from_column': 'part', 'to_column': 'id'}
+                numbers = object_relations.check_relation(conn, content, record=False)['numbers']
+            finally:
+                conn.close()
+        self.assertEqual({k: numbers[k] for k in ('rows', 'matched', 'unmatched')}, {'rows': len(READINGS), 'matched': len(READINGS) - unmatched, 'unmatched': unmatched})
+
+    def test_twins_are_refused_on_every_surface(self):
+        for name, said in TWIN_REFUSALS.items():
+            self.assertEqual(self.matrix()[name], said, name)
+
+    def test_a_key_column_holding_one_number_twice_is_refused(self):
+        """3 and 3.00 differ as text and are one key to every surface: the type is refused when it is proposed, and the refusal names both spellings."""
+        with self.service(gateway=None) as (base, out):
+            ann = self.people(base, 'ann')['ann']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('twins.csv', TWINS)]})[0], 200)
+            status, body = ann.post('/api/workspace/types', {'english_name': 'twins', 'name': 'twins', 'dataset': 'twins', 'key': ['id'],
+                                                             'properties': [{'column': c} for c in TWINS[0]]})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body['key_check']['repeated'], [{'key': ['3'], 'rows': 2, 'spellings': ['3', '3.00']}])
+        self.assertIn('3、3.00', body['error'])
+
+    def test_an_action_never_lands_on_another_row_than_the_one_named(self):
+        """_find, under every action write (submit, approval, undo), when two rows of the current version hold the key: no row is chosen."""
+        from ontology_poc_generator import object_actions
+        from ontology_poc_generator.object_types import TypeRefused
+        conn = workspace_store.open_workspace(':memory:')
+        try:
+            dataset = workspace_store.import_records(conn, 'twins', TWINS, 'test', 'sha', 'ann')
+            content = {'key': ['id']}
+            for spelled in ('3', '3.00', '3.0', 3):
+                with self.assertRaises(TypeRefused) as caught:
+                    object_actions._find(conn, content, dataset, {'id': spelled})
+                self.assertEqual(caught.exception.status, 409)
+                self.assertIsNone(object_actions._find(conn, content, dataset, {'id': spelled}, ambiguous_as_missing=True))
+            self.assertEqual(object_actions._find(conn, content, dataset, {'id': 'T-1'})['note'], 'note02x')
+        finally:
+            conn.close()
 
     def test_known_disagreements_name_cases_of_the_table(self):
         self.assertLessEqual(set(KNOWN), set(CASE))
@@ -547,7 +462,7 @@ def load_tests(loader, standard, pattern):
 
 
 # --- every function that matches keys is accounted for -----------------------------------------------------------------------------------------------------
-PRIMITIVES = {'_canonical', '_key_of', 'merge_by_key', 'normalize_value', 'matches_name', 'name_key'}
+PRIMITIVES = {'_canonical', '_key_of', 'merge_by_key', 'rows_with_key', 'key_form', 'key_matcher', 'workspace_key', 'normalize_value', 'matches_name', 'name_key'}
 # 'surface: <names of the table>' for a function a surface of the table runs through; anything else says why the function resolves no supplied object key, or
 # that it does and is not run through the table (those start with 'NOT COVERED').
 QUERY = 'surface: query LIST, query COUNT, query GRAPH edge'
@@ -563,9 +478,17 @@ RESOLVER_SITES: dict[str, str] = {
     'workspace_store._key_of': 'surface: update-by-key upload, action submit',
     'workspace_store.merge_by_key': 'surface: update-by-key upload',
     'workspace_store.plan_upload': 'surface: update-by-key upload',
+    'workspace_store.check_key': 'the key check a type is confirmed against: GROUP BY key_form, as rows_with_key compares (the twin cases)',
+    'object_relations._check_relation': 'surface: relation check',
+    'object_relations._unmatched_sample': 'surface: relation check',
+    'derived_properties._tables': 'surface: derived statistic walk',
+    'public_ontology._build_graph': QUERY,
+    'public_ontology.workspace_key': QUERY,
+    'public_ontology.key_matcher': QUERY,
+    'workspace_store.rows_with_key': 'surface: action submit',
+    'workspace_store.keys_made_one': 'a pipeline output: are the keys it checked still apart in the text a dataset keeps; no key is supplied to it',
     'ontology_questions._matcher': QUERY,
     'ontology_questions.run_query': QUERY,
-    'public_ontology._identities': QUERY,
     'public_ontology._kept': QUERY,
     'row_rules.keeps': 'the row rule every surface applies (the outside_row_rule case): matches a rule value to a column, not a supplied key',
     'object_actions.decide': 'NOT COVERED: finds the object of a kept action record again at approval; needs written records',
@@ -593,7 +516,7 @@ SQL_SITES: dict[str, str] = {
     'relation_checks._side_numbers': 'surface: relation check',   # object_relations.check_relation counts through it
     'object_relations._unmatched_sample': 'surface: relation check',
     'workspace_questions._lookup': 'surface: query ONE',
-    'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY on the stored text): it is why the TWINS rows pass',
+    'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY key_form)',
 }
 KEY_TOOLS: dict[str, str] = {
     'read_derived_property': 'surface: agent derived read',

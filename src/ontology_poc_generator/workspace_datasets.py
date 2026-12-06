@@ -266,7 +266,7 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
         except ValueError as exc:
             raise ValueError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
         taken[name] = label   # only a write that will happen takes the name
-        jobs.append({'file': label, 'plan': plan})
+        jobs.append({'file': label, 'plan': plan, **({'read_changes': source['read_changes']} if source.get('read_changes') else {})})
     return jobs
 
 
@@ -290,7 +290,8 @@ def _outcome(job: dict, done: dict) -> dict:
     dataset = done['dataset']
     return {'file': job['file'], 'name': job['plan']['name'], 'mode': done['mode'], 'version': dataset['version'], 'rows': dataset['rows_stored'],
             'created_version': done['created'], 'reused': done['reused'], 'same_as': done['changes'].get('same_as'), 'changes': done['changes'],
-            'key_check': done.get('key_check') and {k: done['key_check'][k] for k in ('status', 'columns', 'rows_checked', 'violations', 'null_key_rows', 'samples')}}
+            'key_check': done.get('key_check') and {k: done['key_check'][k] for k in ('status', 'columns', 'rows_checked', 'violations', 'null_key_rows', 'samples')},
+            **({'read_changes': job['read_changes']} if job.get('read_changes') else {})}
 
 
 def upload(conn, parts: list, who: str | None, user: dict | None = None) -> list[dict]:

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import json
 import re
 
-from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, linked, normalize_proposal, normalize_value, resolve
+from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, key_matcher, linked, normalize_proposal, normalize_value, resolve
 from ontology_poc_generator.repeated_keys import data_error_uses
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.code_meanings import codes_for_label, exclusion_text, shown, shown_codes
@@ -369,10 +369,13 @@ def _matcher(types: dict, bundle: dict, graph: dict):
         tests = {'more_than': lambda x, b: x > b, 'at_least': lambda x, b: x >= b, 'less_than': lambda x, b: x < b, 'at_most': lambda x, b: x <= b}
         return any(all(tests[k](x, b) for k, b in bound.items()) for x in read)
 
+    key_value = key_matcher(bundle)
+
     def has(inst, cond):
         if 'range' in cond:
             return in_range(inst, cond)
-        return bool({normalize_value(c) for c in cond.get('codes', [cond['equals']])} & {normalize_value(v) for v in values(inst, cond['field'])})
+        normalize = key_value if (inst[0], cond['field']) in identity else normalize_value   # a key as the graph matched it; other values as before
+        return bool({normalize(c) for c in cond.get('codes', [cond['equals']])} & {normalize(v) for v in values(inst, cond['field'])})
     return values, has, unreadable
 
 

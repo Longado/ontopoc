@@ -33,11 +33,24 @@ def _cell(value) -> str | None:
 
 
 def _headers(row) -> list[str]:
-    names, seen = [], {}
-    for i, cell in enumerate(row, start=1):
-        name = _cell(cell) or f'列{i}'
-        seen[name.lower()] = seen.get(name.lower(), 0) + 1   # names that differ only in case are one name to the workspace store
-        names.append(name if seen[name.lower()] == 1 else f'{name}_{seen[name.lower()]}')
+    labels = [_cell(cell) for cell in row]
+    owners = {}
+    for i, label in enumerate(labels, start=1):
+        if label is not None:
+            owners.setdefault(label.lower(), i)   # reserve the first spelling, even if a generated name would appear earlier
+    names = []
+    next_suffix = {}
+    for i, label in enumerate(labels, start=1):
+        name = label or f'列{i}'
+        key = name.lower()
+        if owners.get(key, i) != i:
+            suffix = next_suffix.get(key, 2)
+            while f'{key}_{suffix}' in owners:
+                suffix += 1
+            next_suffix[key] = suffix + 1
+            name = f'{name}_{suffix}'
+        owners[name.lower()] = i
+        names.append(name)
     return names
 
 
@@ -49,7 +62,7 @@ def _records(all_rows: list[list]) -> tuple[list[dict], dict]:
     """Rows to records. Title lines above the real header (fewer filled cells than half the widest row) are skipped
     so exports that start with a report title still read their real header. The second value says what was read:
     'rows_read' (rows in the file apart from the header), 'dropped_rows' by reason ('blank', 'title') and the
-    text of the 'skipped_rows' title lines."""
+    text of the 'skipped_rows' title lines; and, when the reading changed what the file wrote (read_changes), 'read_changes'."""
     rows = [r for r in all_rows if _width(r) > 0]
     if not rows:
         return [], {}
@@ -64,8 +77,37 @@ def _records(all_rows: list[list]) -> tuple[list[dict], dict]:
     header = _headers([header_row[i] if i < len(header_row) else None for i in keep])
     records = [{name: _cell(row[i]) if i < len(row) else None for i, name in zip(keep, header)} for row in data]
     dropped = {'blank': len(all_rows) - len(rows), 'title': len(skipped)}
+    changes = read_changes([header_row[i] if i < len(header_row) else None for i in keep], header, [[row[i] if i < len(row) else None for i in keep] for row in data])
     return records, {'rows_read': len(all_rows) - 1, **({'dropped_rows': {k: n for k, n in dropped.items() if n}} if any(dropped.values()) else {}),
-                     **({'skipped_rows': skipped} if skipped else {})}
+                     **({'skipped_rows': skipped} if skipped else {}), **({'read_changes': changes} if changes else {})}
+
+
+def read_changes(labels: list, names: list[str], cells: list[list]) -> dict:
+    """What reading a table changed of what the file wrote, so the person is told instead of finding out later: 'renamed_headers' (a header taken by another
+    column of the same name, read as name_N: [{'written', 'stored'}]), 'trimmed_headers' and 'trimmed_cells' (spaces at the ends are taken off: the headers
+    [{'written', 'stored'}], and {column: how many cells}), and 'trimmed_together' (a column in which two values the file wrote apart are one value once
+    trimmed, K1 and 'K1 ': [{'column', 'stored', 'written': [the spellings]}], the first of each column). Empty when nothing changed."""
+    out: dict = {}
+    for label, name in zip(labels, names):
+        written = None if label is None else str(label)
+        if _cell(label) is not None and _cell(label) != name:
+            out.setdefault('renamed_headers', []).append({'written': _cell(label), 'stored': name})
+        if isinstance(label, str) and label.strip() and label != label.strip():
+            out.setdefault('trimmed_headers', []).append({'written': written, 'stored': label.strip()})
+    for at, name in enumerate(names):
+        texts = [c for c in (row[at] for row in cells) if isinstance(c, str) and c.strip()]
+        trimmed = sum(1 for c in texts if c != c.strip())
+        if not trimmed:
+            continue
+        out.setdefault('trimmed_cells', {})[name] = trimmed
+        spellings: dict[str, list[str]] = {}
+        for c in texts:
+            if c not in spellings.setdefault(c.strip(), []):
+                spellings[c.strip()].append(c)
+        together = next((v for v, ways in spellings.items() if len(ways) > 1), None)
+        if together is not None:
+            out.setdefault('trimmed_together', []).append({'column': name, 'stored': together, 'written': spellings[together]})
+    return out
 
 
 def _decode(data: bytes) -> str:

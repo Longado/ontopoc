@@ -31,6 +31,7 @@ the objects it cannot compute a value for are not as many as when it was confirm
 from __future__ import annotations
 
 from contextlib import contextmanager
+import itertools
 import json
 import re
 
@@ -50,7 +51,7 @@ from ontology_poc_generator.pipelines import PipelineRunError, deadline
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, NUMBER_TYPES, _aggregate_sql, _q, aggregation_options
 from ontology_poc_generator.row_rules import positions, restriction, types_on_dataset_of
 from ontology_poc_generator.type_access import reads_hidden
-from ontology_poc_generator.workspace_store import REPEAT_SAFE, current_dataset, dataset_records, fan_pipelines, fan_refusal, not_measured, not_measured_refusal, shown_pipeline
+from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, dataset_records, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
 from ontology_poc_generator.lang import tr
 
 KINDS = WordMap({'function': ('函数', 'Function'), 'statistic': ('统计', 'Statistic')})
@@ -214,10 +215,14 @@ def _output_type(fn: str, column_type: str | None) -> str:
 
 # --- reading rows through the rows a person may see -----------------------------------------------------------------------------------------------------
 
+_KEY_TABLES = itertools.count()   # names of the temporary key tables: two _tables blocks can be open at once (_outside)
+
+
 @contextmanager
 def _tables(conn, chain: dict, user: dict | None):
     """{English name: (quoted table, the column that names a row)} for every type of the chain: the dataset's own table, or for a type a row rule limits this person on a
-    temporary copy of the rows they may read that keeps each row's number in the original table (_src). The copies are dropped when the block ends."""
+    temporary copy of the rows they may read that keeps each row's number in the original table (_src); and ('hop', i): a temporary table of the i-th hop's far
+    end, (r: its row, k: its key_form), that _joins goes through. The copies are dropped when the block ends."""
     made, tables = [], {}
     try:
         for english, t in chain['types'].items():
@@ -231,6 +236,13 @@ def _tables(conn, chain: dict, user: dict | None):
             conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS _src, * FROM {_q(t["dataset"]["table_name"])} WHERE rowid IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY rowid')
             made.append(name)
             tables[english] = (name, '_src')
+        form = key_form(conn)
+        for i, h in enumerate(chain['hops'], 1):   # each hop's far end by its key as every workspace surface resolves it (7.0 is 7), indexed: rows times log rows
+            name = f'dpk_{next(_KEY_TABLES)}'
+            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS r, {form}({_q(h["to_column"])}) AS k FROM {tables[h["to_type"]][0]} WHERE {_q(h["to_column"])} <> \'\'')
+            made.append(name)
+            conn.execute(f'CREATE INDEX temp.{name}_k ON {name}(k)')
+            tables[('hop', i)] = name
         yield tables
     finally:
         for name in made:
@@ -337,7 +349,8 @@ def _outside_the_rows(content: dict, chain: dict, body: dict, outside: set[int])
 def _joins(chain: dict, tables: dict) -> str:
     parts = [f'{tables[chain["owner"]][0]} t0']
     for i, h in enumerate(chain['hops'], 1):
-        parts.append(f"JOIN {tables[h['to_type']][0]} t{i} ON t{i}.{_q(h['to_column'])} = t{i - 1}.{_q(h['from_column'])} AND t{i - 1}.{_q(h['from_column'])} <> ''")
+        parts.append(f"JOIN {tables[('hop', i)]} k{i} ON k{i}.k = {KEY_FORM}(t{i - 1}.{_q(h['from_column'])}) AND t{i - 1}.{_q(h['from_column'])} <> '' "
+                     f"JOIN {tables[h['to_type']][0]} t{i} ON t{i}.rowid = k{i}.r")
     return ' '.join(parts)
 
 
@@ -402,9 +415,9 @@ def _orphans(conn, chain: dict, tables: dict) -> list[dict]:
         many_end, one_end = ((h['to_type'], h['to_column']), (h['from_type'], h['from_column'])) if h['toward'] == 'many' else ((h['from_type'], h['from_column']), (h['to_type'], h['to_column']))
         (m_type, m_col), (o_type, o_col) = many_end, one_end
         m_table, o_table = tables[m_type][0], tables[o_type][0]
-        lost = conn.execute(f"SELECT {_q(m_col)}, COUNT(*) FROM {m_table} WHERE {_q(m_col)} <> '' AND {_q(m_col)} NOT IN (SELECT {_q(o_col)} FROM {o_table} WHERE {_q(o_col)} <> '') "
-                            f'GROUP BY {_q(m_col)} ORDER BY 2 DESC, 1 LIMIT {EXAMPLES}').fetchall()
-        rows = conn.execute(f"SELECT COUNT(*) FROM {m_table} WHERE {_q(m_col)} <> '' AND {_q(m_col)} NOT IN (SELECT {_q(o_col)} FROM {o_table} WHERE {_q(o_col)} <> '')").fetchone()[0]
+        missing = f"{_q(m_col)} <> '' AND {KEY_FORM}({_q(m_col)}) NOT IN (SELECT {KEY_FORM}({_q(o_col)}) FROM {o_table} WHERE {_q(o_col)} <> '')"   # as _joins matches
+        lost = conn.execute(f'SELECT {_q(m_col)}, COUNT(*) FROM {m_table} WHERE {missing} GROUP BY {_q(m_col)} ORDER BY 2 DESC, 1 LIMIT {EXAMPLES}').fetchall()
+        rows = conn.execute(f'SELECT COUNT(*) FROM {m_table} WHERE {missing}').fetchone()[0]
         if rows:
             out.append({'many': chain['types'][m_type]['name'], 'one': chain['types'][o_type]['name'], 'rows': rows, 'keys': [k for k, _ in lost]})
     return out

@@ -416,6 +416,19 @@ def normalize_value(value) -> str | None:
     return text or None
 
 
+def workspace_key():
+    """A key of confirmed workspace objects as every workspace surface resolves it (workspace_store.rows_with_key): a number in its plain form, the text
+    trimmed, case and inner spaces kept, None for a blank. The public graph's own matching (normalize_value) folds case and spaces; a bundle with
+    'exact_keys' uses this."""
+    from ontology_poc_generator.workspace_store import _canonical   # imported here: the workspace store reads drafts with this module
+    return lambda value: None if value in (None, '') else _canonical(value) or None
+
+
+def key_matcher(bundle: dict):
+    """How a bundle's object keys are matched: workspace_key() for the workspace's confirmed objects ('exact_keys'), normalize_value for a run's draft."""
+    return workspace_key() if bundle.get('exact_keys') else normalize_value
+
+
 def _conditions(pop: dict) -> list[dict]:
     where = pop.get('where')
     return [] if where is None else [where] if isinstance(where, dict) else list(where)
@@ -426,7 +439,7 @@ def _kept(holder: dict, conditions: list[dict], strip: bool) -> bool:
                == normalize_value(c['equals']) for c in conditions)
 
 
-def _identities(record: dict, pop: dict) -> list[tuple]:
+def _identities(record: dict, pop: dict, key_value=normalize_value) -> list[tuple]:
     ident = pop['identity']
     keys = sorted(ident)
     heads = {path.split('[].')[0] for path in ident.values() if '[].' in path}
@@ -443,7 +456,7 @@ def _identities(record: dict, pop: dict) -> list[tuple]:
         rows = [{k: record.get(ident[k]) for k in keys}]
     out = []
     for row in rows:
-        values = {k: normalize_value(v) for k, v in row.items()}
+        values = {k: key_value(v) for k, v in row.items()}
         if any(v is None for v in values.values()):
             continue
         if pop['transform'] == 'split_comma':
@@ -473,6 +486,7 @@ def _build_graph(proposal: dict, bundle: dict, left_out: dict) -> dict:
     """The graph with the rows in `left_out` ((type, table, row) -> row kept instead) not describing that type."""
     p = normalize_proposal(proposal)
     aliases = _alias_map(proposal)
+    key_value = key_matcher(bundle)
     aliased = set()
     sources_of = defaultdict(set)
     records_of = defaultdict(list)
@@ -485,7 +499,7 @@ def _build_graph(proposal: dict, bundle: dict, left_out: dict) -> dict:
                 if (t['key'], src, index) in left_out:
                     continue
                 found = []
-                for ident in _identities(record, pop):
+                for ident in _identities(record, pop, key_value):
                     if pop['transform'] == 'colon_hierarchy':
                         ((k, v),) = ident
                         parts = [s.strip() for s in v.split(':') if s.strip()]
@@ -521,7 +535,7 @@ def _build_graph(proposal: dict, bundle: dict, left_out: dict) -> dict:
                     ends[end] = by_type.get(r[end], [])
                     continue
                 ends[end] = []
-                for ident, inst in bound_instances(r, end, record, aliases):
+                for ident, inst in bound_instances(r, end, record, aliases, key_value):
                     if inst in sources_of:
                         ends[end].append(inst)
                     else:
@@ -539,11 +553,11 @@ def _build_graph(proposal: dict, bundle: dict, left_out: dict) -> dict:
             'missing_references': missing_references}
 
 
-def bound_instances(r: dict, end: str, record: dict, aliases: dict) -> list[tuple]:
+def bound_instances(r: dict, end: str, record: dict, aliases: dict, key_value=normalize_value) -> list[tuple]:
     """(identity as the row writes it, the object it names) for one end of a relation with an explicit binding; a value
     a person mapped names the object it was mapped to. The object may not exist: build_graph keeps those as missing."""
     out = []
-    for ident in _identities(record, {'identity': r[f'{end}_identity'], 'transform': 'none'}):
+    for ident in _identities(record, {'identity': r[f'{end}_identity'], 'transform': 'none'}, key_value):
         target = aliases.get((r[end], r['source'], ident[0][1])) if len(ident) == 1 else None
         out.append((ident, (r[end], ((ident[0][0], target),)) if target else (r[end], ident)))
     return out
