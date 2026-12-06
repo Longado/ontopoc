@@ -2162,6 +2162,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if not isinstance(payload, dict):
                 raise ValueError(tr('请求必须是 JSON 对象', 'The request must be a JSON object'))
             self.payload = payload
+            if model_text.ENABLED:   # tests only: what a person typed is theirs from here on (model_text.py)
+                model_text.typed(payload)
             return payload
 
         def do_POST(self):

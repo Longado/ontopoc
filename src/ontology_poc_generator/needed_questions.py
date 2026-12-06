@@ -47,6 +47,7 @@ import threading
 import traceback
 import uuid
 
+from ontology_poc_generator import model_text
 from ontology_poc_generator.accounts import transaction, two_person
 from ontology_poc_generator.checked_numbers import ANSWERED, answer_number
 from ontology_poc_generator.lang import tr
@@ -795,6 +796,8 @@ def _finish(conn, user: dict | None, run_id: int, calls: int, model, stopped, ju
     look goes back for a person (unless it was changed meanwhile)."""
     with transaction(conn):
         for qid, (row, result) in judged.items():
+            if model_text.ENABLED:   # tests only: a run's result is read again on the list (model_text.py)
+                model_text.check('record', 'needed_result', result)
             kept = conn.execute('INSERT INTO needed_result(run_id, question_id, question, outcome, result_json) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM needed_question WHERE id = ?)',
                                 (run_id, qid, row['question'], result['outcome'], json.dumps(result, ensure_ascii=False), qid)).rowcount
             if not kept:   # it went from the list while the run went

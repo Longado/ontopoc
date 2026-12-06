@@ -626,6 +626,7 @@ class QuestionTests(SigningTestCase):
             self.assertEqual(body['last_7_days'], {'asked': 2, 'answered': 0, 'refused': 2, 'unanswered': 0})
             self.assertEqual(body['previous_7_days'], {'asked': 1, 'answered': 1, 'refused': 0, 'unanswered': 0})
 
+    @known_leak('D1')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_the_tally_is_for_builders_and_admins_and_a_question_that_could_not_be_worked_out_is_counted_apart(self):
         gap = {'reasoning': '没有这样的数据', 'status': 'ontology_gap', 'query': None, 'definitions_used': []}
         with self.service(gateway=AskModel(gap)) as (base, out):

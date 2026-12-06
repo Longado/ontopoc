@@ -19,8 +19,11 @@ GIVEN = '这是一句发给模型的原话，它只是照着抄回来'
 
 
 class Gateway:
+    def __init__(self, reply=None):
+        self.reply = reply or {'reasoning': SAID, 'echo': GIVEN}
+
     def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
-        return ModelCompletion(provider='fake', model='fake', content=json.dumps({'reasoning': SAID, 'echo': GIVEN}, ensure_ascii=False))
+        return ModelCompletion(provider='fake', model='fake', content=json.dumps(self.reply, ensure_ascii=False))
 
 
 @unittest.skipUnless(model_text._MODE == '1', 'the check raises only under tests (ONTOPOC_MODEL_TEXT_CHECK=1)')
@@ -104,6 +107,32 @@ class ModelTextCheckTests(unittest.TestCase):
             model_text.check('http', 'POST /api/workspace/ask', {'reason': SAID})   # the route is allowed some keys, not this one
         with self.assertRaises(model_text.ModelTextLeak):
             model_text.check('record', 'notice', {'text': SAID})
+
+    def test_a_sentence_cut_rejoined_or_partly_copied_is_still_caught(self):
+        long = '订单表里没有按周分组需要的字段，所以这个问题现在回答不了。另外金额要按含税算。'
+        ask_model(Gateway(reply={'reasoning': long}), 'question_writer', 'v0', 'system', {'asked': '每周的订单'})
+        for shown in ('订单表里没有按周分组需要的字段，所以这个问题', long[:15], '原因：' + long.replace('。', ' ')[:30], '订单表里没有按周分组需要的字段 ， 所以'):
+            with self.subTest(shown=shown), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('record', 'notice', {'text': shown})
+        model_text.check('record', 'notice', {'text': '订单表里没有'})   # shorter than a run: not the model's sentence
+
+    def test_forwarding_to_the_next_model_call_keeps_the_mark_and_only_a_person_typing_takes_it_off(self):
+        ask_model(Gateway(), 'question_writer', 'v1', 'system', {'ontology': {'relations': [{'meaning': SAID}]}})   # the product sends it on
+        with self.assertRaises(model_text.ModelTextLeak):
+            model_text.check('record', 'notice', {'text': SAID})
+        model_text.typed({'question': f'为什么{SAID}？', 'spec': {'note': GIVEN}})
+        model_text.check('record', 'notice', {'text': SAID})   # a person typed it: theirs too
+
+    def test_a_label_clears_only_the_keys_it_names(self):
+        model_text.check('http', 'POST /api/fake/echo', {'reason': SAID, 'reason_from_model': True, 'steps': [{'text': SAID}]})
+        model_text.check('http', 'POST /api/fake/echo', {'said': SAID, 'quotes_model': True})
+        model_text.check('http', 'POST /api/fake/echo', {'ask': SAID, 'facts': [SAID], 'from_model': True})
+        for payload in ({'reason': 'x', 'reason_from_model': True, 'answer': {'text': SAID}},
+                        {'reason_from_model': True, 'refusal': {'said': SAID}},
+                        {'quotes_model': True, 'draft': {'note': SAID}},
+                        {'from_model': True, 'target': {'ask': SAID}}):
+            with self.subTest(payload=payload), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('http', 'POST /api/fake/echo', payload)
 
     def test_every_allowance_says_why(self):
         for exit, where, key, reason in model_text.ALLOWED:

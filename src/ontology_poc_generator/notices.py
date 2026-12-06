@@ -184,7 +184,7 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
         if not _visible(conn, type_row, person) or reads_hidden(conn, action_row['element_id'], person, content) or (limit is not None and not keeps(row, limit)):
             continue
         if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
-            model_text.check('record', 'notice', {'text': text})
+            model_text.check('record', 'notice/approved', {'text': text})
         conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, ?, ?)', (person['id'], now_text(), content['name'], record_id, text))
         told += 1
     return told
@@ -320,7 +320,7 @@ def tell_moved(conn, moved: list[str]) -> int:
             others = sum(1 for other in rows if other is not row and sees(other, person))
             text = kept_in_both(lambda: _moved_text(conn, row, others))
             if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
-                model_text.check('record', 'notice', {'text': text})
+                model_text.check('record', 'notice/moved', {'text': text})
             conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, NULL, ?)', (person['id'], now_text(), row['element_id'], text))
             told.add(person['id'])
     return len(told)

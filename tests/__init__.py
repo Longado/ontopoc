@@ -30,10 +30,11 @@ def _checked_run(self, result=None):
     """Fail a test if model text reached an exit, even when the product's own broad except (a 500 reply, a background
     job) swallowed the raise. A test starts with only what its class's setUpClass marked: a sentence one test's fake
     wrote is not held against a person who types the same words in the next."""
-    model_text.reset(_class_marks.get(type(self), ()))
+    model_text.reset(_class_marks.get(type(self)))
     before = len(model_text.LEAKS)
     known = getattr(getattr(self, self._testMethodName, None), '__model_text_known__', ())
     model_text.TOLERATED[:] = known
+    del model_text.SEEN_ALLOWED[:]
     del model_text.TOLERATED_SEEN[:]
     try:
         outcome = _run(self, result)
@@ -72,6 +73,29 @@ def _fresh_class(self, test, result):
     return _class_setup(self, test, result)
 
 
+def _checked_tool(name, fn):
+    """An MCP tool function checked at its own boundary: tests that call mcp_server.ask(...) directly pass the exit too."""
+    def tool(service, arguments):
+        model_text.typed(arguments)
+        result = fn(service, arguments)
+        model_text.check('mcp', name, result)
+        return result
+    tool.__name__, tool.__doc__, tool.__wrapped__ = fn.__name__, fn.__doc__, fn
+    return tool
+
+
+def _check_tools():
+    from ontology_poc_generator import mcp_server
+    for t in mcp_server.TOOLS:
+        fn = t['fn']
+        if hasattr(fn, '__wrapped__'):
+            continue
+        t['fn'] = _checked_tool(t['name'], fn)
+        if getattr(mcp_server, fn.__name__, None) is fn:
+            setattr(mcp_server, fn.__name__, t['fn'])
+
+
 if model_text.ENABLED:
+    _check_tools()
     unittest.TestCase.run = _checked_run
     unittest.suite.TestSuite._handleClassSetUp = _fresh_class
