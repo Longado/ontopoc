@@ -9,6 +9,7 @@ column is unique. An exact round trip, not "close".
                     on the input, and the same question is asked of the rows the output dataset holds
 
 Not done here: the confirmation of a definition (a type, a relation, a view) re-read against its check; Excel uploads; update-by-key uploads.
+A control case (its name says so) must be accepted and published: a control that is refused fails, it does not pass by checking nothing.
 
 Disagreements found on main are real defects: each is in KNOWN with what was seen and is an expected failure. No product code is changed here."""
 import base64
@@ -43,12 +44,30 @@ KNOWN: dict[str, str] = {
     'output:tiny_decimals': "LOSS: cast 0.00000000001 and 0.00000000002; the run succeeded saying no repeated keys; stored ['0.0', '0.0'] (review of 2026-11-29, High, open)",
     'output:eleven_places': "LOSS: cast 1.00000000001 and 1.00000000002; the run succeeded saying no repeated keys; stored ['1.0', '1.0']",
     'output:trailing_zero': "RESPELLED: cast 2.0 and 3.5; stored ['2', '3.5']",
-    'upload:header_suffix_taken': "LOSS: sent id, result, result, result_2 (four columns); stored id, result, result_2 (three): one column's cells are gone "
-                                  '(review of 2026-11-29, fixed on codex/review-20261129, not merged here)',
+    'upload:header_suffix_taken': "LOSS on main: sent id, result, result, result_2 (four columns); stored id, result, result_2 (three): one column's cells are gone "
+                                  '(review of 2026-11-29). On codex/review-20261129 (not merged here) the cells are kept but the second header is respelled '
+                                  'result -> result_3, which is still not an exact round trip: the case stays KNOWN and becomes RESPELLED',
     'upload:keys_differ_by_a_space': "LOSS: sent the keys 'K1' and 'K1 ' (two keys); stored 'K1' twice: a key that was unique in the file repeats in the dataset",
     'upload:cell_with_inner_spaces': "RESPELLED: sent ' padded '; stored 'padded' (inner spaces are kept)",
     'upload:header_with_spaces': "RESPELLED: sent the header ' amount '; stored 'amount'",
     'upload:headers_differ_by_case': "RESPELLED: sent the headers Amount and amount; stored Amount and amount_2",
+}
+
+
+# What was stored for each KNOWN case on main, as data: (columns, rows) for an upload, (the run's verdict on the keys, the stored keys) for an output. The case
+# stays an expected failure while the round trip is not exact; `test_seen_<kind>_<case>` is an ordinary test that the difference is still this one, so a known
+# case that changes (other stored values, a refusal) fails instead of hiding under "expected failure".
+# WHEN codex/review-20261129 LANDS: KNOWN and SEEN['upload:header_suffix_taken'] change (LOSS -> RESPELLED, stored id, result, result_3, result_2: seen on a
+# scratch merge by the review of this branch, not on main); nothing else here is known to change.
+SEEN = {
+    'output:tiny_decimals': ({'duplicate_keys': None, 'empty_keys': 0}, ['0.0', '0.0']),
+    'output:eleven_places': ({'duplicate_keys': None, 'empty_keys': 0}, ['1.0', '1.0']),
+    'output:trailing_zero': ({'duplicate_keys': None, 'empty_keys': 0}, ['2', '3.5']),
+    'upload:header_suffix_taken': (['id', 'result', 'result_2'], [['K1', 'a', 'c'], ['K2', 'd', 'f']]),   # the second column's b and e are gone
+    'upload:keys_differ_by_a_space': (['id', 'amount'], [['K1', '10'], ['K1', '20']]),
+    'upload:cell_with_inner_spaces': (['id', 'label'], [['K1', 'a  b'], ['K2', 'padded']]),
+    'upload:header_with_spaces': (['id', 'amount'], [['K1', '10'], ['K2', '20']]),
+    'upload:headers_differ_by_case': (['id', 'Amount', 'amount_2'], [['K1', '10', '11'], ['K2', '20', '21']]),
 }
 
 
@@ -67,21 +86,31 @@ class VerifyAfterWrite(PipelineServerTests):
         self.assertEqual(status, 200, dataset)
         return dataset['preview']['columns'], [['' if v is None else str(v) for v in row] for row in dataset['preview']['rows']]
 
-    def check_upload(self, case):
+    def observe_upload(self, case):
+        """What the service holds after the upload: (columns, rows), or None when the upload was refused and nothing was stored."""
         headers, rows, key = next((h, r, k) for name, h, r, k in UPLOADS if name == case)
         with self.service(gateway=None) as (base, out):
             ann = self.people(base, 'ann')['ann']
             status, body = ann.post('/api/workspace/datasets/upload', {'files': [csv_text_part(case, headers, rows)]})
             if status != 200:
-                return   # refused before anything was stored: nothing to disagree with
-            columns, kept = self.stored(ann, case)
+                self.assertNotIn('control', case, f'{case}: a control was refused: {status} {body}')   # a control that is refused has checked nothing
+                return None
+            return self.stored(ann, case)
+
+    def check_upload(self, case):
+        headers, rows, key = next((h, r, k) for name, h, r, k in UPLOADS if name == case)
+        got = self.observe_upload(case)
+        if got is None:
+            return   # refused before anything was stored: nothing to disagree with
+        columns, kept = got
         said = f'{case}: sent {headers} {rows}, stored {columns} {kept}'
         self.assertEqual(columns, headers, said)
         self.assertEqual(kept, rows, said)
         at = headers.index(key)
         self.assertEqual(unique(r[at] for r in kept), unique(r[at] for r in rows), said)
 
-    def check_output(self, case):
+    def observe_output(self, case):
+        """(the run's verdict on the keys, the keys the output dataset holds), or None when the run failed and published nothing."""
         values = next(v for name, v in OUTPUTS if name == case)
         spec = {'steps': [{'id': 'source', 'type': 'input', 'dataset': 'decimal_input'},
                           {'id': 'cast', 'type': 'transform', 'from': 'source', 'operators': [{'op': 'cast', 'column': 'raw', 'to': 'decimal', 'as': 'decimal_key'}]},
@@ -96,17 +125,32 @@ class VerifyAfterWrite(PipelineServerTests):
             self.assertEqual(status, 200, body)
             status, run = ann.post(PIPELINES + '/run', {'id': 'published'})
             if status != 200 or run.get('status') != 'success':
+                self.assertNotIn('control', case, f'{case}: a control run failed: {status} {run.get("status")} {run.get("error")}')
                 self.assertNotEqual(ann.get('/api/workspace/datasets/published')[0], 200, 'a failed run published a version')
-                return   # the run failed and published nothing: a refusal is a verdict the stored data cannot contradict
+                return None
             checked = next(node['output'] for node in run['nodes'] if node['id'] == 'out')
             columns, kept = self.stored(ann, 'published')
         at = columns.index('decimal_key')
-        published = [r[at] for r in kept]
-        said = f'{case}: cast {values}, the run said {({k: checked.get(k) for k in ("duplicate_keys", "empty_keys")})}, stored {published}'
+        return {k: checked.get(k) for k in ('duplicate_keys', 'empty_keys')}, [r[at] for r in kept]
+
+    def check_output(self, case):
+        values = next(v for name, v in OUTPUTS if name == case)
+        got = self.observe_output(case)
+        if got is None:
+            return   # the run failed and published nothing: a refusal is a verdict the stored data cannot contradict
+        checked, published = got
+        said = f'{case}: cast {values}, the run said {checked}, stored {published}'
         self.assertEqual(len(published), len(values), said)
         self.assertEqual(unique(published), not checked.get('duplicate_keys'), said)   # the run's verdict on the keys holds for the keys that were stored
         self.assertEqual(sorted(Decimal(v) for v in published), sorted(Decimal(v) for v in values), said)   # every number is the number that was checked
         self.assertEqual(sorted(published), sorted(values), said)   # and is written as it was
+
+    def check_seen(self, kind, case):
+        self.assertEqual(getattr(self, f'observe_{kind}')(case), SEEN[f'{kind}:{case}'], f'{kind}:{case}: the known difference is not the one recorded in SEEN')
+
+    def test_seen_and_known_name_the_same_cases(self):
+        self.assertEqual(set(SEEN), set(KNOWN))
+        self.assertLessEqual(set(KNOWN), {f'upload:{c[0]}' for c in UPLOADS} | {f'output:{c[0]}' for c in OUTPUTS})
 
 
 def _test(kind, case):
@@ -116,6 +160,15 @@ def _test(kind, case):
     return unittest.expectedFailure(test) if f'{kind}:{case}' in KNOWN else test
 
 
+def _seen(kind, case):
+    def test(self):
+        self.check_seen(kind, case)
+    test.__name__ = f'test_seen_{kind}_{case}'
+    return test
+
+
+for _known in KNOWN:
+    setattr(VerifyAfterWrite, 'test_seen_{}_{}'.format(*_known.split(':')), _seen(*_known.split(':')))
 for _case, *_ in UPLOADS:
     setattr(VerifyAfterWrite, f'test_upload_{_case}', _test('upload', _case))
 for _case, _ in OUTPUTS:
@@ -123,7 +176,7 @@ for _case, _ in OUTPUTS:
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(VerifyAfterWrite(name) for name in sorted(vars(VerifyAfterWrite)) if name.startswith(('test_upload_', 'test_output_')))   # not the inherited pipeline tests
+    return unittest.TestSuite(VerifyAfterWrite(name) for name in sorted(vars(VerifyAfterWrite)) if name.startswith(('test_upload_', 'test_output_', 'test_seen_')))   # not the inherited pipeline tests
 
 
 if __name__ == '__main__':

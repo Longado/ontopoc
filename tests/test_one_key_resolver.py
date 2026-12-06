@@ -5,8 +5,8 @@ Each surface below is asked the same question for every case of the table, as th
 
   objects by key      ONE, LIST and COUNT of OntoPoc Query; the explorer's "=" filter on the key; the agent's read of a derived property for one object
                       (the MCP tool read_derived_property); an action submitted on a key; an update-by-key upload (planned, not written)
-  relation walks      the key is the text a row of another table carries: the explorer's "go to the related objects", the GRAPH of OntoPoc Query, and the
-                      relation check a person confirms against
+  relation walks      the key is the text a row of another table carries: the explorer's "go to the related objects", the GRAPH of OntoPoc Query, the
+                      relation check a person confirms against, and a confirmed derived statistic over the relation (read as the agent reads it)
 
 The verdict of a surface on a case is the stored keys it reached (COUNT, and the relation check, can only say how many). The test asserts every surface gives
 the same verdict: the same row, or the same refusal. It does not say which spelling policy is right, only that there is one.
@@ -93,7 +93,7 @@ CASES = [
 ]
 CASE = {name: (kind, key) for name, kind, key in CASES}
 WALKED = [name for name, kind, key in CASES if kind == 'parts' and isinstance(key['id'], str)]   # a relation walk reads text from a file: no JSON types
-READINGS = [{'id': f'r{i:02d}', 'part': CASE[name][1]['id']} for i, name in enumerate(WALKED, 1)]
+READINGS = [{'id': f'r{i:02d}', 'part': CASE[name][1]['id'], 'w': str(2 ** (i - 1))} for i, name in enumerate(WALKED, 1)]   # w: one bit a reading, so a sum says which readings are in it
 READING_OF = {name: r['id'] for name, r in zip(WALKED, READINGS)}
 
 NOT_ASKED = 'not asked'   # the surface cannot be handed this case at all (said where it is returned)
@@ -102,14 +102,22 @@ NOT_ASKED = 'not asked'   # the surface cannot be handed this case at all (said 
 # case -> what was seen. Filled from the matrix this test prints with ONTOPOC_KEY_MATRIX=1.
 # Three families:
 #   NUMBER FORM   the explorer, the agent's derived read, an action, an update-by-key upload and the explorer's relation walk match a number in its plain form
-#                 (workspace_store._canonical: 7.0 is 7, 1.5 is 1.50). LIST, COUNT, GRAPH and the relation check match the text as written. ONE matches the plain
+#                 (workspace_store._canonical: 7.0 is 7, 1.5 is 1.50). LIST, COUNT, GRAPH, the relation check and a derived statistic over the relation
+#                 (so the agent's confirmed number for part 7 leaves out a reading the explorer shows under it) match the text as written. ONE matches the plain
 #                 form only when the stored text is already plain: its SQL looks for the given text or its plain form, so 7.0 finds 7 and 1.5 does not find 1.50.
 #   CASE, SPACES  LIST, COUNT and GRAPH fold case and runs of spaces (public_ontology.normalize_value, the public graph's matching); every other surface keeps
-#                 them. The review of 2026-11-29 found this; its fix is on codex/review-20261129 and is not merged here.
+#                 them. The review of 2026-11-29 found this; codex/review-20261129 changes it and is not merged here (see WHEN THAT BRANCH LANDS below).
+#
+# WHEN codex/review-20261129 LANDS (seen on a scratch merge by the review of this branch, not on main), these entries must change in the same commit:
+#   - text_other_case, internal_space_doubled, composite_other_case leave KNOWN and SEEN (they become unexpected successes);
+#   - trailing_space_number, trailing_space_text, leading_space_text, composite_trailing_space enter KNOWN and SEEN as a new family (LIST and COUNT match the
+#     text exactly, the other surfaces trim): on main they agree only because the public graph's folding happens to equal the others' trimming;
+#   - RESOLVER_SITES loses answer_checks._left_in, answer_checks.column_values, ontology_questions._matcher, public_ontology._identities (no primitive call left);
+#   - every SEEN row whose LIST, COUNT or GRAPH verdict that branch changes is printed again with ONTOPOC_KEY_MATRIX=1.
 #   TWINS         the key check confirms a type whose key column holds 3 and 3.00 (they differ as text). After that: the explorer and the derived read answer
 #                 any spelling with both rows; ONE answers 3.00 with both rows and 3 with one; an action asked for 3.00 is taken on the row 3 (the first row
 #                 whose plain form matches); an update-by-key upload refuses the dataset; LIST and COUNT answer with the one row spelled as asked.
-NUMBER_FORM = 'NUMBER FORM: explorer, derived read, action, upload and the explorer walk match the plain number; LIST, COUNT, GRAPH and the relation check match the text; ONE only when the stored text is plain'
+NUMBER_FORM = 'NUMBER FORM: explorer, derived read, action, upload and the explorer walk match the plain number; LIST, COUNT, GRAPH, the relation check and a derived statistic over the relation match the text; ONE only when the stored text is plain'
 CASE_SPACES = 'CASE, SPACES: LIST, COUNT and GRAPH fold case and runs of spaces (the public graph matching); every other surface is exact'
 TWINS_SAID = 'TWINS: stored 3 and 3.00 pass the key check, then the surfaces answer with one row, two rows, the other row, or a refusal'
 KNOWN: dict[str, str] = {
@@ -126,6 +134,145 @@ KNOWN: dict[str, str] = {
     'twin_padded_decimal': TWINS_SAID + ". Seen: '3.00' -> LIST reaches 3.00, COUNT 1; ONE, explorer and derived reach 3 and 3.00; the action is taken on 3; upload refuses",
     'twin_third_spelling': TWINS_SAID + ". Seen: '3.0' -> ONE and action reach 3; explorer and derived reach 3 and 3.00; LIST (), COUNT 0; upload refuses",
 }
+
+
+# What each surface answered for each KNOWN case on main, as data (printed by ONTOPOC_KEY_MATRIX=1). The case stays an expected failure while the surfaces
+# disagree; `test_seen_<case>` is an ordinary test that the split is still this one, so a known case that gets worse (an action on another row, a row from
+# outside the row rule) fails instead of hiding under "expected failure". When a fix changes a split, this row changes with it, in the same commit.
+SEEN = {
+    'int_as_decimal_text': {
+        'query ONE': (('7',),),
+        'query LIST': (),
+        'query COUNT': 0,
+        'explorer = filter': (('7',),),
+        'agent derived read': (('7',),),
+        'action submit': (('7',),),
+        'update-by-key upload': (('7',),),
+        'explorer related objects': (('7',),),
+        'query GRAPH edge': (),
+        'relation check': 0,
+        'derived statistic walk': (),
+    },
+    'decimal_trimmed': {
+        'query ONE': (),
+        'query LIST': (),
+        'query COUNT': 0,
+        'explorer = filter': (('1.50',),),
+        'agent derived read': (('1.50',),),
+        'action submit': (('1.50',),),
+        'update-by-key upload': (('1.50',),),
+        'explorer related objects': (('1.50',),),
+        'query GRAPH edge': (),
+        'relation check': 0,
+        'derived statistic walk': (),
+    },
+    'decimal_longer': {
+        'query ONE': (),
+        'query LIST': (),
+        'query COUNT': 0,
+        'explorer = filter': (('1.50',),),
+        'agent derived read': (('1.50',),),
+        'action submit': (('1.50',),),
+        'update-by-key upload': (('1.50',),),
+        'explorer related objects': (('1.50',),),
+        'query GRAPH edge': (),
+        'relation check': 0,
+        'derived statistic walk': (),
+    },
+    'decimal_as_json_float': {
+        'query ONE': (),
+        'query LIST': (),
+        'query COUNT': 0,
+        'explorer = filter': 'not asked',
+        'agent derived read': (('1.50',),),
+        'action submit': (('1.50',),),
+        'update-by-key upload': 'not asked',
+    },
+    'composite_decimal_of_plain': {
+        'query ONE': (('A', '1'),),
+        'query LIST': (),
+        'query COUNT': 0,
+        'explorer = filter': (('A', '1'),),
+        'agent derived read': (('A', '1'),),
+        'action submit': (('A', '1'),),
+        'update-by-key upload': (('A', '1'),),
+    },
+    'composite_number_forms': {
+        'query ONE': (),
+        'query LIST': (),
+        'query COUNT': 0,
+        'explorer = filter': (('10', '2.0'),),
+        'agent derived read': (('10', '2.0'),),
+        'action submit': (('10', '2.0'),),
+        'update-by-key upload': (('10', '2.0'),),
+    },
+    'text_other_case': {
+        'query ONE': (),
+        'query LIST': (('RX-A',),),
+        'query COUNT': 1,
+        'explorer = filter': (),
+        'agent derived read': (),
+        'action submit': (),
+        'update-by-key upload': (),
+        'explorer related objects': (),
+        'query GRAPH edge': (('RX-A',),),
+        'relation check': 0,
+        'derived statistic walk': (),
+    },
+    'internal_space_doubled': {
+        'query ONE': (),
+        'query LIST': (('R 7',),),
+        'query COUNT': 1,
+        'explorer = filter': (),
+        'agent derived read': (),
+        'action submit': (),
+        'update-by-key upload': (),
+        'explorer related objects': (),
+        'query GRAPH edge': (('R 7',),),
+        'relation check': 0,
+        'derived statistic walk': (),
+    },
+    'composite_other_case': {
+        'query ONE': (),
+        'query LIST': (('A', '01'),),
+        'query COUNT': 1,
+        'explorer = filter': (),
+        'agent derived read': (),
+        'action submit': (),
+        'update-by-key upload': (),
+    },
+    'twin_plain': {
+        'query ONE': (('3',),),
+        'query LIST': (('3',),),
+        'query COUNT': 1,
+        'explorer = filter': (('3',), ('3.00',)),
+        'agent derived read': (('3',), ('3.00',)),
+        'action submit': (('3',),),
+        'update-by-key upload': 'refused: the stored keys are not told apart',
+    },
+    'twin_padded_decimal': {
+        'query ONE': (('3',), ('3.00',)),
+        'query LIST': (('3.00',),),
+        'query COUNT': 1,
+        'explorer = filter': (('3',), ('3.00',)),
+        'agent derived read': (('3',), ('3.00',)),
+        'action submit': (('3',),),
+        'update-by-key upload': 'refused: the stored keys are not told apart',
+    },
+    'twin_third_spelling': {
+        'query ONE': (('3',),),
+        'query LIST': (),
+        'query COUNT': 0,
+        'explorer = filter': (('3',), ('3.00',)),
+        'agent derived read': (('3',), ('3.00',)),
+        'action submit': (('3',),),
+        'update-by-key upload': 'refused: the stored keys are not told apart',
+    },
+}
+
+# Cases where nothing may be reached: every surface that is asked must answer with no row, not only the same answer (a leak all surfaces share would agree).
+MUST_BE_EMPTY = {'outside_row_rule', 'absent', 'composite_absent', 'fullwidth_digit', 'fullwidth_letters', 'zero_padded_not_stored', 'zero_padded_of_plain',
+                 'composite_more_padding'}
 
 
 def typed(key: dict) -> bool:
@@ -171,6 +318,12 @@ class Matrix(SigningTestCase):
         self.assertEqual(status, 200, body)
         detail = bob.get('/api/workspace/relations/measures')[1]
         status, body = bob.post('/api/workspace/queue/confirm', {'element': 'relation:measures', 'version': detail['version'], 'seen': detail['check']['signature']})
+        self.assertEqual(status, 200, body)
+        weight = {'type': 'parts', 'english_name': 'reading_bits', 'name': 'sum of reading w', 'kind': 'statistic', 'path': ['measures'], 'measure': {'column': 'w'}, 'fn': 'sum'}
+        status, body = ann.post('/api/workspace/types/derived', weight)
+        self.assertEqual(status, 200, body)
+        line = next(d for d in bob.get('/api/workspace/types/parts/derived')[1]['derived'] if d['id'] == 'reading_bits')
+        status, body = bob.post('/api/workspace/types/derived/confirm', {'type': 'parts', 'english_name': 'reading_bits', 'version': line['version'], 'seen': line['seen']})
         self.assertEqual(status, 200, body)
         dana_id = next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == 'dana')
         status, body = admin.post('/api/workspace/row-rules', {'type': 'parts', 'rules': [{'column': 'team', 'value': 'west', 'user_ids': [dana_id]}]})
@@ -288,7 +441,17 @@ class Matrix(SigningTestCase):
             ctx['missing'] = {str(row[0]) for row in check['unmatched_rows']['rows']}
         return 0 if READING_OF[case] in ctx['missing'] else 1
 
-    WALK_SURFACES = {'explorer related objects': walk_explorer, 'query GRAPH edge': walk_graph, 'relation check': walk_check}
+    def walk_statistic(self, ctx, case):
+        """A confirmed statistic of parts over the relation (the sum of the readings' w, one bit each), read as the agent reads it: the parts whose sum holds this reading."""
+        if 'bits' not in ctx:
+            status, body = ctx['dana'].post('/api/workspace/agent/derived', {'type': 'parts', 'name': 'reading_bits'})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['pages'], 1, body)
+            ctx['bits'] = {o['key']['id']: int(float(o['value'] or 0)) for o in body['objects']}
+        bit = int(next(r['w'] for r in READINGS if r['id'] == READING_OF[case]))
+        return tuple(sorted((part,) for part, total in ctx['bits'].items() if total & bit))
+
+    WALK_SURFACES = {'explorer related objects': walk_explorer, 'query GRAPH edge': walk_graph, 'relation check': walk_check, 'derived statistic walk': walk_statistic}
 
     # --- the matrix, worked out once ---------------------------------------------------------------------------------------------------------------------------
 
@@ -325,7 +488,12 @@ class OneKeyResolver(Matrix):
     def check_case(self, name):
         verdicts = self.matrix()[name]
         self.assertGreaterEqual(len([v for v in verdicts.values() if v != NOT_ASKED]), 5, verdicts)
+        if name in MUST_BE_EMPTY:
+            self.assertEqual({s: v for s, v in verdicts.items() if v not in ((), 0, NOT_ASKED)}, {}, f'{name} {CASE[name][1]!r}: a surface reached a row')
         self.assertIsNone(disagreement(verdicts), f'{name} {CASE[name][1]!r}: the surfaces disagree: {disagreement(verdicts)}')
+
+    def check_seen(self, name):
+        self.assertEqual(self.matrix()[name], SEEN[name], f'{name}: the known disagreement is not the one recorded in SEEN')
 
     def test_the_fixture_is_stored_as_written(self):
         """The cases mean what they say only when the stored keys, and the keys the readings carry, are the text of the fixture. The one change is the
@@ -344,6 +512,9 @@ class OneKeyResolver(Matrix):
 
     def test_known_disagreements_name_cases_of_the_table(self):
         self.assertLessEqual(set(KNOWN), set(CASE))
+        self.assertEqual(set(SEEN), set(KNOWN))
+        self.assertEqual(MUST_BE_EMPTY & set(KNOWN), set())
+        self.assertLessEqual(MUST_BE_EMPTY, set(CASE))
 
 
 def _case_test(name):
@@ -354,8 +525,18 @@ def _case_test(name):
     return unittest.expectedFailure(test) if name in KNOWN else test
 
 
+def _seen_test(name):
+    def test(self):
+        self.check_seen(name)
+    test.__name__ = f'test_seen_{name}'
+    test.__doc__ = f'{name}: the known disagreement is still the recorded one'
+    return test
+
+
 for _name in CASE:
     setattr(OneKeyResolver, f'test_case_{_name}', _case_test(_name))
+for _name in KNOWN:
+    setattr(OneKeyResolver, f'test_seen_{_name}', _seen_test(_name))
 
 
 def load_tests(loader, standard, pattern):
@@ -407,6 +588,8 @@ RESOLVER_SITES: dict[str, str] = {
 }
 # Functions that compare keys in SQL they write themselves: the scan above cannot find these, so a new one of this kind is not caught.
 SQL_SITES: dict[str, str] = {
+    'derived_properties._joins': 'surface: derived statistic walk',   # JOIN ... ON to_column = from_column, the text as stored
+    'derived_properties._orphans': 'surface: derived statistic walk',
     'relation_checks._side_numbers': 'surface: relation check',   # object_relations.check_relation counts through it
     'object_relations._unmatched_sample': 'surface: relation check',
     'workspace_questions._lookup': 'surface: query ONE',
@@ -469,7 +652,13 @@ if os.environ.get('ONTOPOC_KEY_MATRIX'):   # prints the whole matrix, to fill KN
                 print(('DISAGREE ' if disagreement(verdicts) else 'agree    ') + name, CASE[name][1])
                 for s, v in verdicts.items():
                     print(f'      {s:28} {v!r}')
-            print(sorted(primitive_callers()))
+            print('SEEN = {')
+            for name in KNOWN:
+                print(f'    {name!r}: {{')
+                for surface, verdict in self.matrix()[name].items():
+                    print(f'        {surface!r}: {verdict!r},')
+                print('    },')
+            print('}')
 
     def load_tests(loader, standard, pattern):   # noqa: F811
         return loader.loadTestsFromTestCase(Dump)
