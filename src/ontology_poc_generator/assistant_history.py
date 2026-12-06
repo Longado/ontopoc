@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import json
 import re
 
+from ontology_poc_generator import model_text
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TYPE_PREFIX, VIEW_PREFIX, element_row, type_id
 from ontology_poc_generator.row_rules import restriction
@@ -110,6 +111,8 @@ def record(conn, user: dict | None, mode, message, scope, card, outcome=None) ->
     if len(json.dumps(kept, ensure_ascii=False)) > MAX_CARD:
         kept = {'truncated': True}
     named = _named(scope, kept)
+    if model_text.ENABLED:   # tests only: a kept turn is read again later (model_text.py)
+        model_text.check('record', 'assistant_turn', {'message': message, 'card': kept, 'outcome': _clean_outcome(outcome) if outcome else None})
     cursor = conn.execute('INSERT INTO assistant_turn(user_id, mode, message, scope_json, at, card_json, named_json, outcome_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                           (user['id'] if user else None, mode, message.strip()[:MAX_MESSAGE], json.dumps(scope, ensure_ascii=False), _now(), json.dumps(kept, ensure_ascii=False),
                            json.dumps(named, ensure_ascii=False), json.dumps(_clean_outcome(outcome), ensure_ascii=False) if outcome else None))
@@ -130,6 +133,8 @@ def mark(conn, user: dict | None, turn_id: int, outcome) -> dict:
     """What happened to the card next: applied, saved as <name>, or not applied. Only the person's own turn; the last word stays."""
     _own(conn, user, turn_id)
     where, args = _mine(user)
+    if model_text.ENABLED:   # tests only: the kept turn is read again later (model_text.py)
+        model_text.check('record', 'assistant_turn', {'outcome': _clean_outcome(outcome)})
     conn.execute(f'UPDATE assistant_turn SET outcome_json = ? WHERE id = ? AND {where}', (json.dumps(_clean_outcome(outcome), ensure_ascii=False), turn_id, *args))
     return {'id': turn_id}
 

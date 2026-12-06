@@ -103,6 +103,20 @@ class ProtocolTests(unittest.TestCase):
         self.assertIs(mcp_server._question({**base, 'reason_from_model': False})['reason_from_model'], False)
         self.assertNotIn('reason_from_model', mcp_server._question(base))   # absent: the reason is the code's own
 
+    def test_ask_passes_on_that_a_refusal_reason_is_the_models_and_says_what_that_means(self):
+        class Service:
+            def __init__(self, body):
+                self.body = body
+
+            def request(self, path, payload=None):
+                return self.body
+        refused = {'id': 1, 'question': 'q', 'status': 'query_limit', 'reason': 'r', 'refusal': {'kind': 'not_in_scope'}}
+        self.assertIs(mcp_server.ask(Service({**refused, 'reason_from_model': True}), {'question': 'q'})['reason_from_model'], True)
+        self.assertNotIn('reason_from_model', mcp_server.ask(Service(refused), {'question': 'q'}))   # absent: the reason is the code's own
+        self.assertIs(mcp_server.ask(Service({**refused, 'quotes_model': True}), {'question': 'q'})['quotes_model'], True)
+        for label in ('reason_from_model', 'quotes_model'):   # the handshake of the read entry says what each means (the ask description is pinned to main's)
+            self.assertIn(label, mcp_server.READ_INSTRUCTIONS)
+
     def test_the_handshake_says_what_to_ask_about_an_item_that_was_asked_again_without_its_condition(self):
         text = handle(rpc('initialize', {'protocolVersion': '2025-06-18'}), None)['result']['instructions']
         entry = next(e for e in text.split('\n- ') if 'requeried' in e)   # one entry of the manual, which may run over several lines

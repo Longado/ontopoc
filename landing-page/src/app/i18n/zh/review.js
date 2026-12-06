@@ -165,6 +165,7 @@ export default {
   "summary.states.needs_look": "需要再看",
   "summary.states.rejected": "被退回",
   "summary.checks": "确认时的检查：通过 {passed}、没通过 {failed}、出错 {error}",
+  "summary.checksHidden": "你受行规则限制：确认时的检查是在全部行上做的，这里不显示它们的结果数",
   "summary.rows": "已确认的类型读了 {covered} / {total} 行（{datasets_covered} / {datasets} 个数据集）",
   "summary.rowsHidden": "你受行规则或列的限制，这里不显示全部数据的行数",
   "summary.needs": "需要再看：{list}",

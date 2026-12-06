@@ -165,6 +165,7 @@ export default {
   "summary.states.needs_look": "needs review",
   "summary.states.rejected": "sent back",
   "summary.checks": "Checks at confirmation: {passed} passed, {failed} failed, {error} errors",
+  "summary.checksHidden": "A row rule applies to you, and the checks at confirmation ran on every row, so their counts are not shown",
   "summary.rows": "Confirmed types read {covered} of {total} rows ({datasets_covered} of {datasets} datasets)",
   "summary.rowsHidden": "A row rule or column limit applies to you, so row counts of all the data are not shown",
   "summary.needs": "Needs review: {list}",

@@ -1,6 +1,8 @@
-"""A draft and its refusals when no passage goes to the model are exactly what codex/oag-action-drafts 08b4d96e gives (ops/cards/doc-answers.md, "Ruling
-after the merge's acceptance", item 3). The golden file is recorded from 08b4d96e's code with ONTOPOC_RECORD_GOLDEN=1, in a scratch worktree of that commit
-(it has no documents); here every case is asked again with no document, and with a confirmed document whose words the questions do not share."""
+"""A draft and its refusals when no passage goes to the model are the same with a confirmed document nobody's question matches as with none (ops/cards/
+doc-answers.md, "Ruling after the merge's acceptance", item 3). The golden file was first recorded from codex/oag-action-drafts 08b4d96e's code; since the
+fix of check D-1's defect D2 a refusal that quotes what the model wrote says so (quotes_model on the answer, the refusal and the failed step), and so does
+an accepted draft (on the answer and its Result step), which that commit does not, so the file is recorded from this code with ONTOPOC_RECORD_GOLDEN=1: the words are 08b4d96e's, the labels are added. Here every case is
+asked with no document, and again with a confirmed document whose words the questions do not share."""
 import base64
 import hashlib
 import json
@@ -76,9 +78,6 @@ class AsOnTheDraftsBranch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if RECORD:
-            from importlib.util import find_spec
-            if find_spec('ontology_poc_generator.document_answers') is not None:
-                raise unittest.SkipTest('the record is made on 08b4d96e only')
             GOLDEN.write_text(json.dumps(walk(False), ensure_ascii=False, indent=1, sort_keys=True) + '\n', encoding='utf-8')
         cls.then = json.loads(GOLDEN.read_text(encoding='utf-8'))
 

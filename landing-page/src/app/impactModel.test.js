@@ -89,6 +89,10 @@ test("the workspace summary: definitions by state, checks, rows covered, who con
   assert.equal(view.checks, "确认时的检查：通过 2、没通过 0、出错 0");
   assert.equal(view.needs, "需要再看：定义改了 1");
   assert.equal(summaryView({ ...summary, rows: null }).rows, "你受行规则或列的限制，这里不显示全部数据的行数");
+  assert.equal(summaryView({ ...summary, checks: null }).checks, "你受行规则限制：确认时的检查是在全部行上做的，这里不显示它们的结果数");   // not "passed 0, failed 0"
+  setLocale("en");
+  assert.equal(summaryView({ ...summary, checks: null }).checks, "A row rule applies to you, and the checks at confirmation ran on every row, so their counts are not shown");
+  setLocale("zh");
   const md = summaryMarkdown(summary);
   assert.match(md, /^## 工作区回执\n/);
   assert.match(md, /\| 对象类型「Order」 \| Demo builder \| .* \| orders 第 1 版 \|/);
