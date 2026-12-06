@@ -509,15 +509,16 @@ def _record(conn, record_id, user: dict | None) -> dict:
 
 def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missing: bool = False) -> dict | None:
     """The row of the dataset with this key (matched in its plain form: workspace_store.rows_with_key), or None. When more than one row holds the key (3 and
-    3.00, in a version written after the key check passed) no row is chosen: TypeRefused (409) naming the spellings, so an action never lands on a row other
-    than the one named. `ambiguous_as_missing`: None instead, for a page that only shows a record."""
+    3.00, in a version written after the key check passed) no row is chosen: TypeRefused (409), so an action never lands on a row other than the one named.
+    The refusal names neither the rows nor how many: it can come before the check of whether this person may read them (the type's own key check says
+    which keys repeat, to whoever may see it). `ambiguous_as_missing`: None instead, for a page that only shows a record."""
     found = rows_with_key(dataset_records(conn, dataset), type_content['key'], key)
     if len(found) > 1:
         if ambiguous_as_missing:
             return None
-        spelled = [' + '.join(str(r[c]) for c in type_content['key']) for r in found]
-        raise TypeRefused(tr(f'主键“{" + ".join(str(key[c]) for c in type_content["key"])}”对上了 {len(found)} 行（写成 {"、".join(spelled)}），分不清是哪一个对象，没有动任何一行：先处理数据里的重复',
-                             f'The key "{" + ".join(str(key[c]) for c in type_content["key"])}" matches {len(found)} rows (written {" and ".join(spelled)}), so which object is meant cannot be told; no row was touched. Deal with the repeat in the data first'), 409)
+        shown = ' + '.join(str(key[c]) for c in type_content['key'])
+        raise TypeRefused(tr(f'主键“{shown}”不止一行有，主键检查已经不成立，分不清是哪一个对象，没有动任何一行',
+                             f'More than one row holds the key "{shown}": the key check no longer holds, so which object is meant cannot be told, and no row was touched'), 409)
     return found[0] if found else None
 
 
