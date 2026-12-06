@@ -158,6 +158,7 @@ export default {
   "state.none": "No meanings yet",
   "line.versionOf": "{name} v{version}",
   "line.confirmed": "Confirmed by {who} on {time}, based on {versions}",
+  "line.self": " (own proposal, no second person)",
   "line.rejectedBy": "Proposed by {who}. Sent back; fix it and save again, then another builder confirms",
   "line.rejected": "Sent back; fix it and save again, then another builder confirms",
   "line.needsLookWas": "Was: {confirmed}. The data has changed since, so it needs another look",

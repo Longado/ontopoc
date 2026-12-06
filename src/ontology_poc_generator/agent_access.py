@@ -20,7 +20,7 @@ from pathlib import Path
 import zipfile
 
 from ontology_poc_generator import other_names
-from ontology_poc_generator.caliber import line_of
+from ontology_poc_generator.caliber import confirmed_words, line_of
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate
 from ontology_poc_generator.explorer import _load, _object_key, whole_page
 from ontology_poc_generator.object_types import OBJECT_PAGE, TypeRefused, _content, element_row, presented_row, type_id
@@ -45,8 +45,10 @@ REFUSAL_RULES = [
 # --- the definitions ----------------------------------------------------------------------------------------------------------------------------------
 
 def _stamp(conn, element_id: str) -> dict:
+    """Who confirmed it and on which data versions; when it was their own proposal, also 'self_confirmed': True and 'confirmed_line' (the words that say so)."""
     line = line_of(conn, element_id)
-    return {'confirmed_by': line['by'], 'confirmed_on': line['on']}
+    own = {'self_confirmed': True, 'confirmed_line': confirmed_words(line['by'], line['on'], True)} if line.get('self_confirmed') else {}
+    return {'confirmed_by': line['by'], 'confirmed_on': line['on'], **own}
 
 
 def _called(content: dict) -> dict:
@@ -116,9 +118,12 @@ SHEET_COLUMNS = ('id', 'kind', 'name', 'definition', 'confirmed_by', 'confirmed_
 
 
 def _last_confirmation(conn, element_id: str) -> dict:
-    """Who confirmed it last, when, and on which dataset versions ({name: version}); all None for one nobody ever confirmed."""
-    last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
-    return {'confirmed_by': last[0] if last else None, 'confirmed_at': last[1] if last else None, 'data_versions': json.loads(last[2]) if last and last[2] else None}
+    """Who confirmed it last, when, and on which dataset versions ({name: version}); all None for one nobody ever confirmed. When that confirmation was the
+    proposer's own (two-person confirmation off, or one person who can confirm), also 'self_confirmed': True and 'confirmed_line', the words that say so."""
+    last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
+    versions = json.loads(last[2]) if last and last[2] else None
+    own = {'self_confirmed': True, 'confirmed_line': confirmed_words(last[0], ' '.join(f'{n} v{v}' for n, v in (versions or {}).items()) or None, True)} if last and last[3] else {}
+    return {'confirmed_by': last[0] if last else None, 'confirmed_at': last[1] if last else None, 'data_versions': versions, **own}
 
 
 def _last_confirmation_of_words(conn, row: dict | None) -> dict:
@@ -194,7 +199,7 @@ def _says(conn, sc: dict, kind: str, content: dict) -> str:
 
 def standing(conn, user: dict | None, element_id: str | None = None) -> dict:
     """The gate as other tools read it, live: {'definitions': [...], 'note'}, each {'id', 'kind', 'name', 'state', 'confirmed', 'confirmed_by', 'confirmed_at', 'data_versions'}
-    (for one not confirmed, the last confirmation it had, or None) and, when it is not confirmed, 'reason' (its state in words when that is all there is; None with 'reason_hidden' for a row-limited person), 'cause_word',
+    (for one not confirmed, the last confirmation it had, or None), with 'self_confirmed': True and 'confirmed_line' when that confirmation was the proposer's own, and, when it is not confirmed, 'reason' (its state in words when that is all there is; None with 'reason_hidden' for a row-limited person), 'cause_word',
     'stale_word', 'who_can_confirm', 'proposed_by' and 'proposed_with_token' (the label of the token it was put forward with, None for a person). With `element_id`, that one entry; one this person may not see is not found, in the same words as one that does not exist."""
     entries, _ = _standing(conn, user)
     if element_id is None:

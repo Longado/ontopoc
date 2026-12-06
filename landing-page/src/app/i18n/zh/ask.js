@@ -116,6 +116,7 @@ export default {
   "basis.understood": "理解为",
   "basis.definitions": "用到的定义",
   "basis.confirmedBy": "{by} 于 {when} 确认",
+  "basis.self": "（自己提出，没有第二个人）",
   "basis.read": "读取的数据",
   "beside.title": "同一个问法，换成别的行来算：",
   "beside.all": "全部{unit}",

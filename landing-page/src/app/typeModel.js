@@ -22,7 +22,7 @@ const versionsText = (on) => joinList(Object.entries(on ?? {}).map(([name, versi
 
 /** One sentence under the title: who stands behind it, or what it is waiting for. `noun` is what the item is ("This object type", "This set of meanings"). */
 export function stateLine(item, noun) {
-  const confirmed = item.confirmed_by ? t("types.line.confirmed", { who: item.confirmed_by, time: timeText(item.confirmed_at), versions: versionsText(item.confirmed_on) }) : "";
+  const confirmed = item.confirmed_by ? t("types.line.confirmed", { who: item.confirmed_by, time: timeText(item.confirmed_at), versions: versionsText(item.confirmed_on) }) + (item.self_confirmed ? t("types.line.self") : "") : "";
   if (item.state === "confirmed") return confirmed;
   if (item.state === "rejected") return item.proposed_by ? t("types.line.rejectedBy", { who: item.proposed_by }) : t("types.line.rejected");
   if (item.state === "needs_look") return confirmed ? t(item.cause === "definition" ? "types.line.needsLookWasDefinition" : "types.line.needsLookWas", { confirmed }) : t("types.line.needsLook", { noun });

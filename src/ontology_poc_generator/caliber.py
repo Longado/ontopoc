@@ -69,24 +69,43 @@ def _kind(element_id: str) -> str:
             else 'relation' if element_id.startswith(RELATION_PREFIX) else 'type')
 
 
+def self_tag() -> str:
+    """The tag after the name of a confirmer who confirmed their own proposal (two-person confirmation off, or one person who can confirm)."""
+    return tr('（自己提出，没有第二个人）', ' (own proposal, no second person)')
+
+
+def confirmed_words(by: str, on: str | None, own: bool) -> str:
+    """'confirmed by A on orders v3', or without `on` 'confirmed by A'; with the tag when it was their own proposal."""
+    words = tr(f'{by} 确认于 {on}', f'confirmed by {by} on {on}') if on else tr(f'{by} 确认', f'confirmed by {by}')
+    return words + (self_tag() if own else '')
+
+
+def self_confirmed(conn, element_id: str) -> bool:
+    """Whether the last confirmation of this definition was its proposer's own (confirmation.self_confirmed)."""
+    last = conn.execute('SELECT self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
+    return bool(last and last[0])
+
+
 def line_of(conn, element_id: str) -> dict:
     """One definition as a line: {'id', 'kind', 'name', 'state', 'confirmed', 'text' (the definition), 'by' and 'on' (who confirmed it, on which dataset versions), 'line'
-    (the sentence a reader sees), 'reason' (why it needs a look, or what state it is in)}. A definition that is gone says so and is not confirmed."""
+    (the sentence a reader sees; it ends with self_tag() when the proposer confirmed it, and then 'self_confirmed': True is there too), 'reason' (why it needs a look, or what state it is in)}. A definition that is gone says so and is not confirmed."""
     row = presented_row(conn, element_row(conn, element_id))   # a type whose value rules are not known to hold is not confirmed to a reader
     if row is None or not row['content_json']:
         return {'id': element_id, 'kind': _kind(element_id), 'name': element_id.split(':', 1)[1], 'state': None, 'confirmed': False, 'text': '', 'by': None, 'on': None,
                 'line': tr('这条定义已经不在了', 'This definition no longer exists'), 'reason': tr('这条定义已经不在了', 'This definition no longer exists'), 'stale_word': None}
     content = _content(row)
-    last = conn.execute('SELECT confirmed_by, dataset_versions_json FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
+    last = conn.execute('SELECT confirmed_by, dataset_versions_json, self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
     by, on = (last[0], ' '.join(f'{n} v{v}' for n, v in json.loads(last[1]).items())) if last else (None, None)
     text = _text(conn, element_id, content)
     confirmed = row['state'] == 'confirmed'
     stored = _settled_since(conn, row) if row['state'] == 'needs_look' and row['reason'] and not row.get('untrusted') else row['reason']   # as the pages read it: a parent confirmed again says so
     reason = None if confirmed else (stored if row['state'] in ('needs_look', 'rejected') and stored else _state_word(row['state']))
-    sentence = (tr(f'{text}，{by} 确认于 {on}', f'{text}, confirmed by {by} on {on}') if confirmed and by and on else text if confirmed
+    own = confirmed and bool(last and last[2])   # its proposer confirmed it: said on the line, and as a field only then (a second person's line is as it was)
+    sentence = (tr(f'{text}，', f'{text}, ') + confirmed_words(by, on, own) if confirmed and by and on else text if confirmed
                 else tr(f'{text}（{reason}）', f'{text} ({reason})'))
     return {'id': element_id, 'kind': _kind(element_id), 'name': _name(conn, element_id, content), 'state': row['state'], 'confirmed': confirmed, 'text': text,
-            'by': by, 'on': on, 'line': sentence, 'reason': reason, 'stale_word': stale_word(row['cause'], row['via']) if row['state'] == 'needs_look' else None}
+            'by': by, 'on': on, 'line': sentence, 'reason': reason, 'stale_word': stale_word(row['cause'], row['via']) if row['state'] == 'needs_look' else None,
+            **({'self_confirmed': True} if own else {})}
 
 
 def lines_of(conn, element_ids: list[str]) -> list[dict]:

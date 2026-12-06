@@ -529,7 +529,7 @@ def _lean(body: dict, keys: tuple, narrow: str = 'ORDER BY 那个数 DESC LIMIT 
     formula kept, as it is part of what the number stands on), and at most AGENT_GROUPS groups, with the count of all of them and how to narrow the query."""
     out = {k: body[k] for k in keys if k in body}
     if isinstance(out.get('definitions'), list):
-        out['definitions'] = [{k: d[k] for k in ('id', 'kind', 'name', 'state', 'version', 'confirmed_by', 'says') if k in d and not (k == 'state' and d[k] == 'confirmed')}
+        out['definitions'] = [{k: d[k] for k in ('id', 'kind', 'name', 'state', 'version', 'confirmed_by', 'self_confirmed', 'confirmed_line', 'says') if k in d and not (k == 'state' and d[k] == 'confirmed')}
                               if isinstance(d, dict) else d for d in out['definitions']]
     if isinstance(out.get('beside'), dict):   # the other readings beside the number: every row or a view, its name, who confirmed it and its own number (no id, no version)
         out['beside'] = {'views': [{k: v[k] for k in ('all_rows', 'name', 'confirmed_by', 'answer', 'no_data') if k in v} for v in out['beside'].get('views', []) if isinstance(v, dict)],

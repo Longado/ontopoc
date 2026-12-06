@@ -17,6 +17,7 @@ import json
 import re
 
 from ontology_poc_generator import action_drafts, document_answers, other_names
+from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
 from ontology_poc_generator.named_views import name_views
@@ -663,7 +664,9 @@ def _used_definitions(conn, sc: dict, parts: dict, read: list[str], walked: list
     lines = []
     for element_id, row in held.items():   # the rows the question was answered from (read before the model was asked), not what is on file when it comes back
         kind, name = _kind_and_name(conn, row, sc['types'])
+        own = row['state'] == 'confirmed' and row['confirmed_by'] and self_confirmed(conn, element_id)   # its proposer confirmed it: said, and only then a field
         lines.append({'id': element_id, 'kind': kind, 'name': name, 'state': row['state'], 'version': row['version'], 'confirmed_by': row['confirmed_by'], 'confirmed_at': row['confirmed_at'],
+                      **({'self_confirmed': True, 'confirmed_line': confirmed_words(row['confirmed_by'], None, True)} if own else {}),
                       **({'type': _content(row)['type']} if kind in ('view', 'derived') else {}),   # a view's and a derived property's page is on its type
                       **({'says': describe_derived(conn, _content(row))} if kind == 'derived' else {})})
     standing = [*read, *(t for element_id in held if element_id in sc['derived'] for t in sc['derived'][element_id]['content']['types'])]   # a derived value also stands on the datasets of the types its path crosses

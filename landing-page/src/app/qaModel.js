@@ -1,4 +1,5 @@
 // The words of the Q&A page, as plain functions of what the service sends, so they can be tested without a browser.
+import { timeText } from "./format.js";
 import { t } from "./i18n/index.js";
 import { graphNote } from "./objectGraphModel.js";
 import { STATE_LABEL } from "./typeModel.js";
@@ -125,6 +126,9 @@ export const namedLines = (list) => (list ?? []).map((d, i) => (typeof d.id === 
 
 /** The line that says what a person may ask about. */
 export const scopeText = (scope) => t("ask.scope", { count: scope.types.length });
+
+/** Who confirmed a definition an answer stood on and when, with the short tag when it was their own proposal (two-person confirmation off, or one person who can confirm). */
+export const basisConfirmedText = (d) => (d.confirmed_by ? t("ask.basis.confirmedBy", { by: d.confirmed_by, when: timeText(d.confirmed_at) }) + (d.self_confirmed ? t("ask.basis.self") : "") : "");
 
 /** Why a definition cannot be used, in the words of its state: the reason when there is one, else where it stands. */
 export function standingText(d) {

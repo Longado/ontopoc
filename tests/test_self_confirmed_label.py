@@ -63,7 +63,7 @@ class SecondPersonTests(SelfConfirmedCase):
 
 
 class SelfConfirmedTests(SelfConfirmedCase):
-    def check_tagged(self, base, out, client, admin, who):
+    def check_tagged(self, base, out, client, admin, who, mcp=True):
         """Everything that names who confirmed the order type says it was their own proposal, in both languages."""
         line = self.definition_line(out, 'objtype:order')
         self.assertTrue(line['line'].endswith(f'，{who} 确认于 订单 v1{ZH_TAG}'), line['line'])
@@ -81,9 +81,10 @@ class SelfConfirmedTests(SelfConfirmedCase):
         status, english = client.get(STANDING + '?id=objtype%3Aorder', headers={'Accept-Language': 'en'})
         self.assertEqual((status, english['confirmed_line']), (200, f'confirmed by {who} on 订单 v1{EN_TAG}'))
         self.assertIs(client.get('/api/workspace/types/order')[1]['self_confirmed'], True)
+        if not mcp:   # an admin's account is not given an agent token
+            return
         # MCP: definition_standing, describe_definitions and an answer pass the field and the sentence
-        username = 'root' if who == '管理员' else who.lower()
-        token = self.token_for(admin, username)['token']
+        token = self.token_for(admin, who.lower())['token']
         replies = self.mcp(base, token, [('definition_standing', {'id': 'objtype:order'}), ('describe_definitions', {}), ('ontopoc_query', {'text': COUNT})])
         standing = self.payload(replies[10])
         self.assertEqual((standing['self_confirmed'], standing['confirmed_line']), (True, f'{who} 确认于 订单 v1{ZH_TAG}'))
@@ -108,4 +109,4 @@ class SelfConfirmedTests(SelfConfirmedCase):
             self.assertEqual(admin.post('/api/workspace/datasets/upload', {'files': TABLES})[0], 200)
             self.assertIs(admin.get('/api/settings')[1]['two_person']['active'], False)   # one person who can confirm: the rule is off by itself
             self.own_order(admin)
-            self.check_tagged(base, out, admin, admin, '管理员')
+            self.check_tagged(base, out, admin, admin, '管理员', mcp=False)
