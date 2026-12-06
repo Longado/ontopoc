@@ -4,7 +4,8 @@
   its cardinality as functional or inverse-functional, code meanings as a SKOS concept scheme per code column, and views and derived properties as annotated
   resources whose definition is text, not an axiom. Each definition carries who confirmed it, when and on which data versions, as annotations.
 - shapes.ttl: SHACL for what code already checks: a key filled with one value (and, for a key of one column, not repeated), the codes of a code column that have
-  a meaning, and a relation's cardinality.
+  a meaning, a relation's cardinality, and the type's confirmed value rules (value_rules) that SHACL Core says exactly: "not empty", number bounds, the order of
+  two dates (with each of the two checked to be a date). A rule marked report only is a warning. A conditional rule and the order of two months are left out and counted on the type's shape.
 
 Read from workspace_questions.scope as the person asking: the same confirmed set, and the same words, as describe_definitions and the standing sheet
 (agent_access). Nothing that waits, nothing that person may not see, no column kept from them: what is left out leaves no trace, so their file is the file of a
@@ -22,11 +23,14 @@ import os
 import re
 import zipfile
 
-from ontology_poc_generator.agent_access import STANDING_PATH, _last_confirmation, _says
+from decimal import Decimal
+
+from ontology_poc_generator.agent_access import STANDING_PATH, _last_confirmation, _says, readable_rules
 from ontology_poc_generator import other_names
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, _content, type_id
 from ontology_poc_generator.type_access import hidden_values
+from ontology_poc_generator.value_rules import NUMBER_TYPES, says as rule_says
 from ontology_poc_generator.workspace_questions import scope
 
 SCHEMA_PATH = '/api/workspace/agent/schema'
@@ -62,6 +66,28 @@ KEPT_FROM_MODELS = ('A column it reads is marked "don\'t send values", so its me
                     '它读的一列被设成“取值不对模型开放”，所以含义不写在这里，和定义状态表一样。')
 SEVERAL_COLUMNS_NOTE = ('核心 SHACL 写不出“几列合起来不重复”：由几列组成的主键，这里只检查每一列都填了、只有一个值，不检查组合有没有重复。',
                         'Core SHACL cannot say "no two objects share these values together": for a key of several columns, these shapes check only that each column is filled with one value, not that the combination is unique.')
+# How data must be written for the rule shapes to judge a cell as value_rules does, and what a warning is. In the file's header and in docs/STANDARDS*.md, word for word.
+RULES_NOTE = ('Value rules are written for data in which each cell is one value as it is written, without the blanks around it, typed as the ontology file says, '
+              'and an empty cell (nothing, or only blanks) is no value. A cell of a code column is the exception: it is written exactly as stored, blanks included, '
+              'because OntoPoc compares a code as stored. A rule marked report only has sh:severity sh:Warning; a broken one still makes sh:conforms false, '
+              'so read sh:resultSeverity to see which results must hold.',
+              '值规则的写法假定：数据里每个格子是一个值，照原样写、去掉两头的空白，数据类型按本体文件；空着的格子（没有值，或只有空白）不写值。'
+              '代码列的格子是例外：按存的原样写，两头的空白也留着，因为 OntoPoc 比代码时按存的原样比。'
+              '标为“只报告”的规则写成 sh:severity sh:Warning；它不满足时 sh:conforms 仍是 false，要看 sh:resultSeverity 才知道哪些结果是必须满足的。')
+# A filled number cell must be a plain number (value_rules._PLAIN): said on the value as written, since xsd:decimal also takes +5, .5 and 12.
+PLAIN_NUMBER = r'^-?[0-9]+(\.[0-9]+)?$'
+# A date or a date and time as the ontology file says to write it: no zone, no fraction of a second, no 24:00 (value_rules._day reads none of them as a date)
+DATE_TIME = r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+BOUNDS = {'gt': 'sh:minExclusive', 'ge': 'sh:minInclusive', 'lt': 'sh:maxExclusive', 'le': 'sh:maxInclusive'}
+# Why a rule is not written as a shape, in the order the reasons are listed
+LEFT_OUT = {
+    'when': ('{n} conditional ("when … is …, … must be …"): SHACL Core 2017 has no direct form for a condition',
+             '条件规则（“当……是……时，……要是……”）{n} 条：SHACL Core 2017 没有直接写条件的办法'),
+    'months': ('{n} on the order of two month columns: a month is text in these files, and SHACL would compare text, not months',
+               '两个月份列比先后的规则 {n} 条：月份在这些文件里是文字，SHACL 比的会是文字，不是月份'),
+    'codes': ('{n} on the codes of a column whose code list is not in this file',
+              '要求是写了含义的代码之一、但代码表不在这个文件里的规则 {n} 条'),
+}
 # What a real OWL tool said, and how far that goes: a run by hand on one sample, not something the tests repeat. Change it only with a new run.
 OWL_TOOL_RUN = ('Outside the test suite, ROBOT 1.9.10 (on the OWL API) was run once, by hand, on a sample of this file made from OntoPoc\'s test data by this version, '
                 'not by the test suite: the HermiT reasoner read it without error, and ROBOT\'s profile check put that sample in OWL 2 DL and OWL 2 RL, not in OWL 2 EL or QL. '
@@ -190,6 +216,42 @@ def _code(value: str, kind: str) -> str:
     return f'{literal(value)}^^xsd:integer' if kind == 'integer' else literal(value)
 
 
+def left_out_note(counts: dict[str, int]) -> tuple[str, str]:
+    """What a type's shape says about its confirmed value rules that are not written as shapes: how many of each kind, and why."""
+    kinds = [k for k in LEFT_OUT if counts.get(k)]
+    return ('Confirmed value rules of this type that are not written as shapes: ' + '; '.join(LEFT_OUT[k][0].format(n=counts[k]) for k in kinds) + '.',
+            '这个类型已确认、但没有写成 SHACL 的值规则：' + '；'.join(LEFT_OUT[k][1].format(n=counts[k]) for k in kinds) + '。')
+
+
+def _bound(number, kind: str) -> str:
+    """A rule's bound as a literal: a whole number on an integer column as xsd:integer, anything else as xsd:decimal written out in full (0.0000001, never 1e-07)."""
+    if isinstance(number, int) and kind == 'integer':
+        return f'{literal(str(number))}^^xsd:integer'
+    return f'{literal(format(Decimal(str(number)), "f"))}^^xsd:decimal'
+
+
+def _rule_shape(rule: dict, kinds: dict[str, str], listed: set[str], column) -> tuple[list[str], str | None]:
+    """([the column each of its shapes is on and its constraints], None) for a rule SHACL Core says exactly; ([], a key of LEFT_OUT) for one it does not;
+    ([], None) for a code rule whose code list is already written as sh:in. `column(c)`: the name of a column's property."""
+    c, check = rule['column'], rule['check']
+    plain = f'sh:pattern {literal(PLAIN_NUMBER)}'
+    if check == 'not_empty':
+        return [f'sh:path {column(c)} ; sh:minCount 1'], None
+    if check in BOUNDS and kinds[c] in NUMBER_TYPES:
+        return [f'sh:path {column(c)} ; {BOUNDS[check]} {_bound(rule["value"], kinds[c])} ; {plain}'], None
+    if check == 'between' and kinds[c] in NUMBER_TYPES:
+        return [f'sh:path {column(c)} ; sh:minInclusive {_bound(rule["low"], kinds[c])} ; sh:maxInclusive {_bound(rule["high"], kinds[c])} ; {plain}'], None
+    if check == 'in_codes':
+        return [], (None if c in listed else 'codes')
+    if check == 'not_before':   # the other column is never after this one; a row with either cell empty has no pair of values to compare
+        if 'month' in (kinds[c], kinds[rule['other']]):
+            return [], 'months'
+        # each of the two is a date and time written the one way the ontology file gives: without this a reader compares 20260105T00:00:00 as if it were a date
+        written = f'sh:datatype {RANGES["datetime"]} ; sh:pattern {literal(DATE_TIME)}'
+        return [f'sh:path {column(rule["other"])} ; sh:lessThanOrEquals {column(c)} ; {written}', f'sh:path {column(c)} ; {written}'], None
+    return [], 'when'
+
+
 def _header(made: datetime, root: str, what: tuple[str, str], more: list[tuple[str, str]] = ()) -> str:
     lines = [
         ('OntoPoc: ' + what[0], 'OntoPoc：' + what[1]),
@@ -230,6 +292,8 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
         return _alt(names)
 
     shapes = {}   # type name -> property shapes
+    left_out = {}   # type name -> {why: how many of its value rules are not written as shapes}
+    ruled = False   # whether any value rule is written or counted: only then does the header speak of rules
     keys = []     # (type name, key property): a key of one column, whose repeats SHACL can see
     for name, t in types.items():
         content = t['content']
@@ -246,6 +310,7 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
         onto.append(_statement(cls, ['owl:Class'], facts))
         meanings = sc['meanings'].get(name, {})
         kept = hidden_values(conn, type_id(name))
+        listed = set()   # the code columns whose codes are written as sh:in
         for p in content['properties']:
             facts = [('rdfs:label', literal(p['name'])), *alt(other_names.of(p)), ('op:column', literal(p['column'])), ('rdfs:domain', cls)]
             facts += [('rdfs:range', RANGES[p['type']])] if p['type'] in RANGES else []
@@ -266,8 +331,18 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
                 facts += [('skos:hasTopConcept', f'[ a skos:Concept ; skos:inScheme {scheme} ; skos:notation {literal(v)} ; skos:prefLabel {literal(label)}'
                            + ''.join(f' ; skos:altLabel {literal(n)}' for n in also.get(label, [])) + ' ]') for v, label in m['labels'].items()]
                 if m['labels']:
+                    listed.add(column)
                     shapes.setdefault(name, []).append(f'[ sh:path {n.column(name, column)} ; sh:in ( {" ".join(_code(v, kind) for v in m["labels"])} ) ]')
             onto.append(_statement(scheme, ['skos:ConceptScheme'], facts))
+        kinds = {p['column']: p['type'] for p in content['properties']}
+        said = {p['column']: p['name'] for p in content['properties']}
+        for rule in readable_rules(content):   # the type's value rules this person may read, in the order they are kept
+            bodies, why = _rule_shape(rule, kinds, listed, lambda c: n.column(name, c))
+            ruled = ruled or bool(bodies) or why is not None
+            for body in bodies:
+                shapes.setdefault(name, []).append(f'[ {body}{" ; sh:severity sh:Warning" if rule.get("report_only") else ""} ; sh:message {literal(rule_says(rule, said))} ]')
+            if why:
+                left_out.setdefault(name, {})[why] = left_out.get(name, {}).get(why, 0) + 1
     for name, r in sc['relations'].items():
         c = r['content']
         kinds = ['owl:ObjectProperty'] + (['owl:FunctionalProperty'] if c['cardinality'] in ('many_to_one', 'one_to_one') else []) \
@@ -296,11 +371,13 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
     if wrote:
         onto[declared] += f'{ALT_LABEL[0]} a {ALT_LABEL[1]} .\n'
     out = [_header(made, root, ('SHACL shapes for what OntoPoc checks on the confirmed definitions (schema only).', '已确认定义里 OntoPoc 会检查的规则，写成 SHACL（只有结构）。'),
-                   [('No other tool has read the shapes.', '别的工具没有读过规则文件。'), (SEVERAL_COLUMNS_NOTE[1], SEVERAL_COLUMNS_NOTE[0])]), PREFIXES]
+                   [('No other tool has read the shapes.', '别的工具没有读过规则文件。'), (SEVERAL_COLUMNS_NOTE[1], SEVERAL_COLUMNS_NOTE[0]), *([RULES_NOTE] if ruled else [])]), PREFIXES]
     for name in types:
-        if shapes.get(name):
-            out.append(_statement(n('shape', 'type', name), ['sh:NodeShape'], [('rdfs:label', literal(types[name]['content']['name'])), ('sh:targetClass', n.type(name)),
-                                                                                ('sh:property', ' ,\n        '.join(shapes[name]))]))
+        if shapes.get(name) or left_out.get(name):
+            out.append(_statement(n('shape', 'type', name), ['sh:NodeShape'], [
+                ('rdfs:label', literal(types[name]['content']['name'])), ('sh:targetClass', n.type(name)),
+                *([('rdfs:comment', _both(left_out_note(left_out[name])))] if left_out.get(name) else []),
+                *([('sh:property', ' ,\n        '.join(shapes[name]))] if shapes.get(name) else [])]))
     for name, prop in keys:   # the values of a key of one column: each is held by one object at most
         out.append(_statement(n('shape', 'type', name, 'key'), ['sh:NodeShape'], [('sh:targetObjectsOf', prop), ('sh:property', f'[ sh:path [ sh:inversePath {prop} ] ; sh:maxCount 1 ]')]))
     return {'ontology.ttl': '\n'.join(onto), 'shapes.ttl': '\n'.join(out)}

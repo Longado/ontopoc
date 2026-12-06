@@ -1,6 +1,6 @@
 """Value rules: what every row of an object type must hold, written on its properties and confirmed with the type (they are part of its content).
 
-A rule is kept in the type's content as a small object with only the fields its kind needs, so each can be written later as a SHACL property shape without
+A rule is kept in the type's content as a small object with only the fields its kind needs, so each can be written as a SHACL property shape (owl_export does, for the kinds SHACL Core says exactly) without
 guessing (sh:path is the column; the comparison and the bound map one to one):
     {"column": c, "check": "not_empty"}                               sh:minCount 1, and the value is not blank
     {"column": c, "check": "gt" | "ge" | "lt" | "le", "value": n}     sh:minExclusive | sh:minInclusive | sh:maxExclusive | sh:maxInclusive n
@@ -345,7 +345,9 @@ def run(conn, table: str, rules: list[dict], kinds: dict[str, str], codes: dict[
 # --- what a rule says --------------------------------------------------------------------------------------------------------------------------------
 
 def _shown(number) -> str:
-    return str(number)
+    """A bound as it is said: written out in full (0.0000001), never with an exponent (1e-07)."""
+    text = str(number)
+    return format(Decimal(text), 'f') if 'e' in text.lower() else text
 
 
 def says(rule: dict, names: dict[str, str] | None = None, unsent: frozenset | set = frozenset()) -> str:

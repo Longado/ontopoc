@@ -155,7 +155,7 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 
 **这和语义层有什么不同？** 语义层定义指标。OntoPoc 记下每个定义是谁、在哪一版数据上确认的，数据一动就不让 AI 再用它。它可以把 dbt `manifest.json` 里的测试导入成提议。
 
-**用 OWL 或 RDF 吗？** 内部不用。已确认的定义可以下载成 Turtle 文件，见 [docs/STANDARDS.zh.md](docs/STANDARDS.zh.md)。
+**用 OWL 或 RDF 吗？** 内部不用。已确认的定义可以下载成 Turtle 文件。SHACL 文件 `shapes.ttl` 里也有已确认的值规则，条件规则和两个月份比先后的规则除外：这两种只数出来，不写。见 [docs/STANDARDS.zh.md](docs/STANDARDS.zh.md)。
 
 **团队里只有一位建设者怎么办？** 这时他可以确认自己提出的定义，日志里会标明每一次这样的确认。
 
