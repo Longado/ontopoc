@@ -7,7 +7,8 @@ the two POSTs worked out on a copy) and every read MCP tool is called as each re
 normalising only the fields in VOLATILE. What the fake model was sent while a reader asked is compared the same way.
 
 A difference is a leak on main or a missing normalisation. Leaks are not fixed here: each known one is in KNOWN_LEAKS with the route, the hidden item kind and the
-differing field; test_..._no_new_differences fails on any other difference, and the expected failure test_..._known_leaks_closed starts passing once they are
+differing field; ALLOWED sets aside the one field of a route the Leader ruled a deliberate disclosure (the count of hidden types), and nothing else of
+that body; test_..._no_new_differences fails on any other difference, and the expected failure test_..._known_leaks_closed starts passing once they are
 fixed (then take the line out of KNOWN_LEAKS)."""
 import base64
 import csv
@@ -177,15 +178,29 @@ _FOUND = {
                                               'file\'s row count, rows outside the reader\'s row rule included',
         'GET /api/workspace/relations/order_customer': '$.anchored.numbers.matched and .rows: 151 against 150, counted on every row of orders, not on the rows the reader may see',
     },
-    'type': {
-        'GET /api/workspace/types': '$.hidden: 1 against 0, the number of types kept from the reader (object_types.hidden_type_count, said on purpose: "only the number"); '
-                                    'it is still something the reader may not see changing what they get, so it waits for a ruling: a declared exception or a leak',
-        'GET /api/workspace/graph/relations': '$.hidden_types: the same count (ontology_graph.relation_graph)',
-        'GET /api/workspace/graph/lineage': '$.hidden_types: the same count (ontology_graph.lineage_graph)',
-    },
 }
 KNOWN_LEAKS = {(variant, reader, f'{lang} {route}'): why for variant, routes in _FOUND.items() for route, why in routes.items()
                for reader in READERS for lang in ('zh', 'en')}
+
+# Allowed on purpose (Leader ruling): one top-level field of one route that may differ, with the reason. Only that field is set aside; every other byte of the
+# body is still compared, so a hidden type's name, key or row counts showing anywhere else still fails.
+HIDDEN_COUNT = 'the count of types the reader cannot open is shown on purpose so the page can point to an admin; names and contents stay hidden'
+ALLOWED = {
+    'GET /api/workspace/types': ('hidden', HIDDEN_COUNT),
+    'GET /api/workspace/graph/relations': ('hidden_types', HIDDEN_COUNT),
+    'GET /api/workspace/graph/lineage': ('hidden_types', HIDDEN_COUNT),
+}
+
+
+def set_aside(key: str, seen):
+    """The response with the allowed field of its route replaced by a marker (the rest of the body as the service wrote it, re-serialised the same way on both sides)."""
+    allowed = ALLOWED.get(key.split(' ', 1)[1]) if seen is not None else None
+    if allowed is None or seen[0] != 200:
+        return seen
+    body = json.loads(seen[1])
+    if allowed[0] not in body:
+        return seen
+    return seen[0], json.dumps({**body, allowed[0]: '<allowed>'}, ensure_ascii=False)
 
 
 def read_routes() -> list[tuple[str, str]]:
@@ -366,8 +381,9 @@ def differences(variant: str, reader: str) -> dict:
     plain, other = readout(VARIANTS[variant][0])[reader], readout(variant)[reader]
     found = {}
     for key in plain:
-        if plain[key] != other.get(key):
-            found[key] = where_differs(plain[key], other.get(key))
+        a, b = set_aside(key, plain[key]), set_aside(key, other.get(key))
+        if a != b:
+            found[key] = where_differs(a, b)
     return found
 
 
@@ -416,6 +432,14 @@ class RouteListTests(unittest.TestCase):
         for m, p, _ in CALLS:
             concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1')
             self.assertTrue(any(m == rm and re.fullmatch(rp, concrete) for rm, rp in routes), (m, p))
+
+    def test_the_allow_list_sets_aside_only_the_count_of_hidden_types(self):
+        key = 'zh GET /api/workspace/types'
+        plain = (200, json.dumps({'types': [{'id': 'order'}], 'hidden': 0}))
+        self.assertEqual(set_aside(key, plain), set_aside(key, (200, json.dumps({'types': [{'id': 'order'}], 'hidden': 1}))))
+        for named in ({'types': [{'id': 'order'}, {'id': 'secret'}], 'hidden': 1}, {'types': [{'id': 'order', 'rows': 151}], 'hidden': 1}):   # its name, its rows
+            self.assertNotEqual(set_aside(key, plain), set_aside(key, (200, json.dumps(named))))
+        self.assertTrue(all(why for _, why in ALLOWED.values()))
 
     def test_every_read_tool_is_run_twice_or_exempt_with_a_reason(self):
         self.assertEqual(sorted(set(read_tools()) - set(MCP_CALLS) - set(MCP_EXEMPT)), [], 'read MCP tool has no twice-run entry in MCP_CALLS, or an exemption in MCP_EXEMPT')
