@@ -267,7 +267,7 @@
           <h3>Add it as an MCP server (from the repo root)</h3>
 <pre><code>claude mcp add ontopoc -- env ONTOPOC_TOKEN=&lt;your token&gt; ONTOPOC_TOOLSET=read \
   PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server</code></pre>
-          <p>Works with Claude Code, Claude Desktop, Cursor and other MCP clients over local stdio. Keep <code>ONTOPOC_TOOLSET=read</code> set: without it, a token with the scope “all” also exposes the earlier screen’s write tools. Full list: <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.zh.md">docs/MCP.zh.md</a>.</p>
+          <p>Works with Claude Code, Claude Desktop, Cursor and other MCP clients over local stdio. Keep <code>ONTOPOC_TOOLSET=read</code> set: without it, a token with the scope “all” also exposes the earlier screen’s write tools. Full list: <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.md">docs/MCP.md</a>.</p>
         </div>
         <div>
           <h3>Claude Code plugin</h3>
@@ -285,7 +285,7 @@ claude plugin install ontopoc@ontopoc</code></pre>
       <h2 id="run-h">One command, on your own machine.</h2>
 <pre><code>git clone https://github.com/Longado/ontopoc.git &amp;&amp; cd ontopoc &amp;&amp; ./scripts/ontopoc-start.sh</code></pre>
       <p class="intro">Needs Python 3.11+ and Node 22+ (Mac or Linux). It installs the dependencies, builds the page, creates the first admin on the first run and serves everything at <code>http://127.0.0.1:8767/</code>. Data stays in <code>~/.ontopoc/data</code>. A model key (DeepSeek or OpenRouter) is optional: without one, Q&amp;A and modelling say the key is missing and everything else works.</p>
-      <p class="intro">For a team: <a href="https://github.com/Longado/ontopoc/tree/main/docs/pilot">the two-week pilot kit</a> · <a href="https://github.com/Longado/ontopoc/blob/main/docs/DEPLOY.zh.md">running behind HTTPS</a>.</p>
+      <p class="intro">For a team: <a href="https://github.com/Longado/ontopoc/tree/main/docs/pilot">the two-week pilot kit</a> · <a href="https://github.com/Longado/ontopoc/blob/main/docs/DEPLOY.md">running behind HTTPS</a>.</p>
     </div>
   </section>
 
@@ -298,7 +298,7 @@ claude plugin install ontopoc@ontopoc</code></pre>
         <li><b>Platforms</b><span>The page has only been used on macOS.</span></li>
         <li><b>Data</b><span>Tried on synthetic and public data, never on a real client’s data.</span></li>
         <li><b>Demo</b><span>Temporary address, read-only guests, questions within a daily cap, guests deleted after 24 hours.</span></li>
-        <li><b>Limits</b><span>Listed in <a href="https://github.com/Longado/ontopoc/blob/main/docs/KNOWN_ISSUES.en.md">Known issues</a>.</span></li>
+        <li><b>Limits</b><span>Listed in <a href="https://github.com/Longado/ontopoc/blob/main/docs/KNOWN_ISSUES.md">Known issues</a>.</span></li>
       </ul>
     </div>
   </section>

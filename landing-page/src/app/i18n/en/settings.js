@@ -13,7 +13,7 @@ export default {
   "backup.intro": "Back up both of these files from the data directory, and keep the backups where only you can read them.",
   "backup.file": "File",
   "backup.what": "What it holds",
-  "backup.howto": "Stop the service before copying, or use {command}. Copying workspace.sqlite hands over the password hashes, so keep it off shared drives. See docs/DEPLOY.zh.md, section 4.",
+  "backup.howto": "Stop the service before copying, or use {command}. Copying workspace.sqlite hands over the password hashes, so keep it off shared drives. See docs/DEPLOY.md, section 4.",
   "file.workspace": "All datasets, definitions, confirmations, answers and logs, plus account password hashes and sign-in sessions",
   "file.key": "The key that seals source passwords. Without it, saved source passwords can't be read and must be entered again",
   "model.title": "Answer model",

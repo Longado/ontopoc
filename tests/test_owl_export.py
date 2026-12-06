@@ -323,7 +323,7 @@ class ShapesTests(SchemaCase):
             self.assertTrue(self.check(shapes, twice)[0])   # core SHACL has no way to say "no two objects share this pair": what is not checked, said
             self.assertIn(owl_export.SEVERAL_COLUMNS_NOTE[1], made['shapes.ttl'])
             self.assertIn(owl_export.SEVERAL_COLUMNS_NOTE[0], made['shapes.ttl'])
-            self.assertIn(owl_export.SEVERAL_COLUMNS_NOTE[1], (ROOT / 'docs/STANDARDS.en.md').read_text(encoding='utf-8'))
+            self.assertIn(owl_export.SEVERAL_COLUMNS_NOTE[1], (ROOT / 'docs/STANDARDS.md').read_text(encoding='utf-8'))
             self.assertIn(owl_export.SEVERAL_COLUMNS_NOTE[0], (ROOT / 'docs/STANDARDS.zh.md').read_text(encoding='utf-8'))
 
     def test_nothing_in_the_files_is_a_row_of_data(self):

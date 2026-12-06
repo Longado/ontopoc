@@ -1491,7 +1491,7 @@ def ask(conn, gateway, user: dict | None, question, writes='json', keep: bool = 
             result = _answered(conn, gateway, user, question, sc, actions)
             ran = result.pop('ran', None)   # with ROW_ANSWERS: the query that was run (a list or lookup let be beside a number is not in it), not what the model wrote
             text = _query_text_of(sc, ran if ran is not None else result.get('query'), today='today' in result) if result['status'] in ('answered', 'no_data') else None
-            if text:   # the question as a query a person can read, check and edit (docs/QUERY.zh.md)
+            if text:   # the question as a query a person can read, check and edit (docs/QUERY.md)
                 result['query_text'] = text
     if user is not None and user['role'] == 'viewer':
         result = _strip_rows(result)

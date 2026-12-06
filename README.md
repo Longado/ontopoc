@@ -70,7 +70,7 @@ You need Python 3.11+ and Node 22+. A model key (DeepSeek or OpenRouter) is opti
 git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/ontopoc-start.sh
 ```
 
-It installs the dependencies, builds the page, creates the first admin on the first run, and serves everything at `http://127.0.0.1:8767/`. Data lives in `~/.ontopoc/data` (change it with `ONTOPOC_DATA_DIR`, the port with `ONTOPOC_PORT`). For a team behind HTTPS, see [docs/DEPLOY.zh.md](docs/DEPLOY.zh.md). For a two-week trial with your team, use the [pilot kit](docs/pilot/README.md).
+It installs the dependencies, builds the page, creates the first admin on the first run, and serves everything at `http://127.0.0.1:8767/`. Data lives in `~/.ontopoc/data` (change it with `ONTOPOC_DATA_DIR`, the port with `ONTOPOC_PORT`). For a team behind HTTPS, see [docs/DEPLOY.md](docs/DEPLOY.md). For a two-week trial with your team, use the [pilot kit](docs/pilot/README.md).
 
 ### Let your AI install it
 
@@ -106,7 +106,7 @@ PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http:/
 cd landing-page && npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
 ```
 
-The admin adds other people on the Users page. Roles and tokens: [docs/ACCOUNTS.en.md](docs/ACCOUNTS.en.md).
+The admin adds other people on the Users page. Roles and tokens: [docs/ACCOUNTS.md](docs/ACCOUNTS.md).
 
 ## MCP / Claude
 
@@ -121,13 +121,13 @@ With `ONTOPOC_TOOLSET=read` the agent gets six read-only tools, limited to what 
 | Tool | What it does |
 |---|---|
 | `describe_definitions` | Lists the confirmed definitions |
-| `ontopoc_query` | Computes a number from an [OntoPoc Query](docs/QUERY.zh.md), with no model |
+| `ontopoc_query` | Computes a number from an [OntoPoc Query](docs/QUERY.md), with no model |
 | `ask` | Asks a question in one sentence |
 | `list_unconfirmed` | Lists what cannot be used yet, and why |
 | `read_derived_property` | Reads a confirmed derived property |
 | `definition_standing` | Shows whether each definition is confirmed now, by whom, on which data version |
 
-Anything that rests on an unconfirmed definition is refused, and the refusal is passed on with its reason. Keep `ONTOPOC_TOOLSET=read` set: without it, a token with the scope "all" also exposes the older screen's write tools. Claude Desktop, Cursor and other clients: the AI tool access page gives a JSON block. Full list (in Chinese): [docs/MCP.zh.md](docs/MCP.zh.md).
+Anything that rests on an unconfirmed definition is refused, and the refusal is passed on with its reason. Keep `ONTOPOC_TOOLSET=read` set: without it, a token with the scope "all" also exposes the older screen's write tools. Claude Desktop, Cursor and other clients: the AI tool access page gives a JSON block. Full list: [docs/MCP.md](docs/MCP.md).
 
 ## What it does
 
@@ -150,13 +150,13 @@ The model sees table structure, confirmed meanings and the values of columns wit
 - A knowledge-graph platform or an instance store.
 - Export to a specific semantic layer.
 
-Known issues: [docs/KNOWN_ISSUES.en.md](docs/KNOWN_ISSUES.en.md).
+Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 
 ## FAQ
 
 **How is this different from a semantic layer?** A semantic layer defines metrics. OntoPoc records who confirmed each definition and on which data version, and stops the AI from using it once the data moves. It can import the tests in a dbt `manifest.json` as proposals.
 
-**Does it use OWL or RDF?** Not inside. You can download the confirmed definitions as Turtle files; see [docs/STANDARDS.en.md](docs/STANDARDS.en.md).
+**Does it use OWL or RDF?** Not inside. You can download the confirmed definitions as Turtle files; see [docs/STANDARDS.md](docs/STANDARDS.md).
 
 **What if my team has only one builder?** The two-person rule opens up, and the log says so.
 
@@ -169,10 +169,10 @@ More questions: [docs/FAQ.md](docs/FAQ.md).
 | [docs/REFUSALS.md](docs/REFUSALS.md) | Every kind of refusal, and the confirmation steps in full |
 | [docs/DETAILS.md](docs/DETAILS.md) | Each part in detail, privacy, how to contribute |
 | [docs/FAQ.md](docs/FAQ.md) | Ontology FAQ |
-| [docs/MCP.zh.md](docs/MCP.zh.md) | The MCP tools (in Chinese) |
-| [docs/QUERY.zh.md](docs/QUERY.zh.md) | OntoPoc Query (in Chinese) |
+| [docs/MCP.md](docs/MCP.md) | The MCP tools |
+| [docs/QUERY.md](docs/QUERY.md) | OntoPoc Query |
 | [docs/pilot/README.md](docs/pilot/README.md) | The two-week pilot kit |
-| [docs/LEGACY_SCREEN.en.md](docs/LEGACY_SCREEN.en.md) | The earlier run-based screen (`legacy.html`) and the Claude Code plugin commands |
+| [docs/LEGACY_SCREEN.md](docs/LEGACY_SCREEN.md) | The earlier run-based screen (`legacy.html`) and the Claude Code plugin commands |
 
 ## Development
 
@@ -181,7 +181,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -q   # backend; install ".[
 npm --prefix landing-page run test:unit                    # page
 ```
 
-Read the [development guardrails](docs/DEVELOPMENT_GUARDRAILS.zh.md) before a pull request. Issues and pull requests are welcome; ways to help are in [docs/DETAILS.md](docs/DETAILS.md#contributing).
+Read the [development guardrails](docs/DEVELOPMENT_GUARDRAILS.md) before a pull request. Issues and pull requests are welcome; ways to help are in [docs/DETAILS.md](docs/DETAILS.md#contributing).
 
 ## License
 

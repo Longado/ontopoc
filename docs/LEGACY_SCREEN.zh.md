@@ -1,6 +1,6 @@
 # 早期界面：按运行建模
 
-从 [README](../README.zh.md) 搬来。团队应用是现在的主线，这里是早期按“一次运行”组织的界面（`legacy.html`）。
+[English](LEGACY_SCREEN.md) · 从 [README](../README.zh.md) 搬来。团队应用是现在的主线，这里是早期按“一次运行”组织的界面（`legacy.html`）。
 
 这一节说的是早期界面（`legacy.html`）：上传一次是一次运行，结果存在 `output/ontology-runs/`。
 

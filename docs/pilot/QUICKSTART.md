@@ -13,7 +13,7 @@ The script sets up a virtual environment, builds the page, asks you for the firs
 
 If the script is not in your checkout yet, do it by hand (see the main [README.md](../../README.md)): `python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[sources]'`, then `(cd landing-page && npm ci && npm run build)`, then `PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin`, then `PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server`.
 
-The service listens on this machine only. For teammates on other computers, put an HTTPS proxy in front of it ([docs/DEPLOY.zh.md](../DEPLOY.zh.md), in Chinese, has Caddy and nginx snippets and the `--origin` setting); do not open port 8767 to the network.
+The service listens on this machine only. For teammates on other computers, put an HTTPS proxy in front of it ([docs/DEPLOY.md](../DEPLOY.md) has Caddy and nginx snippets and the `--origin` setting); do not open port 8767 to the network.
 
 ## 2. Add teammates and roles
 

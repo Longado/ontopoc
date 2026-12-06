@@ -91,7 +91,7 @@ That run covered one sample, not every file a workspace can produce, so no profi
 
 ## The earlier screen's export is something else
 
-The earlier run-based screen (`legacy.html`) has its own Turtle export (`ontology.ttl`, `data.ttl`, `shapes.ttl`), described in [LEGACY_SCREEN.en.md](LEGACY_SCREEN.en.md). It works on one modelling run, includes the rows as data, keeps everything not judged wrong rather than only what was confirmed, and writes a date column as `xsd:date`. It is not the team app's export and is not changed by it.
+The earlier run-based screen (`legacy.html`) has its own Turtle export (`ontology.ttl`, `data.ttl`, `shapes.ttl`), described in [LEGACY_SCREEN.md](LEGACY_SCREEN.md). It works on one modelling run, includes the rows as data, keeps everything not judged wrong rather than only what was confirmed, and writes a date column as `xsd:date`. It is not the team app's export and is not changed by it.
 
 ## Sources
 

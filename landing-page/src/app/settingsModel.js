@@ -3,7 +3,7 @@ import { t } from "./i18n/index.js";
 // The 设置 · 工作区 page's rows, as plain functions of what the service sends, so they can be tested without a browser.
 // A row is {key, title, state: "ok" | "warn" | "unknown", text, link: {label, href} | null}.
 
-/** The two files an operator keeps a copy of (docs/DEPLOY.zh.md, 数据和备份). */
+/** The two files an operator keeps a copy of (docs/DEPLOY.md, 数据和备份). */
 export const BACKUP_FILES = [
   { file: "workspace.sqlite", get what() { return t("settings.file.workspace"); } },
   { file: "sources.key", get what() { return t("settings.file.key"); } },

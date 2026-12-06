@@ -1,6 +1,6 @@
 # OntoPoc 和 W3C 标准：OWL、SHACL、SKOS
 
-[English](STANDARDS.en.md)
+[English](STANDARDS.md)
 
 OntoPoc 的团队应用用自己的模型记团队的定义：带主键的对象类型、属性、代码列里每个代码的含义、关系、视图、派生属性；每一条都由代码对着数据检查，再由一位具名的人对着某一版数据确认。这个模型不是 OWL，OntoPoc 也不运行 OWL 推理机。它能做的是把已确认的定义写成两个文件，交给读这些标准的工具。这一页说明文件里有什么，每一部分在 OWL 和 SHACL 里是什么意思，以及哪些放不进去。
 
