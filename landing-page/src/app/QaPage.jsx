@@ -82,6 +82,12 @@ function Refusal({ record, mayBuild }) {
       )}
       {branch.kind === "reason" && reasonSource(record) && <p className="muted small">{reasonSource(record)}</p>}
       {branch.kind === "reason" && <p className="reason-text">{branch.text}</p>}
+      {r?.reason_from_model === true && r.reason && (   // what the model said of the reply, after the service's own reason (a document that waits): labelled on its own
+        <>
+          <p className="muted small">{reasonSource(r)}</p>
+          <p className="reason-text">{r.reason}</p>
+        </>
+      )}
     </div>
   );
 }

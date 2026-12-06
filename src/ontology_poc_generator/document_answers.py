@@ -556,7 +556,8 @@ def _refused(result: dict, reason: str, refusal: dict, step: str) -> dict:
 def _waiting_refusal(conn, user: dict | None, result: dict, rows: list[dict], sent: bool, changed: set | None = None) -> dict:
     """Refused because the documents that speak of it wait for confirmation (or changed while it was answered: `changed`), each named, with who can confirm it,
     to someone who may read it (the rows given are theirs to read). What main says of the reply follows on a line of its own, but only when the model was
-    given no passage (`sent` False); when it was, the service's own sentence stands in for anything the model wrote."""
+    given no passage (`sent` False); when it was, the service's own sentence stands in for anything the model wrote. When what main says is the model's
+    reason (reason_from_model), it goes in the refusal as its `reason`, labelled there, so the reason above stays the service's own."""
     lines = []
     for row in rows:
         who = _who_can_confirm(conn, row)
@@ -566,12 +567,13 @@ def _waiting_refusal(conn, user: dict | None, result: dict, rows: list[dict], se
         lines.append({'id': row['element_id'], 'kind': 'document', 'name': name, 'state': row['state'], 'who_can_confirm': who, 'text': text})
     reason = (tr('没有回答：能说到这件事的文档还没有确认。', 'Not answered: the documents that speak of this are not confirmed yet. ') + tr('；', '; ').join(l['text'] for l in lines) + tr('。', '.')
               if lines else tr('没有回答：要引用的文档在等确认。', 'Not answered: a document it would quote is waiting to be confirmed.'))
+    models = not sent and bool(result.get('reason')) and result.get('reason_from_model') is True
     if sent:   # it read passages: the service's sentence, never the model's words
         reason += '\n' + _unused()
-    elif result.get('reason'):   # what main says of the reply too (no query came back, or the model's reason): nothing of it is lost
+    elif result.get('reason') and not models:   # what main says of the reply too (no query came back): nothing of it is lost
         reason += '\n' + result['reason']
-    return {**_refused(result, reason, {'kind': 'document_unconfirmed', 'documents': lines}, tr('核对文档', 'Check documents')),
-            **({'reason_from_model': True} if not sent and result.get('reason') and result.get('reason_from_model') else {}),   # its last line is the model's
+    refusal = {'kind': 'document_unconfirmed', 'documents': lines, **({'reason': result['reason'], 'reason_from_model': True} if models else {})}   # the model's reason: beside, labelled
+    return {**_refused(result, reason, refusal, tr('核对文档', 'Check documents')),
             'steps': [{'name': tr('核对文档', 'Check documents'), 'text': tr('匹配的文档还没有确认，没有用它', 'The matching documents are not confirmed, so they were not used'), 'failed': True}]}
 
 
