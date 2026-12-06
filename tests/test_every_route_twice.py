@@ -174,8 +174,6 @@ MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 # (variant, reader, route key) -> the differing field and why it is a leak, found on main. Not fixed here (tests only). Both readers, both languages.
 _FOUND = {
     'row': {
-        'GET /api/workspace/types/order/log': '$.log[] of the dataset import: change and text say "import v1: 151 rows in the file, 151 stored" (150 in the base): the whole '
-                                              'file\'s row count, rows outside the reader\'s row rule included',
         'GET /api/workspace/relations/order_customer': '$.anchored.numbers.matched and .rows: 151 against 150, counted on every row of orders, not on the rows the reader may see',
     },
 }
