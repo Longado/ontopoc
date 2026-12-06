@@ -42,7 +42,6 @@ def seen(exit, where, key_start=''):
 class AskReach(SigningTestCase):
     team, confirm, confirmed_orders, ask = QuestionTests.team, QuestionTests.confirm, QuestionTests.confirmed_orders, QuestionTests.ask
 
-    @known_leak('D1')
     def test_a_reasoning_the_product_reshapes_is_still_caught_in_the_reason(self):
         """_for_reader drops the sentence about the JSON format and joins what is left with its own: the model's first sentence is still there."""
         reasoning = '要按周分组，但是订单数据里没有按周分组的写法。所以 query 为 null，missing 为 query_language。'
@@ -87,7 +86,6 @@ class AskReach(SigningTestCase):
 
 class LookupReach(Sample):   # Sample has helpers only
 
-    @known_leak('D3')
     def test_a_lookup_that_finds_nothing_says_the_key_the_model_wrote(self):
         model = Scripted('not json')
         with self.service(gateway=model) as (base, out):

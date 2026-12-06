@@ -6,7 +6,6 @@ import json
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_object_types import VALID
 from tests.test_workspace_questions import CANCELLED, ORDERS, QuestionTests
-from tests import known_leak
 
 COUNT_CANCELLED = "SELECT count(o) FROM (o:订单) WHERE o.状态码 = '已取消'"
 
@@ -86,7 +85,6 @@ class WritesQueryTests(QuestionTests):
             self.assertEqual(status, 200, body)
             self.assertEqual((body['status'], body['answer']['total']), ('answered', len(ORDERS) - CANCELLED))
 
-    @known_leak('D1')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_a_question_the_text_cannot_say_comes_back_as_the_models_reason(self):
         model = TextModel({'reasoning': '要按周分组，查询只有按月和按年', 'query': None, 'missing': 'query_language'})
         with self.service(gateway=model) as (base, out):
@@ -96,6 +94,13 @@ class WritesQueryTests(QuestionTests):
             self.assertEqual(status, 200, body)
             self.assertEqual(body['status'], 'query_limit')
             self.assertIn('按周', body['reason'])
+            self.assertIs(body['reason_from_model'], True)   # the reason is the model's own words: labelled, on the answer and on the step that repeats it
+            self.assertEqual([s.get('from_model') for s in body['steps'] if s.get('failed')], [True])
+            self.assertIs(team['ann'].get(f'/api/workspace/ask/{body["id"]}')[1]['reason_from_model'], True)   # and kept so
+            model.replies.append({'reasoning': '', 'query': None, 'missing': 'query_language'})   # no reasoning: the reason is the service's sentence, not labelled
+            status, body = self.ask_text(team['ann'], '每旬有多少订单？')
+            self.assertNotIn('reason_from_model', body)
+            self.assertFalse(any('from_model' in s for s in body['steps']))
 
     def test_a_view_the_model_names_is_applied_before_the_text_runs(self):
         model = TextModel({'reasoning': '有效订单', 'query': 'SELECT count(o) FROM (o:订单)', 'views': ['有效订单']})

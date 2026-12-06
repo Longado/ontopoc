@@ -262,19 +262,11 @@ MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
 # Known leaks on main, found by this check and not fixed here (tests only). Each names its variant, its route and, per reader it reaches, the exact set of JSON
 # paths that differ (in both languages); only those paths are set aside, every other byte of the route is still compared, and each entry has its own expected
-# failure that starts passing once its paths stop differing.
-ROWS_IN_FILE = ('the dataset import line in the type\'s log says how many rows the whole file had ("import v1: 151 rows in the file, 151 stored" against 150), '
-                'rows outside the reader\'s row rule included')
-ANCHORED = 'the relation\'s anchored numbers are counted on every row of orders, not on the rows the reader may see'
+# failure that starts passing once its paths stop differing. Fixed, and now held shut by test_<variant>_<reader>_no_new_differences: the import line of the
+# type log (counts omitted for a row-limited reader) and the numbers kept at a relation's confirmation (counted on the reader's rows), in both row variants.
 CHECKS = ('the receipt counts the check results of each confirmed definition, worked out at confirmation on every row: a row the reader may not see that fails the '
           'relation check moves passed and failed (workspace_receipt.summary sets rows to None for a limited person but not checks)')
-IMPORT_LINE = {'vera': {'$.log[9].change', '$.log[9].text'}, 'lena': {'$.log[10].change', '$.log[10].text'}}   # the line's place in each reader's log
 KNOWN_LEAKS = [
-    {'variant': 'row', 'route': 'GET /api/workspace/types/order/log', 'paths': IMPORT_LINE, 'why': ROWS_IN_FILE},
-    {'variant': 'row', 'route': 'GET /api/workspace/relations/order_customer', 'paths': dict.fromkeys(READERS, {'$.anchored.numbers.matched', '$.anchored.numbers.rows'}), 'why': ANCHORED},
-    {'variant': 'row_broken', 'route': 'GET /api/workspace/types/order/log', 'paths': IMPORT_LINE, 'why': ROWS_IN_FILE},
-    {'variant': 'row_broken', 'route': 'GET /api/workspace/relations/order_customer', 'paths': dict.fromkeys(READERS, {'$.anchored.numbers.rows', '$.anchored.numbers.unmatched'}),
-     'why': ANCHORED + '; here the unmatched count tells that a row the reader may not see has no customer'},
     {'variant': 'row_broken', 'route': 'GET /api/workspace/receipt', 'paths': {'lena': {'$.checks.passed', '$.checks.failed'}}, 'why': CHECKS},   # vera may not read the receipt
 ]
 

@@ -134,8 +134,8 @@ def summary(conn, user: dict | None) -> dict:
         rows = {'covered': covered, 'total': total, 'uncovered': total - covered, 'datasets': len(current), 'datasets_covered': sum(1 for d in current if d['name'] in read)}
     out = []
     for row, shown in confirmed:
-        last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (row['element_id'],)).fetchone()
+        last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, id FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (row['element_id'],)).fetchone()
         if last:
-            out.append({'element': row['element_id'], 'kind': _kind(row['element_id']), 'title': shown['title'], 'by': last[0], 'at': last[1], 'on': json.loads(last[2] or '{}')})
-    out.sort(key=lambda c: c['at'] or '', reverse=True)
-    return {'definitions': definitions, 'needs_look': needs_look, 'checks': checks, 'rows': rows, 'confirmations': out[:MAX_CONFIRMATIONS], 'at': _now()}
+            out.append((last[1] or '', last[3], {'element': row['element_id'], 'kind': _kind(row['element_id']), 'title': shown['title'], 'by': last[0], 'at': last[1], 'on': json.loads(last[2] or '{}')}))
+    out.sort(key=lambda c: c[:2], reverse=True)   # newest first; two in the same second in the order they were confirmed, not by where the clock's second fell
+    return {'definitions': definitions, 'needs_look': needs_look, 'checks': checks, 'rows': rows, 'confirmations': [c[2] for c in out[:MAX_CONFIRMATIONS]], 'at': _now()}

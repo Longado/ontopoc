@@ -608,6 +608,7 @@ class Hostile(Sample):
                 with self.subTest(key=key[:20]):
                     status, body = self.query(ann, 'SELECT ONE o FROM (o:订单) WHERE o.订单号 = $k', params={'k': key})
                     self.assertEqual((status, body['status']), (200, 'no_data'), body)
+                    self.assertNotIn('quotes_model', body)   # a key the person wrote in their own query is theirs
                     status, body = self.query(ann, 'SELECT LIST o FROM (o:订单) WHERE o.客户编号 = $k', params={'k': key})
                     self.assertEqual((status, body['status']), (200, 'no_data'), body)
                     if len(key) < 100 and '\x00' not in key:
@@ -615,6 +616,8 @@ class Hostile(Sample):
                         self.assertEqual(self.query(ann, f"SELECT ONE o FROM (o:订单) WHERE o.订单号 = '{literal}'")[1]['status'], 'no_data')
                     body = self.ask(ann, model, '这个订单的金额？', item({'start': 'order', 'lookup': {'订单号': key}}))
                     self.assertEqual(body['status'], 'no_data', body)
+                    self.assertIs(body['quotes_model'], True)   # the key in the service's sentence is the model's, not the asker's: said on the answer and on the steps that quote it
+                    self.assertEqual([s.get('quotes_model') for s in body['steps'][-2:]], [True, True])
             self.assertEqual(self.query(ann, 'SELECT count(o) FROM (o:订单)')[1]['answer']['total'], 40)
             self.assertEqual(self.query(ann, "SELECT ONE o FROM (o:订单) WHERE o.订单号 = 'DD20260001'")[1]['answer']['total'], 1)
             self.assertEqual(sqlite3.connect(out / 'workspace.sqlite').execute('SELECT COUNT(*) FROM qa_question').fetchone()[0], len(self.KEYS))   # the table is there, one row per question

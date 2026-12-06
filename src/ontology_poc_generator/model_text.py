@@ -98,22 +98,14 @@ ALLOWED: list[tuple[str, str, str, str]] = [
 # on main, or a gap against the D-1 rule that is deliberate today. Neither is an allowance; each wants fixing.
 _ASKED = rf'{_ASK}|qa_question|ask'
 DEFECTS: dict[str, tuple[str, str, str, str]] = {   # id: (exit, path, key, what it is), all three matched in full
-    'D1': (r'http|record|mcp', rf'{_ASKED}|GET /api/workspace/needed|needed_result',
-           r'(answer\.|questions\[\d+\]\.result\.)?(asks\[\d+\]\.)?(reason|steps\[\d+\]\.text)',
-           "Defect on main. A question the query cannot say (query_limit, ontology_gap) is answered with the model's own "
-           "reasoning as the reason and as the Result step, with no reason_from_model: _finish (workspace_questions) drops "
-           "the flag from its keys and the text path never sets it. Surfaces: the Ask reply, the kept qa_question, the MCP "
-           "ask tool (whose instructions say a reason without reason_from_model is code's), and a run of the team's "
-           "question list (needed_result, GET /api/workspace/needed)"),
+    'D1': (r'http|record', r'GET /api/workspace/needed|needed_result', r'(questions\[\d+\]\.result\.)?(asks\[\d+\]\.)?(reason|steps\[\d+\]\.text)',
+           "Defect on main. A run of the team's question list (needed_result, GET /api/workspace/needed) keeps a question the "
+           "query cannot say (query_limit, ontology_gap) with the model's own reasoning as its reason, with no reason_from_model. "
+           "On Ask (the reply, the kept qa_question, the MCP ask tool) it is labelled since the D1 fix"),
     'D2': (r'http|record|mcp', _ASKED, r'(answer\.)?(reason|refusal\.(said|action)|steps\[\d+\]\.text)',
-           "Gap against the D-1 rule, deliberate today; fix by labelling. Ask: an action draft, refused or accepted, says in "
-           "the service's own sentence (reason, refusal.said/action, the Result step) the action name, type, key or value "
-           "the model wrote, unlabelled. A refusal with no passage sent is pinned on purpose by "
-           "tests/golden/drafts_without_passages.json (the drafts-branch ruling); a refusal with passages sent is sealed, an "
-           "accepted draft is not"),
-    'D3': (r'http|record|mcp', _ASKED, r'(answer\.)?(reason|steps\[\d+\]\.text)',
-           "Gap against the D-1 rule, deliberate today; fix by labelling. Ask: a lookup by key that finds nothing says in "
-           "the service's own sentence the key the model wrote, which the question may not hold, unlabelled"),
+           "Gap against the D-1 rule, deliberate today; fix by labelling. Ask: an accepted action draft says in the service's "
+           "own sentence (reason, the Result step) the action name, type, key or value the model wrote, unlabelled. A refused "
+           "draft carries quotes_model since the D2 fix"),
 }
 TOLERATED: list[str] = []   # the defect ids of the test now running
 TOLERATED_SEEN: list[str] = []
