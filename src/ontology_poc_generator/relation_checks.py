@@ -55,13 +55,15 @@ def _holds(declared: str, most_from: int, most_to: int) -> bool:
     return {'one_to_one': most_from <= 1 and most_to <= 1, 'many_to_one': most_from <= 1, 'one_to_many': most_to <= 1, 'many_to_many': True}[declared]
 
 
-def _side_numbers(conn, s_table: str, d_table: str, mine: list[str], d_cols: list[str], rows: int) -> dict:
+def _side_numbers(conn, s_table: str, d_table: str, mine: list[str], d_cols: list[str], rows: int, form: str | None = None) -> dict:
     """The numbers of one end, worked out from the distinct keys of both tables (one GROUP BY each, an index on the described side's),
     so the cost follows the rows and not rows times rows. Keys that miss are also looked for in the way pipelines read keys that
-    only differ in spaces, case or number form ("1", "1.0", "001"), on the missing keys alone."""
+    only differ in spaces, case or number form ("1", "1.0", "001"), on the missing keys alone. `form`: the SQL function keys are compared through
+    (workspace_store.key_form for confirmed workspace objects, so 7.0 finds 7 as every workspace surface finds it); None compares the stored text."""
     ks = [f'k{i}' for i in range(len(mine))]
     kl = ', '.join(ks)
-    keyed = lambda table, columns: (f'CREATE TEMP TABLE {{name}} AS SELECT {", ".join(f"{_quote(c)} AS k{i}" for i, c in enumerate(columns))}, COUNT(*) AS n '
+    read = lambda c: f'{form}({_quote(c)})' if form else _quote(c)
+    keyed = lambda table, columns: (f'CREATE TEMP TABLE {{name}} AS SELECT {", ".join(f"{read(c)} AS k{i}" for i, c in enumerate(columns))}, COUNT(*) AS n '
                                     f'FROM {table} t WHERE {_filled("t", columns)} GROUP BY {kl}')
     on = ' AND '.join(f'rc_d.{k} = rc_s.{k}' for k in ks)
     norm = lambda alias: ' || char(31) || '.join(f'UPPER({_as_number(f"{alias}.{k}")})' for k in ks)

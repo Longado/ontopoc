@@ -28,7 +28,7 @@ from ontology_poc_generator.object_types import (
 from ontology_poc_generator.relation_checks import _side_numbers
 from ontology_poc_generator.row_rules import positions, restriction
 from ontology_poc_generator.type_access import hidden_columns, reads_hidden
-from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current_dataset, dataset_records, record_result
+from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current_dataset, dataset_records, key_form, record_result
 
 CARDINALITY = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one')})
 ROW_SAMPLE = 10   # rows shown for the keys that miss and for the keys that repeat
@@ -98,12 +98,13 @@ def _check_relation(conn, content: dict, record: bool, copies: dict, examples: b
     if gone:
         return {'problems': gone}
     m_table, o_table = _quote(m_ds['table_name']), _quote(o_ds['table_name'])
-    found = _side_numbers(conn, m_table, o_table, [m_col], [o_col], m_ds['rows_stored'])
+    form = key_form(conn)   # keys compared as every workspace surface resolves them (workspace_store.rows_with_key): 7.0 is 7
+    found = _side_numbers(conn, m_table, o_table, [m_col], [o_col], m_ds['rows_stored'], form)
     unmatched_rows = _unmatched_sample(conn, m_table, o_table, m_col, o_col, shown) if examples and found['unmatched'] else []   # none miss: nothing to look for
-    repeated_rows = _rows(conn, f'SELECT {", ".join(_quote(c) for c in repeated_shown)} FROM {o_table} WHERE {_quote(o_col)} IN '
-                                f'(SELECT {_quote(o_col)} FROM {o_table} WHERE {_filled(o_table, o_col)} GROUP BY {_quote(o_col)} HAVING COUNT(*) > 1) '
-                                f'ORDER BY {_quote(o_col)}, rowid LIMIT {ROW_SAMPLE}') if examples else []
-    many_repeats = conn.execute(f'SELECT COUNT(*) FROM (SELECT 1 FROM {m_table} t WHERE {_filled("t", m_col)} GROUP BY t.{_quote(m_col)} HAVING COUNT(*) > 1)').fetchone()[0] \
+    repeated_rows = _rows(conn, f'SELECT {", ".join(_quote(c) for c in repeated_shown)} FROM {o_table} WHERE {form}({_quote(o_col)}) IN '
+                                f'(SELECT {form}({_quote(o_col)}) FROM {o_table} WHERE {_filled(o_table, o_col)} GROUP BY {form}({_quote(o_col)}) HAVING COUNT(*) > 1) '
+                                f'ORDER BY {form}({_quote(o_col)}), rowid LIMIT {ROW_SAMPLE}') if examples else []
+    many_repeats = conn.execute(f'SELECT COUNT(*) FROM (SELECT 1 FROM {m_table} t WHERE {_filled("t", m_col)} GROUP BY {form}(t.{_quote(m_col)}) HAVING COUNT(*) > 1)').fetchone()[0] \
         if content['cardinality'] == 'one_to_one' else 0   # one to one: the many side may not repeat a key either
     rows, empty, unmatched = m_ds['rows_stored'], found['empty'], found['unmatched']
     numbers = {'rows': rows, 'matched': rows - empty - unmatched, 'unmatched': unmatched, 'fan_keys': found['fan_keys'], 'extra_rows': found['extra_rows'], 'many_repeats': many_repeats}
@@ -128,13 +129,15 @@ def _check_relation(conn, content: dict, record: bool, copies: dict, examples: b
 
 def _unmatched_sample(conn, m_table: str, o_table: str, m_col: str, o_col: str, shown: list[str]) -> list[list]:
     """The first rows of the many side, in table order, whose key the one side does not have. The one side's keys are put in a temporary table with an index
-    first: looked up in the table itself, which has no index on that column, a miss costs a read of the whole one side, and the cost is rows times rows."""
+    first: looked up in the table itself, which has no index on that column, a miss costs a read of the whole one side, and the cost is rows times rows. Keys are
+    compared in their key_form, as the check counts them."""
+    form = key_form(conn)
     conn.execute('DROP TABLE IF EXISTS temp.rel_one_keys')
-    conn.execute(f'CREATE TEMP TABLE rel_one_keys AS SELECT DISTINCT {_quote(o_col)} AS k FROM {o_table} o WHERE {_filled("o", o_col)}')
+    conn.execute(f'CREATE TEMP TABLE rel_one_keys AS SELECT DISTINCT {form}({_quote(o_col)}) AS k FROM {o_table} o WHERE {_filled("o", o_col)}')
     try:
         conn.execute('CREATE INDEX temp.rel_one_keys_k ON rel_one_keys(k)')
         return _rows(conn, f'SELECT {", ".join(f"t.{_quote(c)}" for c in shown)} FROM {m_table} t WHERE {_filled("t", m_col)} AND NOT EXISTS '
-                           f'(SELECT 1 FROM temp.rel_one_keys o WHERE o.k = t.{_quote(m_col)}) ORDER BY t.rowid LIMIT {ROW_SAMPLE}')
+                           f'(SELECT 1 FROM temp.rel_one_keys o WHERE o.k = {form}(t.{_quote(m_col)})) ORDER BY t.rowid LIMIT {ROW_SAMPLE}')
     finally:
         conn.execute('DROP TABLE IF EXISTS temp.rel_one_keys')
 
