@@ -16,6 +16,7 @@ import { TypeViews } from "./TypeViews.jsx";
 import { alsoCalled, reportOnlyTag, conflictLine, conflictNoteLine, confirmersText, joinList, limitedNote, logText, meaningsSummary, offerFirstAction, otherNamesFrom, otherNamesText, reconfirmText, ruleExamples, ruleStanding, stateLine, tabCounts, typeSub, typeTabs, usesSummary } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
 import { CiteText } from "./CiteText.jsx";
+import { Help } from "./ui/Help.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
 
 const TYPE_CRUMBS = (name) => [{ label: t("types.page.crumbGroup") }, { label: t("types.page.crumbTypes"), href: "#/types" }, { label: name }];
@@ -158,8 +159,7 @@ function Conflicts({ type, mayBuild, reload }) {
   };
   return (
     <section className="rules" aria-label={t("types.conflicts.title")}>
-      <h2 className="section">{t("types.conflicts.title")}</h2>
-      <p className="muted small">{t("types.conflicts.hint")}</p>
+      <Help head={<h2 className="section">{t("types.conflicts.title")}</h2>} topic={t("types.conflicts.title")}><p>{t("types.conflicts.hint")}</p></Help>
       <ul className="readers">
         {type.conflicts.map((c) => (
           <li key={c.key}>

@@ -25,4 +25,5 @@ export default {
   "more.ask": "确定要“{label}”吗？",
   "more.cancel": "取消",
   "more.confirm": "确认",
+  "help.aria": "说明：{topic}",
 };
