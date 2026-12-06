@@ -9,7 +9,14 @@ normalising only the fields in VOLATILE. What the fake model was sent while a re
 A difference is a leak on main or a missing normalisation. Leaks are not fixed here: each known one is in KNOWN_LEAKS with the route, the hidden item kind and the
 differing field; ALLOWED sets aside the one field of a route the Leader ruled a deliberate disclosure (the count of hidden types), and nothing else of
 that body; test_..._no_new_differences fails on any other difference, and the expected failure test_..._known_leaks_closed starts passing once they are
-fixed (then take the line out of KNOWN_LEAKS)."""
+fixed (then take the line out of KNOWN_LEAKS).
+
+Limits, so the check is not read for more than it is:
+- Only reads by a person from whom something is kept. The admin-only routes and the early screen (/api/ontology/runs, jobs, ask, and the 16 MCP tools of the early
+  screen: every read tool but health and the six READ_TOOLS) refuse every such person (role, or auth_http.limited_anywhere); they are called and compared, but only as refusals.
+- A refusal by role is compared too: vera (a viewer) is refused every builder route; lena (a limited builder) covers those with real bodies.
+- The POSTs that preview or try a draft definition (POST_CLASSES, DRAFT) are not run twice; nor is the assistant (no turn is made, so turns/<n> is a 404).
+- One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied."""
 import base64
 import csv
 import functools
@@ -40,6 +47,9 @@ HIDDEN_DOCS = (('pricing-memo.md', '# Pricing memo\n\nThe list price of an order
 SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
 QUESTION = 'How many orders are there?'
+VISIBLE_PIPELINE = {'steps': [{'id': 'c', 'type': 'input', 'dataset': 'customers'}, {'id': 'out', 'type': 'output', 'from': 'c', 'name': 'customer_copy', 'key': {'columns': ['customer_id']}}]}
+DERIVED = ({'type': 'order', 'english_name': 'gross', 'name': 'Gross', 'kind': 'function', 'expression': 'amount * 1.13'},
+           {'type': 'customer', 'english_name': 'order_count', 'name': 'Order count', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count', 'conditions': []})
 
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
@@ -76,6 +86,9 @@ CALLS = [
     ('GET', '/api/workspace/types/order/derived', None),
     ('GET', '/api/workspace/types/customer', None),
     ('GET', '/api/workspace/types/customer/objects', None),
+    ('GET', '/api/workspace/types/customer/derived', None),
+    ('GET', '/api/workspace/types/customer/derived/order_count/log', None),
+    ('GET', '/api/workspace/types/order/derived/gross/log', None),
     ('GET', '/api/workspace/types/secret', None),
     ('GET', '/api/workspace/types/secret/objects', None),
     ('GET', '/api/workspace/relations', None),
@@ -90,8 +103,14 @@ CALLS = [
     ('GET', '/api/workspace/queue/group?dataset=orders&version=1', None),
     ('GET', '/api/workspace/actions?type=order', None),
     ('GET', '/api/workspace/actions/nothing', None),
+    ('GET', '/api/workspace/actions/expedite', None),
+    ('GET', '/api/workspace/actions?type=customer', None),
     ('GET', '/api/workspace/pipelines', None),
     ('GET', '/api/workspace/pipelines/options', None),
+    ('GET', '/api/workspace/pipelines/customer_copy', None),
+    ('GET', '/api/workspace/pipelines/customer_copy/versions', None),
+    ('GET', '/api/workspace/pipelines/customer_copy/runs', None),
+    ('GET', '/api/workspace/pipelines/customer_copy/log', None),
     ('GET', '/api/workspace/pipelines/secret_copy', None),
     ('GET', '/api/workspace/pipelines/secret_copy/versions', None),
     ('GET', '/api/workspace/pipelines/secret_copy/runs', None),
@@ -136,8 +155,14 @@ CALLS = [
     ('GET', '/api/workspace/agent/schema?file=shapes', None),
     ('GET', '/api/workspace/agent/derived', None),
     ('POST', '/api/workspace/agent/derived', {'type': 'order', 'name': 'nothing'}),
+    ('POST', '/api/workspace/agent/derived', {'type': 'order', 'name': 'gross'}),
+    ('POST', '/api/workspace/agent/derived', {'type': 'customer', 'name': 'order_count'}),
+    ('POST', '/api/workspace/agent/derived', {'type': 'customer', 'name': 'order_count', 'key': {'customer_id': 'C015'}}),
+    ('POST', '/api/workspace/explore/chart', {'query': {'type': 'customer'}, 'chart': {'kind': 'number', 'measure': 'derived:order_count', 'fn': 'sum'}}),
+    ('POST', '/api/workspace/query', {'text': 'SELECT sum(c.`Order count`) FROM (c:customer)'}),
     ('GET', '/api/workspace/receipt', None),
     ('POST', '/api/workspace/receipt', {'elements': ['objtype:order']}),
+    ('POST', '/api/workspace/receipt', {'elements': ['objtype:order', 'objtype:customer', 'derived:customer:order_count', 'relation:order_customer']}),
     ('POST', '/api/workspace/impact', {'element': 'objtype:order', 'version': 1}),
     ('GET', '/api/workspace/needed', None),
     ('GET', '/api/workspace/notices', None),
@@ -159,6 +184,42 @@ LANGUAGES = ({}, {'Accept-Language': 'en'})   # every call in both languages: a 
 READ_POSTS = (*access.READ_TOKEN_POSTS, '/api/workspace/receipt', '/api/workspace/impact')
 EXEMPT_ROUTES = {}   # (method, pattern) -> why it is not run twice. None so far.
 
+# Every POST pattern in the role table, classed: RUN (its read members are in READ_POSTS and run twice) or why it is not run twice. A POST route added to the
+# table without a line here fails test_every_post_route_is_classed, so a new read POST cannot go unnoticed.
+RUN_TWICE = 'run twice'
+WRITES = 'writes: changes what is stored (data, definitions, confirmations, records, accounts or settings)'
+SESSION = 'signs in or out, or changes one\'s own password or tokens: no workspace content'
+EARLY = 'early screen, for an unlimited builder only: refused to every reader from whom anything is kept, so it cannot differ (see the GET runs calls)'
+DRAFT = ('also a builder\'s preview or trial of a definition still being written (its input is the draft): reads, but not run twice here; a limit, see the '
+         'docstring')
+POST_CLASSES = {
+    '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
+    '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
+    '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE,
+    '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
+    '/api/ontology/ask': EARLY,
+    '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
+    '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
+    '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
+    '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
+        WRITES + '; key-check, suggest, meanings-draft, derived/trial, shape and expression ' + DRAFT,
+    '/api/workspace/types/dbt-import': WRITES + '; its preview ' + DRAFT,
+    '/api/workspace/relations(/(update|confirm|preview))?': WRITES + '; preview ' + DRAFT,
+    '/api/workspace/queue/(confirm|confirm-group|send-back)': WRITES,
+    '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': WRITES,
+    '/api/workspace/notices/read': WRITES,
+    '/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?':
+        WRITES + '; preview, summary, columns, review, format-guess, expression/*, llm/* and ai/* ' + DRAFT,
+    '/api/workspace/sources/(pull|refresh)': WRITES, '/api/workspace/sources(/(update|delete|test))?': WRITES + '; test reaches an outside database',
+    '/api/workspace/schedules(/(update|delete))?': WRITES, '/api/workspace/row-rules': WRITES, '/api/workspace/column-access': WRITES,
+    '/api/ontology/library/import': WRITES,
+    '/api/ontology/(build|jobs|preview|compare|variants|requery)': EARLY, '/api/ontology/reference/(preview|confirm)': EARLY,
+    '/api/ontology/(confirm|acceptance|card|derived|bulk-approve|repeat-rules|views|rules|form|pipelines/run)': EARLY,
+    '/api/ontology/(form|code-meanings)/draft': EARLY, '/api/ontology/code-meanings(/(dismiss|withdraw))?': EARLY, '/api/ontology/review/confirm': EARLY,
+    '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES, '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
+    '/api/workspace/checked': WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
+}
+
 # The read MCP tools (annotated read only, or offered to an outside agent), with their arguments. The early screen's tools ask for a run this reader may not open.
 RUN = {'saved_as': 'nothing.json'}
 MCP_CALLS = {
@@ -167,7 +228,7 @@ MCP_CALLS = {
     'instance_neighbourhood': {**RUN, 'node': 'order:O0001'}, 'list_rules': RUN, 'data_layout': RUN, 'data_check': RUN, 'list_questions': RUN,
     'get_card': RUN, 'list_proposed_views': RUN,
     'describe_definitions': {}, 'ask': {'question': QUESTION}, 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
-    'definition_standing': {}, 'read_derived_property': {'type': 'order', 'name': 'nothing'},
+    'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'},
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
@@ -192,15 +253,27 @@ ALLOWED = {
 }
 
 
+# A list whose order follows a wall-clock time stamped to the second, normalised to the order of its entries' content, with the reason. The entries themselves
+# are still compared, and nothing hidden can move a visible entry's time.
+TIME_ORDERED = {
+    'GET /api/workspace/receipt': ('confirmations', 'sorted newest first by confirmed_at, which has one-second resolution; confirmations made in the same second '
+                                                    'keep element-id order, those a second apart do not, so the order depends on how fast the state was built '
+                                                    '(workspace_receipt.summary: no tiebreak by confirmation id)'),
+}
+
+
 def set_aside(key: str, seen):
     """The response with the allowed field of its route replaced by a marker (the rest of the body as the service wrote it, re-serialised the same way on both sides)."""
-    allowed = ALLOWED.get(key.split(' ', 1)[1]) if seen is not None else None
-    if allowed is None or seen[0] != 200:
+    route = key.split(' ', 1)[1] if ' ' in key else key
+    allowed, ordered = ALLOWED.get(route), TIME_ORDERED.get(route)
+    if seen is None or seen[0] != 200 or (allowed is None and ordered is None):
         return seen
     body = json.loads(seen[1])
-    if allowed[0] not in body:
-        return seen
-    return seen[0], json.dumps({**body, allowed[0]: '<allowed>'}, ensure_ascii=False)
+    if allowed is not None and allowed[0] in body:
+        body[allowed[0]] = '<allowed>'
+    if ordered is not None and isinstance(body.get(ordered[0]), list):
+        body[ordered[0]] = sorted(body[ordered[0]], key=lambda e: json.dumps(e, ensure_ascii=False, sort_keys=True))
+    return seen[0], json.dumps(body, ensure_ascii=False)
 
 
 def read_routes() -> list[tuple[str, str]]:
@@ -329,6 +402,12 @@ def build_state(team, variant: str):
         {'id': 'all_count', 'title': 'All orders', 'query': every, 'chart': {'kind': 'number'}},
         {'id': 'by_status', 'title': 'Amount by status', 'query': every, 'chart': {'kind': 'bar', 'group': 'status_code', 'measure': 'amount', 'fn': 'sum'}}], 'filters': []}}), 'board')
     put_doc(ann, bob, *VISIBLE_DOC)
+    for derived in DERIVED:   # one on each order, one counting a customer's orders through the relation (rows outside the row rule must not count)
+        must(ann.post('/api/workspace/types/derived', derived), derived['english_name'])
+        line = next(d for d in must(bob.get(f'/api/workspace/types/{derived["type"]}/derived'), 'derived')['derived'] if d['id'] == derived['english_name'])
+        must(bob.post('/api/workspace/types/derived/confirm', {'type': derived['type'], 'english_name': derived['english_name'], 'version': line['version'], 'seen': line['seen']}), 'confirm derived')
+    must(ann.post('/api/workspace/actions', {'name': 'expedite', 'type': 'order', 'properties': ['status_code'], 'description': 'waiting for a second person'}), 'action')
+    must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     # the hidden additions
     if variant in ('type', 'pipeline'):
@@ -441,6 +520,13 @@ class RouteListTests(unittest.TestCase):
             self.assertNotEqual(set_aside(key, plain), set_aside(key, (200, json.dumps(named))))
         self.assertTrue(all(why for _, why in ALLOWED.values()))
 
+    def test_every_post_route_is_classed(self):
+        posts = [p for m, p, _ in access.ROUTES if m == 'POST']
+        self.assertEqual(sorted(set(posts) - set(POST_CLASSES)), [], 'a POST route with no line in POST_CLASSES: run it twice (READ_POSTS and CALLS) or say why not')
+        self.assertEqual(sorted(set(POST_CLASSES) - set(posts)), [])
+        run = {p for p, why in POST_CLASSES.items() if why.startswith(RUN_TWICE)}
+        self.assertEqual({p for p in posts if any(re.fullmatch(p, r) for r in READ_POSTS)}, run)   # each read POST is under a pattern classed RUN, and each such pattern has one
+
     def test_every_read_tool_is_run_twice_or_exempt_with_a_reason(self):
         self.assertEqual(sorted(set(read_tools()) - set(MCP_CALLS) - set(MCP_EXEMPT)), [], 'read MCP tool has no twice-run entry in MCP_CALLS, or an exemption in MCP_EXEMPT')
         self.assertEqual(sorted(set(MCP_CALLS) - set(read_tools())), [])
@@ -465,6 +551,15 @@ def _tests(variant: str, reader: str):
 
 class EveryRouteTwiceTests(unittest.TestCase):
     """Every read route and read MCP tool, as each reader, in a state and in the same state with one thing kept from them."""
+
+    def test_the_early_screen_tools_refuse_every_limited_reader(self):
+        early = [n for n in read_tools() if n != 'health' and n not in mcp_server.READ_TOOLS]
+        self.assertEqual(len(early), 16)
+        for variant in ('base', *VARIANTS):
+            for reader in READERS:
+                for name in early:
+                    reply = json.loads(readout(variant)[reader][f'mcp {name}'][1])['result']
+                    self.assertTrue(reply['isError'], (variant, reader, name))
 
     def test_the_readers_get_answers_at_all(self):
         seen = readout('base')
