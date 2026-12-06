@@ -101,6 +101,8 @@ export default {
   "refusal.stepFromModel": "(the model's reading, not checked by code)",
   "refusal.quotesModel": "The names and values quoted below are as the model wrote them, not necessarily the ones you asked about.",
   "refusal.stepQuotesModel": "(quotes names or values the model wrote)",
+  "refusal.fromModelAbove": "The reason above is the model's reading of the question. Code has not checked it.",
+  "refusal.quotesModelAbove": "The names and values quoted above are as the model wrote them, not necessarily the ones you asked about.",
   "refusal.inScope": "You can ask about {list}; what this question needs is not among them.",
   "refusal.noTypes": "(no confirmed object types yet)",
   "refusal.leftOut": "These are not in scope yet:",
