@@ -138,11 +138,11 @@ def _key_failure(conn, result: dict) -> tuple[str, dict]:
     if not result['rows_checked']:
         detail = {'key_check': {'status': result['status'], 'rows_checked': 0, 'violations': 0, 'null_key_rows': 0, 'repeated_values': 0, 'repeated': []}}
         return no_rows_text(result['dataset']), detail
-    repeated = [{'key': list(r[:-1]), 'rows': r[-1]} for r in conn.execute(f'{result["query"]} LIMIT 20')]
-    count = conn.execute(f'SELECT COUNT(*) FROM ({result["query"]})').fetchone()[0]
+    repeated, count = result['repeated'], result['repeated_values']
+    spelled = lambda r: tr(f'，写成 {"、".join(r["spellings"])}', f', written {" and ".join(r["spellings"])}') if r.get('spellings') else ''   # 3 and 3.00: one key to every lookup
     parts = []
     if result['violations']:
-        shown = tr('、', ', ').join(tr(f'{" + ".join(r["key"])}（{r["rows"]} 行）', f'{" + ".join(r["key"])} ({r["rows"]} rows)') for r in repeated[:5])
+        shown = tr('、', ', ').join(tr(f'{" + ".join(r["key"])}（{r["rows"]} 行{spelled(r)}）', f'{" + ".join(r["key"])} ({r["rows"]} rows{spelled(r)})') for r in repeated[:5])
         parts.append(tr(f'{count} 个值重复，多出 {result["violations"]} 行，例如 {shown}', f'{count} values are repeated, {result["violations"]} extra rows, for example {shown}'))
     if result['null_key_rows']:
         parts.append(tr(f'{result["null_key_rows"]} 行是空的', f'{result["null_key_rows"]} rows are empty'))
