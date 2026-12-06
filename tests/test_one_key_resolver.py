@@ -582,6 +582,7 @@ RESOLVER_SITES: dict[str, str] = {
     'workspace_store.merge_by_key': 'surface: update-by-key upload',
     'workspace_store.plan_upload': 'surface: update-by-key upload',
     'workspace_store.rows_with_key': 'surface: action submit',
+    'workspace_store.keys_made_one': 'a pipeline output: are the keys it checked still apart in the text a dataset keeps; no key is supplied to it',
     'ontology_questions._matcher': QUERY,
     'ontology_questions.run_query': QUERY,
     'public_ontology._identities': QUERY,

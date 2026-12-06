@@ -41,8 +41,6 @@ OUTPUTS = [
 # LOSS: the stored version holds less than, or something other than, what was checked. RESPELLED: every value is still there and still distinct, written
 # another way, and nothing tells the person (an exact round trip is the criterion, so these are listed too; whether trimming is wanted is a decision to make).
 KNOWN: dict[str, str] = {
-    'output:tiny_decimals': "LOSS: cast 0.00000000001 and 0.00000000002; the run succeeded saying no repeated keys; stored ['0.0', '0.0'] (review of 2026-11-29, High, open)",
-    'output:eleven_places': "LOSS: cast 1.00000000001 and 1.00000000002; the run succeeded saying no repeated keys; stored ['1.0', '1.0']",
     'output:trailing_zero': "RESPELLED: cast 2.0 and 3.5; stored ['2', '3.5']",
     'upload:header_suffix_taken': "LOSS on main: sent id, result, result, result_2 (four columns); stored id, result, result_2 (three): one column's cells are gone "
                                   '(review of 2026-11-29). On codex/review-20261129 (not merged here) the cells are kept but the second header is respelled '
@@ -57,11 +55,11 @@ KNOWN: dict[str, str] = {
 # What was stored for each KNOWN case on main, as data: (columns, rows) for an upload, (the run's verdict on the keys, the stored keys) for an output. The case
 # stays an expected failure while the round trip is not exact; `test_seen_<kind>_<case>` is an ordinary test that the difference is still this one, so a known
 # case that changes (other stored values, a refusal) fails instead of hiding under "expected failure".
+# Fixed: output:tiny_decimals and output:eleven_places (cast 1.00000000001 and 1.00000000002, the run said no repeated keys, both were stored as 1.0): the run
+# is now refused, saying which keys the stored text would make one (test_output_refused_when_keys_would_be_stored_as_one_says_why).
 # WHEN codex/review-20261129 LANDS: KNOWN and SEEN['upload:header_suffix_taken'] change (LOSS -> RESPELLED, stored id, result, result_3, result_2: seen on a
 # scratch merge by the review of this branch, not on main); nothing else here is known to change.
 SEEN = {
-    'output:tiny_decimals': ({'duplicate_keys': None, 'empty_keys': 0}, ['0.0', '0.0']),
-    'output:eleven_places': ({'duplicate_keys': None, 'empty_keys': 0}, ['1.0', '1.0']),
     'output:trailing_zero': ({'duplicate_keys': None, 'empty_keys': 0}, ['2', '3.5']),
     'upload:header_suffix_taken': (['id', 'result', 'result_2'], [['K1', 'a', 'c'], ['K2', 'd', 'f']]),   # the second column's b and e are gone
     'upload:keys_differ_by_a_space': (['id', 'amount'], [['K1', '10'], ['K1', '20']]),
@@ -124,6 +122,7 @@ class VerifyAfterWrite(PipelineServerTests):
             status, body = self.confirm(bob, 'published')
             self.assertEqual(status, 200, body)
             status, run = ann.post(PIPELINES + '/run', {'id': 'published'})
+            self.last_run = run
             if status != 200 or run.get('status') != 'success':
                 self.assertNotIn('control', case, f'{case}: a control run failed: {status} {run.get("status")} {run.get("error")}')
                 self.assertNotEqual(ann.get('/api/workspace/datasets/published')[0], 200, 'a failed run published a version')
@@ -147,6 +146,14 @@ class VerifyAfterWrite(PipelineServerTests):
 
     def check_seen(self, kind, case):
         self.assertEqual(getattr(self, f'observe_{kind}')(case), SEEN[f'{kind}:{case}'], f'{kind}:{case}: the known difference is not the one recorded in SEEN')
+
+    def test_output_refused_when_keys_would_be_stored_as_one_says_why(self):
+        for case, values in [('eleven_places', ['1.00000000001', '1.00000000002']), ('tiny_decimals', ['0.00000000001', '0.00000000002'])]:
+            self.assertIsNone(self.observe_output(case), case)
+            self.assertEqual(self.last_run['status'], 'failed')
+            for v in values:
+                self.assertIn(v, self.last_run['error'], case)
+            self.assertIn('10', self.last_run['error'])   # the places a dataset keeps
 
     def test_seen_and_known_name_the_same_cases(self):
         self.assertEqual(set(SEEN), set(KNOWN))
