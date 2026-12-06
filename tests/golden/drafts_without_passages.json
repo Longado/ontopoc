@@ -50,14 +50,14 @@
  },
  {
   "case": "draft, reason",
-  "digest": "094162c1cde4e897a27ce757eba01509da1ed9030c12e8412edbba71bfdbf449",
+  "digest": "92fc3ee6015270ea00cd811eb59a2872eb25b9aea704d5dc2cf97fde38a1a1f7",
   "marker": true,
   "refusal": null,
   "status": "draft"
  },
  {
   "case": "draft, reasoning",
-  "digest": "1c2874db1c081ed26ca21bc72dd233c01990ec16afb3c63e93783b3ddd59263e",
+  "digest": "6e3c73beea4a12fddffc7280e76c240cf104cb3cbd3ed45c883690e6f7fbd9c1",
   "marker": true,
   "refusal": null,
   "status": "draft"

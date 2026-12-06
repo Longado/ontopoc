@@ -1,7 +1,7 @@
 """A draft and its refusals when no passage goes to the model are the same with a confirmed document nobody's question matches as with none (ops/cards/
 doc-answers.md, "Ruling after the merge's acceptance", item 3). The golden file was first recorded from codex/oag-action-drafts 08b4d96e's code; since the
-fix of check D-1's defect D2 a refusal that quotes what the model wrote says so (quotes_model on the answer, the refusal and the failed step), which that
-commit does not, so the file is recorded from this code with ONTOPOC_RECORD_GOLDEN=1: the words are 08b4d96e's, the labels are added. Here every case is
+fix of check D-1's defect D2 a refusal that quotes what the model wrote says so (quotes_model on the answer, the refusal and the failed step), and so does
+an accepted draft (on the answer and its Result step), which that commit does not, so the file is recorded from this code with ONTOPOC_RECORD_GOLDEN=1: the words are 08b4d96e's, the labels are added. Here every case is
 asked with no document, and again with a confirmed document whose words the questions do not share."""
 import base64
 import hashlib
