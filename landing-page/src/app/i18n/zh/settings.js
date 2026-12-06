@@ -12,7 +12,7 @@ export default {
   "backup.intro": "数据目录里这两个文件要一起备份，备份放在只有自己能读的地方。",
   "backup.file": "文件",
   "backup.what": "是什么",
-  "backup.howto": "备份时先停服务，或用 {command}。拷走 workspace.sqlite 等于把密码哈希交了出去，别放在共享盘上。详见 docs/DEPLOY.md 第 4 节。",
+  "backup.howto": "备份时先停服务，或用 {command}。拷走 workspace.sqlite 等于把密码哈希交了出去，别放在共享盘上。详见 docs/DEPLOY.zh.md 第 4 节。",
   "file.workspace": "全部数据集、定义、确认记录、回答、日志，以及账号的密码哈希和登录会话",
   "file.key": "封存数据源密码的钥匙。没有它，数据源的密码读不出来，要重新填",
   "model.title": "问答模型",
