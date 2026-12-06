@@ -194,7 +194,6 @@ function Tally({ view }) {
       )}
       {view.checked && <p className="tally-checked">{view.checked}</p>}
       {help.panel(<p>{t("home.tally.note")}</p>)}
-
     </section>
   );
 }

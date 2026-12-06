@@ -166,7 +166,7 @@ function RuleRows({ form, setRules }) {
       <div className="inline">
         <button className="secondary" disabled={form.rules.length >= MAX_RULES || chosen.length === 0} onClick={() => setRules([...form.rules, { column: "", check: "not_empty", value: "", low: "", high: "", other: "" }])}>{t("types.rules.add")}</button>
       </div>
-      <Help head={<p className="muted small">{t("types.rules.limits")}</p>} topic={t("types.rules.title")}><p>{t("types.rules.note")}</p></Help>
+      <Help head={<p className="muted small">{t("types.rules.limits")}</p>} topic={t("types.rules.cellsTopic")}><p>{t("types.rules.note")}</p></Help>
       {form.rules.some((r) => !ruleReady(r)) && <p className="warn">{t("types.rules.incomplete")}</p>}
     </section>
   );

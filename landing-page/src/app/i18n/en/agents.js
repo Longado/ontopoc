@@ -11,7 +11,7 @@ export default {
   "tools.none": "none",
   "tools.noteRead": "What connects follows the token's permissions, decided by the service. A read-only token gets only these tools, all read-only: it cannot upload, confirm or change anything. When a question is refused, the reason is passed on as it is; no guessed answer is given.",
   "tools.noteAll": "Choosing “All” when you create a token adds {count} more tools: upload data, model, confirm, save rules, export and so on. What they can do is still limited by the token owner's role. Not recommended for outside agents.",
-  "tools.short": "A read-only token gets only these tools; “All” adds {count} that can change data.",
+  "tools.short": "“All” adds {count} more tools, some of which change data.",
   "connect.title": "How to connect",
   "connect.text": "On the computer that will connect, install the ontopoc package first, then paste this block into the settings of an MCP client. The service address is already filled in. Create the token below.",
   "connect.copy": "Copy",

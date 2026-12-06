@@ -1,12 +1,20 @@
 import React, { useId, useState } from "react";
 import { t } from "../i18n/index.js";
 
+/** Escape on an open help closes only the help: the key is kept from reaching a dialog around it (a modal <dialog> would close and drop what was typed). */
+function helpEscape(open, event, onToggle) {
+  if (!open || event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  onToggle(false);
+}
+
 /** The "?" button: a native button, so Tab reaches it and Enter or Space opens it; Escape closes it; `aria-expanded` says whether the text is showing. */
 export function HelpButton({ open, onToggle, topic, controls }) {
   return (
     <button type="button" className="help help-btn" aria-expanded={open} aria-controls={open ? controls : undefined}
       aria-label={t("ui.help.aria", { topic })} title={t("ui.help.aria", { topic })}
-      onClick={() => onToggle(!open)} onKeyDown={(e) => { if (open && e.key === "Escape") onToggle(false); }}>
+      onClick={() => onToggle(!open)} onKeyDown={(e) => helpEscape(open, e, onToggle)}>
       ?
     </button>
   );
@@ -32,7 +40,7 @@ export function useHelp(topic, defaultOpen = false) {
 export function Help({ head, topic, defaultOpen = false, rowClass = "", children }) {
   const help = useHelp(topic, defaultOpen);
   return (
-    <div className="help-block">
+    <div>
       <div className={`help-row ${rowClass}`.trim()}>{head}{help.button}</div>
       {help.panel(children)}
     </div>

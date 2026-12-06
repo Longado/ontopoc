@@ -383,6 +383,7 @@ export default {
   "rules.formLead": "The rules are confirmed with the type, and changing one puts the type forward again.",
   "rules.note": "An empty cell breaks only “not empty”; other rules do not judge it. A filled cell that is not a number breaks a number rule, and one that is not a real date (such as 2026-02-30) breaks a date rule; a date without a time counts as the start of that day.",
   "rules.limits": "Up to 20 rules, each on one property of this type. A text column can only be “not empty” or, as a code column, “one of the codes with a meaning”. No formulas and no rules across types.",
+  "rules.cellsTopic": "Empty and invalid cells",
   "rules.add": "+ Add a rule",
   "rules.remove": "Remove",
   "rules.removeAria": "Remove rule {n}",
