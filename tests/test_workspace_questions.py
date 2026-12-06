@@ -9,6 +9,7 @@ from tests import test_workspace_store as planted
 from tests.test_object_relations import CUSTOMER, RELATION, customers_mended
 from tests.test_object_types import COMMIT, LATEST_COMMIT, LATEST_STOCK, MEANINGS, ORDER, STOCK, TABLES, VALID, shifted_orders_csv
 from tests.test_two_person import SigningTestCase
+from tests import known_leak
 
 ORDERS = planted.planted_bundle()['sources']['订单']['records']
 CANCELLED = sum(1 for r in ORDERS if r['状态码'] == '2')
@@ -489,6 +490,7 @@ class QuestionTests(SigningTestCase):
             self.assertEqual(viewer_body['answer']['relation_gap'].get('keys'), None)   # a viewer reads the count, not which customers
             self.assertEqual(viewer_body['answer']['total'], 3)
 
+    @known_leak('D1')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_a_confirmed_relation_a_query_cannot_walk_is_named_with_why_when_a_question_needs_it(self):
         gap = {'reasoning': '要按客户分组，但订单和客户之间没有关系', 'query': None, 'missing': 'ontology', 'definitions_used': []}
         model = AskModel(gap)
@@ -624,6 +626,7 @@ class QuestionTests(SigningTestCase):
             self.assertEqual(body['last_7_days'], {'asked': 2, 'answered': 0, 'refused': 2, 'unanswered': 0})
             self.assertEqual(body['previous_7_days'], {'asked': 1, 'answered': 1, 'refused': 0, 'unanswered': 0})
 
+    @known_leak('D1')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_the_tally_is_for_builders_and_admins_and_a_question_that_could_not_be_worked_out_is_counted_apart(self):
         gap = {'reasoning': '没有这样的数据', 'status': 'ontology_gap', 'query': None, 'definitions_used': []}
         with self.service(gateway=AskModel(gap)) as (base, out):

@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 
+from ontology_poc_generator import model_text
 from ontology_poc_generator import action_drafts, document_answers, other_names
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
@@ -1502,6 +1503,8 @@ def ask(conn, gateway, user: dict | None, question, writes='json', keep: bool = 
     now = _now()
     if not keep:
         return {'id': None, 'question': question, 'asked_at': now, **result}
+    if model_text.ENABLED:   # tests only: a kept answer is read again later (model_text.py)
+        model_text.check('record', 'qa_question', {'question': question, 'answer': _without_rows(result)})
     cursor = conn.execute('INSERT INTO qa_question(user_id, asked_by, question, asked_at, status, answer_json, definitions_json, dataset_versions_json, types_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                           (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(sc, result), 'hidden_columns': _hidden_read(sc, result)}, ensure_ascii=False),
                            json.dumps(result['definitions'], ensure_ascii=False), json.dumps(result['datasets'], ensure_ascii=False), json.dumps(result['types'], ensure_ascii=False)))
