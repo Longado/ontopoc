@@ -125,7 +125,7 @@ class QueryTextTests(unittest.TestCase):
 
 class GrammarIsStandaloneTests(unittest.TestCase):
     def test_the_language_module_imports_nothing_from_ontopoc(self):
-        """It takes a catalog and gives a query: kept so that lifting it out later is copying one file (see docs/QUERY.md)."""
+        """It takes a catalog and gives a query: kept so that lifting it out later is copying one file (see docs/QUERY.zh.md)."""
         import ast
         from pathlib import Path
         from ontology_poc_generator import ontopoc_query

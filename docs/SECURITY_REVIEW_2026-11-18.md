@@ -2,7 +2,7 @@
 
 ## Scope
 
-Logins, sessions, roles and permissions before pilot teams run OntoPoc self-hosted (and later behind an HTTPS proxy, see DEPLOY.md):
+Logins, sessions, roles and permissions before pilot teams run OntoPoc self-hosted (and later behind an HTTPS proxy, see DEPLOY.zh.md):
 `auth_http.py`, `accounts.py`, `access.py`, `agent_access.py`, the request dispatch in `ontology_server.py`, `sources_http.py`, `use_layer.py`,
 `mcp_server.py`, and how `type_access`, `row_rules` and the per-owner stores (assistant turns, questions, notices, actions) are reached over HTTP.
 
@@ -22,7 +22,7 @@ route matrix by role, other-person ids, odd paths and methods. Only what could b
 
 - Personal tokens made by the person on My account (`all` scope) have no end date; only admin-issued agent tokens expire (7 to 365 days). They are revoked on password change, role change and disabling. Consider an expiry for them too.
 - The gate reads the path with `urlsplit` (drops `#...` and tab characters), while the dispatch compares the raw `self.path`. No case was found where this gives more rights than the table says (a mismatch falls to a 404 or the admin default), but one normalised path used by both would remove the doubt.
-- The login limit counts by address. Behind a proxy that is not on this machine and not listed with `--trusted-proxy`, everyone shares the proxy's address and 20 wrong passwords in ten minutes block everyone. DEPLOY.md already says to set it.
+- The login limit counts by address. Behind a proxy that is not on this machine and not listed with `--trusted-proxy`, everyone shares the proxy's address and 20 wrong passwords in ten minutes block everyone. DEPLOY.zh.md already says to set it.
 - A user can create many personal tokens (no cap); labels are limited to 64 characters. Storage growth only.
 
 ## Checked and fine

@@ -268,7 +268,7 @@
           <h3>作为 MCP 服务接入（在仓库根目录运行）</h3>
 <pre><code>claude mcp add ontopoc -- env ONTOPOC_TOKEN=&lt;你的令牌&gt; ONTOPOC_TOOLSET=read \
   PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server</code></pre>
-          <p>Claude Code、Claude Desktop、Cursor 等支持 MCP 的客户端都能用，走本机 stdio。请一直设着 <code>ONTOPOC_TOOLSET=read</code>：不设时，范围“全部”的令牌还会带出早期界面的写入类工具。完整清单见 <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.md">docs/MCP.md</a>。</p>
+          <p>Claude Code、Claude Desktop、Cursor 等支持 MCP 的客户端都能用，走本机 stdio。请一直设着 <code>ONTOPOC_TOOLSET=read</code>：不设时，范围“全部”的令牌还会带出早期界面的写入类工具。完整清单见 <a href="https://github.com/Longado/ontopoc/blob/main/docs/MCP.zh.md">docs/MCP.zh.md</a>。</p>
         </div>
         <div>
           <h3>Claude Code 插件</h3>
@@ -286,7 +286,7 @@ claude plugin install ontopoc@ontopoc</code></pre>
       <h2 id="run-h"><span class="ph">一条命令，</span><span class="ph">跑在你自己的机器上。</span></h2>
 <pre><code>git clone https://github.com/Longado/ontopoc.git &amp;&amp; cd ontopoc &amp;&amp; ./scripts/ontopoc-start.sh</code></pre>
       <p class="intro">需要 Python 3.11+ 和 Node 22+（Mac 或 Linux）。它会装好依赖、构建页面，第一次运行时创建管理员，然后在 <code>http://127.0.0.1:8767/</code> 提供页面和接口。数据放在 <code>~/.ontopoc/data</code>。模型密钥（DeepSeek 或 OpenRouter）可以不配：没有密钥时，问答和建模会提示缺少密钥，其他功能照常。</p>
-      <p class="intro">团队试用：<a href="https://github.com/Longado/ontopoc/tree/main/docs/pilot">两周试点手册</a> · <a href="https://github.com/Longado/ontopoc/blob/main/docs/DEPLOY.md">在 HTTPS 后面部署</a>。</p>
+      <p class="intro">团队试用：<a href="https://github.com/Longado/ontopoc/tree/main/docs/pilot">两周试点手册</a> · <a href="https://github.com/Longado/ontopoc/blob/main/docs/DEPLOY.zh.md">在 HTTPS 后面部署</a>。</p>
     </div>
   </section>
 
@@ -299,7 +299,7 @@ claude plugin install ontopoc@ontopoc</code></pre>
         <li><b>平台</b><span>页面只在 macOS 上实际用过。</span></li>
         <li><b>数据</b><span>只在合成数据和公开数据上试过，没有用过真实客户的数据。</span></li>
         <li><b>演示</b><span>临时地址；访客只读，提问每天有总量上限，访客 24 小时后删除。</span></li>
-        <li><b>限制</b><span>见<a href="https://github.com/Longado/ontopoc/blob/main/docs/KNOWN_ISSUES.md">已知问题</a>。</span></li>
+        <li><b>限制</b><span>见<a href="https://github.com/Longado/ontopoc/blob/main/docs/KNOWN_ISSUES.zh.md">已知问题</a>。</span></li>
       </ul>
     </div>
   </section>

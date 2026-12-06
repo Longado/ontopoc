@@ -69,7 +69,7 @@ OntoPoc 是一个自己部署的应用，给想让 AI 回答自家表格问题�
 git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/ontopoc-start.sh
 ```
 
-它会装依赖、构建页面、第一次运行时建管理员，然后在 `http://127.0.0.1:8767/` 提供全部服务。数据在 `~/.ontopoc/data`（用 `ONTOPOC_DATA_DIR` 换目录，`ONTOPOC_PORT` 换端口）。给团队用、走 HTTPS，见 [docs/DEPLOY.md](docs/DEPLOY.md)。想和团队试两周，用[试点包](docs/pilot/README.md)（中文一页纸：[QUICKSTART.zh.md](docs/pilot/QUICKSTART.zh.md)）。
+它会装依赖、构建页面、第一次运行时建管理员，然后在 `http://127.0.0.1:8767/` 提供全部服务。数据在 `~/.ontopoc/data`（用 `ONTOPOC_DATA_DIR` 换目录，`ONTOPOC_PORT` 换端口）。给团队用、走 HTTPS，见 [docs/DEPLOY.zh.md](docs/DEPLOY.zh.md)。想和团队试两周，用[试点包](docs/pilot/README.md)（中文一页纸：[QUICKSTART.zh.md](docs/pilot/QUICKSTART.zh.md)）。
 
 ### 让 AI 助手来装
 
@@ -105,7 +105,7 @@ PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http:/
 cd landing-page && npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
 ```
 
-管理员在“用户”页里建其他人。角色和令牌见 [docs/ACCOUNTS.md](docs/ACCOUNTS.md)。
+管理员在“用户”页里建其他人。角色和令牌见 [docs/ACCOUNTS.zh.md](docs/ACCOUNTS.zh.md)。
 
 ## MCP / Claude
 
@@ -120,13 +120,13 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 | 工具 | 做什么 |
 |---|---|
 | `describe_definitions` | 列出已确认的定义 |
-| `ontopoc_query` | 按一条 [OntoPoc Query](docs/QUERY.md) 算一个数，不经模型 |
+| `ontopoc_query` | 按一条 [OntoPoc Query](docs/QUERY.zh.md) 算一个数，不经模型 |
 | `ask` | 用一句话提问 |
 | `list_unconfirmed` | 列出还不能用的定义和原因 |
 | `read_derived_property` | 读一个已确认的派生属性 |
 | `definition_standing` | 每条定义现在是否已确认、谁确认的、在哪一版数据上 |
 
-凡是用到没确认的定义的，一律拒答，拒答原样连同原因转给智能体。请一直设着 `ONTOPOC_TOOLSET=read`：不设时，范围是“全部”的令牌还会带出早期界面的写入类工具。Claude Desktop、Cursor 等客户端：“AI 工具接入”页给出一段 JSON。完整清单见 [docs/MCP.md](docs/MCP.md)。
+凡是用到没确认的定义的，一律拒答，拒答原样连同原因转给智能体。请一直设着 `ONTOPOC_TOOLSET=read`：不设时，范围是“全部”的令牌还会带出早期界面的写入类工具。Claude Desktop、Cursor 等客户端：“AI 工具接入”页给出一段 JSON。完整清单见 [docs/MCP.zh.md](docs/MCP.zh.md)。
 
 ## 它做什么
 
@@ -149,13 +149,13 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 - 知识图谱平台或实例库。
 - 导出到某个具体的语义层。
 
-已知问题见 [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)。
+已知问题见 [docs/KNOWN_ISSUES.zh.md](docs/KNOWN_ISSUES.zh.md)。
 
 ## 常见问题
 
 **这和语义层有什么不同？** 语义层定义指标。OntoPoc 记下每个定义是谁、在哪一版数据上确认的，数据一动就不让 AI 再用它。它可以把 dbt `manifest.json` 里的测试导入成提议。
 
-**用 OWL 或 RDF 吗？** 内部不用。已确认的定义可以下载成 Turtle 文件，见 [docs/STANDARDS.md](docs/STANDARDS.md)。
+**用 OWL 或 RDF 吗？** 内部不用。已确认的定义可以下载成 Turtle 文件，见 [docs/STANDARDS.zh.md](docs/STANDARDS.zh.md)。
 
 **团队里只有一位建设者怎么办？** 两人确认的规则会自动放开，日志里写明。
 
@@ -168,10 +168,10 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 | [docs/REFUSALS.zh.md](docs/REFUSALS.zh.md) | 各种拒答，以及确认流程的完整说明 |
 | [docs/DETAILS.zh.md](docs/DETAILS.zh.md) | 各部分的详细说明、隐私、怎么参与 |
 | [docs/FAQ.zh.md](docs/FAQ.zh.md) | 本体 FAQ |
-| [docs/MCP.md](docs/MCP.md) | MCP 工具 |
-| [docs/QUERY.md](docs/QUERY.md) | OntoPoc Query |
+| [docs/MCP.zh.md](docs/MCP.zh.md) | MCP 工具 |
+| [docs/QUERY.zh.md](docs/QUERY.zh.md) | OntoPoc Query |
 | [docs/pilot/README.md](docs/pilot/README.md) | 两周试点包（英文） |
-| [docs/LEGACY_SCREEN.md](docs/LEGACY_SCREEN.md) | 早期按运行建模的界面（`legacy.html`）和 Claude Code 插件命令 |
+| [docs/LEGACY_SCREEN.zh.md](docs/LEGACY_SCREEN.zh.md) | 早期按运行建模的界面（`legacy.html`）和 Claude Code 插件命令 |
 
 ## 开发
 
@@ -180,7 +180,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -q   # 后端；先装 ".[c
 npm --prefix landing-page run test:unit                    # 页面
 ```
 
-提 PR 之前先读[开发红线](docs/DEVELOPMENT_GUARDRAILS.md)。欢迎提 issue 和 PR；可以从哪里帮忙，见 [docs/DETAILS.zh.md](docs/DETAILS.zh.md#参与共建)。
+提 PR 之前先读[开发红线](docs/DEVELOPMENT_GUARDRAILS.zh.md)。欢迎提 issue 和 PR；可以从哪里帮忙，见 [docs/DETAILS.zh.md](docs/DETAILS.zh.md#参与共建)。
 
 ## 许可证
 

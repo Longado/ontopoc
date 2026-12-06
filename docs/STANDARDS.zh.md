@@ -91,7 +91,7 @@ SHACL 检查的是写在那里的东西：缺的、重复的、不在列表里�
 
 ## 早期界面的导出是另一回事
 
-早期按运行组织的界面（`legacy.html`）有自己的 Turtle 导出（`ontology.ttl`、`data.ttl`、`shapes.ttl`），见 [LEGACY_SCREEN.md](LEGACY_SCREEN.md)。它针对一次建模运行，把数据行也写进去，保留所有没被判错的东西而不只是已确认的，日期列写成 `xsd:date`。它不是团队应用的导出，这次也没有改它。
+早期按运行组织的界面（`legacy.html`）有自己的 Turtle 导出（`ontology.ttl`、`data.ttl`、`shapes.ttl`），见 [LEGACY_SCREEN.zh.md](LEGACY_SCREEN.zh.md)。它针对一次建模运行，把数据行也写进去，保留所有没被判错的东西而不只是已确认的，日期列写成 `xsd:date`。它不是团队应用的导出，这次也没有改它。
 
 ## 出处
 

@@ -17,7 +17,7 @@ An admin makes everyone else on the Users page: **viewer** reads and asks, **bui
 
 **Value rules and who sees what**: a value rule is part of its object type, so the type's confirmer confirms it with the type, and adding, changing or removing one puts the type forward again as a change of its key does. The counts of rows that break a rule, and the keys shown as examples, are of the rows the reader may see: a builder a row rule limits sees their own rows only. A rule on a property kept from someone is not shown to them anywhere (the type page, the review queue, `describe_definitions`). When new data breaks a confirmed rule the type goes back for another look; builders and admins who see all of its data read which rule and how many rows in the reason, the refusal and the standing; a person a row rule or a column limit keeps from part of the data reads the cause without the numbers; a viewer is told only that the type waits, and for whom.
 
-**For a team**: the service listens on this machine only and does not do HTTPS. Put a proxy that does in front of it, for example Caddy (full steps, backups and what to watch in permissions are in [docs/DEPLOY.md](DEPLOY.md), in Chinese):
+**For a team**: the service listens on this machine only and does not do HTTPS. Put a proxy that does in front of it, for example Caddy (full steps, backups and what to watch in permissions are in [docs/DEPLOY.zh.md](DEPLOY.zh.md), in Chinese):
 
 ```
 ontopoc.example.com {

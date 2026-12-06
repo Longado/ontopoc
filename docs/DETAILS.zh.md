@@ -26,7 +26,7 @@
 - 模型看对象类型、属性的名字和类型、已确认的代码含义、关系和派生属性的说明，以及取值种类不多的列（如城市、等级）的全部取值；主键列和建设者标为“不发取值”的列不发取值。不发行数据。问题要改数据时，模型还看提问人能提交的已确认行为（名称、类型、属性、含义、条件的文字；行为的说明照原样发给模型，和对象类型、视图的说明一样）；条件里的值只在模型本来就能看到这一列取值时才写出来（主键列、取值多的列、“不发取值”的列只说“是一组固定取值之一”“大于一个设定的数”），代码照完整的条件检查。对象现在的值只给人看。
 - 问答时，提问人能看的已确认文档中和问题相关的段落（每次最多 5 段，每段最多 600 字，带文档名）会发给模型；没确认的文档和“只给搭建者”的文档（对非搭建者）不发。数据行照旧不发。
 - 每次模型调用在 `model_calls.jsonl` 记录一行（哪个 Agent、耗时、成功与否），不记录调用内容。“要回答的问题”运行时的调用会标明属于哪次运行。
-- 早期界面发给模型的内容见 [docs/LEGACY_SCREEN.md](LEGACY_SCREEN.md#发给模型的内容)。
+- 早期界面发给模型的内容见 [docs/LEGACY_SCREEN.zh.md](LEGACY_SCREEN.zh.md#发给模型的内容)。
 
 ## 参与共建
 
@@ -40,7 +40,7 @@
 | 提示词评测 | 从已认可的回答里选出标注样本，实现新旧提示词的一键对比 |
 | 跨平台 | 在 Windows、Linux 上完整运行，并以 issue 形式反馈问题 |
 
-欢迎提交 issue 或 pull request。开发前请先阅读[开发规范](DEVELOPMENT_GUARDRAILS.md)。登录、角色、令牌和两人确认见 [docs/ACCOUNTS.md](ACCOUNTS.md)；服务没有默认账号和默认密码。
+欢迎提交 issue 或 pull request。开发前请先阅读[开发规范](DEVELOPMENT_GUARDRAILS.zh.md)。登录、角色、令牌和两人确认见 [docs/ACCOUNTS.zh.md](ACCOUNTS.zh.md)；服务没有默认账号和默认密码。
 
 ## 安装补充
 
@@ -50,9 +50,9 @@
 
 模型：`DEEPSEEK_API_KEY` 走 DeepSeek 自己的接口；只有 `OPENROUTER_API_KEY` 时走 OpenRouter，默认 `deepseek/deepseek-v4.1-flash`；`EIP_MODEL_API_BASE` 和 `EIP_MODEL_NAME` 可以换成别的 OpenAI 兼容接口和模型名。
 
-“AI 工具接入”页也给出填好服务地址的 JSON，供 Claude Desktop、Cursor 等 MCP 客户端粘贴；粘贴时在 `env` 里加上 `"ONTOPOC_TOOLSET": "read"`。工具清单见 [docs/MCP.md](MCP.md)。那一页还能下载技能包（zip），它是已确认定义的一份快照，之后数据变了也不会拒答，所以优先用 MCP。
+“AI 工具接入”页也给出填好服务地址的 JSON，供 Claude Desktop、Cursor 等 MCP 客户端粘贴；粘贴时在 `env` 里加上 `"ONTOPOC_TOOLSET": "read"`。工具清单见 [docs/MCP.zh.md](MCP.zh.md)。那一页还能下载技能包（zip），它是已确认定义的一份快照，之后数据变了也不会拒答，所以优先用 MCP。
 
-**Claude Code 插件。** 仓库本身也是 Claude Code 插件（`claude plugin marketplace add Longado/ontopoc`，再 `claude plugin install ontopoc@ontopoc`）。它的两个命令 `/ontopoc:ontopoc-build`、`/ontopoc:ontopoc-review` 目前走的是早期按运行建模的界面，不经过团队应用的确认关口，见 [docs/LEGACY_SCREEN.md](LEGACY_SCREEN.md)。
+**Claude Code 插件。** 仓库本身也是 Claude Code 插件（`claude plugin marketplace add Longado/ontopoc`，再 `claude plugin install ontopoc@ontopoc`）。它的两个命令 `/ontopoc:ontopoc-build`、`/ontopoc:ontopoc-review` 目前走的是早期按运行建模的界面，不经过团队应用的确认关口，见 [docs/LEGACY_SCREEN.zh.md](LEGACY_SCREEN.zh.md)。
 
 ## 开发文档
 
@@ -61,8 +61,8 @@
 | 文档 | 内容 |
 |---|---|
 | [docs/PRODUCT.md](PRODUCT.md) | OntoPoc 做什么，留什么、不做什么 |
-| [docs/QUERY.md](QUERY.md) | OntoPoc Query |
-| [docs/MCP.md](MCP.md) | MCP 工具清单 |
+| [docs/QUERY.zh.md](QUERY.zh.md) | OntoPoc Query |
+| [docs/MCP.zh.md](MCP.zh.md) | MCP 工具清单 |
 | [docs/AGENTS.md](AGENTS.md) | 每一次模型调用的定义卡与调用记录 |
-| [docs/DEVELOPMENT_GUARDRAILS.md](DEVELOPMENT_GUARDRAILS.md) | 开发红线与待触发的方向 |
-| [docs/STANDARDS.md](STANDARDS.md) | OWL、SHACL 和 SKOS：已确认定义的下载里有什么，哪些放不进去 |
+| [docs/DEVELOPMENT_GUARDRAILS.zh.md](DEVELOPMENT_GUARDRAILS.zh.md) | 开发红线与待触发的方向 |
+| [docs/STANDARDS.zh.md](STANDARDS.zh.md) | OWL、SHACL 和 SKOS：已确认定义的下载里有什么，哪些放不进去 |

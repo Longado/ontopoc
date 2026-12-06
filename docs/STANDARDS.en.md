@@ -1,6 +1,6 @@
 # OntoPoc and the W3C standards: OWL, SHACL, SKOS
 
-[中文](STANDARDS.md)
+[中文](STANDARDS.zh.md)
 
 OntoPoc's team app keeps its own model of a team's definitions: object types with a key, properties, what the codes in a code column mean, relations, views and derived properties, each checked by code against the data and confirmed by a named person on a given data version. That model is not OWL, and OntoPoc does not run an OWL reasoner. What it can do is hand the confirmed definitions to tools that read the standards, as two files. This page says what is in them, what each part means in OWL and SHACL terms, and what does not fit.
 

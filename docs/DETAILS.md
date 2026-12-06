@@ -40,7 +40,7 @@ It does not do heavy orchestration, large data, live queries against your databa
 | Prompts and evaluation | Pick accepted answers as labelled samples and compare old and new prompts with one command |
 | Cross-platform | Run it on Windows or Linux and file what breaks |
 
-Issues and pull requests are welcome. Read the [development guardrails](DEVELOPMENT_GUARDRAILS.md) first. Sign-in, roles, tokens and two-person confirmation are in [docs/ACCOUNTS.en.md](ACCOUNTS.en.md); the service has no default account or password.
+Issues and pull requests are welcome. Read the [development guardrails](DEVELOPMENT_GUARDRAILS.zh.md) first. Sign-in, roles, tokens and two-person confirmation are in [docs/ACCOUNTS.en.md](ACCOUNTS.en.md); the service has no default account or password.
 
 ## Setup notes
 
@@ -50,7 +50,7 @@ The admin adds other people on the Users page. After changing backend code, rest
 
 Model: `DEEPSEEK_API_KEY` goes to DeepSeek's own API. With only `OPENROUTER_API_KEY` it goes to OpenRouter, `deepseek/deepseek-v4.1-flash` by default. `EIP_MODEL_API_BASE` and `EIP_MODEL_NAME` name another OpenAI-compatible endpoint and model.
 
-The AI tool access page shows a JSON block for Claude Desktop, Cursor and other MCP clients, with the service address filled in; add `"ONTOPOC_TOOLSET": "read"` to its `env`. The full list is in [docs/MCP.md](MCP.md). The page also offers a skill pack (zip): a snapshot of the confirmed definitions that does not refuse when the data changes later, so prefer MCP.
+The AI tool access page shows a JSON block for Claude Desktop, Cursor and other MCP clients, with the service address filled in; add `"ONTOPOC_TOOLSET": "read"` to its `env`. The full list is in [docs/MCP.zh.md](MCP.zh.md). The page also offers a skill pack (zip): a snapshot of the confirmed definitions that does not refuse when the data changes later, so prefer MCP.
 
 **Claude Code plugin.** The repository is also a Claude Code plugin (`claude plugin marketplace add Longado/ontopoc`, then `claude plugin install ontopoc@ontopoc`). Its two commands, `/ontopoc:ontopoc-build` and `/ontopoc:ontopoc-review`, still work on the earlier run-based screen, not on the team app's gate; see [docs/LEGACY_SCREEN.en.md](LEGACY_SCREEN.en.md).
 
@@ -61,8 +61,8 @@ Page code: the team app is in `landing-page/src/app/` and uses only `/api/worksp
 | Document | About |
 |---|---|
 | [docs/PRODUCT.md](PRODUCT.md) | What OntoPoc is for, and what it keeps and leaves out |
-| [docs/QUERY.md](QUERY.md) | OntoPoc Query |
-| [docs/MCP.md](MCP.md) | The MCP tools |
+| [docs/QUERY.zh.md](QUERY.zh.md) | OntoPoc Query |
+| [docs/MCP.zh.md](MCP.zh.md) | The MCP tools |
 | [docs/AGENTS.md](AGENTS.md) | Every model call: its definition card and the call log |
-| [docs/DEVELOPMENT_GUARDRAILS.md](DEVELOPMENT_GUARDRAILS.md) | Red lines, and directions waiting for a trigger |
+| [docs/DEVELOPMENT_GUARDRAILS.zh.md](DEVELOPMENT_GUARDRAILS.zh.md) | Red lines, and directions waiting for a trigger |
 | [docs/STANDARDS.en.md](STANDARDS.en.md) | OWL, SHACL and SKOS: what the download of confirmed definitions holds, and what does not fit (in English and Chinese) |

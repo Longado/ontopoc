@@ -130,7 +130,7 @@ target    := name | agg
 - `POST /api/workspace/query {text, params?, page?}`：按提问人的权限运行（`page` 是 `SELECT LIST` 的第几页），返回 `status`、`answer`、`definitions`（用到的确认定义，带确认人）、`limited_by_rule`、`query`（编译后的结构化查询）和 `text`（规范写法）。写错时返回 400，并说明能写什么，例如这个类型有哪些关系、有哪些属性。
 - `POST /api/workspace/query/text {query}`：把结构化查询（问答里模型写的那种）写回成本体查询文字。里面的 `'today'` 照原样写成加引号的文字；只有真按今天算过的回答，它的 `query_text` 才写成不加引号的 `today`。
 - 浏览者和只读令牌都可以用，不调用模型，也不记入问答历史。
-- MCP：外部智能体用 `ontopoc_query` 工具，见 [MCP.md](MCP.md)。
+- MCP：外部智能体用 `ontopoc_query` 工具，见 [MCP.zh.md](MCP.zh.md)。
 - 问“哪些”的回答保存时只存列和分页，不存行。`GET /api/workspace/ask/<id>?page=N` 打开时按打开的人现在能看的行、列和定义重新算一遍（回答带 `again: true`），翻页也是这样。
 - 问答的每个回答都带着 `query_text`，也就是这道题写成本体查询的样子，由代码按实际运行的那条查询写出，不取模型写的文字（列表旁边写了一个数时，是那个数的查询）。代码列写的是确认过的含义（`'已取消'`），不是代码本身。只有这段文字能跑出同一个查询时才会带上。
 
