@@ -42,9 +42,8 @@ OUTPUTS = [
 # another way, and nothing tells the person (an exact round trip is the criterion, so these are listed too; whether trimming is wanted is a decision to make).
 KNOWN: dict[str, str] = {
     'output:trailing_zero': "RESPELLED: cast 2.0 and 3.5; stored ['2', '3.5']",
-    'upload:header_suffix_taken': "LOSS on main: sent id, result, result, result_2 (four columns); stored id, result, result_2 (three): one column's cells are gone "
-                                  '(review of 2026-11-29). On codex/review-20261129 (not merged here) the cells are kept but the second header is respelled '
-                                  'result -> result_3, which is still not an exact round trip: the case stays KNOWN and becomes RESPELLED',
+    'upload:header_suffix_taken': "RESPELLED: sent id, result, result, result_2; stored id, result, result_3, result_2: every cell is kept and the second "
+                                  "result is renamed (re-applied from codex/review-20261129, 380716d6). Was LOSS on main 09a097f7: one column's cells were gone",
     'upload:keys_differ_by_a_space': "LOSS: sent the keys 'K1' and 'K1 ' (two keys); stored 'K1' twice: a key that was unique in the file repeats in the dataset",
     'upload:cell_with_inner_spaces': "RESPELLED: sent ' padded '; stored 'padded' (inner spaces are kept)",
     'upload:header_with_spaces': "RESPELLED: sent the header ' amount '; stored 'amount'",
@@ -57,11 +56,10 @@ KNOWN: dict[str, str] = {
 # case that changes (other stored values, a refusal) fails instead of hiding under "expected failure".
 # Fixed: output:tiny_decimals and output:eleven_places (cast 1.00000000001 and 1.00000000002, the run said no repeated keys, both were stored as 1.0): the run
 # is now refused, saying which keys the stored text would make one (test_output_refused_when_keys_would_be_stored_as_one_says_why).
-# WHEN codex/review-20261129 LANDS: KNOWN and SEEN['upload:header_suffix_taken'] change (LOSS -> RESPELLED, stored id, result, result_3, result_2: seen on a
-# scratch merge by the review of this branch, not on main); nothing else here is known to change.
+# codex/review-20261129's header fix (380716d6) is re-applied: SEEN['upload:header_suffix_taken'] is its RESPELLED result.
 SEEN = {
     'output:trailing_zero': ({'duplicate_keys': None, 'empty_keys': 0}, ['2', '3.5']),
-    'upload:header_suffix_taken': (['id', 'result', 'result_2'], [['K1', 'a', 'c'], ['K2', 'd', 'f']]),   # the second column's b and e are gone
+    'upload:header_suffix_taken': (['id', 'result', 'result_3', 'result_2'], [['K1', 'a', 'b', 'c'], ['K2', 'd', 'e', 'f']]),
     'upload:keys_differ_by_a_space': (['id', 'amount'], [['K1', '10'], ['K1', '20']]),
     'upload:cell_with_inner_spaces': (['id', 'label'], [['K1', 'a  b'], ['K2', 'padded']]),
     'upload:header_with_spaces': (['id', 'amount'], [['K1', '10'], ['K2', '20']]),

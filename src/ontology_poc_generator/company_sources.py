@@ -33,11 +33,24 @@ def _cell(value) -> str | None:
 
 
 def _headers(row) -> list[str]:
-    names, seen = [], {}
-    for i, cell in enumerate(row, start=1):
-        name = _cell(cell) or f'列{i}'
-        seen[name.lower()] = seen.get(name.lower(), 0) + 1   # names that differ only in case are one name to the workspace store
-        names.append(name if seen[name.lower()] == 1 else f'{name}_{seen[name.lower()]}')
+    labels = [_cell(cell) for cell in row]
+    owners = {}
+    for i, label in enumerate(labels, start=1):
+        if label is not None:
+            owners.setdefault(label.lower(), i)   # reserve the first spelling, even if a generated name would appear earlier
+    names = []
+    next_suffix = {}
+    for i, label in enumerate(labels, start=1):
+        name = label or f'列{i}'
+        key = name.lower()
+        if owners.get(key, i) != i:
+            suffix = next_suffix.get(key, 2)
+            while f'{key}_{suffix}' in owners:
+                suffix += 1
+            next_suffix[key] = suffix + 1
+            name = f'{name}_{suffix}'
+        owners[name.lower()] = i
+        names.append(name)
     return names
 
 
