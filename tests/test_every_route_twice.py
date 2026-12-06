@@ -262,13 +262,10 @@ MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
 # Known leaks on main, found by this check and not fixed here (tests only). Each names its variant, its route and, per reader it reaches, the exact set of JSON
 # paths that differ (in both languages); only those paths are set aside, every other byte of the route is still compared, and each entry has its own expected
-# failure that starts passing once its paths stop differing. Fixed, and now held shut by test_<variant>_<reader>_no_new_differences: the import line of the
-# type log (counts omitted for a row-limited reader) and the numbers kept at a relation's confirmation (counted on the reader's rows), in both row variants.
-CHECKS = ('the receipt counts the check results of each confirmed definition, worked out at confirmation on every row: a row the reader may not see that fails the '
-          'relation check moves passed and failed (workspace_receipt.summary sets rows to None for a limited person but not checks)')
-KNOWN_LEAKS = [
-    {'variant': 'row_broken', 'route': 'GET /api/workspace/receipt', 'paths': {'lena': {'$.checks.passed', '$.checks.failed'}}, 'why': CHECKS},   # vera may not read the receipt
-]
+# failure that starts passing once its paths stop differing. None is open. Fixed, and now held shut by test_<variant>_<reader>_no_new_differences: the import
+# line of the type log (counts omitted for a row-limited reader), the numbers kept at a relation's confirmation (counted on the reader's rows), in both row
+# variants, and the receipt's check counts (omitted for a row-limited reader, in row_broken).
+KNOWN_LEAKS = []
 
 # Allowed on purpose (Leader ruling), with the reason: one path of one route, in the listed variants only, and only while both values are whole numbers. Every other
 # byte of the body is still compared, so a hidden type's name, key or row counts showing anywhere else still fails, and so would a list of names in that field.
@@ -662,6 +659,9 @@ class EveryRouteTwiceTests(unittest.TestCase):
         self.assertIn('"order"', seen['vera']['zh GET /api/workspace/types'][1])
         self.assertEqual(seen['lena']['zh GET /api/workspace/pipelines'][0], 200)
         self.assertNotEqual(seen['vera']['zh model input'][1], '')   # the question reached the fake model, so its input is compared
+        receipt = json.loads(seen['lena']['zh GET /api/workspace/receipt'][1])   # a row rule limits lena: no check counts worked out on rows kept from her
+        self.assertEqual((receipt['checks'], receipt['rows']), (None, None))
+        self.assertGreater(receipt['definitions']['type']['confirmed'], 0)   # the rest of the receipt is hers
         for reader in READERS:   # the document question sends the visible document's passage in the base state, over HTTP and MCP; the hidden ones are not there to send
             for key in ('zh model input', 'en model input', 'mcp model input'):
                 self.assertIn('shipped within five working days', seen[reader][key][1], (reader, key))
