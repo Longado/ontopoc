@@ -98,6 +98,5 @@ button.bh-info { background: none; border: 0; padding: 2px; font: inherit; font-
 .bh-home .tally-figure dd { margin: 2px 0 0; display: flex; align-items: baseline; gap: var(--s1); font-size: 28px; line-height: 36px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .bh-home .tally-figure dd .small { font-size: var(--small); font-weight: 400; letter-spacing: 0; }
 .bh-home .tally-sub { margin: 0 0 4px; color: var(--muted); font-size: var(--small); font-weight: 500; }
-.bh-home .tally-note { margin: var(--s2) 0 0; }
 .bh-home .tally .card-head { flex-wrap: wrap; gap: 2px var(--s2); }
 .bh-home .tally .row-main { white-space: normal; overflow: visible; }

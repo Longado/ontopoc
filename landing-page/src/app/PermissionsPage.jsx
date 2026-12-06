@@ -8,6 +8,7 @@ import { toggled } from "./relationModel.js";
 import { hrefFor } from "./routeModel.js";
 import { State } from "./TypesPage.jsx";
 import { useLoad } from "./useLoad.js";
+import { Help } from "./ui/Help.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
 
 const nameList = (people) => people.map((p) => p.name).join(t("data.listSep"));
@@ -216,11 +217,12 @@ export function PermissionsPage() {
       {types.length > 0 && (
         <>
           <h2 className="section">{t("users.perm.rowRules")}</h2>
-          <p className="muted lead">{t("users.perm.rowRulesText")}</p>
-          <p className="muted lead">{t("users.perm.rowRulesNote")}</p>
+          <Help head={<p className="muted">{t("users.perm.rowRulesShort")}</p>} topic={t("users.perm.rowRules")}>
+            <p>{t("users.perm.rowRulesText")}</p>
+            <p>{t("users.perm.rowRulesNote")}</p>
+          </Help>
           {types.map((t) => <RowRules key={t.id} type={t} people={later} onChanged={reload} onError={setError} onSaved={() => setSaved(t("users.saved"))} />)}
-          <h2 className="section">{t("users.perm.colVisibility")}</h2>
-          <p className="muted lead">{t("users.perm.colVisibilityText")}</p>
+          <Help head={<h2 className="section">{t("users.perm.colVisibility")}</h2>} topic={t("users.perm.colVisibility")}><p>{t("users.perm.colVisibilityText")}</p></Help>
           {types.map((t) => <ColumnAccess key={t.id} type={t} people={later} onChanged={reload} onError={setError} onSaved={() => setSaved(t("users.saved"))} />)}
         </>
       )}

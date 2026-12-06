@@ -10,6 +10,7 @@ import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { ROLE_CARDS, inviteText, newUserProblem, randomPassword, secureRandom, twoPersonBanner } from "./usersModel.js";
 import { Icon } from "./ui/Icon.jsx";
+import { Help } from "./ui/Help.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
 
 /** A password box that is masked until asked, with a button that fills it with a random one (and shows it, since it has to be sent to someone). */
@@ -124,7 +125,7 @@ function Attributes({ user, onClose, onDone }) {
   return (
     <FormDialog title={t("users.attrs.title", { name: user.display_name })} submitLabel={t("common.save")} onClose={onClose} valid
       onSubmit={async () => { await updateUser(user.id, { attrs: { ...Object.fromEntries(gone.map((n) => [n, ""])), ...attrs } }); onDone(); }}>
-      <p className="muted">{t("users.attrs.text")}</p>
+      <Help head={<p className="muted">{t("users.attrs.lead")}</p>} topic={t("users.attrs.title", { name: user.display_name })}><p>{t("users.attrs.text")}</p></Help>
       {rows.map(([n, v], i) => (
         <div className="inline" key={i}>
           <input type="text" aria-label={t("users.attrs.nameAria", { n: i + 1 })} placeholder={t("users.attrs.namePlaceholder")} maxLength={20} value={n} onChange={(e) => put(i, 0, e.target.value)} />

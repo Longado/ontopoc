@@ -3,6 +3,7 @@ import { checkTypeKey, createType, getDataset, getDatasets, getDocument, getDocu
 import { typeLabel } from "./format.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
+import { Help } from "./ui/Help.jsx";
 import { hrefFor, parseRoute } from "./routeModel.js";
 import { MAX_CONDITIONS, RULE_CHECKS, TYPE_CHOICES, dateMates, keyProblem, otherNamesText, ruleChecks, ruleReady, rulesOfType, suggestEnglish, typePayload } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
@@ -127,7 +128,7 @@ function RuleRows({ form, setRules }) {
   return (
     <section aria-label={t("types.rules.title")}>
       <h2 className="section">{t("types.rules.title")}</h2>
-      <p className="hint">{t("types.rules.formHint")}</p>
+      <Help head={<p className="hint">{t("types.rules.formLead")}</p>} topic={t("types.rules.title")}><p>{t("types.rules.formHint")}</p></Help>
       {form.rules.map((r, i) => {
         const column = chosen.find((c) => c.name === r.column);
         const allowed = column ? ruleChecks(column, chosen) : RULE_CHECKS.slice(0, 1);
@@ -165,8 +166,7 @@ function RuleRows({ form, setRules }) {
       <div className="inline">
         <button className="secondary" disabled={form.rules.length >= MAX_RULES || chosen.length === 0} onClick={() => setRules([...form.rules, { column: "", check: "not_empty", value: "", low: "", high: "", other: "" }])}>{t("types.rules.add")}</button>
       </div>
-      <p className="muted small">{t("types.rules.note")}</p>
-      <p className="muted small">{t("types.rules.limits")}</p>
+      <Help head={<p className="muted small">{t("types.rules.limits")}</p>} topic={t("types.rules.title")}><p>{t("types.rules.note")}</p></Help>
       {form.rules.some((r) => !ruleReady(r)) && <p className="warn">{t("types.rules.incomplete")}</p>}
     </section>
   );
