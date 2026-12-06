@@ -25,6 +25,7 @@ OntoPoc 的团队应用用自己的模型记团队的定义：带主键的对象
 | 主键 | `owl:hasKey ( … )`，列出主键列对应的属性 | 公理，但意思不同（见下文） | 每个主键列：`sh:minCount 1 ; sh:maxCount 1`。只有一列的主键：还检查同一个值不被两个对象用（对主键属性用 `sh:targetObjectsOf`、`sh:inversePath`、`sh:maxCount 1`）。几列组成的主键：不检查组合（见下文） |
 | 属性（一列） | `owl:DatatypeProperty` 加 `owl:FunctionalProperty`，`rdfs:domain` 是所属类型，`rdfs:range` 是一个 XSD 数据类型（见下表），`rdfs:label` 是名字，`op:column` 是列名 | 公理；列名是注释 | — |
 | 代码含义 | 每个代码列一个 `skos:ConceptScheme`，每个有含义的代码一个 `skos:Concept`（`skos:notation` 是代码，`skos:prefLabel` 是含义）。属性用 `op:codeList` 指向它的概念体系。数据里的值仍是普通的值，不把代码变成概念 | 关于概念体系和其中概念的断言（`skos:prefLabel` 是注释）；不是关于属性取值的公理 | `sh:in ( … )`：有含义的那些代码 |
+| 值规则（随类型一起确认） | — | — | 每条规则一个属性形状，规则的那句话写在 `sh:message` 里。不能为空：`sh:minCount 1`。大于、至少、小于、最多：`sh:minExclusive`、`sh:minInclusive`、`sh:maxExclusive`、`sh:maxInclusive`；在两数之间：两端都含。一个日期不早于另一个：写在较早那一列上的 `sh:lessThanOrEquals`。只报告：`sh:severity sh:Warning`。是写了含义的代码之一：就是上面代码表的 `sh:in`，不另写 |
 | 关系 | `owl:ObjectProperty`，`rdfs:domain` 和 `rdfs:range` 是两头的类型。多对一：`owl:FunctionalProperty`。一对多：`owl:InverseFunctionalProperty`。一对一：两个都有。连接两边的那一对列写在 `op:definitionText` 里 | 公理；那一对列是注释 | 在起点类型上：`sh:class` 另一头的类型，多对一和一对一再加 `sh:maxCount 1`。一对多和一对一，在终点类型上：`sh:inversePath` 这个关系，`sh:maxCount 1` |
 | 视图（取哪些行） | `owl:Class`，`rdfs:subClassOf` 所属类型，带 `op:definitionText`（OntoPoc 确认的那句话）和一句说明：这段话不是 OWL 公理 | “是子类”是公理；哪些行属于它只是文字 | — |
 | 派生属性 | `owl:DatatypeProperty`，`rdfs:domain` 所属类型，`rdfs:range` 输出类型，带 `op:definitionText`（算式或统计的文字）和同样的说明 | 属性有声明；算法只是文字 | — |
@@ -68,6 +69,10 @@ OWL 按开放世界读文件：没写的是“不知道”，不是“不成立�
 
 SHACL 检查的是写在那里的东西：缺的、重复的、不在列表里的值都会报出来。运行规则时要关掉推理（pyshacl 里是 `inference='none'`）：打开 RDFS 推理并加载本体文件时，关系的值域会在检查之前把不认识的那一头变成另一头类型的对象，`sh:class` 就不再报它。有测试分别演示了这两种情况。
 
+### 值规则
+
+值规则的写法假定：数据里每个格子是一个值，照原样写、去掉两头的空白，数据类型按本体文件；空着的格子（没有值，或只有空白）不写值。标为“只报告”的规则写成 sh:severity sh:Warning；它不满足时 sh:conforms 仍是 false，要看 sh:resultSeverity 才知道哪些结果是必须满足的。数字规则还带一条 `sh:pattern`，要求是普通写法的数（`-12`、`3.5`），因为 `xsd:decimal` 接受 `+5` 和 `.5`，OntoPoc 不接受；上下限按十进制原样比较。没有写出、只在类型形状的 `rdfs:comment` 里数出来的：条件规则（SHACL Core 2017 没有直接写条件的办法），和两个月份列比先后的规则（月份在这里是文字，SHACL 比的会是文字）。代码表不在文件里的代码规则也这样数；代码表在文件里时，它的 `sh:in` 报的是违反，即使那条规则标了只报告。有三种情况和 OntoPoc 不一样：整数列里带小数点的格子，这里会报，OntoPoc 会拿它去比；带时区、带小数秒或写成 24:00 的时间，对 `xsd:dateTime` 是日期，对 OntoPoc 不是；不存在的日期（2026-02-30），SHACL 规定要报，但 pyshacl 0.40.2 会出错停下。rdflib 读入时会改写一部分值（１２ 变成 12），所以测试写格子时关掉了这个功能。
+
 ## 规则文件不检查什么
 
 - 核心 SHACL 写不出“几列合起来不重复”：由几列组成的主键，这里只检查每一列都填了、只有一个值，不检查组合有没有重复。
@@ -84,7 +89,7 @@ SHACL 检查的是写在那里的东西：缺的、重复的、不在列表里�
 
 ## 哪些工具读过这两个文件
 
-- **测试里，每次都跑**（`tests/test_owl_export.py`）：rdflib 解析两个文件，pyshacl 拿规则去检查测试里现写的几个对象。好的对象通过；一列主键重复、未知的代码、缺主键、多对一关系上一张订单连了两个客户、连到不是另一头类型的东西，各自都不通过。
+- **测试里，每次都跑**（`tests/test_owl_export.py`）：rdflib 解析两个文件，pyshacl 拿规则去检查测试里现写的几个对象。好的对象通过；一列主键重复、未知的代码、缺主键、多对一关系上一张订单连了两个客户、连到不是另一头类型的东西，各自都不通过。值规则（`tests/test_owl_export_value_rules.py`）：在一张全是边界格子的表上，pyshacl 报的结果和 OntoPoc 自己的检查数出来的，逐行、逐条规则对比。
 - **手工跑过一次，不是测试跑的：** ROBOT 1.9.10（基于 OWL API），用测试数据生成的一个样例 `ontology.ttl`。SKOS 词还没声明时，它的 OWL 2 DL 检查说样例不属于 OWL 2 DL，原因只有一个：六个 SKOS 词没有声明；HermiT 推理机读它没有报错。声明之后，在这一版生成的样例上，HermiT 读它没有报错，语言子集检查说它属于 OWL 2 DL 和 OWL 2 RL，不属于 OWL 2 EL（因为函数属性和匿名个体）和 OWL 2 QL。
 
 那次只检查了一个样例，不是工作区能生成的每一个文件，所以不声称你下载的文件属于哪个语言子集（profile）；文件开头也是这么写的。还没有本体编辑器打开过这两个文件。

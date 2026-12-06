@@ -60,6 +60,13 @@ def _meanings_called(row: dict) -> dict:
     return {'other_names': found} if found else {}
 
 
+def readable_rules(content: dict) -> list[dict]:
+    """The value rules of a type as one person may read them: `content` holds only the properties that person may see (workspace_questions.scope), and a rule
+    that reads any other column is not theirs to read. In the order they are kept."""
+    seen = {p['column'] for p in content['properties']}
+    return [r for r in content.get('rules') or [] if columns_of(r) <= seen]
+
+
 def definitions(conn, user: dict | None) -> dict:
     """The confirmed definitions this person may see: {'types', 'relations', 'views', 'derived', 'rules'} ('rules': when to refuse; a type's own 'value_rules', when it has
     any, say in sentences what every row of it holds), each with its other names when it has some. Nothing that is not confirmed, no row, no count of the data."""
@@ -70,7 +77,7 @@ def definitions(conn, user: dict | None) -> dict:
         hidden = hidden_values(conn, type_id(name))
         meanings = {column: {'values': m['labels'], **_meanings_called(m['row']), **_stamp(conn, m['row']['element_id'])} for column, m in sc['meanings'].get(name, {}).items() if column not in hidden}
         names = {p['column']: p['name'] for p in content['properties']}   # the properties this person may see: a rule on any other column is not theirs to read
-        readable = [r for r in content.get('rules') or [] if columns_of(r) <= set(names)]
+        readable = readable_rules(content)
         unsent = set(hidden_values(conn, type_id(name)))   # a value of a column whose values the model does not get is not written in a sentence for an agent
         rules = [rule_says(r, names, unsent) for r in readable if must_hold(r)]
         reported = [rule_says(r, names, unsent) for r in readable if not must_hold(r)]   # rules that only report: never under "every row holds them"

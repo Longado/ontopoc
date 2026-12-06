@@ -10,6 +10,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import re
 import sqlite3
 import unittest
@@ -91,6 +92,13 @@ def value_of(cell, kind: str, code: bool = False):
 
 
 class RuleCase(SchemaCase):
+    def setUp(self):
+        super().setUp()
+        noisy = logging.getLogger('rdflib.term')   # rdflib logs each literal it cannot read (abc as a number): those cells are here on purpose
+        level = noisy.level
+        noisy.setLevel(logging.CRITICAL)
+        self.addCleanup(noisy.setLevel, level)
+
     def shipments(self, team, payload=SHIPMENT):
         """The planted world, and a confirmed type 发货单 with its rules: Ann writes it, Bob confirms its meanings and then the type."""
         self.world(team)
@@ -143,8 +151,8 @@ class WhatARuleBecomesTests(RuleCase):
             self.assertEqual(facts(5), {('path', col('金额')), ('minInclusive', Literal('0.0000001', datatype=XSD.decimal)), ('maxInclusive', Literal('999', datatype=XSD.decimal)), pattern,
                                         ('severity', SH.Warning)})
             self.assertEqual(facts(7), {('path', col('下单日期')), ('lessThanOrEquals', col('发货日期'))})   # the earlier column is never after the later one
-            self.assertIn('0.0000001', made['shapes.ttl'])   # a small bound is written out, never as 1e-07
-            self.assertNotIn('e-0', made['shapes.ttl'])
+            self.assertIn('"0.0000001"^^xsd:decimal', made['shapes.ttl'])   # a small bound is written out in full: 1e-07 is no xsd:decimal
+            self.assertNotIn('e-07"^^', made['shapes.ttl'])
             # the code rule is the code list's own sh:in, written once
             lists = [p for p in shapes.subjects(SH['in'], None)]
             ours = [p for p in lists if shapes.value(p, SH.path) == col('状态')]
@@ -256,8 +264,9 @@ class WhoReadsWhichRuleTests(RuleCase):
             for column in ('仓库', '金额'):
                 self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'shipment', 'column': column, 'visible_to': [ids['ann']]})[0], 200)
             ann_file, made = self.files(out, 'ann'), self.files(out, 'bob')
-            self.assertIn(owl_export.left_out_note({'when': 2, 'months': 1})[0], ann_file['shapes.ttl'])
-            self.assertIn(owl_export.left_out_note({'when': 1, 'months': 1})[0], made['shapes.ttl'])   # the conditional rule on 仓库 is not Bob's to count
+            note = lambda text: {str(c) for c in graph(text).objects(URIRef('urn:ontopoc:shape/type/shipment'), URIRef('http://www.w3.org/2000/01/rdf-schema#comment'))}
+            self.assertEqual(note(ann_file['shapes.ttl']), set(owl_export.left_out_note({'when': 2, 'months': 1})))
+            self.assertEqual(note(made['shapes.ttl']), set(owl_export.left_out_note({'when': 1, 'months': 1})))   # the conditional rule on 仓库 is not Bob's to count
             self.assertNotIn('1000.5', made['shapes.ttl'])   # nor are the bounds on 金额 his to read
             self.assertIn('1000.5', ann_file['shapes.ttl'])
 
