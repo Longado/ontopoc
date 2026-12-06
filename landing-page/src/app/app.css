@@ -2428,3 +2428,14 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .doc-reason { display: grid; gap: 0.35rem; max-width: 28rem; margin-top: 0.35rem; }
 .doc-removed { padding-left: 1.25rem; }
 .reason-text { white-space: pre-line; }   /* a service sentence, then on its own line what follows it (document answers) */
+/* Help one click away (ui/Help.jsx): a "?" after a heading or a short line; its text opens inline under it. Same round "?" as .help, sized for a finger. */
+.help-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.help-row > :not(.help-btn) { min-width: 0; }
+.help-row.inline { align-items: center; }
+.help-btn { width: 24px; height: 24px; flex: none; padding: 0; margin: 0; background: var(--surface); font: 600 12px / 1 var(--font); cursor: pointer; vertical-align: middle; }
+.help-btn:hover { color: var(--accent-600); border-color: var(--accent-600); }
+.help-btn[aria-expanded="true"] { color: var(--accent-600); border-color: var(--accent-600); background: var(--bg-app); }
+.help-btn:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+.help-body { max-width: 80ch; margin: 6px 0 12px; padding: 10px 12px; background: var(--bg-app); border-radius: var(--radius-md); color: var(--muted); font-size: var(--small); line-height: 1.5; overflow-wrap: anywhere; }
+.help-body p + p { margin-top: 6px; }
+.ph-title .help-btn { align-self: center; }

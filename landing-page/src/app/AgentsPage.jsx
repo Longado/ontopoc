@@ -8,6 +8,7 @@ import { useT } from "./i18n/index.js";
 import { timeText } from "./format.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
+import { Help } from "./ui/Help.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
 
 /** Tokens that act as a named person: the admin makes one here, it is shown once, and can be revoked. */
@@ -47,7 +48,7 @@ function Tokens({ onMade }) {
   return (
     <>
       <h2 className="section">{t("agents.tokens.title")}</h2>
-      <p className="muted">{t("agents.tokens.text")}</p>
+      <Help head={<p className="muted">{t("agents.tokens.lead")}</p>} topic={t("agents.tokens.title")}><p>{t("agents.tokens.text")}</p></Help>
       <form onSubmit={create} className="inline wide token-form">
         <Select label={t("agents.tokens.who")} value={who} onChange={setWho}>
           <option value="">{t("agents.tokens.pick")}</option>
@@ -118,7 +119,7 @@ export function AgentsPage() {
   };
   return (
     <main className="page">
-      <PageHeader title={t("agents.title")} sub={t("agents.sub")} />
+      <PageHeader title={t("agents.title")} help={t("agents.sub")} />
       {info.status === "error" && <p className="error">{info.error}</p>}
       {i && (
         <>
@@ -142,8 +143,10 @@ export function AgentsPage() {
               </tbody>
             </table>
           </div>
-          <p className="muted small">{t("agents.tools.noteRead")}</p>
-          <p className="muted small">{t("agents.tools.noteAll", { count: i.more_with_all })}</p>
+          <Help head={<p className="muted small">{t("agents.tools.short", { count: i.more_with_all })}</p>} topic={t("agents.tools.title")}>
+            <p>{t("agents.tools.noteRead")}</p>
+            <p>{t("agents.tools.noteAll", { count: i.more_with_all })}</p>
+          </Help>
           <h2 className="section">{t("agents.connect.title")}</h2>
           <p className="muted">{t("agents.connect.text")}</p>
           <pre className="code-box">{config}</pre>
@@ -159,12 +162,10 @@ export function AgentsPage() {
           {isAdmin(user) ? <Tokens onMade={setToken} /> : <p className="muted">{t("agents.tokens.adminOnly")}</p>}
           <h2 className="section">{t("agents.skill.title")}</h2>
           <p className="muted">{t("agents.skill.sentence", { text: skillText(i.skill) })}</p>
-          <p className="warn small">{t("agents.skill.snapshot")}</p>
+          <Help head={<p className="warn small">{t("agents.skill.snapshotShort")}</p>} topic={t("agents.skill.title")}><p>{t("agents.skill.snapshot")}</p></Help>
           <div className="inline"><a className="button secondary" href={SKILL_HREF} download={i.skill.file}>{t("agents.skill.download")}</a></div>
-          <p className="muted small">{t("agents.standing.text")}</p>
-          <div className="inline"><a className="button secondary" href={STANDING_CSV_HREF} download>{t("agents.standing.download")}</a></div>
-          <p className="muted small">{t("agents.schema.text")}</p>
-          <div className="inline"><a className="button secondary" href={SCHEMA_HREF} download>{t("agents.schema.download")}</a></div>
+          <Help rowClass="inline" head={<a className="button secondary" href={STANDING_CSV_HREF} download>{t("agents.standing.download")}</a>} topic={t("agents.standing.download")}><p>{t("agents.standing.text")}</p></Help>
+          <Help rowClass="inline" head={<a className="button secondary" href={SCHEMA_HREF} download>{t("agents.schema.download")}</a>} topic={t("agents.schema.download")}><p>{t("agents.schema.text")}</p></Help>
         </>
       )}
       {!i && info.status === "loading" && <p className="muted">{t("agents.loading")}</p>}
