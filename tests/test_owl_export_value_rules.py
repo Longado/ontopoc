@@ -4,7 +4,8 @@ on the type's shape. pyshacl runs the shapes over objects written here from a ta
 with what value_rules itself counts on the same table.
 
 How a cell is written as a value here (the file's header says the same): the cell as it is, without the blanks around it, with the datatype the ontology file
-gives its column; an empty cell is no value. The literals are made with normalize=False, since rdflib otherwise rewrites what it can read (１２ becomes 12)."""
+gives its column; an empty cell is no value; a cell of a code column is written exactly as stored, blanks included, since OntoPoc compares a code as stored.
+The literals are made with normalize=False, since rdflib otherwise rewrites what it can read (１２ becomes 12)."""
 import base64
 import csv
 import hashlib
@@ -43,6 +44,7 @@ SHIPMENT = {'english_name': 'shipment', 'name': '发货单', 'dataset': '发货�
             'properties': [{'column': c, **({'enum': True} if c == '状态' else {})} for c in COLUMNS if c != '发货单号'],
             'enums': {'状态': [{'value': 'A', 'label': '已发'}, {'value': 'B', 'label': '待发'}]}, 'rules': RULES}
 PLAIN_NUMBER = '^-?[0-9]+(\\.[0-9]+)?$'
+DATE_TIME = '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
 
 
 def shipment_upload() -> dict:
@@ -59,7 +61,8 @@ def shipment_upload() -> dict:
 NUMBERS = [None, '', ' ', '　', '0', '1', '-5', '007', '100', '101', ' 7 ', 'abc', '1e3', '12.', '.5', '+5', '１２', '--1', '1,000']
 DECIMALS = [*NUMBERS, '0.1', '0.10000000000000000001', '0.09999999999999999999', '1000.5', '1000.49999999999999999999', '999', '999.0000001', '0.0000001', '0.00000009',
             '3.5', '-0.0', '1' + '0' * 40]
-DAYS = [None, '', ' ', '2026-01-05', ' 2026-01-05 ', '2026-01-04', '2026-01-06', '2026-01-05 10:00', '2026-01-05T09:00:00', '2024-02-29']
+NOT_DAYS = ['20260105T00:00:00', '2026-01-05 24:00', '2026-01-05T10:00:00Z', '2026-01-05T10:00:00.5']   # rdflib reads each as a time; OntoPoc reads none as a date
+DAYS = [None, '', ' ', '2026-01-05', ' 2026-01-05 ', '2026-01-04', '2026-01-06', '2026-01-05 10:00', '2026-01-05T09:00:00', '2024-02-29', *NOT_DAYS]
 CODES = [None, '', 'A', 'B', 'C', ' A', 'a']
 NOTES = [None, '', '  ', '​', 'ok', ' x ']
 
@@ -79,7 +82,7 @@ def value_of(cell, kind: str, code: bool = False):
     if not trimmed:
         return None
     if code:
-        return Literal(cell)   # a code is compared as stored
+        return Literal(cell)   # the exception the file's header names: a code is written exactly as stored, blanks included
     if kind in ('integer', 'decimal'):
         return Literal(trimmed, datatype=XSD.integer if kind == 'integer' else XSD.decimal, normalize=False)
     if kind in ('date', 'datetime'):
@@ -117,10 +120,18 @@ class RuleCase(SchemaCase):
             conn.close()
 
     def rule_shapes(self, shapes, onto) -> dict:
-        """{sentence: property shape} of the shipment shape's property shapes that carry a rule's sentence."""
+        """{sentence: its property shapes} of the shipment shape's property shapes that carry a rule's sentence."""
         node = URIRef('urn:ontopoc:shape/type/shipment')
         self.assertIn((node, SH.targetClass, self.iri_of(onto, 'objtype:shipment')), shapes)
-        return {str(shapes.value(p, SH.message)): p for p in shapes.objects(node, SH.property) if shapes.value(p, SH.message) is not None}
+        found = {}
+        for p in shapes.objects(node, SH.property):
+            if shapes.value(p, SH.message) is not None:
+                found.setdefault(str(shapes.value(p, SH.message)), []).append(p)
+        return found
+
+    def left_out(self, text) -> set[str]:
+        """What the shipment shape says, in both languages, about the rules not written as shapes."""
+        return {str(c) for c in graph(text).objects(URIRef('urn:ontopoc:shape/type/shipment'), URIRef('http://www.w3.org/2000/01/rdf-schema#comment'))}
 
     def sentences(self, content) -> list[str]:
         names = {p['column']: p['name'] for p in content['properties']}
@@ -141,7 +152,9 @@ class WhatARuleBecomesTests(RuleCase):
             self.assertEqual(sorted(found), sorted(said[i] for i in WRITTEN))   # one shape per written rule, and none for the others
             shipment = self.iri_of(onto, 'objtype:shipment')
             col = lambda c: self.column(onto, shipment, c)
-            facts = lambda i: {(str(p).split('#')[1], o) for p, o in shapes.predicate_objects(found[said[i]]) if p != SH.message}
+            of = lambda shape: {(str(p).split('#')[1], o) for p, o in shapes.predicate_objects(shape) if p != SH.message}
+            self.assertEqual([len(found[said[i]]) for i in WRITTEN], [1, 1, 1, 1, 1, 1, 2])
+            facts = lambda i: of(found[said[i]][0])
             pattern = ('pattern', Literal(PLAIN_NUMBER))
             self.assertEqual(facts(0), {('path', col('备注')), ('minCount', Literal(1))})
             self.assertEqual(facts(1), {('path', col('数量')), ('minExclusive', Literal(0)), pattern})
@@ -150,9 +163,12 @@ class WhatARuleBecomesTests(RuleCase):
             self.assertEqual(facts(4), {('path', col('金额')), ('maxExclusive', Literal('1000.5', datatype=XSD.decimal)), pattern})
             self.assertEqual(facts(5), {('path', col('金额')), ('minInclusive', Literal('0.0000001', datatype=XSD.decimal)), ('maxInclusive', Literal('999', datatype=XSD.decimal)), pattern,
                                         ('severity', SH.Warning)})
-            self.assertEqual(facts(7), {('path', col('下单日期')), ('lessThanOrEquals', col('发货日期'))})   # the earlier column is never after the later one
-            self.assertIn('"0.0000001"^^xsd:decimal', made['shapes.ttl'])   # a small bound is written out in full: 1e-07 is no xsd:decimal
-            self.assertNotIn('e-07"^^', made['shapes.ttl'])
+            # the earlier column is never after the later one, and each of the two is a date and time written the one way the ontology file gives
+            written = [('datatype', XSD.dateTime), ('pattern', Literal(DATE_TIME))]
+            self.assertEqual(sorted(map(sorted, map(of, found[said[7]]))), sorted(map(sorted, [{('path', col('下单日期')), ('lessThanOrEquals', col('发货日期')), *written},
+                                                                                                 {('path', col('发货日期')), *written}])))
+            self.assertIn('"0.0000001"^^xsd:decimal', made['shapes.ttl'])   # a small bound is written out in full, in the shape and in its sentence: never as 1e-07
+            self.assertNotIn('e-0', made['shapes.ttl'])
             # the code rule is the code list's own sh:in, written once
             lists = [p for p in shapes.subjects(SH['in'], None)]
             ours = [p for p in lists if shapes.value(p, SH.path) == col('状态')]
@@ -161,6 +177,7 @@ class WhatARuleBecomesTests(RuleCase):
             # what is left out is counted on the type's shape, with why, in both languages; no value of a conditional rule is anywhere in the file
             notes = {c.language: str(c) for c in shapes.objects(URIRef('urn:ontopoc:shape/type/shipment'), URIRef('http://www.w3.org/2000/01/rdf-schema#comment'))}
             self.assertEqual(notes, {'en': owl_export.left_out_note({'when': 2, 'months': 1})[0], 'zh': owl_export.left_out_note({'when': 2, 'months': 1})[1]})
+            self.assertEqual(set(notes.values()), self.left_out(made['shapes.ttl']))
             self.assertIn('2 conditional', notes['en'])
             self.assertIn('1 on the order of two month columns', notes['en'])
             for text in made.values():
@@ -175,6 +192,18 @@ class WhatARuleBecomesTests(RuleCase):
     def test_the_pages_say_what_the_file_says_about_rules(self):
         self.assertIn(owl_export.RULES_NOTE[0], (ROOT / 'docs/STANDARDS.en.md').read_text(encoding='utf-8'))
         self.assertIn(owl_export.RULES_NOTE[1], (ROOT / 'docs/STANDARDS.md').read_text(encoding='utf-8'))
+        self.assertIn('exactly as stored', owl_export.RULES_NOTE[0])   # a code cell is the exception to "without the blanks around it"
+        self.assertIn('原样', owl_export.RULES_NOTE[1])
+        self.assertNotIn('not yet exported as SHACL', (ROOT / 'docs/KNOWN_ISSUES.en.md').read_text(encoding='utf-8'))
+        self.assertNotIn('还不能导出成 SHACL', (ROOT / 'docs/KNOWN_ISSUES.md').read_text(encoding='utf-8'))
+        for page, word in (('README.en.md', 'value rules'), ('README.md', '值规则'), ('landing-page/src/app/i18n/en/agents.js', 'value rules'), ('landing-page/src/app/i18n/zh/agents.js', '值规则')):
+            line = next(l for l in (ROOT / page).read_text(encoding='utf-8').splitlines() if 'SHACL' in l and ('Turtle' in l))
+            self.assertIn(word, line, page)
+
+    def test_a_small_bound_is_said_in_full(self):
+        self.assertIn('0.0000001', value_rules.says({'column': '金额', 'check': 'between', 'low': 1e-07, 'high': 999}))
+        self.assertNotIn('e-', value_rules.says({'column': '金额', 'check': 'gt', 'value': 0.00001234}))
+        self.assertEqual([value_rules.says({'column': '金额', 'check': 'ge', 'value': v}, None).split()[-1] for v in (0, -3, 0.1, 1000.5, 250.0)], ['0', '-3', '0.1', '1000.5', '250.0'])   # every other bound as before
 
     def test_a_workspace_without_rules_gets_the_shapes_it_got_before(self):
         with self.service(gateway=AskModel(cancelled())) as (base, out):
@@ -230,9 +259,17 @@ class WhatPyshaclReportsTests(RuleCase):
             said = self.sentences(content)
             for i in WRITTEN:
                 self.assertTrue(broken[i] and len(broken[i]) < len(rows), said[i])   # some rows break it and some hold it
+                if i == 7:   # where SHACL says more: a cell that is not a date is reported even when the other cell is empty, which OntoPoc does not judge
+                    empty = lambda cell: not (cell or '').strip(value_rules.BLANKS)
+                    alone = {r['发货单号'] for r in rows if (r['下单日期'] in NOT_DAYS and empty(r['发货日期'])) or (r['发货日期'] in NOT_DAYS and empty(r['下单日期']))}
+                    self.assertTrue(alone and not alone & broken[7])
+                    self.assertTrue({r['发货单号'] for r in rows if r['发货日期'] == NOT_DAYS[0] and r['下单日期'] == '2026-01-05'} <= broken[7])   # later as text, and not a date
+                    self.assertEqual(keys.get(said[i], set()), broken[i] | alone, said[i])
+                    continue
                 self.assertEqual(keys.get(said[i], set()), broken[i], said[i])
                 self.assertEqual(severities[said[i]], {'Warning' if content['rules'][i].get('report_only') else 'Violation'}, said[i])
             self.assertEqual(keys['codes'], broken[6])
+            self.assertTrue({'E005', 'E006'} <= broken[6])   # ' A' and 'a' are not the code A
             self.assertEqual(set(keys), {said[i] for i in WRITTEN} | {'codes'})   # nothing else is reported: the key is filled and not repeated
 
     def test_a_date_that_is_not_real_is_never_passed_quietly(self):
@@ -249,7 +286,8 @@ class WhatPyshaclReportsTests(RuleCase):
                      (node, self.column(onto, shipment, '发货日期'), Literal('2026-02-30T00:00:00', datatype=XSD.dateTime, normalize=False))]
             try:   # SHACL says values that cannot be compared are reported; pyshacl 0.40.2 stops with an error instead. Either way the object does not pass.
                 keys, _ = self.reported(shapes, data)
-            except Exception:
+            except TypeError as stopped:   # rdflib's comparison of a literal it could not read, in the words of the Python that runs it; any other error is a failure here
+                self.assertRegex(str(stopped), "NotImplemented should not be used in a boolean context|'<=' not supported between instances of 'Literal' and 'Literal'")
                 return
             self.assertEqual(keys.get(self.sentences(self.stored(out))[7]), {'X1'})
 
@@ -264,7 +302,7 @@ class WhoReadsWhichRuleTests(RuleCase):
             for column in ('仓库', '金额'):
                 self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'shipment', 'column': column, 'visible_to': [ids['ann']]})[0], 200)
             ann_file, made = self.files(out, 'ann'), self.files(out, 'bob')
-            note = lambda text: {str(c) for c in graph(text).objects(URIRef('urn:ontopoc:shape/type/shipment'), URIRef('http://www.w3.org/2000/01/rdf-schema#comment'))}
+            note = self.left_out
             self.assertEqual(note(ann_file['shapes.ttl']), set(owl_export.left_out_note({'when': 2, 'months': 1})))
             self.assertEqual(note(made['shapes.ttl']), set(owl_export.left_out_note({'when': 1, 'months': 1})))   # the conditional rule on 仓库 is not Bob's to count
             self.assertNotIn('1000.5', made['shapes.ttl'])   # nor are the bounds on 金额 his to read
@@ -278,6 +316,43 @@ class WhoReadsWhichRuleTests(RuleCase):
                 conn.execute("UPDATE element_state SET content_json = ? WHERE element_id = 'objtype:shipment'", (json.dumps(c, ensure_ascii=False),))
                 conn.execute("DELETE FROM column_access")
             self.assertEqual(made, self.files(out, 'bob', self.without(out, set(), drop)))
+
+    def test_a_code_rule_whose_codes_are_kept_from_models_is_counted_not_written(self):
+        with self.service(gateway=AskModel(cancelled())) as (base, out):
+            team = self.team(base)
+            self.shipments(team)
+            self.assertEqual(team['ann'].post('/api/workspace/types/privacy', {'id': 'shipment', 'column': '状态', 'hide_values': True})[0], 200)
+            made = self.files(out, 'bob')
+            shapes = graph(made['shapes.ttl'])
+            self.assertEqual(self.left_out(made['shapes.ttl']), set(owl_export.left_out_note({'when': 2, 'months': 1, 'codes': 1})))
+            self.assertIn('1 on the codes of a column whose code list is not in this file', owl_export.left_out_note({'codes': 1})[0])
+            self.assertEqual([p for p in shapes.objects(URIRef('urn:ontopoc:shape/type/shipment'), SH.property) if shapes.value(p, SH['in']) is not None], [])   # its codes are not listed
+            self.assertIn('sh:minExclusive', made['shapes.ttl'])   # the other rules are written as before
+
+    def test_a_type_whose_rules_are_all_left_out_and_that_has_no_other_shape_still_says_how_many(self):
+        with self.service(gateway=AskModel(cancelled())) as (base, out):
+            team = self.team(base)
+            only = [RULES[8], {'column': '备注', 'check': 'when', 'when': [{'column': '仓库', 'equals': 'east'}], 'equals': 'ok'}]
+            self.shipments(team, {**SHIPMENT, 'rules': only})
+            admin = team['admin']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'shipment', 'column': '状态', 'visible_to': [ids['ann']]})[0], 200)   # no code list of Bob's
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'shipment', 'column': '发货单号', 'visible_to': [ids['ann']]})[0], 400)   # the service keeps no key from anyone
+
+            def no_key_property(conn):   # so the state the export guards against (a key column that is not among the properties read) is made by hand, in a copy
+                (content,) = conn.execute("SELECT content_json FROM element_state WHERE element_id = 'objtype:shipment'").fetchone()
+                c = json.loads(content)
+                c['properties'] = [p for p in c['properties'] if p['column'] != '发货单号']
+                conn.execute("UPDATE element_state SET content_json = ? WHERE element_id = 'objtype:shipment'", (json.dumps(c, ensure_ascii=False),))
+            made = self.files(out, 'bob', self.without(out, set(), no_key_property))
+            shapes = graph(made['shapes.ttl'])
+            node = URIRef('urn:ontopoc:shape/type/shipment')
+            self.assertIn((node, RDF.type, SH.NodeShape), shapes)
+            self.assertEqual(shapes.value(node, SH.targetClass), URIRef('urn:ontopoc:type/shipment'))
+            self.assertEqual(list(shapes.objects(node, SH.property)), [])
+            self.assertEqual(self.left_out(made['shapes.ttl']), set(owl_export.left_out_note({'when': 1, 'months': 1})))
+            for note in owl_export.RULES_NOTE:
+                self.assertIn(note, made['shapes.ttl'])
 
     def test_a_type_with_rules_that_waits_is_absent_with_its_rules(self):
         with self.service(gateway=AskModel(cancelled())) as (base, out):
