@@ -317,6 +317,29 @@ class Waiting(DocumentCase):
         self.assertNotIn('供货合同', json.dumps(guest, ensure_ascii=False))
         self.assertEqual(guest['status'], 'ontology_gap')
 
+    def test_the_models_reason_after_the_waiting_line_is_labelled_on_its_own(self):
+        """The refusal's reason is the service's sentence about the waiting document; what the model said of the reply follows in the refusal, labelled
+        as the model's there, so the service's sentence is not labelled as the model's."""
+        said = '订单数据里没有罚款这一项，回答不了'
+        self.put(confirm=False)
+        body, _ = self.ask(self.builder, '逾期交货怎么罚？', reply={'reasoning': said, 'query': None, 'missing': 'ontology'})
+        self.assertEqual((body['status'], body['refusal']['kind']), ('refused', 'document_unconfirmed'), body)
+        self.assertNotIn('reason_from_model', body)
+        self.assertNotIn(said, body['reason'])
+        self.assertIn('供货合同.md', body['reason'])
+        self.assertEqual((body['refusal']['reason'], body['refusal']['reason_from_model']), (said, True))
+        kept = self.builder.call('GET', f'/api/workspace/ask/{body["id"]}')[1]
+        self.assertEqual((kept['refusal'], kept.get('reason_from_model')), (body['refusal'], None))
+
+        class Session:
+            def request(self, path, payload=None):
+                return body
+        lean = mcp_server.ask(Session(), {'question': '逾期交货怎么罚？'})   # the agent is given it too, labelled
+        self.assertEqual((lean['refusal']['reason'], lean['refusal']['reason_from_model']), (said, True))
+        no_reason, _ = self.ask(self.builder, '逾期交货怎么罚？', reply={'reasoning': '', 'query': None, 'missing': 'ontology'})
+        self.assertNotIn('reason', no_reason['refusal'])   # no model sentence: the service's reason only, on one line as before
+        self.assertNotIn('reason_from_model', no_reason['refusal'])
+
     def test_a_data_question_is_not_held_up_by_a_document_that_waits(self):
         self.put(confirm=False)
         body, _ = self.ask(self.builder, '订单的金额一共是多少？', reply=one.item(one.SUM_AMOUNT))
