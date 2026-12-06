@@ -9,7 +9,7 @@ accepted it: when the data had sent the item back, confirming it is what lets th
 So the receipt read right after confirming says what the preview said; read later, it is worked out on the data of that later moment, and says when.
 
 The workspace summary (GET /api/workspace/receipt) counts what this person may see: the definitions by kind and state, the checks behind the confirmed ones (their
-evidence's check results), how many rows the confirmed types read of all the rows there are, and who confirmed what on which version.
+evidence's check results, not counted for a person a row rule limits: they ran on every row), how many rows the confirmed types read of all the rows there are, and who confirmed what on which version.
 """
 from __future__ import annotations
 
@@ -97,8 +97,15 @@ def change_receipt(conn, user: dict | None, elements: list[str]) -> dict:
     return {'items': items, 'cards': compare(picked, now, after, touched), 'answers': answers(conn, user, touched), 'checked': checked, 'at': _now()}
 
 
+def _rows_kept(conn, user: dict | None) -> bool:
+    """Whether a row rule keeps some rows of some type from this person."""
+    from ontology_poc_generator.row_rules import restriction
+    return any(restriction(conn, type_id, user) is not None for (type_id,) in conn.execute('SELECT DISTINCT type_id FROM row_rule').fetchall())
+
+
 def summary(conn, user: dict | None) -> dict:
-    """What the workspace stands on, over what this person may see: {'definitions': {kind: {state: n}}, 'needs_look': {word: n}, 'checks': {status: n}, 'rows':
+    """What the workspace stands on, over what this person may see: {'definitions': {kind: {state: n}}, 'needs_look': {word: n}, 'checks': {status: n} (None for
+    a person a row rule limits), 'rows':
     {covered, total, uncovered, datasets, datasets_covered} (None for a person a type list, row rule or column limit keeps from some data), 'confirmations':
     [{element, kind, title, by, at, on}] newest first, 'at'}."""
     from ontology_poc_generator.auth_http import limited_anywhere
@@ -124,6 +131,11 @@ def summary(conn, user: dict | None) -> dict:
                     found = conn.execute('SELECT status FROM check_result WHERE id = ?', (int(part[len('check_result:'):]),)).fetchone()
                     if found:
                         checks[found[0]] = checks.get(found[0], 0) + 1
+    if _rows_kept(conn, user):
+        # the check results were worked out at confirmation on every row of the data, rows a row rule keeps from this person included: a row of theirs and a
+        # row kept from them that fails a check count the same. Not recounted on their rows (a stored result is the data of its moment, as the numbers kept at a
+        # relation's confirmation once the data has moved): no counts, as for `rows` below.
+        checks = None
     rows = None
     if not limited_anywhere(conn, user):
         read = {_content(r)['dataset'] for r, _ in confirmed if r['element_id'].startswith(TYPE_PREFIX)}

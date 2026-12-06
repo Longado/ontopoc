@@ -110,7 +110,8 @@ export function summaryView(summary) {
     kind: kindWord(k),
     states: STATES.filter((s) => summary.definitions[k][s]).map((s) => t("review.summary.state", { state: t(`review.summary.states.${s}`), count: summary.definitions[k][s] })).join(t("review.receipt.sep")),
   }));
-  const checks = t("review.summary.checks", { passed: summary.checks?.passed ?? 0, failed: summary.checks?.failed ?? 0, error: summary.checks?.error ?? 0 });
+  const checks = summary.checks === null ? t("review.summary.checksHidden")   // a row rule limits this person: the checks ran on every row, so the service gives no counts
+    : t("review.summary.checks", { passed: summary.checks?.passed ?? 0, failed: summary.checks?.failed ?? 0, error: summary.checks?.error ?? 0 });
   const rows = summary.rows
     ? t("review.summary.rows", { covered: number(summary.rows.covered), total: number(summary.rows.total), datasets_covered: summary.rows.datasets_covered, datasets: summary.rows.datasets })
     : t("review.summary.rowsHidden");
