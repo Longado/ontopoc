@@ -5,7 +5,8 @@
   resources whose definition is text, not an axiom. Each definition carries who confirmed it, when and on which data versions, as annotations.
 - shapes.ttl: SHACL for what code already checks: a key filled with one value (and, for a key of one column, not repeated), the codes of a code column that have
   a meaning, a relation's cardinality, and the type's confirmed value rules (value_rules) that SHACL Core says exactly: "not empty", number bounds, the order of
-  two dates (with each of the two checked to be a date). A rule marked report only is a warning. A conditional rule and the order of two months are left out and counted on the type's shape.
+  two dates (with each of the two checked to be a date). A rule marked report only is a warning. A conditional rule, the order of two months and a code rule whose code list is not in
+  the file are left out and counted on the type's shape.
 
 Read from workspace_questions.scope as the person asking: the same confirmed set, and the same words, as describe_definitions and the standing sheet
 (agent_access). Nothing that waits, nothing that person may not see, no column kept from them: what is left out leaves no trace, so their file is the file of a

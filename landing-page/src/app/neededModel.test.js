@@ -102,6 +102,22 @@ test("a reason that is the model's own words says so after it; a reason the serv
   }
 });
 
+test("the model's reason a refusal carries beside the service's is shown after it, with the line that says whose it is, in either language", () => {
+  for (const [language, words] of [["zh", "模型"], ["en", "model's reading"]]) {
+    setLocale(language);
+    const refusal = { kind: "document_unconfirmed", reason: "the model's words", reason_from_model: true };
+    const refused = { outcome: "refused", asked: 1, right: 0, expected: { kind: "number", value: 1 }, distinct: [{ number: null, status: "refused", times: 1 }], blocking: [], reason: "service", refusal };
+    for (const lines of [resultLines(refused), resultLines({ ...refused, outcome: "no_answer" }),
+      resultLines({ outcome: "no_expectation", asked: 1, right: null, expected: null, distinct: [], blocking: [], answer: { status: "refused", number: null, reason: "service", refusal } })]) {
+      assert.equal(lines.length, 3, JSON.stringify(lines));
+      assert.ok(lines[0].includes("service") && !lines[0].includes("the model's words"));
+      assert.equal(lines[1], "the model's words");
+      assert.ok(lines[2].includes(words));
+    }
+    assert.equal(resultLines({ ...refused, refusal: { kind: "document_unconfirmed" } }).length, 1);   // no model's part: the service's reason alone
+  }
+});
+
 test("an answer can be adopted when every ask gave the same number", () => {
   assert.equal(adoptable({ outcome: "no_expectation", distinct: [{ number: 54, status: "answered", times: 2 }] }), 54);
   assert.equal(adoptable({ outcome: "no_expectation", distinct: [{ number: 54, status: "answered", times: 1 }, { number: 55, status: "answered", times: 1 }] }), null);

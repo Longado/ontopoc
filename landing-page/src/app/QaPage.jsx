@@ -82,6 +82,12 @@ function Refusal({ record, mayBuild }) {
       )}
       {branch.kind === "reason" && reasonSource(record) && <p className="muted small">{reasonSource(record)}</p>}
       {branch.kind === "reason" && <p className="reason-text">{branch.text}</p>}
+      {r?.reason_from_model === true && r.reason && (   // what the model said of the reply, after the service's own reason (a document that waits): labelled on its own
+        <>
+          <p className="muted small">{reasonSource(r)}</p>
+          <p className="reason-text">{r.reason}</p>
+        </>
+      )}
     </div>
   );
 }
@@ -97,7 +103,7 @@ export function Answer({ record }) {
       {then && <p className="warn">{staleHeading(record)}</p>}
       <div className="big">{then && <span className="small muted">{t("ask.answer.then")} </span>}{view.big}</div>
       {view.note && <p className="muted">{view.note}</p>}
-      {view.note && reasonSource(record) && <p className="muted small">{reasonSource(record)}</p>}
+      {view.note && reasonSource(record, "above") && <p className="muted small">{reasonSource(record, "above")}</p>}
       {beside && (
         <div className="beside">
           <p className="small">{beside.title}</p>

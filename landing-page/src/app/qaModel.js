@@ -84,9 +84,9 @@ export function refusalBranch(record) {
 }
 
 /** Whose words a refusal's reason is: the line that says it is the model's reading (the service marks it with reason_from_model), or null when the reason is
- * the service's own finding and stands as it is. */
-export const reasonSource = (record) => (record?.reason_from_model === true && record.reason ? t("ask.refusal.fromModel")
-  : record?.quotes_model === true && record.reason ? t("ask.refusal.quotesModel") : null);   // the service's sentence, quoting what the model wrote
+ * the service's own finding and stands as it is. The line points down to the reason it comes before; `where` "above" when it comes after it (an empty lookup's note). */
+export const reasonSource = (record, where = "below") => (record?.reason_from_model === true && record.reason ? t(where === "above" ? "ask.refusal.fromModelAbove" : "ask.refusal.fromModel")
+  : record?.quotes_model === true && record.reason ? t(where === "above" ? "ask.refusal.quotesModelAbove" : "ask.refusal.quotesModel") : null);   // the service's sentence, quoting what the model wrote
 /** The same for one step of the trace (from_model on the step): the words after its text, or null. */
 export const stepSource = (step) => (step?.from_model === true ? t("ask.refusal.stepFromModel") : step?.quotes_model === true ? t("ask.refusal.stepQuotesModel") : null);
 

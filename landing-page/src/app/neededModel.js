@@ -83,8 +83,10 @@ function answerLines(answer, blocking, distinct) {
   return [t("needed.result.answerRefused", { reason: answer?.reason ?? "" }), ...fromModel(answer)];
 }
 
-/** The line after a reason that is the model's own words (the service marks it with reason_from_model); none when the reason is the service's. */
-const fromModel = (said) => (said?.reason_from_model === true && said.reason ? [t("needed.result.fromModel")] : []);
+/** The line after a reason that is the model's own words (the service marks it with reason_from_model); none when the reason is the service's. After it, what
+ * the refusal says beside that reason when it is the model's (a document that waits, or none that speaks of it), with the same line after it. */
+const fromModel = (said) => [...(said?.reason_from_model === true && said.reason ? [t("needed.result.fromModel")] : []),
+  ...(said?.refusal?.reason_from_model === true && said.refusal.reason ? [said.refusal.reason, t("needed.result.fromModel")] : [])];
 
 /** What a question came back as in the last run, in lines a person reads under the outcome. */
 export function resultLines(result) {

@@ -54,6 +54,17 @@ class AskReach(SigningTestCase):
             lean = mcp_server.ask(Session(body), {'question': '每周有多少订单？'})   # the MCP ask tool, checked at its boundary
             self.assertEqual(lean['reason'], body['reason'])
 
+    def test_a_reason_with_none_of_the_models_sentences_left_is_not_labelled_as_the_models(self):
+        """The reasoning talks only about the JSON it wrote: _for_reader leaves all of it out and the reason is the service's own sentence."""
+        with self.service(gateway=AskModel({'reasoning': '所以 query 为 null，missing 为 query_language。', 'query': None, 'missing': 'query_language', 'definitions_used': []})) as (base, out):
+            team = self.team(base)
+            self.confirmed_orders(team)
+            status, body = self.ask(team['ann'], '每周有多少订单？')
+            self.assertEqual((status, body['status'], body['reason']), (200, 'query_limit', '现在的查询写法还表达不了这个问题。'), body)
+            self.assertNotIn('reason_from_model', body)
+            self.assertEqual([s.get('from_model') for s in body['steps'] if s.get('failed')], [None])   # the Result step is the service's too
+            self.assertNotIn('reason_from_model', team['ann'].get(f'/api/workspace/ask/{body["id"]}')[1])   # and kept so
+
     def test_an_accepted_draft_reaches_the_mcp_ask_tool_and_its_approval_reaches_a_notice(self):
         limits = (ask_budget.PERSON_LIMIT, ask_budget.TOKEN_LIMIT)
         ask_budget.PERSON_LIMIT = ask_budget.TOKEN_LIMIT = 10000
