@@ -156,7 +156,7 @@ Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 
 **How is this different from a semantic layer?** A semantic layer defines metrics. OntoPoc records who confirmed each definition and on which data version, and stops the AI from using it once the data moves. It can import the tests in a dbt `manifest.json` as proposals.
 
-**Does it use OWL or RDF?** Not inside. You can download the confirmed definitions as Turtle files. The SHACL file, `shapes.ttl`, also holds the confirmed value rules, except conditional rules and the order of two months, which it counts but does not write. See [docs/STANDARDS.md](docs/STANDARDS.md).
+**Does it use OWL or RDF?** Not inside. You can download the confirmed definitions as Turtle files. The SHACL file, `shapes.ttl`, also holds the confirmed value rules, except three kinds, which it counts but does not write: conditional rules, the order of two months, and a code rule whose code list is not in the file. See [docs/STANDARDS.md](docs/STANDARDS.md).
 
 **What if my team has only one builder?** Then that builder can confirm their own proposals, and the log marks each such confirmation.
 
