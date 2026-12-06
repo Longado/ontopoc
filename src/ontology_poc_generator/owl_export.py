@@ -5,7 +5,7 @@
   resources whose definition is text, not an axiom. Each definition carries who confirmed it, when and on which data versions, as annotations.
 - shapes.ttl: SHACL for what code already checks: a key filled with one value (and, for a key of one column, not repeated), the codes of a code column that have
   a meaning, a relation's cardinality, and the type's confirmed value rules (value_rules) that SHACL Core says exactly: "not empty", number bounds, the order of
-  two dates. A rule marked report only is a warning. A conditional rule and the order of two months are left out and counted on the type's shape.
+  two dates (with each of the two checked to be a date). A rule marked report only is a warning. A conditional rule and the order of two months are left out and counted on the type's shape.
 
 Read from workspace_questions.scope as the person asking: the same confirmed set, and the same words, as describe_definitions and the standing sheet
 (agent_access). Nothing that waits, nothing that person may not see, no column kept from them: what is left out leaves no trace, so their file is the file of a
@@ -68,12 +68,16 @@ SEVERAL_COLUMNS_NOTE = ('核心 SHACL 写不出“几列合起来不重复”：
                         'Core SHACL cannot say "no two objects share these values together": for a key of several columns, these shapes check only that each column is filled with one value, not that the combination is unique.')
 # How data must be written for the rule shapes to judge a cell as value_rules does, and what a warning is. In the file's header and in docs/STANDARDS*.md, word for word.
 RULES_NOTE = ('Value rules are written for data in which each cell is one value as it is written, without the blanks around it, typed as the ontology file says, '
-              'and an empty cell (nothing, or only blanks) is no value. A rule marked report only has sh:severity sh:Warning; a broken one still makes sh:conforms false, '
+              'and an empty cell (nothing, or only blanks) is no value. A cell of a code column is the exception: it is written exactly as stored, blanks included, '
+              'because OntoPoc compares a code as stored. A rule marked report only has sh:severity sh:Warning; a broken one still makes sh:conforms false, '
               'so read sh:resultSeverity to see which results must hold.',
               '值规则的写法假定：数据里每个格子是一个值，照原样写、去掉两头的空白，数据类型按本体文件；空着的格子（没有值，或只有空白）不写值。'
+              '代码列的格子是例外：按存的原样写，两头的空白也留着，因为 OntoPoc 比代码时按存的原样比。'
               '标为“只报告”的规则写成 sh:severity sh:Warning；它不满足时 sh:conforms 仍是 false，要看 sh:resultSeverity 才知道哪些结果是必须满足的。')
 # A filled number cell must be a plain number (value_rules._PLAIN): said on the value as written, since xsd:decimal also takes +5, .5 and 12.
 PLAIN_NUMBER = r'^-?[0-9]+(\.[0-9]+)?$'
+# A date or a date and time as the ontology file says to write it: no zone, no fraction of a second, no 24:00 (value_rules._day reads none of them as a date)
+DATE_TIME = r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
 BOUNDS = {'gt': 'sh:minExclusive', 'ge': 'sh:minInclusive', 'lt': 'sh:maxExclusive', 'le': 'sh:maxInclusive'}
 # Why a rule is not written as a shape, in the order the reasons are listed
 LEFT_OUT = {
@@ -226,24 +230,26 @@ def _bound(number, kind: str) -> str:
     return f'{literal(format(Decimal(str(number)), "f"))}^^xsd:decimal'
 
 
-def _rule_shape(rule: dict, kinds: dict[str, str], listed: set[str], column) -> tuple[str | None, str | None]:
-    """(the column the shape is on and its constraints, None) for a rule SHACL Core says exactly; (None, a key of LEFT_OUT) for one it does not;
-    (None, None) for a code rule whose code list is already written as sh:in. `column(c)`: the name of a column's property."""
+def _rule_shape(rule: dict, kinds: dict[str, str], listed: set[str], column) -> tuple[list[str], str | None]:
+    """([the column each of its shapes is on and its constraints], None) for a rule SHACL Core says exactly; ([], a key of LEFT_OUT) for one it does not;
+    ([], None) for a code rule whose code list is already written as sh:in. `column(c)`: the name of a column's property."""
     c, check = rule['column'], rule['check']
     plain = f'sh:pattern {literal(PLAIN_NUMBER)}'
     if check == 'not_empty':
-        return f'sh:path {column(c)} ; sh:minCount 1', None
+        return [f'sh:path {column(c)} ; sh:minCount 1'], None
     if check in BOUNDS and kinds[c] in NUMBER_TYPES:
-        return f'sh:path {column(c)} ; {BOUNDS[check]} {_bound(rule["value"], kinds[c])} ; {plain}', None
+        return [f'sh:path {column(c)} ; {BOUNDS[check]} {_bound(rule["value"], kinds[c])} ; {plain}'], None
     if check == 'between' and kinds[c] in NUMBER_TYPES:
-        return f'sh:path {column(c)} ; sh:minInclusive {_bound(rule["low"], kinds[c])} ; sh:maxInclusive {_bound(rule["high"], kinds[c])} ; {plain}', None
+        return [f'sh:path {column(c)} ; sh:minInclusive {_bound(rule["low"], kinds[c])} ; sh:maxInclusive {_bound(rule["high"], kinds[c])} ; {plain}'], None
     if check == 'in_codes':
-        return None, (None if c in listed else 'codes')
+        return [], (None if c in listed else 'codes')
     if check == 'not_before':   # the other column is never after this one; a row with either cell empty has no pair of values to compare
         if 'month' in (kinds[c], kinds[rule['other']]):
-            return None, 'months'
-        return f'sh:path {column(rule["other"])} ; sh:lessThanOrEquals {column(c)}', None
-    return None, 'when'
+            return [], 'months'
+        # each of the two is a date and time written the one way the ontology file gives: without this a reader compares 20260105T00:00:00 as if it were a date
+        written = f'sh:datatype {RANGES["datetime"]} ; sh:pattern {literal(DATE_TIME)}'
+        return [f'sh:path {column(rule["other"])} ; sh:lessThanOrEquals {column(c)} ; {written}', f'sh:path {column(c)} ; {written}'], None
+    return [], 'when'
 
 
 def _header(made: datetime, root: str, what: tuple[str, str], more: list[tuple[str, str]] = ()) -> str:
@@ -331,11 +337,11 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
         kinds = {p['column']: p['type'] for p in content['properties']}
         said = {p['column']: p['name'] for p in content['properties']}
         for rule in readable_rules(content):   # the type's value rules this person may read, in the order they are kept
-            body, why = _rule_shape(rule, kinds, listed, lambda c: n.column(name, c))
-            ruled = ruled or body is not None or why is not None
-            if body:
+            bodies, why = _rule_shape(rule, kinds, listed, lambda c: n.column(name, c))
+            ruled = ruled or bool(bodies) or why is not None
+            for body in bodies:
                 shapes.setdefault(name, []).append(f'[ {body}{" ; sh:severity sh:Warning" if rule.get("report_only") else ""} ; sh:message {literal(rule_says(rule, said))} ]')
-            elif why:
+            if why:
                 left_out.setdefault(name, {})[why] = left_out.get(name, {}).get(why, 0) + 1
     for name, r in sc['relations'].items():
         c = r['content']

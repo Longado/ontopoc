@@ -345,7 +345,9 @@ def run(conn, table: str, rules: list[dict], kinds: dict[str, str], codes: dict[
 # --- what a rule says --------------------------------------------------------------------------------------------------------------------------------
 
 def _shown(number) -> str:
-    return str(number)
+    """A bound as it is said: written out in full (0.0000001), never with an exponent (1e-07)."""
+    text = str(number)
+    return format(Decimal(text), 'f') if 'e' in text.lower() else text
 
 
 def says(rule: dict, names: dict[str, str] | None = None, unsent: frozenset | set = frozenset()) -> str:
