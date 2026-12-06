@@ -1,26 +1,35 @@
 """Check D-2, "run every route twice": non-interference on every read route.
 
 What a person is served must not depend on anything they may not see. Each workspace state below is built from scratch through the real service with the same
-steps in the same order; a variant only adds, at the end, one thing kept from the readers (a row their row rule leaves out, an object type they may not open, a
-document they may not read, a pipeline on data they may not see). Then every read route (every GET in access.ROUTES, the read POSTs a read-only token may make,
-the two POSTs worked out on a copy) and every read MCP tool is called as each reader, with the same inputs, in both states; the bodies are compared as bytes after
-normalising only the fields in VOLATILE. What the fake model was sent while a reader asked is compared the same way.
+steps in the same order; a variant only adds one thing kept from the readers: a row their row rule leaves out (and one that also fails the relation check), an
+object type they may not open, a builders-only and a waiting document, a pipeline on data they may not see. Then every read route (every GET in access.ROUTES,
+the read POSTs a read-only token may make, the two POSTs worked out on a copy) and every read MCP tool is called as each reader, with the same inputs, in both
+states; the bodies are compared after normalising only VOLATILE (times) and TIME_ORDERED (one list ordered by a one-second time). What the fake model was sent
+while a reader asked is compared the same way; one question sends document passages, and one the model declines, so the refusal is compared too.
 
-A difference is a leak on main or a missing normalisation. Leaks are not fixed here: each known one is in KNOWN_LEAKS with the route, the hidden item kind and the
-differing field; ALLOWED sets aside the one field of a route the Leader ruled a deliberate disclosure (the count of hidden types), and nothing else of
-that body; test_..._no_new_differences fails on any other difference, and the expected failure test_..._known_leaks_closed starts passing once they are
-fixed (then take the line out of KNOWN_LEAKS).
+Every differing JSON path counts. KNOWN_LEAKS (leaks on main, not fixed here) and ALLOWED (deliberate disclosures, Leader ruling) each set aside exact paths of
+one route, per variant and per reader; the rest of that body is still compared. test_<variant>_<reader>_no_new_differences fails on any other path, and each
+known leak has its own expected failure, test_<variant>_<reader>_<route>_leak_closed, that starts passing once its paths stop differing.
+
+Which routes: every GET pattern and read POST in the role table must have a call (test_every_read_route_...), every POST pattern must be classed (POST_CLASSES),
+every read MCP tool must have a call, and each GET dispatcher under a wildcard pattern has its branch count fixed (DISPATCH_ARMS) and every path word and query
+key its branches name must appear in a call (test_every_dispatcher_branch_has_a_call).
 
 Limits, so the check is not read for more than it is:
 - Only reads by a person from whom something is kept. The admin-only routes and the early screen (/api/ontology/runs, jobs, ask, and the 16 MCP tools of the early
-  screen: every read tool but health and the six READ_TOOLS) refuse every such person (role, or auth_http.limited_anywhere); they are called and compared, but only as refusals.
+  screen: every read tool but health and the six READ_TOOLS) refuse every such person (role, or auth_http.limited_anywhere); they are called and compared, but only
+  as refusals.
 - A refusal by role is compared too: vera (a viewer) is refused every builder route; lena (a limited builder) covers those with real bodies.
 - The POSTs that preview or try a draft definition (POST_CLASSES, DRAFT) are not run twice; nor is the assistant (no turn is made, so turns/<n> is a 404).
-- One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied."""
+- The dispatcher check reads the source: a branch written another way (a lookup table, a condition on none of parts/url.path/query/first/asked/area) is not
+  counted; get_route's own literal paths are held by the role table instead.
+- One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied. Documents are hidden only
+  from the viewer (a builder reads every document)."""
 import base64
 import csv
 import functools
 import hashlib
+import inspect
 import io
 import json
 import re
@@ -32,13 +41,15 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from ontology_poc_generator import access, accounts, mcp_server
+from ontology_poc_generator import access, accounts, mcp_server, ontology_server, sources_http, use_layer
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_two_person import SigningTestCase
 
 SAMPLE = Path(__file__).resolve().parents[1] / 'docs' / 'pilot' / 'sample'
 READERS = ('vera', 'lena')   # vera: a viewer; lena: a builder. A row rule on order limits both to customer C012's orders.
 HIDDEN_ROW = {'order_id': 'O9999', 'customer_id': 'C015', 'order_date': '2026-06-30', 'amount': '999', 'status_code': '3'}   # another customer's order: outside the row rule
+BROKEN_ROW = {**HIDDEN_ROW, 'customer_id': 'C999'}   # outside the row rule too, and its customer does not exist: it breaks the relation check
+HIDDEN_ROWS = {'row': HIDDEN_ROW, 'row_broken': BROKEN_ROW}
 MEANINGS = [{'value': v, 'label': l} for v, l in (('0', 'New'), ('1', 'Paid'), ('2', 'Shipped'), ('3', 'Delivered'), ('4', 'Cancelled'), ('5', 'Refunded'))]
 COUNT = {'reasoning': 'test', 'query': {'start': 'order', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}, 'definitions_used': []}
 VISIBLE_DOC = ('order-handling.md', '# Order handling\n\nA paid order is shipped within five working days.\n\nA cancelled order is never shipped and is refunded in full.\n')
@@ -47,6 +58,10 @@ HIDDEN_DOCS = (('pricing-memo.md', '# Pricing memo\n\nThe list price of an order
 SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
 QUESTION = 'How many orders are there?'
+# Its words are in the visible document and in both hidden ones, so passages are sent in every state and a hidden one would be sent on a leak.
+DOC_QUESTION = 'Is a paid order shipped within five working days, is the list price of an order reviewed, and may a delivered order be returned within thirty days?'
+# The fake model declines this one (no query), so the refusal, which names waiting documents to those who may read them, is compared too.
+DECLINE_QUESTION = 'May a delivered order be returned within thirty days?'
 VISIBLE_PIPELINE = {'steps': [{'id': 'c', 'type': 'input', 'dataset': 'customers'}, {'id': 'out', 'type': 'output', 'from': 'c', 'name': 'customer_copy', 'key': {'columns': ['customer_id']}}]}
 DERIVED = ({'type': 'order', 'english_name': 'gross', 'name': 'Gross', 'kind': 'function', 'expression': 'amount * 1.13'},
            {'type': 'customer', 'english_name': 'order_count', 'name': 'Order count', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count', 'conditions': []})
@@ -57,8 +72,8 @@ VOLATILE = [
 ]
 
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
-VARIANTS = {'row': ('base', READERS), 'type': ('base', READERS), 'doc': ('base', ('vera',)), 'pipeline': ('type', READERS)}
-HIDDEN_KIND = {'row': 'a row outside the reader\'s row rule', 'type': 'an object type (and its dataset) the reader may not open',
+VARIANTS = {'row': ('base', READERS), 'row_broken': ('base', READERS), 'type': ('base', READERS), 'doc': ('base', ('vera',)), 'pipeline': ('type', READERS)}
+HIDDEN_KIND = {'row': 'a row outside the reader\'s row rule', 'row_broken': 'a row outside the reader\'s row rule whose customer does not exist (it fails the relation check)', 'type': 'an object type (and its dataset) the reader may not open',
                'doc': 'a builders-only document and a document waiting for confirmation', 'pipeline': 'a pipeline reading a dataset the reader may not see'}
 
 
@@ -76,10 +91,12 @@ CALLS = [
     ('GET', '/api/workspace/datasets/orders?version=1', None),
     ('GET', '/api/workspace/datasets/orders?format=csv', None),
     ('GET', '/api/workspace/datasets/customers', None),
+    ('GET', '/api/workspace/datasets/customers?page=2', None),
     ('GET', '/api/workspace/datasets/secrets', None),
     ('GET', '/api/workspace/types', None),
     ('GET', '/api/workspace/types/order', None),
     ('GET', '/api/workspace/types/order/objects', None),
+    ('GET', '/api/workspace/types/order/objects?page=2', None),
     ('GET', '/api/workspace/types/order/log', None),
     ('GET', '/api/workspace/types/order/uses', None),
     ('GET', '/api/workspace/types/order/views', None),
@@ -110,6 +127,8 @@ CALLS = [
     ('GET', '/api/workspace/pipelines/customer_copy', None),
     ('GET', '/api/workspace/pipelines/customer_copy/versions', None),
     ('GET', '/api/workspace/pipelines/customer_copy/runs', None),
+    ('GET', '/api/workspace/pipelines/customer_copy/runs/1', None),
+    ('GET', '/api/workspace/pipelines/customer_copy/versions?from=1&to=1', None),
     ('GET', '/api/workspace/pipelines/customer_copy/log', None),
     ('GET', '/api/workspace/pipelines/secret_copy', None),
     ('GET', '/api/workspace/pipelines/secret_copy/versions', None),
@@ -117,14 +136,21 @@ CALLS = [
     ('GET', '/api/workspace/pipelines/secret_copy/log', None),
     ('GET', '/api/workspace/sources', None),
     ('GET', '/api/workspace/schedules', None),
+    ('GET', '/api/workspace/schedules/1/runs', None),
+    ('GET', '/api/workspace/sources/nothing', None),
+    ('GET', '/api/workspace/sources/nothing/tables', None),
+    ('GET', '/api/workspace/sources/nothing/runs', None),
     ('GET', '/api/workspace/documents', None),
     ('GET', '/api/workspace/documents/{doc}', None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[1][0]), safe=''), None),
     ('POST', '/api/workspace/ask', {'question': QUESTION}),
+    ('POST', '/api/workspace/ask', {'question': DOC_QUESTION}),
+    ('POST', '/api/workspace/ask', {'question': DECLINE_QUESTION}),
     ('GET', '/api/workspace/ask', None),
     ('GET', '/api/workspace/ask/tally', None),
     ('GET', '/api/workspace/ask/{q}', None),
+    ('GET', '/api/workspace/ask/{q}?page=1', None),
     ('GET', '/api/workspace/checked/question/{q}', None),
     ('POST', '/api/workspace/query', {'text': 'SELECT count(o) FROM (o:order)'}),
     ('POST', '/api/workspace/query', {'text': 'SELECT LIST o FROM (o:order)'}),
@@ -161,6 +187,7 @@ CALLS = [
     ('POST', '/api/workspace/explore/chart', {'query': {'type': 'customer'}, 'chart': {'kind': 'number', 'measure': 'derived:order_count', 'fn': 'sum'}}),
     ('POST', '/api/workspace/query', {'text': 'SELECT sum(c.`Order count`) FROM (c:customer)'}),
     ('GET', '/api/workspace/receipt', None),
+    ('GET', '/api/workspace/receipt?element=objtype:order', None),
     ('POST', '/api/workspace/receipt', {'elements': ['objtype:order']}),
     ('POST', '/api/workspace/receipt', {'elements': ['objtype:order', 'objtype:customer', 'derived:customer:order_count', 'relation:order_customer']}),
     ('POST', '/api/workspace/impact', {'element': 'objtype:order', 'version': 1}),
@@ -177,6 +204,7 @@ CALLS = [
     ('GET', '/api/ontology/runs/nothing.json', None),
     ('GET', '/api/ontology/jobs/nothing', None),
     ('GET', '/api/ontology/library', None),
+    ('GET', '/api/ontology/library/cosmic-coffee', None),
 ]
 LANGUAGES = ({}, {'Accept-Language': 'en'})   # every call in both languages: a sentence may name what a number does not
 
@@ -220,37 +248,44 @@ POST_CLASSES = {
     '/api/workspace/checked': WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
 }
 
-# The read MCP tools (annotated read only, or offered to an outside agent), with their arguments. The early screen's tools ask for a run this reader may not open.
+# The read MCP tools (annotated read only, or offered to an outside agent), with their arguments (a list: one call each). The early screen's tools ask for a run this reader may not open.
 RUN = {'saved_as': 'nothing.json'}
 MCP_CALLS = {
     'health': {}, 'list_runs': {}, 'preview_upload': {'files': [str(SAMPLE / 'orders.csv')]}, 'run_overview': RUN, 'list_objects': RUN, 'object_fields': {**RUN, 'type': 'order'},
     'object_rows': {**RUN, 'type': 'order'}, 'list_relations': RUN, 'suggest_relations': RUN, 'find_instances': {**RUN, 'type': 'order', 'query': 'C012'},
     'instance_neighbourhood': {**RUN, 'node': 'order:O0001'}, 'list_rules': RUN, 'data_layout': RUN, 'data_check': RUN, 'list_questions': RUN,
     'get_card': RUN, 'list_proposed_views': RUN,
-    'describe_definitions': {}, 'ask': {'question': QUESTION}, 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
+    'describe_definitions': {}, 'ask': [{'question': QUESTION}, {'question': DOC_QUESTION}, {'question': DECLINE_QUESTION}], 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
     'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'},
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
-# (variant, reader, route key) -> the differing field and why it is a leak, found on main. Not fixed here (tests only). Both readers, both languages.
-_FOUND = {
-    'row': {
-        'GET /api/workspace/types/order/log': '$.log[] of the dataset import: change and text say "import v1: 151 rows in the file, 151 stored" (150 in the base): the whole '
-                                              'file\'s row count, rows outside the reader\'s row rule included',
-        'GET /api/workspace/relations/order_customer': '$.anchored.numbers.matched and .rows: 151 against 150, counted on every row of orders, not on the rows the reader may see',
-    },
-}
-KNOWN_LEAKS = {(variant, reader, f'{lang} {route}'): why for variant, routes in _FOUND.items() for route, why in routes.items()
-               for reader in READERS for lang in ('zh', 'en')}
+# Known leaks on main, found by this check and not fixed here (tests only). Each names its variant, its route and, per reader it reaches, the exact set of JSON
+# paths that differ (in both languages); only those paths are set aside, every other byte of the route is still compared, and each entry has its own expected
+# failure that starts passing once its paths stop differing.
+ROWS_IN_FILE = ('the dataset import line in the type\'s log says how many rows the whole file had ("import v1: 151 rows in the file, 151 stored" against 150), '
+                'rows outside the reader\'s row rule included')
+ANCHORED = 'the relation\'s anchored numbers are counted on every row of orders, not on the rows the reader may see'
+CHECKS = ('the receipt counts the check results of each confirmed definition, worked out at confirmation on every row: a row the reader may not see that fails the '
+          'relation check moves passed and failed (workspace_receipt.summary sets rows to None for a limited person but not checks)')
+IMPORT_LINE = {'vera': {'$.log[9].change', '$.log[9].text'}, 'lena': {'$.log[10].change', '$.log[10].text'}}   # the line's place in each reader's log
+KNOWN_LEAKS = [
+    {'variant': 'row', 'route': 'GET /api/workspace/types/order/log', 'paths': IMPORT_LINE, 'why': ROWS_IN_FILE},
+    {'variant': 'row', 'route': 'GET /api/workspace/relations/order_customer', 'paths': dict.fromkeys(READERS, {'$.anchored.numbers.matched', '$.anchored.numbers.rows'}), 'why': ANCHORED},
+    {'variant': 'row_broken', 'route': 'GET /api/workspace/types/order/log', 'paths': IMPORT_LINE, 'why': ROWS_IN_FILE},
+    {'variant': 'row_broken', 'route': 'GET /api/workspace/relations/order_customer', 'paths': dict.fromkeys(READERS, {'$.anchored.numbers.rows', '$.anchored.numbers.unmatched'}),
+     'why': ANCHORED + '; here the unmatched count tells that a row the reader may not see has no customer'},
+    {'variant': 'row_broken', 'route': 'GET /api/workspace/receipt', 'paths': {'lena': {'$.checks.passed', '$.checks.failed'}}, 'why': CHECKS},   # vera may not read the receipt
+]
 
-# Allowed on purpose (Leader ruling): one top-level field of one route that may differ, with the reason. Only that field is set aside; every other byte of the
-# body is still compared, so a hidden type's name, key or row counts showing anywhere else still fails.
+# Allowed on purpose (Leader ruling), with the reason: one path of one route, in the listed variants only, and only while both values are whole numbers. Every other
+# byte of the body is still compared, so a hidden type's name, key or row counts showing anywhere else still fails, and so would a list of names in that field.
 HIDDEN_COUNT = 'the count of types the reader cannot open is shown on purpose so the page can point to an admin; names and contents stay hidden'
-ALLOWED = {
-    'GET /api/workspace/types': ('hidden', HIDDEN_COUNT),
-    'GET /api/workspace/graph/relations': ('hidden_types', HIDDEN_COUNT),
-    'GET /api/workspace/graph/lineage': ('hidden_types', HIDDEN_COUNT),
-}
+ALLOWED = [
+    {'variants': ('type',), 'route': 'GET /api/workspace/types', 'path': '$.hidden', 'why': HIDDEN_COUNT},
+    {'variants': ('type',), 'route': 'GET /api/workspace/graph/relations', 'path': '$.hidden_types', 'why': HIDDEN_COUNT},
+    {'variants': ('type',), 'route': 'GET /api/workspace/graph/lineage', 'path': '$.hidden_types', 'why': HIDDEN_COUNT},
+]
 
 
 # A list whose order follows a wall-clock time stamped to the second, normalised to the order of its entries' content, with the reason. The entries themselves
@@ -262,18 +297,58 @@ TIME_ORDERED = {
 }
 
 
-def set_aside(key: str, seen):
-    """The response with the allowed field of its route replaced by a marker (the rest of the body as the service wrote it, re-serialised the same way on both sides)."""
-    route = key.split(' ', 1)[1] if ' ' in key else key
-    allowed, ordered = ALLOWED.get(route), TIME_ORDERED.get(route)
-    if seen is None or seen[0] != 200 or (allowed is None and ordered is None):
+def route_of(key: str) -> str:
+    """'zh GET /api/x {payload}' -> 'GET /api/x'."""
+    parts = key.split(' ')
+    return ' '.join(parts[1:3]) if len(parts) >= 3 else key
+
+
+def canonical(key: str, seen):
+    """The response with a time-ordered list put in a fixed order (TIME_ORDERED); anything else as it is."""
+    ordered = TIME_ORDERED.get(route_of(key))
+    if seen is None or seen[0] != 200 or ordered is None:
         return seen
     body = json.loads(seen[1])
-    if allowed is not None and allowed[0] in body:
-        body[allowed[0]] = '<allowed>'
-    if ordered is not None and isinstance(body.get(ordered[0]), list):
+    if isinstance(body.get(ordered[0]), list):
         body[ordered[0]] = sorted(body[ordered[0]], key=lambda e: json.dumps(e, ensure_ascii=False, sort_keys=True))
     return seen[0], json.dumps(body, ensure_ascii=False)
+
+
+def allowed(variant: str, key: str, path: str, values) -> bool:
+    return any(variant in a['variants'] and route_of(key) == a['route'] and path == a['path']
+               and all(isinstance(v, int) and not isinstance(v, bool) for v in values) for a in ALLOWED)
+
+
+# The GET dispatchers under the role table's wildcard patterns, and how many branches each has on its path or query (counted from the source by BRANCH). A
+# branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
+# in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
+DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
+                 'graph_get': 0, 'use_layer.get': 17, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2}
+DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
+                   'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
+                   'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
+                   'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules'}
+BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
+LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
+QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
+
+
+def dispatcher_source(name: str) -> str:
+    if name == 'use_layer.get':
+        return inspect.getsource(use_layer.get)
+    if name.startswith('sources_http.'):
+        return inspect.getsource(getattr(sources_http, name.split('.', 1)[1]))
+    text = Path(ontology_server.__file__).read_text(encoding='utf-8')   # a method of the handler class inside make_server
+    start = text.index(f'\n        def {name}(')
+    return text[start:text.find('\n        def ', start + 1)]
+
+
+def dispatcher_shape(name: str) -> tuple[int, set]:
+    """How many branches on the path or query, and the path words and query keys they name."""
+    source = dispatcher_source(name)
+    branches = [line for line in source.splitlines() if BRANCH.match(line)]
+    words = {w for line in branches for w in LITERAL.findall(line)} | {a or b for a, b in QUERY_KEY.findall(source)}
+    return len(branches), words - {'GET'}
 
 
 def read_routes() -> list[tuple[str, str]]:
@@ -292,7 +367,7 @@ def normalised(text: str) -> str:
 
 
 class RecordingModel:
-    """The fake model: answers every question with a count of orders, and keeps exactly what it was sent."""
+    """The fake model: answers every question with a count of orders but DECLINE_QUESTION, which it declines, and keeps exactly what it was sent."""
 
     def __init__(self):
         self.calls = []
@@ -303,18 +378,19 @@ class RecordingModel:
             asked = json.loads(user_prompt).get('asked')
         except (ValueError, AttributeError):
             asked = None
-        return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, **COUNT}]}, ensure_ascii=False))
+        item = {'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION else COUNT
+        return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, **item}]}, ensure_ascii=False))
 
 
 def csv_part(name: str, text: str, **more) -> dict:
     return {'filename': name, 'content_base64': base64.b64encode(text.encode('utf-8')).decode(), **more}
 
 
-def orders_text(hidden_row: bool) -> str:
+def orders_text(hidden_row: dict | None) -> str:
     text = (SAMPLE / 'orders.csv').read_text(encoding='utf-8')
     if hidden_row:
         out = io.StringIO()
-        csv.DictWriter(out, fieldnames=list(HIDDEN_ROW), lineterminator='\n').writerow(HIDDEN_ROW)
+        csv.DictWriter(out, fieldnames=list(hidden_row), lineterminator='\n').writerow(hidden_row)
         text = text.rstrip('\n') + '\n' + out.getvalue()
     return text
 
@@ -379,7 +455,7 @@ def build_state(team, variant: str):
     """The same steps in every state; the variant's one hidden addition at the end, or the hidden row inside the one orders upload."""
     admin, ann, bob = team['admin'], team['ann'], team['bob']
     ids = {u['username']: u['id'] for u in must(admin.get('/api/users'), 'users')['users']}
-    must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_text(variant == 'row')),
+    must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_text(HIDDEN_ROWS.get(variant))),
                                                              csv_part('customers.csv', (SAMPLE / 'customers.csv').read_text(encoding='utf-8'))]}), 'upload')
     must(ann.post('/api/workspace/types', {'english_name': 'order', 'name': 'Order', 'dataset': 'orders', 'key': ['order_id'],
                                            'properties': [{'column': c, **({'enum': True} if c == 'status_code' else {})} for c in ('order_id', 'customer_id', 'order_date', 'amount', 'status_code')],
@@ -449,53 +525,62 @@ def read_as(client, base: str, model: RecordingModel) -> dict:
     for name in read_tools():
         if name in MCP_EXEMPT:
             continue
-        reply = mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': MCP_CALLS[name]}}, service)
-        seen[f'mcp {name}'] = (0, normalised(json.dumps(reply, ensure_ascii=False)))
+        calls = MCP_CALLS[name] if isinstance(MCP_CALLS[name], list) else [MCP_CALLS[name]]
+        for n, arguments in enumerate(calls):
+            reply = mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}}, service)
+            seen[f'mcp {name}' + (f' {n + 1}' if n else '')] = (0, normalised(json.dumps(reply, ensure_ascii=False)))
     seen['mcp model input'] = (0, normalised('\n'.join(model.calls[before:])))
     return seen
 
 
 def differences(variant: str, reader: str) -> dict:
-    """{route key: the first differing field (a JSON path) or a short excerpt} between the variant and the state it is compared with, as this reader."""
+    """{route key: {JSON path: (value here, value there)}} for every path that differs between the variant and the state it is compared with, as this reader,
+    the allowed ones left out."""
     plain, other = readout(VARIANTS[variant][0])[reader], readout(variant)[reader]
     found = {}
-    for key in plain:
-        a, b = set_aside(key, plain[key]), set_aside(key, other.get(key))
-        if a != b:
-            found[key] = where_differs(a, b)
+    for key in dict.fromkeys([*plain, *other]):
+        paths = {p: v for p, v in all_paths(canonical(key, plain.get(key)), canonical(key, other.get(key))).items() if not allowed(variant, key, p, v)}
+        if paths:
+            found[key] = paths
     return found
 
 
-def where_differs(a, b) -> str:
+def all_paths(a, b) -> dict:
+    """Every differing path of two responses (status, body): 'status', '$...' paths into JSON (into JSON held in a string too, marked <json>), or 'body'."""
     if a is None or b is None or a[0] != b[0]:
-        return f'status {a and a[0]} -> {b and b[0]}'
+        return {} if a == b else {'status': (a and a[0], b and b[0])}
+    if a[1] == b[1]:
+        return {}
     try:
         x, y = json.loads(a[1]), json.loads(b[1])
     except ValueError:
-        return 'body'
-    return _path(x, y, '$')
+        return {'body': (a[1][:200], b[1][:200])}
+    return _paths(x, y, '$')
 
 
-def _path(x, y, at):
-    if type(x) is not type(y):
-        return at
-    if isinstance(x, dict):
-        for k in list(x) + [k for k in y if k not in x]:
-            if x.get(k, KeyError) != y.get(k, KeyError):
-                return _path(x.get(k), y.get(k), f'{at}.{k}') if k in x and k in y else f'{at}.{k}'
-        return at + ' (key order)'
-    if isinstance(x, list):
+def _paths(x, y, at) -> dict:
+    out = {}
+    if isinstance(x, dict) and isinstance(y, dict):
+        if list(x) != list(y) and set(x) == set(y):
+            out[f'{at} (key order)'] = (list(x), list(y))
+        for k in dict.fromkeys([*x, *y]):
+            if k in x and k in y:
+                out.update(_paths(x[k], y[k], f'{at}.{k}'))
+            else:
+                out[f'{at}.{k}'] = (x.get(k, '<absent>'), y.get(k, '<absent>'))
+    elif isinstance(x, list) and isinstance(y, list):
         if len(x) != len(y):
-            return f'{at} (length {len(x)} -> {len(y)})'
+            out[f'{at} (length)'] = (len(x), len(y))
         for i, (p, q) in enumerate(zip(x, y)):
-            if p != q:
-                return _path(p, q, f'{at}[{i}]')
-    if isinstance(x, str) and isinstance(y, str) and x != y and x.lstrip()[:1] in '{[':
+            out.update(_paths(p, q, f'{at}[{i}]'))
+    elif isinstance(x, str) and isinstance(y, str) and x != y and x.lstrip()[:1] in '{[' and y.lstrip()[:1] in '{[':
         try:
-            return _path(json.loads(x), json.loads(y), at + '<json>')
+            out.update(_paths(json.loads(x), json.loads(y), at + '<json>'))
         except ValueError:
-            pass
-    return at
+            out[at] = (x, y)
+    elif x != y or type(x) is not type(y):
+        out[at] = (x, y)
+    return out
 
 
 class RouteListTests(unittest.TestCase):
@@ -514,11 +599,22 @@ class RouteListTests(unittest.TestCase):
 
     def test_the_allow_list_sets_aside_only_the_count_of_hidden_types(self):
         key = 'zh GET /api/workspace/types'
-        plain = (200, json.dumps({'types': [{'id': 'order'}], 'hidden': 0}))
-        self.assertEqual(set_aside(key, plain), set_aside(key, (200, json.dumps({'types': [{'id': 'order'}], 'hidden': 1}))))
-        for named in ({'types': [{'id': 'order'}, {'id': 'secret'}], 'hidden': 1}, {'types': [{'id': 'order', 'rows': 151}], 'hidden': 1}):   # its name, its rows
-            self.assertNotEqual(set_aside(key, plain), set_aside(key, (200, json.dumps(named))))
-        self.assertTrue(all(why for _, why in ALLOWED.values()))
+        self.assertTrue(allowed('type', key, '$.hidden', (0, 1)))
+        self.assertFalse(allowed('row', key, '$.hidden', (0, 1)))   # not in another variant
+        self.assertFalse(allowed('type', key, '$.hidden', ([], ['secret'])))   # not a list of names
+        self.assertFalse(allowed('type', key, '$.types (length)', (1, 2)))   # nothing else of the body
+        self.assertFalse(allowed('type', 'zh GET /api/workspace/types/order', '$.hidden', (0, 1)))
+        self.assertTrue(all(a['why'] for a in ALLOWED) and all(k['why'] for k in KNOWN_LEAKS))
+
+    def test_every_dispatcher_branch_has_a_call(self):
+        gets = [p for m, p, _ in CALLS if m == 'GET']
+        for name, prefix in DISPATCH_PREFIX.items():
+            arms, words = dispatcher_shape(name)
+            self.assertEqual(arms, DISPATCH_ARMS[name], f'{name} has a branch more or less: add a call for its shape to CALLS, then set DISPATCH_ARMS')
+            under = [p for p in gets if p.startswith(prefix)]
+            pieces = {w for p in under for w in re.split(r'[/?&=]', p)}
+            missing = sorted(w for w in words if w not in pieces and not any(p.split('?')[0] == w or p.startswith(w) for p in under))
+            self.assertEqual(missing, [], f'{name}: no call names these path words or query keys')
 
     def test_every_post_route_is_classed(self):
         posts = [p for m, p, _ in access.ROUTES if m == 'POST']
@@ -532,20 +628,27 @@ class RouteListTests(unittest.TestCase):
         self.assertEqual(sorted(set(MCP_CALLS) - set(read_tools())), [])
 
 
+def known_paths(variant: str, reader: str, key: str) -> set:
+    return set().union(*[k['paths'][reader] for k in KNOWN_LEAKS if k['variant'] == variant and reader in k['paths'] and route_of(key) == k['route']])
+
+
 def _tests(variant: str, reader: str):
-    known = {k: v for (var, who, k), v in KNOWN_LEAKS.items() if (var, who) == (variant, reader)}
-
     def no_new(self):
-        found = differences(variant, reader)
-        self.assertEqual({k: v for k, v in found.items() if k not in known}, {}, f'{reader} is served something that depends on {HIDDEN_KIND[variant]}')
-
-    def closed(self):
-        self.assertEqual({k: v for k, v in differences(variant, reader).items() if k in known}, {})
+        found = {key: {p: v for p, v in paths.items() if p not in known_paths(variant, reader, key)} for key, paths in differences(variant, reader).items()}
+        self.assertEqual({k: v for k, v in found.items() if v}, {}, f'{reader} is served something that depends on {HIDDEN_KIND[variant]}')
 
     tests = {f'test_{variant}_{reader}_no_new_differences': no_new}
-    if known:
-        closed.__doc__ = 'Known leaks on main: ' + '; '.join(f'{k}: {v}' for k, v in sorted(known.items()))
-        tests[f'test_{variant}_{reader}_known_leaks_closed'] = unittest.expectedFailure(closed)
+    for leak in KNOWN_LEAKS:
+        if leak['variant'] != variant or reader not in leak['paths']:
+            continue
+
+        def closed(self, leak=leak):
+            still = {key: sorted(set(paths) & leak['paths'][reader]) for key, paths in differences(variant, reader).items() if route_of(key) == leak['route']}
+            self.assertEqual({k: v for k, v in still.items() if v}, {})
+
+        closed.__doc__ = f'Known leak on main ({HIDDEN_KIND[variant]}): {leak["route"]} {sorted(leak["paths"][reader])}: {leak["why"]}'
+        name = re.sub(r'[^a-z0-9]+', '_', leak['route'].split(' ', 1)[1].lower()).strip('_')
+        tests[f'test_{variant}_{reader}_{name}_leak_closed'] = unittest.expectedFailure(closed)
     return tests
 
 
@@ -567,6 +670,10 @@ class EveryRouteTwiceTests(unittest.TestCase):
         self.assertIn('"order"', seen['vera']['zh GET /api/workspace/types'][1])
         self.assertEqual(seen['lena']['zh GET /api/workspace/pipelines'][0], 200)
         self.assertNotEqual(seen['vera']['zh model input'][1], '')   # the question reached the fake model, so its input is compared
+        for reader in READERS:   # the document question sends the visible document's passage in the base state, over HTTP and MCP; the hidden ones are not there to send
+            for key in ('zh model input', 'en model input', 'mcp model input'):
+                self.assertIn('shipped within five working days', seen[reader][key][1], (reader, key))
+            self.assertIn('document_unconfirmed', readout('doc')['lena']['zh model input'][1] + json.dumps(readout('doc')['lena']['zh POST /api/workspace/ask ' + json.dumps({'question': DECLINE_QUESTION})], ensure_ascii=False))
 
 
 for _variant, (_, _readers) in VARIANTS.items():
