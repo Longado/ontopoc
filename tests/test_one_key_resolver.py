@@ -1,0 +1,479 @@
+"""D-4, one key resolver: one table of key spellings goes through every surface that turns a supplied object key into a row, and the surfaces must agree.
+
+A surface "resolves a key" when a person, an agent or a file hands it the key of an object and it answers with a row (or with "there is no such object").
+Each surface below is asked the same question for every case of the table, as the same limited person, on the same stored rows:
+
+  objects by key      ONE, LIST and COUNT of OntoPoc Query; the explorer's "=" filter on the key; the agent's read of a derived property for one object
+                      (the MCP tool read_derived_property); an action submitted on a key; an update-by-key upload (planned, not written)
+  relation walks      the key is the text a row of another table carries: the explorer's "go to the related objects", the GRAPH of OntoPoc Query, and the
+                      relation check a person confirms against
+
+The verdict of a surface on a case is the stored keys it reached (COUNT, and the relation check, can only say how many). The test asserts every surface gives
+the same verdict: the same row, or the same refusal. It does not say which spelling policy is right, only that there is one.
+
+Disagreements found on main are real defects. Each is listed in KNOWN with what was seen, and its case is an expected failure: when a fix makes the surfaces
+agree, the case reports an unexpected success and its entry is taken out. No product code is changed here.
+
+New surfaces. Routes are dispatched by hand in ontology_server, so the routes that take a key cannot be listed mechanically. What can be: every function that
+calls one of the matching primitives (workspace_store._canonical / _key_of / merge_by_key, public_ontology.normalize_value, entity_names.matches_name /
+name_key). RESOLVER_SITES names each of them with the surface of the table that runs through it, or with why it is not one. A function that starts calling a
+primitive, with no entry, fails `test_every_function_that_matches_keys_is_accounted_for`; so does an MCP tool that takes a `key`. What this cannot see: a
+surface that compares keys in SQL of its own (object_relations and relation_checks do; they are named in SQL_SITES by hand).
+
+Not in the table, and why:
+  - the run pages (/api/ontology/runs/..., the MCP tools find_instances / instance_neighbourhood / object_rows) read a run's bundle, not confirmed workspace
+    objects; their matching (normalize_value) is the public graph's, and the review of 2026-11-29 found the workspace queries borrowing it;
+  - document anchors (anchors.py) hash the keys of the rows a confirmation saw; nobody supplies a key to them;
+  - the explorer's single object page takes a row number, not a key;
+  - re-resolving the key an action record keeps (approval, undo, notices) needs written records; those sites are named in RESOLVER_SITES as not covered."""
+import ast
+import os
+import pathlib
+import unittest
+from unittest import mock
+
+from ontology_poc_generator import mcp_server, object_relations, workspace_store
+from tests.test_two_person import SigningTestCase
+from tests.test_which_ones import csv_part
+
+SRC = pathlib.Path(__file__).resolve().parents[1] / 'src' / 'ontology_poc_generator'
+
+# --- the stored rows ---------------------------------------------------------------------------------------------------------------------------------------
+# A generic domain: parts, lots of parts, and readings that name a part. `note` is different on every row, so a refusal that quotes it names the row.
+PARTS = [{'id': '7', 'team': 'west'}, {'id': '007', 'team': 'west'}, {'id': 'RX-A', 'team': 'west'}, {'id': '1.50', 'team': 'west'},
+         {'id': 'R 7', 'team': 'west'}, {'id': '42', 'team': 'west'}, {'id': 'HID-9', 'team': 'east'}]   # HID-9 is outside the asker's row rule
+TWINS = [{'id': '3'}, {'id': '3.00'}, {'id': 'T-1'}]   # two rows whose keys differ as text and are one number (T-1 keeps the column text: a decimal column cannot be a key)
+LOTS = [{'part': 'A', 'lot': '01'}, {'part': 'A', 'lot': '1'}, {'part': 'B|C', 'lot': 'D'}, {'part': 'B', 'lot': 'C|D'}, {'part': '10', 'lot': '2.0'}]
+for _rows in (PARTS, TWINS, LOTS):
+    for _i, _r in enumerate(_rows):
+        _r.setdefault('team', 'west')
+        _r['grade'] = 'g'
+        _r['note'] = f'note{_i:02d}x'
+KEYS = {'parts': ['id'], 'twins': ['id'], 'lots': ['part', 'lot']}
+ROWS = {'parts': PARTS, 'twins': TWINS, 'lots': LOTS}
+
+# --- the table of key cases --------------------------------------------------------------------------------------------------------------------------------
+# (case, type, the key as supplied). A value that is not a str is sent as that JSON type, to the surfaces that take one.
+CASES = [
+    ('int_exact', 'parts', {'id': '7'}),
+    ('int_as_json_number', 'parts', {'id': 7}),
+    ('int_as_json_float', 'parts', {'id': 7.0}),
+    ('int_as_decimal_text', 'parts', {'id': '7.0'}),
+    ('zero_padded_stored', 'parts', {'id': '007'}),
+    ('zero_padded_not_stored', 'parts', {'id': '07'}),
+    ('zero_padded_of_plain', 'parts', {'id': '042'}),
+    ('trailing_space_number', 'parts', {'id': '7 '}),
+    ('trailing_space_text', 'parts', {'id': 'RX-A '}),
+    ('leading_space_text', 'parts', {'id': ' RX-A'}),
+    ('text_exact', 'parts', {'id': 'RX-A'}),
+    ('text_other_case', 'parts', {'id': 'rx-a'}),
+    ('decimal_exact', 'parts', {'id': '1.50'}),
+    ('decimal_trimmed', 'parts', {'id': '1.5'}),
+    ('decimal_longer', 'parts', {'id': '1.500'}),
+    ('decimal_as_json_float', 'parts', {'id': 1.5}),
+    ('internal_space_exact', 'parts', {'id': 'R 7'}),
+    ('internal_space_doubled', 'parts', {'id': 'R  7'}),
+    ('fullwidth_digit', 'parts', {'id': '７'}),
+    ('fullwidth_letters', 'parts', {'id': 'ＲＸ-Ａ'}),
+    ('absent', 'parts', {'id': 'ZZ-404'}),
+    ('outside_row_rule', 'parts', {'id': 'HID-9'}),
+    ('twin_plain', 'twins', {'id': '3'}),
+    ('twin_padded_decimal', 'twins', {'id': '3.00'}),
+    ('twin_third_spelling', 'twins', {'id': '3.0'}),
+    ('composite_exact', 'lots', {'part': 'A', 'lot': '01'}),
+    ('composite_plain_number', 'lots', {'part': 'A', 'lot': '1'}),
+    ('composite_decimal_of_plain', 'lots', {'part': 'A', 'lot': '1.0'}),
+    ('composite_more_padding', 'lots', {'part': 'A', 'lot': '001'}),
+    ('composite_other_case', 'lots', {'part': 'a', 'lot': '01'}),
+    ('composite_separator_left', 'lots', {'part': 'B|C', 'lot': 'D'}),
+    ('composite_separator_right', 'lots', {'part': 'B', 'lot': 'C|D'}),
+    ('composite_number_forms', 'lots', {'part': '10.0', 'lot': '2'}),
+    ('composite_trailing_space', 'lots', {'part': 'A ', 'lot': '01'}),
+    ('composite_absent', 'lots', {'part': 'A', 'lot': '99'}),
+]
+CASE = {name: (kind, key) for name, kind, key in CASES}
+WALKED = [name for name, kind, key in CASES if kind == 'parts' and isinstance(key['id'], str)]   # a relation walk reads text from a file: no JSON types
+READINGS = [{'id': f'r{i:02d}', 'part': CASE[name][1]['id']} for i, name in enumerate(WALKED, 1)]
+READING_OF = {name: r['id'] for name, r in zip(WALKED, READINGS)}
+
+NOT_ASKED = 'not asked'   # the surface cannot be handed this case at all (said where it is returned)
+
+# --- known disagreements on main (a222558c) ------------------------------------------------------------------------------------------------------------------
+# case -> what was seen. Filled from the matrix this test prints with ONTOPOC_KEY_MATRIX=1.
+# Three families:
+#   NUMBER FORM   the explorer, the agent's derived read, an action, an update-by-key upload and the explorer's relation walk match a number in its plain form
+#                 (workspace_store._canonical: 7.0 is 7, 1.5 is 1.50). LIST, COUNT, GRAPH and the relation check match the text as written. ONE matches the plain
+#                 form only when the stored text is already plain: its SQL looks for the given text or its plain form, so 7.0 finds 7 and 1.5 does not find 1.50.
+#   CASE, SPACES  LIST, COUNT and GRAPH fold case and runs of spaces (public_ontology.normalize_value, the public graph's matching); every other surface keeps
+#                 them. The review of 2026-11-29 found this; its fix is on codex/review-20261129 and is not merged here.
+#   TWINS         the key check confirms a type whose key column holds 3 and 3.00 (they differ as text). After that: the explorer and the derived read answer
+#                 any spelling with both rows; ONE answers 3.00 with both rows and 3 with one; an action asked for 3.00 is taken on the row 3 (the first row
+#                 whose plain form matches); an update-by-key upload refuses the dataset; LIST and COUNT answer with the one row spelled as asked.
+NUMBER_FORM = 'NUMBER FORM: explorer, derived read, action, upload and the explorer walk match the plain number; LIST, COUNT, GRAPH and the relation check match the text; ONE only when the stored text is plain'
+CASE_SPACES = 'CASE, SPACES: LIST, COUNT and GRAPH fold case and runs of spaces (the public graph matching); every other surface is exact'
+TWINS_SAID = 'TWINS: stored 3 and 3.00 pass the key check, then the surfaces answer with one row, two rows, the other row, or a refusal'
+KNOWN: dict[str, str] = {
+    'int_as_decimal_text': NUMBER_FORM + ". Seen: '7.0' -> ONE, explorer, derived, action, upload, explorer walk reach 7; LIST (), COUNT 0, GRAPH no edge, relation check unmatched",
+    'decimal_trimmed': NUMBER_FORM + ". Seen: '1.5' -> explorer, derived, action, upload, explorer walk reach 1.50; ONE (), LIST (), COUNT 0, GRAPH no edge, relation check unmatched",
+    'decimal_longer': NUMBER_FORM + ". Seen: '1.500' -> the same split as decimal_trimmed",
+    'decimal_as_json_float': NUMBER_FORM + '. Seen: the JSON number 1.5 -> derived and action reach 1.50; ONE (), LIST (), COUNT 0',
+    'composite_decimal_of_plain': NUMBER_FORM + ". Seen: (A, '1.0') -> ONE, explorer, derived, action, upload reach (A, 1); LIST (), COUNT 0",
+    'composite_number_forms': NUMBER_FORM + ". Seen: ('10.0', '2') -> explorer, derived, action, upload reach (10, 2.0); ONE (), LIST (), COUNT 0",
+    'text_other_case': CASE_SPACES + ". Seen: 'rx-a' -> LIST and GRAPH reach RX-A, COUNT 1; ONE, explorer, derived, action, upload, explorer walk (), relation check unmatched",
+    'internal_space_doubled': CASE_SPACES + ". Seen: 'R  7' -> LIST and GRAPH reach 'R 7', COUNT 1; every other surface ()",
+    'composite_other_case': CASE_SPACES + ". Seen: ('a', '01') -> LIST reaches (A, 01), COUNT 1; ONE, explorer, derived, action, upload ()",
+    'twin_plain': TWINS_SAID + ". Seen: '3' -> ONE, LIST, action reach 3, COUNT 1; explorer and derived reach 3 and 3.00; upload refuses",
+    'twin_padded_decimal': TWINS_SAID + ". Seen: '3.00' -> LIST reaches 3.00, COUNT 1; ONE, explorer and derived reach 3 and 3.00; the action is taken on 3; upload refuses",
+    'twin_third_spelling': TWINS_SAID + ". Seen: '3.0' -> ONE and action reach 3; explorer and derived reach 3 and 3.00; LIST (), COUNT 0; upload refuses",
+}
+
+
+def typed(key: dict) -> bool:
+    return any(not isinstance(v, str) for v in key.values())
+
+
+class Matrix(SigningTestCase):
+    """The service with the three types, a derived property and an action on each, a relation, and a row rule that keeps one part from Dana."""
+
+    def confirm_type(self, client, name):
+        shown = client.get(f'/api/workspace/types/{name}')[1]
+        status, body = client.post('/api/workspace/types/confirm', {'id': name, 'version': shown['version'], 'seen': shown['seen']})
+        self.assertEqual(status, 200, body)
+
+    def world(self, base):
+        team = self.people(base, 'ann', 'bob', 'dana')
+        ann, bob, admin = team['ann'], team['bob'], team['admin']
+        files = [csv_part(f'{name}.csv', rows) for name, rows in ROWS.items()] + [csv_part('readings.csv', READINGS)]
+        status, body = ann.post('/api/workspace/datasets/upload', {'files': files})
+        self.assertEqual(status, 200, body)
+        for name in [*ROWS, 'readings']:
+            columns = list((ROWS.get(name) or READINGS)[0])
+            payload = {'english_name': name, 'name': name, 'dataset': name, 'key': KEYS.get(name, ['id']), 'properties': [{'column': c} for c in columns]}
+            status, body = ann.post('/api/workspace/types', payload)
+            self.assertEqual(status, 200, body)
+            self.confirm_type(bob, name)
+        for name in ROWS:
+            formula = {'type': name, 'english_name': 'one', 'name': f'{name} one', 'kind': 'function', 'expression': 'if(team = "west", 1, 0)'}
+            status, body = ann.post('/api/workspace/types/derived', formula)
+            self.assertEqual(status, 200, body)
+            line = next(d for d in bob.get(f'/api/workspace/types/{name}/derived')[1]['derived'] if d['id'] == 'one')
+            status, body = bob.post('/api/workspace/types/derived/confirm', {'type': name, 'english_name': 'one', 'version': line['version'], 'seen': line['seen']})
+            self.assertEqual(status, 200, body)
+            action = {'name': f'never {name}', 'type': name, 'properties': ['grade'], 'description': 'a change no row can take',
+                      'conditions': [{'column': 'note', 'op': 'eq', 'value': 'never'}]}
+            status, body = ann.post('/api/workspace/actions', action)
+            self.assertEqual(status, 200, body)
+            shown = bob.get('/api/workspace/actions/' + action['name'].replace(' ', '%20'))[1]
+            status, body = bob.post('/api/workspace/actions/confirm', {'id': action['name'], 'version': shown['version']})
+            self.assertEqual(status, 200, body)
+        relation = {'english_name': 'measures', 'name': 'measures', 'from': 'readings', 'to': 'parts', 'cardinality': 'many_to_one', 'from_column': 'part', 'to_column': 'id'}
+        status, body = ann.post('/api/workspace/relations', relation)
+        self.assertEqual(status, 200, body)
+        detail = bob.get('/api/workspace/relations/measures')[1]
+        status, body = bob.post('/api/workspace/queue/confirm', {'element': 'relation:measures', 'version': detail['version'], 'seen': detail['check']['signature']})
+        self.assertEqual(status, 200, body)
+        dana_id = next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == 'dana')
+        status, body = admin.post('/api/workspace/row-rules', {'type': 'parts', 'rules': [{'column': 'team', 'value': 'west', 'user_ids': [dana_id]}]})
+        self.assertEqual(status, 200, body)
+        return team
+
+    # --- objects by key: each returns the stored keys it reached (a sorted tuple of tuples), a count, or NOT_ASKED ----------------------------------------
+
+    def where(self, kind, key):
+        return ' AND '.join(f's.{c} = ${c}' for c in KEYS[kind]), {c: key[c] for c in KEYS[kind]}
+
+    def query_rows(self, who, kind, key, select):
+        condition, params = self.where(kind, key)
+        status, body = who.post('/api/workspace/query', {'text': f'SELECT {select} s FROM (s:{kind}) WHERE {condition}', 'params': params})
+        if status != 200 or body.get('status') not in ('answered', 'no_data'):
+            return f'refused {status} {body.get("status") or body.get("error")}'
+        if body['status'] == 'no_data':
+            return ()
+        objects = body['answer']['objects']
+        at = [[c['column'] for c in objects['columns']].index(c) for c in KEYS[kind]]
+        return tuple(sorted(tuple(r[i] for i in at) for r in objects['rows']))
+
+    def surface_one(self, ctx, kind, key):
+        return self.query_rows(ctx['dana'], kind, key, 'ONE')
+
+    def surface_list(self, ctx, kind, key):
+        return self.query_rows(ctx['dana'], kind, key, 'LIST')
+
+    def surface_count(self, ctx, kind, key):
+        condition, params = self.where(kind, key)
+        status, body = ctx['dana'].post('/api/workspace/query', {'text': f'SELECT count(s) FROM (s:{kind}) WHERE {condition}', 'params': params})
+        if status != 200 or body.get('status') not in ('answered', 'no_data'):
+            return f'refused {status} {body.get("status") or body.get("error")}'
+        return 0 if body['status'] == 'no_data' else int(body['answer']['total'])
+
+    def surface_explorer(self, ctx, kind, key):
+        if typed(key):
+            return NOT_ASKED   # a filter value on the page is text
+        filters = [{'field': c, 'op': 'eq', 'value': key[c]} for c in KEYS[kind]]
+        status, body = ctx['dana'].post('/api/workspace/explore/table', {'query': {'type': kind, 'filters': filters}})
+        if status != 200:
+            return f'refused {status}'
+        at = [[c['column'] for c in body['columns']].index(c) for c in KEYS[kind]]
+        return tuple(sorted(tuple(r[i] for i in at) for r in body['rows']))
+
+    def surface_derived(self, ctx, kind, key):
+        status, body = ctx['dana'].post('/api/workspace/agent/derived', {'type': kind, 'name': 'one', 'key': key})
+        if status == 404:
+            return ()
+        if status != 200:
+            return f'refused {status}'
+        return tuple(sorted(tuple(o['key'][c] for c in KEYS[kind]) for o in body['objects']))
+
+    def surface_action(self, ctx, kind, key):
+        status, body = ctx['dana'].post('/api/workspace/actions/submit', {'action': f'never {kind}', 'key': key, 'params': {'grade': 'h'}, 'reason': 'key table'})
+        if status == 404:
+            return ()
+        text = str(body)
+        named = [r for r in ROWS[kind] if r['note'] in text]   # the refused condition quotes the row's own note
+        if status != 409 or len(named) != 1:
+            return f'refused {status}'
+        return (tuple(named[0][c] for c in KEYS[kind]),)
+
+    def surface_upload(self, ctx, kind, key):
+        if typed(key):
+            return NOT_ASKED   # a file holds text
+        if kind == 'parts' and key['id'] == 'HID-9':
+            return NOT_ASKED   # an upload has no reader: the row rule is not its concern
+        conn = self.db(ctx['out'])
+        try:
+            before = workspace_store.dataset_records(conn, workspace_store.current_dataset(conn, kind))
+            plan = workspace_store.plan_upload(conn, kind, [{**key, 'team': 'west', 'grade': 'g', 'note': 'incoming'}], mode='update_by_key', key_columns=KEYS[kind])
+        except ValueError:
+            return 'refused: the stored keys are not told apart'   # merge_by_key reads two stored rows as one key
+        finally:
+            conn.close()
+        hit = [before[i] for i, r in enumerate(plan['records'][:len(before)]) if r.get('note') == 'incoming']
+        return tuple(sorted(tuple(r[c] for c in KEYS[kind]) for r in hit))
+
+    OBJECT_SURFACES = {'query ONE': surface_one, 'query LIST': surface_list, 'query COUNT': surface_count, 'explorer = filter': surface_explorer,
+                       'agent derived read': surface_derived, 'action submit': surface_action, 'update-by-key upload': surface_upload}
+
+    # --- relation walks: the key is what the reading row carries -----------------------------------------------------------------------------------------
+
+    def walk_explorer(self, ctx, case):
+        source = {'type': 'readings', 'filters': [{'field': 'id', 'op': 'eq', 'value': READING_OF[case]}]}
+        status, body = ctx['dana'].post('/api/workspace/explore/table', {'query': {'type': 'parts', 'pivot': {'relation': 'measures', 'side': 'from', 'source': source}}})
+        if status != 200:
+            return f'refused {status}'
+        at = [c['column'] for c in body['columns']].index('id')
+        return tuple(sorted((r[at],) for r in body['rows']))
+
+    def walk_graph(self, ctx, case):
+        if 'graph' not in ctx:
+            status, body = ctx['dana'].post('/api/workspace/query', {'text': 'SELECT GRAPH FROM (r:readings)-[:measures]->(s:parts)'})
+            self.assertEqual((status, body.get('status')), (200, 'answered'), body)
+            graph = body['answer']['graph']
+            self.assertFalse(graph.get('truncated'), graph.get('truncated'))
+            nodes = {n['id']: n for n in graph['nodes']}
+            ctx['graph'] = [(nodes[e['from']]['key'], nodes[e['to']]['key']) for e in graph['edges']]
+        return tuple(sorted((str(to),) for start, to in ctx['graph'] if str(start) == READING_OF[case]))
+
+    def walk_check(self, ctx, case):
+        if CASE[case][1]['id'] == 'HID-9':
+            return NOT_ASKED   # the confirmed check is the whole table's, not one reader's
+        if 'missing' not in ctx:
+            conn = self.db(ctx['out'])
+            try:
+                content = {'english_name': 'measures', 'name': 'measures', 'from': 'readings', 'to': 'parts', 'cardinality': 'many_to_one', 'from_column': 'part', 'to_column': 'id'}
+                with mock.patch.object(object_relations, 'ROW_SAMPLE', 1000):
+                    check = object_relations.check_relation(conn, content, record=False)
+            finally:
+                conn.close()
+            ctx['check'] = check
+            ctx['missing'] = {str(row[0]) for row in check['unmatched_rows']['rows']}
+        return 0 if READING_OF[case] in ctx['missing'] else 1
+
+    WALK_SURFACES = {'explorer related objects': walk_explorer, 'query GRAPH edge': walk_graph, 'relation check': walk_check}
+
+    # --- the matrix, worked out once ---------------------------------------------------------------------------------------------------------------------------
+
+    _matrix = None
+
+    def matrix(self):
+        if Matrix._matrix is None:
+            with self.service(gateway=None) as (base, out):
+                team = self.world(base)
+                ctx = {'dana': team['dana'], 'out': out}
+                found = {}
+                for name, kind, key in CASES:
+                    found[name] = {label: fn(self, ctx, kind, key) for label, fn in self.OBJECT_SURFACES.items()}
+                    if name in READING_OF and key['id'] == key['id'].strip():   # the upload reader trims a cell: such a reading is stored as the exact spelling
+                        found[name].update({label: fn(self, ctx, name) for label, fn in self.WALK_SURFACES.items()})
+                Matrix._matrix = found
+        return Matrix._matrix
+
+
+def disagreement(verdicts: dict) -> str | None:
+    """None when every surface that was asked gives the same verdict (a count agrees with a list of that many), else the verdicts side by side."""
+    asked = {s: v for s, v in verdicts.items() if v != NOT_ASKED}
+    full = {s: v for s, v in asked.items() if not isinstance(v, int)}
+    counts = {s: v for s, v in asked.items() if isinstance(v, int)}
+    sizes = {len(v) if isinstance(v, tuple) else v for v in full.values()} | set(counts.values())
+    if len(set(full.values())) <= 1 and len(sizes) <= 1:
+        return None
+    return '; '.join(f'{s}: {v!r}' for s, v in asked.items())
+
+
+class OneKeyResolver(Matrix):
+    """One test per case of the table, made below."""
+
+    def check_case(self, name):
+        verdicts = self.matrix()[name]
+        self.assertGreaterEqual(len([v for v in verdicts.values() if v != NOT_ASKED]), 5, verdicts)
+        self.assertIsNone(disagreement(verdicts), f'{name} {CASE[name][1]!r}: the surfaces disagree: {disagreement(verdicts)}')
+
+    def test_the_fixture_is_stored_as_written(self):
+        """The cases mean what they say only when the stored keys, and the keys the readings carry, are the text of the fixture. The one change is the
+        reader's: it trims a cell, so the readings written with a space around the key are stored without it, and the walks are not asked those cases."""
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann')
+            files = [csv_part(f'{name}.csv', rows) for name, rows in ROWS.items()] + [csv_part('readings.csv', READINGS)]
+            self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': files})[0], 200)
+            conn = self.db(out)
+            try:
+                stored = {name: workspace_store.dataset_records(conn, workspace_store.current_dataset(conn, name)) for name in [*ROWS, 'readings']}
+            finally:
+                conn.close()
+        for name, rows in {**ROWS, 'readings': READINGS}.items():
+            self.assertEqual([{c: r[c] for c in rows[0]} for r in stored[name]], [{c: v.strip() for c, v in r.items()} for r in rows], name)
+
+    def test_known_disagreements_name_cases_of_the_table(self):
+        self.assertLessEqual(set(KNOWN), set(CASE))
+
+
+def _case_test(name):
+    def test(self):
+        self.check_case(name)
+    test.__name__ = f'test_case_{name}'
+    test.__doc__ = f'{name}: every surface gives the same verdict for {CASE[name][1]!r}'
+    return unittest.expectedFailure(test) if name in KNOWN else test
+
+
+for _name in CASE:
+    setattr(OneKeyResolver, f'test_case_{_name}', _case_test(_name))
+
+
+def load_tests(loader, standard, pattern):
+    suite = unittest.TestSuite()
+    for cls in (OneKeyResolver, ResolverSites):
+        suite.addTests(loader.loadTestsFromTestCase(cls))
+    return suite
+
+
+# --- every function that matches keys is accounted for -----------------------------------------------------------------------------------------------------
+PRIMITIVES = {'_canonical', '_key_of', 'merge_by_key', 'normalize_value', 'matches_name', 'name_key'}
+# 'surface: <names of the table>' for a function a surface of the table runs through; anything else says why the function resolves no supplied object key, or
+# that it does and is not run through the table (those start with 'NOT COVERED').
+QUERY = 'surface: query LIST, query COUNT, query GRAPH edge'
+RUN_BUNDLE = "a run's bundle (the public graph), not confirmed workspace objects"
+VALUES = 'compares the values of a property (a condition, a filter, a choice), not a supplied object key'
+RESOLVER_SITES: dict[str, str] = {
+    'agent_access.read_derived': 'surface: agent derived read',
+    'explorer._matches': 'surface: explorer = filter',
+    'explorer._pivot': 'surface: explorer related objects',
+    'explorer._reach': 'NOT COVERED: a chart grouped through a relation walks it as _pivot does; the table asks the walk through the table view only',
+    'object_actions._find': 'surface: action submit',
+    'workspace_questions._lookup': 'surface: query ONE',
+    'workspace_store._key_of': 'surface: update-by-key upload, action submit',
+    'workspace_store.merge_by_key': 'surface: update-by-key upload',
+    'workspace_store.plan_upload': 'surface: update-by-key upload',
+    'ontology_questions._matcher': QUERY,
+    'ontology_questions.run_query': QUERY,
+    'public_ontology._identities': QUERY,
+    'public_ontology._kept': QUERY,
+    'row_rules.keeps': 'the row rule every surface applies (the outside_row_rule case): matches a rule value to a column, not a supplied key',
+    'object_actions.decide': 'NOT COVERED: finds the object of a kept action record again at approval; needs written records',
+    'object_actions.overwritten_by_upload': 'NOT COVERED: finds the object of a kept action record again after an upload; needs written records',
+    'object_types._action_line_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its log line',
+    'notices._still_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its notice',
+    'notices.deliver': 'NOT COVERED: walks a relation from the changed object to the people to notify; needs written records',
+    'notices._matching': 'matches a person attribute to a value, not an object key',
+    'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
+    'object_actions._moved': VALUES,
+    'object_views.kept_positions': VALUES + ' (the rows a named view keeps)',
+    'answer_checks.column_values': VALUES, 'answer_checks._left_in': VALUES, 'answer_checks.filter_conditions': VALUES, 'answer_checks.choose_rows': VALUES,
+    'answer_checks._key_of': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
+    'answer_checks.upstream_problems': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
+    'ontology_questions._found_elsewhere': VALUES, 'ontology_questions.flag_unasked_filters': VALUES,
+    'entity_names.matches_name': 'matches a name (the "name is" filter), not a key',
+    'name_checks._read': RUN_BUNDLE, 'name_checks._groups': RUN_BUNDLE, 'name_checks._compare': RUN_BUNDLE, 'ontology_card._unique': RUN_BUNDLE,
+    'ontology_eval._identity_conflicts': RUN_BUNDLE, 'ontology_eval._identity_spellings': RUN_BUNDLE, 'ontology_eval._relations': RUN_BUNDLE,
+    'open_items._same_name': RUN_BUNDLE, 'public_ontology._unique_keys': RUN_BUNDLE, 'public_ontology.field_catalog': RUN_BUNDLE,
+}
+# Functions that compare keys in SQL they write themselves: the scan above cannot find these, so a new one of this kind is not caught.
+SQL_SITES: dict[str, str] = {
+    'relation_checks._side_numbers': 'surface: relation check',   # object_relations.check_relation counts through it
+    'object_relations._unmatched_sample': 'surface: relation check',
+    'workspace_questions._lookup': 'surface: query ONE',
+    'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY on the stored text): it is why the TWINS rows pass',
+}
+KEY_TOOLS: dict[str, str] = {
+    'read_derived_property': 'surface: agent derived read',
+    'ontopoc_query': 'surface: query ONE, query LIST, query COUNT, query GRAPH edge',
+    'find_instances': RUN_BUNDLE,
+    'instance_neighbourhood': RUN_BUNDLE,
+}
+
+
+def primitive_callers() -> dict[str, set]:
+    found: dict[str, set] = {}
+    for path in sorted(SRC.glob('*.py')):
+        def visit(node, top):
+            for child in ast.iter_child_nodes(node):
+                inside = top or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else None)
+                if isinstance(child, ast.Call):
+                    called = child.func.id if isinstance(child.func, ast.Name) else child.func.attr if isinstance(child.func, ast.Attribute) else None
+                    if called in PRIMITIVES and not (path.stem == 'workspace_pipelines' and called == '_canonical'):   # that one is its own: a pipeline spec as text
+                        found.setdefault(f'{path.stem}.{inside or "<module>"}', set()).add(called)
+                visit(child, inside)
+        visit(ast.parse(path.read_text(encoding='utf-8')), None)
+    return found
+
+
+class ResolverSites(unittest.TestCase):
+    def test_every_function_that_matches_keys_is_accounted_for(self):
+        callers = primitive_callers()
+        self.assertEqual(sorted(set(callers) - set(RESOLVER_SITES)), [], 'a function matches keys with a primitive and has no entry in RESOLVER_SITES: '
+                         'add it with the surface of the key table that runs through it (and add that surface), or with why it resolves no object key')
+        self.assertEqual(sorted(set(RESOLVER_SITES) - set(callers)), [], 'an entry of RESOLVER_SITES no longer calls a primitive: take it out')
+
+    def test_the_surfaces_the_sites_name_are_in_the_table(self):
+        surfaces = {*Matrix.OBJECT_SURFACES, *Matrix.WALK_SURFACES}
+        named = {s.strip() for said in [*RESOLVER_SITES.values(), *SQL_SITES.values(), *KEY_TOOLS.values()] if said.startswith('surface: ')
+                 for s in said[len('surface: '):].split(',')}
+        self.assertLessEqual(named, surfaces)
+        self.assertEqual(sorted(surfaces - named), [], 'a surface of the table that no site names')
+
+    def test_sites_that_compare_keys_in_sql_are_still_there(self):
+        for site in SQL_SITES:
+            module, function = site.split('.')
+            tree = ast.parse((SRC / f'{module}.py').read_text(encoding='utf-8'))
+            self.assertIn(function, {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}, site)
+
+    def test_every_mcp_tool_that_takes_a_key_is_accounted_for(self):
+        """A tool whose arguments hold an object key, a node, or a query text that can name one."""
+        takes = {t['name'] for t in mcp_server.TOOLS if {'key', 'node', 'params', 'query'} & set(t['inputSchema']['properties'])}
+        self.assertEqual(sorted(takes - set(KEY_TOOLS)), [], 'an MCP tool takes a key and has no entry in KEY_TOOLS')
+        self.assertEqual(sorted(set(KEY_TOOLS) - {t['name'] for t in mcp_server.TOOLS}), [])
+
+
+if os.environ.get('ONTOPOC_KEY_MATRIX'):   # prints the whole matrix, to fill KNOWN from
+    class Dump(Matrix):
+        def test_dump(self):
+            for name, verdicts in self.matrix().items():
+                print(('DISAGREE ' if disagreement(verdicts) else 'agree    ') + name, CASE[name][1])
+                for s, v in verdicts.items():
+                    print(f'      {s:28} {v!r}')
+            print(sorted(primitive_callers()))
+
+    def load_tests(loader, standard, pattern):   # noqa: F811
+        return loader.loadTestsFromTestCase(Dump)
+
+
+if __name__ == '__main__':
+    unittest.main()
