@@ -600,7 +600,7 @@ class Privacy(Sample):
 class Hostile(Sample):
     KEYS = ("' OR '1'='1", "DD20260001'; DROP TABLE qa_question; --", 'DD20260001" OR "1"="1', '订单号一', 'x\x00y', 'DD' + '9' * 3000, '%', '_', 'DD2026000%')
 
-    @known_leak('D2')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
+    @known_leak('D2')   # model_text.DEFECTS: a gap against D-1, deliberate today (fix by labelling); the rest of the test still runs
     def test_a_key_value_is_data_never_sql(self):
         model = Scripted('not json')
         with self.service(gateway=model) as (base, out):

@@ -12,8 +12,9 @@ A value survives all of that; the costs: only prose is noted (8+ CJK characters,
 dotted name like 订单.状态码), so a short label or value the model wrote is not followed; and a noted sentence that a
 later prompt carries comes off, as someone has since typed it.
 
-Off unless ONTOPOC_MODEL_TEXT_CHECK=1 (tests/__init__.py sets it). Off, `ENABLED` is False and every call site is one
-attribute read; nothing is noted and no output byte changes.
+Check-only, behind guarded production hooks: on when ONTOPOC_MODEL_TEXT_CHECK is '1' (raise at the exit; tests/__init__.py
+sets it) or 'collect' (list leaks in LEAKS without raising, to survey a suite run), or after enable(). Any other value or
+none: `ENABLED` is False, every hook is one attribute read, nothing is noted and no output byte changes.
 """
 from __future__ import annotations
 
@@ -69,17 +70,20 @@ ALLOWED: list[tuple[str, str, str, str]] = [
 ]
 
 
-# Known defects on main (tests only): a test marked with tests.known_leak names one, and while it runs a leak that matches
-# is counted, not raised, so the rest of the test still checks what it checks. Each is a real defect, not an allowance.
+# Known findings (tests only): a test marked with tests.known_leak names one, and while it runs a leak that matches is
+# counted, not raised, so the rest of the test still checks what it checks. Each entry says which kind it is: a defect
+# on main, or a gap against the D-1 rule that is deliberate today. Neither is an allowance; each wants fixing.
 _ASKED = rf'{_ASK}|qa_question'
-DEFECTS: dict[str, tuple[str, str, str, str]] = {   # id: (exit, path, key, what is wrong), all three matched in full
+DEFECTS: dict[str, tuple[str, str, str, str]] = {   # id: (exit, path, key, what it is), all three matched in full
     'D1': (r'http|record', _ASKED, r'(answer\.)?(reason|steps\[\d+\]\.text)',
-           "Ask: a question the query cannot say (query_limit, ontology_gap) is refused with the model's own reasoning as the "
-           "reason and as the Result step, with no reason_from_model; the page shows it as the refusal's reason and the MCP "
-           "ask tool passes it on, whose instructions say a reason without reason_from_model is code's"),
+           "Defect on main. Ask: a question the query cannot say (query_limit, ontology_gap) is refused with the model's own "
+           "reasoning as the reason and as the Result step, with no reason_from_model; the page shows it as the refusal's "
+           "reason and the MCP ask tool passes it on, whose instructions say a reason without reason_from_model is code's"),
     'D2': (r'http|record', _ASKED, r'(answer\.)?(reason|refusal\.(said|action)|steps\[\d+\]\.text)',
-           "Ask, no passage sent: a refused action draft (and a lookup that finds nothing) quotes the action name, type, key "
-           "or value the model wrote inside the service's own sentence, unlabelled; with passages sent this is sealed"),
+           "Gap against the D-1 rule, deliberate today; fix by labelling. Ask, no passage sent: a refused action draft (and a "
+           "lookup that finds nothing) quotes the action name, type, key or value the model wrote inside the service's own "
+           "sentence, unlabelled. Pinned on purpose by tests/golden/drafts_without_passages.json (the drafts-branch ruling) "
+           "and action_drafts.sealed's docstring; with passages sent it is sealed"),
 }
 TOLERATED: list[str] = []   # the defect ids of the test now running
 TOLERATED_SEEN: list[str] = []

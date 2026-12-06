@@ -17,7 +17,7 @@ SEEN: list[tuple[str, str]] = []   # (test, leak): what a survey run with ONTOPO
 
 
 def known_leak(*defects):
-    """Mark a test that runs into a known defect of model_text.DEFECTS: while it runs, a leak that matches is counted,
+    """Mark a test that runs into a known finding of model_text.DEFECTS (a defect, or a deliberate gap against D-1): while it runs, a leak that matches is counted,
     not raised, so the rest of the test still checks what it checks. The test fails when the defect is no longer seen:
     then the mark (and the defect's entry) come out."""
     def mark(test):
@@ -43,7 +43,7 @@ def _checked_run(self, result=None):
     gone = [d for d in known if d not in model_text.TOLERATED_SEEN]
     if gone and result is not None and model_text._MODE == '1':
         try:
-            raise AssertionError(f'known model-text defect {", ".join(gone)} was not seen: if it is fixed, take the mark off')
+            raise AssertionError(f'known model-text finding {", ".join(gone)} was not seen: if it is fixed, take the mark off')
         except AssertionError:
             result.addFailure(self, sys.exc_info())
     SEEN.extend((self.id(), leak) for leak in leaks)

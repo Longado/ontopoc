@@ -56,6 +56,39 @@ class ModelTextCheckTests(unittest.TestCase):
                 server.server_close()
         self.assertTrue(any('GET /api/fake/echo key answer' in leak for leak in model_text.LEAKS[self.leaks:]), model_text.LEAKS[self.leaks:])
 
+    def test_a_zip_download_is_checked_member_by_member(self):
+        with tempfile.TemporaryDirectory() as out:
+            server = ontology_server.make_server(port=0, gateway=None, output_dir=Path(out), no_auth=True)
+
+            class Zipped(server.RequestHandlerClass):
+                def do_GET(self):
+                    if self.path == '/api/fake/zip':
+                        self.reply_files({'brief.md': f'# 需求\n\n{SAID}\n'}, {}, 'run.json', 'brief')
+                        return
+                    super().do_GET()
+
+            server.RequestHandlerClass = Zipped
+            server.handle_error = lambda *_: None
+            threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True).start()
+            try:
+                with self.assertRaises((HTTPException, OSError)):
+                    urlopen(Request(f'http://127.0.0.1:{server.server_port}/api/fake/zip'), timeout=10).read()
+            finally:
+                server.shutdown()
+                server.server_close()
+        self.assertTrue(any('GET /api/fake/zip key brief.md' in leak for leak in model_text.LEAKS[self.leaks:]), model_text.LEAKS[self.leaks:])
+
+    def test_a_turns_outcome_written_later_is_checked(self):
+        from ontology_poc_generator import assistant_history, workspace_store
+        with tempfile.TemporaryDirectory() as out:
+            conn = workspace_store.open_workspace(Path(out) / 'workspace.sqlite')
+            try:
+                turn = assistant_history.record(conn, None, 'pipeline', '起草一条管道', [], {'kind': 'pipeline'})
+                with self.assertRaises(model_text.ModelTextLeak):
+                    assistant_history.mark(conn, None, turn['id'], {'state': 'saved', 'name': SAID})
+            finally:
+                conn.close()
+
     def test_an_mcp_tool_that_echoes_model_text_fails(self):
         tool = {'name': 'fake_echo', 'description': '', 'inputSchema': {'type': 'object', 'properties': {}, 'required': []}, 'annotations': {},
                 'fn': lambda s, a: {'text': SAID}}

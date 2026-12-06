@@ -1193,8 +1193,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
         def reply_file(self, body: bytes, content_type: str, filename: str):
-            if model_text.ENABLED and not content_type.startswith('application/zip'):
-                model_text.check('http', f"{self.command} {urlsplit(self.path).path}", body)
+            if model_text.ENABLED:   # tests only: a zip is checked member by member, each member's name as its key
+                where = f"{self.command} {urlsplit(self.path).path}"
+                if content_type.startswith('application/zip'):
+                    with zipfile.ZipFile(io.BytesIO(body)) as z:
+                        model_text.check('http', where, {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()})
+                else:
+                    model_text.check('http', where, body)
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
