@@ -10,6 +10,7 @@ from __future__ import annotations
 from ontology_poc_generator.lang import tr
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -916,6 +917,18 @@ def rows_with_key(records: list[dict], columns: list[str], key: dict) -> list[di
     no longer holds (it compares the same forms)."""
     wanted = tuple(_canonical(None if key.get(c) is None else str(key[c])) for c in columns)
     return [r for r in records if _key_of(r, columns) == wanted]
+
+
+def keys_made_one(pairs) -> list[dict]:
+    """pairs: (a key as it was checked, the same key as it will be stored), one per row. The stored keys, compared as they are resolved (_canonical), that more
+    than one distinct checked key becomes: a pipeline's numbers kept to fewer places (1.00000000001 and 1.00000000002 are both 1.0), or 3 and 3.00. Each is
+    {'stored': the stored spelling, 'from': [the checked keys it was made from, as text]}, at most KEY_LIST_LIMIT."""
+    found: dict[tuple, dict] = {}
+    for checked, stored in pairs:
+        made = found.setdefault(tuple(_canonical(v) for v in stored), {'stored': stored, 'from': {}})
+        made['from'].setdefault(tuple(checked), None)
+    return [{'stored': ' + '.join('' if v is None else str(v) for v in m['stored']), 'from': [' + '.join(format(Decimal(repr(v)), 'f') if isinstance(v, float) else str(v) for v in k) for k in m['from']]}
+            for m in found.values() if len(m['from']) > 1][:KEY_LIST_LIMIT]
 
 
 def _shown(key: tuple) -> str:

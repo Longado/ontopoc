@@ -38,7 +38,7 @@ from ontology_poc_generator.pipelines import (
 from ontology_poc_generator.row_rules import has_rules
 from ontology_poc_generator.type_access import dataset_hidden, view_input_hidden
 from ontology_poc_generator.workspace_store import (
-    SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, log_line, not_measured, now_text, pipeline_editors, plan_upload)
+    SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
 from ontology_poc_generator.object_views import view_summary, view_visible
 from ontology_poc_generator.lang import tr
 
@@ -602,6 +602,20 @@ def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
     return problems
 
 
+def _keys_made_one_problems(spec: dict, made_one: dict) -> list[str]:
+    """An output whose distinct keys would be stored as one key (keys_made_one): refused, naming the keys, rather than written with a key that repeats under a run
+    that said it does not."""
+    problems = []
+    for step_id, merged in made_one.items():
+        if not merged:
+            continue
+        name = _output_step(spec, step_id)['name']
+        shown = tr('、', ', ').join(tr(f'{m["from"][0]} 和 {m["from"][1]} 都存成 {m["stored"]}', f'{m["from"][0]} and {m["from"][1]} are both stored as {m["stored"]}') for m in merged[:5])
+        problems.append(tr(f'输出“{name}”有 {len(merged)} 个主键存进数据集后会变成同一个：{shown}。数据集里的数字只保留到小数点后 10 位，一个主键写成 3 和 3.00 也是同一个；先取整或换一个主键',
+                           f'In the output "{name}", {len(merged)} keys would become one key once stored: {shown}. A dataset keeps a number to 10 decimal places, and a key written 3 and 3.00 is one key; round it first or pick another key'))
+    return problems
+
+
 def _as_text(value, kind: str) -> str | None:
     if value is None:
         return None
@@ -660,7 +674,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
         ctx, _ = build_context(conn)
         _record(conn, run_id, input_versions_json=resolved['versions'])
         _check_outputs(conn, content['spec'], element_id, user)
-        outputs = {}
+        outputs, made_one = {}, {}
         feeds = needed_steps(content['spec'], [s['id'] for s in content['spec']['steps'] if s['type'] == 'output'])
 
         def take(c, report, compiled):
@@ -669,14 +683,18 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
                 if held > OUTPUT_CAP:   # said before the rows are read into memory
                     raise PipelineRunError(tr(f'输出一共 {held:,} 行，超过一次运行最多 {OUTPUT_CAP:,} 行，没有写数据集。先在前面过滤，或汇总后再输出', f'The output has {held:,} rows in all, more than the {OUTPUT_CAP:,} allowed in one run, so no dataset was written. Filter earlier, or summarize before the output'))
                 cols = compiled['output']['columns']
-                outputs[report['id']] = [[_as_text(v, col['type']) for v, col in zip(r, cols)]
-                                         for r in c.execute(f'SELECT {", ".join(_q(col["name"]) for col in cols)} FROM {compiled["table"]} ORDER BY rowid')]
+                read = c.execute(f'SELECT {", ".join(_q(col["name"]) for col in cols)} FROM {compiled["table"]} ORDER BY rowid').fetchall()
+                outputs[report['id']] = [[_as_text(v, col['type']) for v, col in zip(r, cols)] for r in read]
+                at = [[col['name'] for col in cols].index(k) for k in compiled['output'].get('key') or ()]
+                if at:   # the key was checked on the values computed; a dataset keeps their text, which must tell the same keys apart
+                    made_one[report['id']] = keys_made_one(([r[i] for i in at], [w[i] for i in at]) for r, w in zip(read, outputs[report['id']]))
         register(engine)
         with deadline(engine, RUN_SECONDS):
             result = _execute(engine, content['spec'], resolved, ctx, feeds, take, llm_run(conn, llm, element_id, 'cache', known=filled))
         if any((n.get('llm') or {}).get('pending') for n in result['nodes']):   # rows that arrived after the model was asked have no answer
             raise PipelineRunError(tr('数据在问模型的这段时间里变了，有的行还没有答案，没有写数据集。请再运行一次', 'The data changed while the model was being asked, and some rows have no answer yet, so no dataset was written. Run it again'))
         problems = _output_problems(conn, result['nodes'], content['spec'])
+        problems += _keys_made_one_problems(content['spec'], made_one)
         if problems:
             raise PipelineRunError('；'.join(problems))
         written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {})
