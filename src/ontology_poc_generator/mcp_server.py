@@ -67,6 +67,8 @@ READ_INSTRUCTIONS = """本机 OntoPoc 的只读入口：团队已经确认的业
 2. 要一个数：先用 ontopoc_query 写本体查询（像 SQL），代码直接算，不调用模型。写错了错误里会说能写什么，照着改。
 3. 只有写不出查询时（问题里的说法对不上任何定义）才用 ask 问一句话：它调用模型，慢、花钱，每问一次都记进问答历史。回答里的 query_text 可以拿去 ontopoc_query 改条件再跑。
 4. 被拒绝（status 不是 answered）就把 reason 原样转告人，不要换写法、换问法绕过，也不要自己编一个答案。
+   ask 的回答带 reason_from_model: true 时，reason 是模型自己的说法、代码没有核对过，转告时说明这是模型的判断；带 quotes_model: true 时，reason（和 refusal.said、refusal.action）是代码的句子，
+   里面引的行为名、列名、主键或值是模型写的，不一定是人问的那个，转告时说明这一点；两个都没有时 reason 是代码查出来的原因。
 5. list_unconfirmed 看现在不是已确认的定义：不要用它们回答。read_derived_property 读一个已确认的派生属性的值；没确认就不给值。definition_standing 看某条定义现在是不是已确认、谁确认的、在哪个数据版本上。
 除了 ask，这些工具只是读，可以重试，结果不变（除非数据或定义变了）。"""
 
@@ -543,7 +545,7 @@ def _lean(body: dict, keys: tuple, narrow: str = 'ORDER BY 那个数 DESC LIMIT 
 
 def ask(s, a):
     body = s.request('/api/workspace/ask', {'question': _text(a.get('question'), 'question')})
-    out = _lean(body, ('id', 'question', 'status', 'answer', 'beside', 'path', 'reason', 'reason_from_model', 'refusal', 'query_text', 'definitions', 'datasets', 'limited_by_rule', 'today', 'documents', 'draft'),
+    out = _lean(body, ('id', 'question', 'status', 'answer', 'beside', 'path', 'reason', 'reason_from_model', 'quotes_model', 'refusal', 'query_text', 'definitions', 'datasets', 'limited_by_rule', 'today', 'documents', 'draft'),
                 '把 query_text 加上 ORDER BY 那个数 DESC LIMIT n 或 WHERE，用 ontopoc_query 再跑（不调用模型）')
     if body.get('status') in ('answered', 'no_data') and re.search(r'\bWHERE\b', str(body.get('query_text') or ''), re.I):   # the number is the model's reading, not a confirmed view: say so, not "valid orders"
         where = re.split(r'\bWHERE\b', str(body['query_text']), maxsplit=1, flags=re.I)[1]
@@ -711,7 +713,6 @@ TOOLS = [
           {'types': {'type': 'array', 'items': {'type': 'string'}, 'description': '只要这几个类型（英文名、名字或另称），不写就是全部'}}),
     _tool(ask, '只在写不出 ontopoc_query 时用（问题里的说法对不上任何属性或关系，要模型来理解）：用已确认的定义回答一句话问的业务问题（模型把问题写成查询，代码在数据上算）。答得出来给 answer 和它用到的定义 definitions；beside 里是同一个问法换成别的行算出的数：answer 算的是全部能看的行时，是这个类型上每个已确认视图各自的数和确认人；answer 只算一个已确认视图时，第一条（all_rows）是全部行的数。转述时把它们一起说。用到的定义没确认、问题超出范围、取值没有含义时是拒绝：'
           'status 是 refused 或 ontology_gap / query_limit / definition_unmet，reason 说原因，refusal 说拒绝的种类和涉及的定义。拒绝就把原因原样转告人，不要换问法绕过，更不要自己猜一个答案。'
-          'reason_from_model 为 true 时 reason 是模型自己的说法、代码没有核对过，转告时要说明这是模型的判断；没有这个字段时 reason 是代码查出来的原因。'
           'query_text 是这道题写成的本体查询，改条件、重跑都用 ontopoc_query，不再调用模型。'
           '问“哪些”时 answer 是对象列表：answer.total 是令牌主人能看到的全部符合的个数，answer.objects 有 columns（代码列带确认过的 meanings）和这一页的 rows（按主键排，一页最多 50 个）；'
           '问某一个编号的对象（例如 订单 DD20260004 的状态）时 answer.lookup 是那个主键，answer.objects 里是它能看的属性，看不到的和不存在的编号回答一样，都是 no_data。'

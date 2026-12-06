@@ -26,7 +26,9 @@ _MODE = os.environ.get('ONTOPOC_MODEL_TEXT_CHECK')
 ENABLED = _MODE in ('1', 'collect')   # collect: note leaks in LEAKS without raising, to survey a suite run
 
 # A dict that carries one of these set to true says its own strings are the model's: the page and the agent are told.
-LABELS = ('reason_from_model', 'from_model')
+# quotes_model: the dict's sentences are the service's, and a name, key or value they quote is as the model wrote it (a refused action draft, a lookup that
+# finds nothing): the page and the agent are told which part is whose.
+LABELS = ('reason_from_model', 'from_model', 'quotes_model')
 
 # Where model text may go out as it is, each with its reason. One entry: (exit, path pattern, JSON key pattern, reason).
 # exit: 'http', 'mcp' or 'record'. path: a regex matched in full against the route (HTTP: 'GET /api/...' with the query
@@ -73,9 +75,6 @@ ALLOWED: list[tuple[str, str, str, str]] = [
 # is counted, not raised, so the rest of the test still checks what it checks. Each is a real defect, not an allowance.
 _ASKED = rf'{_ASK}|qa_question'
 DEFECTS: dict[str, tuple[str, str, str, str]] = {   # id: (exit, path, key, what is wrong), all three matched in full
-    'D2': (r'http|record', _ASKED, r'(answer\.)?(reason|refusal\.(said|action)|steps\[\d+\]\.text)',
-           "Ask, no passage sent: a refused action draft (and a lookup that finds nothing) quotes the action name, type, key "
-           "or value the model wrote inside the service's own sentence, unlabelled; with passages sent this is sealed"),
 }
 TOLERATED: list[str] = []   # the defect ids of the test now running
 TOLERATED_SEEN: list[str] = []

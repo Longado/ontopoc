@@ -19,7 +19,6 @@ from unittest import mock
 from ontology_poc_generator import mcp_server, workspace_questions, workspace_store
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_two_person import SigningTestCase
-from tests import known_leak
 
 ORDER_ROWS = [{'订单号': f'DD2026{i:04d}', '客户编号': f'KH00{i % 4 + 1}', '紧急程度': '1' if i % 3 == 0 else '0', '金额': str(20000 + i * 7919 % 60000),
                '承诺日期': f'2026-06-{i % 28 + 1:02d}'} for i in range(1, 41)]
@@ -600,7 +599,6 @@ class Privacy(Sample):
 class Hostile(Sample):
     KEYS = ("' OR '1'='1", "DD20260001'; DROP TABLE qa_question; --", 'DD20260001" OR "1"="1', '订单号一', 'x\x00y', 'DD' + '9' * 3000, '%', '_', 'DD2026000%')
 
-    @known_leak('D2')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_a_key_value_is_data_never_sql(self):
         model = Scripted('not json')
         with self.service(gateway=model) as (base, out):
@@ -617,6 +615,9 @@ class Hostile(Sample):
                         self.assertEqual(self.query(ann, f"SELECT ONE o FROM (o:订单) WHERE o.订单号 = '{literal}'")[1]['status'], 'no_data')
                     body = self.ask(ann, model, '这个订单的金额？', item({'start': 'order', 'lookup': {'订单号': key}}))
                     self.assertEqual(body['status'], 'no_data', body)
+                    self.assertIs(body['quotes_model'], True)   # the key in the service's sentence is the model's, not the asker's: said on the answer and on the steps that quote it
+                    self.assertEqual([s.get('quotes_model') for s in body['steps'][-2:]], [True, True])
+                    self.assertNotIn('quotes_model', self.query(ann, 'SELECT ONE o FROM (o:订单) WHERE o.订单号 = $k', params={'k': key})[1])   # a key the person wrote is theirs
             self.assertEqual(self.query(ann, 'SELECT count(o) FROM (o:订单)')[1]['answer']['total'], 40)
             self.assertEqual(self.query(ann, "SELECT ONE o FROM (o:订单) WHERE o.订单号 = 'DD20260001'")[1]['answer']['total'], 1)
             self.assertEqual(sqlite3.connect(out / 'workspace.sqlite').execute('SELECT COUNT(*) FROM qa_question').fetchone()[0], len(self.KEYS))   # the table is there, one row per question

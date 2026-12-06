@@ -97,6 +97,7 @@ export function Answer({ record }) {
       {then && <p className="warn">{staleHeading(record)}</p>}
       <div className="big">{then && <span className="small muted">{t("ask.answer.then")} </span>}{view.big}</div>
       {view.note && <p className="muted">{view.note}</p>}
+      {view.note && reasonSource(record) && <p className="muted small">{reasonSource(record)}</p>}
       {beside && (
         <div className="beside">
           <p className="small">{beside.title}</p>

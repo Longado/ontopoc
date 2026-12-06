@@ -32,6 +32,9 @@ test("a refusal whose reason is the model's own words says so, on the card and o
     assert.equal(reasonSource({ status: "query_limit", reason: "r", reason_from_model: false }), null);
     assert.ok(stepSource({ name: "Result", text: "r", failed: true, from_model: true }).includes(words));
     assert.equal(stepSource({ name: "Result", text: "r", failed: true }), null);
+    const quoted = reasonSource({ status: "refused", reason: "r", refusal: { kind: "action_check" }, quotes_model: true });   // the service's sentence, the model's names in it
+    assert.ok(quoted.includes(language === "zh" ? "模型写的" : "the model wrote") && quoted !== reasonSource({ reason: "r", reason_from_model: true }));
+    assert.ok(stepSource({ name: "Check", text: "r", failed: true, quotes_model: true }).includes(language === "zh" ? "模型写的" : "the model wrote"));
   }
   setLocale(before);
   const page = readFileSync(new URL("./QaPage.jsx", import.meta.url), "utf8");

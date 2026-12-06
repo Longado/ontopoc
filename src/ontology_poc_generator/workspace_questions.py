@@ -1101,8 +1101,17 @@ def _answered(conn, gateway, user: dict | None, question: str, sc: dict, actions
         if document_answers.sent(docs) and result.get('status') != 'draft':   # it read passages: nothing the model wrote, only the service's sentences (a draft code checked is shown as it is)
             result = document_answers.beside_a_draft(action_drafts.sealed(conn, user, sc, result))
         return {**result, 'model': asked['model']}
-    return document_answers.settled(conn, user, docs, asked['items'][0], {**_finish(conn, user, sc, parts, asked['items'][0], answer.applied, spoken.get('spec'), beside=(answer, question)), 'model': asked['model'],
+    return document_answers.settled(conn, user, docs, asked['items'][0], {**_quoting_lookup(_finish(conn, user, sc, parts, asked['items'][0], answer.applied, spoken.get('spec'), beside=(answer, question))), 'model': asked['model'],
                                                                           **({'ran': answer.ran()} if ROW_ANSWERS else {})})
+
+
+def _quoting_lookup(result: dict) -> dict:
+    """An answer to a question whose query is a lookup by key that found nothing: its reason and its steps are the service's sentences, and the key they quote is
+    the one the model wrote (the question may not hold it). The answer and those steps say so (action_drafts.QUOTES); an answer of any other kind is as it is."""
+    query = result.get('query')
+    if result.get('status') != 'no_data' or not isinstance(query, dict) or not query.get('lookup'):
+        return result
+    return {**result, action_drafts.QUOTES: True, 'steps': [{**s, action_drafts.QUOTES: True} if s.get('query') is not None or s is result['steps'][-1] else s for s in result.get('steps', [])]}
 
 
 ROWS_PROMPT_VERSION = 'workspace_rows.v2'
@@ -1363,7 +1372,7 @@ def _answered_in_text(conn, gateway, user: dict | None, question: str, sc: dict)
     except (KeyError, TypeError, AttributeError):
         item = {'status': 'query_limit', 'reason': tr('模型写的查询读不了', 'The query the model wrote cannot be read'), 'reasoning': reasoning}
         return {**_finish(conn, user, sc, parts, item, []), **said, 'written': text}
-    result = _run_compiled(conn, user, sc, query, question, views, beside=True, today=ROW_ANSWERS and reads_today(text))
+    result = _quoting_lookup(_run_compiled(conn, user, sc, query, question, views, beside=True, today=ROW_ANSWERS and reads_today(text)))
     return {**result, **said, 'written': text, **({'query_text': to_text(query, query_catalog(sc), rows=True, today='today' in result) if ROW_ANSWERS else to_text(query, query_catalog(sc))} if result['status'] in ('answered', 'no_data') else {})}
 
 

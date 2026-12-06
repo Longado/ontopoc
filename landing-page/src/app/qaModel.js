@@ -84,9 +84,10 @@ export function refusalBranch(record) {
 
 /** Whose words a refusal's reason is: the line that says it is the model's reading (the service marks it with reason_from_model), or null when the reason is
  * the service's own finding and stands as it is. */
-export const reasonSource = (record) => (record?.reason_from_model === true && record.reason ? t("ask.refusal.fromModel") : null);
+export const reasonSource = (record) => (record?.reason_from_model === true && record.reason ? t("ask.refusal.fromModel")
+  : record?.quotes_model === true && record.reason ? t("ask.refusal.quotesModel") : null);   // the service's sentence, quoting what the model wrote
 /** The same for one step of the trace (from_model on the step): the words after its text, or null. */
-export const stepSource = (step) => (step?.from_model === true ? t("ask.refusal.stepFromModel") : null);
+export const stepSource = (step) => (step?.from_model === true ? t("ask.refusal.stepFromModel") : step?.quotes_model === true ? t("ask.refusal.stepQuotesModel") : null);
 
 /** The answer, or the refusal, in one word for the history list. */
 export const statusText = (status) => t(status === "answered" ? "ask.status.answered" : status === "no_data" ? "ask.status.noData" : status === "from_documents" ? "ask.status.fromDocuments" : status === "draft" ? "ask.status.draft" : "ask.status.refused");
