@@ -135,6 +135,14 @@ function inHelp(source, at) {
   return header !== -1 && closing(source, header + " help=".length) > at && /<PageHeader\b[^>]*$/.test(source.slice(source.lastIndexOf("\n", header) + 1, header));
 }
 
+/** Whether any <Help …> opening tag in a page's source carries defaultOpen, wherever it sits among the attributes (head={…} may hold ">"). */
+function openedByDefault(source) {
+  for (const m of source.matchAll(/<Help\b/g)) {
+    if (/\bdefaultOpen\b/.test(source.slice(m.index, closing(source, m.index)))) return true;
+  }
+  return false;
+}
+
 test("each listed paragraph renders only inside a help, never as a page paragraph", () => {
   for (const [file, keys] of Object.entries(MOVED)) {
     const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
@@ -143,7 +151,7 @@ test("each listed paragraph renders only inside a help, never as a page paragrap
       assert.ok(uses.length > 0, `${file}: ${key} is still shown somewhere`);
       for (const at of uses) assert.ok(inHelp(source, at), `${file}: ${key} is on the page by default`);
     }
-    assert.doesNotMatch(source, /<Help\b[^>]*\bdefaultOpen/, `${file}: a help opened by default`);
+    assert.equal(openedByDefault(source), false, `${file}: a help opened by default`);
     assert.doesNotMatch(source, /useHelp\((?:[^()]|\([^()]*\))*,/, `${file}: a help opened by default`);
   }
 });
@@ -160,6 +168,9 @@ test("the placement check itself: a listed paragraph in a help's head, after a p
   assert.equal(inHelp(inPanel, at(inPanel)), true);
   const header = '<PageHeader title={t("agents.title")} help={' + key + '} />';
   assert.equal(inHelp(header, at(header)), true);
+  assert.equal(openedByDefault('<Help head={<p className="x">{t("a")}</p>} topic={t("b")} defaultOpen><p>{t("c")}</p></Help>'), true);
+  assert.equal(openedByDefault('<Help defaultOpen head={<p>{t("a")}</p>}><p>{t("c")}</p></Help>'), true);
+  assert.equal(openedByDefault('<Help head={<p className="x">{t("a")}</p>} topic={t("b")}><p>{t("defaultOpen")}</p></Help>'), false);
 });
 
 test("the six new lines kept visible beside a '?' are each one short sentence (≤ 90 characters) in both languages", () => {
