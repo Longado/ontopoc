@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ontology_poc_generator import ask_budget, mcp_server
 from tests.test_action_drafts_main import DELIVERED, IN_PRODUCTION, Model, Workspace, blank_times, draft, kept, without_ids
+from tests import known_leak
 
 GOLDEN = Path(__file__).parent / 'golden' / 'drafts_without_passages.json'
 RECORD = os.environ.get('ONTOPOC_RECORD_GOLDEN') == '1'
@@ -82,6 +83,7 @@ class AsOnTheDraftsBranch(unittest.TestCase):
             GOLDEN.write_text(json.dumps(walk(False), ensure_ascii=False, indent=1, sort_keys=True) + '\n', encoding='utf-8')
         cls.then = json.loads(GOLDEN.read_text(encoding='utf-8'))
 
+    @known_leak('D2')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_with_no_passage_sent_every_draft_and_refusal_is_as_on_08b4d96e(self):
         if RECORD:
             self.skipTest('recorded')

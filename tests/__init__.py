@@ -1,3 +1,77 @@
 import os
+import sys
+import unittest
 
 os.environ.setdefault("ONTOPOC_DEV", "1")   # the tests start services with --no-auth, which is refused without it
+
+# Check D-1 (src/ontology_poc_generator/model_text.py): every test runs with model text marked at the door and checked
+# at the exits. Set before the product is imported, since the module reads it once.
+os.environ.setdefault("ONTOPOC_MODEL_TEXT_CHECK", "1")
+
+from ontology_poc_generator import model_text   # noqa: E402
+
+model_text.enable(os.environ["ONTOPOC_MODEL_TEXT_CHECK"])   # the product may have been imported before this package
+
+_run = unittest.TestCase.run
+SEEN: list[tuple[str, str]] = []   # (test, leak): what a survey run with ONTOPOC_MODEL_TEXT_CHECK=collect lists
+
+
+def known_leak(*defects):
+    """Mark a test that runs into a known defect of model_text.DEFECTS: while it runs, a leak that matches is counted,
+    not raised, so the rest of the test still checks what it checks. The test fails when the defect is no longer seen:
+    then the mark (and the defect's entry) come out."""
+    def mark(test):
+        test.__model_text_known__ = defects
+        return test
+    return mark
+
+
+def _checked_run(self, result=None):
+    """Fail a test if model text reached an exit, even when the product's own broad except (a 500 reply, a background
+    job) swallowed the raise. A test starts with only what its class's setUpClass marked: a sentence one test's fake
+    wrote is not held against a person who types the same words in the next."""
+    model_text.reset(_class_marks.get(type(self), ()))
+    before = len(model_text.LEAKS)
+    known = getattr(getattr(self, self._testMethodName, None), '__model_text_known__', ())
+    model_text.TOLERATED[:] = known
+    del model_text.TOLERATED_SEEN[:]
+    try:
+        outcome = _run(self, result)
+    finally:
+        model_text.TOLERATED[:] = []
+    leaks = model_text.LEAKS[before:]
+    gone = [d for d in known if d not in model_text.TOLERATED_SEEN]
+    if gone and result is not None and model_text._MODE == '1':
+        try:
+            raise AssertionError(f'known model-text defect {", ".join(gone)} was not seen: if it is fixed, take the mark off')
+        except AssertionError:
+            result.addFailure(self, sys.exc_info())
+    SEEN.extend((self.id(), leak) for leak in leaks)
+    expected = getattr(getattr(self, self._testMethodName, None), '__unittest_expecting_failure__', False)
+    if leaks and result is not None and model_text._MODE == '1' and not expected:
+        try:
+            raise model_text.ModelTextLeak('; '.join(leaks[:3]))
+        except model_text.ModelTextLeak:
+            result.addFailure(self, sys.exc_info())
+    return outcome
+
+
+_class_setup = unittest.suite.TestSuite._handleClassSetUp
+
+
+_class_marks: dict = {}
+
+
+def _fresh_class(self, test, result):
+    """What a class's setUpClass marks is kept for each of its tests."""
+    if test.__class__ is not getattr(result, '_previousTestClass', None):
+        model_text.reset()
+        _class_setup(self, test, result)
+        _class_marks[test.__class__] = model_text.noted()
+        return None
+    return _class_setup(self, test, result)
+
+
+if model_text.ENABLED:
+    unittest.TestCase.run = _checked_run
+    unittest.suite.TestSuite._handleClassSetUp = _fresh_class

@@ -19,6 +19,7 @@ from unittest import mock
 from ontology_poc_generator import mcp_server, workspace_questions, workspace_store
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_two_person import SigningTestCase
+from tests import known_leak
 
 ORDER_ROWS = [{'订单号': f'DD2026{i:04d}', '客户编号': f'KH00{i % 4 + 1}', '紧急程度': '1' if i % 3 == 0 else '0', '金额': str(20000 + i * 7919 % 60000),
                '承诺日期': f'2026-06-{i % 28 + 1:02d}'} for i in range(1, 41)]
@@ -599,6 +600,7 @@ class Privacy(Sample):
 class Hostile(Sample):
     KEYS = ("' OR '1'='1", "DD20260001'; DROP TABLE qa_question; --", 'DD20260001" OR "1"="1', '订单号一', 'x\x00y', 'DD' + '9' * 3000, '%', '_', 'DD2026000%')
 
+    @known_leak('D2')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_a_key_value_is_data_never_sql(self):
         model = Scripted('not json')
         with self.service(gateway=model) as (base, out):

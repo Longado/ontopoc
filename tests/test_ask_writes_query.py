@@ -6,6 +6,7 @@ import json
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_object_types import VALID
 from tests.test_workspace_questions import CANCELLED, ORDERS, QuestionTests
+from tests import known_leak
 
 COUNT_CANCELLED = "SELECT count(o) FROM (o:订单) WHERE o.状态码 = '已取消'"
 
@@ -85,6 +86,7 @@ class WritesQueryTests(QuestionTests):
             self.assertEqual(status, 200, body)
             self.assertEqual((body['status'], body['answer']['total']), ('answered', len(ORDERS) - CANCELLED))
 
+    @known_leak('D1')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_a_question_the_text_cannot_say_comes_back_as_the_models_reason(self):
         model = TextModel({'reasoning': '要按周分组，查询只有按月和按年', 'query': None, 'missing': 'query_language'})
         with self.service(gateway=model) as (base, out):

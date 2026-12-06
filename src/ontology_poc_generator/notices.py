@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 
+from ontology_poc_generator import model_text
 from ontology_poc_generator.lang import current, speaking, tr
 from ontology_poc_generator.accounts import MAX_ATTR_NAME, list_users
 from ontology_poc_generator.object_types import (ACTION_PREFIX, CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, PIPELINE_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX,
@@ -182,6 +183,8 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
         limit = restriction(conn, type_row['element_id'], person)
         if not _visible(conn, type_row, person) or reads_hidden(conn, action_row['element_id'], person, content) or (limit is not None and not keeps(row, limit)):
             continue
+        if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
+            model_text.check('record', 'notice', {'text': text})
         conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, ?, ?)', (person['id'], now_text(), content['name'], record_id, text))
         told += 1
     return told
@@ -316,6 +319,8 @@ def tell_moved(conn, moved: list[str]) -> int:
                 continue
             others = sum(1 for other in rows if other is not row and sees(other, person))
             text = kept_in_both(lambda: _moved_text(conn, row, others))
+            if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
+                model_text.check('record', 'notice', {'text': text})
             conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, NULL, ?)', (person['id'], now_text(), row['element_id'], text))
             told.add(person['id'])
     return len(told)

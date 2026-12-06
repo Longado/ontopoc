@@ -21,7 +21,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from ontology_poc_generator import __version__, lang
+from ontology_poc_generator import __version__, lang, model_text
 from ontology_poc_generator.ontology_card import SAYS
 from ontology_poc_generator.ontology_confirm import without_wrong
 
@@ -838,7 +838,11 @@ def handle(message: dict, service, only: tuple | None = None) -> dict | None:
                 raise ToolError(f"缺少参数 {'、'.join(missing)}")
             result = tool['fn'](service, params.get('arguments') or {})
         except (ToolError, ValueError, OSError) as exc:
+            if model_text.ENABLED:
+                model_text.check('mcp', tool['name'], {'error': str(exc)})
             return reply({'content': [{'type': 'text', 'text': str(exc)}], 'isError': True})
+        if model_text.ENABLED:   # tests only: model text out only where allowed (model_text.py)
+            model_text.check('mcp', tool['name'], result)
         return reply({'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}], 'structuredContent': result, 'isError': False})
     return error(-32601, f'不支持的方法 {method}')
 

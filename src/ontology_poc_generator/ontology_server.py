@@ -37,6 +37,7 @@ from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, T
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
 from ontology_poc_generator.model_preview import model_preview
 from ontology_poc_generator.agent_harness import LoggedGateway
+from ontology_poc_generator import model_text
 from ontology_poc_generator.name_variants import propose_name_variants
 from ontology_poc_generator.object_rows import find_instances, neighbourhood, object_rows
 from ontology_poc_generator.review_stack import check_mode, relation_band
@@ -1131,6 +1132,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def reply(self, status, payload, headers=None):
             if status < 300 and self.command == 'POST' and self.path in LOGGED_WRITES:
                 self.note_write()   # before the answer goes out: whoever sees it saved can find its line
+            if model_text.ENABLED:   # tests only: model text out only where allowed (model_text.py)
+                model_text.check('http', f"{self.command} {urlsplit(self.path).path}", payload)
             body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -1190,6 +1193,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
         def reply_file(self, body: bytes, content_type: str, filename: str):
+            if model_text.ENABLED and not content_type.startswith('application/zip'):
+                model_text.check('http', f"{self.command} {urlsplit(self.path).path}", body)
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))

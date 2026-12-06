@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import json
 import re
 
+from ontology_poc_generator import model_text
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TYPE_PREFIX, VIEW_PREFIX, element_row, type_id
 from ontology_poc_generator.row_rules import restriction
@@ -110,6 +111,8 @@ def record(conn, user: dict | None, mode, message, scope, card, outcome=None) ->
     if len(json.dumps(kept, ensure_ascii=False)) > MAX_CARD:
         kept = {'truncated': True}
     named = _named(scope, kept)
+    if model_text.ENABLED:   # tests only: a kept turn is read again later (model_text.py)
+        model_text.check('record', 'assistant_turn', {'message': message, 'card': kept, 'outcome': outcome})
     cursor = conn.execute('INSERT INTO assistant_turn(user_id, mode, message, scope_json, at, card_json, named_json, outcome_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                           (user['id'] if user else None, mode, message.strip()[:MAX_MESSAGE], json.dumps(scope, ensure_ascii=False), _now(), json.dumps(kept, ensure_ascii=False),
                            json.dumps(named, ensure_ascii=False), json.dumps(_clean_outcome(outcome), ensure_ascii=False) if outcome else None))
