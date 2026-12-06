@@ -1,107 +1,107 @@
-# OntoPoc 和 W3C 标准：OWL、SHACL、SKOS
+# OntoPoc and the W3C standards: OWL, SHACL, SKOS
 
-[English](STANDARDS.en.md)
+[中文](STANDARDS.zh.md)
 
-OntoPoc 的团队应用用自己的模型记团队的定义：带主键的对象类型、属性、代码列里每个代码的含义、关系、视图、派生属性；每一条都由代码对着数据检查，再由一位具名的人对着某一版数据确认。这个模型不是 OWL，OntoPoc 也不运行 OWL 推理机。它能做的是把已确认的定义写成两个文件，交给读这些标准的工具。这一页说明文件里有什么，每一部分在 OWL 和 SHACL 里是什么意思，以及哪些放不进去。
+OntoPoc's team app keeps its own model of a team's definitions: object types with a key, properties, what the codes in a code column mean, relations, views and derived properties, each checked by code against the data and confirmed by a named person on a given data version. That model is not OWL, and OntoPoc does not run an OWL reasoner. What it can do is hand the confirmed definitions to tools that read the standards, as two files. This page says what is in them, what each part means in OWL and SHACL terms, and what does not fit.
 
-## 下载
+## The download
 
-- **地址。** `GET /api/workspace/agent/schema` 给一个 zip，里面是 `ontology.ttl` 和 `shapes.ttl`。`?file=ontology` 或 `?file=shapes` 只给其中一个 Turtle 文件。“AI 工具接入”页上，已确认定义的 CSV 旁边有下载链接。
-- **谁能下载。** 登录的人都可以，包括查看者；令牌（只读或不是）以它的主人的身份下载。和 `GET /api/workspace/agent/standing?format=csv` 的 CSV 一样。
-- **里面有什么。** 这个人能看到的已确认定义，和 CSV、MCP 工具 `describe_definitions` 是同一批、同样的写法。还在等确认的定义、这个人看不到的定义都不在里面，文件里也没有任何东西显示它存在：文件和一个根本没有这条定义的工作区生成的文件逐字节相同。对这个人隐藏的列不在里面。
-- **不对模型开放的取值。** 建设者设成“取值不对模型开放”的代码列（在对象类型页上；`POST /api/workspace/types/privacy`），含义不写，和 CSV 里留空一样；确认本身（谁、什么时候、在哪版数据上）照 CSV 保留。读这种列的派生属性列出名字，不写它说的内容。
-- **没有不影响“已确认”的改动。** 已确认的定义改了任何一处（类型改了说明、关系改了名字、加了另称），都退回等一位没改过它的人确认，所以文件和 CSV 里不会有别人没确认过的文字。管道不进文件；管道改了说明也会退回。
-- **人的名字。** 每条定义是谁确认的，照 CSV 给同一个人看到的写。文件不写下载它的人是谁。
-- **没有数据。** 没有数据行，没有对象，没有数据的行数。只有结构。
-- **是快照。** 文件写着生成时间。每条定义现在是不是还已确认，以 `GET /api/workspace/agent/standing` 为准。
+- **Where.** `GET /api/workspace/agent/schema` gives a zip with `ontology.ttl` and `shapes.ttl`. `?file=ontology` or `?file=shapes` gives one of them as Turtle. The AI tool access page has a link beside the CSV of confirmed definitions.
+- **Who.** Anyone signed in, viewers included, and a token, read-only or not, acting as its person: the same as the CSV at `GET /api/workspace/agent/standing?format=csv`.
+- **What is in it.** The confirmed definitions that person may see, the same set and the same words as the CSV and the MCP tool `describe_definitions`. A definition that is waiting for confirmation, or that the person may not see, is not in it, and nothing in the file shows that it exists: the file is byte for byte the file of a workspace without it. A column hidden from the person is not in it.
+- **Values kept from models.** For a code column a builder marked "don't send values" (on the object type page; `POST /api/workspace/types/privacy`), the meanings are left out, as the CSV leaves them blank; the confirmation itself (who, when, on which data) stays, as in the CSV. A derived property that reads such a column is listed without what it says.
+- **No edit keeps a definition confirmed.** Any change to a confirmed definition (a new description of a type, a new name of a relation, a new other name) sends it back until a second person who did not make the change confirms it, so the file and the CSV never carry words nobody else confirmed. Pipelines are not in the file; a new description of a pipeline sends it back too.
+- **Names of people.** Who confirmed each definition is written as the CSV shows it to the same person. The file does not name the person who downloaded it.
+- **No data.** No row of data, no object, no count of the data. It is a schema only.
+- **A snapshot.** The file says when it was made. Whether each definition is still confirmed is read live at `GET /api/workspace/agent/standing`.
 
-## 每种定义写成什么
+## What each kind of definition becomes
 
-下表里“公理”指 OWL 里有逻辑含义的陈述。“注释”指 OWL 推理时当作不存在的陈述：OWL 2 规范说注释“对本体的逻辑方面没有影响”。注释里的文字是给人看的。
+"Axiom" below means a statement with a logical meaning in OWL. "Annotation" means a statement OWL treats as not being there for reasoning: the OWL 2 specification says annotations "have no effect on the logical aspects of an ontology". Text in an annotation is for people.
 
-| OntoPoc 里的定义 | 在 `ontology.ttl` 里 | 是哪种陈述 | 在 `shapes.ttl` 里 |
+| Definition in OntoPoc | In `ontology.ttl` | What kind of statement | In `shapes.ttl` |
 |---|---|---|---|
-| 对象类型 | `owl:Class`，带 `rdfs:label`（名字）和 `rdfs:comment`（说明） | 公理（声明一个类） | 一个带 `sh:targetClass` 的节点规则 |
-| 主键 | `owl:hasKey ( … )`，列出主键列对应的属性 | 公理，但意思不同（见下文） | 每个主键列：`sh:minCount 1 ; sh:maxCount 1`。只有一列的主键：还检查同一个值不被两个对象用（对主键属性用 `sh:targetObjectsOf`、`sh:inversePath`、`sh:maxCount 1`）。几列组成的主键：不检查组合（见下文） |
-| 属性（一列） | `owl:DatatypeProperty` 加 `owl:FunctionalProperty`，`rdfs:domain` 是所属类型，`rdfs:range` 是一个 XSD 数据类型（见下表），`rdfs:label` 是名字，`op:column` 是列名 | 公理；列名是注释 | — |
-| 代码含义 | 每个代码列一个 `skos:ConceptScheme`，每个有含义的代码一个 `skos:Concept`（`skos:notation` 是代码，`skos:prefLabel` 是含义）。属性用 `op:codeList` 指向它的概念体系。数据里的值仍是普通的值，不把代码变成概念 | 关于概念体系和其中概念的断言（`skos:prefLabel` 是注释）；不是关于属性取值的公理 | `sh:in ( … )`：有含义的那些代码 |
-| 值规则（随类型一起确认） | — | — | 每条规则一个属性形状，规则的那句话写在 `sh:message` 里。不能为空：`sh:minCount 1`。大于、至少、小于、最多：`sh:minExclusive`、`sh:minInclusive`、`sh:maxExclusive`、`sh:maxInclusive`；在两数之间：两端都含。一个日期不早于另一个：写在较早那一列上的 `sh:lessThanOrEquals`，两列上都再加 `sh:datatype xsd:dateTime` 和要求写成 `YYYY-MM-DDThh:mm:ss` 的 `sh:pattern`。只报告：`sh:severity sh:Warning`。是写了含义的代码之一：就是上面代码表的 `sh:in`，不另写 |
-| 关系 | `owl:ObjectProperty`，`rdfs:domain` 和 `rdfs:range` 是两头的类型。多对一：`owl:FunctionalProperty`。一对多：`owl:InverseFunctionalProperty`。一对一：两个都有。连接两边的那一对列写在 `op:definitionText` 里 | 公理；那一对列是注释 | 在起点类型上：`sh:class` 另一头的类型，多对一和一对一再加 `sh:maxCount 1`。一对多和一对一，在终点类型上：`sh:inversePath` 这个关系，`sh:maxCount 1` |
-| 视图（取哪些行） | `owl:Class`，`rdfs:subClassOf` 所属类型，带 `op:definitionText`（OntoPoc 确认的那句话）和一句说明：这段话不是 OWL 公理 | “是子类”是公理；哪些行属于它只是文字 | — |
-| 派生属性 | `owl:DatatypeProperty`，`rdfs:domain` 所属类型，`rdfs:range` 输出类型，带 `op:definitionText`（算式或统计的文字）和同样的说明 | 属性有声明；算法只是文字 | — |
-| 谁确认、什么时候、在哪版数据上 | `op:definitionId`（CSV 里的编号）、`op:confirmedBy`、`op:confirmedAt`（`xsd:dateTime`）、`op:confirmedOnData`（例如 `订单 v1`） | 注释 | — |
+| Object type | `owl:Class`, with `rdfs:label` (its name) and `rdfs:comment` (its description) | Axiom (a declared class) | A node shape with `sh:targetClass` |
+| Key | `owl:hasKey ( … )` over the key columns' properties | Axiom, with a different meaning (see below) | Each key column: `sh:minCount 1 ; sh:maxCount 1`. A key of one column: also no value held by two objects (`sh:targetObjectsOf` the key property, `sh:inversePath`, `sh:maxCount 1`). A key of several columns: the combination is not checked (see below) |
+| Property (a column) | `owl:DatatypeProperty` and `owl:FunctionalProperty`, `rdfs:domain` the type, `rdfs:range` an XSD datatype (table below), `rdfs:label` its name, `op:column` the column | Axioms; the column name is an annotation | — |
+| Code meanings | One `skos:ConceptScheme` per code column, with one `skos:Concept` per code that has a meaning (`skos:notation` the code, `skos:prefLabel` the meaning). The property points to its scheme with `op:codeList`. The values stay plain values; a code is not turned into a concept in the data | Assertions about the scheme and its concepts (`skos:prefLabel` is an annotation); no axiom about the property's values | `sh:in ( … )`: the codes that have a meaning |
+| Value rule (confirmed with its type) | — | — | One property shape per rule, with the rule's sentence as `sh:message`. Not empty: `sh:minCount 1`. Greater than, at least, less than, at most: `sh:minExclusive`, `sh:minInclusive`, `sh:maxExclusive`, `sh:maxInclusive`; between: both inclusive ends. One date not before another: `sh:lessThanOrEquals` on the earlier column, and on both columns `sh:datatype xsd:dateTime` with `sh:pattern` for `YYYY-MM-DDThh:mm:ss`. Report only: `sh:severity sh:Warning`. One of the codes: the code list's `sh:in` above, nothing more |
+| Relation | `owl:ObjectProperty`, `rdfs:domain` and `rdfs:range` the two types. Many to one: `owl:FunctionalProperty`. One to many: `owl:InverseFunctionalProperty`. One to one: both. The pair of columns that connects rows is in `op:definitionText` | Axioms; the column pair is an annotation | On the "from" type: `sh:class` the other type, and `sh:maxCount 1` for many to one and one to one. On the "to" type, for one to many and one to one: `sh:inversePath` the relation, `sh:maxCount 1` |
+| View (which rows count) | `owl:Class`, `rdfs:subClassOf` its type, with `op:definitionText` (the sentence OntoPoc confirms) and a note that the text is not an OWL axiom | Being a subclass is an axiom; which rows belong is text only | — |
+| Derived property | `owl:DatatypeProperty`, `rdfs:domain` its type, `rdfs:range` its output type, with `op:definitionText` (its formula or statistic in words) and the same note | The property is declared; its formula is text only | — |
+| Who confirmed it, when, on which data | `op:definitionId` (the id in the CSV), `op:confirmedBy`, `op:confirmedAt` (`xsd:dateTime`), `op:confirmedOnData` (for example `订单 v1`) | Annotations | — |
 
-`op:` 开头的是 OntoPoc 自己的注释属性，在文件开头以 `urn:ontopoc:vocab:` 声明。文件用到的 SKOS 词也在那里声明，类别照 SKOS 参考给的：`skos:Concept` 和 `skos:ConceptScheme` 是类，`skos:inScheme` 和 `skos:hasTopConcept` 是对象属性，`skos:notation` 是数据属性，`skos:prefLabel` 是注释属性。定义的另称（对象类型、属性、代码含义、视图、派生属性）写成 `skos:altLabel`，SKOS 也把它定为注释属性；只有文件里有另称时才声明它，所以没有另称的文件和以前一样。PROV-O 有记录谁在什么时候做了什么的词，但它们是给 `prov:Entity` 这类东西用的对象属性和数据属性（例子都用在个体上）；写在一个类上，就等于说这个类本身是这种东西。普通的注释属性只说要说的意思，不进入逻辑。
+The `op:` terms are OntoPoc's own annotation properties, declared at the top of the file under `urn:ontopoc:vocab:`. The SKOS terms the file uses are declared there too, with the kinds the SKOS Reference gives them: `skos:Concept` and `skos:ConceptScheme` as classes, `skos:inScheme` and `skos:hasTopConcept` as object properties, `skos:notation` as a datatype property, and `skos:prefLabel` as an annotation property. A definition's other names (an object type, a property, a code meaning, a view, a derived property) are written as `skos:altLabel`, which SKOS also makes an annotation property; it is declared only in a file that has one, so a file without other names is as before. PROV-O has terms for who did what and when, but they are object and datatype properties for things such as `prov:Entity` (its examples attach them to individuals); written on a class they would say the class itself is such a thing. Plain annotation properties say only what is meant and stay out of the logic.
 
-### 数据类型
+### Datatypes
 
-OWL 2 有一张固定的数据类型表（“datatype map”），OWL 2 DL 本体不能用表外的 XSD 数据类型。`xsd:date` 和 `xsd:gYearMonth` 不在表里。所以：
+OWL 2 has a fixed list of datatypes (the "datatype map"), and an OWL 2 DL ontology may not use other XSD datatypes. `xsd:date` and `xsd:gYearMonth` are not in that list. So:
 
-| OntoPoc 类型 | 文件里的值域 | 文件里的说明 |
+| OntoPoc type | Range in the file | Note in the file |
 |---|---|---|
-| 整数 | `xsd:integer` | — |
-| 小数 | `xsd:decimal` | — |
-| 文本 | `xsd:string` | — |
-| 是否 | `xsd:boolean` | 数据里可能写成 是/否、Y/N；写成 `xsd:boolean` 是 true 或 false |
-| 日期时间 | `xsd:dateTime` | 数据里可能用空格分开、不带秒；写成 `xsd:dateTime` 是 `YYYY-MM-DDThh:mm:ss` |
-| 日期 | `xsd:dateTime` | 一天写成当天 00:00:00，例如 `2024-01-05T00:00:00` |
-| 月份 | `xsd:string` | 写成 `YYYY-MM`，例如 `2024-01` |
+| integer | `xsd:integer` | — |
+| decimal | `xsd:decimal` | — |
+| text | `xsd:string` | — |
+| yes/no | `xsd:boolean` | The data may write it as 是/否 or Y/N; as `xsd:boolean` it is true or false |
+| date and time | `xsd:dateTime` | The data may use a space and leave out seconds; as `xsd:dateTime` it is `YYYY-MM-DDThh:mm:ss` |
+| date | `xsd:dateTime` | Write a day as that day at 00:00:00, for example `2024-01-05T00:00:00` |
+| month | `xsd:string` | Written `YYYY-MM`, for example `2024-01` |
 
-规则文件不检查数据类型。
+The shapes file does not check datatypes.
 
-### 名字（IRI）
+### Names (IRIs)
 
-每个名字都以一个前缀开头：运行服务的人设了环境变量 `ONTOPOC_IRI_BASE` 就用它，没设就是 `urn:ontopoc:`。前缀写成 `https://主机名/路径/`（以 `/` 结尾）或 `urn:名字:`，只用字母、数字和 `. _ ~ -`；别的写法会让下载返回 409 并说明原因，不会悄悄换成默认值。前缀后面是固定的词，以及产品本来就限定只能用英文字母、数字和 `_` 的英文名：
+Every name starts with a base: the value of the environment variable `ONTOPOC_IRI_BASE` when the person running the service sets it, otherwise `urn:ontopoc:`. A base is written `https://host/path/` (ending in `/`) or `urn:name:`, with letters, digits and `. _ ~ -` only; any other value makes the download answer 409 with the reason, rather than quietly use the default. After the base come fixed words and names the product already restricts to English letters, digits and `_`:
 
-- 类型是 `type/<英文名>`，关系是 `relation/<英文名>`，派生属性是 `type/<类型>/derived/<英文名>`；
-- 属性是 `type/<类型>/column/<哈希>`，它的概念体系是 `…/codes`，视图是 `view/<哈希>`；`<哈希>` 是列名或视图名的 SHA-256 的前 16 位十六进制数；
-- 规则文件里是 `shape/type/<类型>` 和 `shape/type/<类型>/key`；文件本身是 `ontology`。
+- `type/<English name>` for a type, `relation/<English name>` for a relation, `type/<type>/derived/<English name>` for a derived property;
+- `type/<type>/column/<hash>` for a property and `…/codes` for its concept scheme, `view/<hash>` for a view, where `<hash>` is the first 16 hexadecimal digits of the SHA-256 of the column name or the view name;
+- `shape/type/<type>` and `shape/type/<type>/key` in the shapes file; `ontology` for the file itself.
 
-人写的文字（名字、列名、说明）和代码取值只作为转义后的文字出现，从不进名字。代码对应的概念没有自己的名字（空白节点），在概念体系里靠 `skos:notation` 认出它，这正是 SKOS 对它的定义。换前缀，所有名字都会变。`urn:ontopoc:` 不是注册过的命名空间：这些名字在浏览器里打不开，而且每个工作区的默认值都一样，所以要把两个工作区的文件放到一起之前，先把前缀设成你们团队管的网址下面的地址。
+What people typed (names, column names, descriptions) and the codes are only ever written as escaped text, never as part of a name. A concept for a code has no name of its own (a blank node); `skos:notation` is what identifies it within its scheme, as SKOS defines it. Changing the base renames everything. `urn:ontopoc:` is not a registered namespace: the names do not open in a browser, and the default is the same in every workspace, so set a base under a web address your team controls before putting files from two workspaces together.
 
-## 为什么 OntoPoc 用规则检查，不跑推理机
+## Why OntoPoc checks with rules and does not run a reasoner
 
-OWL 按开放世界读文件：没写的是“不知道”，不是“不成立”。OntoPoc 会拒绝的地方，OWL 往往会推出新的结论：
+OWL reads a file under an open world: what is not stated is unknown, not false. Where OntoPoc refuses, OWL tends to infer:
 
-- **主键重复。** OWL 2 说主键的意思是每个有名字的实例“由”这些值“唯一确定”，主键值相同的两个有名字的个体就是同一个个体。OntoPoc 会拒绝重复的主键。检查数据用 `shapes.ttl`。
-- **多对一的关系连了两个。** 函数属性有两个值，OWL 推出的是这两个值是同一个个体，而不是数据错了。
-- **连到一个不认识的东西。** 有了 `rdfs:range`，读的人可以推出关系指向的东西就是另一头类型的对象。
+- **A repeated key.** OWL 2 says a key means each named instance "is uniquely identified by" those values, and that two named individuals with the same key values are the same individual. OntoPoc refuses a key that repeats. Validate data with `shapes.ttl`.
+- **Many to one with two ends.** A functional property with two values makes OWL conclude the two values are one individual, not that the data is wrong.
+- **A link to something unknown.** `rdfs:range` lets a reader conclude that whatever a relation points to is an object of the other type.
 
-SHACL 检查的是写在那里的东西：缺的、重复的、不在列表里的值都会报出来。运行规则时要关掉推理（pyshacl 里是 `inference='none'`）：打开 RDFS 推理并加载本体文件时，关系的值域会在检查之前把不认识的那一头变成另一头类型的对象，`sh:class` 就不再报它。有测试分别演示了这两种情况。
+SHACL checks what is there: a value that is missing, repeated or not on the list is reported. Run the shapes with inference off (in pyshacl, `inference='none'`): with RDFS inference on and the ontology file loaded, the range of a relation makes the unknown end an object of the other type before the check, and `sh:class` no longer reports it. A test shows both.
 
-### 值规则
+### Value rules
 
-值规则的写法假定：数据里每个格子是一个值，照原样写、去掉两头的空白，数据类型按本体文件；空着的格子（没有值，或只有空白）不写值。代码列的格子是例外：按存的原样写，两头的空白也留着，因为 OntoPoc 比代码时按存的原样比。标为“只报告”的规则写成 sh:severity sh:Warning；它不满足时 sh:conforms 仍是 false，要看 sh:resultSeverity 才知道哪些结果是必须满足的。数字规则还带一条 `sh:pattern`，要求是普通写法的数（`-12`、`3.5`），因为 `xsd:decimal` 接受 `+5` 和 `.5`，OntoPoc 不接受；上下限按十进制原样比较。没有写出、只在类型形状的 `rdfs:comment` 里数出来的：条件规则（SHACL Core 2017 没有直接写条件的办法），和两个月份列比先后的规则（月份在这里是文字，SHACL 比的会是文字）。代码表不在文件里的代码规则也这样数；代码表在文件里时，它的 `sh:in` 报的是违反，即使那条规则标了只报告。有三种情况和 OntoPoc 不一样：整数列里带小数点的格子，这里会报，OntoPoc 会拿它去比；比先后的两列里，一个格子不是日期、另一个空着，这里会报，OntoPoc 不判断这一行；两个格子都填了、其中一个是不存在的日期（2026-02-30）或根本不是日期（soon），SHACL 规定要报，但 pyshacl 0.40.2 会出错停下。rdflib 读入时会改写一部分值（１２ 变成 12），所以测试写格子时关掉了这个功能。
+Value rules are written for data in which each cell is one value as it is written, without the blanks around it, typed as the ontology file says, and an empty cell (nothing, or only blanks) is no value. A cell of a code column is the exception: it is written exactly as stored, blanks included, because OntoPoc compares a code as stored. A rule marked report only has sh:severity sh:Warning; a broken one still makes sh:conforms false, so read sh:resultSeverity to see which results must hold. A number rule also carries `sh:pattern` for a plain number (`-12`, `3.5`), because `xsd:decimal` accepts `+5` and `.5` and OntoPoc does not; bounds are exact decimals. Left out, and counted in an `rdfs:comment` on the type's shape: conditional rules (SHACL Core 2017 has no direct form for a condition) and the order of two month columns (a month is text here, and SHACL would compare text). A code rule on a column whose code list is not in the file is counted the same way; when the list is there, its `sh:in` reports as a violation even for a report-only rule. Three cases differ from OntoPoc: a cell with a decimal point in an integer column is reported, where OntoPoc compares it; in a date order, a cell that is not a date is reported even when the other cell is empty, where OntoPoc does not judge that row; and when both cells are filled and one is a date that does not exist (2026-02-30) or is not a date at all (soon), SHACL says to report it, but pyshacl 0.40.2 stops with an error. rdflib rewrites some literals as it reads them (１２ becomes 12), so the tests write cells with that turned off.
 
-## 规则文件不检查什么
+## What the shapes do not check
 
-- 核心 SHACL 写不出“几列合起来不重复”：由几列组成的主键，这里只检查每一列都填了、只有一个值，不检查组合有没有重复。
+- Core SHACL cannot say "no two objects share these values together": for a key of several columns, these shapes check only that each column is filled with one value, not that the combination is unique.
 
-  SHACL-SPARQL 可以用查询写出来，但它是 SHACL 里可选的部分（每个实现至少要支持 SHACL Core），所以文件只用 Core。有一个测试把这一点固定下来：两个对象的主键两列都相同，规则仍然通过。
-- 数据类型；OntoPoc 留下的证据（例如关系有多少行连上、哪些键没连上）；视图留下哪些行；派生属性的值；以及任何东西是不是已确认。这些都留在 OntoPoc 里。
+  SHACL-SPARQL could say it with a query, but it is an optional part of SHACL (every implementation must support at least SHACL Core), so the file keeps to Core. A test pins this: two objects with the same pair of key values pass the shapes.
+- Datatypes, the evidence OntoPoc keeps (such as how many rows of a relation connect and which keys miss), the rows a view keeps, the values of derived properties, and whether anything is confirmed. These stay in OntoPoc.
 
-## 哪些没有 OWL 的写法，哪些写成了文字
+## What has no OWL form, and what is written as text
 
-- **带“是”和“不是”的视图**都可以直接按数据里的值写成 OWL 的类表达式，不需要先把代码变成概念。“状态码是 2”是 `ObjectIntersectionOf(:Order DataHasValue(:status "2"^^xsd:integer))`，“状态码不是 2”是 `ObjectIntersectionOf(:Order DataSomeValuesFrom(:status DataComplementOf(DataOneOf("2"^^xsd:integer))))`。开放世界里，没写状态码的订单两边都归不进去。导出没有这样写：视图写成它确认过的那句话，并注明这段话不是 OWL 公理。
-- **“每个编号只留最新的一行”**：要在行之间排序和分组（SQL 或 SPARQL），OWL 没有这些。
-- **派生属性**：一行内的公式和沿关系的统计。OWL 没有算术，也没有汇总。
-- **确认关口本身**：谁确认了什么写成注释，文件里没有任何东西、读文件的任何工具也不会保证“已确认”。数据一变，OntoPoc 会让定义回到“需再看”，文件不会跟着变。
+- **Views with "is" and "is not"** can be written as OWL class expressions over the values as they are, without turning codes into concepts. "Status is 2" is `ObjectIntersectionOf(:Order DataHasValue(:status "2"^^xsd:integer))`, and "status is not 2" is `ObjectIntersectionOf(:Order DataSomeValuesFrom(:status DataComplementOf(DataOneOf("2"^^xsd:integer))))`. Under an open world, an order whose status is not stated is classified as neither. The export does not write these: a view is written as its confirmed sentence, with a note that the text is not an OWL axiom.
+- **"Keep only the latest row per key"**: needs ordering and grouping across rows (SQL or SPARQL), which OWL does not have.
+- **Derived properties**: formulas and statistics through relations. OWL has no arithmetic or aggregates.
+- **The confirmation gate**: who confirmed what is written as annotations, and nothing in the file, or in any reader of it, enforces "confirmed". When data changes, OntoPoc sends a definition back for another look; the file does not change with it.
 
-## 哪些工具读过这两个文件
+## Which tools have read the files
 
-- **测试里，每次都跑**（`tests/test_owl_export.py`）：rdflib 解析两个文件，pyshacl 拿规则去检查测试里现写的几个对象。好的对象通过；一列主键重复、未知的代码、缺主键、多对一关系上一张订单连了两个客户、连到不是另一头类型的东西，各自都不通过。值规则（`tests/test_owl_export_value_rules.py`）：在一张全是边界格子的表上，pyshacl 报的结果和 OntoPoc 自己的检查数出来的，逐行、逐条规则对比。
-- **手工跑过一次，不是测试跑的：** ROBOT 1.9.10（基于 OWL API），用测试数据生成的一个样例 `ontology.ttl`。SKOS 词还没声明时，它的 OWL 2 DL 检查说样例不属于 OWL 2 DL，原因只有一个：六个 SKOS 词没有声明；HermiT 推理机读它没有报错。声明之后，在这一版生成的样例上，HermiT 读它没有报错，语言子集检查说它属于 OWL 2 DL 和 OWL 2 RL，不属于 OWL 2 EL（因为函数属性和匿名个体）和 OWL 2 QL。
+- **In the test suite** (`tests/test_owl_export.py`), every run: rdflib parses both files, and pyshacl runs the shapes over a few objects written inside the tests. Good objects pass, and a repeated one-column key, an unknown code, a missing key, an order with two customers on a many-to-one relation, and a link to something that is not of the other type each fail. For value rules (`tests/test_owl_export_value_rules.py`), pyshacl's results on a table of edge cells are compared, row by row and rule by rule, with what OntoPoc's own check counts on the same rows.
+- **Once, by hand, not by the test suite:** ROBOT 1.9.10 (on the OWL API) on a sample `ontology.ttl` made from the tests' data. Before the SKOS terms were declared, its OWL 2 DL check put the sample outside OWL 2 DL for one reason, six undeclared SKOS terms, and the HermiT reasoner read it without error. With the declarations, on a sample from this version, HermiT read it without error and the profile check put it in OWL 2 DL and OWL 2 RL, and not in OWL 2 EL (functional properties, anonymous individuals) or OWL 2 QL.
 
-那次只检查了一个样例，不是工作区能生成的每一个文件，所以不声称你下载的文件属于哪个语言子集（profile）；文件开头也是这么写的。还没有本体编辑器打开过这两个文件。
+That run covered one sample, not every file a workspace can produce, so no profile is claimed for a file you download; the file's header says the same. No ontology editor has opened the files.
 
-## 早期界面的导出是另一回事
+## The earlier screen's export is something else
 
-早期按运行组织的界面（`legacy.html`）有自己的 Turtle 导出（`ontology.ttl`、`data.ttl`、`shapes.ttl`），见 [LEGACY_SCREEN.md](LEGACY_SCREEN.md)。它针对一次建模运行，把数据行也写进去，保留所有没被判错的东西而不只是已确认的，日期列写成 `xsd:date`。它不是团队应用的导出，这次也没有改它。
+The earlier run-based screen (`legacy.html`) has its own Turtle export (`ontology.ttl`, `data.ttl`, `shapes.ttl`), described in [LEGACY_SCREEN.md](LEGACY_SCREEN.md). It works on one modelling run, includes the rows as data, keeps everything not judged wrong rather than only what was confirmed, and writes a date column as `xsd:date`. It is not the team app's export and is not changed by it.
 
-## 出处
+## Sources
 
-- OWL 2 结构规范：数据类型表（§4）、OWL 2 DL 允许的数据类型（§5.2）、函数属性和反函数属性（§9.2、§9.3）、主键（§9.5）、注释：https://www.w3.org/TR/owl2-syntax/
-- SHACL：`sh:class`、`sh:minCount`、`sh:maxCount`、`sh:in`（文字必须完全相同才算匹配）、`sh:targetObjectsOf`、`sh:inversePath`、不要求推理、SHACL Core 是最低要求：https://www.w3.org/TR/shacl/
-- SKOS 参考：概念体系、`skos:notation`、`skos:prefLabel`，以及规范不规定概念和 OWL 类之间的形式关系：https://www.w3.org/TR/skos-reference/
-- RDF Schema：`rdfs:domain` 和 `rdfs:range`：https://www.w3.org/TR/rdf-schema/
-- PROV-O：`prov:wasAttributedTo`（定义域 `prov:Entity`，值域 `prov:Agent`）：https://www.w3.org/TR/prov-o/
+- OWL 2 Structural Specification: datatype map (§4), datatypes allowed in OWL 2 DL (§5.2), functional and inverse-functional properties (§9.2, §9.3), keys (§9.5), annotations: https://www.w3.org/TR/owl2-syntax/
+- SHACL: `sh:class`, `sh:minCount`, `sh:maxCount`, `sh:in` (literals match exactly), `sh:targetObjectsOf`, `sh:inversePath`, entailment not required, SHACL Core as the minimum: https://www.w3.org/TR/shacl/
+- SKOS Reference: concept schemes, `skos:notation`, `skos:prefLabel`, and no stated formal relation between concepts and OWL classes: https://www.w3.org/TR/skos-reference/
+- RDF Schema: `rdfs:domain` and `rdfs:range`: https://www.w3.org/TR/rdf-schema/
+- PROV-O: `prov:wasAttributedTo` (domain `prov:Entity`, range `prov:Agent`): https://www.w3.org/TR/prov-o/

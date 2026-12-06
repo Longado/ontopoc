@@ -1,133 +1,136 @@
-# OntoPoc 的 MCP 工具
+# OntoPoc's MCP tools
 
-OntoPoc 是团队数据和回答问题的 AI 之间的确认关口。给外部智能体的是 6 个只读工具（令牌是只读的，或设了 `ONTOPOC_TOOLSET=read`）：智能体以令牌主人的身份，只按这个人看得到的、已确认的定义回答；问到没确认或需再看的定义，就拒答：令牌主人是建设者或管理员时，说明在等哪个定义、谁能确认；是查看者时，只说答案在等一个定义被确认。工具走 stdio，调用本机正在运行的服务，和页面用同一套接口：核验、计数、确认记录只有一份。这 6 个工具不能上传、写定义或确认，这些在页面里做；团队工作区里确认定义、批准提交的改动、记核对过的数，只认登录页面的人，带令牌的请求不论范围一律被拒绝。
+[中文](MCP.zh.md)
 
-早期界面（`legacy.html`，按运行建模）的 34 个工具还在，写在文末的[附录](#附录早期界面的工具)。什么时候会带出它们（`mcp_server.Toolset`）：
+OntoPoc is the confirmation gate between a team's data and the AI that answers questions about it. An outside agent gets 6 read-only tools (when the token is read-only, or `ONTOPOC_TOOLSET=read` is set). The agent acts as the token's owner and answers only from the confirmed definitions that person may see. A question that rests on a definition that is unconfirmed or needs another look is refused. If the owner is a builder or an admin, the refusal says which definition it is waiting on and who can confirm it; if the owner is a viewer, it only says the answer is waiting for a definition to be confirmed. The tools run over stdio and call the service running on this machine, through the same API the page uses, so there is only one copy of the checks, the counts and the confirmation record. These 6 tools cannot upload, write definitions or confirm; that is done on the page. In the team workspace, confirming a definition, approving a submitted change and recording a checked number are accepted only from a person signed in to the page; a request with a token is refused for these, whatever its scope.
 
-| 令牌 | 不设 `ONTOPOC_TOOLSET` | `ONTOPOC_TOOLSET=read` | `ONTOPOC_TOOLSET=all` |
+The 34 tools of the earlier screen (`legacy.html`, modelling by run) are still there, listed in the [appendix](#appendix-tools-for-the-earlier-screen) at the end. When they show up (`mcp_server.Toolset`):
+
+| Token | `ONTOPOC_TOOLSET` not set | `ONTOPOC_TOOLSET=read` | `ONTOPOC_TOOLSET=all` |
 |---|---|---|---|
-| 没有令牌（本机会话） | 6 个只读 | 6 个只读 | 全部 40 个 |
-| 只读令牌（“AI 工具接入”页默认） | 6 个只读 | 6 个只读 | 6 个只读 |
-| 范围“全部”的令牌（个人在账号页建令牌时的默认） | **全部 40 个** | 6 个只读 | 全部 40 个 |
+| No token (local session) | 6 read-only | 6 read-only | All 40 |
+| Read-only token (the default on the AI tool access page) | 6 read-only | 6 read-only | 6 read-only |
+| Token with the scope "all" (the default when a person makes a token on their account page) | **All 40** | 6 read-only | All 40 |
 
-所以给外部智能体接的命令都写上 `ONTOPOC_TOOLSET=read`。
+So put `ONTOPOC_TOOLSET=read` in every command you give an outside agent.
 
-## 接上
+## Connect
 
-先启动服务（`./scripts/ontopoc-start.sh`，或 `PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server`）。管理员在“AI 工具接入”页给一个人发令牌，再把工具服务配进客户端。Claude Code（在仓库根目录）：
+Start the service first (`./scripts/ontopoc-start.sh`, or `PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server`). An admin gives a person a token on the AI tool access page; then add the tool server to the client. Claude Code (from the repository root):
 
 ```bash
-claude mcp add ontopoc -- env ONTOPOC_TOKEN=<令牌> ONTOPOC_TOOLSET=read PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server
+claude mcp add ontopoc -- env ONTOPOC_TOKEN=<your token> ONTOPOC_TOOLSET=read PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server
 ```
 
-别的客户端写成 stdio 服务，命令同上；“AI 工具接入”页给出填好服务地址的 JSON，粘贴时在 `env` 里加上 `"ONTOPOC_TOOLSET": "read"`。服务不在 8767 端口时设 `ONTOPOC_URL`。
+For other clients, add it as a stdio server with the same command. The AI tool access page gives a JSON block with the service address filled in; when you paste it, add `"ONTOPOC_TOOLSET": "read"` to its `env`. If the service is not on port 8767, set `ONTOPOC_URL`.
 
-## 给外部智能体的只读工具
+## The read-only tools for outside agents
 
-令牌是只读的、或设了 `ONTOPOC_TOOLSET=read` 时，工具服务只给这几个，按令牌主人（`ONTOPOC_TOKEN`）的权限算：
+When the token is read-only or `ONTOPOC_TOOLSET=read` is set, the tool server offers only these, with the permissions of the token's owner (`ONTOPOC_TOKEN`):
 
-| 工具 | 做什么 | 调用模型 | 重试 |
+| Tool | What it does | Calls the model | Retry |
 |---|---|---|---|
-| `describe_definitions` | 已确认的对象类型、属性、代码含义、关系、视图、派生属性和拒答规则，有另称的带着 `other_names`；`types` 只取几个类型和连着它们的定义（写英文名、名字或另称都行） | 否 | 可以 |
-| `ontopoc_query` | 要一个数时先用它：直接写本体查询（像 SQL，见 [QUERY.md](QUERY.md)），代码算；写错时说明能写什么 | 否 | 可以，不记录 |
-| `ask` | 写不出查询时才用：用一句话问，模型写成查询，代码算 | 是 | 每问一次都记进问答历史、算一次提问 |
-| `list_unconfirmed` | 还不能用的定义，以及原因 | 否 | 可以 |
-| `read_derived_property` | 读一个已确认的派生属性的值 | 否 | 可以 |
-| `definition_standing` | 每条定义现在是不是已确认、谁确认的、什么时候、在哪个数据版本上，没确认的写明原因和可以确认的人；`id` 只看一条。同一份也在 `GET /api/workspace/agent/standing`（`?id=` 一条，`?format=csv` 已确认的定义表，最后一列是另称），技能包是快照，以这里为准 | 否 | 可以 |
+| `describe_definitions` | The confirmed object types, properties, code meanings, relations, views, derived properties and refusal rules; those with other names carry `other_names`. `types` takes only a few types and the definitions connected to them (English name, name or other name all work) | No | Yes |
+| `ontopoc_query` | Use this first when you need a number: write an OntoPoc Query directly (like SQL, see [QUERY.md](QUERY.md)) and code computes it. A mistake comes back with what you can write | No | Yes, not logged |
+| `ask` | Only when you cannot write the query: ask in one sentence, the model writes the query, code computes it | Yes | Every call is kept in the Q&A history and counts as a question |
+| `list_unconfirmed` | Definitions that cannot be used yet, and why | No | Yes |
+| `read_derived_property` | Reads the value of a confirmed derived property | No | Yes |
+| `definition_standing` | Whether each definition is confirmed now, by whom, when and on which data version; for an unconfirmed one, why, and who can confirm it. `id` looks at one. The same is at `GET /api/workspace/agent/standing` (`?id=` for one, `?format=csv` for the table of confirmed definitions, whose last column is the other names). The skill pack is a snapshot; this is the one to trust | No | Yes |
 
-`ask` 的回答带着 `query_text`，也就是这道题写成本体查询的样子。智能体可以先用 `ask` 学写法，再用 `ontopoc_query` 改条件、重复跑，后面这些都不再调用模型。
+An answer from `ask` carries `query_text`: the question written as an OntoPoc Query. An agent can use `ask` to learn how to write it, then change the conditions and rerun it with `ontopoc_query`, with no further model calls.
 
-**问“哪些”和问某一个对象。** 问题问的是“哪些”（“哪些加急订单是高风险的”），或者 `ontopoc_query` 写的是 `SELECT LIST`，`answer` 是对象列表：`answer.total` 是令牌主人能看到的全部符合的个数，`answer.objects` 有 `columns`（代码列带确认过的 `meanings`）、这一页的 `rows`、`page`、`pages`、`page_size` 和 `order_by`。按主键排，一页最多 50 个；`ontopoc_query` 的 `page` 给第几页，`LIMIT n` 设每页个数，超过 50 会报错，不会悄悄截断。问某一个编号的对象（“措施 M-17 的审批状态”，或 `SELECT ONE`）时 `answer.lookup` 是那个主键，`answer.objects` 里是它能看的属性；令牌主人的行规则看不到的编号和不存在的编号回答一样，都是 `no_data`；问题点名了视图时只在视图里找，视图外的编号也一样。问的是一个数（例如求和、占比、分组）时，`answer` 就是那个数，模型顺手写的列表不管，按主键找却是条件，和数写在一起就拒答；只问个数又要列表时，`answer.total` 在前，`answer.objects` 跟着。条件里用了 `today` 时，`today` 字段写着用的是哪一天、哪个时区。这些行只回给调用的人或智能体，服务从不把它们发给问答的模型，也不存进问答历史（重开时按重开的人现在能看的重新算）。令牌拿到的和它的主人在页面上拿到的一样，主人是查看者时也一样：查看者本来就能在类型的“对象”页看到已确认类型的对象。两个工具仍是原来的标注：`ontopoc_query` 只读，`ask` 只添加问答历史。
+**Asking "which ones", and asking about one object.** When the question asks "which ones" ("which rush orders are high risk"), or the `ontopoc_query` text is a `SELECT LIST`, `answer` is a list of objects. `answer.total` is how many match among all the objects the token's owner may see. `answer.objects` has `columns` (code columns carry their confirmed `meanings`), the `rows` of this page, `page`, `pages`, `page_size` and `order_by`. Objects are sorted by key, at most 50 to a page. In `ontopoc_query`, `page` picks the page and `LIMIT n` sets the page size; more than 50 is an error, never a silent cut. When the question asks about one object by its key ("the approval status of measure M-17", or `SELECT ONE`), `answer.lookup` is that key and `answer.objects` holds the properties the owner may see. A key the owner's row rule hides gets the same answer as a key that does not exist: `no_data`. When the question names a view, only that view is searched, and a key outside the view gets the same answer too. When the question asks for a number (a sum, a share, a grouping), `answer` is that number and any list the model also wrote is ignored; but looking up by key is a condition, and written beside a number it is refused. When the question asks only for a count and also wants the list, `answer.total` comes first and `answer.objects` follows. When the conditions use `today`, the `today` field says which day and which time zone were used. These rows go back only to the person or agent that called. The service never sends them to the Q&A model and never keeps them in the Q&A history (reopening works them out again from what the person reopening may see now). A token gets the same as its owner gets on the page, also when the owner is a viewer: a viewer can already see the objects of confirmed types on a type's Objects page. The two tools keep their annotations: `ontopoc_query` is read-only, and `ask` only adds to the Q&A history.
 
-**来自文档的回答。** 工作区里有令牌主人能看的已确认文档时，`ask` 也可能用文档回答：`status` 是 `from_documents`，`documents.quotes` 里是文档的原话，每句带 `document` 文档名、`where` 第几段、`quote` 原文，以及它所在的整句话 `sentence`：三个字符串 `before`（句中引用之前）、`quote`（引用本身）、`after`（之后），不给偏移量（代码核对过逐字在文档里，至少 4 个字母、汉字或十进制数字（任何文字里的 0 到 9），不重复也不重叠；没有模型自己写的话），`definitions` 里是这些文档（种类 `document`、版本、确认人）。它不是数据算出的数，转述时要说明出处。引用对不上时 `status` 是 `refused`，`refusal.kind` 是 `document_check`；只在等确认的文档里有相关段落时 `refusal.kind` 是 `document_unconfirmed`，点名文档和可以确认的人；文档里也没有说到时 `documents.found` 是 false；模型读了段落却没有据此回答时 `documents.found` 是 true，`reason` 是服务的一句话，不含模型写的理由；发了段落而模型写了一条执行不了的查询时也一样，`query` 为空。数据回答和 `definition_unmet` 拒答里的说明（`reasoning`、`understood`）是模型自己写的，可能提到发给它的文档段落。文档被移除后，引用过它的回答重开时拒答。退回文档可以用令牌（日志记下令牌）；移除文档只能本人登录页面来做，令牌会被拒绝。单独的文档搜索工具还没有。
-**问的是要改数据。** 问题要改数据（“把订单 DD20260004 标成已交付”），令牌主人又有能提交的已确认行为时，`ask` 的 `status` 是 `draft`，`draft` 是一份行为草稿：`action`（名称、种类、类型、参数）、`object` 和 `key`、`values`、`reason`、`current`（对象现在的值，只回给调用的人）、`submit`。这一问什么都不写；`draft.submit` 原样就是 `POST /api/workspace/actions/submit` 的内容，要由人用有写权限的令牌提交，再由另一位建设者批准，MCP 不另加提交工具，`ask` 仍是原来的标注。检查不过时 `refusal.kind` 是 `action_check`，`refusal.said` 是提交时的原话；没有行为能做这个改动时是 `no_action`，列出能提交的行为。一个回答只有一种：草稿（或它的拒答）在前，其次是数据查询，最后才是文档回答，模型一次写了几种时只按最前面那种处理，其余不显示也不保存。同一问发了文档段落时，草稿照常给出，不带引用；草稿的拒答只有服务的话：每种检查一句固定的话，最多点名代码对上的已确认行为（用它确认过的写法），不写模型写的值、主键、列名、类型或对不上的行为名（对不上时说没有已确认的行为能做这个改动，并列出能提交的行为）；`query` 为空，`refusal` 只有 `kind`、`check`、这句话和代码对上的定义的 id（`matched`，重开时按现在能看的再核对），`reason` 末尾是服务的一句话，不含模型写的理由。没发文档段落时，草稿和它的拒答和以前一样。
+**Answers from documents.** When the workspace has confirmed documents the token's owner may read, `ask` may also answer from them. Then `status` is `from_documents`, and `documents.quotes` holds the documents' own words. Each quote has `document` (the document's name), `where` (the paragraph), `quote` (the words themselves) and `sentence`, the whole sentence it sits in, as three strings: `before` (the part of the sentence before the quote), `quote` (the quote itself) and `after` (the part after). No offsets are given. Code has checked that each quote is word for word in the document, has at least 4 letters, Chinese characters or decimal digits (0 to 9 in any script), and neither repeats nor overlaps another; no words of the model's own are included. `definitions` lists these documents (kind `document`, version, who confirmed it). This is not a number computed from the data, so say where it comes from when you pass it on. When a quote does not match, `status` is `refused` and `refusal.kind` is `document_check`. When only a document waiting for confirmation has matching passages, `refusal.kind` is `document_unconfirmed`, naming the document and who can confirm it. When the documents say nothing about it, `documents.found` is false. When the model read passages but did not answer from them, `documents.found` is true and `reason` is a sentence of the service's, with none of the model's reasoning; the same holds when passages were sent and the model wrote a query that cannot run, and then `query` is empty. The explanations in a data answer and in a `definition_unmet` refusal (`reasoning`, `understood`) are the model's own and may mention passages it was sent. After a document is removed, answers that quoted it are refused when reopened. A document can be sent back with a token (the log records the token); removing a document can only be done by the person signed in to the page, and a token is refused. There is no separate document search tool yet.
 
-`answer` 算的是令牌主人能看到的全部行时，`beside.views` 里还有这个类型上他看得到的每个已确认视图各自的数（`name`、`confirmed_by`、`answer`，最多 5 个，其余的名字在 `beside.more`）；`answer` 只算一个已确认视图时，第一条是全部行的数（`all_rows`）。`answer` 算哪些行和以前一样决定。`ontopoc_query` 的文字没有条件时同样带 `beside`。
+**Asking to change data.** When the question asks to change data ("mark order DD20260004 as delivered") and the token's owner has a confirmed action they can submit, `ask` returns `status` `draft`, and `draft` is a draft of the action: `action` (name, kind, type, parameters), `object` and `key`, `values`, `reason`, `current` (the object's values now, returned only to the caller) and `submit`. Asking writes nothing. `draft.submit` is, unchanged, the body of `POST /api/workspace/actions/submit`; a person submits it with a token that may write, and another builder approves it. MCP adds no submit tool, and `ask` keeps its annotations. When a check fails, `refusal.kind` is `action_check` and `refusal.said` is what the submit would have said. When no action can make the change, it is `no_action`, with the actions that can be submitted listed. An answer is only ever one thing: a draft (or its refusal) first, then a data query, and a document answer last. When the model wrote several at once, only the first is used; the rest are neither shown nor kept. When passages were sent with the question, the draft is still given, without quotes. Its refusal then holds only the service's words: one fixed sentence per kind of check, naming at most the confirmed action code matched (in its confirmed wording), never the values, keys, column names, types or unmatched action names the model wrote (when nothing matches, it says no confirmed action can make this change and lists the actions that can be submitted). `query` is empty, and `refusal` holds only `kind`, `check`, that sentence and the ids of the definitions code matched (`matched`, checked again on reopening against what may be seen then); `reason` ends with a sentence of the service's, with none of the model's reasoning. When no passages were sent, the draft and its refusal are as they were before.
 
-这几个工具按给模型用的工具该有的样子来做（`tests/test_agent_tools.py` 守着）：
+When `answer` covers all the rows the token's owner may see, `beside.views` also holds a number for each confirmed view on this type that the owner may see (`name`, `confirmed_by`, `answer`; at most 5, the names of the rest in `beside.more`). When `answer` covers one confirmed view only, the first entry is the number for all rows (`all_rows`). Which rows `answer` covers is decided as before. `ontopoc_query` text with no conditions carries `beside` too.
 
-- **少，而且不重叠。** 连上时的说明、`ask` 的说明和拒答规则都写着：要数字先用 `ontopoc_query`，写不出来再用 `ask`。以前这三处都只提 `ask`，智能体会把能直接算的数也交给模型。
-- **专门做一件事。** `ontopoc_query` 看起来像 SQL，但只能沿确认过的关系走、按提问人的行算，不是一个能读任何表的 `run_sql`（为什么见 [QUERY.md](QUERY.md)）。
-- **省字。** 结果里不重复说同一件事：去掉了编译后的结构化查询（`text` 能编译回它），用到的定义只留 id、种类、名字、版本、确认人和派生属性的算式，状态只在不是已确认时给；属性的 `name` 只在和列名不同时给，`code` 只在是代码列时给。分组超过 50 组只给前 50 组，`groups_cut` 说一共几组、怎么用 `ORDER BY … LIMIT` 或 `WHERE` 收窄（`ask` 的回答是改它的 `query_text` 再用 `ontopoc_query` 跑）。`types` 写空列表会报错，要全部就不写。演示数据上，一个计数的结果从 424 个字降到 226 个（后来多了 `beside`，会长一些），全部定义从 4,620 降到 3,847，只取一个类型更少。
-- **错误说怎么改。** 关系写错列出这个类型能走的关系，属性写错列出它的属性，缺参数写出 `"params": {"名字": …}` 的样子，类型不在定义里列出有的类型。
-- **标明会不会改东西。** 每个工具都带 MCP 的 `annotations`（标题，和 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）：上面的 6 个里除了 `ask` 都是只读的，`ask` 会把问题记进问答历史，标成只添加、不删改；早期界面里会覆盖已存内容或旧导出文件的工具标成 destructive；会让服务把数据发给模型的（`ask`，和早期界面的 `build_ontology`、`ask_question`、`draft_form`、`find_name_variants`）标 `openWorldHint`。这些只是给客户端的提示，拒绝什么仍由服务决定。
-- **能放心重试。** 除了 `ask`，都是只读的，同样的调用在数据和定义没变时结果相同；`ask` 的说明里写着不要为了重试再问。
+These tools are built the way tools for a model should be (`tests/test_agent_tools.py` guards this):
 
-## 护栏照旧
+- **Few, and not overlapping.** The instructions sent on connecting, the description of `ask` and the refusal rules all say: for a number, use `ontopoc_query` first, and `ask` only if you cannot write it. These three places used to mention only `ask`, and agents handed numbers they could have computed directly to the model.
+- **Each does one thing.** `ontopoc_query` looks like SQL, but it can only follow confirmed relations and computes only on the rows the asker may see. It is not a `run_sql` that reads any table (why: see [QUERY.md](QUERY.md)).
+- **Few words.** Results do not say the same thing twice. The compiled structured query is gone (`text` compiles back to it). The definitions used keep only id, kind, name, version, who confirmed them, and a derived property's formula; the state is given only when it is not confirmed. A property's `name` is given only when it differs from the column name, and `code` only for a code column. Past 50 groups, only the first 50 are given, and `groups_cut` says how many there are and how to narrow with `ORDER BY … LIMIT` or `WHERE` (for an `ask` answer, change its `query_text` and run it with `ontopoc_query`). An empty list for `types` is an error; leave it out to get everything. On the demo data, the result of one count went from 424 characters to 226 (it has grown since `beside` was added), all the definitions from 4,620 to 3,847, and asking for a single type returns less still.
+- **Errors say how to fix them.** A wrong relation lists the relations this type can follow; a wrong property lists its properties; a missing parameter shows the shape `"params": {"<name>": …}`; a type not in the definitions lists the types there are.
+- **Say whether they change anything.** Every tool carries MCP `annotations` (a title, and `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Of the 6 above, all but `ask` are read-only; `ask` records the question in the Q&A history and is marked as only adding, never deleting or changing. Tools of the earlier screen that overwrite kept content or earlier exported files are marked destructive. Tools that make the service send data to the model (`ask`, and the earlier screen's `build_ontology`, `ask_question`, `draft_form`, `find_name_variants`) are marked `openWorldHint`. These are only hints for the client; what is refused is still the service's decision.
+- **Safe to retry.** All but `ask` are read-only, and the same call gives the same result while the data and definitions have not changed. The description of `ask` says not to ask again just to retry.
 
-这些是入口，不是新的 Agent：模型调用仍然只经过 `agent_harness.ask_model` 的六个 Agent，每个用户动作最多三次模型调用，答案由代码在数据上算。工具不改数据、不合并对象；确认和验收问题要调用方明确传入。只连本机。
+## The guardrails still hold
 
-## 附录：早期界面的工具
+These are entry points, not new agents. Model calls still go only through the six agents of `agent_harness.ask_model`, at most three model calls per user action, and answers are computed by code on the data. The tools do not change data or merge objects; confirmations and acceptance questions must be passed in explicitly by the caller. They connect to this machine only.
 
-这些工具对应早期界面（`legacy.html`）的运行：上传文件建本体、看体检、记下客户的答复、逐项确认、导出。设了 `ONTOPOC_TOOLSET=all`，或用范围“全部”的令牌又没设 `read` 时就有（见上表）；Claude Code 插件（`/ontopoc:ontopoc-build`、`/ontopoc:ontopoc-review`）现在用的就是它们，插件默认设了 `all`。它们读的是一次运行里上传的数据，不经过团队应用的确认关口。
+## Appendix: tools for the earlier screen
+
+These tools match the runs of the earlier screen (`legacy.html`): upload files and build an ontology, see the data check, record the client's answers, confirm item by item, export. They are there when `ONTOPOC_TOOLSET=all` is set, or with a token whose scope is "all" when `read` is not set (see the table above). The Claude Code plugin (`/ontopoc:ontopoc-build`, `/ontopoc:ontopoc-review`) uses them now, and the plugin sets `all` by default. They read the data uploaded in one run and do not go through the team app's confirmation gate.
 
 ```bash
-claude mcp add ontopoc-legacy -- env ONTOPOC_TOOLSET=all PYTHONPATH=<仓库路径>/src python3 -m ontology_poc_generator.mcp_server
+claude mcp add ontopoc-legacy -- env ONTOPOC_TOOLSET=all PYTHONPATH=<path to the repository>/src python3 -m ontology_poc_generator.mcp_server
 ```
 
-本体库、⌘K 搜索和纪要、JSON 下载、新版本与“和上次比”的对比、建模记录没有对应的工具；稳定性只给到对象，不稳的关系在 open_items 里。
+The ontology library, ⌘K search and the meeting note, JSON download, new versions and "compare with last time", and the build record have no tools. Stability is given down to objects only; unstable relations are in open_items.
 
-| 工具 | 对应页面上的 | 调用模型 |
+| Tool | On the page | Calls the model |
 |---|---|---|
-| `health` | 服务状态、旧代码提示 | 否 |
-| `list_runs` | 左下角的空间（运行记录） | 否 |
-| `preview_upload` | "看看会发给模型什么" | 否 |
-| `build_ontology` | 新建：上传并建本体，跑完才返回；`purpose` 是建模目的，给 `previous` 即作为那次运行的新版本，`mode: "org"` 按组织架构梳理一份文档 | 是 |
-| `run_overview` | 运行概况：对象和关系数、体检通过几项、问答能答几道、稳定性，加“要确认的事”整张清单（`open_items`）、“客户已答复”（`answered_items`）和口径卡的格数（`card`） | 否 |
-| `get_card` | 口径卡页：每张表一行是什么、日期列、数值列、对象全不全，和已答复的格 | 否 |
-| `save_card` | 口径卡页「保存口径卡」；要确认的事「记下客户的回答」 | 否 |
-| `list_objects` | 本体管理 · 对象卡片（判错的默认不给，列在 left_out；`include_wrong` 全给） | 否 |
-| `object_fields` | 对象 · 属性 | 否 |
-| `draft_form` | 对象 · 属性：起草中文名、描述、展示字段 | 是 |
-| `save_form` | 对象 · 属性：保存 | 否 |
-| `object_rows` | 对象 · 数据（`all=true` 相当于下载 CSV） | 否 |
-| `list_relations` | 本体关系（同上）；基数带方向（`many_to_one` 等）和一句中文读法 | 否 |
-| `suggest_relations` | 本体关系 · 代码建议的关系（虚线） | 否 |
-| `find_instances` | 本体关系 · 实例图谱：找起点 | 否 |
-| `instance_neighbourhood` | 本体关系 · 实例图谱：展开一个对象 | 否 |
-| `data_layout` | 数据接入（含桥接提示） | 否 |
-| `data_check` | 数据体检 | 否 |
-| `list_rules` | 数据体检 · 规则 | 否 |
-| `set_rules` | 数据体检 · 规则：采纳 / 不要 | 否 |
-| `ask_question` | 智能问答 · 提问 / 出一组题 | 是 |
-| `list_questions` | 智能问答 · 你问的、模型出的题、验收问题 | 否 |
-| `confirm_derived` | 答案里「确认这个指标」：人同意后存下派生指标并重算等它的题 | 否 |
-| `drop_filter` | 答案卡上“去掉这个条件重算”：去掉模型自己加的一个条件，由代码重算；条件可以照 `evidence.filters`（字段不带表名）写，也可以照 `query.where` 原样写 | 否 |
-| `fix_question` | 存为验收问题（答案里有模型自己加的条件时，要写口径说明才放行） | 否 |
-| `confirm_ontology` | 逐项确认 · 保存 | 否 |
-| `compare_reference` | 数据体检 · 对照标准 | 否 |
-| `list_proposed_views` | 本体 · 视图：别人提出、等另一个人确认的视图（带版本） | 否 |
-| `confirm_proposed_view` | 本体 · 视图：确认别人提出的视图（带上看过的版本；提出人自己不能确认） | 否 |
-| `find_name_variants` | 找出可能的对应 | 是 |
-| `export_forms` | 右上角 ⤓ 表单：按对象表单导出 | 否 |
-| `export_ttl` | 右上角 ⤓ TTL：按 W3C 标准导出 OWL 本体、数据与 SHACL 规则 | 否 |
-| `export_mermaid` | 右上角 ⤓ 组织图：组织隶属与协作交接两张 Mermaid，可按年份段出图 | 否 |
-| `export_pipeline_spec` | 右上角 ⤓ 编排需求单：交给搭管道的人，每张表要做的清洗、关联、按期取数和校验 | 否 |
+| `health` | Service status, the old-code warning | No |
+| `list_runs` | The spaces at the bottom left (saved runs) | No |
+| `preview_upload` | "See what would be sent to the model" | No |
+| `build_ontology` | New: upload and build the ontology, returning only when it is done. `purpose` is the modelling purpose; `previous` makes it a new version of that run; `mode: "org"` maps a document by organisation | Yes |
+| `run_overview` | Run overview: objects and relations, how many checks pass, how many questions can be answered, stability, plus the whole list of items to confirm (`open_items`), the client's recorded answers (`answered_items`) and the definition card's cell count (`card`) | No |
+| `get_card` | Definition card page: what one row of each table is, the date columns, the numeric columns, whether the objects are all there, and the answered cells | No |
+| `save_card` | Definition card "Save definition card"; Items to confirm "Record the client's answer" | No |
+| `list_objects` | Ontology · object cards (objects judged wrong are left out by default and listed in left_out; `include_wrong` gives all) | No |
+| `object_fields` | Object · fields | No |
+| `draft_form` | Object · fields: draft Chinese names, descriptions and display fields | Yes |
+| `save_form` | Object · fields: save | No |
+| `object_rows` | Object · rows (`all=true` is the same as downloading the CSV) | No |
+| `list_relations` | Relations (same as above); the cardinality carries its direction (`many_to_one` and so on) and a sentence in Chinese saying how to read it | No |
+| `suggest_relations` | Relations · relations suggested by code (dashed lines) | No |
+| `find_instances` | Relations · instance graph: find a starting point | No |
+| `instance_neighbourhood` | Relations · instance graph: open out one object | No |
+| `data_layout` | Data (with hints for bridging tables) | No |
+| `data_check` | Data check | No |
+| `list_rules` | Data check · rules | No |
+| `set_rules` | Data check · rules: adopt / decline | No |
+| `ask_question` | Questions · ask / write a set of questions | Yes |
+| `list_questions` | Questions · your questions, the model's questions, acceptance questions | No |
+| `confirm_derived` | "Confirm this metric" in an answer: once a person agrees, the derived metric is kept and the questions waiting for it are computed again | No |
+| `drop_filter` | "Drop this condition and recompute" on an answer card: removes one condition the model added by itself, and code computes again. The condition can be written as in `evidence.filters` (field without the table name) or exactly as in `query.where` | No |
+| `fix_question` | Keep as an acceptance question (when the answer has a condition the model added by itself, it passes only with a note on the definition) | No |
+| `confirm_ontology` | Item-by-item confirmation · save | No |
+| `compare_reference` | Data check · compare with a reference | No |
+| `list_proposed_views` | Ontology · views: views someone proposed, waiting for another person to confirm (with version) | No |
+| `confirm_proposed_view` | Ontology · views: confirm a view someone else proposed (pass the version you saw; the proposer cannot confirm it) | No |
+| `find_name_variants` | Find possible matches | Yes |
+| `export_forms` | ⤓ Forms at the top right: export one form per object | No |
+| `export_ttl` | ⤓ TTL at the top right: export the OWL ontology, data and SHACL rules to the W3C standards | No |
+| `export_mermaid` | ⤓ Organisation chart at the top right: two Mermaid charts, reporting lines and collaboration and handover, by year range if wanted | No |
+| `export_pipeline_spec` | ⤓ Pipeline requirements sheet at the top right: for whoever builds the pipeline, what each table needs in cleaning, joining, taking data by period and checking | No |
 
-四个导出工具把文件写进文件夹，只返回路径和字节数，不把内容塞进回复（TTL 的数据文件可以有几百万字）。默认写到 `~/Downloads/OntoPoc/<运行名>/<forms|ttl|mermaid|pipeline>/`，`out_dir` 可以指定别的绝对路径。
+The four export tools write files into a folder and return only the paths and byte counts, not the content (a TTL data file can run to millions of characters). The default is `~/Downloads/OntoPoc/<run name>/<forms|ttl|mermaid|pipeline>/`; `out_dir` can name another absolute path.
 
-写之前先检查全部文件名：必须是单纯的文件名（不带文件夹，不是空的、`.`、`..`），有一个不合格就整次报错、一个文件也不写，所以文件不会落到 `out_dir` 外面。文件夹里会留一份清单 `.ontopoc-export.json`，按导出类型记着这次写了哪些文件；再导出到同一个文件夹时，上次清单里有、这次没有的文件会被删掉（比如人后来判错的对象的 CSV、撤掉规则后的旧 `shapes.ttl`），返回里的 `removed` 是删掉的文件名。清单以外的文件一律不碰。
+Before writing, every file name is checked. It must be a plain file name (no folder, and not empty, `.` or `..`). If one fails, the whole export is an error and no file is written, so no file can land outside `out_dir`. A manifest, `.ontopoc-export.json`, is left in the folder, recording which files each kind of export wrote last time. When you export to the same folder again, files that were in the last manifest but are not in this export are deleted (for example the CSV of an object a person later judged wrong, or an old `shapes.ttl` after a rule was withdrawn), and `removed` in the result lists the names deleted. Files outside the manifest are never touched.
 
-`export_pipeline_spec` 生成编排需求单（`编排需求单.md` 和 `编排需求单.json`），交给搭数据管道的人：体检、要确认的事、口径卡、派生指标和采纳的规则里已经说了的“这份数据要怎么加工才能算对”，按表合成一份清单，每条写明来源（代码查出、客户答复、人确认）。它只描述要做什么，不执行加工，不调用模型，没有模型 key 也能导出。文档运行和没通过核验的运行没有需求单，服务返回 400 和原因，工具把它作为错误原样返回。
+`export_pipeline_spec` writes the pipeline requirements sheet (`编排需求单.md` and `编排需求单.json`) for whoever builds the data pipeline. What the data check, the items to confirm, the definition card, the derived metrics and the adopted rules already say about "how this data must be prepared to count right" is put together, table by table, into one list, and each line gives its source (found by code, the client's answer, a person's confirmation). It only describes what to do and does not do the preparation. It calls no model and can be exported without a model key. Document runs and runs that failed verification have no sheet: the service returns 400 with the reason, and the tool passes it back as an error unchanged.
 
-连上时工具服务会给客户端一份简短的使用说明：先调什么，哪几个工具调模型、要花钱，每种答案状态该怎么办，哪些判断只归人。`query_limit`、`ontology_gap` 要看题目里的 `reason_from_model`：为 true 是模型的判断，否则是代码查出来的原因（比如字段不存在、算法不支持）。`open_items` 里带 `requeried: true` 的条件项，是已经去掉条件重算过、验收题还是旧答案，要问的是换不换成新答案。
+On connecting, the tool server gives the client short instructions: what to call first, which tools call the model and cost money, what to do with each answer status, and which judgements belong to people alone. For `query_limit` and `ontology_gap`, look at `reason_from_model` on the question: true means it is the model's judgement; otherwise the reason was found by code (for example a field that does not exist, or a calculation that is not supported). A condition item in `open_items` with `requeried: true` has already been recomputed without the condition while the acceptance question still holds the old answer; what to ask is whether to switch to the new answer.
 
-"下载纪要"没有单独的工具：纪要是页面把上面这些数据排版成的一页，开头就是 `run_overview` 里的 `open_items`。
+"Download meeting note" has no tool of its own: the note is a page the screen lays out from the data above, and it starts with `open_items` from `run_overview`.
 
-### 口径卡和客户的答复
+### The definition card and the client's answers
 
-口径卡是每张上传的表一张：代码能算的先算好（一行按哪几列唯一、日期列的最早最晚和空值），只有人能答的留空，也就是一行是什么、日期列是什么时间、数值列能不能相加、对象在数据里全不全。`get_card` 读整张卡，每一格有稳定的 id，已答复的格带 `answer`（`value`、`says`、`by`、`basis`、`at`）。文档运行没有卡，返回空的 `tables`。
+There is one definition card for each uploaded table. What code can work out is filled in already (which columns make a row unique, the earliest and latest date in each date column and its empty values). What only a person can answer is left blank: what one row is, what time a date column refers to, whether a numeric column can be added up, and whether the objects in the data are complete. `get_card` reads the whole card. Each cell has a stable id, and an answered cell carries `answer` (`value`, `says`, `by`, `basis`, `at`). A document run has no card and returns an empty `tables`.
 
-`save_card` 记的是人说的客户答复：`by`（答复人）和 `basis`（出处）都来自人，不替人填，不替客户答，也不按列名猜。`cells` 记卡上的格（`value` 为 null 是清空），`items` 记“要确认的事”里能答复的事（`model_filter`、`unjudged`、`card_blank` 不能用答复关掉）：每条写 `choice`（这件事自己的选项）或 `reply`（`confirm`、`wrong`、`not_applicable`、`exception`，各件事只收它的菜单里有的；代码含义和重复编号的确认走各自的接口，这里只收 `exception`），`reply` 为 `reopen` 是收回答复；给了 `items` 的请求在这份运行有更新版本时整次拒绝（400，有更新的版本）；也可以不给 `choice` 和 `reply`，只写 `text`；`mode` 只能是 `single`（默认），批量确认只有“一起通过”的接口能记；`not_applicable` 和 `exception` 还记着这件事当时依据的数据，再上传时数据变了（出现新的取值或编号，占比变了）它就重新出现，并写明变了什么；`exception` 必须写 `text`（原因）。校验不过整次不写，服务的 400 说明作为工具错误原样返回；写完服务会按新卡重新核对这次运行的验收题。返回 `{card, items, answered}`。
+`save_card` records the client's answer as a person reports it. `by` (who answered) and `basis` (the source) both come from that person; the tool does not fill them in for them, does not answer for the client and does not guess from column names. `cells` records cells on the card (`value` null clears a cell). `items` records answers to items to confirm that can be answered (`model_filter`, `unjudged` and `card_blank` cannot be closed by an answer). Each entry gives a `choice` (the item's own options) or a `reply` (`confirm`, `wrong`, `not_applicable`, `exception`; each item accepts only what its menu has; code meanings and repeated IDs are confirmed through their own endpoints, and here only `exception` is accepted). `reply` `reopen` takes an answer back. A request with `items` is refused whole when this run has a newer version (400, there is a newer version). An entry may also give neither `choice` nor `reply`, only `text`. `mode` can only be `single` (the default); bulk confirmation can be recorded only by the "approve together" endpoint. `not_applicable` and `exception` also keep the data the item rested on at the time; if the data has changed on the next upload (new values or IDs appear, a share changes), the item comes back and says what changed. `exception` must have `text` (the reason). If validation fails, nothing is written, and the service's 400 message is returned unchanged as a tool error. After writing, the service checks this run's acceptance questions again against the new card. It returns `{card, items, answered}`.
 
-格的种类是 id 冒号前的那一段（`grain`、`date`、`range`、`amount`、`complete`）。每种格可选的值和各自的意思（例如 `running` 是“每次事件后的累计值”，`period_to_date` 是“期初到期末的累计值”）写在 `get_card`、`save_card` 的工具说明里，取自 `ontology_card.SAYS`，页面和纪要用的是同一套中文；客户说“这是累计数”时，照这些意思选 `value`，不按列名猜。
+The kind of a cell is the part of its id before the colon (`grain`, `date`, `range`, `amount`, `complete`). The values each kind of cell can take, and what each means (for example `running` is "the running total after each event" and `period_to_date` is "the total from the start of the period to its end"), are in the descriptions of `get_card` and `save_card`, taken from `ontology_card.SAYS`; the page and the meeting note use the same Chinese. When the client says "this is a running total", pick `value` by these meanings, not by the column name.
 
-`unlinked` 的事答“数据没导全”（`incomplete`）时，服务会自动把另一端对象在卡上记成“只有一部分”（`partial`，格的答复里带着是哪件事记的）；这件事的答复改成别的，或不再是“数据没导全”，而那一格仍是这条答复记下的，服务就把它撤回。不用另发那一格。
+When an `unlinked` item is answered "the data was not fully imported" (`incomplete`), the service marks the object at the other end as "only part of it" (`partial`) on the card, and the cell's answer says which item recorded it. If the item's answer changes to something else, or is no longer "not fully imported", and the cell still holds what this answer recorded, the service withdraws it. There is no need to send that cell separately.
 
-`run_overview`（和 `build_ontology` 返回的概况）里，`answered_items` 是已记下客户答复的事，`card` 是 `{cells, blank}`，`blank` 是还没说清的格数。`answered_items` 在服务是旧版本、没有“要确认的事”这条路由时为 `null`；`card` 只有在旧版服务没有口径卡这条路由时才是 `null`，没有数据行的运行（文档、没通过核验）给 `{cells: 0, blank: 0}`。文档运行没有要和客户确认的事：不会去请求 `/open-items` 和 `/card`，`open_items`、`answered_items` 直接给 `[]`（旧版服务对文档的这两个请求会回 404 或 400，整个概况就取不出来了）。
+In `run_overview` (and the overview `build_ontology` returns), `answered_items` are the items with a recorded client answer, and `card` is `{cells, blank}`, where `blank` is the number of cells not yet settled. `answered_items` is `null` when the service is an old version without the items-to-confirm route. `card` is `null` only when an old service has no definition card route; a run with no data rows (a document, or one that failed verification) gives `{cells: 0, blank: 0}`. A document run has nothing to confirm with the client: `/open-items` and `/card` are not requested, and `open_items` and `answered_items` are given as `[]` (an old service answers those two requests for a document with 404 or 400, and then no overview could be had at all).
 
-问答照卡执行，全由代码完成：
+Questions are computed by the card, all in code:
 
-- 数值列在卡上标成“每次事件后的累计值”，或标成“期初到期末的累计值”而问题没有固定在一期上，对它求和会被拒答：`status` 是 `query_limit`，`reason` 是代码给的原因（`reason_from_model` 不为 true），`refused_by_card` 是拒答的那一格的 id。照 `reason` 告诉人，这是口径卡上的规则，不要换问法绕过；平均不拦。
-- 对象在卡上标成“只有一部分”时，答案照常给，`evidence.card.incomplete` 写明哪个对象、备注是什么，要转告人。
-- 卡上至少有一格已答复时，`answered` 和 `no_data` 的答案带 `evidence.card`：`tables` 是用了哪张表、多少行、数据到哪天，`lines` 是答案按哪几条口径算的（谁答复、出处）。
+- When a numeric column is marked on the card as "the running total after each event", or as "the total from the start of the period to its end" and the question is not fixed to one period, summing it is refused. `status` is `query_limit`, `reason` is the reason given by code (`reason_from_model` is not true), and `refused_by_card` is the id of the cell that refused it. Tell the person what `reason` says: this is a rule on the definition card, so do not rephrase the question to get around it. Averages are not blocked.
+- When an object is marked on the card as "only part of it", the answer is given as usual, and `evidence.card.incomplete` says which object and what the note says; pass this on to the person.
+- When at least one cell on the card has been answered, `answered` and `no_data` answers carry `evidence.card`: `tables` says which tables were used, how many rows and up to what date, and `lines` says which lines of the definition the answer was computed by (who answered, and the source).

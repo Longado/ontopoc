@@ -26,4 +26,5 @@ export default {
   "more.ask": "Are you sure you want to “{label}”?",
   "more.cancel": "Cancel",
   "more.confirm": "Confirm",
+  "help.aria": "Help: {topic}",
 };

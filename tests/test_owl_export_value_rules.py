@@ -190,15 +190,16 @@ class WhatARuleBecomesTests(RuleCase):
             self.assertEqual(self.files(out, 'vera'), made)   # a viewer may read the same rules
 
     def test_the_pages_say_what_the_file_says_about_rules(self):
-        self.assertIn(owl_export.RULES_NOTE[0], (ROOT / 'docs/STANDARDS.en.md').read_text(encoding='utf-8'))
-        self.assertIn(owl_export.RULES_NOTE[1], (ROOT / 'docs/STANDARDS.md').read_text(encoding='utf-8'))
+        self.assertIn(owl_export.RULES_NOTE[0], (ROOT / 'docs/STANDARDS.md').read_text(encoding='utf-8'))
+        self.assertIn(owl_export.RULES_NOTE[1], (ROOT / 'docs/STANDARDS.zh.md').read_text(encoding='utf-8'))
         self.assertIn('exactly as stored', owl_export.RULES_NOTE[0])   # a code cell is the exception to "without the blanks around it"
         self.assertIn('原样', owl_export.RULES_NOTE[1])
-        self.assertNotIn('not yet exported as SHACL', (ROOT / 'docs/KNOWN_ISSUES.en.md').read_text(encoding='utf-8'))
-        self.assertNotIn('还不能导出成 SHACL', (ROOT / 'docs/KNOWN_ISSUES.md').read_text(encoding='utf-8'))
-        for page, word in (('README.en.md', 'value rules'), ('README.md', '值规则'), ('landing-page/src/app/i18n/en/agents.js', 'value rules'), ('landing-page/src/app/i18n/zh/agents.js', '值规则')):
-            line = next(l for l in (ROOT / page).read_text(encoding='utf-8').splitlines() if 'SHACL' in l and ('Turtle' in l))
-            self.assertIn(word, line, page)
+        self.assertNotIn('not yet exported as SHACL', (ROOT / 'docs/KNOWN_ISSUES.md').read_text(encoding='utf-8'))
+        self.assertNotIn('还不能导出成 SHACL', (ROOT / 'docs/KNOWN_ISSUES.zh.md').read_text(encoding='utf-8'))
+        for page, word in (('README.md', 'value rules'), ('README.zh.md', '值规则'), ('docs/FAQ.md', 'value rules'), ('docs/FAQ.zh.md', '值规则'),
+                           ('landing-page/src/app/i18n/en/agents.js', 'value rules'), ('landing-page/src/app/i18n/zh/agents.js', '值规则')):
+            lines = [l for l in (ROOT / page).read_text(encoding='utf-8').splitlines() if 'SHACL' in l and ('Turtle' in l or 'shapes.ttl' in l)]
+            self.assertTrue(any(word in l for l in lines), page)
 
     def test_a_small_bound_is_said_in_full(self):
         self.assertIn('0.0000001', value_rules.says({'column': '金额', 'check': 'between', 'low': 1e-07, 'high': 999}))

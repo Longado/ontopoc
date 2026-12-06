@@ -20,7 +20,7 @@ from pathlib import Path
 import zipfile
 
 from ontology_poc_generator import other_names
-from ontology_poc_generator.caliber import line_of
+from ontology_poc_generator.caliber import confirmed_words, line_of
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate
 from ontology_poc_generator.explorer import _load, _object_key, whole_page
 from ontology_poc_generator.object_types import OBJECT_PAGE, TypeRefused, _content, element_row, presented_row, type_id
@@ -45,8 +45,10 @@ REFUSAL_RULES = [
 # --- the definitions ----------------------------------------------------------------------------------------------------------------------------------
 
 def _stamp(conn, element_id: str) -> dict:
+    """Who confirmed it and on which data versions; when it was their own proposal, also 'self_confirmed': True and 'confirmed_line' (the words that say so)."""
     line = line_of(conn, element_id)
-    return {'confirmed_by': line['by'], 'confirmed_on': line['on']}
+    own = {'self_confirmed': True, 'confirmed_line': confirmed_words(line['by'], line['on'], True)} if line.get('self_confirmed') else {}
+    return {'confirmed_by': line['by'], 'confirmed_on': line['on'], **own}
 
 
 def _called(content: dict) -> dict:
@@ -123,9 +125,12 @@ SHEET_COLUMNS = ('id', 'kind', 'name', 'definition', 'confirmed_by', 'confirmed_
 
 
 def _last_confirmation(conn, element_id: str) -> dict:
-    """Who confirmed it last, when, and on which dataset versions ({name: version}); all None for one nobody ever confirmed."""
-    last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
-    return {'confirmed_by': last[0] if last else None, 'confirmed_at': last[1] if last else None, 'data_versions': json.loads(last[2]) if last and last[2] else None}
+    """Who confirmed it last, when, and on which dataset versions ({name: version}); all None for one nobody ever confirmed. When that confirmation was the
+    proposer's own (two-person confirmation off, or one person who can confirm), also 'self_confirmed': True and 'confirmed_line', the words that say so."""
+    last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
+    versions = json.loads(last[2]) if last and last[2] else None
+    own = {'self_confirmed': True, 'confirmed_line': confirmed_words(last[0], ' '.join(f'{n} v{v}' for n, v in (versions or {}).items()) or None, True)} if last and last[3] else {}
+    return {'confirmed_by': last[0] if last else None, 'confirmed_at': last[1] if last else None, 'data_versions': versions, **own}
 
 
 def _last_confirmation_of_words(conn, row: dict | None) -> dict:
@@ -201,7 +206,7 @@ def _says(conn, sc: dict, kind: str, content: dict) -> str:
 
 def standing(conn, user: dict | None, element_id: str | None = None) -> dict:
     """The gate as other tools read it, live: {'definitions': [...], 'note'}, each {'id', 'kind', 'name', 'state', 'confirmed', 'confirmed_by', 'confirmed_at', 'data_versions'}
-    (for one not confirmed, the last confirmation it had, or None) and, when it is not confirmed, 'reason' (its state in words when that is all there is; None with 'reason_hidden' for a row-limited person), 'cause_word',
+    (for one not confirmed, the last confirmation it had, or None), with 'self_confirmed': True and 'confirmed_line' when that confirmation was the proposer's own, and, when it is not confirmed, 'reason' (its state in words when that is all there is; None with 'reason_hidden' for a row-limited person), 'cause_word',
     'stale_word', 'who_can_confirm', 'proposed_by' and 'proposed_with_token' (the label of the token it was put forward with, None for a person). With `element_id`, that one entry; one this person may not see is not found, in the same words as one that does not exist."""
     entries, _ = _standing(conn, user)
     if element_id is None:
@@ -268,13 +273,18 @@ def _also(names) -> str:
     return f'（又称 {"、".join(names)}）' if names else ''
 
 
+def _confirmed(x: dict) -> str:
+    """Who confirmed a definition of the skill folder and on which data, as its files write it: the words with the tag when it was the proposer's own (_stamp)."""
+    return x.get('confirmed_line') or f'{x["confirmed_by"]} 确认于 {x["confirmed_on"]}'
+
+
 def _meaning_lines(t: dict) -> list[str]:
-    return [f'- {column}：' + tr('、', ', ').join(f'{v} = {label}{_also(m.get("other_names", {}).get(label))}' for v, label in m['values'].items()) + f'（{m["confirmed_by"]} 确认于 {m["confirmed_on"]}）' for column, m in t['meanings'].items()]
+    return [f'- {column}：' + tr('、', ', ').join(f'{v} = {label}{_also(m.get("other_names", {}).get(label))}' for v, label in m['values'].items()) + f'（{_confirmed(m)}）' for column, m in t['meanings'].items()]
 
 
 def _type_file(t: dict) -> str:
     props = [f'- {p["name"]}（{p["column"]}，{p["type"]}{"，代码列" if p["code"] else ""}）{_also(p.get("other_names"))}' for p in t['properties']]
-    return '\n'.join([f'# {t["name"]}（{t["id"]}）', '', *([f'又称：{"、".join(t["other_names"])}', ''] if t.get('other_names') else []), t['description'] or '', '', f'来自数据集 {t["dataset"]}；主键 {tr("、", ", ").join(t["key"])}；{t["confirmed_by"]} 确认于 {t["confirmed_on"]}。', '',
+    return '\n'.join([f'# {t["name"]}（{t["id"]}）', '', *([f'又称：{"、".join(t["other_names"])}', ''] if t.get('other_names') else []), t['description'] or '', '', f'来自数据集 {t["dataset"]}；主键 {tr("、", ", ").join(t["key"])}；{_confirmed(t)}。', '',
                       '## 属性', *props, *(['', '## 代码的含义', *_meaning_lines(t)] if t['meanings'] else []),
                       *(['', tr('## 值规则（每一行都要满足）', '## Value rules (every row holds them)'), *(f'- {r}' for r in t['value_rules'])] if t.get('value_rules') else []),
                       *(['', tr('## 只报告的规则（列出不满足的行，不要求每一行都满足）', '## Rules that are reported, not required (the rows that break them are listed)'), *(f'- {r}' for r in t['reported_rules'])] if t.get('reported_rules') else [])]).strip() + '\n'
@@ -287,10 +297,10 @@ def skill_files(conn, user: dict | None, today: date | None = None) -> dict[str,
     by_type = {t['id']: t for t in d['types']}
     files = {f'definitions/{t["id"]}.md': _type_file(t) for t in d['types']}
     files['definitions/relations.md'] = '# 关系\n\n' + ('\n'.join(
-        f'- {r["name"]}：{by_type[r["from"]]["name"]} → {by_type[r["to"]]["name"]}（{r["cardinality"]}，{r["from_column"]} = {r["to_column"]}；{r["confirmed_by"]} 确认于 {r["confirmed_on"]}）'
+        f'- {r["name"]}：{by_type[r["from"]]["name"]} → {by_type[r["to"]]["name"]}（{r["cardinality"]}，{r["from_column"]} = {r["to_column"]}；{_confirmed(r)}）'
         for r in d['relations']) or '还没有已确认的关系。') + '\n'
     files['definitions/views.md'] = '# 视图（取哪些行）\n\n' + ('\n'.join(f'- {v["name"]}{_also(v.get("other_names"))}：{v["line"]}' for v in d['views']) or '还没有已确认的视图。') + '\n'
-    files['definitions/derived.md'] = '# 派生属性\n\n' + ('\n'.join(f'- {x["name"]}{_also(x.get("other_names"))}：{x["says"] or "算法没有写出来（用到的列的含义不对模型开放），值用 read_derived_property 读"}（{x["confirmed_by"]} 确认于 {x["confirmed_on"]}）' for x in d['derived']) or '还没有已确认的派生属性。') + '\n'
+    files['definitions/derived.md'] = '# 派生属性\n\n' + ('\n'.join(f'- {x["name"]}{_also(x.get("other_names"))}：{x["says"] or "算法没有写出来（用到的列的含义不对模型开放），值用 read_derived_property 读"}（{_confirmed(x)}）' for x in d['derived']) or '还没有已确认的派生属性。') + '\n'
     files['refusal-rules.md'] = '# 什么时候该拒绝回答\n\n' + '\n'.join(f'{i}. {r}' for i, r in enumerate(d['rules'], 1)) + '\n'
     files['definitions/definitions.json'] = json.dumps({k: d[k] for k in ('types', 'relations', 'views', 'derived')}, ensure_ascii=False, indent=2) + '\n'
     index = '\n'.join(f'- [{t["name"]}](definitions/{t["id"]}.md)' for t in d['types']) or '还没有已确认的对象类型。'

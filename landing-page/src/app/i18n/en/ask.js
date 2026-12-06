@@ -116,6 +116,7 @@ export default {
   "basis.understood": "Understood as",
   "basis.definitions": "Definitions used",
   "basis.confirmedBy": "confirmed by {by} on {when}",
+  "basis.self": " (own proposal, no second person)",
   "basis.read": "Data read",
   "beside.title": "The same question, worked out on other rows:",
   "beside.all": "All {unit}",

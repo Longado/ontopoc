@@ -35,4 +35,4 @@ Also read off the log: the share of answers that matched, the number of wrong an
 
 - The model key is optional; set it only in the terminal that starts the service.
 - Never put real customer personal data in the sample; use your own tables only after your team agrees that is acceptable on this machine.
-- Everything stays on the machine running the service; see the privacy section of [README.en.md](../../README.en.md).
+- Everything stays on the machine running the service; see the privacy section of [docs/DETAILS.md](../DETAILS.md#privacy).

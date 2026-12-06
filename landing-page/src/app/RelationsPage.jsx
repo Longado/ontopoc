@@ -5,7 +5,7 @@ import { canBuild } from "./authModel.js";
 import { timeText } from "./format.js";
 import { t } from "./i18n/index.js";
 import { RelationGraph } from "./RelationGraph.jsx";
-import { CARDINALITY_LABEL, connectedText, groupByType, healthOf, keyPairText, matchLine, sentBackLine, sentenceParts, sortProblemsFirst, summarise, waitingText } from "./relationModel.js";
+import { CARDINALITY_LABEL, confirmedByWho, connectedText, groupByType, healthOf, keyPairText, matchLine, sentBackLine, sentenceParts, sortProblemsFirst, summarise, waitingText } from "./relationModel.js";
 import { hrefFor } from "./routeModel.js";
 import { State } from "./TypesPage.jsx";
 import { confirmersText, joinList, logText, stateLine } from "./typeModel.js";
@@ -80,7 +80,7 @@ function RelationCard({ r, keys, samples, mayBuild }) {
       <footer className="rel-card-foot">
         <span className="rel-uses">
           {t("relations.list.appearsOn")} <a href={hrefFor({ page: "type", id: r.from, tab: "props" })}>{r.from_name}</a>{t("types.sep")}<a href={hrefFor({ page: "type", id: r.to, tab: "props" })}>{r.to_name}</a>
-          {r.confirmed_by && <span className="muted">{t("relations.list.confirmedByWho", { who: r.confirmed_by })}</span>}
+          {r.confirmed_by && <span className="muted">{confirmedByWho(r)}</span>}
         </span>
         <span className="rel-actions">
           {mayBuild && <a className="button secondary" href={hrefFor({ page: "relationedit", id: r.id })}>{t("relations.detail.edit")}</a>}

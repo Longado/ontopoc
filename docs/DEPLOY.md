@@ -1,36 +1,38 @@
-# 给一个团队用：部署要点
+# Running it for a team: deployment notes
 
-服务本身只听本机（127.0.0.1:8767），不处理 HTTPS。给几个人用时，前面放一个做 HTTPS 的代理，服务和数据都留在这台机器上。下面按顺序做。
+[中文](DEPLOY.zh.md)
 
-## 一条命令装好（Mac / Linux，先试用）
+The service listens on this machine only (127.0.0.1:8767) and does not do HTTPS. For a few people, put a proxy that does HTTPS in front of it, and keep the service and the data on this machine. Follow the steps below in order.
+
+## One command to install (Mac / Linux, to try it out)
 
 ```bash
 git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/ontopoc-start.sh
 ```
 
-脚本会检查 Python 3.11+ 和 Node，建 `.venv`、装依赖、构建页面，第一次运行时让你建管理员，然后由服务自己提供页面，打开 `http://127.0.0.1:8767/` 即可。数据在 `~/.ontopoc/data`（`ONTOPOC_DATA_DIR` 可改），端口用 `ONTOPOC_PORT` 改。再次运行会跳过已完成的步骤。没设 `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` 时，含义和建议功能关闭，其余照常。要给团队用、加 HTTPS，继续看下面的步骤（`--page-dir` 同样可以接在下面的启动命令后）。
+The script checks for Python 3.11+ and Node, creates `.venv`, installs the dependencies, builds the page, asks you to create an admin on the first run, and then the service serves the page itself: open `http://127.0.0.1:8767/`. Data lives in `~/.ontopoc/data` (change it with `ONTOPOC_DATA_DIR`), and the port changes with `ONTOPOC_PORT`. Running it again skips the steps already done. Without `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY`, the meaning and suggestion features are off and everything else works. To run it for a team with HTTPS, carry on with the steps below (`--page-dir` can be added to the start command below too).
 
-## 1. 账号
+## 1. Accounts
 
-在服务所在的机器上建第一个管理员（没有默认账号和密码）：
-
-```bash
-PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin    # 问账号和密码（至少 12 个字符）；忘了用同一工具的 reset-password
-```
-
-其他人由管理员在页面“用户”里建：**查看**只能看和提问，**建设**还能上传数据、改定义、确认别人的定义，**管理员**还能管人、数据源和权限。新账号第一次登录必须先改掉临时密码。令牌有两种：自己在“我的账号”里建的，在本人的角色范围内办事，但在团队应用里不能确认、批准或记核对过的数（这些要本人登录页面来做），给自己的脚本用；管理员在“智能体”页替某个人发的，默认只读、90 天到期，给外部智能体用。
-
-## 2. 模型 key
-
-key 只放在启动服务的那个进程的环境变量里，不写进任何文件：
+Create the first admin on the machine that runs the service (there is no default account or password):
 
 ```bash
-export OPENROUTER_API_KEY=...    # 或 DEEPSEEK_API_KEY；只有 OpenRouter 时默认用 deepseek/deepseek-v4.1-flash
+PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin    # asks for the account and password (at least 12 characters); if you forget it, use reset-password in the same tool
 ```
 
-本机用钥匙串管理 key 时，可以用 `hk run "OpenRouter" -- <启动服务的命令>`，key 只进这条命令的环境。服务启动时如果模型名和接口对不上，会在第一行说明。
+The admin creates everyone else on the Users page. A **viewer** can only look and ask; a **builder** can also upload data, change definitions and confirm other people's definitions; an **admin** can also manage people, sources and permissions. A new account must change its temporary password on first sign-in. There are two kinds of token. One a person makes on My account works within that person's role, but in the team app it cannot confirm, approve or record a checked number (the person must do those signed in to the page); it is for their own scripts. One an admin issues for someone on the AI tool access page is read-only by default and expires after 90 days; it is for outside agents.
 
-## 3. 启动服务和 HTTPS 代理
+## 2. Model key
+
+The key lives only in the environment of the process that starts the service, never in a file:
+
+```bash
+export OPENROUTER_API_KEY=...    # or DEEPSEEK_API_KEY; with OpenRouter only, the default is deepseek/deepseek-v4.1-flash
+```
+
+If you keep keys in the Keychain on this machine, you can use `hk run "OpenRouter" -- <the command that starts the service>`, and the key goes only into that command's environment. If the model name and the endpoint do not match when the service starts, the first line it prints says so.
+
+## 3. Start the service and the HTTPS proxy
 
 ```bash
 PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server \
@@ -38,11 +40,11 @@ PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server \
   --origin https://ontopoc.example.com
 ```
 
-- `--origin`：页面所在的地址。只有这个地址发来的写请求会被接受；配了 https 的地址后，登录 cookie 带 Secure。可以写多个。
-- `--trusted-proxy`：哪个地址的代理可以信。配了 https 的 `--origin` 时默认只信本机，代理和服务在同一台机器上就不用写。
-- 页面在 `landing-page` 里用 `npm run build` 打包到 `landing-page/dist/client/`，由代理直接发出（团队应用是 `index.html`，早期界面是 `legacy.html`）；`/api/` 开头的请求转给服务。
+- `--origin`: the address the page is served from. Only write requests from this address are accepted; with an https address, the sign-in cookie is marked Secure. You can give several.
+- `--trusted-proxy`: which proxy address to trust. With an https `--origin`, only this machine is trusted by default, so you need not set it when the proxy and the service are on the same machine.
+- Build the page in `landing-page` with `npm run build` into `landing-page/dist/client/`, and let the proxy serve it directly (the team app is `index.html`, the earlier screen is `legacy.html`); requests that start with `/api/` go to the service.
 
-Caddy：
+Caddy:
 
 ```
 ontopoc.example.com {
@@ -57,45 +59,45 @@ ontopoc.example.com {
 }
 ```
 
-nginx（只列转发那一段）：
+nginx (only the forwarding part):
 
 ```
 location /api/ {
     proxy_pass http://127.0.0.1:8767;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $remote_addr;    # 覆盖成代理看到的来访地址，不要追加客户端自己写的
+    proxy_set_header X-Forwarded-For $remote_addr;    # overwrite with the address the proxy sees; do not append to what the client sent
 }
 ```
 
-服务只信 X-Forwarded-For 的最后一个地址，并按它算登录次数限制，所以代理必须覆盖这个头（nginx 如上），或者像 Caddy 那样在末尾追加它自己看到的地址。不要让客户端能直接连到 8767 端口。
+The service trusts only the last address in X-Forwarded-For, and counts sign-in attempts by it. So the proxy must overwrite this header (nginx as above), or append the address it saw itself at the end, as Caddy does. Do not let clients reach port 8767 directly.
 
-`--no-auth`（关掉登录）只给自己机器上的试用，和 `--origin` 一起用会被拒绝。
+`--no-auth` (sign-in turned off) is only for trying it out on your own machine; together with `--origin` it is refused.
 
-## 4. 数据和备份
+## 4. Data and backups
 
-数据目录里要一起备份的两样：
+Two things in the data folder must be backed up together:
 
-| 文件 | 是什么 |
+| File | What it is |
 |---|---|
-| `workspace.sqlite` | 全部数据集、定义、确认记录、回答、日志，以及账号的密码哈希和登录会话 |
-| `sources.key` | 封存数据源密码的钥匙。没有它，数据源的密码读不出来，要重新填 |
+| `workspace.sqlite` | All datasets, definitions, confirmation records, answers and logs, plus the accounts' password hashes and sign-in sessions |
+| `sources.key` | The key that seals the source passwords. Without it, the source passwords cannot be read and must be entered again |
 
-两样文件只给运行服务的那个系统账号读写（服务启动时会收紧权限）。备份同样要放在只有自己能读的地方：拷走 `workspace.sqlite` 等于把密码哈希交了出去。备份时先停服务，或用 `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`。
+Only the system account that runs the service may read and write these two files (the service tightens their permissions when it starts). Keep backups somewhere only you can read too: copying `workspace.sqlite` hands over the password hashes. Stop the service before backing up, or use `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`.
 
-## 5. 权限要注意的地方
+## 5. What to watch in permissions
 
-- **行规则只管一个数据集。** 给对象类型加的行规则，限制的是读同一个数据集的那些类型的行。别的数据集里如果有同样的编号或金额（例如订单明细表里也有客户编号），要另外给那些类型加名单或行规则。
-- **按人的属性的行规则。** 一条“每个人，按自己的属性”的规则（例如 区域 = 自己的部门）管所有人；人的属性在“用户”页由管理员填，改了马上生效、记进日志。没填这个属性的人从这条规则看不到行。试点前先给每个人填好属性，再加规则。
-- **属性的可见范围。** 管理员可以让一个属性只给勾选的人看（“权限”页最下面）。对没勾上的人，这个类型就像没有这个属性：页面、探索、图表、问答、关系图里都没有它，读它的视图、派生属性、关系、行为也看不到；这个类型的数据集只有看得到全部属性的人能开，他们也不能在这个类型上定义或确认东西。编号列不能单独藏。改动记进类型日志。
-- **批准后通知。** 行为可以写“批准后通知”：点名的人、按人的属性（这一行的某列 = 人的属性），或经一个关系按人的属性。改动一经批准，就在收件人的“消息”页出现一条，只发给看得到那一行的人，批准的人自己不收。只有站内消息，不发邮件。
-- **行为参数的可选值。** 行为改的属性可以限定“只能从某个对象类型的某一列里选”（如 订单.客户编号 从 客户.客户编号 里选）。表单只列出这个人看得到的行里的值，提交和批准时都会再查；这是行为定义的一部分，改了要重新确认。
-- **早期界面只给不受限制的人。** 按“运行”组织的早期界面（`legacy.html`、`/api/ontology/*`）存的是整张表，不按名单和行规则过滤；只有管理员和不受任何名单、行规则限制的建设者能打开，其他人用团队应用。
-- **上传上限。** 单个文件或一次上传合计 10 MB；一个 CSV 或 Excel 至多 100 万个单元格；Excel 解压后至多 50 MB。超过时会说明原因，拆成几个文件即可。
-- **登录次数。** 一小时内同一账号错 50 次会锁 15 分钟，管理员也一样；忘了密码在服务所在的机器上用 `reset-password`。
+- **A row rule covers one dataset.** A row rule on an object type limits the rows of the types that read the same dataset. If another dataset holds the same IDs or amounts (for example, the order lines table also has the customer ID), those types need their own lists or row rules.
+- **Row rules by a person's attribute.** A rule "Everyone, by their own attribute" (for example Region = their own Department) covers everyone. Admins fill in people's attributes on the Users page; a change takes effect at once and is logged. A person with no value for that attribute sees no rows under this rule. Before a pilot, fill in everyone's attributes first, then add the rule.
+- **Who may see a property.** An admin can make a property visible only to the people ticked (at the bottom of the Permissions page). For anyone not ticked, the type is as if it had no such property: it is not on the pages, in explore, charts, Q&A or the relation graph, and the views, derived properties, relations and actions that read it are hidden too. The type's dataset can be opened only by people who can see all its properties, and they cannot define or confirm anything on this type either. A key column cannot be hidden on its own. Changes are recorded in the type's log.
+- **Notify on approval.** An action can name who to notify on approval: named people, by a person's attribute (a column of this row = a person's attribute), or by a person's attribute through a relation. Once a change is approved, an entry appears on the recipients' Notifications page, sent only to people who can see that row; the approver does not get one. It is in-app only, no email.
+- **Choices for an action's parameters.** A property an action changes can be limited to "choose only from one column of an object type" (for example 订单.客户编号 chosen from 客户.客户编号: an order's customer ID chosen from the customers' IDs). The form lists only values in rows this person can see, and they are checked again on submit and on approval. This is part of the action's definition; changing it means confirming it again.
+- **The earlier screen is only for people with no limits.** The earlier screen organised by run (`legacy.html`, `/api/ontology/*`) keeps whole tables and does not filter by lists or row rules. Only admins, and builders not limited by any list or row rule, can open it; everyone else uses the team app.
+- **Upload limits.** 10 MB for one file or one upload in total; at most 1 million cells in one CSV or Excel file; at most 50 MB for an Excel file once unpacked. Past these, it says why; split the data into several files.
+- **Sign-in attempts.** 50 wrong attempts on one account within an hour lock it for 15 minutes, admins included. If you forget the password, use `reset-password` on the machine that runs the service.
 
-## 6. 上线前自检
+## 6. Checks before going live
 
 ```bash
 curl -s https://ontopoc.example.com/api/ontology/health      # {"ok": true}
-PYTHONPATH=src:. python3 scripts/real_model_check.py --out /tmp/check   # 在内置数据上对照 SQL 检查真实模型；只有错数才算失败
+PYTHONPATH=src:. python3 scripts/real_model_check.py --out /tmp/check   # checks the real model against SQL on the bundled data; only a wrong number counts as a failure
 ```
