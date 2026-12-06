@@ -377,6 +377,22 @@ class OneKeyResolver(Matrix):
         for name, rows in {**ROWS, 'readings': READINGS}.items():
             self.assertEqual([{c: r[c] for c in rows[0]} for r in stored[name]], [{c: v.strip() for c, v in r.items()} for r in rows], name)
 
+    def test_the_relation_check_counts_the_readings_the_resolver_matches(self):
+        """The counts a person confirms the relation on (rows, matched, unmatched), not only the sample of unmatched rows the matrix reads: a reading counts as
+        matched when rows_with_key finds its part, as the stored text says (the reader trims it). Compared as text, 7.0, 1.5 and 1.500 would miss too."""
+        stored = [r['part'].strip() for r in READINGS]
+        unmatched = sum(1 for part in stored if not workspace_store.rows_with_key(PARTS, ['id'], {'id': part}))
+        self.assertLess(unmatched, sum(1 for part in stored if part not in {p['id'] for p in PARTS}))   # the case would not tell the two apart otherwise
+        with self.service(gateway=None) as (base, out):
+            self.world(base)
+            conn = self.db(out)
+            try:
+                content = {'english_name': 'measures', 'name': 'measures', 'from': 'readings', 'to': 'parts', 'cardinality': 'many_to_one', 'from_column': 'part', 'to_column': 'id'}
+                numbers = object_relations.check_relation(conn, content, record=False)['numbers']
+            finally:
+                conn.close()
+        self.assertEqual({k: numbers[k] for k in ('rows', 'matched', 'unmatched')}, {'rows': len(READINGS), 'matched': len(READINGS) - unmatched, 'unmatched': unmatched})
+
     def test_twins_are_refused_on_every_surface(self):
         for name, said in TWIN_REFUSALS.items():
             self.assertEqual(self.matrix()[name], said, name)
