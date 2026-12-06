@@ -486,6 +486,9 @@ def settled(conn, user: dict | None, docs: dict | None, item: dict, result: dict
     if not docs['readable']:
         return result
     said = result.get('reason')
+    if said and result.get('reason_from_model') is True and isinstance(result.get('refusal'), dict):   # the model's reason: beside the service's, labelled there
+        out = {k: v for k, v in result.items() if k != 'reason_from_model'}
+        return {**out, 'reason': _nothing(), 'refusal': {**result['refusal'], 'reason': said, 'reason_from_model': True}, 'documents': {'found': False, 'line': _nothing()}}
     return {**result, 'reason': _nothing() + ('\n' + said if said else ''), 'documents': {'found': False, 'line': _nothing()}}
 
 
