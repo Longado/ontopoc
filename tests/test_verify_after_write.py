@@ -39,15 +39,18 @@ OUTPUTS = [
 
 # case -> what was seen on main (a222558c)
 # LOSS: the stored version holds less than, or something other than, what was checked. RESPELLED: every value is still there and still distinct, written
-# another way, and nothing tells the person (an exact round trip is the criterion, so these are listed too; whether trimming is wanted is a decision to make).
+# another way (an exact round trip is the criterion, so these are listed too; whether trimming is wanted is a decision to make). ", said": the upload's answer
+# and its preview tell the person (read_changes, tests.test_workspace_datasets).
 KNOWN: dict[str, str] = {
     'output:trailing_zero': "RESPELLED: cast 2.0 and 3.5; stored ['2', '3.5']",
     'upload:header_suffix_taken': "RESPELLED: sent id, result, result, result_2; stored id, result, result_3, result_2: every cell is kept and the second "
                                   "result is renamed (re-applied from codex/review-20261129, 380716d6). Was LOSS on main 09a097f7: one column's cells were gone",
-    'upload:keys_differ_by_a_space': "LOSS: sent the keys 'K1' and 'K1 ' (two keys); stored 'K1' twice: a key that was unique in the file repeats in the dataset",
-    'upload:cell_with_inner_spaces': "RESPELLED: sent ' padded '; stored 'padded' (inner spaces are kept)",
-    'upload:header_with_spaces': "RESPELLED: sent the header ' amount '; stored 'amount'",
-    'upload:headers_differ_by_case': "RESPELLED: sent the headers Amount and amount; stored Amount and amount_2",
+    'upload:keys_differ_by_a_space': "LOSS, said: sent the keys 'K1' and 'K1 ' (two keys); stored 'K1' twice: a key that was unique in the file repeats in the "
+                                     "dataset. Trimming stays (the Leader's call); the upload and its preview name it (read_changes.trimmed_together), and the key "
+                                     "check refuses id as a key",
+    'upload:cell_with_inner_spaces': "RESPELLED, said: sent ' padded '; stored 'padded' (inner spaces are kept); read_changes.trimmed_cells counts it",
+    'upload:header_with_spaces': "RESPELLED, said: sent the header ' amount '; stored 'amount'; read_changes.trimmed_headers names it",
+    'upload:headers_differ_by_case': "RESPELLED, said: sent the headers Amount and amount; stored Amount and amount_2; read_changes.renamed_headers names it",
 }
 
 

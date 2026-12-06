@@ -489,6 +489,22 @@ class DatasetApiTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, json.load(exc)
 
+    def test_the_upload_and_its_preview_say_what_reading_the_file_changed(self):
+        """Spaces at the ends are trimmed and a taken header is renamed, as before; the answer and the preview say so, and name a column in which two values
+        the file wrote apart (K1 and 'K1 ') became one."""
+        text = 'id, amount ,result,result,result_2\nK1,10,a,b,c\nK1 , 20 ,d,e,f\nK2,30,g,h,i\n'
+        said = {'renamed_headers': [{'written': 'result', 'stored': 'result_3'}], 'trimmed_headers': [{'written': ' amount ', 'stored': 'amount'}],
+                'trimmed_cells': {'id': 1, 'amount': 1}, 'trimmed_together': [{'column': 'id', 'stored': 'K1', 'written': ['K1', 'K1 ']}]}
+        with OntologyServerTests().server(gateway=None) as (base, _):
+            status, preview = self.call(base, '/api/workspace/datasets/upload/preview', {'files': [part('spaced.csv', text.encode())]})
+            self.assertEqual(status, 200, preview)
+            self.assertEqual(preview['read_changes'], {'spaced': said})
+            status, body = self.call(base, '/api/workspace/datasets/upload', {'files': [part('spaced.csv', text.encode())]})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['results'][0]['read_changes'], said)
+            status, body = self.call(base, '/api/workspace/datasets/upload', {'files': [part('plain.csv', b'id,amount\nK1,10\n')]})
+            self.assertNotIn('read_changes', body['results'][0])   # nothing changed, nothing said
+
     def test_csv_and_excel_keep_every_value_when_generated_headers_match_source_labels(self):
         labels = ['case', 'result', 'result', 'result_2', 'RESULT_3', 'rEsUlT', None, '列7', '列7_2', 'note']
         expected = ['case', 'result', 'result_4', 'result_2', 'RESULT_3', 'rEsUlT_5', '列7_3', '列7', '列7_2', 'note']
