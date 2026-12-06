@@ -96,16 +96,25 @@ class LookupReach(Sample):   # Sample has helpers only
 
 
 class NeededReach(NeededCase):
-    @known_leak('D1')
-    def test_a_run_of_the_question_list_keeps_and_shows_the_models_reason_unlabelled(self):
-        question = '订单颜色有几种？'
+    def test_a_run_of_the_question_list_keeps_and_shows_the_models_reason_labelled(self):
+        question, unset = '订单颜色有几种？', '订单尺寸有几种？'
         reasoning = '订单表里没有颜色这一列，所以回答不了这个问题'
-        with self.service(gateway=ByQuestion({question: [{'reasoning': reasoning, 'query': None, 'missing': 'ontology'}]})) as (base, out):
+        unset_reasoning = '订单表里没有尺寸这一列，所以也回答不了这个问题'
+        replies = {question: [{'reasoning': reasoning, 'query': None, 'missing': 'ontology'}], unset: [{'reasoning': unset_reasoning, 'query': None, 'missing': 'ontology'}]}
+        with self.service(gateway=ByQuestion(replies)) as (base, out):
             team = self.team(base)
             self.write(team['ann'], question, REFUSED)
             self.confirm(team['bob'], question)
-            result = self.results(self.run_list(team['bob'], 1))[question]
+            self.write(team['ann'], unset)   # no expectation: what it came back as is shown as the answer
+            results = self.results(self.run_list(team['bob'], 1))
+            result = results[question]
             self.assertEqual((result['outcome'], result['reason']), ('no_answer', reasoning))
+            self.assertIs(result['reason_from_model'], True)   # the reason is the model's own words: said so where it is shown, and where the run keeps it
+            answer = results[unset]
+            self.assertEqual((answer['outcome'], answer['answer']['reason']), ('no_expectation', unset_reasoning))
+            self.assertIs(answer['answer']['reason_from_model'], True)
+            self.assertTrue(seen('record', 'needed_result', 'asks[0].reason'), model_text.SEEN_ALLOWED)   # each kept ask carries it too
+            self.assertTrue(seen('http', 'GET /api/workspace/needed', 'questions['), model_text.SEEN_ALLOWED)
 
 
 @unittest.skipUnless(model_text._MODE == '1', 'the exit raises only under ONTOPOC_MODEL_TEXT_CHECK=1')

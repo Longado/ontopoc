@@ -87,6 +87,21 @@ test("each outcome says what a person needs to see", () => {
     ["1 of 1 gave the expected number.", "Asked before the question was reworded."]);
 });
 
+test("a reason that is the model's own words says so after it; a reason the service found does not", () => {
+  for (const [language, words] of [["zh", "模型"], ["en", "model's reading"]]) {
+    setLocale(language);
+    const noAnswer = { outcome: "no_answer", asked: 1, right: 0, expected: { kind: "number", value: 1 }, distinct: [{ number: null, status: "ontology_gap", times: 1 }], reason: "r" };
+    assert.equal(resultLines(noAnswer).length, 1);
+    assert.ok(resultLines({ ...noAnswer, reason_from_model: true })[1].includes(words));
+    const refused = { ...noAnswer, outcome: "refused", blocking: [] };
+    assert.ok(resultLines({ ...refused, reason_from_model: true })[1].includes(words));
+    assert.equal(resultLines({ ...refused, reason_from_model: true, blocking: [{ kind: "view", name: "v", state: "checked" }] }).length, 1);   // the blocking lines are the service's, not the reason
+    const unset = { outcome: "no_expectation", asked: 1, right: null, expected: null, distinct: [{ number: null, status: "query_limit", times: 1 }], blocking: [], answer: { status: "query_limit", number: null, reason: "r" } };
+    assert.equal(resultLines(unset).length, 1);
+    assert.ok(resultLines({ ...unset, answer: { ...unset.answer, reason_from_model: true } })[1].includes(words));
+  }
+});
+
 test("an answer can be adopted when every ask gave the same number", () => {
   assert.equal(adoptable({ outcome: "no_expectation", distinct: [{ number: 54, status: "answered", times: 2 }] }), 54);
   assert.equal(adoptable({ outcome: "no_expectation", distinct: [{ number: 54, status: "answered", times: 1 }, { number: 55, status: "answered", times: 1 }] }), null);
