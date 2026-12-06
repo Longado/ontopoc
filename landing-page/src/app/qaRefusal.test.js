@@ -49,3 +49,15 @@ test("the Q&A refusal card reads its branch from the model: no kind falls throug
   assert.match(card, /refusalBranch\(record\)/);
   assert.doesNotMatch(card, /\{!r && /);
 });
+
+test("a refusal that carries the model's reason beside the service's prints it under its own label", () => {
+  const page = readFileSync(new URL("./QaPage.jsx", import.meta.url), "utf8");
+  const card = page.slice(page.indexOf("function Refusal("), page.indexOf("export function Answer("));
+  assert.match(card, /r\?\.reason_from_model === true && r\.reason && /);   // the service's reason is record.reason; the model's is the refusal's own reason
+  assert.match(card, /reasonSource\(r\)/);
+  assert.match(card, /\{r\.reason\}/);
+  const before = getLocale();
+  setLocale("en");
+  assert.equal(reasonSource({ reason: "r", reason_from_model: true }), reasonSource({ status: "query_limit", reason: "r", reason_from_model: true }));
+  setLocale(before);
+});
