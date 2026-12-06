@@ -61,8 +61,8 @@ def shipment_upload() -> dict:
 NUMBERS = [None, '', ' ', '　', '0', '1', '-5', '007', '100', '101', ' 7 ', 'abc', '1e3', '12.', '.5', '+5', '１２', '--1', '1,000']
 DECIMALS = [*NUMBERS, '0.1', '0.10000000000000000001', '0.09999999999999999999', '1000.5', '1000.49999999999999999999', '999', '999.0000001', '0.0000001', '0.00000009',
             '3.5', '-0.0', '1' + '0' * 40]
-NOT_DAYS = ['20260105T00:00:00', '2026-01-05 24:00', '2026-01-05T10:00:00Z', '2026-01-05T10:00:00.5']   # rdflib reads each as a time; OntoPoc reads none as a date
-DAYS = [None, '', ' ', '2026-01-05', ' 2026-01-05 ', '2026-01-04', '2026-01-06', '2026-01-05 10:00', '2026-01-05T09:00:00', '2024-02-29', *NOT_DAYS]
+NOT_DAYS = ['20260105T00:00:00', '2026-01-05 24:00', '2026-01-05T10:00:00Z', '2026-01-05T10:00:00.5']   # rdflib reads each as a time on Python 3.15; OntoPoc reads none as a date
+DAYS = [None, '', ' ', '2026-01-05', ' 2026-01-05 ', '2026-01-04', '2026-01-06', '2026-01-05 10:00', '2026-01-05T09:00:00', '2024-02-29']   # NOT_DAYS are added below, once value_of is defined
 CODES = [None, '', 'A', 'B', 'C', ' A', 'a']
 NOTES = [None, '', '  ', '​', 'ok', ' x ']
 
@@ -92,6 +92,19 @@ def value_of(cell, kind: str, code: bool = False):
             trimmed += ':00'
         return Literal(trimmed.replace(' ', 'T'), datatype=XSD.dateTime, normalize=False)
     return Literal(trimmed)
+
+
+def _comparable(cell) -> bool:
+    """Whether rdflib on this Python reads the cell as a time it can compare: an older Python reads fewer of these spellings, and a pair rdflib cannot compare stops pySHACL (docs/STANDARDS.md says so)."""
+    try:
+        return not value_of(cell, 'date').ill_typed and isinstance(value_of(cell, 'date') <= value_of('2026-01-05', 'date'), bool)
+    except TypeError:
+        return False
+
+
+ALL_NOT_DAYS = NOT_DAYS
+NOT_DAYS = [d for d in ALL_NOT_DAYS if _comparable(d)]   # all four on Python 3.15; the GitHub runner's Python 3.11 reads fewer
+DAYS = [*DAYS, *NOT_DAYS]
 
 
 class RuleCase(SchemaCase):
@@ -264,7 +277,8 @@ class WhatPyshaclReportsTests(RuleCase):
                     empty = lambda cell: not (cell or '').strip(value_rules.BLANKS)
                     alone = {r['发货单号'] for r in rows if (r['下单日期'] in NOT_DAYS and empty(r['发货日期'])) or (r['发货日期'] in NOT_DAYS and empty(r['下单日期']))}
                     self.assertTrue(alone and not alone & broken[7])
-                    self.assertTrue({r['发货单号'] for r in rows if r['发货日期'] == NOT_DAYS[0] and r['下单日期'] == '2026-01-05'} <= broken[7])   # later as text, and not a date
+                    self.assertTrue(NOT_DAYS, 'this Python reads none of the odd spellings as a time')   # the check keeps at least one
+                    self.assertTrue({r['发货单号'] for r in rows if r['发货日期'] == NOT_DAYS[0] and r['下单日期'] == '2026-01-05'} <= broken[7])   # not a date to OntoPoc
                     self.assertEqual(keys.get(said[i], set()), broken[i] | alone, said[i])
                     continue
                 self.assertEqual(keys.get(said[i], set()), broken[i], said[i])
