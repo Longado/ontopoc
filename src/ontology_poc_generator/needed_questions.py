@@ -47,6 +47,7 @@ import threading
 import traceback
 import uuid
 
+from ontology_poc_generator import model_text
 from ontology_poc_generator.accounts import transaction, two_person
 from ontology_poc_generator.checked_numbers import ANSWERED, answer_number
 from ontology_poc_generator.lang import tr
@@ -626,7 +627,13 @@ def _ask_said(conn, result: dict) -> dict:
     return {'status': result['status'], 'number': _plain(answer_number(result)) if answered else None, 'reason': None if answered else result.get('reason'),
             'blocking': _blocking(conn, result) if result['status'] in GATE else [], 'query_text': result.get('query_text'), 'datasets': dict(result.get('datasets') or {}),
             'definitions': [{'id': d['id'], 'name': d['name'], 'version': d['version']} for d in result.get('definitions') or []], 'model': result.get('model'),
-            **({'not_measured': {k: v for k, v in result['refusal'].items() if k != 'kind'}} if (result.get('refusal') or {}).get('kind') == 'not_measured' else {})}
+            **({'not_measured': {k: v for k, v in result['refusal'].items() if k != 'kind'}} if (result.get('refusal') or {}).get('kind') == 'not_measured' else {}),
+            **({'reason_from_model': True} if not answered and result.get('reason') and result.get('reason_from_model') is True else {})}   # the reason is the model's own words, as Ask labels it
+
+
+def _from_model(a: dict) -> dict:
+    """The label of an ask's reason, for a dict that repeats that reason: reason_from_model when it is the model's own words, nothing when it is the service's."""
+    return {'reason_from_model': True} if a.get('reason_from_model') is True else {}
 
 
 def _class(expect: dict | None, a: dict) -> str:
@@ -684,7 +691,7 @@ def judge(conn, row: dict, asks: list[dict]) -> dict:
     none = next((a for a, c in zip(asks, classes) if c == 'none'), None)
     out = {'outcome': None, 'asked': len(asks), 'right': None, 'distinct': _distinct(asks), 'expected': expect, 'asks': asks, 'judged_against': _judged_against(row)}
     if expect is None:
-        return {**out, 'outcome': 'no_expectation', 'answer': {k: asks[0][k] for k in ('status', 'number', 'reason', 'query_text')}, 'blocking': asks[0]['blocking']}
+        return {**out, 'outcome': 'no_expectation', 'answer': {**{k: asks[0][k] for k in ('status', 'number', 'reason', 'query_text')}, **_from_model(asks[0])}, 'blocking': asks[0]['blocking']}
     out['right'] = classes.count('right')
     otherwise = _reads_otherwise(row['basis'], asks)
     if otherwise:
@@ -698,8 +705,8 @@ def judge(conn, row: dict, asks: list[dict]) -> dict:
     if stale:   # read a version written before copies were measured: the expectation was never checked against measured data, so it goes back for a look
         return {**out, 'outcome': 'needs_look', 'moved': [{'kind': 'dataset', 'name': stale['dataset'], 'from': stale['version'], 'to': stale['version'], 'not_measured': True}]}
     if gate is not None:   # refused by the gate, not the way expected: what blocks it; never "differs"
-        return {**out, 'outcome': 'refused', 'reason': gate['reason'], 'blocking': gate['blocking']}
-    return {**out, 'outcome': 'no_answer', 'reason': none['reason']}
+        return {**out, 'outcome': 'refused', 'reason': gate['reason'], 'blocking': gate['blocking'], **_from_model(gate)}
+    return {**out, 'outcome': 'no_answer', 'reason': none['reason'], **_from_model(none)}
 
 
 def _prepare(conn, gateway, user: dict | None, payload: dict) -> tuple[list[dict], int]:
@@ -795,6 +802,8 @@ def _finish(conn, user: dict | None, run_id: int, calls: int, model, stopped, ju
     look goes back for a person (unless it was changed meanwhile)."""
     with transaction(conn):
         for qid, (row, result) in judged.items():
+            if model_text.ENABLED:   # tests only: a run's result is read again on the list (model_text.py)
+                model_text.check('record', 'needed_result', result)
             kept = conn.execute('INSERT INTO needed_result(run_id, question_id, question, outcome, result_json) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM needed_question WHERE id = ?)',
                                 (run_id, qid, row['question'], result['outcome'], json.dumps(result, ensure_ascii=False), qid)).rowcount
             if not kept:   # it went from the list while the run went

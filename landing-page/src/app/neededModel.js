@@ -80,8 +80,11 @@ function answerLines(answer, blocking, distinct) {
   if (answer?.number != null) return [t("needed.result.answer", { number: exactNumber(answer.number) }), ...(answer.query_text ? [answer.query_text] : [])];
   if (answer?.status === "answered" || answer?.status === "no_data") return [t("needed.result.answerNoNumber")];
   if (blocking?.length) return [t("needed.result.answerBlocked", { lines: blockingLines(blocking) })];
-  return [t("needed.result.answerRefused", { reason: answer?.reason ?? "" })];
+  return [t("needed.result.answerRefused", { reason: answer?.reason ?? "" }), ...fromModel(answer)];
 }
+
+/** The line after a reason that is the model's own words (the service marks it with reason_from_model); none when the reason is the service's. */
+const fromModel = (said) => (said?.reason_from_model === true && said.reason ? [t("needed.result.fromModel")] : []);
 
 /** What a question came back as in the last run, in lines a person reads under the outcome. */
 export function resultLines(result) {
@@ -90,9 +93,9 @@ export function resultLines(result) {
   if (result.outcome === "passes") lines = [rightText(result)];
   else if (result.outcome === "differs") lines = [rightText(result), gotText(result)];
   else if (result.outcome === "refused") {
-    lines = [result.blocking?.length ? t("needed.result.blocked", { lines: blockingLines(result.blocking) }) : t("needed.result.refused", { reason: result.reason ?? "" })];
+    lines = result.blocking?.length ? [t("needed.result.blocked", { lines: blockingLines(result.blocking) })] : [t("needed.result.refused", { reason: result.reason ?? "" }), ...fromModel(result)];
     if (result.expected?.kind === "refused" && result.expected.blocker) lines.push(t("needed.result.otherBlocker", { name: result.expected.blocker }));
-  } else if (result.outcome === "no_answer") lines = [t("needed.result.noAnswer", { reason: result.reason ?? "" })];
+  } else if (result.outcome === "no_answer") lines = [t("needed.result.noAnswer", { reason: result.reason ?? "" }), ...fromModel(result)];
   else if (result.outcome === "no_expectation") lines = answerLines(result.answer, result.blocking, result.distinct);
   else if (result.outcome === "needs_look") lines = [gotText(result), t("needed.result.moved", { moved: movedText(result.moved) })];
   else lines = [t("needed.result.notRun")];

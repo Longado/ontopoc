@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ontology_poc_generator import model_text
 from ontology_poc_generator.recognition import RecognitionError
 
 AGENTS = {
@@ -58,6 +59,8 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
             judgement = Judgement(json.loads(completion.content), completion.model, None)
         except ValueError:
             judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON')
+        if model_text.ENABLED:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
+            model_text.note(judgement.reply, system_prompt, request)
     log = getattr(gateway, 'log_call', None)
     if log:
         log({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label,

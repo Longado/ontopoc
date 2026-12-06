@@ -1588,7 +1588,11 @@ def type_log(conn, english_name: str, user: dict | None) -> list[dict]:
     views = [e for (e,) in conn.execute(f"SELECT element_id FROM element_state WHERE element_id LIKE 'objview:%' AND json_extract(content_json, '$.type') = ?{only_confirmed}", (english_name,))]
     actions = [] if user is not None and user['role'] == 'viewer' else [e for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objaction:%' AND json_extract(content_json, '$.type') = ?", (english_name,))]
     derived = [e for (e,) in conn.execute(f"SELECT element_id FROM element_state WHERE element_id LIKE 'derived:%' AND json_extract(content_json, '$.type') = ?{only_confirmed}", (english_name,))]
-    return log_entries(conn, [type_id(english_name), *(enum_id(english_name, p['column']) for p in detail['properties'] if p['meanings']), *views, *actions, *derived, f'dataset:{detail["dataset"]}'], user)
+    entries = log_entries(conn, [type_id(english_name), *(enum_id(english_name, p['column']) for p in detail['properties'] if p['meanings']), *views, *actions, *derived, f'dataset:{detail["dataset"]}'], user)
+    if restriction(conn, type_id(english_name), user) is None:
+        return entries
+    # a row rule limits this person: an import line says which version came in, not how many rows the whole file held (rows they may not see are in that count)
+    return [{**e, 'change': e['change'].split(':', 1)[0], 'text': e['text'].split(':', 1)[0]} if e['element'] == 'dataset' and e['change'].startswith('import v') else e for e in entries]
 
 
 def _action_line_readable(conn, element: str, after: dict, user: dict | None) -> bool:

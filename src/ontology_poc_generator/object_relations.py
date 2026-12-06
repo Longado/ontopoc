@@ -404,10 +404,15 @@ def relation_detail(conn, english_name: str, user: dict | None) -> dict:
         raise TypeRefused(tr('没有这个关系', 'There is no such relation'), 404)
     content = _content(row)
     result = check_relation(conn, content, record=False, user=user)
+    anchors = json.loads(row['anchors_json']) if row['anchors_json'] else None
+    if anchors and any(restriction(conn, type_id(content[e]), user) is not None for e in ('from', 'to')):
+        # a row rule limits this person: the numbers kept at confirmation count every row. They get the same check on the rows they may see (check_relation with
+        # user, above) while the data is the data it was confirmed on, and nothing once a dataset has moved since (those rows are not recounted).
+        same = not result['problems'] and result['datasets'] == anchors.get('datasets')
+        anchors = {**anchors, 'numbers': result['numbers']} if same else None
     if user is not None and user['role'] == 'viewer':   # a viewer reads the counts; the rows and keys behind them are data
         result = counts_only(result)
     names = _type_names(conn, content)
-    anchors = json.loads(row['anchors_json']) if row['anchors_json'] else None
     return {'id': content['english_name'], 'name': content['name'], 'description': content['description'], 'from': content['from'], 'to': content['to'],
             'from_name': names.get('from'), 'to_name': names.get('to'), 'cardinality': content['cardinality'], 'from_column': content['from_column'], 'to_column': content['to_column'],
             'check': result, 'lines': evidence_lines(result), 'anchored': anchors, **relation_view(conn, row, user)}

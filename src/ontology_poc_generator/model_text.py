@@ -1,0 +1,303 @@
+"""Check D-1, tests only: mark model text at the door, check it at the exit.
+
+The property: nothing the model wrote reaches a person or an agent unless code checked it, or it is shown as the
+model's. The door is `agent_harness.ask_model`, the one place a model reply is parsed. In test mode it notes every
+sentence the reply holds that was not already in what the model was sent. The exits — an HTTP JSON reply, an MCP tool
+result, a record a reader sees later — look for those sentences in what goes out, and raise when one turns up on a
+path that `ALLOWED` below does not name and in a dict that does not carry one of `LABELS`.
+
+Marking is by value, not by a `str` subclass: the product slices, strips, joins, formats and round-trips text through
+JSON and SQLite, and each of those drops a subclass silently, so a subclass check would pass by losing its marks.
+A reply's prose is cut into sentences (on 。！？；!?; a full stop before a space, and line breaks); a sentence with 6+ CJK
+characters, or 4+ words in 20+ characters, is noted. It is found again by any run of 12 characters holding 8+ CJK
+characters (a CJK sentence) or of 6 words (any other) taken from it; a sentence too short for a run is found whole, and
+only noted when it sits in a field that holds prose (PROSE_KEYS), so a short name the model proposes is not. All this after whitespace is collapsed on both sides: a reason the product
+re-joins, cuts or partly copies is still caught. What the model was sent is not noted, run by run. A mark comes off only
+when a person types the words (a free-text field of an HTTP request or MCP tool call, see TYPED), never when the product
+forwards them to the next model call.
+
+Check-only, behind guarded production hooks: on when ONTOPOC_MODEL_TEXT_CHECK is '1' (raise at the exit; tests/__init__.py
+sets it) or 'collect' (list leaks in LEAKS without raising, to survey a suite run), or after enable(). Any other value or
+none: `ENABLED` is False, every hook is one attribute read, nothing is noted and no output byte changes.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+
+_MODE = os.environ.get('ONTOPOC_MODEL_TEXT_CHECK')
+ENABLED = _MODE in ('1', 'collect')   # collect: note leaks in LEAKS without raising, to survey a suite run
+
+# A dict that carries one of these set to true says that the keys named (relative to that dict, matched in full) are the
+# model's, or quote the model: the page and the agent are told. A label clears only those keys, never the rest of the dict.
+LABELS = {
+    'reason_from_model': r'reason|steps\[\d+\]\.text',
+    'from_model': r'reason|text|ask|facts\[\d+\]|steps\[\d+\]\.text',
+    'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
+}
+
+# The free-text fields a person types (an HTTP request body, MCP tool arguments): words there are theirs from then on.
+TYPED = ('question', 'purpose', 'sentence', 'message', 'text', 'asked')
+
+# Where model text may go out as it is, each with its reason. One entry: (exit, path pattern, JSON key pattern, reason).
+# exit: 'http', 'mcp' or 'record'. path: a regex matched in full against the route (HTTP: 'GET /api/...' with the query
+# left off; MCP: the tool name; record: the table). key: a regex matched in full against the dotted JSON path of the
+# value that holds the sentence, list positions written as [0], [1]... Keep it short: each entry is a promise the page or the
+# agent is told this is the model's.
+_ASK = r'(POST /api/workspace/ask|GET /api/workspace/ask/\d+)'
+_EVAL = r'(result\.)?evaluation\.(asked\[\d+\]\.items|questions\.items|acceptance\.items)\[\d+\]\.(question|reasoning|note)'
+_KEPT = {   # an Ask answer's keys, as it goes out and as it is kept (record qa_question, under "answer.")
+    r'question': "the person's own question as they typed it: words that match an earlier model sentence are theirs",
+    r'reasoning|steps\[0\]\.text': "the model's reading of the question, shown as 'Understood as' / the first step, beside the model's name",
+    r'query_text': "code's own rendering of the query it compiled and ran: it repeats what the model wrote only after compile_query checked it",
+    r'written': "the query text the model wrote (writes: 'query'); it runs only after compile_query checks it, and the page shows code's query_text",
+    r'path|query\..*|steps\[\d+\]\.query\..*': "the model's structured query as code ran it; a lookup value in it is bound as data and shown as what was looked up",
+    r'definitions_used\[\d+\]\.basis': "the model's note on a view it applied, kept in its structured reply; the view itself is resolved against confirmed views",
+    r'documents\.quotes\[\d+\]\.(sentence\.)?quote': 'a quote code checked is verbatim in a confirmed passage',
+    r'draft\.(reason|object|key\..*|params\..*|values\..*|asked\..*|beside\[\d+\]\..*|submit\..*)':
+        "an action draft's fields are the model's proposal, shown as a draft: the person reads it in the form and submits it, or not",
+}
+ALLOWED: list[tuple[str, str, str, str]] = [
+    ('http', r'(POST|GET) /api/ontology/.*', r'(result\.)?ontology\..*',
+     "the draft ontology a build returns, and every run route that returns the run with it: the model's proposal, reviewed item by item before anyone confirms it"),
+    ('http', r'GET /api/ontology/runs/[^/]+', r'ontology\..*',
+     "a saved run reopened: the same draft ontology its build returned, still the model's proposal until confirmed item by item"),
+    ('http', r'(POST|GET) /api/ontology/.*', _EVAL,
+     "the questions the model wrote for the evaluation round and its reading of each, listed as the model's round"),
+    ('mcp', r'ask_question|confirm_derived|fix_question|list_questions',
+     r'((asked\[\d+\]\.)?items|acceptance\.items|model_round|asked)\[\d+\]\.(question|reasoning)',
+     "the same evaluation questions and readings, given to the agent as the model's round"),
+    ('http', r'(GET|POST) /api/ontology/(runs/[^/]+/open-items|card)', r'(items|answered)\[\d+\]\.(ask|answer\.asked|facts\[\d+\])',
+     'an open item about a gap the model named says so in its own words ("模型指出…") and carries from_model'),
+    ('http', r'(GET|POST) /api/ontology/(runs/[^/]+/open-items|code-meanings/draft)', r'items\[\d+\]\.column\.values\[\d+\]\.recommendation\.(basis|description|label)',
+     "a code meaning's recommendation is the model's draft; a person confirms each code"),
+    *[('http', _ASK, key, reason) for key, reason in _KEPT.items()],
+    *[('record', 'qa_question', rf'(answer\.)?({key})', reason) for key, reason in _KEPT.items()],
+    *[('mcp', 'ask', key, reason) for key, reason in _KEPT.items()],   # the MCP ask tool gives the agent the same answer, leaner
+    ('record', 'assistant_turn', r'card\..*',
+     "a kept builder-mode turn's card is the AI panel's card as the page showed it, labelled as the assistant's, and shown again so"),
+    ('http', r'GET /api/workspace/notices', r'notices\[\d+\]\.text',
+     "the same approval notices read back (a notice about a definition sent back is code's words, checked when it is written)"),
+    ('record', 'notice/approved', r'text',
+     "an approval notice quotes the values one person submitted and another approved, after check_submit checked them"),
+    ('http', r'GET /api/workspace/documents/.+', r'passages\[\d+\]\.text',
+     "a document's own words: a model quote that matches one is the document's text"),
+    ('http', r'POST /api/workspace/pipelines/ai/draft', r'(raw\.)?(steps\[\d+\]\.summary|basis)',
+     "a pipeline draft in the AI panel and its basis, shown as the AI's draft; applying it is the person's step"),
+    ('http', r'POST /api/workspace/pipelines/ai/explain', r'text',
+     "the explanation goes out with its label: written by AI, the step settings rule"),
+    ('http', r'POST /api/workspace/types/suggest|GET /api/workspace/tasks', r'(proposed|tasks\[\d+\]\.proposed)\[\d+\]\.basis',
+     "object type suggestions are drafts shown as the model's; applied only with a draft receipt"),
+]
+
+
+# Known findings (tests only): a test marked with tests.known_leak names one, and while it runs a leak that matches is
+# counted, not raised, so the rest of the test still checks what it checks. Each entry says which kind it is: a defect
+# on main, or a gap against the D-1 rule that is deliberate today. Neither is an allowance; each wants fixing. None is
+# open: D1 (a reason that is the model's reading), D2 (an action draft that quotes the model) and D3 (an empty lookup
+# that quotes the model's key) are labelled (reason_from_model, quotes_model) on every surface the checks reach.
+DEFECTS: dict[str, tuple[str, str, str, str]] = {}   # id: (exit, path, key, what it is), all three matched in full
+TOLERATED: list[str] = []   # the defect ids of the test now running
+TOLERATED_SEEN: list[str] = []
+
+
+def enable(mode: str = '1') -> None:
+    """Turn the check on after import (the tests do, whatever imported the product first). '1' raises; 'collect' lists."""
+    global _MODE, ENABLED
+    _MODE, ENABLED = mode, mode in ('1', 'collect')
+
+
+class ModelTextLeak(AssertionError):
+    """Model text reached an exit that has not said it may show it."""
+
+
+_lock = threading.Lock()
+_whole: dict[str, str] = {}    # a short noted sentence -> itself
+_runs: dict[str, str] = {}     # a 12-character or 6-word run of a longer one -> the sentence
+SEEN_ALLOWED: list[tuple[str, str, str]] = []   # (exit, where, key) of each hit an allowance or a label let through: the tests read it
+LEAKS: list[str] = []   # every leak raised, so a test harness can fail a test whose leak a broad except swallowed
+
+_CJK = re.compile(r'[㐀-鿿]')
+_REFERENCE = re.compile(r'[A-Za-z0-9_㐀-鿿-]{1,12}(?:[.=:][A-Za-z0-9_㐀-鿿-]{1,12})+')   # 订单.状态码=已取消: a name code resolves
+_SPLIT = re.compile(r'[。！？；!?;\n]+|\.(?=\s|$)')
+CHARS, WORDS = 12, 6
+
+
+def _flat(text: str) -> str:
+    return ' '.join(text.split())
+
+
+def _prose(piece: str) -> bool:
+    """A sentence, not a label: a dotted name or a short code the model echoes or proposes is checked by the feature's own code."""
+    if not piece or _REFERENCE.fullmatch(piece):
+        return False
+    return len(_CJK.findall(piece)) >= 6 or (len(piece) >= 20 and len(piece.split()) >= 4)
+
+
+def _cjk(piece: str) -> bool:
+    return len(_CJK.findall(piece)) >= 6
+
+
+def _windows(text: str, cjk: bool):
+    if cjk:
+        for i in range(len(text) - CHARS + 1):
+            yield text[i:i + CHARS]
+    else:
+        words = text.split(' ')
+        for i in range(len(words) - WORDS + 1):
+            yield ' '.join(words[i:i + WORDS])
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
+
+
+# Reply fields that hold prose by their contract: a short sentence there is followed; elsewhere (name, field, as, id...)
+# only a sentence long enough for a run is.
+PROSE_KEYS = frozenset({'reasoning', 'reason', 'basis', 'summary', 'text', 'meaning', 'definition', 'description', 'explanation',
+                        'note', 'said', 'why', 'question', 'questions', 'answer', 'ask', 'facts', 'data_gaps', 'gaps', 'open'})
+
+
+def _keyed(value, key=None):
+    """(the key a string sits under, the string); a string in a list sits under the list's key."""
+    if isinstance(value, str):
+        yield key, value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _keyed(v, k)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _keyed(v, key)
+
+
+def sentences(text: str) -> list[str]:
+    return [p for p in (_flat(x) for x in _SPLIT.split(text)) if _prose(p)]
+
+
+def note(reply, *sent) -> None:
+    """At the door: remember the sentences of a parsed reply, less what the model was sent (a run it was given is not the model's)."""
+    given = _flat('\n'.join(_strings(list(sent))))
+    whole, runs = {}, {}
+    for key, text in _keyed(reply):
+        for piece in sentences(text):
+            cjk = _cjk(piece)
+            mine = [run for run in _windows(piece, cjk) if not cjk or len(_CJK.findall(run)) >= 8]   # a CJK run is CJK prose, not code around it
+            if not mine:   # shorter than a run: found only whole, and only from a field that holds prose (a short name is the feature's to check)
+                if key in PROSE_KEYS and piece not in given:
+                    whole[piece] = piece
+                continue
+            runs.update((run, piece) for run in mine if run not in given)
+    with _lock:
+        _whole.update(whole)
+        _runs.update(runs)
+
+
+def typed(payload) -> None:
+    """At an entry: words a person typed in a free-text field are theirs, even where the model wrote the same."""
+    texts = []
+    def walk(value, key=None):
+        if isinstance(value, str):
+            if key in TYPED:
+                texts.append(_flat(value))
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, k)
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                walk(v, key)
+    walk(payload)
+    if not texts:
+        return
+    with _lock:
+        for text in texts:
+            for piece in [w for w in _whole if w in text]:
+                del _whole[piece]
+            for cjk in (True, False):
+                for run in _windows(text, cjk):
+                    _runs.pop(run, None)
+
+
+def reset(to=None) -> None:
+    with _lock:
+        _whole.clear()
+        _runs.clear()
+        if to:
+            _whole.update(to[0])
+            _runs.update(to[1])
+
+
+def noted() -> tuple:
+    with _lock:
+        return dict(_whole), dict(_runs)
+
+
+def _found(text: str, whole: dict, runs: dict) -> str | None:
+    """The noted sentence `text` holds, whole or by a run of it; None if none."""
+    flat = _flat(text)
+    for piece in whole:
+        if piece in flat:
+            return piece
+    if runs:
+        for cjk in (True, False):
+            for run in _windows(flat, cjk):
+                if run in runs:
+                    return runs[run]
+    return None
+
+
+def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
+    """(dotted key, sentence, labelled) for each string that holds a noted sentence. `labels`: (prefix, pattern) of the
+    labelled dicts above, each clearing only the keys its pattern names below it."""
+    if isinstance(value, str):
+        found = _found(value, whole, runs)
+        if found is not None:
+            key = path or '.'
+            yield key, found, any(key.startswith(prefix) and re.fullmatch(pattern, key[len(prefix):]) for prefix, pattern in labels)
+    elif isinstance(value, dict):
+        here = f'{path}.' if path else ''
+        mine = labels + tuple((here, LABELS[k]) for k in LABELS if value.get(k) is True)
+        for k, v in value.items():
+            yield from _hits(v, whole, runs, f'{here}{k}', mine)
+    elif isinstance(value, (list, tuple)):
+        for i, v in enumerate(value):
+            yield from _hits(v, whole, runs, f'{path}[{i}]', labels)
+
+
+def allowed(exit: str, where: str, key: str) -> bool:
+    return any(e == exit and re.fullmatch(p, where) and re.fullmatch(k, key) for e, p, k, _ in ALLOWED)
+
+
+def check(exit: str, where: str, payload) -> None:
+    """At an exit: raise when a noted sentence is in `payload` on a key neither `ALLOWED` nor a label in it names."""
+    with _lock:
+        whole, runs = dict(_whole), dict(_runs)
+    if not whole and not runs:
+        return
+    if isinstance(payload, (bytes, bytearray)):
+        payload = payload.decode('utf-8', 'replace')
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            pass
+    for key, sentence, labelled in _hits(payload, whole, runs):
+        if labelled or allowed(exit, where, key):
+            SEEN_ALLOWED.append((exit, where, key))
+            continue
+        known = [d for d in TOLERATED if re.fullmatch(DEFECTS[d][0], exit) and re.fullmatch(DEFECTS[d][1], where) and re.fullmatch(DEFECTS[d][2], key)]
+        if known:
+            TOLERATED_SEEN.extend(known)
+            continue
+        message = f'model text at {exit} {where} key {key}: {sentence[:120]!r}'
+        LEAKS.append(message)
+        if _MODE == '1':
+            raise ModelTextLeak(message)
