@@ -1,14 +1,13 @@
 """Check D-1 meets real model text at each exit: the model's words come in at the door (agent_harness.ask_model, through a
 fake model) and go out through the product's own routes, so that the Ask reply, the kept answer, the MCP ask tool, a run
-of the team's question list, a kept assistant turn and an approval notice each see them. Where the product shows them
-unlabelled today, the test carries the finding's known_leak mark (model_text.DEFECTS)."""
+of the team's question list, a kept assistant turn and an approval notice each see them. Where the product shows them it
+labels them, and the tests say where."""
 import json
 import unittest
 from http.client import HTTPException
 
 import tests  # noqa: F401  the package turns the check on (tests/__init__.py), also when this file runs alone
 from ontology_poc_generator import ask_budget, mcp_server, model_text
-from tests import known_leak
 from tests.test_action_drafts_main import Model, Workspace, draft
 from tests.test_needed_questions import REFUSED, ByQuestion, NeededCase
 from tests.test_pipeline_assist import Assistant, DRAFT_SPEC, PIPELINES, SENTENCE, AssistantTests
@@ -55,7 +54,6 @@ class AskReach(SigningTestCase):
             lean = mcp_server.ask(Session(body), {'question': '每周有多少订单？'})   # the MCP ask tool, checked at its boundary
             self.assertEqual(lean['reason'], body['reason'])
 
-    @known_leak('D2')
     def test_an_accepted_draft_reaches_the_mcp_ask_tool_and_its_approval_reaches_a_notice(self):
         limits = (ask_budget.PERSON_LIMIT, ask_budget.TOKEN_LIMIT)
         ask_budget.PERSON_LIMIT = ask_budget.TOKEN_LIMIT = 10000
@@ -70,8 +68,11 @@ class AskReach(SigningTestCase):
                 model.replies = [draft('新建订单', {'订单号': LONG_KEY}, {'金额': '1200', '状态码': '1', '客户编号': 'KH001'}, '电话下单')]
                 status, body = ann.post('/api/workspace/ask', {'question': '新建一张补单，金额 1200，客户 KH001'})
                 self.assertEqual((status, body['status']), (200, 'draft'), body)
-                self.assertIn(LONG_KEY, json.dumps(body['steps'], ensure_ascii=False))   # the Result step says the key the model wrote (D2)
-                mcp_server.ask(Session(body), {'question': '新建一张补单，金额 1200，客户 KH001'})
+                self.assertIn(LONG_KEY, json.dumps(body['steps'], ensure_ascii=False))   # the Result step says the key the model wrote
+                self.assertIs(body['quotes_model'], True)   # and says that it quotes the model: on the answer and on the step whose sentence quotes it
+                self.assertEqual([s.get('quotes_model') for s in body['steps']], [None, None, True])
+                self.assertIs(ann.get(f'/api/workspace/ask/{body["id"]}')[1]['quotes_model'], True)   # kept and reopened so
+                self.assertIs(mcp_server.ask(Session(body), {'question': '新建一张补单，金额 1200，客户 KH001'})['quotes_model'], True)
                 self.assertTrue(seen('mcp', 'ask', 'draft.'), model_text.SEEN_ALLOWED)   # the draft's own fields, allowed as the model's proposal
                 status, made = ann.post('/api/workspace/actions/submit', body['draft']['submit'])
                 self.assertEqual(status, 200, made)
