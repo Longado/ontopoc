@@ -20,7 +20,7 @@ from ontology_poc_generator.workspace_store import open_workspace
 
 def moved_by_upload(db_path, parts: list, who: str | None, user: dict | None) -> dict:
     """{'moved': [{'element', 'kind', 'title', 'reason'}], 'datasets': [names the upload writes], 'boards': the board cards it moves (change_preview.impact's
-    answer, "now" being before the upload)}: the definitions this person may see that the upload sends back. Raises what the upload itself raises when it would be
+    answer, "now" being before the upload), 'read_changes': {dataset: what reading the file changed of what it wrote (company_sources.read_changes)}}: the definitions this person may see that the upload sends back. Raises what the upload itself raises when it would be
     refused (UploadRefused, ValueError)."""
     with copy_slot(db_path), tempfile.TemporaryDirectory() as tmp:   # one copy of the workspace at a time
         copy = Path(tmp) / 'workspace.sqlite'
@@ -42,4 +42,5 @@ def moved_by_upload(db_path, parts: list, who: str | None, user: dict | None) ->
                     moved.append({'element': element_id, 'kind': item['kind'], 'title': item['title'], 'reason': item['reason'] or item['stale_word'] or item['reason_hidden']})
         finally:
             conn.close()
-    return {'moved': moved, 'datasets': [w['name'] for w in written if w['created_version']], 'boards': boards}
+    return {'moved': moved, 'datasets': [w['name'] for w in written if w['created_version']], 'boards': boards,
+            'read_changes': {w['name']: w['read_changes'] for w in written if w.get('read_changes')}}
