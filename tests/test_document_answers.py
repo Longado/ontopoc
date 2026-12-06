@@ -370,7 +370,12 @@ class Waiting(DocumentCase):
         self.assertNotIn(said, result['answer']['reason'])
         self.assertNotIn('reason_from_model', result['answer'])
         refusal = {'kind': 'document_unconfirmed', 'reason': said, 'reason_from_model': True}
-        self.assertEqual((result['answer']['refusal'], result['asks'][0]['refusal']), (refusal, refusal))
+        conn = sqlite3.connect(self.demo.folder / 'workspace.sqlite')
+        try:
+            [(stored,)] = conn.execute('SELECT result_json FROM needed_result').fetchall()
+        finally:
+            conn.close()
+        self.assertEqual((result['answer']['refusal'], json.loads(stored)['asks'][0]['refusal']), (refusal, refusal))   # shown, and kept with the run
 
     def test_a_data_question_is_not_held_up_by_a_document_that_waits(self):
         self.put(confirm=False)
