@@ -9,7 +9,6 @@ from tests import test_workspace_store as planted
 from tests.test_object_relations import CUSTOMER, RELATION, customers_mended
 from tests.test_object_types import COMMIT, LATEST_COMMIT, LATEST_STOCK, MEANINGS, ORDER, STOCK, TABLES, VALID, shifted_orders_csv
 from tests.test_two_person import SigningTestCase
-from tests import known_leak
 
 ORDERS = planted.planted_bundle()['sources']['订单']['records']
 CANCELLED = sum(1 for r in ORDERS if r['状态码'] == '2')
@@ -490,7 +489,6 @@ class QuestionTests(SigningTestCase):
             self.assertEqual(viewer_body['answer']['relation_gap'].get('keys'), None)   # a viewer reads the count, not which customers
             self.assertEqual(viewer_body['answer']['total'], 3)
 
-    @known_leak('D1')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_a_confirmed_relation_a_query_cannot_walk_is_named_with_why_when_a_question_needs_it(self):
         gap = {'reasoning': '要按客户分组，但订单和客户之间没有关系', 'query': None, 'missing': 'ontology', 'definitions_used': []}
         model = AskModel(gap)

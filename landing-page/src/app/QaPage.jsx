@@ -11,7 +11,7 @@ import { MeaningsCard, NoModel, PlanCard, ProposalCard } from "./AssistantCards.
 import { filterByMode, filterModes, pastTurn, railItems, scopeOf } from "./assistantHistoryModel.js";
 import { PastTurn, modeLabel } from "./PastTurn.jsx";
 import { timeText } from "./format.js";
-import { answerView, besideView, criteriaLine, dataAsOf, definitionHref, historyView, namedLines, isAnswer, isThenAnswer, objectsView, paramsIn, queryExample, queryParams, queryRecord, rangeNotes, readText, refusalBranch, staleHeading, staleLines, standingText, timeWarning, todayNote } from "./qaModel.js";
+import { answerView, besideView, criteriaLine, dataAsOf, definitionHref, historyView, namedLines, isAnswer, isThenAnswer, objectsView, paramsIn, queryExample, queryParams, queryRecord, rangeNotes, readText, reasonSource, refusalBranch, staleHeading, staleLines, standingText, stepSource, timeWarning, todayNote } from "./qaModel.js";
 import { groupByDay, isThinking, newTurn, savedTurn, sendsOn, settle, suggestions, threadTitle } from "./chatModel.js";
 import { ObjectGraph } from "./ObjectGraph.jsx";
 import { RunAction } from "./TypeActions.jsx";
@@ -61,6 +61,7 @@ function Refusal({ record, mayBuild }) {
       {r?.kind === "not_in_scope" && (
         <>
           {r.left_out?.some((d) => d.kind === "relation" && d.state === "confirmed") && <p>{t("ask.refusal.relationLeftOut")}</p>}
+          {reasonSource(record) && <p className="muted small">{reasonSource(record)}</p>}
           <p className={r.left_out?.some((d) => d.kind === "relation" && d.state === "confirmed") ? "muted reason-text" : "reason-text"}>{record.reason}</p>
           <p className="muted">{t("ask.refusal.inScope", { list: r.in_scope.length ? r.in_scope.join(t("ask.sep")) : t("ask.refusal.noTypes") })}</p>
           {r.left_out?.length > 0 && (
@@ -79,6 +80,7 @@ function Refusal({ record, mayBuild }) {
           </ul>
         </>
       )}
+      {branch.kind === "reason" && reasonSource(record) && <p className="muted small">{reasonSource(record)}</p>}
       {branch.kind === "reason" && <p className="reason-text">{branch.text}</p>}
     </div>
   );
@@ -259,7 +261,7 @@ export function Basis({ record, onEdit }) {
           <ol>
             {record.steps.map((s, i) => (
               <li key={i} className={s.failed ? "warn" : ""}>
-                <strong>{s.name}</strong> {s.text}
+                <strong>{s.name}</strong> {s.text}{stepSource(s) && <span className="muted small"> {stepSource(s)}</span>}
                 {s.query && <code>{JSON.stringify(s.query)}</code>}
               </li>
             ))}

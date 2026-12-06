@@ -19,7 +19,6 @@ from tests import test_which_ones_main as which
 from tests.test_demo_mode import a_guest
 from tests.test_demo_view_waits import Seeded
 from tests.test_doc_answers_main import CONTRACT
-from tests import known_leak
 
 RULES = '''# 质量管理制度
 
@@ -701,7 +700,6 @@ class Round5(DocumentCase):
     def no_mark(self, who, body):
         Round4.no_mark(self, who, body)
 
-    @known_leak('D1')   # model_text.DEFECTS: a defect on main this check finds; the rest of the test still runs
     def test_a_query_the_engine_cannot_run_shows_no_sentence_of_the_models_once_it_was_given_passages(self):
         self.put()
         for reply in ({'reasoning': MARK, 'query': 'SELECT ZZMARK'}, {'reasoning': MARK, 'query': {'start': 'MARKtype', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}}):

@@ -683,7 +683,8 @@ def _steps(item: dict, types: list[dict], relations: list[str]) -> list[dict]:
     checks = item.get('understood') or []
     if checks:
         steps.append({'name': tr('核对定义', 'Check definitions'), 'text': tr('；', '; ').join(f'{c["definition"]}{tr("：", ": ")}{c["how"]}' for c in checks)})
-    steps.append({'name': tr('结果', 'Result'), 'text': item.get('reason') or (tr('没有满足条件的数据', 'No data matches') if item['status'] == 'no_data' else tr('算出了结果', 'Worked out the result')), 'failed': failed})
+    steps.append({'name': tr('结果', 'Result'), 'text': item.get('reason') or (tr('没有满足条件的数据', 'No data matches') if item['status'] == 'no_data' else tr('算出了结果', 'Worked out the result')), 'failed': failed,
+                  **({'from_model': True} if item.get('reason') and item.get('reason_from_model') and item.get('reasoning') else {})})   # the reason is the model's reading: the step says so
     return steps
 
 
@@ -1021,7 +1022,9 @@ def _finish(conn, user: dict | None, sc: dict, parts: dict, item: dict, applied:
     read, walked, fields = _reads(sc, parts, query, item.get('definitions_used') or [], spec) if item['status'] in ('answered', 'no_data') else ([], [], set())
     shown = _shown_fields(sc, parts, query, item) if query and item['status'] in ('answered', 'no_data') else set()   # a code column a list shows by its meanings stands on them
     lines, types, datasets = _used_definitions(conn, sc, parts, read, walked, fields | shown, applied if item['status'] in ('answered', 'no_data') else [])
-    result = {key: item[key] for key in ('status', 'answer', 'path', 'reason', 'reasoning', 'query', 'evidence', 'understood', 'unmet', 'definitions_used', 'today') if key in item}
+    result = {key: item[key] for key in ('status', 'answer', 'path', 'reason', 'reason_from_model', 'reasoning', 'query', 'evidence', 'understood', 'unmet', 'definitions_used', 'today') if key in item}
+    if not (item.get('reason_from_model') and item.get('reasoning')):   # labelled only when the model's words are in the reason: with no reasoning the reason is the service's sentence
+        result.pop('reason_from_model', None)
     if item.get('fan'):   # a figure a join copied, or a version whose copies were never measured: its own kind of refusal
         result['refusal'] = {'kind': item['fan'], **(item.get('fan_detail') or {})}
     elif item['status'] in ('ontology_gap', 'query_limit') and not item.get('from_relation_check'):
@@ -1344,7 +1347,8 @@ def _answered_in_text(conn, gateway, user: dict | None, question: str, sc: dict)
             if found:
                 return {**_finish(conn, user, sc, parts, {**found, 'reasoning': reasoning}, [], reply['unmatched_relation']), **said}
         status = 'query_limit' if reply.get('missing') == 'query_language' else 'ontology_gap'
-        item = {'status': status, 'reason': reasoning or tr('模型认为写不成一条查询', 'The model could not write a query for this'), 'reasoning': reasoning}
+        item = {'status': status, 'reason': reasoning or tr('模型认为写不成一条查询', 'The model could not write a query for this'), 'reasoning': reasoning,
+                **({'reason_from_model': True} if reasoning else {})}   # the model's own words as the reason: labelled, as the evaluation path labels them
         return {**_finish(conn, user, sc, parts, item, []), **said}
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}   # the views this person may see: a name the model made up is left out, not held against the query
     if is_graph(text):   # a question is answered with a number; a graph is for 写查询

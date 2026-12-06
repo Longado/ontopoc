@@ -97,6 +97,8 @@ export default {
   "refusal.title": "No answer",
   "refusal.unsettled": "The definitions this question uses are not usable yet, so it was not answered from older ones.",
   "refusal.relationLeftOut": "A confirmed relation exists that Ask could not use (reason below). The model cannot see it, so the answer below says there is no relation.",
+  "refusal.fromModel": "The reason below is the model's reading of the question. Code has not checked it.",
+  "refusal.stepFromModel": "(the model's reading, not checked by code)",
   "refusal.inScope": "You can ask about {list}; what this question needs is not among them.",
   "refusal.noTypes": "(no confirmed object types yet)",
   "refusal.leftOut": "These are not in scope yet:",

@@ -506,7 +506,7 @@ def _query_not_run(result: dict) -> dict:
     that names what the query named; the service's plain sentence for the case instead."""
     plain = (tr('现在的查询写法还表达不了这个问题。', 'The query format cannot express this question yet.') if result.get('status') == 'query_limit'
              else tr('已确认的对象类型、关系和属性回答不了这个问题。', 'The confirmed object types, relations and properties cannot answer this question.'))
-    out = {k: v for k, v in result.items() if k not in ('path', 'evidence', 'understood', 'unmet', 'definitions_used')}
+    out = {k: v for k, v in result.items() if k not in ('path', 'evidence', 'understood', 'unmet', 'definitions_used', 'reason_from_model')}
     out.update(reason=plain, query=None, **({'reasoning': ''} if 'reasoning' in result else {}),
                steps=[{'name': tr('理解问题', 'Understand the question'), 'text': _unused()}, {'name': tr('结果', 'Result'), 'text': plain, 'failed': True}])
     if isinstance(out.get('refusal'), dict) and out['refusal'].get('kind') == 'definition_unmet':
@@ -527,7 +527,7 @@ def _model_free(item: dict, result: dict, said: str | None) -> dict:
         reason = said if said is not None else (_for_reader('', status) or tr('模型认为本体表达不了这个问题', 'The model thinks the ontology cannot express this question'))
     else:
         reason = result.get('reason') if said is None else said + ('\n' + result['reason'] if result.get('reason') else '')
-    out = {**result, 'reason': reason}
+    out = {k: v for k, v in {**result, 'reason': reason}.items() if k != 'reason_from_model'}   # the reason is the service's now
     if 'reasoning' in out:
         out['reasoning'] = ''
     out['steps'] = [{'name': tr('理解问题', 'Understand the question'), 'text': said or tr('模型没有写理解', 'The model gave no reading of the question')},
@@ -571,6 +571,7 @@ def _waiting_refusal(conn, user: dict | None, result: dict, rows: list[dict], se
     elif result.get('reason'):   # what main says of the reply too (no query came back, or the model's reason): nothing of it is lost
         reason += '\n' + result['reason']
     return {**_refused(result, reason, {'kind': 'document_unconfirmed', 'documents': lines}, tr('核对文档', 'Check documents')),
+            **({'reason_from_model': True} if not sent and result.get('reason') and result.get('reason_from_model') else {}),   # its last line is the model's
             'steps': [{'name': tr('核对文档', 'Check documents'), 'text': tr('匹配的文档还没有确认，没有用它', 'The matching documents are not confirmed, so they were not used'), 'failed': True}]}
 
 

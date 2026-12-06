@@ -73,10 +73,6 @@ ALLOWED: list[tuple[str, str, str, str]] = [
 # is counted, not raised, so the rest of the test still checks what it checks. Each is a real defect, not an allowance.
 _ASKED = rf'{_ASK}|qa_question'
 DEFECTS: dict[str, tuple[str, str, str, str]] = {   # id: (exit, path, key, what is wrong), all three matched in full
-    'D1': (r'http|record', _ASKED, r'(answer\.)?(reason|steps\[\d+\]\.text)',
-           "Ask: a question the query cannot say (query_limit, ontology_gap) is refused with the model's own reasoning as the "
-           "reason and as the Result step, with no reason_from_model; the page shows it as the refusal's reason and the MCP "
-           "ask tool passes it on, whose instructions say a reason without reason_from_model is code's"),
     'D2': (r'http|record', _ASKED, r'(answer\.)?(reason|refusal\.(said|action)|steps\[\d+\]\.text)',
            "Ask, no passage sent: a refused action draft (and a lookup that finds nothing) quotes the action name, type, key "
            "or value the model wrote inside the service's own sentence, unlabelled; with passages sent this is sealed"),

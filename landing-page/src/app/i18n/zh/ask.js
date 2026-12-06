@@ -97,6 +97,8 @@ export default {
   "refusal.title": "没有回答",
   "refusal.unsettled": "问题用到的定义还不能用，没有照旧的定义回答。",
   "refusal.relationLeftOut": "有已确认的关系问答用不上（原因在下面），模型看不到它，所以下面说“没有关系”。",
+  "refusal.fromModel": "下面的原因是模型对问题的理解，代码没有核对过。",
+  "refusal.stepFromModel": "（模型的理解，代码没有核对过）",
   "refusal.inScope": "你能问的是 {list}，回答它需要的东西不在里面。",
   "refusal.noTypes": "（还没有已确认的对象类型）",
   "refusal.leftOut": "这些还不在范围里：",
