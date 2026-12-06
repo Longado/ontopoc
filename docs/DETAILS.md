@@ -18,7 +18,7 @@
 
 **Extract a part.** A pipeline's transform step can split a text column on a separator and put one part into a new column: the value "size=XL" split on "=", part 1, gives "size", and a relation from the new column to a type that lists the allowed names then says, in its check, how many rows did not connect. The separator is 1 to 10 characters, found exactly as written and never read as a pattern (as with replace text: a pattern a person writes never runs); the part is 1 to 100, or the last. A row without the separator gets an empty value, never a guess, and so does a row with fewer parts than asked. The trial run, the preview and the run each say how many (for example: 37 of 100 rows had no "="), and the step editor lists the first 10 of those rows. The new column is text, carries the marks of the column it came from (not sent to the model, written by the model, repeated by a join) and says which column and separator it came from; it is not the source column itself, so that column's confirmed code meanings do not pass to it. Limits: text columns only; one part per operator (add one operator per part); no trimming (follow it with Clean text when needed); once written to a dataset, the dataset page records which pipeline wrote the column, not which column it came from.
 
-It does not do heavy orchestration, large data, live queries against your database, or a wide choice of charts. Actions (approved writes to data) and the AI steps inside pipelines are still there but off the main path. The earlier run-based screen is at `legacy.html` (last line below).
+It does not do heavy orchestration, large data, live queries against your database, or a wide choice of charts. Actions (approved writes to data) and the AI steps inside pipelines are still there but off the main path. The earlier run-based screen is at `legacy.html`; see [LEGACY_SCREEN.md](LEGACY_SCREEN.md).
 
 ## Privacy
 
@@ -51,6 +51,15 @@ The admin adds other people on the Users page. After changing backend code, rest
 Model: `DEEPSEEK_API_KEY` goes to DeepSeek's own API. With only `OPENROUTER_API_KEY` it goes to OpenRouter, `deepseek/deepseek-v4.1-flash` by default. `EIP_MODEL_API_BASE` and `EIP_MODEL_NAME` name another OpenAI-compatible endpoint and model.
 
 The AI tool access page shows a JSON block for Claude Desktop, Cursor and other MCP clients, with the service address filled in; add `"ONTOPOC_TOOLSET": "read"` to its `env`. The full list is in [docs/MCP.md](MCP.md). The page also offers a skill pack (zip): a snapshot of the confirmed definitions that does not refuse when the data changes later, so prefer MCP.
+
+**Tokens and tool sets.** A read-only token alone gives an agent the six read-only tools, with or without `ONTOPOC_TOOLSET=read`. A token with the scope "all" is the default for a token a person makes on their own account page; used without `ONTOPOC_TOOLSET=read`, it also exposes the earlier screen's 34 run tools, which can upload files, build and confirm there. So set it. What `definition_standing` returns is also at `GET /api/workspace/agent/standing`, with a CSV download (`?format=csv`).
+
+**More checks and a trial run.**
+
+```bash
+PYTHONPATH=src:. python3 scripts/real_model_check.py --out /tmp/check   # real model against SQL (needs a model key; fails only on a wrong number)
+PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --data-dir /tmp/ontopoc-trial   # a trial run in another data folder
+```
 
 **Claude Code plugin.** The repository is also a Claude Code plugin (`claude plugin marketplace add Longado/ontopoc`, then `claude plugin install ontopoc@ontopoc`). Its two commands, `/ontopoc:ontopoc-build` and `/ontopoc:ontopoc-review`, still work on the earlier run-based screen, not on the team app's gate; see [docs/LEGACY_SCREEN.md](LEGACY_SCREEN.md).
 

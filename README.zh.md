@@ -97,7 +97,7 @@ python3 -m pip install -e '.[sources]'   # 系统 Python 不允许时，先 pyth
 # 第一次：建管理员（问账号和密码，密码至少 12 个字符）
 PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin
 
-# 终端 1：服务（端口 8767；--data-dir 可换数据目录）
+# 终端 1：服务（端口 8767，数据在 output/ontology-runs/；--data-dir 可换数据目录）
 export OPENROUTER_API_KEY=你的key          # 或 DEEPSEEK_API_KEY；可选
 PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178
 
@@ -157,7 +157,7 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 
 **用 OWL 或 RDF 吗？** 内部不用。已确认的定义可以下载成 Turtle 文件，见 [docs/STANDARDS.zh.md](docs/STANDARDS.zh.md)。
 
-**团队里只有一位建设者怎么办？** 两人确认的规则会自动放开，日志里写明。
+**团队里只有一位建设者怎么办？** 这时他可以确认自己提出的定义，日志里会标明每一次这样的确认。
 
 更多问题见 [docs/FAQ.zh.md](docs/FAQ.zh.md)。
 
@@ -171,7 +171,7 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 | [docs/MCP.zh.md](docs/MCP.zh.md) | MCP 工具 |
 | [docs/QUERY.zh.md](docs/QUERY.zh.md) | OntoPoc Query |
 | [docs/pilot/README.md](docs/pilot/README.md) | 两周试点包（英文） |
-| [docs/LEGACY_SCREEN.zh.md](docs/LEGACY_SCREEN.zh.md) | 早期按运行建模的界面（`legacy.html`）和 Claude Code 插件命令 |
+| [docs/LEGACY_SCREEN.zh.md](docs/LEGACY_SCREEN.zh.md) | 早期按运行建模的界面（`legacy.html`）；操作它的 Claude Code 插件见 [DETAILS](docs/DETAILS.zh.md#安装补充) |
 
 ## 开发
 

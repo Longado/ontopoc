@@ -18,7 +18,7 @@
 
 **拆分取段。** 管道的转换步骤里可以把一列文本按分隔符拆开，取其中一段放进新列：例如“size=XL”按“=”取第 1 段，得到“size”，再在新列上建一条到“允许的名称”类型的关系，关系的检查会说有多少行没连上。分隔符 1 到 10 个字，按原样的文字找，不当正则（和“替换文字”一样：一个人写的模式不会被运行）；取第 1 到 100 段，或最后一段。没有分隔符的行，新列是空的，不猜；拆出来段数不够的行也是空的。试运行、预览和运行都写明多少行（“100 行里有 37 行没有‘=’”），步骤编辑里列出其中前 10 行。新列是文本，带着来源列的标记（不发给模型、模型写的、被连接重复了），也写明从哪一列按什么拆来；它不算来源列本身，所以来源列确认过的代码含义不会跟过去。限制：只用在文本列上；一次取一段（要几段就加几个操作）；不去空格（需要时后面接“文本清理”）；新列写进数据集后，数据集页面只记它来自哪个管道，不记来自哪一列。
 
-不做的：重编排、大规模数据、对你的数据库现查、图表种类上的竞争。“行为”（审批后写数据）和管道里的 AI 步骤还在，但不在主路径上。早期按运行建模的界面在 `legacy.html`（见最后一行）。
+不做的：重编排、大规模数据、对你的数据库现查、图表种类上的竞争。“行为”（审批后写数据）和管道里的 AI 步骤还在，但不在主路径上。早期按运行建模的界面在 `legacy.html`，见 [LEGACY_SCREEN.zh.md](LEGACY_SCREEN.zh.md)。
 
 ## 隐私
 
@@ -51,6 +51,15 @@
 模型：`DEEPSEEK_API_KEY` 走 DeepSeek 自己的接口；只有 `OPENROUTER_API_KEY` 时走 OpenRouter，默认 `deepseek/deepseek-v4.1-flash`；`EIP_MODEL_API_BASE` 和 `EIP_MODEL_NAME` 可以换成别的 OpenAI 兼容接口和模型名。
 
 “AI 工具接入”页也给出填好服务地址的 JSON，供 Claude Desktop、Cursor 等 MCP 客户端粘贴；粘贴时在 `env` 里加上 `"ONTOPOC_TOOLSET": "read"`。工具清单见 [docs/MCP.zh.md](MCP.zh.md)。那一页还能下载技能包（zip），它是已确认定义的一份快照，之后数据变了也不会拒答，所以优先用 MCP。
+
+**令牌和工具范围。** 只读令牌本身就只给智能体 6 个只读工具，设不设 `ONTOPOC_TOOLSET=read` 都一样。范围是“全部”的令牌是个人在自己账号页建令牌时的默认值；不设 `ONTOPOC_TOOLSET=read` 时，它还会带出早期界面的 34 个运行类工具，能在那边上传文件、建模和确认，所以要设上。`definition_standing` 给的内容也在 `GET /api/workspace/agent/standing`，可下载 CSV（`?format=csv`）。
+
+**更多检查和试跑。**
+
+```bash
+PYTHONPATH=src:. python3 scripts/real_model_check.py --out /tmp/check   # 真实模型对照 SQL 的检查（要模型 key；只有错数才算失败）
+PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --data-dir /tmp/ontopoc-trial   # 试跑用另一个数据目录
+```
 
 **Claude Code 插件。** 仓库本身也是 Claude Code 插件（`claude plugin marketplace add Longado/ontopoc`，再 `claude plugin install ontopoc@ontopoc`）。它的两个命令 `/ontopoc:ontopoc-build`、`/ontopoc:ontopoc-review` 目前走的是早期按运行建模的界面，不经过团队应用的确认关口，见 [docs/LEGACY_SCREEN.zh.md](LEGACY_SCREEN.zh.md)。
 

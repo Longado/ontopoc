@@ -51,12 +51,12 @@ Now Ann proposes an object type *Customer*, and nobody has confirmed it yet. Bob
 Q: How many customers are in Shenzhen?
 
 Not answered: a definition the question uses is not confirmed. Object type "Customer":
-Proposed, waiting for a second person to confirm; who can confirm: Bob, Admin
+Proposed, waiting for a second person to confirm; who can confirm: Admin, Bob
 ```
 
 The model was not called. This text comes from the code. (Admin is the admin account's display name.)
 
-Then `orders_update.csv` arrives with a status code 6 that nobody has given a meaning. The code meanings, the Order type and the Valid orders view go back to "needs review", and the valid-orders question is refused until someone writes a meaning for 6 and another builder confirms it.
+Then `orders_update.csv` arrives with a status code 6 that nobody has given a meaning. The code meanings, the Order type and the Valid orders view go back to "needs another look", and the valid-orders question is refused until someone writes a meaning for 6 and another builder confirms it.
 
 Try it with two people in about 40 minutes: [docs/pilot/FIRST_DEFINITION.md](docs/pilot/FIRST_DEFINITION.md). The expected numbers are in [expected_numbers.txt](docs/pilot/sample/expected_numbers.txt). More on refusals: [docs/REFUSALS.md](docs/REFUSALS.md).
 
@@ -98,7 +98,7 @@ python3 -m pip install -e '.[sources]'   # if the system Python refuses: python3
 # first time: create the admin (asks for a name and a password of at least 12 characters)
 PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin
 
-# terminal 1: the service (port 8767; --data-dir for another data folder)
+# terminal 1: the service (port 8767, data in output/ontology-runs/; --data-dir for another folder)
 export OPENROUTER_API_KEY=your-key          # or DEEPSEEK_API_KEY; optional
 PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178
 
@@ -144,10 +144,10 @@ The model sees table structure, confirmed meanings and the values of columns wit
 
 ## What it does not do
 
-- Heavy orchestration or large data.
-- Live queries against your database. It works on its own copy.
-- A wide choice of charts.
-- A knowledge-graph platform or an instance store.
+- Handle heavy orchestration or large data.
+- Run live queries against your database; it works on its own copy.
+- Offer a wide choice of charts.
+- Act as a knowledge-graph platform or store instances.
 - Export to a specific semantic layer.
 
 Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
@@ -158,7 +158,7 @@ Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 
 **Does it use OWL or RDF?** Not inside. You can download the confirmed definitions as Turtle files; see [docs/STANDARDS.md](docs/STANDARDS.md).
 
-**What if my team has only one builder?** The two-person rule opens up, and the log says so.
+**What if my team has only one builder?** Then that builder can confirm their own proposals, and the log marks each such confirmation.
 
 More questions: [docs/FAQ.md](docs/FAQ.md).
 
@@ -172,7 +172,7 @@ More questions: [docs/FAQ.md](docs/FAQ.md).
 | [docs/MCP.md](docs/MCP.md) | The MCP tools |
 | [docs/QUERY.md](docs/QUERY.md) | OntoPoc Query |
 | [docs/pilot/README.md](docs/pilot/README.md) | The two-week pilot kit |
-| [docs/LEGACY_SCREEN.md](docs/LEGACY_SCREEN.md) | The earlier run-based screen (`legacy.html`) and the Claude Code plugin commands |
+| [docs/LEGACY_SCREEN.md](docs/LEGACY_SCREEN.md) | The earlier run-based screen (`legacy.html`); the Claude Code plugin that drives it is in [DETAILS](docs/DETAILS.md#setup-notes) |
 
 ## Development
 

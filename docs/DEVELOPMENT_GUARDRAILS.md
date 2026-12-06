@@ -4,37 +4,33 @@
 
 This is not an architecture document. It is where you decide "should we build this now".
 
-> Each round of development may move one real pain point forward to one decision a user can make. Code that does not change what the user does next is, by default, not written.
+> Each round of development may do one thing only: move one real pain point forward to one decision a user can make. Code that does not change what the user does next is, by default, not written.
 
 ## 1. The product slice now
 
-Since 2026-09-14: one user is an FDE / implementation consultant (or a company's data lead). One question: given a company's business files, can you quickly get that company's ontology, and is the ontology any good?
+Since 2026-09-14. One user: an FDE / implementation consultant (or a company's data lead). One question: given a company's business files, can you quickly get that company's ontology, and is the ontology any good?
 
 ```text
-上传业务文件（数据表：CSV / Excel；文档：Markdown / 文本 / Word / PDF）
+Upload business files (tables: CSV / Excel; documents: Markdown / text / Word / PDF)
         ↓
-模型提出本体（表格：只看表头、示例值和代码在全部行上数出的计数；文档：每项引用原文）→ 代码核验，出错退回重做
+The model proposes an ontology (tables: only headers, example values and counts code took over every row; documents: every item quotes the source) → code verifies it, and sends it back to redo on errors
         ↓
-自动评测：本体和数据对不对得上（代码）/ 能不能回答业务问题（模型出题，代码执行）/ 与标准答案比对（代码）
+Automatic evaluation: does the ontology fit the data (code) / can it answer business questions (the model writes the questions, code runs them) / how does it compare with a reference answer (code)
         ↓
-人看结果决定能不能拿去用；企业文件和结果只留在本机
+A person looks at the result and decides whether it can be used; company files and results stay on this machine
 ```
-
-In English: upload business files (tables: CSV / Excel; documents: Markdown / text / Word / PDF) → the model proposes an ontology (for tables it sees only the headers, example values and counts code took over every row; for documents every item quotes the source) → code verifies it and sends it back to redo on errors → automatic evaluation: does the ontology fit the data (code) / can it answer business questions (the model writes the questions, code runs them) / how does it compare with a reference answer (code) → a person looks at the result and decides whether it can be used; company files and results stay on this machine.
 
 The division of work does not change. Data comes from the source and is never guessed by the front end. The model only judges; loops, retries, stopping and verification are all in code. The page does not compute the business logic a second time. People make the final decision. An action counts as done only with a real external receipt.
 
 ## 2. Write five lines before you start
 
 ```text
-Pain：用户此刻卡在哪里？
-Decision：用户需要做什么决定？
-Outcome：这轮结束后，用户能完成什么新动作？
-Non-goals：这轮明确不做什么？
-Smallest path：复用哪些现有页面和函数完成它？
+Pain: where is the user stuck right now?
+Decision: what does the user need to decide?
+Outcome: when this round is done, what new thing can the user do?
+Non-goals: what is this round clearly not doing?
+Smallest path: which existing pages and functions does it reuse?
 ```
-
-That is: Pain: where is the user stuck right now? Decision: what does the user need to decide? Outcome: when this round is done, what new thing can the user do? Non-goals: what is this round clearly not doing? Smallest path: which existing pages and functions does it reuse?
 
 If you cannot write the `Decision` in one sentence, stop and go back to the scenario.
 
@@ -45,7 +41,7 @@ If you cannot write the `Decision` in one sentence, stop and go back to the scen
 | A new abstraction or adapter | This round already has a second real caller, and the duplicated code is blocking delivery |
 | Persistence, multi-person collaboration | The user really needs to leave the page and carry on later, to hold someone accountable, or to split the work |
 | Fuzzy matching, an entity resolution engine | Name matching (the model proposes, code verifies) has been shown not to be enough, and labelled data says where it falls short |
-| General roles, an ontology platform for any question | Since the user's direction of 2026-09-14, "an ontology from any company's files" is the main line; but still no editor, no multi-person collaboration and no "platform"-style configuration |
+| General roles, an ontology platform for any question | Since the direction set on 2026-09-14, "an ontology from any company's files" is the main line; but still no editor, no multi-person collaboration and no "platform"-style configuration |
 | A new page or route | No existing page can carry the user through this decision |
 | Deployment, cloud services | Someone needs to open it somewhere other than this machine |
 
