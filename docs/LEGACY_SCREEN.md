@@ -1,107 +1,107 @@
-# 早期界面：按运行建模
+# The earlier screen organised around runs
 
-从 [README](../README.md) 搬来。团队应用是现在的主线，这里是早期按“一次运行”组织的界面（`legacy.html`）。
+[中文](LEGACY_SCREEN.zh.md) · Moved from the [README](../README.md). The team app is the main line now; this is the earlier screen organised around one run at a time (`legacy.html`).
 
-这一节说的是早期界面（`legacy.html`）：上传一次是一次运行，结果存在 `output/ontology-runs/`。
+This section is about the earlier screen (`legacy.html`): each upload is one run, kept in `output/ontology-runs/`.
 
-## 简介
+## Overview
 
-用户上传若干业务表（Excel、CSV）或一份流程文档后，OntoPoc 生成本体草案，包括业务中的对象、各对象的识别字段以及对象之间的关系。起草时，代码先在全部行上数出每列有几种值、哪些列每行都不同、哪些列的值能在别的列里找到，模型看字段名、至多 3 个示例值和这些计数起草；代码再按 14 类错误检查草稿，例如字段是否存在、识别字段是否有值、关系有没有连上的行，不通过就退回，至多 3 轮。在此基础上，系统执行数据质量检查，并基于数据回答业务问题。文档也可按「组织架构」读，梳理出组织单元、岗位、人与工作环节及其隶属、协作、交接关系，每条都附原文出处。顾问逐项确认后，结果将被保存；同一文件或其新版本再次上传时，系统以此为基准进行比对。
+Upload a few business tables (Excel, CSV) or a process document, and OntoPoc drafts an ontology: which objects the business has, what tells each one apart, and how they relate. To draft, code first counts over every row (how many distinct values each column has, which columns differ on every row, which columns have values found in another column); the model drafts from the field names, up to 3 example values and these counts. Code then checks the draft for 14 kinds of error, for example whether a field exists, whether an identity field has values, whether a relation connects any rows, and sends it back if it fails, up to 3 rounds. It runs data quality checks and answers business questions from the data. A document can also be read as an organisation: units, roles, people and work steps, and who belongs to, works with or hands over to whom, each item with a quote from the text. You judge each part right or wrong; your judgement is kept, and the next upload of the same file, or a new version of it, is compared against it.
 
-数据里说不清、只有客户答得了的事，代码汇总成一张“要确认的事”清单，每条附依据和一句可以直接问客户的话；每张表另有一张口径卡，写明一行是什么、日期是什么时间、数值能不能相加。会上记下客户的答复，问答即按这些答复计算。
+Some things the data cannot settle and only the client can. Code gathers them into one list, Items to confirm (要确认的事), each with its basis and a sentence you can ask the client directly. Each table also gets a definition card (口径卡) that says what one row is, what time a date refers to, and whether a number can be added up. You record the client's answers in the meeting, and the questions are then computed with those answers.
 
-上传的每张表同时存进本机一个 `workspace.sqlite`：每个版本一张表，每次导入核对行数（文件里的行数 = 存进去的行数 + 被丢掉的空行和标题行），每项检查连同查询和看过的行数一并记下，每个确认写成带确认人和依据的状态。人确认过的定义（状态码 2 是什么、重复的编号取哪一行、什么算有效订单）由此变成可读的命名视图，问答、编排和答案核对都读这一处，而不是靠模型自己记得。
+Every uploaded table is also stored in a local `workspace.sqlite`: one table per version, the row count checked on every import (rows in the file = rows stored + blank and title rows dropped), each check kept with its query and the rows it looked at, and each confirmation kept as a state with who confirmed it and on what. A definition a person confirmed (what status code 2 means, which row to keep for a repeated ID, what counts as a valid order) becomes a named view that questions, pipelines and answer checks all read from one place, instead of relying on the model to remember it.
 
-建模结果可按数据平台的对象表单导出，可导出给搭数据管道的人看的编排需求单和一页会议纪要，也可按 W3C 标准导出为 Turtle（OWL 与 SHACL）；部分功能已封装为 MCP 工具，可供其他 Agent 调用（新增的定义与连接功能暂无）。
+The result can be exported in the shape of a data platform's object form; as a pipeline requirements sheet (编排需求单) for whoever builds the data pipeline, and a one-page meeting note; or as W3C Turtle (OWL and SHACL). Some features are also MCP tools other agents can call (the newer definition and join features have none yet).
 
-> **早期版本。** 目前只在公开数据和合成数据上试过（美国联邦采购、芝加哥市政合同、Northwind、BART 地铁、台湾公司登记、CMS 医院等）。尚无作者以外的用户独立完成全流程，也还没和通用编程助手直接做同一件事比过。页面仅在 macOS 上实际用过；尚未在任何数据平台上实测批量导入。单个文件，或一次上传的多张表合计，不超过 10 MB；模型走 DeepSeek 的托管接口或 OpenRouter（任何 OpenAI 兼容的接口都可以配置），没有本地模型选项。详见下面的[已知问题](#已知问题)和 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。
+> **Early version.** It has been tried on public and synthetic data only (US federal procurement, Chicago city contracts, Northwind, BART transit, the Taiwan company registry, CMS hospitals and more). Nobody but the author has yet used it end to end on their own, and it has not been compared with doing the same thing directly in a general-purpose coding assistant. The page has been used on macOS only. Batch import has not been tested on any data platform. A single file, or several tables uploaded together, may total at most 10 MB; the model is reached through DeepSeek's hosted API or OpenRouter (any OpenAI-compatible endpoint can be configured), with no local-model option. See [Known issues](#known-issues) below and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
-## 界面预览
+## Screenshots
 
-<p align="center"><img src="images/readme-confirm.png" alt="要确认的事：代码汇总、可以直接问客户的事" width="880"></p>
-<p align="center"><sub>要确认的事：示例工作簿上汇总出 8 件，每件附依据和一句可以直接问客户的话（截图是上一版的清单样式，现在是逐张卡片）。</sub></p>
+<p align="center"><img src="images/readme-confirm.png" alt="Items to confirm: what code gathered for the client" width="880"></p>
+<p align="center"><sub>Items to confirm (要确认的事): 8 items on the sample workbook, each with its basis and a sentence you can ask the client (the screenshot shows the earlier list; it is now one card at a time).</sub></p>
 
-<p align="center"><img src="images/readme-card.png" alt="口径卡：每张表一张" width="880"></p>
-<p align="center"><sub>口径卡：代码已算出每张表按哪几列唯一；一行是什么、数值能不能相加，留给客户答。</sub></p>
+<p align="center"><img src="images/readme-card.png" alt="Definition cards: one per table" width="880"></p>
+<p align="center"><sub>Definition cards (口径卡): code has already worked out which columns tell each table's rows apart; what one row is and whether a number can be added up are left for the client.</sub></p>
 
-<p align="center"><img src="images/readme-objects.png" alt="本体管理：业务对象卡片" width="880"></p>
-<p align="center"><sub>本体管理：示例工作簿生成的 4 个业务对象；左侧为逐项确认、稳定性、和上次比与建模记录。</sub></p>
+<p align="center"><img src="images/readme-objects.png" alt="Ontology: one card per business object" width="880"></p>
+<p align="center"><sub>Ontology (本体管理): the 4 business objects built from the sample workbook; on the left, item-by-item confirmation (逐项确认), stability (稳定性), last-run comparison (和上次比) and build record (建模记录).</sub></p>
 
-<p align="center"><img src="images/readme-instances.png" alt="实例图谱：由客户展开至订单与产品" width="880"></p>
-<p align="center"><sub>实例图谱：由客户 KH001 展开至其订单，再由订单展开至产品；右侧为所选订单的原始字段值。</sub></p>
+<p align="center"><img src="images/readme-instances.png" alt="Instance graph: one customer opened out to its orders and products" width="880"></p>
+<p align="center"><sub>Instance graph (实例图谱): customer KH001 opened out to its orders, and one order to its product; on the right, the selected order's raw fields.</sub></p>
 
-<p align="center"><img src="images/readme-ask.png" alt="智能问答：答案由代码基于数据计算" width="880"></p>
-<p align="center"><sub>智能问答：模型将问题转写为结构化查询，数值由代码基于上传数据计算，并注明参与计算的值数。</sub></p>
+<p align="center"><img src="images/readme-ask.png" alt="Questions: the answer is computed by code on the data" width="880"></p>
+<p align="center"><sub>Questions (智能问答): the model writes the question as a query; code computes the numbers on the uploaded data and says how many values it read.</sub></p>
 
-<p align="center"><img src="images/readme-check.png" alt="数据体检：7 项检查" width="880"></p>
-<p align="center"><sub>数据体检：这次示例的结果是 7 项检查通过 5 项，没通过的 2 项是示例里预置的问题，下方列出出问题的对象。</sub></p>
+<p align="center"><img src="images/readme-check.png" alt="Data check: 7 checks" width="880"></p>
+<p align="center"><sub>Data check (数据体检): on this sample, 5 of 7 checks pass; the 2 that fail are problems planted in the sample, with the objects involved listed below.</sub></p>
 
-以上截图均基于仓库内置的合成示例 `examples/company/demo_company.xlsx`，由无头浏览器离屏渲染。
+All screenshots come from the synthetic sample in the repository, `examples/company/demo_company.xlsx`, rendered off-screen by a headless browser.
 
-## 工作原理
+## How it works
 
-| 操作 | 系统行为 |
+| Action | What the system does |
 |---|---|
-| 打开左侧“本体库” | 搜索、按领域浏览 12 份 Playground 参考本体，在图上查看对象、属性和关系；也可导入 RDF/XML 格式的 `.rdf/.owl`。这里只看定义，导入不调用模型，刷新后需重新选文件 |
-| 上传数据表并填写建模目的 | 代码先在全部行上数出每列有几种值、哪些列每行都不同、哪些列的值能在别的列里找到；模型读取每列字段名、至多 3 个示例值和这些计数，提出对象、识别字段与关系；代码按 14 类错误校验，不通过则退回修改，至多 3 轮 |
-| 建模完成 | 同一文件并行建模 3 次，标出三次结果不一致的地方，交给人判断；三次只比对象和关系，不比属性。建模目的里写了问题的，一并用数据算出答案，可直接存为验收问题 |
-| 打开“要确认的事” | 代码从数据、问答和确认记录里汇总要和客户确认的事，例如关系连不上的行、名字相同编号不同的对象、问答里模型自己加的筛选条件；每次一张卡，附依据、取自上传表的最多 3 行例子和核对结果，页顶写着“还剩几件、已定几件”；按 1–4 答复（确认、不对、不适用、已知例外，外加这件事自己的选项），J / K 换卡；选项都不是时可以只写几句话；每种答复各留各的草稿；“还剩几件”不算口径卡和“没判过的对象”这两张只能去别处做的卡；已定里的答复可以收回并带着原来写的字改，代码含义、“不是代码”和重复编号的处理办法也能收回；一份更新版本出来后，旧版本上的答复和收回都会被拒绝。每个答复记着谁答的、是逐件判断还是批量确认（只有“一起通过”能记成批量）；“不适用”和“已知例外”（要写原因）记下后，再上传不会重新问，除非它依据的数据变了：代码含义看取值和各取值的行占比、重复编号看编号、没连上的行和对不上的行看占比、其余有数可数的（取值不一样的地方、同名的组、没出现够次数的关系、答不了的题等）看那个数是否翻倍或减半（至少差 5）；没有数可数的（模型指出的某一列的数据缺口、不知道该用哪张表重算的列）记下后一直算数，直到你自己收回。只有代码能整个核对完的才列成一张清单：两头对象已判对、每一行都连上、被连的表里没有重复编号，并且关系方向是声明过且数据里成立的，或没有声明但按数据算是一对一、多对一（清单里写明是哪一种）。看过后可以一起通过，记成“批量确认”，只写通过的这几件，别人之前签的判断和版本不动；服务在通过时会在写入的事务里再算一遍，清单变了就一件都不通过。代码含义是人对数据的解释，数据证明不了标签对不对，不进清单，只能逐件确认；通过后的关系在“已定”里列着，写明谁、批量确认。名字和算法对不上的列也在这里：叫“交付天数P50”的列，代码用另一张表的行重算，发现它其实是平均数，就列为待确认项（改名或保留）。已确认的代码含义、重复编号的取法、命名视图和关系，都记着确认时看到的数据；再上传的数据变了（如状态码整体错位），这条确认标为“需要再看一眼”，在人再确认前不当作已确认使用 |
-| 打开“数据接入” | 每张表导入时核对行数与主键（空编号、重复编号），列出被丢掉的行和原因。代码从数据里找出像代码的列（状态码 1/2/3），每个值附行数和证据，由人填写含义；某张描述对象的表里编号重复时列为待确认项，选“全保留 / 按某列取最新 / 当数据错误”。人确认过的定义生成命名视图（如“有效订单”“最新快照”），列出其 SQL 与行数；定义失效时标为不可用并写明原因。每条关系都在存下的表上核对：连上多少行、哪些编号找不到（如 3 张订单写了客户里没有的 KH099）、描述一端是否有重复编号，以及声明的基数是否成立 |
-| 在“数据接入”里连接两张表 | 选两张表（或视图）和连接列，显示每个节点的输入与输出行数；连接后行数比左表多时，指出哪些编号在右表重复、哪些金额合计会被重复计算。例：测试用的合成表里，订单 160 行左连售后工单变成 169 行 |
-| 打开“口径卡” | 每张表一张：一行是什么、日期列是什么时间、数值列能不能相加。代码能算的已经算好，只有客户答得了的格留给会上填；填好的答复用于问答计算，并写进编排需求单 |
-| 打开"数据体检" | 代码对数据执行 7 项检查，例如同一编号的属性是否冲突、每张上传的表是否均被使用。关系一项只要求每条关系至少连上一行，页面会写出连上了多少行 |
-| 智能问答 | 模型将问题转写为结构化查询，由代码基于数据计算答案；答案会写明“理解为…”：模型按哪个已确认的定义读了这个问题（含“已取消的”“不算已取消”这类方向），代码对照实际执行的查询核对；没声明、没用到或名字对不上的，拒答并说明怎么读的。无法回答时说明原因：本体缺失、数据缺失或查询不支持。需要按公式算的金额（单价 × 数量 ×（1 − 折扣））由模型提出公式，代码在每一行上试算，确认后原题重算并答出。答案带有模型自己加的筛选条件时单独列出，可去掉该条件重算。也可以让模型按需出一组 6 道题 |
-| 查看关系绑定 | 显示来源表与两端编号列，如 `EmployeeId → ReportsTo`；端点引用只连接已存在对象，不把下属属性写到上级。核验失败时显示位置、原因及修改提示 |
-| 逐项确认、重命名、补充对象 | 保存为该文件的参考本体，再次上传时自动比对并预填 |
-| 设定验收问题（至多 3 道） | 每次重新运行以相同查询复算，仅提示结果发生变化的问题 |
-| 采纳数据规则 | 每次重新运行均校验，列出违反规则的对象 |
-| 标记上传文件为新版本 | 沿用上一版的确认（含判错）、验收问题与规则，并统计各对象的新增与减少数量；模型再次提出此前判错的对象时单独提示 |
-| 生成对象表单草稿 | 一次模型调用，生成中文名称、描述与展示字段；人工修改过的内容不会被再次生成覆盖 |
-| 导出对象表单 | 每个对象生成一份 CSV，列为数据平台建对象时的常见表单列 |
-| 点击右上角"⤓ TTL" | 导出三份 Turtle 文件：`ontology.ttl` 用 OWL 描述对象、字段、关系与识别字段；`data.ttl` 中每个对象按识别值命名，同一对象跨表、跨版本同名，可直接合并；`shapes.ttl` 将已采纳的规则写成 SHACL，可用通用校验器检查。判错的对象与关系不导出 |
-| 点击右上角“⤓ 编排需求单” | 下载压缩包（Markdown 与 JSON 各一份），交给搭数据管道的人：数据体检、要确认的事、口径卡答复、已确认的指标与已采纳的规则对数据准备提出的要求，每条注明出处（代码在数据里查到、客户答复或人工确认）。不调用模型，也不改数据 |
-| 点击右上角“⤓ 纪要”或按 ⌘K | 纪要：一页 Markdown，要确认的事排在最前，供会上使用；⌘K：在这次运行里搜索对象、字段、关系和表，并跳到所在位置 |
+| Open the ontology library (本体库) in the left sidebar | Search and browse 12 Playground reference ontologies by domain, and see objects, properties and relations on a graph. You can also import `.rdf/.owl` files in RDF/XML format. This is for reading definitions only: import calls no model, and you must pick the file again after a refresh |
+| Upload tables and write the question you want answered | Code first counts every row: how many distinct values each column has, which columns differ on every row, which columns point into another table. The model sees each column's name, up to 3 example values and these counts, and proposes objects, identity fields and relations; code checks 14 kinds of error and sends it back to redo, up to 3 rounds |
+| Wait for the build | Builds the same file 3 times at once and marks where the 3 disagree, for you to decide; only objects and relations are compared, not properties; if your purpose asks a question, it is answered from the data too, ready to keep as an acceptance question |
+| Open Items to confirm (要确认的事) | Code gathers what to confirm with the client from the data, the questions and the confirmation record, for example rows whose relations do not connect, objects with the same name but different IDs, and filters the model added by itself in a question. Each item has its basis and a sentence you can ask the client directly. Items come as a stack of cards: the basis, up to 3 example rows from the uploaded table and the check result, a progress line (items left, items decided), keys 1 to 4 to reply (confirm, wrong, not applicable, known exception with its reason, plus the item's own choices) and J / K to move; an item with choices of its own can also be answered in words alone; each reply keeps its own draft; the "left" count leaves out the card to fill in and the objects to judge, which can only be done elsewhere; an answer under 已定 can be taken back and changed with its words in the form, and so can the meanings of a code column, "not a code" and a repeat rule; once a newer version exists, answers and take-backs on the older one are refused. Each reply records who gave it and whether it was decided one by one or in bulk; "not applicable" and "known exception" are not asked again on the next upload unless the data they rest on changes: for a code meaning its values and their share of the rows, for a repeated ID the IDs, for unmatched or mismatching rows their share, for the rest that can be counted (conflicting values, groups sharing a name, relations that did not appear often enough, questions that cannot be answered) whether the count has doubled or halved (by at least 5); for what has nothing to count (a model-reported data gap about one column, a column with no table to work it out from) the decision holds until the person takes it back. Only the one-click approval can record "bulk". Only what code can verify completely is listed to approve together: a relation whose two objects are judged right, whose every row connects, whose target table has no repeated IDs, and whose direction is either declared and holds in the data or undeclared but computed one-to-one or many-to-one (the list says which). After you have looked, approving records a bulk confirmation for those items only; what others signed and their versions stay as they were. The service works the list out again inside the write transaction and approves nothing if it changed. A code meaning is a person's reading of the data, which the data cannot prove, so it is never in the list and is confirmed one by one. Approved relations show under 已定 with who approved and "bulk". Columns whose name does not match their arithmetic are here too: a column called 交付天数P50 is worked out again from the rows in another table, and if it is really the mean, it becomes an item (rename it or keep it). Confirmed code meanings, repeated-ID rules, named views and relations remember the data they were confirmed on; when a later upload moves it (say the status codes shift), the confirmation is marked "needs another look" (需要再看一眼) and is not used as confirmed until a person confirms it again |
+| Open Data (数据接入) | Each table is checked for row count and key on import (empty IDs, repeated IDs), and the rows dropped are listed with the reason. Code finds columns that look like codes (status 1/2/3), each value with its row count and evidence, and you write what it means. A repeated ID in the table that describes an object becomes an item to confirm: keep every row, keep the latest by a column, or call it a data error. Confirmed definitions generate named views (such as "valid orders" or "latest snapshot") listed with their SQL and row count; a definition that no longer holds is marked unavailable with the reason. Every relation is checked on the stored tables: how many rows connect, which keys do not (3 orders name KH099, which the customer table lacks), whether the described end repeats a key, and whether the declared cardinality holds |
+| Join two tables on Data (数据接入) | Pick two tables (or views) and the join columns. Every node shows its rows in and out; when the join makes more rows than the left table, it names the keys that repeat on the right and the sums that would be counted twice. In the synthetic test tables, 160 orders left-joined to tickets become 169 rows |
+| Open Definition cards (口径卡) | One per table: what one row is, what time a date column refers to, whether a numeric column can be added up. Code fills in what it can work out; only the cells the client can answer are left for the meeting. The answers you fill in are used when questions are computed, and are written into the pipeline requirements sheet |
+| Open the data check (数据体检) | Code runs 7 checks on the data, e.g. whether one number carries conflicting details, whether every uploaded table is used. The relation check only requires each relation to connect at least one row; the page states how many rows connect |
+| Ask a question (智能问答) | The model writes a structured query and code computes the answer on the data; each answer says "理解为…" (read as…): which confirmed definition the model used for the question, including its direction ("cancelled", "not cancelled"), and code checks that against the query that actually ran. One that is undeclared, unused or whose name matches nothing is refused with how it was read; when it cannot, it says whether the ontology lacks something, the data lacks it, or the question is beyond the query. An amount that needs a formula (unit price × quantity × (1 − discount)) is proposed by the model, tried by code on every row, and once you confirm it the question is recomputed and answered. If an answer carries a filter the model added by itself, the filter is listed separately and you can drop it and recompute. The model can also write a round of 6 questions on request |
+| Look at a relation's binding | Shows the source table and the two end ID columns, e.g. `EmployeeId → ReportsTo`. An endpoint reference connects only to objects that exist and never writes a subordinate's attributes onto the superior. When verification fails, it shows where, why and what to change |
+| Judge each part, rename, add what is missing | Saved as this file's reference ontology; the next upload is compared against it and prefilled |
+| Fix up to 3 questions as acceptance questions (验收问题) | Every rerun computes them with the same query and tells you which changed |
+| Adopt rules found in the data | Every rerun checks them and lists the objects that break them |
+| Mark an uploaded file as a new version (新版本) | Last time's confirmations (including what you judged wrong), acceptance questions and rules carry over, with how many of each object came and went. An object the model proposes again after you judged it wrong is flagged on its own |
+| Draft the object form | One model call drafts Chinese names, descriptions and display fields; what you edited is never overwritten by a redraft |
+| Export the object forms: click "⤓ 表单" at the top right | One CSV per object, in the columns data platforms usually ask for when defining an object |
+| Click "⤓ TTL" at the top right | Three Turtle files: `ontology.ttl` describes objects, fields, relations and identity fields in OWL; in `data.ttl` every object is named by its identity values, so the same object in two tables or two versions of a file has one name and merges; `shapes.ttl` writes adopted rules as SHACL for any validator. What you judged wrong is left out |
+| Click "⤓ 编排需求单" (pipeline requirements sheet) at the top right | Downloads a zip (one Markdown file and one JSON file) for whoever builds the data pipeline: the requirements that the data check, the items to confirm, the definition card answers, the confirmed metrics and the adopted rules place on data preparation. Each line states its source (found in the data by code, the client's answer, or a person's confirmation). It calls no model and changes no data |
+| Click "⤓ 纪要" (meeting note) at the top right, or press ⌘K | Meeting note: one page of Markdown with the items to confirm first, for use in the meeting. ⌘K: search the objects, fields, relations and tables of this run and jump to where they are |
 
-模型只负责判断，循环与计算均由代码完成；模型调用串联至多 3 步，每次调用都对应一个需要人来做的判断。系统共有 6 个 Agent，定义见 [docs/AGENTS.md](AGENTS.md)。
+The model only judges; loops and calculations are in code, with model calls chained at most 3 deep and each call tied to a judgement a person has to make. There are 6 agents, each with a definition card in [docs/AGENTS.md](AGENTS.md).
 
-## 快速体验
+## Try it
 
-完成安装（见[快速开始](../README.md#快速开始)）后，打开 `legacy.html`，可用仓库内置的合成示例体验：
+Once installed (see [Quick start](../README.md#quick-start)), open `legacy.html` and try the synthetic sample in the repository:
 
-| 操作 | 预期结果 |
+| Action | Expected result |
 |---|---|
-| 不启动建模服务，点击"打开示例数据表" | 显示内置结果：4 个对象、3 条关系 |
-| 上传 `examples/company/demo_company.xlsx`，建模目的填写"哪些客户的售后问题最多？" | 约半分钟至一分钟后生成客户、产品、订单、售后工单 4 个对象；数据体检 5 / 7 项通过，未通过的 2 项即示例中预置的问题；“智能问答 › 提问”里这道题已用数据答出 |
-| 打开“要确认的事” | 内置示例是 8 件要和客户确认的事（件数随三次建模是否一致而变），其中包括预置的问题：客户 KH012 在两行里城市不同，订单引用的 KH099 不在客户表里 |
-| 在智能问答中提问"每个客户的订单总金额是多少？" | 按客户排序的合计金额，最高为 241,420，共计 160 个值 |
-| 本体关系 → 实例图谱，选择一个客户 | 以图谱展示该客户及其订单，点击订单可继续展开产品 |
-| 点击右上角"⤓ 表单" | 下载压缩包，内含 4 份对象表单 CSV 及一份导入说明 |
+| Without the modelling service, click "Open sample tables" (打开示例数据表) | A bundled result: 4 objects, 3 relations |
+| Upload `examples/company/demo_company.xlsx` with "哪些客户的售后问题最多？" (which customers have the most after-sales problems?) as the purpose | After about half a minute to a minute, 4 objects: customer, product, order, after-sales ticket; data check 5 / 7 passed, the 2 that fail being the problems planted in the sample; in Questions (智能问答) › Ask (提问), this question is already answered from the data |
+| Open Items to confirm (要确认的事) | In the built-in demo, 8 items to confirm with the client (the count changes with whether the three builds agree), including the planted problems: customer KH012 has different cities on two rows, and the orders refer to KH099, who is not in the customer table |
+| In Questions (智能问答), ask "每个客户的订单总金额是多少？" (total order amount per customer) | Totals per customer, highest 241,420, from 160 values read |
+| Relations (本体关系) → Instance graph (实例图谱), pick a customer | The customer and its orders as a graph; click an order to open its product |
+| Click "⤓ 表单" at the top right | A zip: 4 object-form CSVs and an import note |
 
-## 功能模块
+## Features
 
-| 模块 | 内容 |
+| Module | What is in it |
 |---|---|
-| 本体库 | 12 份 Playground 参考本体，按领域浏览、在图上看对象和关系；可导入 RDF/XML 格式的 `.rdf/.owl` |
-| 要确认的事 | 要和客户确认的事，一次一张卡：依据、例子行、核对结果，按 1–4 答复；可下载会议纪要 |
-| 口径卡 | 每张表一张：一行是什么、日期列是什么时间、数值列能不能相加、对象全不全；记下答复人与出处 |
-| 数据接入 | 每张上传表的行数、跳过的标题行，以及各列的类型、长度、填充率；导入行数核对、主键检查、代码含义、重复编号的取法、命名视图、两表连接和关系检查；表之间未连通时，提示可用于关联的列 |
-| 本体管理 | 对象卡片（支持搜索、按确认结果筛选、卡片与列表视图）；对象详情页：概览、属性（即对象表单）、数据（分页浏览、导出 CSV）、确认；另含逐项确认、稳定性、和上次比、新版本与建模记录 |
-| 本体关系 | 自动布局的关系图（支持拖拽与缩放）、实例图谱、关系列表；代码从数据中发现、本体中尚未包含的关系以虚线标示为建议 |
-| 组织架构 | 上传公开研究材料时选「组织架构」：组织树、协作交接（箭头上写明交接内容）、角色表、时期、材料未说明之处；可导出 Mermaid 组织图，按年份段分别出图 |
-| 智能问答 | 自由提问、验收问题、模型生成的问题（可按能否回答筛选） |
-| 数据体检 | 7 项数据检查、数据规则、与参考本体比对 |
+| Ontology library (本体库) | 12 Playground reference ontologies, browsed by domain, with objects and relations on a graph; import `.rdf/.owl` files in RDF/XML format |
+| Items to confirm (要确认的事) | What to confirm with the client, a stack of cards with the basis, example rows and check result, answered with keys 1 to 4; the meeting note can be downloaded |
+| Definition cards (口径卡) | One per table: what one row is, what time a date column refers to, whether a numeric column can be added up, whether the objects are all there; records who answered and the source |
+| Data (数据接入) | Each uploaded table: rows, skipped title lines, each column's type, length and fill; the import row-count and key checks, code meanings, repeated-ID rules, named views, two-table join and relation checks; when tables are left unconnected, the column that would connect them |
+| Ontology (本体管理) | Object cards (search, filter by your verdict, cards or list); each object's page: overview, fields (the object form), rows (paged, CSV download), confirmation; plus item-by-item confirmation, stability, last-run comparison (和上次比), new version (新版本) and build record |
+| Relations (本体关系) | A graph that lays itself out (drag, zoom), the instance graph, the relation list; relations code sees in the data but the ontology lacks are drawn as dashed suggestions |
+| Organisation (组织架构) | Choose "组织架构" when uploading a public study: the organisation tree, collaboration and handover (the arrow says what is handed over), a role table, periods, and what the material does not state; export Mermaid organisation charts, one chart per year range |
+| Questions (智能问答) | Ask, acceptance questions, the model's questions (filter by answered) |
+| Data check (数据体检) | 7 checks, rules (规则), comparison with a reference ontology (对照标准) |
 
-## 发给模型的内容
+## What the model sees
 
-从 README 的“隐私”一节搬来；团队应用发给模型的内容见 README。
+Moved from the README's Privacy section; what the team app sends is in [DETAILS](DETAILS.md#privacy).
 
-- 早期界面发送给模型（DeepSeek 或 OpenRouter 上的模型）的内容仅包括：建模目的；每张表的行数、各列字段名、至多 3 个示例值、代码数出的计数（有值个数、不同值个数、是否各不相同）、每张表每行都不同的列或两列组合、可能的连接（包括指向本表的）；像类别那样反复出现的列的全部取值；生成问题时，取值不超过 12 种的列的全部取值，以及你在问答里输入的问题原文；点“起草”字段释义时，各字段的类型和最长长度；点“找出可能的对应”时，只用一个字段识别、取值 2–200 个的对象的全部识别值及各值出现的行数；文档则为正文，每次至多 12 段。建模时将发送的内容，上传前可在页面逐列查看。
+- Sent to the model by the earlier screen (DeepSeek, or a model on OpenRouter): the modelling purpose; for each table its row count, each column's name, up to 3 example values, the counts code took (values present, distinct values, whether all differ), the columns or column pairs that differ on every row, and likely links (including into the same table); every value of a category-like column; when writing questions, every value of columns with at most 12 distinct values, and any question you type in 智能问答 (Q&A) as written; when you click "起草" (draft) for field descriptions, each field's type and maximum length; when you click "找出可能的对应" (find possible matches), for objects identified by a single field with 2 to 200 values, all identity values and how many rows each appears in; for documents, the text, at most 12 chunks per upload. The upload page shows exactly what will be sent for modelling, column by column.
 
-## 已知问题
+## Known issues
 
-只属于早期界面的问题，从 [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 搬来；两边都有的问题仍在那里。
+Issues that belong only to the earlier screen, moved from [KNOWN_ISSUES.md](KNOWN_ISSUES.md); issues it shares with the team app are still there.
 
-- **建模结果存在随机性。** 同一文件三次建模结果常有差异，现在主要在关系上：10-28 在 Northwind 数据上的一次测量，8 类对象、7 条关系，其中 4 条关系三次结果不一致，几乎都是同一条关系方向反了（订单→客户 / 客户→订单）。差异之处会在页面中标出，由人工判断。
-- **新旧版本的识别字段可能变化。** 芝加哥合同数据曾有一次由"合同号 + 修订号"改为仅用合同号识别，此时只能比较数量，无法逐一比对，页面会注明"识别方式已变更"。
-- **批量导入尚未实测。** 导出的表单列按数据平台的常见表单整理，但导入格式、主键规则与关系表达因平台而异，尚未在任何平台上实测，因此暂不导出关系表。
-- **TTL 仅用 rdflib 与 pyshacl 读回验证过。** 尚未在 Protégé 或图数据库中实际导入。
+- **The model builds differently each time.** Three builds of one file often differ, now mainly in the relations: in one measurement on Northwind on 10-28 (8 kinds of object, 7 relations), 4 relations differed across the 3 builds, nearly all because the same relation ran the other way (order → customer / customer → order). The page marks where they disagree for you to decide.
+- **A new version may come with a different way of telling objects apart.** Once, Chicago's contracts went from "number + revision" to number alone; then only counts can be compared, not objects one by one, and the page says so ("识别方式已变更", identification changed).
+- **Batch import is untested.** The exported form columns follow what data platforms usually ask for; import format, key rules and how relations are expressed differ by platform and have not been tested on any, so no relation table is exported.
+- **Turtle export is checked only by reading it back with rdflib and pyshacl.** It has not been loaded into Protégé or a graph database.

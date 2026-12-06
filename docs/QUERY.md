@@ -1,109 +1,115 @@
-# 本体查询（OntoPoc Query）
+# OntoPoc Query
 
-会一点 SQL 就能写，写的是业务对象，不是表。每个结果都说明它用了哪些确认过的定义；每次查询都按提问人的权限算。
+[中文](QUERY.zh.md)
+
+If you know a little SQL, you can write it. You write about business objects, not tables. Every result says which confirmed definitions it used, and every query is computed with the asker's permissions.
 
 ```sql
-SELECT c.客户名称, sum(o.金额) AS 合计
-FROM (o:订单)-[:订单属于客户]->(c:客户)
-WHERE o.状态码 <> '已取消'
-GROUP BY c.客户名称
-ORDER BY 合计 DESC
+SELECT c.name, sum(o.amount) AS total
+FROM (o:order)-[:order_customer]->(c:customer)
+WHERE o.status_code <> 'Cancelled'
+GROUP BY c.name
+ORDER BY total DESC
 LIMIT 3
 ```
 
-## 为什么不直接写 SQL
+The code blocks use the names of the pilot sample (`docs/pilot/sample`). The comparison and the inline examples below come from the planted test workspace that `scripts/query_value_report.py` builds, so they keep its Chinese names: 订单 is order, 客户 is customer, 订单属于客户 is "order belongs to customer", 客户名称 is customer name, 金额 is amount, 状态码 is status code, 已取消 is cancelled, 下单日期 is order date, 承诺日期 is promised date.
 
-如果只有一个业务库，用一个通用智能体加数据库连接不就够了？下面是同一批问题、同一份演示数据，一边是有库权限的人手写的 SQL，一边是本体查询。数字来自 `scripts/query_value_report.py`，不用模型，可以重跑。
+## Why not just write SQL
 
-**平常的问题，两边数字一样。** 5 道题（计数、带条件求和、前三名、按客户等级分组、售后工单经过订单到产品品类的两步路径）结果完全相同。本体查询不是一种新的出错方式。
+If there is only one business database, isn't a general-purpose agent with a database connection enough? Below are the same questions on the same demo data: on one side SQL written by hand by someone with access to the database, on the other OntoPoc Query. The numbers come from `scripts/query_value_report.py`, which uses no model and can be rerun.
 
-**五个陷阱。SQL 都给了一个数字，没有任何提醒：**
+**On ordinary questions, both give the same numbers.** Five questions (a count, a sum with a condition, a top three, a grouping by customer tier, and a two-step path from after-sales tickets through orders to product category) give exactly the same results. OntoPoc Query is not a new way to get things wrong.
 
-| 情况 | 手写 SQL | 本体查询 |
+**Five traps. SQL gives a number every time, with no warning:**
+
+| Situation | Hand-written SQL | OntoPoc Query |
 |---|---|---|
-| 行规则：Vera 只能看客户 KH001 的订单 | `count(*)` = **160**，谁来问都一样 | **5**，并说明“按行规则只读了你的行（客户编号 = KH001）” |
-| 代码换了含义：新上传的订单表里状态码整体加 1 | `状态码 = '2'` = **48**，数的其实是生产中的订单 | 拒绝，并指出“状态码”的取值变了：新出现 3，不再出现 0，要谁再确认 |
-| 连接把行算两遍：客户表里 KH012 有两行 | `JOIN` 后合计 **2,737,200**，真实订单总额是 2,726,470 | 拒绝，并说明 KH012 重复 2 次，连上的 2 行会多出 2 行，按客户汇总会重复算 |
-| 隐藏的列：金额只给 Ann 看，Carl 来问 | `sum(金额)` 照样读出来 | 对 Carl 来说没有这个属性，回答和写错属性名一样，不透露它存在 |
-| 列存成文字（有的平台把数据集除主键外的列都存成 text）：金额超过 20000 的订单 | `金额 > 20000` = **160**，因为文字永远“大于”数字 | **57**，按数字比。读不成数字的值会单独数出来，不会悄悄算进去或丢掉 |
+| Row rule: Vera may see only the orders of customer KH001 | `count(*)` = **160**, whoever asks | **5**, and it says "by the row rule, only your rows were read (customer ID = KH001)" |
+| A code changed meaning: in the newly uploaded orders table, every status code went up by 1 | `状态码 = '2'` = **48**, and it is really counting orders in production | Refused, pointing out that the values of the status code changed: 3 is new, 0 no longer appears, and who needs to confirm again |
+| A join counts rows twice: KH012 has two rows in the customer table | After the `JOIN` the total is **2,737,200**; the real order total is 2,726,470 | Refused, saying KH012 appears 2 times, the 2 rows joined to it become 2 more rows, and a total by customer would count them twice |
+| A hidden column: only Ann may see the amount, and Carl asks | `sum(金额)` reads it anyway | For Carl the property does not exist; the answer is the same as for a misspelt property, and does not reveal that it exists |
+| A column stored as text (some platforms store every column of a dataset except the key as text): orders with an amount over 20000 | `金额 > 20000` = **160**, because text is always "greater than" a number | **57**, compared as numbers. Values that cannot be read as numbers are counted separately, never quietly counted in or dropped |
 
-把 JSON 换成本体查询，写同样 5 道题要写的字从 902 个降到 423 个，和 SQL（424 个）差不多。模型写它是不是更少出错，还要用真实模型测（第 4 步），现在不下结论。
+Writing OntoPoc Query instead of JSON cuts the characters needed for the same 5 questions from 902 to 423, about the same as SQL (424). Whether a model gets it wrong less often when writing it still has to be measured with a real model (see [Letting the Q&A model write the query](#letting-the-qa-model-write-the-query)); no conclusion yet.
 
-## 怎么写
+## How to write it
 
-- `FROM` 写路径：`(o:订单)-[:订单属于客户]->(c:客户)`。箭头可以反过来写 `<-[:关系]-`，不确定方向就写 `-[:关系]-`。几条路径用逗号隔开，同一个简称表示同一个对象：`(o:订单)-[:订单属于客户]->(c:客户), (o)-[:订单买的产品]->(p:产品)`。
-- 对象类型和关系可以写中文名，也可以写英文名（`order`、`order_customer`）。另称只在问题里用，查询里要写名字或英文名。
-- `SELECT` 里只算一个数：`count(o)`、`count(*)`、`sum(o.金额)`、`avg(o.金额)`、`share(o.状态码 = '已取消')`（占比）。其余的列要写进 `GROUP BY`，和 SQL 一样。
-- `WHERE` 写在被数或被算的对象上，可以用 `=`、`<>`、`NOT IN (…)`，多个条件用 `AND` 连起来。代码列直接写含义，例如 `'已取消'`，查询会换成它的代码，并在结果里注明用了这个含义。
-- 范围：`o.金额 > 20000`、`>=`、`<`、`<=`、`o.下单日期 BETWEEN '2026-01-01' AND '2026-03-31'`（两头都算）。
-  - 两边都能读成数字就按数字比，都能读成日期就按日期比。
-  - 日期认 `2026-01-02`、`2026/1/2`、`2026.01.02`、`2026年1月2日`，带不带时间都行，按那一天算。一个日期里只能用一种分隔符，`2026.5` 和 `2026-01/02` 都不算日期。日期要加引号。
-  - 只写月份（`'2026-02'`、`'2026年2月'`）表示整个月：`<= '2026-01'` 包括 1 月整月，`> '2026-02'` 从 3 月算起，`BETWEEN '2026-01' AND '2026-02'` 是 1、2 两个月。
-  - 下限比上限大（例如 `BETWEEN 9 AND 1`）会直接拒绝，不会悄悄返回 0。
-  - 边界既不是数字也不是日期时，直接拒绝。数据里读不成数字或日期的值不算符合，并在结果里单独数出来，附上几个例子。
-- 和今天比：`o.承诺日期 < today`、`BETWEEN '2026-01-01' AND today`。`today` 不加引号，只能和日期属性比，在查询运行的时候按服务所在的时区换成那一天，回答里的 `today` 写着用的是哪一天和哪个时区。只认不加引号的这个词：加引号的 `'today'`、参数给的 `'today'`、和数字比的 `today` 都是普通文字，和以前一样拒绝；问答里模型写的结构化查询也只认日期属性范围边界上正好写成 `"today"` 的值（`"Today "` 不算）。看板的查询不认 `today`。没有别的相对时间写法：`yesterday`、本周、上个月都不认，会拒绝。
-- 按月、按年：`SELECT month(o.下单日期), sum(o.金额) … GROUP BY month(o.下单日期)`，`year()` 同理。没有日期或读不成日期的对象算在“没有可分的值”里。
-- `ORDER BY` 按算出来的那个数排（`DESC` 从高到低，`ASC` 从低到高），`LIMIT n` 只留前 n 组。
-- `$名字` 是参数，调用时用 `params` 传值。参数只能当值用，不会被当成查询文字：在看板上输入 `KH001' OR '1'='1`，查的就是编号为这串字的客户，结果是没有数据；把值直接拼进 SQL 字符串的模板会因此数出全部 160 张订单。
-- `SELECT count(c) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE o.状态码 = '已取消'` 数的是有已取消订单的客户。
+- `FROM` is a path: `(o:订单)-[:订单属于客户]->(c:客户)`. The arrow can go the other way, `<-[:关系]-`, and if you are unsure of the direction write `-[:关系]-`. Separate several paths with commas; the same alias means the same object: `(o:订单)-[:订单属于客户]->(c:客户), (o)-[:订单买的产品]->(p:产品)`.
+- Object types and relations can be written by their Chinese name or their English name (`order`, `order_customer`). Other names are only for questions; in a query, write the name or the English name.
+- `SELECT` computes one number only: `count(o)`, `count(*)`, `sum(o.金额)`, `avg(o.金额)`, `share(o.状态码 = '已取消')` (a share). Any other column goes in `GROUP BY`, as in SQL.
+- `WHERE` goes on the object being counted or computed. You can use `=`, `<>`, `NOT IN (…)`, and join several conditions with `AND`. For a code column, write the meaning directly, for example `'已取消'`; the query swaps in its code and notes in the result that this meaning was used.
+- Ranges: `o.金额 > 20000`, `>=`, `<`, `<=`, `o.下单日期 BETWEEN '2026-01-01' AND '2026-03-31'` (both ends included).
+  - When both sides read as numbers, they are compared as numbers; when both read as dates, as dates.
+  - Dates are read as `2026-01-02`, `2026/1/2`, `2026.01.02` or `2026年1月2日`, with or without a time, and count as that whole day. One date may use only one separator; `2026.5` and `2026-01/02` are not dates. Dates must be quoted.
+  - A month on its own (`'2026-02'`, `'2026年2月'`) means the whole month: `<= '2026-01'` includes all of January, `> '2026-02'` starts from March, and `BETWEEN '2026-01' AND '2026-02'` is January and February.
+  - A lower bound above the upper bound (for example `BETWEEN 9 AND 1`) is refused outright, never a silent 0.
+  - A bound that is neither a number nor a date is refused outright. Values in the data that cannot be read as numbers or dates do not match, and are counted separately in the result, with a few examples.
+- Comparing with today: `o.承诺日期 < today`, `BETWEEN '2026-01-01' AND today`. `today` takes no quotes and can be compared only with a date property. When the query runs, it becomes that day in the time zone of the service, and `today` in the answer says which day and which time zone were used. Only this unquoted word counts: `'today'` in quotes, `'today'` given as a parameter, and `today` compared with a number are all plain text and are refused as before. In Q&A, the structured query the model writes also counts only a value written exactly as `"today"` on the bound of a date-property range (`"Today "` does not count). Board queries do not accept `today`. There is no other relative time: `yesterday`, this week and last month are not understood and are refused.
+- By month or year: `SELECT month(o.下单日期), sum(o.金额) … GROUP BY month(o.下单日期)`, and `year()` the same way. Objects with no date, or a date that cannot be read, go under "no value to group by".
+- `ORDER BY` sorts by the computed number (`DESC` high to low, `ASC` low to high), and `LIMIT n` keeps only the first n groups.
+- `$name` is a parameter, given a value with `params` when called. A parameter is only ever a value, never read as query text: type `KH001' OR '1'='1` on a board and it looks for a customer whose ID is that string, and the result is no data. A template that pastes the value straight into an SQL string would count all 160 orders.
+- `SELECT count(c) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE o.状态码 = '已取消'` counts the customers who have cancelled orders.
 
-## 画成图：SELECT GRAPH（第 5 步）
+## Drawing a graph: SELECT GRAPH
 
-不算数，而是把对象本身和它们之间的关系画出来：
+Instead of computing a number, this draws the objects themselves and the relations between them:
 
 ```sql
 SELECT GRAPH
-FROM (o:订单)-[:订单属于客户]->(c:客户)
-WHERE o.状态码 = '已取消'
+FROM (o:order)-[:order_customer]->(c:customer)
+WHERE o.status_code = 'Cancelled'
 LIMIT 10
 ```
 
-- FROM 里的第一个节点是起点。`WHERE` 只能写在起点上，和算数时一样。满足条件的起点对象按数据里的顺序取前 `LIMIT` 个，不写就是 20 个，最多 100 个。
-- 每条路径从这些起点走出去，走到的对象和连线都画出来。一张图最多 400 个对象，超过了就停下，并注明“只画了一部分”。
-- 回答里写着一共有多少个起点对象满足条件，画了其中几个。
-- 按提问人能读的行和属性画：有行规则就只画他的行；藏起来的列不出现在节点上，比如客户名称对他藏起来，客户节点只显示编号。
-- 用到的含义和关系都要是确认过的，和算数一样。订单里写的客户编号在客户表里找不到时，这张订单连不到客户。
-- 浏览者只能看数，看不到一个个对象，所以对浏览者拒绝（403）。看板组件和问答模型也只用算数的查询，`SELECT GRAPH` 只在问答页的“写查询”里用。
-- 在页面上，起点在左边一列，往右每一列多走一步。点一个对象，和它相连的线会亮起来。
+- The first node in FROM is the start. `WHERE` can go only on the start, as when computing a number. The first `LIMIT` start objects that meet the conditions, in the order of the data, are taken: 20 if you write none, 100 at most.
+- Each path goes out from these start objects, and every object and link reached is drawn. One graph draws at most 400 objects; past that it stops and says "only part was drawn".
+- The answer says how many start objects meet the conditions in all, and how many of them were drawn.
+- It draws by the rows and properties the asker may read: with a row rule, only their rows; hidden columns do not appear on the nodes. For example, if customer name is hidden from them, customer nodes show only the ID.
+- The meanings and relations used must be confirmed, as when computing a number. An order whose customer ID is not found in the customer table does not connect to a customer.
+- A viewer sees only numbers, never objects one by one, so a viewer is refused (403). Board widgets and the Q&A model also use only number queries; `SELECT GRAPH` is used only under "Write a query" on the Q&A page.
+- On the page, the start objects are in the left column, and each column to the right is one more step. Click an object and its links light up.
 
-## 列出对象，按主键找一个：SELECT LIST、SELECT ONE
+## Listing objects, finding one by key: SELECT LIST, SELECT ONE
 
-不算数，而是给出对象本身：
+Instead of computing a number, these give the objects themselves:
 
 ```sql
 SELECT LIST o
-FROM (o:订单)
-WHERE o.紧急程度 = '加急' AND o.承诺日期 < today
+FROM (o:order)
+WHERE o.urgency = 'Rush' AND o.promised_date < today
 ```
 
 ```sql
-SELECT ONE m FROM (m:处置措施) WHERE m.措施编号 = 'M-17'
+SELECT ONE m FROM (m:measure) WHERE m.measure_id = 'M-17'
 ```
 
-- `SELECT LIST` 列出的对象，就是同一条件下 `count(o)` 数到的那些：同样的条件、同样按提问人能读的行和属性算。问答里模型点名一个视图（`views`，或结构化查询的 `definitions_used`）时，代码先按视图取行，和算数一样。回答下面那一行说明按哪个视图、哪些条件挑的，模型自己加的条件照样标出来。
-- 只写 `o` 给主键和前 8 个属性；`SELECT LIST o.金额, o.状态码` 给主键和这几个属性。代码列的值带着确认过的含义（`columns` 里的 `meanings`）。
-- 只能是一个对象类型自己的对象：`FROM` 里一个节点，不沿关系走，不写 `GROUP BY`、`ORDER BY`。
-- 按主键排，一页最多 50 个。`LIMIT n` 是每页几个，1 到 50；超过 50 直接拒绝，不会悄悄截断。`answer.total` 是全部符合的个数（提问人自己能看到的），`answer.objects` 里是这一页：`columns`、`rows`、`page`、`pages`、`page_size`、`order_by`。翻页在接口上给 `page`，页码超过最后一页给最后一页。
-- 问答里模型在列表之外还写了求和、平均、占比、分组、排名或沿关系走时，列表不管，照原样回答那个数（和没写列表一样）；只是计数时，计数照旧在前，`answer.objects` 跟着给出这些对象，旁边的数（`beside`）也照旧。按主键找是一个条件，不会被丢掉：写在一个数旁边时整条拒答（`query_limit`，和以前一样），带着按主键找的回答永远不是一个数。
-- `SELECT ONE` 要写出整个主键，每个主键列一个 `=`，别的条件不写。主键值按存的写法比（数字按普通写法，`1.0` 和 `1` 一样），值是绑定的参数，不会被当成查询文字。给出这个对象能看的属性（看不到的列不在里面）、代码列的含义，以及这个类型上已确认的逐行派生属性（函数）；沿关系的统计不在里面。
-- 提问人的行规则读不到的编号，和根本不存在的编号回答完全一样（`no_data`，“没有 订单号 = … 的订单”），不透露它存在。
-- 问题点名了一个已确认的视图（问答里模型写在 `definitions_used` 或 `views` 里）时，只在这个视图留下的行里找，回答下面那一行写着视图名；视图外的编号和不存在的编号回答完全一样。问题点名了视图而模型没有用它，和算数一样拒答。按含义挑行（例如“加急的”）不是按主键找能做的条件，会拒答。
-- 浏览者也可以用：浏览者本来就能在类型的“对象”页看到已确认类型的对象（按行规则，看不到的列不在），这里给的不比那里多。`SELECT GRAPH` 仍然不给浏览者。
-- 看板的查询组件只出数，不认 `SELECT LIST`、`SELECT ONE`。
+(`urgency`, `promised_date`, `measure` and `measure_id` are illustrative names; the pilot sample has no such columns.)
 
-## 现在不支持的写法
+- The objects `SELECT LIST` lists are exactly those `count(o)` would count under the same conditions: the same conditions, worked out on the same rows and properties the asker may read. When the model in Q&A names a view (`views`, or `definitions_used` in the structured query), code takes the rows by the view first, as when computing a number. The line under the answer says by which view and which conditions the objects were picked, and conditions the model added by itself are marked as usual.
+- Writing only `o` gives the key and the first 8 properties; `SELECT LIST o.金额, o.状态码` gives the key and these properties. Values of code columns come with their confirmed meanings (`meanings` in `columns`).
+- It can only be the objects of one object type: one node in `FROM`, not following relations, with no `GROUP BY` or `ORDER BY`.
+- Objects are sorted by key, at most 50 to a page. `LIMIT n` is the page size, 1 to 50; more than 50 is refused outright, never silently cut. `answer.total` is how many match in all (that the asker may see), and `answer.objects` holds this page: `columns`, `rows`, `page`, `pages`, `page_size`, `order_by`. To turn pages, give `page` in the API; a page number past the last page gives the last page.
+- When the model in Q&A writes a sum, an average, a share, a grouping, a ranking or a path along relations as well as the list, the list is ignored and the number is answered as it would be anyway (as if no list had been written). When it is only a count, the count comes first as before, followed by these objects in `answer.objects`, with the numbers beside it (`beside`) as before. Looking up by key is a condition and is never dropped: written beside a number, the whole answer is refused (`query_limit`, as before), and an answer that looks up by key is never a number.
+- `SELECT ONE` must spell out the whole key, one `=` per key column, and no other conditions. Key values are compared as stored (numbers in the ordinary way, so `1.0` equals `1`), and the value is a bound parameter, never read as query text. It gives the properties of this object the asker may see (columns they cannot see are not there), the meanings of code columns, and the confirmed row-by-row derived properties (functions) on this type; counts along relations are not included.
+- A key the asker's row rule hides gets exactly the same answer as a key that does not exist (`no_data`, "there is no 订单 with 订单号 = …"), without revealing that it exists.
+- When the question names a confirmed view (the model in Q&A writes it in `definitions_used` or `views`), only the rows that view keeps are searched, and the line under the answer gives the view's name. A key outside the view gets exactly the same answer as a key that does not exist. When the question names a view and the model did not use it, it is refused, as when computing a number. Picking rows by meaning (for example "rush ones") is not a condition looking up by key can take, and is refused.
+- Viewers can use it too: a viewer can already see the objects of confirmed types on a type's Objects page (by the row rule, without the columns they cannot see), and this gives no more than that. `SELECT GRAPH` is still not given to viewers.
+- Board query widgets give only numbers and do not accept `SELECT LIST` or `SELECT ONE`.
 
-下面这些写法会直接拒绝，并说明原因，不会被理解成别的意思：
+## What is not supported yet
 
-- `OR`、`IN` 多个值、`LIKE`、`IS NULL`、`HAVING`、`JOIN`；
-- 按周、按季度分组（现在只有 `month()` 和 `year()`）；
-- 条件写在另一个对象上（例如按客户等级筛订单）；
-- 一次算两个数；
-- `FROM` 里写了但没用到的节点。SQL 多连一张表会悄悄去掉连不上的行，这里不会，所以要求删掉它。
+These are refused outright, with the reason, and never read as meaning something else:
 
-## 语法（和 OntoPoc 无关的部分）
+- `OR`, `IN` with several values, `LIKE`, `IS NULL`, `HAVING`, `JOIN`;
+- grouping by week or quarter (there are only `month()` and `year()` for now);
+- conditions on another object (for example filtering orders by customer tier);
+- computing two numbers at once;
+- a node in `FROM` that is not used. Joining one table too many in SQL quietly drops the rows that do not connect; this does not, so it asks you to remove it.
 
-`src/ontology_poc_generator/ontopoc_query.py` 只依赖 Python 标准库。它的输入是一份目录（类型 → 属性，关系 → 两端），输出是一个结构化查询。有测试保证它不引用 OntoPoc 的其他模块，以后要单独拿出去，复制这一个文件就够了。
+## Grammar (the part that has nothing to do with OntoPoc)
+
+`src/ontology_poc_generator/ontopoc_query.py` depends only on the Python standard library. Its input is a catalog (type → properties, relation → its two ends) and its output is a structured query. A test makes sure it imports no other OntoPoc module, so if it is lifted out later, copying this one file is enough.
 
 ```
 query     := SELECT item {, item} FROM chain {, chain} [WHERE cond {AND cond}] [GROUP BY group {, group}] [ORDER BY target [ASC|DESC]] [LIMIT n]
@@ -119,51 +125,51 @@ edge      := -[:relation]-> | <-[:relation]- | -[:relation]-
 cond      := ref = value | ref <> value | ref != value | ref [NOT] IN (value {, value})
            | ref (> | >= | < | <=) value | ref BETWEEN value AND value
 ref       := var.property
-value     := 'text' | number | $param            （范围的边界还可以是 today）
+value     := 'text' | number | $param            (a range bound can also be today)
 target    := name | agg
 ```
 
-名字可以是中文，也可以用反引号括起来。关键字不分大小写，`--` 后面是注释。
+Names can be in Chinese, or wrapped in backticks. Keywords are case-insensitive, and anything after `--` is a comment.
 
-## 接口
+## API
 
-- `POST /api/workspace/query {text, params?, page?}`：按提问人的权限运行（`page` 是 `SELECT LIST` 的第几页），返回 `status`、`answer`、`definitions`（用到的确认定义，带确认人）、`limited_by_rule`、`query`（编译后的结构化查询）和 `text`（规范写法）。写错时返回 400，并说明能写什么，例如这个类型有哪些关系、有哪些属性。
-- `POST /api/workspace/query/text {query}`：把结构化查询（问答里模型写的那种）写回成本体查询文字。里面的 `'today'` 照原样写成加引号的文字；只有真按今天算过的回答，它的 `query_text` 才写成不加引号的 `today`。
-- 浏览者和只读令牌都可以用，不调用模型，也不记入问答历史。
-- MCP：外部智能体用 `ontopoc_query` 工具，见 [MCP.md](MCP.md)。
-- 问“哪些”的回答保存时只存列和分页，不存行。`GET /api/workspace/ask/<id>?page=N` 打开时按打开的人现在能看的行、列和定义重新算一遍（回答带 `again: true`），翻页也是这样。
-- 问答的每个回答都带着 `query_text`，也就是这道题写成本体查询的样子，由代码按实际运行的那条查询写出，不取模型写的文字（列表旁边写了一个数时，是那个数的查询）。代码列写的是确认过的含义（`'已取消'`），不是代码本身。只有这段文字能跑出同一个查询时才会带上。
+- `POST /api/workspace/query {text, params?, page?}`: runs with the asker's permissions (`page` is the page of a `SELECT LIST`). Returns `status`, `answer`, `definitions` (the confirmed definitions used, with who confirmed them), `limited_by_rule`, `query` (the compiled structured query) and `text` (the canonical form). A mistake returns 400 and says what can be written, for example which relations and which properties this type has.
+- `POST /api/workspace/query/text {query}`: writes a structured query (the kind the model writes in Q&A) back as OntoPoc Query text. A `'today'` in it is written as quoted text, unchanged; only an answer that really was computed against today has a `query_text` with an unquoted `today`.
+- Viewers and read-only tokens can both use it. It calls no model and is not recorded in the Q&A history.
+- MCP: outside agents use the `ontopoc_query` tool; see [MCP.md](MCP.md).
+- When an answer to "which ones" is saved, only the columns and paging are kept, not the rows. `GET /api/workspace/ask/<id>?page=N` works it out again on opening, from the rows, columns and definitions the person opening it may see now (the answer carries `again: true`), and turning pages works the same way.
+- Every Q&A answer carries `query_text`: the question written as an OntoPoc Query. Code writes it from the query that actually ran, never from text the model wrote (when a number is written beside a list, it is that number's query). Code columns are written as their confirmed meaning (`'已取消'`), not the code itself. It is included only when this text runs as the same query.
 
-## 在页面上
+## On the page
 
-问答页有“提问 / 写查询”两种方式。“写查询”按你能看的行算，结果用和回答一样的卡片显示，包括用到的定义、谁确认的、行规则限制了哪些行。每个回答下面有“写成查询”和“改成查询”：点“改成查询”会把这道题的查询放进查询框，改完可以接着跑。
+The Q&A page has two ways in: "Ask" and "Write a query". "Write a query" computes on the rows you may see and shows the result on the same card as an answer, including the definitions used, who confirmed them, and which rows a row rule limited. Under every answer are "Written as query" and "Edit as query": "Edit as query" puts this question's query in the query box, and you can run it again after editing.
 
-## 在看板上
+## On a board
 
-看板的组件可以是一条本体查询（种类选“本体查询”），也就是一条存下来的查询。每次有人打开看板，都按这个人能看的行和属性重新算，不调用模型。
+A board widget can be an OntoPoc Query (choose the kind "Ontology query"), that is, a saved query. Every time someone opens the board, it is computed again on the rows and properties that person may see, with no model call.
 
-- **参数。** 看板可以有最多 4 个参数（名字、显示的名字、默认值），看板上方给每个参数一个输入框。查询里的 `$名字` 都要是看板的参数，而且都要有默认值，所以看板打开时总有数可看，保存时也能先算一遍、检查查询写得对不对。看的人在输入框里换一个值，按回车或离开输入框，所有用到它的查询都用这个值重算；清空就回到默认值。
-- **每个人看到自己的行。** 同一个看板、同一个参数，只能看 KH026 的 Vera 看到的是她的 9 张订单，卡片下写着“只算了你看得到的行”；她把参数改成 KH001，看到的是“没有数据”，不是别人的数。用一个共享数据库连接的 SQL 看板，谁打开都看到同一个数。
-- **看不到的不说。** 看的人算不了某个查询组件时，只说是哪一类原因：他看不到用到的类型或属性；用到的定义现在不是已确认的状态；或他填的参数值在这里用不了（同一个组件用默认值能算）。不说查询读了什么，也不给他看查询文字，因为原因里可能有对他隐藏的列名。具体原因只告诉看板的主人和管理员。查询组件不存“上次确认的数”。
-- 筛选条（选字段的值）只作用于其他种类的组件；查询组件的条件写在查询里，用参数改。
-- 接口：`POST /api/workspace/dashboards/data {id, bar, params}`，返回的 `params` 是每个参数和这次用的值；查询组件的结果和问答的回答同一个样子（`status`、`answer`、`text`、`definitions`、`limited_by_rule`），另带 `standing`。
+- **Parameters.** A board can have up to 4 parameters (name, display name, default value), and the board shows an input box for each at the top. Every `$name` in a query must be a parameter of the board and must have a default value, so there is always a number when the board opens, and the query can be computed once on saving to check it is written correctly. When a viewer types another value in the box and presses Enter or leaves the box, every query that uses it is computed again with that value; clearing the box goes back to the default.
+- **Everyone sees their own rows.** On the same board with the same parameter, Vera, who may see only KH026, sees her 9 orders, with "Only rows you can see" under the card; if she changes the parameter to KH001, she sees "no data", not someone else's number. An SQL board on one shared database connection shows everyone the same number.
+- **What you cannot see is not mentioned.** When a viewer cannot compute a query widget, they are told only which kind of reason it is: they cannot see a type or property it uses; a definition it uses is not confirmed right now; or the parameter value they typed cannot be used here (the same widget computes with the default). They are not told what the query read, and are not shown the query text, because the reason might contain a column name hidden from them. The exact reason is told only to the board's owner and admins. Query widgets do not keep a "last confirmed number".
+- The filter bar (picking a field's values) applies only to other kinds of widget; a query widget's conditions are in the query, changed through parameters.
+- API: `POST /api/workspace/dashboards/data {id, bar, params}`. The `params` returned are each parameter and the value used this time. A query widget's result has the same shape as a Q&A answer (`status`, `answer`, `text`, `definitions`, `limited_by_rule`), plus `standing`.
 
-问答页的“写查询”也认参数：查询里写了 `$名字`，查询框下面就出现对应的输入框。
+"Write a query" on the Q&A page also takes parameters: when the query has a `$name`, a matching input box appears under the query box.
 
-## 让问答模型直接写查询（第 4 步）
+## Letting the Q&A model write the query
 
-`POST /api/workspace/ask {question, writes: "query"}` 让模型写本体查询，不写 JSON。默认还是 `"json"`。
+`POST /api/workspace/ask {question, writes: "query"}` has the model write OntoPoc Query instead of JSON. The default is still `"json"`.
 
-- 模型看到的东西和写 JSON 时一样：类型、属性、关系、确认过的含义和视图，有另称的带着 `also_called`，不看数据行。问题里用了定义的另称，和用名字一样核对。
-- 它写的文字和“写查询”一样编译、运行，按提问人的权限算。用了哪些含义从文字里读（`=` 是要这些行，`<>`、`NOT IN` 是排除），不靠模型自己说。问题里提到了某个含义、查询里却没写，会拒答，不会给出一个错的数。
-- 问题要用一个视图（例如“有效订单”）时，模型在 `views` 里写它的名字，代码先按视图取行再算。
-- 文字编译不过，回答是“问法不支持”，写明哪里读不了，`written` 里留着模型写的原文。不重试，不出数。
-- 回答多带 `writes: "query"` 和 `written`；`query_text` 是规范写法。
-- 两种写法哪个更少出错，用 `scripts/real_model_check.py --writes both --repeat 3` 量：同一批问题，两种写法轮流问，各自计数。
+- The model sees the same as when writing JSON: types, properties, relations, confirmed meanings and views, with `also_called` for those that have other names, and no data rows. A question that uses a definition's other name is checked the same as one that uses its name.
+- The text it writes is compiled and run the same way as "Write a query", with the asker's permissions. Which meanings were used is read from the text (`=` wants these rows; `<>` and `NOT IN` exclude them), not taken from what the model says about itself. A question that mentions a meaning the query does not use is refused, rather than given a wrong number.
+- When the question needs a view (for example "valid orders"), the model writes its name in `views`, and code takes the rows by the view before computing.
+- If the text does not compile, the answer is "this way of asking is not supported", saying what could not be read, with the model's original text kept in `written`. No retry, no number.
+- The answer also carries `writes: "query"` and `written`; `query_text` is the canonical form.
+- Which of the two forms goes wrong less often is measured with `scripts/real_model_check.py --writes both --repeat 3`: the same questions, asked in each form in turn, counted separately.
 
-## 和别的做法比
+## Compared with other approaches
 
-- **Cypher / ISO GQL / SQL:2023 的 `GRAPH_TABLE … MATCH`**：路径写法 `(a:类型)-[:关系]->(b)` 就是从这里来的，不是自己发明的语法。
-- **Ontop（虚拟知识图谱）**：不复制数据，把对本体的查询改写成原库的 SQL。我们也不复制数据：查询编译成问答用的同一个查询，在提问人能读的行上算。数据量大了以后，可以照 Ontop 的思路把这一步下推到原库。
-- **Malloy、LookML、dbt MetricFlow、Cube 这类语义层**：它们最有用的是关系只定义一次，并且连接时不重复算。我们的关系也只定义一次，而且数据会让行变多时，关系确认不了，查询会说出原因。
-- **先把数据复制进平台、再由智能体临场判断的做法**：数据先复制到平台自己的库，智能体每次从数据分布里猜状态码的意思。我们的代码含义只确认一次，所有查询共用；数据变了就拒答，不会接着猜。
+- **Cypher / ISO GQL / SQL:2023's `GRAPH_TABLE … MATCH`**: the path form `(a:类型)-[:关系]->(b)` comes from here; it is not a syntax we invented.
+- **Ontop (virtual knowledge graphs)**: it does not copy the data, and rewrites queries on the ontology into SQL on the source database. We do not copy the data either: a query compiles into the same query Q&A uses, computed on the rows the asker may read. Once data grows, this step could be pushed down to the source database the way Ontop does it.
+- **Semantic layers such as Malloy, LookML, dbt MetricFlow and Cube**: what is most useful about them is that a relation is defined once, and joins do not count twice. Our relations are defined once too, and when the data would make rows multiply, the relation cannot be confirmed and the query says why.
+- **Copying the data into a platform first, and letting an agent judge on the spot**: the data is first copied into the platform's own database, and each time, the agent guesses what a status code means from the distribution of the data. Our code meanings are confirmed once and shared by every query; when the data changes, the answer is refused instead of being guessed again.

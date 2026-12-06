@@ -1,0 +1,187 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="landing-page/public/assets/ontopoc-logo.png">
+    <img src="landing-page/public/assets/ontopoc-logo-light.png" alt="OntoPoc" width="360">
+  </picture>
+</p>
+
+<h1 align="center">OntoPoc</h1>
+<p align="center"><strong>AI 回答关于你们表格的问题时，只用具名同事确认过的定义。没确认的，就拒答，并说出谁能确认。</strong></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/tested%20on-macOS-black" alt="tested on macOS">
+  <img src="https://img.shields.io/badge/Python-3.11%2B-green" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/Node-22%2B-green" alt="Node 22+">
+  <img src="https://img.shields.io/badge/status-Alpha-orange" alt="Alpha">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> ·
+  <a href="https://longado.github.io/ontopoc/zh/">网站</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#mcp--claude">MCP / Claude</a> ·
+  <a href="#更多文档">文档</a> ·
+  <a href="https://x.com/linyutai120479">X</a>
+</p>
+
+<p align="center">
+  <img src="docs/media/ontopoc-hero.gif" alt="OntoPoc：业务表格变成等人确认的定义" width="960">
+</p>
+
+## 它是什么
+
+OntoPoc 是一个自己部署的应用，给想让 AI 回答自家表格问题的小数据团队用。
+
+团队把表格的含义写下来：每张表的主键是什么，每个状态码是什么意思，哪些行算“有效订单”。代码在每一行上检查这些定义，再由另一个人确认。之后问答、看板和通过 MCP 接入的 AI 只按确认过的定义回答。数据一变，受影响的定义回到“需再看”，用到它们的问题会被拒答，直到有人重新确认。
+
+现在是 Alpha 阶段。到目前为止只有作者一个用户，也只在 macOS 上跑过。
+
+## 一个例子
+
+仓库里带了一份编造的示例数据，在 [docs/pilot/sample](docs/pilot/sample/)：150 张订单、40 个客户，`status_code` 列取值 0 到 5。
+
+把 `amount` 列加起来是 162,960。加法没错，但这不是营收：已取消（4）和已退款（5）的订单也带着金额。表里没有任何地方写明这一点。
+
+于是建设者 Ann 写了一个视图“有效订单”：状态是已付款、已发货或已送达。代码跑一遍，报告它留下 150 行里的 107 行。建设者 Bob 确认了它。这时问“有效订单的总金额是多少？”，回答是 **119,810**，旁边写着用了哪个视图、谁确认的、基于哪一版数据（订单第 1 版）。
+
+接着 Ann 提出了一个对象类型“客户”，还没有人确认。Bob 问了一个关于客户的问题：
+
+```text
+问：深圳有多少客户？
+
+没有回答：问题用到的定义不是已确认的状态。对象类型「客户」：已经提出，还没有另一位确认；可以确认的人：Bob、管理员
+```
+
+模型根本没有被调用，这段话是代码写的。（“管理员”是管理员账号的显示名。）
+
+然后 `orders_update.csv` 到了，里面出现了一个没人写过含义的状态码 6。代码含义、订单类型和“有效订单”视图都回到“需再看”。有效订单那个问题会一直被拒答，直到有人给 6 写上含义、另一位建设者确认。
+
+两个人大约 40 分钟可以走一遍：[docs/pilot/FIRST_DEFINITION.md](docs/pilot/FIRST_DEFINITION.md)（英文）。应得的数字在 [expected_numbers.txt](docs/pilot/sample/expected_numbers.txt)。拒答的更多情况见 [docs/REFUSALS.zh.md](docs/REFUSALS.zh.md)。
+
+## 快速开始
+
+需要 Python 3.11+ 和 Node 22+。模型 key（DeepSeek 或 OpenRouter）可选。没有 key 时，问答和建议会说明缺 key，其余照常。
+
+### 一条命令（Mac / Linux）
+
+```bash
+git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/ontopoc-start.sh
+```
+
+它会装依赖、构建页面、第一次运行时建管理员，然后在 `http://127.0.0.1:8767/` 提供全部服务。数据在 `~/.ontopoc/data`（用 `ONTOPOC_DATA_DIR` 换目录，`ONTOPOC_PORT` 换端口）。给团队用、走 HTTPS，见 [docs/DEPLOY.zh.md](docs/DEPLOY.zh.md)。想和团队试两周，用[试点包](docs/pilot/README.md)（中文一页纸：[QUICKSTART.zh.md](docs/pilot/QUICKSTART.zh.md)）。
+
+### 让 AI 助手来装
+
+把下面这段粘贴到 Claude Code 或 Codex：
+
+```text
+请在本机安装并运行 OntoPoc（https://github.com/Longado/ontopoc）：
+1. 阅读仓库的 README.zh.md，按"快速开始"操作。
+2. 检查 python3 --version ≥ 3.11、node --version ≥ 22；不满足时告诉我安装方法，并暂停后续步骤。
+3. 克隆仓库，在仓库根目录执行 python3 -m pip install -e '.[sources]'（[sources] 另装连 PostgreSQL / MySQL 的驱动；系统 Python 不允许直接安装时，先建虚拟环境），在 landing-page 目录执行 npm ci。
+4. 向我索取模型 key（DeepSeek 或 OpenRouter），仅写入当前终端的环境变量 DEEPSEEK_API_KEY 或 OPENROUTER_API_KEY，不要写入任何文件。
+5. 在仓库根目录先建管理员：PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin（账号和密码由我自己输入）。
+6. 再启动服务：PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178
+7. 另开一个终端启动页面：cd landing-page && npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
+8. 打开 http://127.0.0.1:5178/ 登录，上传 docs/pilot/sample/orders.csv 和 customers.csv，告诉我两个数据集各有多少行。
+```
+
+### 手动安装
+
+```bash
+git clone https://github.com/Longado/ontopoc.git && cd ontopoc
+python3 -m pip install -e '.[sources]'   # 系统 Python 不允许时，先 python3 -m venv .venv && . .venv/bin/activate
+(cd landing-page && npm ci)
+
+# 第一次：建管理员（问账号和密码，密码至少 12 个字符）
+PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin
+
+# 终端 1：服务（端口 8767，数据在 output/ontology-runs/；--data-dir 可换数据目录）
+export OPENROUTER_API_KEY=你的key          # 或 DEEPSEEK_API_KEY；可选
+PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178
+
+# 终端 2：页面
+cd landing-page && npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
+```
+
+管理员在“用户”页里建其他人。角色和令牌见 [docs/ACCOUNTS.zh.md](docs/ACCOUNTS.zh.md)。
+
+## MCP / Claude
+
+智能体以某位同事的身份接入，用管理员在“AI 工具接入”页给这个人发的个人令牌。先启动服务，再在仓库根目录运行：
+
+```bash
+claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server
+```
+
+设了 `ONTOPOC_TOOLSET=read`，智能体只拿到 6 个只读工具，能看到的范围和这个人一样：
+
+| 工具 | 做什么 |
+|---|---|
+| `describe_definitions` | 列出已确认的定义 |
+| `ontopoc_query` | 按一条 [OntoPoc Query](docs/QUERY.zh.md) 算一个数，不经模型 |
+| `ask` | 用一句话提问 |
+| `list_unconfirmed` | 列出还不能用的定义和原因 |
+| `read_derived_property` | 读一个已确认的派生属性 |
+| `definition_standing` | 每条定义现在是否已确认、谁确认的、在哪一版数据上 |
+
+凡是用到没确认的定义的，一律拒答，拒答原样连同原因转给智能体。请一直设着 `ONTOPOC_TOOLSET=read`：不设时，范围是“全部”的令牌还会带出早期界面的写入类工具。Claude Desktop、Cursor 等客户端：“AI 工具接入”页给出一段 JSON。完整清单见 [docs/MCP.zh.md](docs/MCP.zh.md)。
+
+## 它做什么
+
+- 账号，三种角色：管理员、建设者、查看者。
+- 数据来自 CSV、Excel，或只读连接的 PostgreSQL 和 MySQL。表是复制进来的，每次拉取最多 50 万行、约 200 MB。每次上传都是一个新版本。
+- 定义：对象类型和主键、代码含义、关系、视图、派生属性、值规则。
+- 两人确认，连同数据版本一起记下。
+- 问答、看板和 MCP 工具只按已确认的定义回答。
+- 从已确认的文档（合同、手册）里逐字引用原话来回答。
+- 轻量管道和血缘。
+- 已确认的定义可以下载成 OWL、SKOS 和 SHACL（Turtle 格式）。
+
+模型看到的是表结构、已确认的含义，以及取值很少的列的取值。它看不到你们的数据行。文件和结果都留在运行服务的那台机器上。
+
+## 它不做什么
+
+- 重型编排，或大数据量。
+- 直接查询你们的数据库。它用自己复制的一份。
+- 丰富的图表种类。
+- 知识图谱平台或实例库。
+- 导出到某个具体的语义层。
+
+已知问题见 [docs/KNOWN_ISSUES.zh.md](docs/KNOWN_ISSUES.zh.md)。
+
+## 常见问题
+
+**这和语义层有什么不同？** 语义层定义指标。OntoPoc 记下每个定义是谁、在哪一版数据上确认的，数据一动就不让 AI 再用它。它可以把 dbt `manifest.json` 里的测试导入成提议。
+
+**用 OWL 或 RDF 吗？** 内部不用。已确认的定义可以下载成 Turtle 文件，见 [docs/STANDARDS.zh.md](docs/STANDARDS.zh.md)。
+
+**团队里只有一位建设者怎么办？** 这时他可以确认自己提出的定义，日志里会标明每一次这样的确认。
+
+更多问题见 [docs/FAQ.zh.md](docs/FAQ.zh.md)。
+
+## 更多文档
+
+| 文档 | 内容 |
+|---|---|
+| [docs/REFUSALS.zh.md](docs/REFUSALS.zh.md) | 各种拒答，以及确认流程的完整说明 |
+| [docs/DETAILS.zh.md](docs/DETAILS.zh.md) | 各部分的详细说明、隐私、怎么参与 |
+| [docs/FAQ.zh.md](docs/FAQ.zh.md) | 本体 FAQ |
+| [docs/MCP.zh.md](docs/MCP.zh.md) | MCP 工具 |
+| [docs/QUERY.zh.md](docs/QUERY.zh.md) | OntoPoc Query |
+| [docs/pilot/README.md](docs/pilot/README.md) | 两周试点包（英文） |
+| [docs/LEGACY_SCREEN.zh.md](docs/LEGACY_SCREEN.zh.md) | 早期按运行建模的界面（`legacy.html`）；操作它的 Claude Code 插件见 [DETAILS](docs/DETAILS.zh.md#安装补充) |
+
+## 开发
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -q   # 后端；先装 ".[check,sources]"
+npm --prefix landing-page run test:unit                    # 页面
+```
+
+提 PR 之前先读[开发红线](docs/DEVELOPMENT_GUARDRAILS.zh.md)。欢迎提 issue 和 PR；可以从哪里帮忙，见 [docs/DETAILS.zh.md](docs/DETAILS.zh.md#参与共建)。
+
+## 许可证
+
+[AGPL-3.0](LICENSE) © Yutai Lin。v0.2.0 及更早的版本仍按 MIT 发布。需要商业许可，见 [NOTICE.md](NOTICE.md)。
