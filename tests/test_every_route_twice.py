@@ -171,12 +171,9 @@ MCP_CALLS = {
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
-# (variant, reader, route key) -> the differing field and why it is a leak, found on main. Not fixed here (tests only). Both readers, both languages.
-_FOUND = {
-    'row': {
-        'GET /api/workspace/relations/order_customer': '$.anchored.numbers.matched and .rows: 151 against 150, counted on every row of orders, not on the rows the reader may see',
-    },
-}
+# (variant, reader, route key) -> the differing field and why it is a leak. None open: the two found on main (the import line of the type log, the numbers kept
+# at a relation's confirmation) are fixed, and test_..._no_new_differences now holds them shut.
+_FOUND = {}
 KNOWN_LEAKS = {(variant, reader, f'{lang} {route}'): why for variant, routes in _FOUND.items() for route, why in routes.items()
                for reader in READERS for lang in ('zh', 'en')}
 
