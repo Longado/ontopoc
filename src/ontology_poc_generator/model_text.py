@@ -95,14 +95,10 @@ ALLOWED: list[tuple[str, str, str, str]] = [
 
 # Known findings (tests only): a test marked with tests.known_leak names one, and while it runs a leak that matches is
 # counted, not raised, so the rest of the test still checks what it checks. Each entry says which kind it is: a defect
-# on main, or a gap against the D-1 rule that is deliberate today. Neither is an allowance; each wants fixing.
-_ASKED = rf'{_ASK}|qa_question|ask'
-DEFECTS: dict[str, tuple[str, str, str, str]] = {   # id: (exit, path, key, what it is), all three matched in full
-    'D2': (r'http|record|mcp', _ASKED, r'(answer\.)?(reason|refusal\.(said|action)|steps\[\d+\]\.text)',
-           "Gap against the D-1 rule, deliberate today; fix by labelling. Ask: an accepted action draft says in the service's "
-           "own sentence (reason, the Result step) the action name, type, key or value the model wrote, unlabelled. A refused "
-           "draft carries quotes_model since the D2 fix"),
-}
+# on main, or a gap against the D-1 rule that is deliberate today. Neither is an allowance; each wants fixing. None is
+# open: D1 (a reason that is the model's reading), D2 (an action draft that quotes the model) and D3 (an empty lookup
+# that quotes the model's key) are labelled (reason_from_model, quotes_model) on every surface the checks reach.
+DEFECTS: dict[str, tuple[str, str, str, str]] = {}   # id: (exit, path, key, what it is), all three matched in full
 TOLERATED: list[str] = []   # the defect ids of the test now running
 TOLERATED_SEEN: list[str] = []
 

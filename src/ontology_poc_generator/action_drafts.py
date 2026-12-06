@@ -209,8 +209,8 @@ def again(conn, user: dict | None, record: dict, question: str) -> dict:
         return record
     from ontology_poc_generator.workspace_questions import scope
     fresh = draft(conn, user, scope(conn, user), question, record['query'])
-    return {**{k: v for k, v in record.items() if k not in ('draft', 'refusal')}, **{k: fresh[k] for k in ('status', 'reason', 'draft', 'refusal', 'steps', 'definitions', 'types', 'datasets') if k in fresh},
-            'again': True}
+    return {**{k: v for k, v in record.items() if k not in ('draft', 'refusal', QUOTES)}, **{k: fresh[k] for k in ('status', 'reason', QUOTES, 'draft', 'refusal', 'steps', 'definitions', 'types', 'datasets') if k in fresh},
+            'again': True}   # whether the reason quotes the model is the fresh one's: a draft refused now for want of an action says so in the service's words alone
 
 
 def blockers(conn, user: dict | None, question: str) -> list[dict]:
@@ -344,8 +344,10 @@ def _drafted(conn, user: dict | None, row: dict, planned: dict, understood: dict
         reason += tr(f'助手写的理由超过 {MAX_REASON} 个字，没有填进去：请自己写一句理由。', f' The assistant\'s reason was longer than {MAX_REASON} characters and is not filled in: write one yourself.')
     steps = [understood, _step(tr('核对行为', 'Check the action'), tr(f'「{content["name"]}」已确认，你可以提交；提交前的检查都通过了（没有写入）：{line["action"]["says"]}',
                                                                       f'"{content["name"]}" is confirmed and yours to submit; every check a submit makes passed (nothing written): {line["action"]["says"]}')),
-             _step(tr('结果', 'Result'), reason)]
-    return {'status': 'draft', 'reason': reason, 'draft': line, 'steps': steps, 'definitions': _definitions(conn, row, t, kind),
+             {**_step(tr('结果', 'Result'), reason), QUOTES: True}]
+    # the reason (and the Result step that repeats it) is the service's sentence, and the object's key and the values in it are as the model's draft wrote
+    # them, after check_submit checked them: the answer and that step say so (QUOTES); the draft's own fields are the model's proposal, shown as a draft
+    return {'status': 'draft', 'reason': reason, QUOTES: True, 'draft': line, 'steps': steps, 'definitions': _definitions(conn, row, t, kind),
             'types': [{'id': english, 'name': t['name']}], 'datasets': {dataset['name']: dataset['version']}}
 
 
