@@ -223,5 +223,12 @@ class ReasoningTest(unittest.TestCase):
         self.assertEqual(exc.usage["completion_tokens_details"], {"reasoning_tokens": 8192})
 
 
+class ProviderTest(unittest.TestCase):
+    def test_the_gateway_names_its_provider_from_the_endpoint(self) -> None:
+        named = lambda base: OpenAICompatibleGateway(api_base=base, api_key="k", model="m").provider
+        self.assertEqual([named("https://openrouter.ai/api/v1"), named("https://api.deepseek.com"), named("https://api.deepseek.com/v1"), named("https://models.example/v1")],
+                         ["openrouter", "deepseek", "deepseek", None])
+
+
 if __name__ == "__main__":
     unittest.main()

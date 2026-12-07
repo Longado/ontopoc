@@ -150,5 +150,15 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn('settings', quiet.records[0])   # nothing asked, nothing said
 
 
+class SurrogateTests(unittest.TestCase):
+    def test_a_reply_holding_a_lone_surrogate_is_not_json(self):
+        """Review of 553641b6: a term "flow\\ud800" was refused, and echoing it made the answer fail to encode: the connection dropped."""
+        for content in ('{"items": [{"term": "flow\\ud800"}]}', '{"items": [{"fl\\udc00ow": 1}]}'):
+            with self.subTest(content=content):
+                judgement = ask_model(Logged(content), 'rule_drafter', 'v', 's', {})
+                self.assertEqual((judgement.reply, judgement.failure), (None, 'not_json'))
+        self.assertEqual(ask_model(Logged('{"term": "\\ud83d\\ude00"}'), 'rule_drafter', 'v', 's', {}).reply, {'term': '\U0001F600'})   # a pair is a character
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -388,6 +388,90 @@ class ScorerReportTests(unittest.TestCase):
         self.assertEqual([g.model for g in used], ['anthropic/claude-sonnet-5.5', 'deepseek/deepseek-v4.1-flash'])
 
 
+# --- review of 553641b6 -------------------------------------------------------------------------------------------------------------------------------------
+
+class ReviewTests(Case):
+    def test_a_state_map_column_marked_not_to_send_refuses_the_draft_before_any_call(self):
+        model = self.begin({'R1.1': [as_drafted('R1.1')]})
+        self.ok(self.ann.post('/api/workspace/types/privacy', {'id': STATES['type'], 'column': STATES['column'], 'hide_values': True}))
+        said = self.draft('R1.1', status=409, headers=EN)
+        self.assertIn('not to be sent', said['error'])
+        self.assertEqual(model.calls, 0)   # no state name went out
+
+    def test_a_lone_surrogate_in_a_reply_writes_nothing_and_the_answer_still_goes_out(self):
+        good = as_drafted('R1.1')
+        for bad in (as_drafted('R1.2', when={'all': [{'form': 'threshold', 'term': 'flow\ud800', 'op': 'gt', 'value': 5, 'unit': 'L/h'}]}),
+                    {**as_drafted('R1.2'), 'kin\ud800d': 'state'}):
+            with self.subTest(bad=list(bad)):
+                self.begin({'R1.1': [good], 'R1.2': [bad]})
+                said = self.draft(['R1.1', 'R1.2'], status=502, headers=EN)
+                self.assertIn('agreed JSON', said['error'])
+                self.assertEqual(self.listed(), [])   # not R1.1 either: pressing again makes no twin
+
+    def test_the_writes_of_one_action_are_kept_or_taken_back_together(self):
+        from ontology_poc_generator import rule_items
+        self.begin({c: [as_drafted(c)] for c in ('R1.1', 'R1.2')})
+        real, made = rule_items.propose, []
+
+        def second_fails(*args, **kw):
+            made.append(1)
+            if len(made) == 2:
+                raise RuntimeError('a failure after the first item was written')
+            return real(*args, **kw)
+
+        with mock.patch.object(rule_items, 'propose', second_fails):
+            try:
+                self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': ['R1.1', 'R1.2'], 'vocabulary': 'term', 'states': STATES})
+            except OSError:
+                pass   # however the failure is answered (this route closes the connection on one it did not expect)
+        self.assertEqual(self.listed(), [])
+        self.assertEqual(len(self.draft(['R1.1', 'R1.2'])['drafted']), 2)   # pressed again: two items, no twin
+
+    def test_a_long_echo_in_a_refusal_is_cut_with_a_count(self):
+        self.begin({'R1.1': [as_drafted('R1.1', then=[{'form': 'reach', 'state': 'S' * 1000}])]})
+        reason = self.draft('R1.1', headers=EN)['refused'][0]['reason']
+        self.assertIn('S' * 300 + '…(700 more)', reason)
+        self.assertNotIn('S' * 301, reason)
+
+    def test_a_first_cause_with_too_few_values_names_its_own_field(self):
+        item = as_drafted('R3.3', then=[{'form': 'first_cause', 'term': 'first_fault', 'of': ['dry_run']}])
+        self.begin({'R3.3': [item]})
+        reason = self.draft('R3.3', headers=EN)['refused'][0]['reason']
+        self.assertIn('of needs', reason)
+        self.assertNotIn('one_of', reason)
+
+    def test_the_limits_come_from_a_table_by_provider(self):
+        from ontology_poc_generator import rule_drafter
+        from ontology_poc_generator.agent_harness import LoggedGateway
+        from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
+        at = lambda base: OpenAICompatibleGateway(api_base=base, api_key='k', model='m')
+        self.assertEqual(rule_drafter.OUTPUT_LIMITS, {'openrouter': {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}, 'deepseek': {'max_tokens': 8192}})
+        self.assertEqual(rule_drafter.DEFAULT_LIMITS, {'max_tokens': 8192})
+        self.assertEqual(rule_drafter.limits_for(at(OPENROUTER)), rule_drafter.OUTPUT_LIMITS['openrouter'])
+        self.assertEqual(rule_drafter.limits_for(LoggedGateway(at(OPENROUTER), Path('unused.jsonl'))), rule_drafter.OUTPUT_LIMITS['openrouter'])   # as the service wraps it
+        self.assertEqual(rule_drafter.limits_for(scorer().Kept(at('https://api.deepseek.com'))), {'max_tokens': 8192})   # as the scorer wraps it
+        self.assertEqual(rule_drafter.limits_for(at('https://models.example/v1')), rule_drafter.DEFAULT_LIMITS)
+        self.assertEqual(rule_drafter.limits_for(Drafter()), rule_drafter.DEFAULT_LIMITS)
+
+
+class DeepSeekDirectTests(Case):
+    def test_deepseek_direct_gets_8192_and_no_thinking_cap(self):
+        from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
+        from tests.test_model_gateway import FakeResponse
+        sent = []
+
+        def opener(request, timeout):
+            sent.append(json.loads(request.data.decode('utf-8')))
+            return FakeResponse(written('R1.1'))
+
+        gateway = OpenAICompatibleGateway(api_base='https://api.deepseek.com', api_key=KEY, model='deepseek-flash', opener=opener, temperature=0)
+        with mock.patch('tests.test_rule_items.NoModel', lambda: gateway):
+            DosingCase.start(self)
+        body = self.draft('R1.1')
+        self.assertEqual((sent[0]['max_tokens'], 'reasoning' in sent[0]), (8192, False))
+        self.assertEqual(body['drafted'][0]['drafted']['settings'], {'max_tokens': 8192})
+
+
 if __name__ == '__main__':
     unittest.main()
 
