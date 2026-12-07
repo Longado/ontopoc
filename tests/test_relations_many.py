@@ -202,7 +202,7 @@ class SharedKeyManyToManyTests(ManyCase):
             self.assertEqual(sorted(s['key'] for s in check['sides']['from']['samples']), ['Q2 + x', 'Q3 + 9'])
             self.assertEqual(check['numbers']['pairs'], 6)   # Q1 + 1: two answers by two labels; Q1 + 2 and Q2 + =V1: one by one
             lines = ' '.join(line['text'] for line in self.detail(team['bob'], 'answer_label')['lines'])
-            self.assertIn('letter case', lines)
+            self.assertIn('忽略大小写', lines)   # the service speaks Chinese with no Accept-Language header
 
     def test_a_cell_that_starts_with_an_equals_sign_is_a_text_key(self):
         with self.service(gateway=None) as (base, out):
