@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getDatasets, getPipelineOptions, getPipelineRun, markAssistantTurn, pipelineSummary, previewNode, runPipeline, savePipeline } from "./api.js";
+import { getDatasets, getPipelineOptions, getPipelineRun, getPipelineVersions, markAssistantTurn, pipelineSummary, previewNode, runPipeline, savePipeline } from "./api.js";
 import { AiDraftPanel, RunDialog } from "./AiDraftPanel.jsx";
 import { takeHandover } from "./assistantModel.js";
+import { canvasLink, countsFrom, moveStep, staleCauses } from "./canvasModel.js";
 import { t } from "./i18n/index.js";
 import { PipelineBar } from "./PipelineBar.jsx";
 import { PipelineGraph } from "./PipelineGraph.jsx";
 import { KindChip, PIcon } from "./PipelineIcons.jsx";
 import { PipelinePanel } from "./PipelinePanel.jsx";
-import { KIND_LABEL, addStep, allIssues, dataInput, findSteps, inReadingOrder, linkSteps, unlinkSteps, updateStep, applyDraft, cardFlags, durationText, friendlyError, kindLine, newStep, orphans, removeStep, rowsText, runBlockReason, runResults, sameSpec, stepTitle, withBranchNodes } from "./pipelineModel.js";
+import { KIND_LABEL, addStep, allIssues, dataInput, findSteps, unlinkSteps, updateStep, applyDraft, cardFlags, durationText, friendlyError, kindLine, newStep, orphans, removeStep, rowsText, runBlockReason, runResults, sameSpec, stepTitle, withBranchNodes } from "./pipelineModel.js";
 import { CHANGED_BY_OTHER } from "./pipelineServerText.js";
 import { hrefFor } from "./routeModel.js";
 import { StepEditor } from "./StepEditors.jsx";
@@ -180,6 +181,24 @@ export function PipelineEditor({ detail, reload }) {
   }, []);
   const dirty = !sameSpec(draft, detail.spec);
   useLeaveGuard(dirty);
+  // the last successful run (its counts on the cards, the input versions it read) and the steps added or changed since its definition: what the cards call out of date
+  const lastRunId = (detail.outputs ?? []).find((o) => o.run != null)?.run ?? null;
+  const [lastRun, setLastRun] = useState(null);
+  const [changed, setChanged] = useState([]);
+  useEffect(() => {
+    let live = true;
+    setLastRun(null);
+    setChanged([]);
+    if (lastRunId == null) return undefined;
+    getPipelineRun(name, lastRunId).then((run) => {
+      if (!live) return;
+      setLastRun(run);
+      if (run.definition_version !== detail.definition_version) {
+        getPipelineVersions(name, run.definition_version, detail.definition_version).then((b) => live && setChanged((b.changes ?? []).filter((c) => c.change !== "DEL").map((c) => c.id)), () => {});
+      }
+    }, () => {});
+    return () => { live = false; };
+  }, [name, lastRunId, detail.definition_version]);
   useEffect(() => {
     if (dirty) setRan(null);   // the numbers on the cards belong to the definition that ran
   }, [dirty]);
@@ -248,14 +267,34 @@ export function PipelineEditor({ detail, reload }) {
     setUpto(null);
   };
   const link = (from, to, slot) => {
-    const made = linkSteps(draft.steps, from, to, slot);
+    const made = canvasLink(draft, from, to, slot, nodes);   // the same patch the step's form makes
     if (made.error) return made.error;
-    const next = updateStep(draft, made.id, made.patch);
-    setDraft({ ...next, steps: inReadingOrder(next.steps) });
+    setDraft(made.spec);
     setSelected(made.id);
     setUpto(null);
     return null;
   };
+  /** Delete on a card or in the list: refused, with the words, while another step reads it. */
+  const remove = (id) => {
+    const made = removeStep(draft, id);
+    if (made.blocked.length) return t("steps.edit.readers.blocked", { names: made.blocked.map(titleOfStep).join(", ") });
+    setDraft(made.spec);
+    if (selected === id) setSelected(null);
+    return null;
+  };
+  /** A step moved up or down the list (the order the engine reads): refused when a step would then read one below it. */
+  const move = (id, by) => {
+    const made = moveStep(draft, id, by);
+    if (made.error === "order") return t("pipeline.canvas.move.order", { name: titleOfStep(made.reader) });
+    if (!made.error) setDraft(made.spec);
+    return null;
+  };
+  const [listNote, setListNote] = useState("");
+  useEffect(() => {
+    if (!listNote) return undefined;
+    const timer = setTimeout(() => setListNote(""), 4000);
+    return () => clearTimeout(timer);
+  }, [listNote]);
   const unlink = (from, to) => {
     const made = unlinkSteps(draft.steps, from, to);
     if (!made) return;
@@ -266,6 +305,8 @@ export function PipelineEditor({ detail, reload }) {
   const lost = new Set(orphans(draft.steps));
   const reason = runBlockReason({ dirty, hasOutput, todo: todoCount, running });
   const results = runResults(ran);
+  const counts = countsFrom({ run: lastRun, dry: nodes, version: detail.definition_version, dirty });
+  const stale = dirty ? {} : staleCauses({ steps: draft.steps, detail, datasets, run: lastRun, changed });   // out of date against the saved definition
   const titleOfStep = (id) => { const x = draft.steps.find((s) => s.id === id); return x ? stepTitle(x, draft.steps) : id; };
   const firstTodo = Object.entries(issues).flatMap(([id, list]) => list.map((l) => (/[:\uff1a]/.test(l) || /^[(\uff08]/.test(titleOfStep(id)) ? l : t("pipeline.editor.todoLine", { title: titleOfStep(id), issue: l }))))[0];
   const problem = summary.status === "ready" && summary.data.error ? summary.data.error : summary.status === "error" ? summary.error : "";
@@ -290,8 +331,8 @@ export function PipelineEditor({ detail, reload }) {
         <aside className="pl-steps" aria-label={t("pipeline.editor.stepsAria")}>
           <div className="pl-side-head"><h2>{t("pipeline.editor.steps")}</h2><span className="pl-count">{draft.steps.length}</span></div>
           <ol>
-            {draft.steps.map((s) => (
-              <li key={s.id}>
+            {draft.steps.map((s, i) => (
+              <li key={s.id} className="pl-step-row">
                 <button type="button" className={`step-item${selected === s.id ? " on" : ""}`} onClick={() => select(s.id)} aria-current={selected === s.id ? "true" : undefined}>
                   <KindChip step={s} />
                   <span className="step-text">
@@ -300,9 +341,14 @@ export function PipelineEditor({ detail, reload }) {
                   </span>
                   {issues[s.id] && <span className="pl-badge neutral">{t("pipeline.graph.unconfigured")}</span>}
                 </button>
+                <span className="pl-step-move">
+                  <button type="button" className="icon-btn" disabled={i === 0} aria-label={t("pipeline.canvas.move.up")} title={t("pipeline.canvas.move.up")} onClick={() => setListNote(move(s.id, -1) ?? "")}><PIcon name="chevronDown" size={12} /></button>
+                  <button type="button" className="icon-btn" disabled={i === draft.steps.length - 1} aria-label={t("pipeline.canvas.move.down")} title={t("pipeline.canvas.move.down")} onClick={() => setListNote(move(s.id, 1) ?? "")}><PIcon name="chevronDown" size={12} /></button>
+                </span>
               </li>
             ))}
           </ol>
+          {listNote && <p className="pl-note neutral" role="status"><PIcon name="info" size={14} /><span>{listNote}</span></p>}
         </aside>
         <div className="pl-center">
           <section className="pl-graph" aria-label={t("pipeline.editor.graphAria")}>
@@ -317,9 +363,10 @@ export function PipelineEditor({ detail, reload }) {
               </span>
               <AddStep onAdd={add} />
               <span className="pl-tool-sep" aria-hidden="true" />
-              <button type="button" className="pl-tool icon" disabled={!step || readers.length > 0} title={!step ? t("pipeline.editor.deletePick") : readers.length ? t("steps.edit.readers.blocked", { names: readers.join(", ") }) : t("pipeline.editor.delete")} aria-label={t("pipeline.editor.delete")} onClick={() => { setDraft(removeStep(draft, step.id).spec); setSelected(null); }}><PIcon name="trash" /></button>
+              <button type="button" className="pl-tool icon" disabled={!step || readers.length > 0} title={!step ? t("pipeline.editor.deletePick") : readers.length ? t("steps.edit.readers.blocked", { names: readers.join(", ") }) : t("pipeline.editor.delete")} aria-label={t("pipeline.editor.delete")} onClick={() => remove(step.id)}><PIcon name="trash" /></button>
               <button type="button" className="pl-tool icon" title={t("pipeline.editor.autoLayout")} aria-label={t("pipeline.editor.autoLayout")} onClick={() => setRelayout((n) => n + 1)}><PIcon name="layout" /></button>
               {todoCount > 0 && <span className="pl-tool-note">{t("pipeline.editor.todoCount", { count: todoCount })}</span>}
+              {draft.steps.length > 0 && Object.keys(counts.nodes ?? {}).length > 0 && <span className="pl-tool-note" title={counts.from === "run" ? t("pipeline.canvas.counts.runWhy", { id: counts.run }) : t("pipeline.canvas.counts.dryWhy")}>{counts.from === "run" ? t("pipeline.canvas.counts.run", { id: counts.run }) : t("pipeline.canvas.counts.dry")}</span>}
               {!step && draft.steps.length > 0 && <span className="pl-tool-note">{t("pipeline.panel.pick")}</span>}
               <StepSearch steps={draft.steps} onPick={select} />
             </div>
@@ -329,7 +376,7 @@ export function PipelineEditor({ detail, reload }) {
                 ? <p className="pl-note neutral"><PIcon name="info" size={14} /><span><strong>{t("pipeline.graph.unconfigured")}.</strong> {t("pipeline.editor.quiet", { first: firstTodo })}</span></p>
                 : <p className="pl-note bad" role="alert"><PIcon name="alert" size={14} /><span>{friendlyError(problem, draft.steps)}{summary.status === "ready" ? ` ${t("pipeline.editor.laterBlocked")}` : ""}</span></p>)}
             </div>
-            <PipelineGraph steps={draft.steps} nodes={nodes} selected={selected} onSelect={select} issues={issues} results={results} place={name} relayout={relayout} onLink={link} onUnlink={unlink} />
+            <PipelineGraph steps={draft.steps} nodes={nodes} selected={selected} onSelect={select} issues={issues} results={results} place={name} relayout={relayout} onLink={link} onUnlink={unlink} counts={counts} stale={stale} onDelete={remove} onMove={move} />
           </section>
           {step && (
             <section className="pl-bottom" aria-label={t("pipeline.editor.bottomAria")}>
@@ -354,7 +401,7 @@ export function PipelineEditor({ detail, reload }) {
             </div>
             <footer className="pl-config-foot">
               <span className={`pl-foot-note${dirty ? " unsaved" : ""}`}><i aria-hidden="true" />{dirty ? t("pipeline.editor.footUnsaved") : t("pipeline.editor.footSaved")}</span>
-              <button type="button" className="secondary danger-text" disabled={readers.length > 0} title={readers.length ? t("steps.edit.readers.blocked", { names: readers.join(", ") }) : ""} onClick={() => { setDraft(removeStep(draft, step.id).spec); setSelected(null); }}><PIcon name="trash" /> {t("steps.edit.removeStep")}</button>
+              <button type="button" className="secondary danger-text" disabled={readers.length > 0} title={readers.length ? t("steps.edit.readers.blocked", { names: readers.join(", ") }) : ""} onClick={() => remove(step.id)}><PIcon name="trash" /> {t("steps.edit.removeStep")}</button>
             </footer>
           </aside>
         )}

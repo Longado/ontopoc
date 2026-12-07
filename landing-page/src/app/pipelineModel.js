@@ -319,6 +319,19 @@ const withSteps = (spec, added) => {
 export const addStep = (spec, step) => withSteps(spec, [step]);
 export const updateStep = (spec, id, patch) => ({ ...spec, steps: spec.steps.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
 
+/** What a step's form sets when the step it reads becomes `id` (`slot`: "left" or "right" of a join, "from" otherwise; a union adds `id` to its inputs). The step
+ * forms and the canvas both use it, so a link drawn on the canvas saves what the picker saves: a join side puts in the key suggested for the new pair (and the
+ * right side forgets the right columns kept), an output forgets the columns and key it kept. `nodes` (the dry run's) holds the columns. */
+export function readPatch(step, slot, id, nodes = {}) {
+  const cols = (x) => nodes[x]?.column_types;
+  const blank = { left: "", right: "" };
+  if (step.type === "join" && slot === "right") return { right: id, on: [suggestJoinKeys(cols(step.left), cols(id)).best ?? blank], right_columns: undefined };
+  if (step.type === "join") return { left: id, on: [suggestJoinKeys(cols(id), cols(step.right)).best ?? blank] };
+  if (step.type === "union") return { inputs: [...(step.inputs ?? []), id] };
+  if (step.type === "output") return { from: id, columns: undefined, key: undefined };
+  return { from: id };
+}
+
 /** Removes a step; refused (spec unchanged, `blocked` the ids that read it) while another step reads it. */
 export function removeStep(spec, id) {
   const owners = branchOwners(spec.steps);

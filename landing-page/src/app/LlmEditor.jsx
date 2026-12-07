@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { llmClearCache, llmLabel, llmReview, llmState, llmTrial, previewNode } from "./api.js";
 import {
-  LLM_OUTPUT, LLM_TEMPLATE, TRIAL_MODE, estimateText, fieldCells, friendlyError, insertField, llmRunText, numberText, offListLines, readableSteps, reviewText, stepTitle, updateStep,
+  LLM_OUTPUT, LLM_TEMPLATE, TRIAL_MODE, estimateText, fieldCells, friendlyError, insertField, llmRunText, numberText, offListLines, readPatch, readableSteps, reviewText, stepTitle, updateStep,
 } from "./pipelineModel.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
@@ -54,7 +54,7 @@ function ConfigTab({ step, draft, setDraft, names, options, state }) {
         </Select>
       </div>
       <div className="field"><span className="caption">{t("steps.llm.c.reads")}</span>
-        <Select label={t("steps.llm.c.reads")} value={step.from ?? ""} onChange={(from) => set({ from })}>
+        <Select label={t("steps.llm.c.reads")} value={step.from ?? ""} onChange={(from) => set(readPatch(step, "from", from))}>
           {readableSteps(earlier(draft, step)).map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
         </Select>
       </div>

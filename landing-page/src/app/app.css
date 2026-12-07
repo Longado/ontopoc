@@ -1316,7 +1316,7 @@ td.strong { font-weight: 500; }
   --pl-muted-bg: var(--bg-muted, #e5e8eb);
   --pl-border: var(--border, var(--line, #dce0e5));
   --pl-border-strong: var(--border-strong, #d3d8de);
-  --pl-text: var(--text, var(--ink, #1c2127));
+  --pl-text: var(--ink, #1c2127);   /* not var(--text): that is the font size (13px), which left every --pl-text colour invalid */
   --pl-text-2: var(--text-muted, var(--muted, #5f6b7c));
   --pl-text-3: var(--text-faint, var(--faint, #8f99a8));
   --pl-edge: var(--text-disabled, #abb3bf);
@@ -1432,7 +1432,7 @@ button.primary.pl-btn:hover { background: var(--pl-accent-ink); border-color: va
 .pl-tool { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--pl-border-strong); border-radius: 4px; background: var(--pl-surface); color: var(--pl-text); font-size: 13px; font-weight: 500; }
 .pl-tool:hover { background: var(--pl-subtle); }
 .pl-tool[aria-pressed="true"] { background: var(--pl-accent-bg); border-color: var(--pl-accent-300); color: var(--pl-accent-ink); }
-.pl-tool-note { font-size: 12px; color: var(--pl-text-2); }
+.pl-tool-note { font-size: 12px; color: var(--pl-text-2); white-space: nowrap; }
 .pl-add-menu { min-width: 200px; }
 .pl-add-group + .pl-add-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--pl-border); }
 .pl-add-menu .menu-item { gap: 10px; }
@@ -1478,7 +1478,15 @@ button.primary.pl-btn:hover { background: var(--pl-accent-ink); border-color: va
 .pl-node-sub { font-size: 12px; line-height: 14px; color: var(--pl-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-dot { flex: none; align-self: flex-start; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--pl-text-3); }
 .pl-dot.st-ok { background: var(--pl-ok); } .pl-dot.st-warn { background: var(--pl-warn); } .pl-dot.st-bad { background: var(--pl-bad); }
-.pl-node-foot { display: flex; align-items: center; gap: 6px; flex: 1; min-height: 0; padding: 0 10px 0 12px; border-top: 1px solid var(--pl-border); font-size: 12px; color: var(--pl-text-2); white-space: nowrap; overflow: hidden; }
+.pl-node-foot { display: flex; align-items: center; gap: 6px; flex: none; height: 22px; padding: 0 10px 0 12px; border-top: 1px solid var(--pl-border); font-size: 12px; color: var(--pl-text-2); white-space: nowrap; overflow: hidden; }
+/* the step's own counts (a join's fan-out, a split's branches, rows added or dropped) and why the card is out of date */
+.pl-node-own { display: flex; align-items: center; gap: 4px; flex: 1; min-height: 0; padding: 0 10px 0 12px; font-size: 11px; color: var(--pl-text-2); white-space: nowrap; overflow: hidden; }
+.pl-own { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.pl-own + .pl-own::before { content: "\00b7"; margin-right: 4px; color: var(--pl-text-3); }
+.pl-own.warn { color: var(--pl-warn-ink); font-weight: 600; }
+.pl-stale { display: inline-flex; flex: none; align-items: center; gap: 3px; padding: 0 5px; border-radius: 4px; line-height: 16px; background: var(--pl-warn-bg); color: var(--pl-warn-ink); font-weight: 600; }
+.pl-stale.c-parent, .pl-stale.c-ancestor { background: var(--pl-subtle); color: var(--pl-text-2); font-weight: 500; }
+
 .pl-counts { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .pl-port { position: absolute; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: var(--pl-surface); border: 1.5px solid var(--pl-border-strong); pointer-events: none; transition: border-color 0.1s; }
 .pl-port.in { left: -5px; top: 50%; }
@@ -2439,3 +2447,10 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .help-body { max-width: 80ch; margin: 6px 0 12px; padding: 10px 12px; background: var(--bg-app); border-radius: var(--radius-md); color: var(--muted); font-size: var(--small); line-height: 1.5; overflow-wrap: anywhere; }
 .help-body p + p { margin-top: 6px; }
 .ph-title .help-btn { align-self: center; }
+
+/* the steps list: move a step up or down the order the engine reads */
+.pl-step-row { position: relative; }
+.pl-step-move { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: none; gap: 2px; }
+.pl-step-row:hover .pl-step-move, .pl-step-row:focus-within .pl-step-move { display: inline-flex; }
+.pl-step-move .icon-btn { width: 22px; height: 22px; padding: 0; background: var(--pl-surface); border: 1px solid var(--pl-border); border-radius: 4px; }
+.pl-step-move .icon-btn:first-child svg { transform: rotate(180deg); }
