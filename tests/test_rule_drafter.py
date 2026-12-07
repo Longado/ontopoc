@@ -187,7 +187,8 @@ class LimitsTests(Case):
     def test_the_model_and_prompt_version_are_recorded_on_the_item(self):
         self.begin({'R1.1': [as_drafted('R1.1')]})
         item = self.draft('R1.1')['drafted'][0]
-        self.assertEqual(item['drafted'], {'agent': 'rule_drafter', 'model': 'fake-drafter-1', 'prompt_version': 'rule_drafter.v1', 'by': 'Ann'})
+        self.assertEqual(item['drafted'], {'agent': 'rule_drafter', 'model': 'fake-drafter-1', 'prompt_version': 'rule_drafter.v1', 'by': 'Ann',
+                                           'settings': {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}})   # a fake that does not say what it sent: what was asked
         self.assertEqual((item['proposed_by'], item['state'], item['level']['level']), ('Ann', 'checked', 'drafted'))
         self.ok(self.ann.post(ITEMS_URL + '/confirm', {'id': item['id'], 'version': item['version'], 'answered': []}), 403)   # who pressed the button put it forward
         logged = [json.loads(line) for line in (self.out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
@@ -271,12 +272,13 @@ class CutReplyTests(Case):
         sent = self.begin_provider(CUT)
         self.draft(['R1.1', 'R1.2', 'R1.3'])
         self.assertEqual(sent[0]['max_tokens'], rule_drafter.MAX_OUTPUT_TOKENS)
-        self.assertTrue(0 < rule_drafter.MAX_OUTPUT_TOKENS <= 8192)   # within the output limit of the DeepSeek chat models the service is set up for
+        self.assertEqual((rule_drafter.MAX_OUTPUT_TOKENS, rule_drafter.REASONING), (16000, {'max_tokens': 3000}))   # room for the thinking and the answer
+        self.assertNotIn('reasoning', sent[0])   # this endpoint is not OpenRouter: its way of limiting the thinking is not known, so none is sent
 
-    def test_an_empty_reply_cut_at_the_limit_drafts_nothing_and_says_why(self):
+    def test_an_empty_reply_cut_at_the_limit_lists_all_its_clauses_as_not_returned(self):
         self.begin_provider(CUT_EMPTY)
-        said = self.draft(['R1.1', 'R1.2'], status=502, headers=EN)
-        self.assertIn('finish_reason: length', said['error'])
+        body = self.draft(['R1.1', 'R1.2'], headers=EN)
+        self.assertEqual((body['drafted'], body['not_returned'], body['failed'], body['empty']), ([], ['R1.1', 'R1.2'], [], []))
         self.assertEqual(self.listed(), [])
 
     def test_the_clauses_are_spread_evenly_over_the_calls(self):
