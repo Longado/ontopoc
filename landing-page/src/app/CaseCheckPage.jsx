@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { getCaseCheck, getDatasets, getDocuments, runCaseCheck } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { headLines, levelWord, reasonLines, runPayload, sourceWord, verdictWord } from "./caseCheckModel.js";
+import { headLines, levelWord, mappingLines, reasonLines, runPayload, sourceWord, verdictWord } from "./caseCheckModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -85,6 +85,7 @@ function Run({ run }) {
         <h2 id="cc-head">{t("cases.head.title", { name: run.document_name ?? run.document, cases: run.cases_dataset, records: run.records_dataset })}</h2>
         {headLines(run).map((line) => <p key={line.key} className={line.warn ? "small nq-warn" : line.muted ? "muted small" : "small"}>{line.text}</p>)}
         {run.moved && <p className="small nq-warn">{t("cases.moved")}</p>}
+        {mappingLines(run).map((line) => <p key={line} className="muted small">{line}</p>)}
         <p className="muted small">{t("cases.ran", { who: run.run_by ?? "", at: run.run_at })}</p>
       </section>
       <ul className="nq-list">

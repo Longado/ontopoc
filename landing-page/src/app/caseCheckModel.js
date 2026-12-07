@@ -32,6 +32,12 @@ export function reasonLines(verdict) {
   return verdict.checks.filter((c) => !c.ok).map((c) => `${kindWord(c.kind)}: ${c.says}`);
 }
 
+/** The column mappings the run read the cases and the records with, one line each ("field ← column"); none for a run kept before they were stored. */
+export function mappingLines(run) {
+  const line = (key, mapping) => t(key, { pairs: Object.entries(mapping).map(([field, column]) => `${field} ← ${column}`).join(t("cases.mapping.sep")) });
+  return [["cases.mapping.cases", run.columns], ["cases.mapping.records", run.record_columns]].filter(([, m]) => m).map(([key, m]) => line(key, m));
+}
+
 /** The run's request: the document and the two datasets picked, all three needed. */
 export function runPayload(form) {
   if (!form.document || !form.cases || !form.records) return null;

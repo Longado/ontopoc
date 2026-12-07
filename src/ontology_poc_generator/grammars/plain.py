@@ -81,8 +81,17 @@ def _get(row: dict, columns: dict, field: str) -> str:
     return '' if value is None else str(value).strip()
 
 
+class SharedColumn(ValueError):
+    """Two fields of a mapping read from one column: the steps read as what was observed (or expected) would make every stimulus look like an outcome."""
+
+    def __init__(self, fields: list[str], column: str):
+        super().__init__(f'{" and ".join(fields)} read the same column {column}')
+        self.fields, self.column = fields, column
+
+
 def columns_of(mapping, default: dict) -> dict:
-    """The column mapping in force: the defaults, with the fields a mapping names replaced. Raises ValueError for a field the grammar does not have."""
+    """The column mapping in force: the defaults, with the fields a mapping names replaced. Raises ValueError for a field the grammar does not have, and
+    SharedColumn when two fields would read one column (each field reads its own)."""
     if mapping is None:
         return dict(default)
     if not isinstance(mapping, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in mapping.items()):
@@ -90,7 +99,14 @@ def columns_of(mapping, default: dict) -> dict:
     unknown = sorted(set(mapping) - set(default))
     if unknown:
         raise ValueError(', '.join(unknown))
-    return {**default, **{k: v.strip() for k, v in mapping.items()}}
+    out = {**default, **{k: v.strip() for k, v in mapping.items()}}
+    readers: dict[str, list[str]] = {}
+    for field, column in out.items():
+        readers.setdefault(column, []).append(field)
+    for column, fields in readers.items():
+        if len(fields) > 1:
+            raise SharedColumn(fields, column)
+    return out
 
 
 def read_case(row: dict, columns: dict | None = None) -> dict:

@@ -2,7 +2,8 @@
 a verdict up.
 
 The case set and the executed records are datasets (uploaded like any table), read through an artefact grammar (grammars.plain: a column mapping). A builder
-whom no rule limits runs the check on one document; the run is stored with what it read, and read back as it was written. Each case gets a verdict with its
+whom no rule limits runs the check on one document; the run is stored with what it read (the column mappings too: each field reads its own column,
+so observed can never be read from the steps), and read back as it was written. Each case gets a verdict with its
 reasons, from these checks (CHECKS), each failing as one kind of defect (KINDS):
   version            the case names the version of the document's text the rule items stand on                                        wrong_version
   requirements       every requirement id names a rule item in a form, and the steps decide whether it holds                          requirement_not_exercised
@@ -567,6 +568,9 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     try:
         columns = grammar.columns_of(payload.get('columns'), grammar.COLUMNS)
         record_columns = grammar.columns_of(payload.get('record_columns'), grammar.RECORD_COLUMNS)
+    except plain.SharedColumn as exc:   # e.g. observed read from the steps column: every stimulus would count as seen in a passed run
+        _refuse(f'{"、".join(exc.fields)} 读的是同一列“{exc.column}”：每个字段要读自己的一列（否则给进去的步骤值会被当成观察到的结果）',
+                f'{" and ".join(exc.fields)} read the same column "{exc.column}": each field reads its own column (otherwise the values given as steps would count as observed)')
     except ValueError as exc:
         _refuse(f'列的对应写成 {{字段: 列名}}，字段只能是这些：{"、".join(grammar.COLUMNS)}（记录：{"、".join(grammar.RECORD_COLUMNS)}）。不认得：{exc}',
                 f'A column mapping is {{field: column}}, with the fields {", ".join(grammar.COLUMNS)} (records: {", ".join(grammar.RECORD_COLUMNS)}). Not known: {exc}')
@@ -598,6 +602,7 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     result = judge(cases, records, items, vocabulary, states, version)
     result['basis'] = {i: [v['version'], v['state']] for i, v in items.items()}
     result['document_version'] = version
+    result['columns'], result['record_columns'] = columns, record_columns   # what the cases and the records were read with, shown with the run
     stored = json.dumps(result, ensure_ascii=False, sort_keys=True)
     if not _table(conn):
         conn.execute(_TABLE)
@@ -630,7 +635,8 @@ def _moved(conn, basis: dict) -> dict[str, str]:
 
 
 def _added(conn, document: str, basis: dict) -> list[str]:
-    """The rule items on `document` now that the run did not read (every item, whoever may see it: the reader is told only that something moved)."""
+    """The rule items on `document` now that the run did not read, every one whoever may see it. The reason that sends the verdicts back names each by its
+    clause (its id when it has none); only readers whom no rule limits get this far (_may), and they see every item."""
     rows = (element_row(conn, e) for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'reqrule:%' ORDER BY element_id").fetchall())
     return [r['element_id'] for r in rows if r is not None and r['element_id'] not in basis and _content(r).get('document') == document]
 
