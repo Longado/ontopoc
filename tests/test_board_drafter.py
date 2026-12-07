@@ -173,15 +173,53 @@ class BoardDrafterTests(UseLayerCase):
             self.assertEqual(team['vera'].post(DRAFT, {'sentence': SENTENCE})[0], 403)   # a viewer makes no board
             self.assertEqual(model.requests, [])
 
+    def test_a_query_card_over_an_unconfirmed_definition_names_it_and_who_can_confirm_and_is_not_sent_back(self):
+        model = Drafter(board(COUNT, part('number', "SELECT sum(o.含税金额) FROM (o:订单) WHERE o.状态码 = '已取消'", '取消单含税金额')))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            self.assertEqual(team['ann'].post('/api/workspace/types/derived', GROSS)[0], 200)   # put forward by Ann, not confirmed
+            body = self.draft(team['ann'])
+            self.assertEqual([d['title'] for d in body['dropped']], ['取消单含税金额'])
+            reason = body['dropped'][0]['reason']
+            self.assertIn('含税金额', reason)
+            self.assertIn('Bob', reason)
+            self.assertEqual(len(model.requests), 1)   # the model cannot confirm a definition: it is not asked to fix this one
+
+    def test_each_draft_counts_once_against_the_persons_hourly_allowance(self):
+        from ontology_poc_generator import ask_budget
+        limit = ask_budget.PERSON_LIMIT
+        ask_budget.PERSON_LIMIT = 1
+        self.addCleanup(setattr, ask_budget, 'PERSON_LIMIT', limit)
+        model = Drafter(board(COUNT, PROFIT))   # two calls in one draft: still one ask
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            self.draft(team['ann'])
+            self.assertEqual(len(model.requests), 2)
+            status, body = team['ann'].post(DRAFT, {'sentence': SENTENCE})
+            self.assertEqual(status, 429, body)
+            self.assertIn('提问太频繁', body['error'])
+            self.assertEqual(len(model.requests), 2)
+
+    def test_what_a_resend_echoes_is_cut_at_300_characters(self):
+        long = {**PROFIT, 'caption': '长' * 500, 'query': 'SELECT sum(o.利润) FROM (o:订单) -- ' + 'x' * 600}
+        model = Drafter(board(COUNT, long))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            self.draft(team['ann'])
+            fix = model.requests[1]['fix'][0]
+            self.assertTrue(fix['caption'].startswith('长' * 300))
+            self.assertLess(len(fix['caption']), 330)
+            self.assertLess(len(fix['query']), 330)
+
     def test_without_a_model_the_draft_says_so(self):
         with self.service() as (base, out):
             team = self.team(base)
             self.world(team)
             self.assertEqual(team['ann'].post(DRAFT, {'sentence': SENTENCE})[0], 503)
 
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class ScorerTests(unittest.TestCase):
@@ -214,3 +252,7 @@ class ScorerTests(unittest.TestCase):
         totals = report['totals']
         self.assertEqual((totals['matched'], totals['expected'], totals['extra'], totals['missing'], totals['dropped']), (11, 11, 0, 0, 0))
         self.assertEqual(json.loads(lines[0])['replies'][0]['model'], 'labelled')
+
+
+if __name__ == '__main__':
+    unittest.main()
