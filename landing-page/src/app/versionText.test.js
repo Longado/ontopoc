@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { keyText, multiCheckText, percentText, typeLabel } from "./format.js";
-import { diffRowLines, diffText, formulaLines, keyListText, modeLabel, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
+import { diffRowLines, diffText, exportChangeText, formulaLines, keyListText, modeLabel, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -75,4 +75,11 @@ test("formula cells read from Excel are named by sheet, row and column", () => {
   assert.deepEqual(formulaLines(changes), ["3 个公式格子没有存下计算结果，按公式原文读入：工作表“测量”第 2 行“测量值”列（C2）=B9*2 等，共 3 个", "2 个公式格子读的是 Excel 存下的计算结果"]);
   assert.deepEqual(formulaLines({ trimmed_cells: { a: 1 } }), []);
   assert.deepEqual(formulaLines(undefined), []);
+});
+
+test("the Excel download says which cells it had to change", () => {
+  assert.equal(exportChangeText({ cells: 3, first: [{ sheet: "样品", row: 3, column: "批次" }, { sheet: "样品", row: 3, column: "结论" }] }),
+    "下载 Excel 时有 3 个格子去掉了 Excel 存不下的控制字符：工作表“样品”第 3 行“批次”列；工作表“样品”第 3 行“结论”列 等，共 3 个");
+  assert.equal(exportChangeText({ cells: 1, first: [{ sheet: "样品", row: 2, column: "批次" }] }), "下载 Excel 时有 1 个格子去掉了 Excel 存不下的控制字符：工作表“样品”第 2 行“批次”列");
+  assert.equal(exportChangeText(undefined), "");
 });

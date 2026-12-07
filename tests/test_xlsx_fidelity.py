@@ -163,6 +163,39 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(route_role('GET', '/api/workspace/datasets/样品'), 'viewer')   # and the viewer is refused the rows in the handler, as for the CSV
 
 
+class ExportChangeTests(unittest.TestCase):
+    """Characters an .xlsx cannot hold (control characters other than tab and line breaks) are left out of the export: never silently. The count of cells
+    changed and the first of them (sheet, row, column) are on the download's headers and on the dataset page."""
+    TEXT = '样品编号,批次,结论\nS001,B1,合格\nS002,B\x0b2,不\x01合格\nS003,B3,合格\n'
+
+    def setUp(self):
+        self.conn = open_workspace(':memory:')
+        self.addCleanup(self.conn.close)
+        upload(self.conn, [part('样品.csv', self.TEXT.encode())], '小林')
+
+    def test_the_cells_the_export_changes_are_counted_and_named(self):
+        from ontology_poc_generator.workspace_datasets import dataset_xlsx, xlsx_changes
+        said = {'cells': 2, 'first': [{'sheet': '样品', 'row': 3, 'column': '批次'}, {'sheet': '样品', 'row': 3, 'column': '结论'}]}
+        self.assertEqual(xlsx_changes(self.conn, '样品'), said)
+        self.assertEqual(dataset_detail(self.conn, '样品')['xlsx_changes'], said)
+        records = load_table_file('x.xlsx', dataset_xlsx(self.conn, '样品')[1])['sources']['样品']['records']
+        self.assertEqual((records[1]['批次'], records[1]['结论']), ('B2', '不合格'))   # what the count says was changed
+        upload(self.conn, [part('干净.csv', '编号\nA\n'.encode())], '小林')
+        self.assertEqual(xlsx_changes(self.conn, '干净'), {'cells': 0, 'first': []})
+        self.assertNotIn('xlsx_changes', dataset_detail(self.conn, '干净'))
+
+    def test_the_download_says_so_in_its_headers(self):
+        from urllib.parse import unquote
+        with OntologyServerTests().server(gateway=None) as (base, _):
+            body = json.dumps({'files': [part('样品.csv', self.TEXT.encode())]}).encode()
+            with urlopen(Request(base + '/api/workspace/datasets/upload', data=body, headers={'Content-Type': 'application/json'}), timeout=30):
+                pass
+            with urlopen(base + f'/api/workspace/datasets/{quote("样品")}?format=xlsx', timeout=30) as response:
+                self.assertEqual(response.headers['X-OntoPoc-Changed-Cells'], '2')
+                first = json.loads(unquote(response.headers['X-OntoPoc-Changed-Cells-First']))
+                self.assertEqual(first, [{'sheet': '样品', 'row': 3, 'column': '批次'}, {'sheet': '样品', 'row': 3, 'column': '结论'}])
+
+
 class ReuploadDiffTests(unittest.TestCase):
     def setUp(self):
         self.conn = open_workspace(':memory:')
