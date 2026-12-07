@@ -121,6 +121,23 @@ EDITED_AND_MOVED = SPEC.replace(R1_1, 'R1.1 When start_cmd changes from 0 to 1 w
     + '\nR13 Moved text\n\n' + R1_1.replace('R1.1 ', 'R13.1 ') + '\n'   # R1.1 edited, its old words again under a new number
 
 
+class LevelTests(ChangeWalkCase):
+    """With confirmation in levels (rule_levels, B2): an item the walk sends back loses its level at once, and one whose clause stands keeps it."""
+
+    def test_a_structural_change_sends_the_item_back_and_its_level_drops_to_drafted(self):
+        self.start()
+        self.confirmed_items()
+        self.assertEqual(self.read(self.ids['R11.1'])['level']['level'], 'confirmed')
+        newer = self.new_version(STRUCTURAL_ONLY)
+        item = self.read(self.ids['R11.1'])
+        self.assertEqual(item['state'], 'needs_look')
+        self.assertEqual((item['level']['own'], item['level']['level']), ('drafted', 'drafted'))   # at once, while the new version waits
+        self.ok(self.bob.post('/api/workspace/documents/confirm', {'id': newer['id'], 'version': newer['version']}))
+        item = self.read(self.ids['R11.1'])
+        self.assertEqual((item['state'], item['level']['own'], item['level']['level']), ('needs_look', 'drafted', 'drafted'))   # still, once it is confirmed
+        self.assertEqual(self.read(self.ids['R1.1'])['level']['level'], 'confirmed')   # an item whose clause stands is confirmed again with the version
+
+
 class WholeClauseTests(ChangeWalkCase):
     """A numbered clause runs from its number to the next number or heading: the unnumbered sentences and paragraphs after it are part of it. A citation
     stands only while that whole span, without its number, is the same; a change anywhere in it sends back what cites the clause (review of f90dd486)."""
