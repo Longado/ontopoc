@@ -357,11 +357,11 @@ class UpstreamTests(unittest.TestCase):
                   'keys': [{'object_type': 'order', 'dataset': '订单', 'check_type': 'key_unique', 'status': 'failed', 'violations': 0, 'null_key_rows': 1,
                             'key_columns': ['订单号']}]}
         conditions = filter_conditions(ORDERS, query, meanings)
-        self.assertEqual(conditions, {'订单': [('状态码', {'a'}, True)]})
+        self.assertEqual(conditions, {'订单': [('状态码', {'a'}, 'code')]})
         self.assertEqual(upstream_problems(checks, conditions, {}, {'订单': rows}), [])   # was: "1 row has an empty key and matches this filter"
         spelled = [{**r, '状态码': 'a'} if not r['订单号'] else r for r in rows]
         self.assertEqual(len(upstream_problems(checks, conditions, {}, {'订单': spelled})), 1)
-        self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.状态码', 'equals': '已交付'}]}, meanings), {'订单': [('状态码', {'1.0'}, True)]})
+        self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.状态码', 'equals': '已交付'}]}, meanings), {'订单': [('状态码', {'1.0'}, 'code')]})
 
     def test_a_warning_reads_a_key_and_a_types_own_codes_as_the_answer_does(self):
         """Review of item 6: the answer reads an identity field as the graph matched the key (key_matcher: the workspace keeps case, 7.0 is 7) and a code
@@ -387,10 +387,10 @@ class UpstreamTests(unittest.TestCase):
                          {'订单': [('订单号', {'D2'}, 'value')]})   # a run's draft folds its keys, as its answers do
 
     def test_the_filters_become_the_values_each_table_column_accepts(self):
-        # each with whether its values are exact code spellings: a run's draft folds them (normalize_value), as its answers do
-        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'customer', 'where': [{'field': '客户.城市', 'equals': 'x'}]}, None), {'客户': [('城市', {'X'}, False)]})
+        # each with how the answer reads its values ('code' by exact spelling, 'key' as the graph matched keys, 'value' folded): a run's draft folds them
+        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'customer', 'where': [{'field': '客户.城市', 'equals': 'x'}]}, None), {'客户': [('城市', {'X'}, 'value')]})
         meanings = {'订单.状态码': {'labels': {'2': '已取消', '3': '已取消'}}}
-        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'order', 'where': [{'field': '状态码', 'equals': '已取消'}]}, meanings), {'订单': [('状态码', {'2', '3'}, False)]})
+        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'order', 'where': [{'field': '状态码', 'equals': '已取消'}]}, meanings), {'订单': [('状态码', {'2', '3'}, 'value')]})
         self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'order', 'where': []}, None), {})
 
 
