@@ -40,7 +40,7 @@ class EnglishWorkspaceTest(unittest.TestCase):
         self.assertEqual((CARDINALITY['many_to_one'], CARDINALITY_NAME['one_to_many'], TYPE_NAME['decimal']), ('多对一', '一对多', '小数'))
         lang.use('en')
         self.assertEqual((CARDINALITY['many_to_one'], CARDINALITY_NAME['one_to_many'], TYPE_NAME['decimal'], TYPE_NAME.get('date')), ('many to one', 'one to many', 'decimal', 'date'))
-        self.assertEqual(list(CARDINALITY), ['many_to_one', 'one_to_many', 'one_to_one'])   # the keys the page sends back are plain
+        self.assertEqual(list(CARDINALITY), ['many_to_one', 'one_to_many', 'one_to_one', 'many_to_many'])   # the keys the page sends back are plain
         self.assertEqual((CHARTS['bar'], ORDERS['desc'], FILTER_OPS['ne'], STAT_COLUMNS['median'], empty_group()), ('Bar chart', 'Largest first', 'does not equal', 'Median', '(empty)'))
         self.assertEqual([name for _, name in STAT_COLUMNS.items()][:3], ['Filled', 'Sum', 'Average'])
         self.assertEqual(json.loads(json.dumps(CHARTS))['pie'], 'Pie chart')   # what the page receives is English too
@@ -115,11 +115,11 @@ class EnglishWorkspaceHttpTest(types.ObjectTypeTests):
             self.assertEqual(bob.post('/api/workspace/types/confirm', confirm)[0], 200)
             shown = self.detail(bob)
             self.assertEqual(bob.post('/api/workspace/types/confirm', {'id': 'order', 'version': shown['version'], 'seen': shown['seen']})[0], 200)
-            relation = {**relations.RELATION, 'cardinality': 'many_to_many'}
+            relation = {**relations.RELATION, 'link': {'dataset': '订单', 'from_column': '订单号', 'to_column': '客户编号'}}   # a link table only goes with many to many
             self.assertEqual(ann.post('/api/workspace/types', relations.CUSTOMER)[0], 200)
             status, refused = ann.post('/api/workspace/relations', relation, headers=EN)
             self.assertEqual(status, 400)
-            self.assertTrue(refused['error'].startswith('Many to many needs a table that joins the two sides'), refused)
+            self.assertTrue(refused['error'].startswith('Only a many-to-many relation goes through a link table'), refused)
             status, saved = ann.post('/api/workspace/relations', relations.RELATION)
             self.assertEqual(status, 200, saved)
             check = bob.get('/api/workspace/relations/order_customer', headers=EN)[1]
