@@ -1,0 +1,313 @@
+"""C6: a question answered in steps. In one model call the question writer returns a plan of at most 3 OntoPoc Queries; a later step may use an earlier
+step's objects only as a list condition (`c IN (STEP 1)`), which may cross a confirmed relation, many-to-many included. Code runs each step under the asker's
+row rules and hidden columns, checks every step before any runs (an unconfirmed definition refuses the whole answer, naming the step), checks each filter
+literal against the stored values (an absent one stops the chain with the closest values the asker may read), and keeps a trace per step. A follow-up carries
+the previous turns' questions, plans and counts (never rows) into the next call, per person and conversation.
+
+Walked through the real service with a model that writes the plan it is told to write. Expected numbers come from a hand-written SQL join over the planted
+rows (or the invented article and tag rows), never from the service."""
+import json
+import sqlite3
+from unittest import mock
+
+from ontology_poc_generator import ask_budget
+from ontology_poc_generator.recognition import ModelCompletion
+from tests import test_workspace_store as planted
+from tests.test_derived_properties import ORDER, PRODUCT, RELATIONS, TABLES, TICKET
+from tests.test_object_relations import CUSTOMER, customers_mended
+from tests.test_relations_many import ARTICLE, ARTICLES, LINKS, TAG, TAGGED, TAGS, ManyCase, table
+
+SOURCES = planted.planted_bundle()['sources']
+CUSTOMER_ONE_KEY = {**CUSTOMER, 'key': ['客户编号'], 'properties': [{'column': '客户名称'}, {'column': '城市'}, {'column': '客户等级'}]}
+MOTOR = "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机'"
+MOTOR_CUSTOMERS = 'SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE p IN (STEP 1)'
+THEIR_TICKETS = 'SELECT count(t) FROM (t:售后工单)-[:工单属于订单]->(o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 2)'
+CHAIN = {'reasoning': '先找电机类产品，再找买过它们的客户，最后数这些客户的订单的售后工单',
+         'steps': [{'purpose': '电机类产品', 'query': MOTOR}, {'purpose': '买过这些产品的客户', 'query': MOTOR_CUSTOMERS}, {'purpose': '这些客户的订单的售后工单', 'query': THEIR_TICKETS}]}
+QUESTION = '买过电机类产品的客户，他们的订单一共有多少售后工单？'
+
+
+def planted_sql(customer_city: str | None = None) -> sqlite3.Connection:
+    """The planted tables (客户 as mended) in a plain SQLite database, for the joins a person would write by hand."""
+    db = sqlite3.connect(':memory:')
+    for name, rows in (('产品', SOURCES['产品']['records']), ('订单', SOURCES['订单']['records']), ('售后工单', SOURCES['售后工单']['records'])):
+        db.execute(f'CREATE TABLE "{name}" ({", ".join(f"{c!r} TEXT" for c in rows[0])})'.replace("'", '"'))
+        db.executemany(f'INSERT INTO "{name}" VALUES ({", ".join("?" for _ in rows[0])})', [tuple(r.values()) for r in rows])
+    seen, customers = set(), []
+    for r in SOURCES['客户']['records']:   # the mended upload: KH012 once
+        if r['客户编号'] not in seen and (customer_city is None or r['城市'] == customer_city):
+            customers.append(r)
+        seen.add(r['客户编号'])
+    db.execute('CREATE TABLE "客户" ("客户编号" TEXT, "客户名称" TEXT, "行业" TEXT, "城市" TEXT, "客户等级" TEXT)')
+    db.executemany('INSERT INTO "客户" VALUES (?, ?, ?, ?, ?)', [tuple(r.values()) for r in customers])
+    return db
+
+
+MOTOR_CUSTOMERS_SQL = '''SELECT DISTINCT c."客户编号" FROM "客户" c JOIN "订单" o ON o."客户编号" = c."客户编号" JOIN "产品" p ON p."产品编号" = o."产品编号"
+                         WHERE p."品类" = '电机' '''
+TICKETS_SQL = f'''SELECT count(*) FROM "售后工单" t JOIN "订单" o ON o."订单号" = t."订单号" WHERE o."客户编号" IN ({MOTOR_CUSTOMERS_SQL})'''
+
+
+class PlanModel:
+    """Writes the plans it was given (one per call, the last one again after that), and keeps every request and system prompt it received."""
+
+    def __init__(self, *replies):
+        self.replies, self.requests, self.prompts = list(replies), [], []
+
+    def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
+        self.requests.append(json.loads(user_prompt))
+        self.prompts.append(system_prompt)
+        reply = self.replies[min(len(self.requests), len(self.replies)) - 1]
+        return ModelCompletion('test', 'test-model', reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False))
+
+
+class StepsCase(ManyCase):
+    def planted_team(self, base, ticket_confirmed=True):
+        """The planted workspace (客户 keyed on 客户编号 after the mended upload), put forward by Ann and confirmed by Bob; Vera is a viewer."""
+        team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+        ann, bob = team['ann'], team['bob']
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': TABLES})[0], 200)
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [customers_mended()]})[0], 200)
+        types = (ORDER, CUSTOMER_ONE_KEY, PRODUCT, TICKET)
+        for t in types:
+            self.assertEqual(ann.post('/api/workspace/types', t)[0], 200, t['english_name'])
+        for t in types:
+            if t is TICKET and not ticket_confirmed:
+                continue
+            for column in (('状态码',) if t is ORDER else ()) + (None,):
+                shown = bob.get(f'/api/workspace/types/{t["english_name"]}')[1]
+                shown = next(p for p in shown['properties'] if p['column'] == column)['meanings'] if column else shown
+                status, body = bob.post('/api/workspace/types/confirm', {'id': t['english_name'], 'version': shown['version'], 'seen': shown['seen'], **({'column': column} if column else {})})
+                self.assertEqual(status, 200, body)
+        for r in RELATIONS:
+            if r['english_name'] in ('order_customer', 'order_product') or (r['english_name'] == 'ticket_order' and ticket_confirmed):
+                self.assertEqual(ann.post('/api/workspace/relations', r)[0], 200, r['english_name'])
+                detail = bob.get(f'/api/workspace/relations/{r["english_name"]}')[1]
+                status, body = bob.post('/api/workspace/queue/confirm', {'element': f'relation:{r["english_name"]}', 'version': detail['version'], 'seen': detail['check']['signature']})
+                self.assertEqual(status, 200, body)
+        return team
+
+    def ask(self, client, question=QUESTION, conversation=None, **more):
+        return client.post('/api/workspace/ask', {'question': question, 'writes': 'steps', **({'conversation': conversation} if conversation else {})}, **more)
+
+    def user_id(self, admin, name):
+        return next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == name)
+
+
+class AskInStepsTests(StepsCase):
+    def test_a_three_step_chain_gives_three_traced_steps_and_the_final_number_of_the_hand_written_sql(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'])
+            self.assertEqual(status, 200, body)
+            db = planted_sql()
+            truth = db.execute(TICKETS_SQL).fetchone()[0]
+            customers = len(db.execute(MOTOR_CUSTOMERS_SQL).fetchall())
+            self.assertEqual((truth, customers), (36, 24))
+            self.assertEqual((body['status'], body['writes'], body['answer']['total']), ('answered', 'steps', truth))
+            self.assertEqual(len(model.requests), 1)   # one model call for the whole plan
+            trace = body['trace']
+            self.assertEqual([s['step'] for s in trace], [1, 2, 3])
+            self.assertEqual([s['status'] for s in trace], ['answered', 'answered', 'answered'])
+            self.assertEqual([s['count'] for s in trace], [3, customers, truth])   # 3 motor products, the customers who bought one, their tickets
+            for s in trace:   # each step says what it ran, on which definitions (and who confirmed them), which data, and how long it took
+                self.assertTrue(s['query_text'].startswith('SELECT'), s)
+                self.assertIsInstance(s['ms'], int)
+                self.assertTrue(s['definitions'] and all(d['confirmed_by'] == 'Bob' for d in s['definitions']), s['definitions'])
+                self.assertTrue(s['datasets'], s)
+            self.assertIn('STEP 2', trace[2]['query_text'])
+            self.assertEqual({d['name'] for d in trace[2]['definitions']} >= {'售后工单', '订单', '客户', '工单属于订单', '订单属于客户'}, True, trace[2]['definitions'])
+            # every number in the answer links to the step and the query that worked it out
+            final = next(n for n in body['numbers'] if n['value'] == truth)
+            self.assertEqual((final['step'], final['query_text']), (3, trace[2]['query_text']))
+            self.assertEqual(body['query_text'], trace[2]['query_text'])
+            # the model was told the plan form, under its own prompt version, and saw no row
+            self.assertIn('STEP', model.prompts[0])
+            sent = json.dumps(model.requests[0], ensure_ascii=False)
+            self.assertNotIn(SOURCES['产品']['records'][0]['产品名称'], sent)
+            self.assertNotIn('DD20260001', sent)
+            # the intermediate steps keep counts, not the rows they listed
+            self.assertNotIn('objects', json.dumps(trace[0].get('answer') or {}))
+            history = team['ann'].get('/api/workspace/ask')[1]['history']
+            self.assertEqual(history[0]['status'], 'answered')
+            kept = team['ann'].get(f'/api/workspace/ask/{body["id"]}')[1]
+            self.assertEqual([s['count'] for s in kept['trace']], [3, customers, truth])
+
+    def test_one_unconfirmed_type_in_step_two_refuses_the_whole_answer_naming_the_step(self):
+        plan = {'reasoning': '先找电机类产品，再数它们订单的工单',
+                'steps': [{'purpose': '电机类产品', 'query': MOTOR},
+                          {'purpose': '这些产品的订单的工单', 'query': 'SELECT count(t) FROM (t:售后工单)-[:工单属于订单]->(o:订单)-[:订单买的产品]->(p:产品) WHERE p IN (STEP 1)'}]}
+        model = PlanModel(plan)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base, ticket_confirmed=False)
+            status, body = self.ask(team['ann'], '电机类产品的订单出过几次问题？')
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['status'], 'refused', body)
+            self.assertNotIn('answer', body)
+            self.assertEqual(body['refusal']['step'], 2)
+            self.assertIn('第 2 步', body['reason'])
+            self.assertIn('售后工单', body['reason'])
+            self.assertEqual([s['status'] for s in body['trace']], ['not_run', 'refused'])   # checked before any step ran
+            self.assertEqual(len(model.requests), 1)
+
+    def test_a_fourth_step_is_refused_and_nothing_runs(self):
+        four = {'reasoning': '四步', 'steps': [{'purpose': f'第 {i} 步', 'query': MOTOR} for i in range(1, 5)]}
+        model = PlanModel(four)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'])
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['status'], 'refused', body)
+            self.assertEqual(body['refusal']['kind'], 'too_many_steps')
+            self.assertIn('3', body['reason'])
+            self.assertNotIn('answer', body)
+            self.assertEqual(body['trace'], [])
+            self.assertEqual(len(model.requests), 1)   # no second call to ask for fewer steps
+
+    def test_a_reply_that_cannot_be_read_gets_one_repair_call_and_no_more(self):
+        model = PlanModel('not json at all', 'still not json')
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'])
+            self.assertEqual(len(model.requests), 2)   # the plan and one repair: within the three calls a user action may make
+            self.assertIn('problem', model.requests[1])
+            self.assertNotEqual(body.get('status'), 'answered', body)
+        model = PlanModel('not json at all', CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'])
+            self.assertEqual((status, body['status'], len(model.requests)), (200, 'answered', 2), body)
+
+    def test_an_absent_filter_value_stops_the_chain_with_the_closest_values_the_asker_may_read(self):
+        plan = {'reasoning': '先找马达类产品，再数买过它们的客户',
+                'steps': [{'purpose': '马达类产品', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '买过的客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(plan)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin = team['admin']
+            rule = {'type': 'product', 'rules': [{'column': '品类', 'value': '传动', 'user_ids': [self.user_id(admin, 'vera')]}]}
+            self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
+            status, body = self.ask(team['vera'], '买过马达类产品的客户有多少？')
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['status'], 'stopped', body)
+            self.assertNotIn('answer', body)
+            self.assertIn('马达', body['reason'])
+            first, second = body['trace']
+            self.assertEqual((first['status'], second['status']), ('stopped', 'not_run'))
+            anchor = first['anchors'][0]
+            self.assertEqual((anchor['field'], anchor['value'], anchor['mark']), ('品类', '马达', 'absent'))
+            self.assertEqual(anchor['closest'], ['传动'])   # only the categories her row rule lets her read
+            self.assertNotIn('电机', json.dumps(body, ensure_ascii=False))
+            # the builder, reading every product, is shown the closest of all of them
+            status, body = self.ask(team['ann'], '买过马达类产品的客户有多少？')
+            closest = body['trace'][0]['anchors'][0]['closest']
+            self.assertTrue(set(closest) <= {'电机', '传感器', '控制器', '传动'} and len(closest) >= 2, closest)
+
+    def test_an_empty_intermediate_step_stops_the_chain_and_never_passes_zero_on(self):
+        plan = {'reasoning': '先找电机类的 A 级客户，再数他们的工单',
+                'steps': [{'purpose': '电机', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' AND p.单价 > 99999999"},
+                          {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(plan)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'])
+            self.assertEqual((status, body['status']), (200, 'stopped'), body)
+            self.assertNotIn('answer', body)
+            self.assertEqual([s['status'] for s in body['trace']], ['stopped', 'not_run'])
+            self.assertEqual(body['trace'][0]['count'], 0)
+            self.assertIn('第 1 步', body['reason'])
+
+    def test_a_follow_up_carries_the_previous_turn_and_sends_no_rows_to_the_model(self):
+        follow = {'reasoning': '上一轮的客户里数订单', 'steps': [{'purpose': '电机类产品', 'query': MOTOR}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(CHAIN, follow)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            self.assertEqual(self.ask(ann, conversation='talk-1')[0], 200)
+            status, body = self.ask(ann, '那这些客户有多少个？', conversation='talk-1')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            earlier = model.requests[1]['earlier']
+            self.assertEqual(len(earlier), 1)
+            self.assertEqual(earlier[0]['asked'], QUESTION)
+            self.assertEqual([s['query'] for s in earlier[0]['plan']], [MOTOR, MOTOR_CUSTOMERS, THEIR_TICKETS])
+            self.assertEqual([s['count'] for s in earlier[0]['results']], [3, 24, 36])
+            self.assertEqual(earlier[0]['numbers'], [36])
+            sent = json.dumps(model.requests[1], ensure_ascii=False)
+            for r in SOURCES['产品']['records']:
+                self.assertNotIn(r['产品名称'], sent)   # step 1 listed products: their rows never go to the model
+            self.assertNotIn('KH0', sent)
+            # another conversation, and another person on the same conversation id, start with nothing
+            self.ask(ann, '再问一次', conversation='talk-2')
+            self.assertNotIn('earlier', model.requests[2])
+            self.ask(bob, '再问一次', conversation='talk-1')
+            self.assertNotIn('earlier', model.requests[3])
+            # capped at the last 3 turns
+            for _ in range(3):
+                self.ask(ann, '又一个问题', conversation='talk-1')
+            self.assertEqual(len(model.requests[-1]['earlier']), 3)
+            self.assertEqual(model.requests[-1]['earlier'][0]['asked'], '那这些客户有多少个？')
+
+    def test_row_rules_apply_in_every_step(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera = team['admin'], team['vera']
+            rule = {'type': 'customer', 'rules': [{'column': '城市', 'value': '宁波', 'user_ids': [self.user_id(admin, 'vera')]}]}
+            self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
+            db = planted_sql(customer_city='宁波')
+            truth, customers = db.execute(TICKETS_SQL).fetchone()[0], len(db.execute(MOTOR_CUSTOMERS_SQL).fetchall())
+            self.assertEqual((customers, truth), (4, 11))
+            status, body = self.ask(vera)
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            self.assertEqual([s['count'] for s in body['trace']], [3, customers, truth])
+            self.assertEqual(body['answer']['total'], truth)
+            self.assertIn('customer', [l['type'] for s in body['trace'] for l in s.get('limited_by_rule') or []])
+            whole = self.ask(admin)[1]
+            self.assertEqual(whole['answer']['total'], 36)
+
+    def test_a_tokens_ask_in_steps_follows_the_token_rules_and_counts_once(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ids = {u['username']: u['id'] for u in team['admin'].get('/api/users')[1]['users']}
+            status, made = team['admin'].post('/api/users/tokens', {'user_id': ids['bob'], 'label': 'agent'})
+            self.assertEqual(status, 200, made)
+            bearer = {'headers': {'Authorization': f'Bearer {made["token"]}'}, 'origin': None}
+            from tests.test_access import Client
+            script = Client(base)
+            with mock.patch.object(ask_budget, 'TOKEN_LIMIT', 1):
+                status, body = self.ask(script, **bearer)
+                self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', 36), body)
+                conn = sqlite3.connect(out / 'workspace.sqlite')
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM ask_budget WHERE who LIKE 'token:%'").fetchone()[0], 1)   # three steps, one question
+                conn.close()
+                status, body = self.ask(script, **bearer)
+                self.assertEqual(status, 429, body)
+            self.assertEqual(len(model.requests), 1)
+
+
+class ManyToManyStepTests(StepsCase):
+    def test_a_list_condition_across_a_many_to_many_relation_equals_the_sql_count(self):
+        plan = {'reasoning': '先找标签，再数带这些标签的文章',
+                'steps': [{'purpose': '标签', 'query': "SELECT LIST g FROM (g:Tag) WHERE g.tag <> 'T3'"},
+                          {'purpose': '文章', 'query': 'SELECT count(a) FROM (a:Article)-[:article_tag]->(g:Tag) WHERE g IN (STEP 1)'}]}
+        model = PlanModel(plan)
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base, [table('articles', ARTICLES), table('tags', TAGS), table('article_tags', LINKS)], [ARTICLE, TAG])
+            self.propose(team, TAGGED)
+            self.confirm(team, 'article_tag')
+            db = sqlite3.connect(':memory:')
+            db.execute('CREATE TABLE articles (id TEXT, title TEXT, words TEXT)')
+            db.execute('CREATE TABLE tags (tag TEXT, label TEXT)')
+            db.execute('CREATE TABLE article_tags (article TEXT, tag TEXT)')
+            db.executemany('INSERT INTO articles VALUES (:id, :title, :words)', ARTICLES)
+            db.executemany('INSERT INTO tags VALUES (:tag, :label)', TAGS)
+            db.executemany('INSERT INTO article_tags VALUES (:article, :tag)', LINKS)
+            truth = db.execute("SELECT count(DISTINCT a.id) FROM articles a JOIN article_tags l ON l.article = a.id JOIN tags g ON g.tag = l.tag WHERE g.tag <> 'T3'").fetchone()[0]
+            self.assertEqual(truth, 2)   # A1 (T1, T2) and A2 (T1)
+            status, body = self.ask(team['ann'], 'How many articles carry a tag other than T3?')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            self.assertEqual([s['count'] for s in body['trace']], [3, truth])
+            self.assertEqual(body['answer']['total'], truth)
+            self.assertIn('article_tags', body['trace'][1]['datasets'])   # the step says it read the link table
