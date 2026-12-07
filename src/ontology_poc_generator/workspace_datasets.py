@@ -33,6 +33,9 @@ _NUMBER = re.compile(r'[+-]?\d+(\.\d+)?', re.ASCII)
 XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 EXACT_DIGITS = 15   # the digits Excel keeps of a number: a longer one is written as text, so no digit is lost
 _SHEET_NAME = re.compile(r'[\[\]:*?/\\]')   # characters a sheet name may not have
+_NOT_IN_XLSX = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')   # control characters an .xlsx cannot hold (openpyxl's ILLEGAL_CHARACTERS_RE)
+_NOT_IN_XLSX_GLOB = '*[' + ''.join(map(chr, (*range(1, 9), 11, 12, *range(14, 32)))) + ']*'   # the same in SQLite's GLOB, but for NUL (instr below)
+CHANGED_LIST_LIMIT = 5   # cells the export changed that are named one by one; the count says how many in all
 
 
 def _csv_cell(value):
@@ -171,13 +174,16 @@ def dataset_detail(conn, name: str, version: int | None = None, page: int = 1, u
             'no_change_updates': [{'at': r['time'], 'who': r['who'], 'mode': 'update_by_key', **json.loads(r['after_json'])} for r in skipped],
             'preview': {'columns': [c['name'] for c in columns], 'rows': [list(r) for r in cursor], 'limit': PREVIEW_ROWS, 'total': total,
                         'page': page, 'pages': pages}}
+    changed = _xlsx_changes_of(conn, shown)
+    if changed['cells']:
+        detail['xlsx_changes'] = changed   # what the Excel download of this version changes (dataset_xlsx), said before anyone downloads it
     return without_rows(detail) if user is not None and user['role'] == 'viewer' else detail
 
 
 def without_rows(detail: dict) -> dict:
     """What a viewer reads of a dataset: its name, versions (who, when, how many rows) and its columns by name, type and fill rate. No row, and nothing
     that quotes a value either (the values of a code column, the keys that repeat or changed): a viewer reads data through the object types they may see."""
-    return {**detail, 'rows_hidden': True, 'key_checks': [], 'no_change_updates': [],
+    return {**detail, 'rows_hidden': True, 'key_checks': [], 'no_change_updates': [], **({'xlsx_changes': {'cells': detail['xlsx_changes']['cells'], 'first': []}} if detail.get('xlsx_changes') else {}),
             'columns': [{**c, 'key_check': None, 'near_key': None, 'values': None} for c in detail['columns']],
             'versions': [{**v, 'changed_keys': [], 'added_keys': [], **({'diff': diff_counts(v['diff'])} if v.get('diff') else {})} for v in detail['versions']],
             'preview': {'columns': [], 'rows': [], 'limit': detail['preview']['limit'], 'total': detail['preview']['total'], 'page': 1, 'pages': 1}}
@@ -208,11 +214,45 @@ def _xlsx_value(value, kind: str):
     return text
 
 
+def _sheet_name(name: str) -> str:
+    return _SHEET_NAME.sub('_', name)[:31] or 'Sheet1'
+
+
+def _xlsx_changes_of(conn, shown: dict) -> dict:
+    """{'cells': how many cells of this version the .xlsx export changes, 'first': the first CHANGED_LIST_LIMIT of them, each {'sheet', 'row' (the row in the
+    exported sheet, the header being 1), 'column'}}. A cell is changed when it holds a control character an .xlsx cannot hold (see _NOT_IN_XLSX): the export
+    leaves those characters out. Found by one query over the version's text."""
+    table = _quote(shown['table_name'])
+    columns = [c[0] for c in conn.execute(f'SELECT * FROM {table} LIMIT 0').description]
+    if not columns:
+        return {'cells': 0, 'first': []}
+    hits = ' OR '.join(f'{_quote(c)} GLOB ? OR instr({_quote(c)}, char(0)) > 0' for c in columns)
+    cells, first = 0, []
+    listed = ', '.join(_quote(c) for c in columns)
+    found = conn.execute(f'SELECT (SELECT COUNT(*) FROM {table} AS u WHERE u.rowid <= v.rowid), {listed} FROM {table} AS v WHERE {hits} ORDER BY v.rowid',   # the row's place, whatever the columns are called
+                         tuple(_NOT_IN_XLSX_GLOB for _ in columns))
+    for number, *values in found:
+        for column, value in zip(columns, values):
+            if isinstance(value, str) and _NOT_IN_XLSX.search(value):
+                cells += 1
+                if len(first) < CHANGED_LIST_LIMIT:
+                    first.append({'sheet': _sheet_name(shown['name']), 'row': number + 1, 'column': column})
+    return {'cells': cells, 'first': first}
+
+
+def xlsx_changes(conn, name: str, version: int | None = None, user: dict | None = None) -> dict | None:
+    """What the .xlsx export of this version changes (_xlsx_changes_of); None as dataset_xlsx."""
+    shown = _export_version(conn, name, version, user)
+    return None if shown is None else _xlsx_changes_of(conn, shown)
+
+
 def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None = None) -> tuple[str, bytes] | None:
     """(file name, bytes) of one version as an Excel workbook: one sheet named after the dataset, the columns' names (as the file that made it wrote them) as
     its header, every row in stored order. Text stays text: a value that begins with "=" is a text cell (with Excel's text mark), not a formula, so reading the
     file back gives the same rows (company_sources). The same version gives the same bytes: the file's times are the version's. Characters XML cannot hold
-    (control characters other than tab and line breaks) are left out. None as dataset_csv."""
+    (control characters other than tab and line breaks) are left out, and never silently: xlsx_changes counts and names the cells, for the download's headers
+    and the dataset page. (Excel's own escape, _x000B_, is not used: openpyxl, which reads uploads here, does not undo it, so the text would not come back.)
+    None as dataset_csv."""
     shown = _export_version(conn, name, version, user)
     if shown is None:
         return None
@@ -223,11 +263,11 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
     cursor = conn.execute(f'SELECT * FROM {_quote(shown["table_name"])} ORDER BY rowid')
     columns = [c[0] for c in cursor.description]
     book = Workbook(write_only=True)
-    sheet = book.create_sheet(_SHEET_NAME.sub('_', name)[:31] or 'Sheet1')
+    sheet = book.create_sheet(_sheet_name(name))
 
     def cell(value):
         if isinstance(value, str):
-            value = ILLEGAL_CHARACTERS_RE.sub('', value)
+            value = ILLEGAL_CHARACTERS_RE.sub('', value)   # counted by xlsx_changes
             out = WriteOnlyCell(sheet, value)
             out.data_type = 's'   # never a formula, whatever it starts with
             if value[:1] in ('=', '+', '-', '@'):

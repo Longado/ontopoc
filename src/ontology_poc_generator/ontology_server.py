@@ -73,7 +73,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, Gat
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
@@ -1204,7 +1204,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     z.writestr(file_name, text.encode('utf-8'))
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
-        def reply_file(self, body: bytes, content_type: str, filename: str):
+        def reply_file(self, body: bytes, content_type: str, filename: str, headers: dict | None = None):
             if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) is checked member by member, each member's name as its key
                 where = f"{self.command} {urlsplit(self.path).path}"
                 if content_type.startswith('application/zip') or content_type == XLSX_TYPE:
@@ -1217,6 +1217,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{url_quote(filename)}")
             self.send_header('Cache-Control', 'no-store')
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -1267,7 +1269,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         if made is None:
                             self.reply(404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})
                         else:
-                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0])
+                            changed = xlsx_changes(conn, name, int(version) if version else None, self.user) if excel else None   # the cells the workbook could not hold as they are
+                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], changed and {
+                                'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))})
                         return
                     found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
                     self.reply(*((200, found) if found else (404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})))

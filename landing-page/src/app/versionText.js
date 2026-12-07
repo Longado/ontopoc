@@ -50,6 +50,13 @@ export function formulaLines(changes) {
   ].filter(Boolean);
 }
 
+/** What the Excel download of a version changes (the service's xlsx_changes): the cells whose control characters Excel cannot hold were left out. */
+export function exportChangeText(changes) {
+  if (!changes?.cells) return "";
+  const named = (changes.first ?? []).map((c) => t("data.export.cell", { sheet: c.sheet, row: c.row, column: c.column })).join(t("data.semi"));
+  return t("data.export.changed", { count: changes.cells, cells: named }) + (changes.cells > (changes.first ?? []).length ? t("data.formula.more", { total: changes.cells }) : "");
+}
+
 /** The keys of the rows an update changed or added: the ones kept, and "and more" when there are more than were kept. */
 export const keyListText = (keys, total) => keys.join(t("data.listSep")) + (total > keys.length ? t("data.keysMore", { total }) : "");
 

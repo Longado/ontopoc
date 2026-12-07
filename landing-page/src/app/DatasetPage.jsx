@@ -12,7 +12,7 @@ import { UploadDialog } from "./UploadDialog.jsx";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { useLoad } from "./useLoad.js";
-import { diffRowLines, diffText, keyListText, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
+import { diffRowLines, diffText, exportChangeText, keyListText, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
 
 function Fields({ page }) {
   const multi = page.key_checks.filter((c) => c.columns.length > 1);
@@ -70,6 +70,7 @@ function Preview({ page, name }) {
         <a className="download" href={xlsxHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.downloadXlsx")}</a>
         <a className="download" href={csvHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.download")}</a>
         <span className="muted small">{t("data.preview.csvNote")}</span>
+        {page.xlsx_changes && <span className="warn small">{exportChangeText(page.xlsx_changes)}</span>}
       </div>
       <div className="table-wrap tall dense">
         <table>
