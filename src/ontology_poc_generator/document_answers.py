@@ -1,6 +1,7 @@
 """Answers from confirmed documents (ops/cards/doc-answers.md): a builder uploads a document (.md, .txt, .docx, .pdf, read by company_documents), it is split into
 passages kept in the workspace file and waits for a second person, as any definition does (workspace_store.element_state_writes: the two-person rule and the
-changed-since rule; a new version of the file is a change and goes back). In Q&A the passages of the confirmed documents the asker may read that match the
+changed-since rule; a new version of the file is a change and goes back; every version's passages are kept, and only the current one is indexed: change_walk
+finds a cited clause again in a later version). In Q&A the passages of the confirmed documents the asker may read that match the
 question go to the model with the catalog, in the same one call; rows never do.
 
 Retrieval is SQLite FTS5 ranked by bm25 (no embeddings, no new dependency). A passage is indexed as the character bigrams of its Chinese runs and its lower-cased
@@ -59,6 +60,11 @@ CREATE INDEX IF NOT EXISTS doc_passage_element ON doc_passage(element_id, positi
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_terms_all USING fts5(terms, tokenize = 'unicode61 remove_diacritics 0');
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_terms_builders USING fts5(terms, tokenize = 'unicode61 remove_diacritics 0');
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_terms_waiting USING fts5(terms, tokenize = 'unicode61 remove_diacritics 0');
+-- every version of a document's text, by its file fingerprint and in the order it came (n: 1, 2, ...), so a clause can be found again in a later version
+-- (change_walk); doc_passage keeps only the current one, and only the current one is indexed
+CREATE TABLE IF NOT EXISTS doc_passage_kept (
+    element_id TEXT NOT NULL, sha256 TEXT NOT NULL, n INTEGER NOT NULL, position INTEGER NOT NULL, paragraph INTEGER NOT NULL, part INTEGER NOT NULL, text TEXT NOT NULL,
+    PRIMARY KEY (element_id, sha256, position));
 -- a removed document: its id is never given out again (its name may come back as a new document), so an answer that quoted it can say it was removed
 CREATE TABLE IF NOT EXISTS doc_removed (element_id TEXT PRIMARY KEY, name TEXT NOT NULL, removed_by TEXT, removed_at TEXT NOT NULL, reason TEXT NOT NULL);
 '''
@@ -172,6 +178,41 @@ def _rows(conn) -> list[dict]:
 
 def _passages(conn, element_id: str) -> list[dict]:
     rows = conn.execute('SELECT position, paragraph, part, text FROM doc_passage WHERE element_id = ? ORDER BY position', (element_id,)).fetchall() if _tables(conn) else []
+    return _shaped(rows)
+
+
+def _kept_table(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'doc_passage_kept'").fetchone() is not None
+
+
+def _keep(conn, element_id: str, sha256: str) -> None:
+    """Inside the caller's transaction: the document's current passages kept as the version with this file fingerprint, numbered after the versions kept
+    before it. A version kept already stays as it was (the same file uploaded again is the same version)."""
+    if conn.execute('SELECT 1 FROM doc_passage_kept WHERE element_id = ? AND sha256 = ? LIMIT 1', (element_id, sha256)).fetchone():
+        return
+    n = conn.execute('SELECT COALESCE(MAX(n), 0) + 1 FROM doc_passage_kept WHERE element_id = ?', (element_id,)).fetchone()[0]
+    conn.execute('INSERT INTO doc_passage_kept(element_id, sha256, n, position, paragraph, part, text) SELECT element_id, ?, ?, position, paragraph, part, text '
+                 'FROM doc_passage WHERE element_id = ? ORDER BY position', (sha256, n, element_id))
+
+
+def version_passages(conn, element_id: str, sha256) -> list[dict] | None:
+    """The passages of one version of the document's text (by its file fingerprint), shaped as _passages shapes the current one; None when that version is
+    not kept (a workspace from before versions were kept, or a document since removed)."""
+    if not isinstance(sha256, str) or not _kept_table(conn):
+        return None
+    rows = conn.execute('SELECT position, paragraph, part, text FROM doc_passage_kept WHERE element_id = ? AND sha256 = ? ORDER BY position', (element_id, sha256)).fetchall()
+    return _shaped(rows) if rows else None
+
+
+def version_number(conn, element_id: str, sha256) -> int | None:
+    """Which version of the document's text this is (1, 2, ...), in the order the versions came; None when it is not kept."""
+    if not isinstance(sha256, str) or not _kept_table(conn):
+        return None
+    found = conn.execute('SELECT n FROM doc_passage_kept WHERE element_id = ? AND sha256 = ? LIMIT 1', (element_id, sha256)).fetchone()
+    return found[0] if found else None
+
+
+def _shaped(rows) -> list[dict]:
     parts = {}
     for _, paragraph, _, _ in rows:
         parts[paragraph] = parts.get(paragraph, 0) + 1
@@ -249,12 +290,17 @@ def upload(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     if row is None and len(_rows(conn)) >= MAX_DOCUMENTS:
         raise DocumentRefused(tr(f'一个工作区最多 {MAX_DOCUMENTS} 份文档', f'A workspace holds at most {MAX_DOCUMENTS} documents'))
     with one_telling(conn), element_state_writes(conn, [(element_id, 'checked', None, who, content, None, who)]):
-        if row is not None:   # a new version: a type whose rules cite this document needs another look (cited_rules)
-            _moved(conn, element_id, ('有了新版本', 'has a new version'), name)
+        if row is not None:
+            _keep(conn, element_id, _content(row)['sha256'])   # the version going out, as it stood
         _unindex(conn, element_id)
         conn.execute('DELETE FROM doc_passage WHERE element_id = ?', (element_id,))
         for position, (paragraph, part, text) in enumerate(pieces, start=1):
             conn.execute('INSERT INTO doc_passage(element_id, position, paragraph, part, text) VALUES (?, ?, ?, ?, ?)', (element_id, position, paragraph, part, text))
+        _keep(conn, element_id, content['sha256'])
+        if row is not None:   # a new version: what cites a clause it no longer holds needs another look (D22.6), and each confirmer is told once (change_walk)
+            from ontology_poc_generator import change_walk   # it reads this module
+            _moved(conn, element_id, ('有了新版本', 'has a new version'), name, only=change_walk.not_standing(conn, element_id))
+            change_walk.tell(conn, element_id)
         _index(conn, element_id)   # in the index its state now calls for (putting back what was last confirmed confirms it again: restore_if_back)
     return _shown(conn, user, element_row(conn, element_id))
 
@@ -274,18 +320,20 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         raise DocumentRefused(tr('要写你看到的版本（version）', 'Give the version you read (version)'))
     if row['state'] == 'confirmed' and row['version'] == version:
         return _shown(conn, user, row)
+    from ontology_poc_generator import change_walk   # it reads this module
+    before = change_walk.confirmed_sha(conn, element_id)
+    conn.execute('BEGIN IMMEDIATE')   # the confirmation, the change record of the clauses it approves and the index: all or none
     try:
         write_confirmation(conn, element_id, _content(row), None, who, None, {}, version=version)
-    except SelfConfirmation as exc:
-        raise DocumentRefused(str(exc), 403) from None
-    except TypeRefused as exc:
-        raise DocumentRefused(str(exc), exc.status) from None
-    conn.execute('BEGIN IMMEDIATE')
-    try:
+        change_walk.record(conn, element_id, before)
         _index(conn, element_id)
         conn.execute('COMMIT')
-    except BaseException:
+    except BaseException as exc:
         conn.execute('ROLLBACK')
+        if isinstance(exc, SelfConfirmation):
+            raise DocumentRefused(str(exc), 403) from None
+        if isinstance(exc, (TypeRefused, change_walk.WalkRefused)):
+            raise DocumentRefused(str(exc), exc.status) from None
         raise
     return _shown(conn, user, element_row(conn, element_id))
 
@@ -673,11 +721,12 @@ def remove(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     return {'id': row['element_id'], 'name': name, 'removed': True, 'reason': reason}
 
 
-def _moved(conn, element_id: str, how: tuple[str, str], name: str) -> None:
+def _moved(conn, element_id: str, how: tuple[str, str], name: str, only: set | None = None) -> None:
+    """What cites the document needs another look: all of it, or with `only` (a new version), what is in it: what cites a clause the new version does not hold."""
     from ontology_poc_generator import rule_items   # both read this module
     from ontology_poc_generator.cited_rules import document_moved
-    document_moved(conn, element_id, how, name)
-    rule_items.document_moved(conn, element_id, how, name)   # the rule items that cite it
+    document_moved(conn, element_id, how, name, only)
+    rule_items.document_moved(conn, element_id, how, name, only)   # the rule items that cite it
 
 
 def _remove(conn, row: dict, reason: str, name: str, who: str | None) -> None:
@@ -686,6 +735,9 @@ def _remove(conn, row: dict, reason: str, name: str, who: str | None) -> None:
         _moved(conn, row['element_id'], ('已移除', 'was removed'), name)
         _unindex(conn, row['element_id'])
         conn.execute('DELETE FROM doc_passage WHERE element_id = ?', (row['element_id'],))
+        conn.execute('DELETE FROM doc_passage_kept WHERE element_id = ?', (row['element_id'],))   # every version of its text leaves with it
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'doc_clause_change'").fetchone():
+            conn.execute('DELETE FROM doc_clause_change WHERE document = ?', (row['element_id'],))
         if conn.execute('DELETE FROM element_state WHERE element_id = ? AND version = ?', (row['element_id'], row['version'])).rowcount != 1:
             raise DocumentRefused(tr('这份文档在你看过之后变了，请刷新后再看', 'The document changed after you looked. Refresh and look again'), 409)
         conn.execute('INSERT INTO doc_removed(element_id, name, removed_by, removed_at, reason) VALUES (?, ?, ?, ?, ?)', (row['element_id'], name, who, now_text(), reason))

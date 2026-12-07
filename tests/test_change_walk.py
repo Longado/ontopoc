@@ -106,7 +106,7 @@ class CitationTests(ChangeWalkCase):
         twice = SPEC.replace('R1.2 When the flow rate', 'R1.1a When start_cmd changes from 0 to 1 while the pump is in Standby, the controller shall enter Priming.\n\nR1.2 When the flow rate')
         self.new_version(twice)
         after = self.states()
-        self.assertEqual(sorted(c for c in CLAUSES if after[c] != before[c]), ['R1.1', 'R9.1'])   # R9.1 uses R1.1 to reach Priming: it reads it
+        self.assertEqual(sorted(c for c in CLAUSES if after[c] != before[c]), ['R1.1', 'R9.1', 'R9.2'])   # R9.1 uses R1.1 to reach Priming, and R9.2 refers to R9.1: they read it
 
 
 class WalkTests(ChangeWalkCase):

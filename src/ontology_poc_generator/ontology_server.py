@@ -62,7 +62,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, cited_rules, document_answers, rule_items
+from ontology_poc_generator import assistant_history, change_walk, cited_rules, document_answers, rule_items
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -108,6 +108,7 @@ KEPT_RUNS_IN_MEMORY = 8   # runs whose rows and graph stay in memory; the least 
 MAX_BODY = MAX_BYTES * 4 // 3 + 4096  # base64 grows the file by a third, plus the JSON around it
 USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query or a board is a few kilobytes
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
+CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
 SECURITY_HEADERS = (('X-Content-Type-Options', 'nosniff'), ('Referrer-Policy', 'no-referrer'),
@@ -1750,6 +1751,39 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def change_walk_route(self, method: str):
+            """GET /api/workspace/change-walk?document=<id> (the document's latest change and what it reaches, as this person may see it), GET
+            /api/workspace/change-walk/history?document=<id> (the recorded changes of its clauses); POST /api/workspace/change-walk {filename, content_base64}
+            (the walk a new version would make, worked out on a copy). No model is asked; nothing is written."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                document = (parse_qs(url.query).get('document') or [None])[0]
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == CHANGE_WALK:
+                        body = change_walk.walk(conn, self.user, document)
+                    elif method == 'GET' and url.path == CHANGE_WALK + '/history':
+                        body = change_walk.history(conn, self.user, document)
+                    elif method == 'POST' and url.path == CHANGE_WALK:
+                        body = change_walk.preview(conn, self.user, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except (change_walk.WalkRefused, TypeRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def ask_post(self):
             """POST /api/workspace/ask {question}: answered from the confirmed definitions this person may see, or refused with the reason (see workspace_questions.py).
             The model is asked without the lock; the answer is kept under it."""
@@ -1993,6 +2027,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == RULE_ITEMS or self.path.startswith(RULE_ITEMS + '/'):
                 self.rule_items_route('GET')
+                return
+            if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
+                self.change_walk_route('GET')
                 return
             if self.path.split('?')[0].startswith('/api/workspace/assistant/turns'):
                 self.assistant_get()
@@ -2252,6 +2289,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm'):
                 self.rule_items_route('POST')
+                return
+            if self.path == CHANGE_WALK:
+                self.change_walk_route('POST')
                 return
             if self.path.split('?')[0].startswith('/api/workspace/assistant/turns'):
                 self.assistant_post()
