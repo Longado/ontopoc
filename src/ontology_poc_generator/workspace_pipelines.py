@@ -32,7 +32,7 @@ from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, FUNCTION_DOCS, com
 from ontology_poc_generator.pipeline_funcs import guess_formats, number_text, register
 from ontology_poc_generator.pipeline_llm import LlmRun, LlmService, cache_counts, contract_of, effective
 from ontology_poc_generator.pipeline_llm_review import review_rows, review_state
-from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, CATALOG, UPSTREAM, aggregation_options, new_context, shift_notices, visible
+from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, CATALOG, UPSTREAM, aggregation_options, lpad_notices, new_context, shift_notices, visible
 from ontology_poc_generator.pipelines import (
     HOWS, OUTPUT_CAP, ROW_CAP, RUN_SECONDS, PipelineRunError, check_pipeline, compile_pipeline, dataset_key, deadline, needed_steps, run_pipeline, workspace_datasets)
 from ontology_poc_generator.row_rules import has_rules
@@ -1059,6 +1059,9 @@ def trial_expression(conn, engine, payload: dict, user: dict | None, llm: LlmSer
                 by_name = {col['name']: col for col in columns}
                 out['notices'] = shift_notices(c, f'(SELECT * FROM {table} ORDER BY rowid LIMIT {sample})', result['sql'], result['params'],
                                                 [by_name[f] for f in fields if by_name[f]['type'] in ('date', 'datetime')], result['truncates'])
+            longer = lpad_notices(c, f'(SELECT * FROM {table} ORDER BY rowid LIMIT {sample})', result)
+            if longer:
+                out['notices'] = out.get('notices', []) + longer
         register(engine)
         _execute(engine, found['content']['spec'], found['resolved'], found['ctx'], needed_steps(found['content']['spec'], [step_id]), take, llm_run(conn, llm, llm_scope(payload.get('id'), user, found['content']['spec']), 'cache'))
         return {'ok': True, 'type': result['type'], 'errors': out['errors'], 'rows': out['rows'], 'rows_tried': out['rows_tried'], 'notices': out.get('notices', []), 'basis': tr('样本', 'Sample')}

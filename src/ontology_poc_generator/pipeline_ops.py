@@ -420,6 +420,17 @@ def shift_notices(conn, src: str, result_sql: str, params: list, fields: list[di
     return notices
 
 
+def lpad_notices(conn, src: str, result: dict) -> list[dict]:
+    """For each lpad of an expression, the rows whose text was already longer than the width: kept whole, never cut, and said here."""
+    notices = []
+    for sql, params in result.get('longer', ()):
+        rows = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {sql}', params).fetchone()[0]
+        if rows:
+            notices.append({'kind': 'lpad_longer', 'rows': rows, 'text': tr(f'{rows} 行的文字本来就比 lpad 要补到的长度长：原样保留，没有截短',
+                                                                           f'{rows} rows already had a text longer than lpad pads to: kept whole, not cut')})
+    return notices
+
+
 def _calc(op, src, columns, ctx, label):
     name = op.get('name')
     existing = _by_name(columns).get(name) if isinstance(name, str) else None
@@ -459,6 +470,7 @@ def _calc(op, src, columns, ctx, label):
         errors = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {failing}', failing_params).fetchone()[0]
         rows = [r[0] for r in conn.execute(f'SELECT rowid FROM {src} WHERE {failing} ORDER BY rowid LIMIT 5', failing_params)]
         notices = shift_notices(conn, src, result['sql'], result['params'], sources, result['truncates']) if new['type'] in ('date', 'datetime') else []
+        notices += lpad_notices(conn, src, result)
         total = _count(conn, src)
         return {'errors': errors, 'error_rows': rows, 'notices': notices, 'affected': total - errors,
                 'text': tr(f'{errors} 行算不出结果（字段都有值，结果却是空：除以 0、日期不对）', f'{errors} rows have no result (every input has a value but the result is empty: division by 0, an invalid date)') if errors else tr(f'{total} 行都算出了结果', f'{total} rows all got a result')}
@@ -808,7 +820,7 @@ def _latest(op, src, columns, ctx, label):
     """{keys, order_by}: per group of the key columns, the row with the greatest value of the order column: exactly ROW_NUMBER() OVER (PARTITION BY keys ORDER BY order
     DESC, row order DESC) = 1. Ties are broken by row order: of the rows that share the greatest value, the one later in the table (as the rows reach this operator) is
     kept, and the report counts the groups with a tie and the rows that tied with the kept one. An empty order value sorts last (it is the latest only in a group where
-    every value is empty), and rows with an empty key make one group of their own, as PARTITION BY makes them; both are counted. The kept rows stay in table order."""
+    every value is empty), and rows with an empty key are grouped as PARTITION BY groups them (empty text and no value apart); the rows and their groups are counted. The kept rows stay in table order."""
     keys = _cols(columns, op.get('keys'), label)
     order = _col(columns, op.get('order_by'), label, tr('排序的列', 'order-by column'))
     if order['name'] in {c['name'] for c in keys}:
@@ -825,7 +837,7 @@ def _latest(op, src, columns, ctx, label):
         tied = conn.execute(f'SELECT {part}, COUNT(*) AS __n FROM (SELECT {part}, RANK() OVER (PARTITION BY {part} ORDER BY {ref} DESC) AS __r FROM {src}) '
                             f'WHERE __r = 1 GROUP BY {part} HAVING __n > 1 ORDER BY __n DESC, {part}').fetchall()
         empty_order = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {_blank(order["name"])}').fetchone()[0]
-        blank_rows = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {blank_key}').fetchone()[0]
+        blank_rows, blank_groups = conn.execute(f'SELECT COALESCE(SUM(n), 0), COUNT(*) FROM (SELECT COUNT(*) AS n FROM {src} WHERE {blank_key} GROUP BY {part})').fetchone()
         tie_groups, tied_rows = len(tied), sum(r[-1] - 1 for r in tied)
         text = tr(f'每组留「{order["name"]}」最大的一行：{total} 行进，{kept} 行出，去掉 {total - kept} 行。并列时留表里后面的一行',
                   f'Kept the row with the greatest "{order["name"]}" in each group: {total} rows in, {kept} out, {total - kept} removed. A tie keeps the row later in the table')
@@ -833,8 +845,9 @@ def _latest(op, src, columns, ctx, label):
         if empty_order:
             text += tr(f'；{empty_order} 行的「{order["name"]}」是空的，排在最后', f'; {empty_order} rows have an empty "{order["name"]}", which sorts last')
         if blank_rows:
-            text += tr(f'；{blank_rows} 行的分组列是空的，算作一组', f'; {blank_rows} rows have an empty key and count as one group')
-        return {'dropped': total - kept, 'affected': total - kept, 'tie_groups': tie_groups, 'tied_rows': tied_rows, 'empty_order_rows': empty_order, 'blank_key_rows': blank_rows,
+            text += tr(f'；{blank_rows} 行至少有一个分组列是空的，分成 {blank_groups} 组（空文字和没有值是不同的组）',
+                       f'; {blank_rows} rows have an empty key column, in {blank_groups} groups (empty text and no value are different groups)')
+        return {'dropped': total - kept, 'affected': total - kept, 'tie_groups': tie_groups, 'tied_rows': tied_rows, 'empty_order_rows': empty_order, 'blank_key_rows': blank_rows, 'blank_key_groups': blank_groups,
                 'tie_examples': [{'key': dict(zip([c['name'] for c in keys], r[:-1])), 'rows': r[-1]} for r in tied[:EXAMPLES]], 'text': text}
     return {'columns': columns, 'select': select, 'params': [], 'measure': measure}
 
@@ -974,16 +987,19 @@ def _json_extract(op, src, columns, ctx, label):
 
     def measure(conn, src, out):
         bad, listed = _bad_json(conn, src, ref, path)
-        total, missing, empty = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(k = 'missing'), 0), COALESCE(SUM(k = 'empty'), 0) FROM (SELECT pl_json_state({ref}, ?) AS k FROM {src})", [path]).fetchone()
-        found = total - bad - missing - empty
+        total, missing, empty, null = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(k = 'missing'), 0), COALESCE(SUM(k = 'empty'), 0), COALESCE(SUM(k = 'null'), 0) "
+                                                   f"FROM (SELECT pl_json_state({ref}, ?) AS k FROM {src})", [path]).fetchone()
+        found = total - bad - missing - empty - null
         text = tr(f'{found} 行按 {path} 取到了值', f'{found} rows had a value at {path}')
         if bad:
             text += tr(f'；{bad} 个单元格不是有效的 JSON，这些行的「{target}」是空的（见清单）', f'; {bad} cells are not valid JSON, and "{target}" is empty in those rows (see the list)')
         if missing:
             text += tr(f'；{missing} 行按 {path} 找不到值', f'; in {missing} rows {path} finds nothing')
+        if null:
+            text += tr(f'；{null} 行在 {path} 写的是 JSON 的 null，新列是空的', f'; in {null} rows {path} holds JSON null, so the new column is empty')
         if empty:
             text += tr(f'；{empty} 行原来就是空的', f'; {empty} rows were empty already')
-        return {'bad_json': bad, 'bad_json_examples': listed, 'path_missing': missing, 'empty_source': empty, 'affected': found, 'text': text,
+        return {'bad_json': bad, 'bad_json_examples': listed, 'path_missing': missing, 'null_in_source': null, 'empty_source': empty, 'affected': found, 'text': text,
                 **({'halt': tr(f'{label}：{bad} 个单元格不是有效的 JSON，按要求停下来了', f'{label}: {bad} cells are not valid JSON, so it stopped as asked')} if stop and bad else {})}
     return {'columns': [*columns, new], 'select': f'SELECT {", ".join(_q(c["name"]) for c in columns)}, pl_json_get({ref}, ?) AS {_q(target)} FROM {src}', 'params': [path], 'measure': measure}
 
@@ -1021,15 +1037,16 @@ def _json_explode(op, src, columns, ctx, label, place=''):
         rows_in, rows_out = _count(conn, src), _count(conn, out)
         kinds = dict(conn.execute(f'SELECT pl_json_kind({ref}, ?), COUNT(*) FROM {src} GROUP BY 1', [path]).fetchall())
         bad, listed = _bad_json(conn, src, ref, path)
-        arrays, empty_arrays, scalar, missing, empty = (kinds.get(k, 0) for k in ('array', 'empty_array', 'scalar', 'missing', 'empty'))
+        arrays, empty_arrays, scalar, missing, empty, null = (kinds.get(k, 0) for k in ('array', 'empty_array', 'scalar', 'missing', 'empty', 'null'))
         added = rows_out - rows_in
         text = tr(f'{rows_in} 行进，{rows_out} 行出（{"+" if added >= 0 else ""}{added}）；{arrays} 个数组拆开（按 {path}）', f'{rows_in} rows in, {rows_out} out ({"+" if added >= 0 else ""}{added}); {arrays} arrays exploded (at {path})')
         for n, zh, en in ((bad, '个单元格不是有效的 JSON，各留一行空值（见清单）', 'cells are not valid JSON and were kept as one empty row each (see the list)'),
                           (empty_arrays, '个空数组各留一行空值', 'empty arrays kept as one empty row each'), (scalar, '个值不是数组，各留一行原值', 'values are not arrays and were kept as one row each'),
-                          (missing, f'行按 {path} 找不到值，各留一行空值', f'rows where {path} finds nothing kept as one empty row each'), (empty, '个空单元格各留一行', 'empty cells kept as one row each')):
+                          (missing, f'行按 {path} 找不到值，各留一行空值', f'rows where {path} finds nothing kept as one empty row each'),
+                          (null, f'行在 {path} 写的是 JSON 的 null，各留一行空值', f'rows holding JSON null at {path} kept as one empty row each'), (empty, '个空单元格各留一行', 'empty cells kept as one row each')):
             if n:
                 text += tr(f'；{n} {zh}', f'; {n} {en}')
-        return {'rows_added': added, 'arrays': arrays, 'empty_arrays': empty_arrays, 'not_array': scalar, 'path_missing': missing, 'empty_cells': empty, 'bad_json': bad,
+        return {'rows_added': added, 'arrays': arrays, 'empty_arrays': empty_arrays, 'not_array': scalar, 'path_missing': missing, 'null_in_source': null, 'empty_cells': empty, 'bad_json': bad,
                 'bad_json_examples': listed, 'affected': arrays, 'text': text}
     return {'columns': out_columns, 'select': select, 'params': [path], 'measure': measure, 'before': before}
 

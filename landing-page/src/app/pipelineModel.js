@@ -514,6 +514,18 @@ const FAILURE_KINDS = ["cast_failures", "calc_errors", "unmapped_rows", "dropped
 export const failureLine = (kind, n) => (FAILURE_KINDS.includes(kind) ? t(`pipeline.m.fail.${kind}`, { count: n }) : `${kind} ${n}`);
 export const failureLines = (node) => Object.entries(node?.failures ?? {}).map(([kind, n]) => failureLine(kind, n));
 
+const shortValue = (v) => { const text = String(v ?? ""); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
+const EXAMPLE_LISTS = [["bad_json_examples", "bad_json", "pipeline.m.example.bad_json"], ["too_few_examples", "too_few", "pipeline.m.example.too_few"], ["too_many_examples", "too_many", "pipeline.m.example.too_many"]];
+
+/** The rows an operator listed (cells that are not JSON, rows with too few or too many parts), one line each, the value cut to 60 characters, and how many more it counted. */
+export function exampleLines(operator) {
+  return EXAMPLE_LISTS.flatMap(([list, count, key]) => {
+    const shown = operator?.[list] ?? [];
+    const more = (operator?.[count] ?? shown.length) - shown.length;
+    return [...shown.map((e) => t(key, { row: e.row, value: shortValue(e.value), parts: e.parts })), ...(shown.length && more > 0 ? [t("pipeline.m.example.more", { count: more })] : [])];
+  });
+}
+
 /** "KH099: total came to 52,620; counting each row once gives 49,470" for each group a statistic counted a source row more than once. */
 export function doubledGroupLines(operator) {
   return (operator.double_counted ?? []).flatMap((d) => d.examples.map((e) => t("pipeline.m.doubled.line", { group: Object.values(e.group).join(t("pipeline.m.sep.list")), name: d.as ?? d.column, with: numberText(e.with), true: numberText(e.true) })));

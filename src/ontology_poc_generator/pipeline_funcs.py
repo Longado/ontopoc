@@ -247,13 +247,14 @@ def _whole(value) -> int | float | None:
 
 
 def ceil_of(value):
+    """Rounded up; a whole number past 1e15 stays a float (SQLite cannot hold an integer past 2**63), and a value that is not a finite number gives None (counted)."""
     number = _number(value)
-    return None if number is None else math.ceil(number)
+    return None if number is None else _whole(float(math.ceil(number)))
 
 
 def floor_of(value):
     number = _number(value)
-    return None if number is None else math.floor(number)
+    return None if number is None else _whole(float(math.floor(number)))
 
 
 def mod_of(a, b):
@@ -277,14 +278,15 @@ def power_of(a, b):
 
 
 def lpad(value, length, pad=' '):
-    """The text padded on the left with `pad` to `length` characters, or cut to them when it is longer (as SQL's LPAD). None for a length that is not a whole number from 0
-    to MAX_PAD or an empty pad."""
+    """The text padded on the left with `pad` to `length` characters. A longer text is kept whole, not cut as SQL's LPAD cuts it: cutting would drop characters of a code
+    without a word, and the calculation counts these rows instead (pipeline_expr: `lpad` in the result of compile_expression). None for a length that is not a whole
+    number from 0 to MAX_PAD or an empty pad."""
     n = _number(length)
     if value is None or n is None or not n.is_integer() or not 0 <= n <= MAX_PAD or pad is None or str(pad) == '':
         return None
     text, n, pad = (number_text(value) if isinstance(value, (int, float)) else str(value)), int(n), str(pad)
     if len(text) >= n:
-        return text[:n]
+        return text
     fill = n - len(text)
     return (pad * (fill // len(pad) + 1))[:fill] + text
 
@@ -402,15 +404,27 @@ def json_path(path: str) -> tuple:
     return tuple(out)
 
 
+def _no_constant(name):
+    raise ValueError(f'{name} is not JSON')
+
+
+def _finite(text):
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError(f'{text} is past what a number can hold')
+    return number
+
+
 def _json_value(value, path):
-    """(state, what the path finds): state 'empty' (no text), 'bad' (not JSON), 'missing' (the path finds nothing) or 'ok'."""
+    """(state, what the path finds): state 'empty' (no text), 'bad' (not JSON: NaN, Infinity and a number too large to hold, such as 1e400, are not JSON either),
+    'missing' (the path finds nothing), 'null' (it finds JSON null) or 'ok'."""
     if value is None or str(value).strip() == '':
         return 'empty', None
     text = str(value)
     if len(text) > MAX_JSON_TEXT:
         return 'bad', None
     try:
-        found = json.loads(text)
+        found = json.loads(text, parse_constant=_no_constant, parse_float=_finite)
     except (ValueError, RecursionError):
         return 'bad', None
     for step in json_path(path):
@@ -420,7 +434,7 @@ def _json_value(value, path):
             found = found[step]
         else:
             return 'missing', None
-    return 'ok', found
+    return ('null', None) if found is None else ('ok', found)
 
 
 def json_text(found) -> str | None:
@@ -447,7 +461,7 @@ def json_state(value, path):
 
 def json_items(value, path) -> str:
     """The values one cell gives for json_explode, as a JSON array for json_each: each item of the array the path finds; one empty value for an empty cell, a cell
-    that is not JSON, a path that finds nothing or an empty array; the value itself when it is not an array. No row is lost (pipeline_ops._json_explode counts each)."""
+    that is not JSON, a path that finds nothing, JSON null or an empty array; the value itself when it is not an array. No row is lost (pipeline_ops._json_explode counts each)."""
     state, found = _json_value(value, path)
     if state != 'ok' or found == []:
         items = [None]
@@ -459,7 +473,7 @@ def json_items(value, path) -> str:
 
 
 def json_kind(value, path) -> str:
-    """What json_items made of a cell: 'empty', 'bad', 'missing', 'empty_array', 'array' or 'scalar'."""
+    """What json_items made of a cell: 'empty', 'bad', 'missing', 'null', 'empty_array', 'array' or 'scalar' (one value, kept as one row holding it)."""
     state, found = _json_value(value, path)
     if state != 'ok':
         return state
