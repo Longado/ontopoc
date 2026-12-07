@@ -483,6 +483,8 @@ RESOLVER_SITES: dict[str, str] = {
     'object_relations._unmatched_sample': 'surface: relation check',
     'object_relations._check_many': 'NOT COVERED: the check of a many-to-many relation (C2), per side through _side_numbers with key_form as the relation check '
                                     'compares; the key table builds single-key relations only',
+    'object_relations.shared_pairs': 'NOT COVERED: counts the pairs of a many-to-many relation on a shared key (C2), in key_form, to refuse a walk over the cap; '
+                                     'no object row is reached',
     'workspace_questions._shared_pairs': 'NOT COVERED: pairs the rows of a many-to-many relation on a shared key (C2) for a query, read as key_form reads keys '
                                          '(_canonical); the key table builds no such relation',
     'derived_properties._tables': 'surface: derived statistic walk',
