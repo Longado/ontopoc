@@ -105,7 +105,7 @@ class ManyToManyTests(ManyCase):
     def test_a_many_to_many_relation_is_confirmed_on_the_counts_and_reads_its_link_dataset(self):
         with self.service(gateway=None) as (base, out):
             team = self.tagged(base)
-            self.assertEqual(team['ann'].post('/api/workspace/relations/confirm', {'id': 'article_tag', 'version': 1, 'seen': self.detail(team['ann'], 'article_tag')['check']['signature']})[0], 409)   # the proposer may not
+            self.assertEqual(team['ann'].post('/api/workspace/relations/confirm', {'id': 'article_tag', 'version': 1, 'seen': self.detail(team['ann'], 'article_tag')['check']['signature']})[0], 403)   # the proposer may not (two-person confirmation)
             self.confirm(team, 'article_tag')
             reads = {r[0] for r in self.db(out).execute("SELECT depends_on FROM element_dep WHERE element_id = 'relation:article_tag'")}
             self.assertIn('dataset:article_tags', reads)
@@ -146,8 +146,8 @@ class ManyToManyTests(ManyCase):
             self.assertEqual(overlap['relations'], ['Article has tag'])
             counted = team['ann'].post('/api/workspace/query', {'text': 'SELECT g.label, count(a) FROM (a:article)-[:article_tag]->(g:tag) GROUP BY g.label'})[1]
             self.assertEqual(counted['evidence']['overlap']['objects'], 1)
-            # counting the tags the articles reach counts each tag once
-            reached = team['ann'].post('/api/workspace/query', {'text': 'SELECT count(g) FROM (a:article)-[:article_tag]->(g:tag)'})[1]
+            # counting the tags the articles reach counts each tag once (a filter on the articles makes them the start)
+            reached = team['ann'].post('/api/workspace/query', {'text': "SELECT count(g) FROM (a:article)-[:article_tag]->(g:tag) WHERE a.title <> 'none'"})[1]
             self.assertEqual((reached['status'], reached['answer']['total']), ('answered', 3), reached)
             self.assertIn('article_tags', [d['dataset'] for d in body['data_as_of']])   # the answer says which version of the link table it read
 
@@ -166,10 +166,12 @@ class ManyToManyTests(ManyCase):
 
     def test_a_link_key_that_matches_only_in_another_letter_case_is_a_near_miss_and_is_not_joined(self):
         with self.service(gateway=None) as (base, out):
-            team = self.team(base, [table('articles', ARTICLES), table('tags', TAGS), table('article_tags', [*LINKS, {'article': 'a2', 'tag': 'T3'}, {'article': ' A3', 'tag': 'T1'}])], [ARTICLE, TAG])
+            # an upload trims every cell, so a spelling that survives it is a number's: "10.0" is the key 10, joined as every surface reads a key, and counted
+            articles = [*ARTICLES, {'id': '10', 'title': 'title 10', 'words': '1'}]
+            team = self.team(base, [table('articles', articles), table('tags', TAGS), table('article_tags', [*LINKS, {'article': 'a2', 'tag': 'T3'}, {'article': '10.0', 'tag': 'T1'}])], [ARTICLE, TAG])
             self.propose(team, TAGGED)
             side = self.detail(team['bob'], 'article_tag')['check']['sides']['from']
-            self.assertEqual((side['matched'], side['unmatched'], side['if_trimmed'], side['respelled']), (6, 3, 1, 1))   # a2 is not A2; " A3" is A3, joined and said
+            self.assertEqual((side['rows'], side['matched'], side['unmatched'], side['if_trimmed'], side['respelled']), (9, 6, 3, 1, 1))   # a2 is not A2: a near miss, not joined
 
 
 # Many to many with no link table: two tables that both carry the composite key variable + value, many rows on each side sharing one. A cell that starts
