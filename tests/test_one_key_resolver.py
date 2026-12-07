@@ -485,7 +485,7 @@ RESOLVER_SITES: dict[str, str] = {
                                     'compares; the key table builds single-key relations only',
     'object_relations.shared_pairs': 'NOT COVERED: counts the pairs of a many-to-many relation on a shared key (C2), in key_form, to refuse a walk over the cap; '
                                      'no object row is reached',
-    'object_relations._pairing': 'NOT COVERED: the object pairs a relation joins, compared between the version it was confirmed on and a new one to decide '
+    'object_relations._pairing': 'NOT COVERED: the object pairs a relation joins, compared between the versions it was confirmed on and the current ones to decide '
                                  'whether it goes back (review of f1f0266d); in key_form, as the relation check matches; no object is shown or answered from it',
     'workspace_questions._shared_pairs': 'NOT COVERED: pairs the rows of a many-to-many relation on a shared key (C2) for a query, read as key_form reads keys '
                                          '(_canonical); the key table builds no such relation',
