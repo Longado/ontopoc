@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { setLocale } from "./i18n/index.js";
-import { DOCUMENT_TABS, draftSummary, parseClauses, parseStates, ruleItemLine } from "./ruleItemModel.js";
+import { setLocale, t } from "./i18n/index.js";
+import { DOCUMENT_TABS, draftSummary, panelActions, parseClauses, parseStates, ruleItemLine } from "./ruleItemModel.js";
 
 const ITEM = {
   id: "reqrule:0123456789ab-a", clause: "R1.1", quote: "When start_cmd changes from 0 to 1", state: "checked", forms: ["edge", "reach"],
@@ -28,7 +29,7 @@ test("a confirmed item has no open questions; one that needs another look says w
   assert.equal(ruleItemLine({ ...ITEM, state: "needs_look", reason: "The document was sent back" }).reason, "The document was sent back");
   assert.equal(ruleItemLine({ ...ITEM, forms: [], clause: null }).forms, "No form yet");
   assert.equal(ruleItemLine({ ...ITEM, clause: null }).clause, "No clause number");
-  assert.deepEqual(DOCUMENT_TABS, ["passages", "rules"]);
+  assert.deepEqual(DOCUMENT_TABS, ["passages", "rules", "changes"]);
 });
 
 test("an item the model drafted says so: the agent, the model, the prompt version and who pressed the button", () => {
@@ -76,6 +77,27 @@ test("clauses a reply cut off at the model's output limit did not reach are name
     assert.match(cut.text, /R1\.3/);
     assert.match(cut.text, /R2\.1/);
     assert.equal(cut.fromModel, false);
+  }
+  setLocale("en");
+});
+
+test("Draft with AI sits in the Rule items panel beside propose, for a builder on a confirmed document only", () => {
+  const confirmed = { id: "document:1", state: "confirmed" };
+  assert.deepEqual(panelActions({ role: "builder" }, confirmed), { propose: true, draft: true });
+  assert.deepEqual(panelActions({ role: "builder" }, { ...confirmed, state: "checked" }), { propose: false, draft: false });
+  assert.deepEqual(panelActions({ role: "viewer" }, confirmed), { propose: false, draft: false });
+  assert.deepEqual(panelActions(null, confirmed), { propose: false, draft: false });
+  const panel = readFileSync(new URL("./RuleItemsPanel.jsx", import.meta.url), "utf8");
+  const actions = panel.slice(panel.indexOf("export function RuleItemsPanel"), panel.indexOf("function ItemCard"));
+  assert.ok(actions.includes('t("documents.rules.propose")') && actions.includes('t("documents.draft.button")'), "both buttons in the panel's actions");
+  assert.ok(actions.includes("panelActions(user, doc)"));
+  assert.ok(panel.includes("draftRuleItems("), "the panel's form sends the draft");
+  const page = readFileSync(new URL("./DocumentsPage.jsx", import.meta.url), "utf8");
+  assert.ok(!page.includes("draftRuleItems") && !page.includes("DraftForm"), "not in the old tab spot");
+  for (const lang of ["en", "zh"]) {
+    setLocale(lang);
+    assert.notEqual(t("documents.draft.button"), "documents.draft.button");
+    assert.notEqual(t("documents.rules.propose"), "documents.rules.propose");
   }
   setLocale("en");
 });

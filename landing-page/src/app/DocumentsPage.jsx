@@ -1,10 +1,12 @@
 import React, { useState } from "react";
-import { confirmDocument, draftRuleItems, fileToBase64, getDocument, getDocuments, getRuleItems, removeDocument, sendBackDocument, uploadDocument } from "./api.js";
+import { confirmDocument, fileToBase64, getDocument, getDocuments, removeDocument, sendBackDocument, uploadDocument } from "./api.js";
+import { ChangeWalkPanel } from "./ChangeWalkPanel.jsx";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { DOC_ACCEPT, docFileProblem, documentLine, limitsText, removedLine } from "./documentModel.js";
 import { useT } from "./i18n/index.js";
-import { DOCUMENT_TABS, draftSummary, parseClauses, parseStates, ruleItemLine } from "./ruleItemModel.js";
+import { DOCUMENT_TABS } from "./ruleItemModel.js";
+import { RuleItemsPanel } from "./RuleItemsPanel.jsx";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -190,79 +192,8 @@ export function DocumentPage({ route }) {
           </ol>
         </>
       )}
-      {d && tab === "rules" && <RuleItems document={d.id} mayDraft={mayBuild && d.state === "confirmed"} />}
+      {d && tab === "rules" && <RuleItemsPanel doc={d} />}
+      {d && tab === "changes" && <ChangeWalkPanel doc={d} />}
     </main>
-  );
-}
-
-/** "Draft with AI" (rule_drafter.py): the clause numbers, and the vocabulary and state map when the document's items do not name them yet. What is sent to
- * the model is said before anything is sent; the outcome is the service's own count, the model's words shown as the model's. */
-function DraftForm({ document, onDone }) {
-  const t = useT();
-  const [clauses, setClauses] = useState("");
-  const [vocabulary, setVocabulary] = useState("");
-  const [states, setStates] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState({ error: "", result: null });
-  const go = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    setSaid({ error: "", result: null });
-    try {
-      const result = await draftRuleItems(document, parseClauses(clauses), vocabulary.trim(), parseStates(states));
-      setSaid({ error: "", result: draftSummary(result) });
-      onDone();
-    } catch (err) {
-      setSaid({ error: err.message, result: null });
-    }
-    setBusy(false);
-  };
-  return (
-    <form className="card doc-upload" onSubmit={go}>
-      <h2 className="section">{t("documents.draft.title")}</h2>
-      <p className="muted small">{t("documents.draft.sent")}</p>
-      <label className="field"><span>{t("documents.draft.clauses")}</span>
-        <input value={clauses} placeholder={t("documents.draft.clausesHint")} onChange={(e) => setClauses(e.target.value)} /></label>
-      <label className="field"><span>{t("documents.draft.vocabulary")}</span><input value={vocabulary} onChange={(e) => setVocabulary(e.target.value)} /></label>
-      <label className="field"><span>{t("documents.draft.states")}</span><input value={states} onChange={(e) => setStates(e.target.value)} /></label>
-      <p className="muted small">{t("documents.draft.basisHint")}</p>
-      <button type="submit" className="primary" disabled={busy || !parseClauses(clauses).length}>{busy ? t("documents.draft.busy") : t("documents.draft.button")}</button>
-      {said.error && <p className="error">{said.error}</p>}
-      {said.result && (
-        <>
-          <p className="small">{said.result.head}</p>
-          <ul>{said.result.notes.map((n, i) => <li key={i} className="small">{n.text}{n.fromModel && <span className="muted"> ({t("documents.draft.fromModel")})</span>}</li>)}</ul>
-        </>
-      )}
-    </form>
-  );
-}
-
-/** The rule items citing this document, as the service lists them (rule_items.py): clause, what each says, its forms and state, and its open questions. */
-function RuleItems({ document, mayDraft }) {
-  const t = useT();
-  const [state, reload] = useLoad(() => getRuleItems(document), [document]);
-  if (state.status === "error") return <p className="error">{state.error}</p>;
-  if (!state.data) return <p className="muted">{t("documents.rules.loading")}</p>;
-  const items = state.data.items.map(ruleItemLine);
-  return (
-    <>
-      <p className="muted small">{t("documents.rules.hint")}</p>
-      {mayDraft && <DraftForm document={document} onDone={reload} />}
-      {!items.length && <p className="muted">{t("documents.rules.empty")}</p>}
-      <ol className="doc-passages">
-        {items.map((r) => (
-          <li key={r.id}>
-            <span className="muted small">{r.clause} · {r.forms}</span> <StatusChip state={r.state} />
-            <p>{r.says}</p>
-            <p className="muted small">“{r.quote}”</p>
-            {r.drafted && <p className="muted small">{r.drafted}</p>}
-            {r.reason && <p className="warn small">{r.reason}</p>}
-            {r.held && <p className="warn small">{t("documents.rules.held", { held: r.held })}</p>}
-            {r.questions.length > 0 && <><p className="small">{t("documents.rules.questions")}</p><ul>{r.questions.map((q) => <li key={q} className="small">{q}</li>)}</ul></>}
-          </li>
-        ))}
-      </ol>
-    </>
   );
 }

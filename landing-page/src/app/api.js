@@ -311,6 +311,15 @@ export const getRuleItems = (document) => request(`/api/workspace/rule-items?doc
  * every draft checked by the service, kept in this person's name. `vocabulary` and `states` may be left out when the document's items already name them. */
 export const draftRuleItems = (document, clauses, vocabulary, states) =>
   send("/api/workspace/rule-items/draft", { document, clauses, ...(vocabulary ? { vocabulary } : {}), ...(states ? { states } : {}) });
+/** One rule item put forward (rule_items.propose): {document, passage, quote, suffix, vocabulary, states?, kind, start?, when?, then, links?} or no_form. */
+export const proposeRuleItem = (payload) => send("/api/workspace/rule-items", payload);
+export const confirmRuleItem = (payload) => send("/api/workspace/rule-items/confirm", payload);   // {id, version, answered}
+export const chooseReading = (payload) => send("/api/workspace/rule-items/choose", payload);   // {id, version, reading}
+/** The document's latest change, clause by clause, as this person may see it (change_walk.walk). */
+export const getChangeWalk = (document) => request(`/api/workspace/change-walk?document=${encodeURIComponent(document)}`);
+/** The walk this file would make as the document's next version, worked out on a copy: nothing is written, so the navigation is not told of a change. */
+export const previewChangeWalk = (filename, contentBase64, buildersOnly) =>
+  request("/api/workspace/change-walk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename, content_base64: contentBase64, builders_only: buildersOnly }) });
 
 /** A file's bytes as base64, which is how the service takes them. */
 export async function fileToBase64(file) {
