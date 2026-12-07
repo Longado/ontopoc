@@ -109,6 +109,59 @@ class CitationTests(ChangeWalkCase):
         self.assertEqual(sorted(c for c in CLAUSES if after[c] != before[c]), ['R1.1', 'R9.1', 'R9.2'])   # R9.1 uses R1.1 to reach Priming, and R9.2 refers to R9.1: they read it
 
 
+R1_1 = 'R1.1 When start_cmd changes from 0 to 1 while the pump is in Standby, the controller shall enter Priming.'
+EXCEPTION = 'This does not apply while leak_alarm is 1.'
+G_SAME_PARAGRAPH = SPEC.replace(R1_1, R1_1 + ' ' + EXCEPTION)   # an exception added after the quoted sentence, in its paragraph
+G2_PREAMBLE = SPEC.replace('R1.1 When start_cmd', 'R1.1 The following applies in Maintenance only. When start_cmd')   # a sentence put before it, after its number
+G3_NEXT_PARAGRAPH = SPEC.replace(R1_1 + '\n', R1_1 + '\n\n' + EXCEPTION + '\n')   # the exception in the next paragraph, which has no number of its own
+EDITED_AND_MOVED = SPEC.replace(R1_1, 'R1.1 When start_cmd changes from 0 to 1 while the pump is in Standby and leak_sensor is 0, the controller shall enter Priming.') \
+    + '\nR13 Moved text\n\n' + R1_1.replace('R1.1 ', 'R13.1 ') + '\n'   # R1.1 edited, its old words again under a new number
+
+
+class WholeClauseTests(ChangeWalkCase):
+    """A numbered clause runs from its number to the next number or heading: the unnumbered sentences and paragraphs after it are part of it. A citation
+    stands only while that whole span, without its number, is the same; a change anywhere in it sends back what cites the clause (review of f90dd486)."""
+
+    def sent_back_with_r1_1(self, text, kind):
+        self.start()
+        self.confirmed_items()
+        before = self.states()
+        self.new_version(text)
+        after = self.states()
+        self.assertEqual(sorted(c for c in CLAUSES if after[c] != before[c]), ['R1.1', 'R9.1', 'R9.2'])   # R9.1 reads R1.1, R9.2 refers to R9.1
+        walk = self.walk()
+        self.assertIn((kind, 'R1.1', 'R1.1'), kinds(walk))
+        self.assertEqual([(self.clause_of(t['id']), t['change']) for t in walk['touched']], [('R1.1', kind)])
+        bob = next(p for p in walk['packets'] if p['person'] == 'Bob')
+        self.assertEqual([self.clause_of(t['id']) for t in bob['touched']], ['R1.1'])
+        told = [n for n in self.ok(self.bob.get('/api/workspace/notices'))['notices'] if (n.get('definition') or {}).get('kind') == 'document']
+        self.assertEqual(len(told), 1)
+        self.confirm('R1.1', status=409)
+        return walk
+
+    def test_g_a_sentence_added_after_the_quote_in_its_paragraph(self):
+        walk = self.sent_back_with_r1_1(G_SAME_PARAGRAPH, 'structural')
+        self.assertEqual(kinds(walk), [('structural', 'R1.1', 'R1.1')])
+
+    def test_g2_a_sentence_put_between_the_number_and_the_quote(self):
+        walk = self.sent_back_with_r1_1(G2_PREAMBLE, 'structural')
+        self.assertEqual(kinds(walk), [('structural', 'R1.1', 'R1.1')])   # not "renumbered R1.1 to nothing" plus an added R1.1
+
+    def test_g3_an_unnumbered_paragraph_added_after_the_clause(self):
+        walk = self.sent_back_with_r1_1(G3_NEXT_PARAGRAPH, 'structural')
+        self.assertEqual(kinds(walk), [('structural', 'R1.1', 'R1.1')])
+        self.assertEqual(walk['other_text'], [])   # the paragraph is part of R1.1, not text apart
+
+    def test_a_clause_still_numbered_but_changed_goes_back_even_when_its_old_words_appear_under_another_number(self):
+        """Leader's ruling: a move is followed only when the old number is gone; R1.1 still exists and changed, so it goes back, and the walk says the old
+        text now also appears at R13.1."""
+        walk = self.sent_back_with_r1_1(EDITED_AND_MOVED, 'structural')
+        r1_1 = next(c for c in walk['changes'] if (c['old'] or {}).get('label') == 'R1.1')
+        self.assertEqual((r1_1['kind'], r1_1['new']['label'], r1_1['also_at']), ('structural', 'R1.1', ['R13.1']))
+        self.assertEqual(walk['touched'][0]['also_at'], ['R13.1'])
+        self.assertIn(('added', None, 'R13.1'), kinds(walk))
+
+
 class WalkTests(ChangeWalkCase):
     def test_the_diff_finds_four_changes_of_four_kinds(self):
         self.start()
