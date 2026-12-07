@@ -446,6 +446,22 @@ class SecondReviewTests(Case):
             judgement = agent_harness.ask_model(Says('[' * depth + ']' * depth), 'case_drafter', 'v', 's', {})
             self.assertEqual((judgement.reply, judgement.failure), (None, 'not_json'))
 
+    def test_a_cut_reply_nested_too_deep_recovers_nothing_says_why_and_never_crashes(self):
+        from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH
+        module = drafter()
+        deep = case('A deep one', ['R1.1'], 'boundary', START, [expect('pump_state', 'Priming', 'clause', ['R1.1'])])
+        nest = 'x'
+        for _ in range(MAX_JSON_DEPTH + 1):
+            nest = [nest]
+        deep['to_be_confirmed'] = nest
+        whole = json.dumps({'covering': {'clauses': ['R1.1'], 'cannot_read': []}, 'cases': [R11_POSITIVE, deep, R11_NEGATIVE]})
+        self.begin({'R1.1': [R11_POSITIVE, deep, R11_NEGATIVE]}, cut={1: whole.index(R11_NEGATIVE['purpose'])})
+        said = self.draft(['R1.1'], status=502, headers=EN)
+        self.assertIn('nests too deep', said['error'])   # not even the case before the deep one is kept
+        self.assertIsNone(self.latest_set()['set'])
+        with self.assertRaises(module.TooDeep):
+            module._cut('{"covering": {}, "cases": [' + '[' * 100000)
+
     def test_a_deeply_nested_reply_is_not_json_and_the_connection_stays(self):
         for depth in (100, 100000):
             with self.subTest(depth=depth):
