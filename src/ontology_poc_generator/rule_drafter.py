@@ -29,7 +29,7 @@ import re
 from contextlib import nullcontext
 
 from ontology_poc_generator import change_walk, document_answers, rule_items
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, text_depth
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, limited_on, type_id, whole_type_row
@@ -397,18 +397,31 @@ def _spread(clauses: list) -> list[list]:
 _ITEMS_OPEN = re.compile(r'\s*\{\s*"items"\s*:\s*\[')
 
 
+class TooDeep(ValueError):
+    """A cut reply nested past agent_harness.MAX_JSON_DEPTH: nothing of it is read, not even the items before the deep one."""
+
+
 def _items_before_cut(text: str | None) -> list | None:
     """The complete items of a reply cut off at the output limit ({"items": [{...}, {...}, {"clau): those before the cut, in order. None when the reply
-    did not even open its list of items."""
+    did not even open its list of items. Raises TooDeep when any item nests past agent_harness.MAX_JSON_DEPTH, or deeper than the parser can walk."""
     opened = _ITEMS_OPEN.match(text or '')
     if not opened:
         return None
+    if text_depth(text) > MAX_JSON_DEPTH:   # an item cut off mid-way cannot be parsed to measure: its brackets are counted
+        raise TooDeep('model reply nests too deep')
     decoder, at, items = json.JSONDecoder(), opened.end(), []
     while True:
         while at < len(text) and text[at] in ' \t\r\n,':
             at += 1
         try:
             item, at = decoder.raw_decode(text, at)
+        except RecursionError:
+            raise TooDeep('model reply nests too deep') from None
+        except ValueError:
+            return items
+        if _depth(item) + 2 > MAX_JSON_DEPTH:   # the item sits two levels down: {"items": [item]}
+            raise TooDeep('model reply nests too deep')
+        try:
             json.dumps(item, ensure_ascii=False).encode('utf-8')   # a lone surrogate: the cut is taken before this item
         except ValueError:
             return items
@@ -465,8 +478,14 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
-        cut = _items_before_cut(judgement.content) if judgement.failure == 'not_json' and judgement.finish_reason == 'length' else None
-        if judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
+        try:
+            cut, deep = _items_before_cut(judgement.content) if judgement.failure == 'not_json' and judgement.finish_reason == 'length' else None, False
+        except TooDeep:
+            cut, deep = None, True
+        if deep:
+            failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('模型的回复嵌套太深，读不了：这几个条款什么都没留下',
+                                                                                 "The model's reply nests too deep to read: nothing of it was kept for these clauses")})
+        elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
             replies.append((batch, [], judgement.model, True, judgement.settings))
         elif judgement.failure == 'request':
             failed.append({'clauses': [c['label'] for c in batch], 'reason': model_failure_text(judgement.message), 'stop': judgement.account_empty})

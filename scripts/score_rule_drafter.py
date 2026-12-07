@@ -322,8 +322,11 @@ def _wrote(replies: list[dict], clause: str) -> list:
             continue
         try:
             items = json.loads(entry['content']).get('items')
-        except (ValueError, AttributeError):
-            items = rule_drafter._items_before_cut(entry['content'])
+        except (ValueError, AttributeError, RecursionError):
+            try:
+                items = rule_drafter._items_before_cut(entry['content'])
+            except rule_drafter.TooDeep:
+                items = []   # nested too deep to read: the draft kept nothing of it either
         out += [i for i in items or [] if isinstance(i, dict) and i.get('clause') == clause]
     return out
 

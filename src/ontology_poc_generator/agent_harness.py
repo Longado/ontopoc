@@ -104,6 +104,28 @@ def _depth(value) -> int:
     return deepest
 
 
+def text_depth(text: str | None) -> int:
+    """How deep the brackets of a reply's text nest, strings skipped, read without parsing: a reply cut off mid-way has no parse to measure."""
+    deepest = depth = 0
+    quoted = escaped = False
+    for ch in text or '':
+        if quoted:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+        elif ch in '[{':
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch in ']}':
+            depth -= 1
+    return deepest
+
+
 def _settings(sent: dict | None, asked: dict) -> dict | None:
     """What a call went out with: what the gateway says it sent, else what was asked of it; None when neither."""
     return (sent if sent is not None else asked) or None
