@@ -1717,7 +1717,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def rule_items_route(self, method: str):
             """GET /api/workspace/rule-items[?document=<id>] (the rule items this person may see), GET /api/workspace/rule-items/<id> (one); POST
-            /api/workspace/rule-items (propose one) and /confirm {id, version, answered?} (see rule_items.py). No model is asked. Writes hold runs_lock."""
+            /api/workspace/rule-items (propose one), /confirm {id, version, answered?, started?} and /choose {id, version, reading} (pick one of its written
+            readings) (see rule_items.py; levels: rule_levels.py). No model is asked. Writes hold runs_lock."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(RULE_ITEMS):].split('/') if p]
             try:
@@ -1738,6 +1739,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     elif method == 'POST' and url.path == RULE_ITEMS + '/confirm':
                         with runs_lock:
                             body = rule_items.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == RULE_ITEMS + '/choose':
+                        with runs_lock:
+                            body = rule_items.choose(conn, self.user, payload, self.signer(payload, 'who'))
                     else:
                         self.reply(404, {'error': lang.unknown_endpoint()})
                         return
@@ -2287,7 +2291,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
                 return
-            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm'):
+            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose'):
                 self.rule_items_route('POST')
                 return
             if self.path == CHANGE_WALK:

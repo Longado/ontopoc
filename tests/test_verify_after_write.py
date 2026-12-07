@@ -9,7 +9,9 @@ column is unique. An exact round trip, not "close".
                     on the input, and the same question is asked of the rows the output dataset holds
 
   rule item         a requirement rule item (rule_items) proposed through POST /api/workspace/rule-items and read back through GET; what is stored must be
-                    what the validator made of the input, and proposing the stored item again must pass the same checks and change nothing
+                    what the validator made of the input, and proposing the stored item again must pass the same checks and change nothing; the use check
+                    written with it (rule_levels) is what a read gets and what running it again gives; a reading picked (/choose) is stored as offered, with
+                    the picker as its proposer; who started a confirmation is read back as sent
   change record     the clauses a new version of a requirement document changed, recorded when the version is approved and read back through GET
                     /api/workspace/change-walk/history: each clause is word for word in its version, and classing the pair again gives the kind stored
 
@@ -213,6 +215,71 @@ class VerifyAfterWrite(PipelineServerTests):
                 self.assertTrue(r['old'] is None or r['old']['text'] in SPEC, said)
                 self.assertTrue(r['new'] is None or r['new']['text'] in SPEC_V2, said)
                 self.assertEqual(change_walk.kind_of(r['old'] and r['old']['text'], r['new'] and r['new']['text']), r['kind'], said)
+
+    def dosing(self, base):
+        """ann and bob (and carl) with the dosing basis confirmed: (team, the specification)."""
+        from tests.test_rule_items import dosing_basis
+        team = self.people(base, 'ann', 'bob', 'carl')
+        return team, dosing_basis(team['ann'], team['bob'])
+
+    def test_rule_use_check_read_back(self):
+        """The use check written when an item is proposed (rule_levels) is what a read gets, and running it again on the stored item gives the same verdict."""
+        from ontology_poc_generator import rule_levels
+        from tests.test_rule_items import STATE_NAMES, STATES, VOCABULARY, passage_of
+        with self.service(gateway=None) as (base, out):
+            team, doc = self.dosing(base)
+            ann = team['ann']
+            for suffix, sent in (('u', RULES[1][1]), ('f', {**RULES[0][1], 'when': {'all': [{'form': 'threshold', 'term': 'tank_level', 'op': 'lt', 'value': 10},
+                                                                                         {'form': 'threshold', 'term': 'tank_level', 'op': 'lt', 'value': 15}]}})):
+                payload = {'document': doc['id'], 'passage': passage_of(ann, doc, RULE_QUOTE), 'quote': RULE_QUOTE, 'suffix': suffix, 'vocabulary': 'term', 'states': STATES, **sent}
+                status, written = ann.post('/api/workspace/rule-items', payload)
+                self.assertEqual(status, 200, written)
+                status, stored = ann.get('/api/workspace/rule-items/' + written['id'].replace(':', '%3A'))
+                self.assertEqual(status, 200, stored)
+                self.assertEqual(stored['use_check'], written['use_check'])
+                again = rule_levels.use_check({k: stored[k] for k in ('kind', 'start', 'when', 'then', 'links')}, VOCABULARY, STATE_NAMES)
+                self.assertEqual((again['status'], again['conditions']), (stored['use_check']['status'], [{k: v for k, v in c.items() if k not in ('says', 'why')} for c in stored['use_check']['conditions']]))
+                self.assertEqual(stored['use_check']['status'], 'passed' if suffix == 'u' else 'failed')   # one of each: a check that always passed would compare nothing
+
+    def test_rule_reading_choice_read_back(self):
+        """A reading picked through POST /api/workspace/rule-items/choose is stored as the reading that was offered, with the picker as its proposer."""
+        import json
+        from pathlib import Path
+        from tests.test_rule_items import STATES, passage_of
+        sentences = json.loads((Path(__file__).resolve().parent / 'fixtures' / 'dosing' / 'readings-v1.json').read_text(encoding='utf-8'))['sentences']
+        with self.service(gateway=None) as (base, out):
+            team, doc = self.dosing(base)
+            ann, bob = team['ann'], team['bob']
+            for n, s in enumerate(sentences):
+                payload = {'document': doc['id'], 'passage': passage_of(ann, doc, s['quote']), 'quote': s['quote'], 'suffix': f'r{n}', 'vocabulary': 'term', 'states': STATES, 'readings': s['readings']}
+                status, written = ann.post('/api/workspace/rule-items', payload)
+                self.assertEqual(status, 200, written)
+                pick = n % 2
+                status, chosen = bob.post('/api/workspace/rule-items/choose', {'id': written['id'], 'version': written['version'], 'reading': pick})
+                self.assertEqual(status, 200, chosen)
+                status, stored = bob.get('/api/workspace/rule-items/' + written['id'].replace(':', '%3A'))
+                self.assertEqual(status, 200, stored)
+                self.assertEqual(stored, chosen)   # read as the person who wrote it
+                offered = written['readings'][pick]
+                self.assertEqual({k: stored[k] for k in ('kind', 'start', 'when', 'then', 'links')}, {k: offered[k] for k in ('kind', 'start', 'when', 'then', 'links')}, s['clause'])
+                self.assertEqual((stored['chosen'], stored['proposed_by'], stored['readings']), (pick, 'Bob', written['readings']))
+
+    def test_rule_confirmation_started_read_back(self):
+        """Who started a confirmation (a person on their own, or a prompt or notice from the system) is read back as it was sent."""
+        from tests.test_rule_items import STATES, passage_of
+        with self.service(gateway=None) as (base, out):
+            team, doc = self.dosing(base)
+            ann, bob = team['ann'], team['bob']
+            for suffix, started in (('s', 'system'), ('o', 'own')):
+                payload = {'document': doc['id'], 'passage': passage_of(ann, doc, RULE_QUOTE), 'quote': RULE_QUOTE, 'suffix': suffix, 'vocabulary': 'term', 'states': STATES, **RULES[0][1]}
+                status, written = ann.post('/api/workspace/rule-items', payload)
+                self.assertEqual(status, 200, written)
+                status, confirmed = bob.post('/api/workspace/rule-items/confirm', {'id': written['id'], 'version': written['version'], 'answered': [], 'started': started})
+                self.assertEqual(status, 200, confirmed)
+                status, stored = ann.get('/api/workspace/rule-items/' + written['id'].replace(':', '%3A'))
+                self.assertEqual(status, 200, stored)
+                self.assertEqual(stored['confirmation'], confirmed['confirmation'])
+                self.assertEqual(stored['confirmation']['started'], started)
 
     def check_seen(self, kind, case):
         self.assertEqual(getattr(self, f'observe_{kind}')(case), SEEN[f'{kind}:{case}'], f'{kind}:{case}: the known difference is not the one recorded in SEEN')
