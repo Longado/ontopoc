@@ -1181,6 +1181,6 @@ def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
         if result['problems']:
             continue
         out.append({'id': element_id, 'english_name': content['english_name'], 'name': content['name'], 'output_type': result['output_type'], 'says': describe(conn, content),
-                    **({'ai_generated': True} if ai_properties.is_ai(content) else {}),
+                    **({'ai_generated': True} if ai_properties.is_ai(content) else {}), **({'ai_text': True} if ai_properties.is_text(content) else {}),   # a short text: not grouped or filtered on
                     'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()}, 'outside': result.get('outside', set())})
     return out

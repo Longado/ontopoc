@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { createAiProperty, drawAiRows, labelAiRows, recomputeAiProperty, reviewAiProperty, updateAiProperty } from "./api.js";
-import { AI_OUTPUTS, aiBadge, aiFormFromLine, aiOriginText, aiPayload, aiProblem, aiValuesText, emptyAiForm } from "./aiPropertyModel.js";
+import { AI_OUTPUTS, aiBadge, aiCallsText, aiFormFromLine, aiOriginText, aiPayload, aiProblem, aiRowsHiddenText, aiValuesText, emptyAiForm } from "./aiPropertyModel.js";
 import { t } from "./i18n/index.js";
 import { SampleReview } from "./LlmEditor.jsx";
 import { joinList } from "./typeModel.js";
@@ -23,11 +23,11 @@ export function AiCardPart({ line, mayBuild, onChanged }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(null);
-  const recompute = async () => {
+  const recompute = async (retryFailed = false) => {
     setBusy(true);
     setError("");
     try {
-      setDone(await recomputeAiProperty(line.type, line.id));
+      setDone(await recomputeAiProperty(line.type, line.id, retryFailed));
       onChanged();
     } catch (e) {
       setError(e.message);
@@ -51,13 +51,16 @@ export function AiCardPart({ line, mayBuild, onChanged }) {
       {mayBuild && (
         <>
           <div className="inline wide">
-            <button className="secondary" onClick={recompute} disabled={busy}>{busy ? t("types.ai.recomputing") : t("types.ai.recompute")}</button>
-            <span className="muted small">{t("types.ai.recomputeHint")}</span>
+            <button className="secondary" onClick={() => recompute(false)} disabled={busy}>{busy ? t("types.ai.recomputing") : t("types.ai.recompute")}</button>
+            {ai.values.to_retry > 0 && <button className="plain" onClick={() => recompute(true)} disabled={busy}>{t("types.ai.retryFailed", { n: ai.values.to_retry })}</button>}
+            <span className="muted small">{aiCallsText(ai.values)}</span>
           </div>
+          <p className="muted small">{t("types.ai.recomputeHint")}</p>
           {done && <p className="muted small">{t("types.ai.recomputed", { ...done.counts })}</p>}
           {error && <p className="error">{error}</p>}
           <details>
             <summary>{t("types.ai.reviewTitle")}</summary>
+            {aiRowsHiddenText(ai.rows_hidden) && <p className="muted small">{aiRowsHiddenText(ai.rows_hidden)}</p>}
             <SampleReview state={review} actions={actions} reload={onChanged} />
           </details>
         </>

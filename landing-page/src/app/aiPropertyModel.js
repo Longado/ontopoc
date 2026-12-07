@@ -97,5 +97,15 @@ export function aiValuesText(values) {
   return "";
 }
 
+/** The model calls a recompute would make now, said before the press ("" when the service could not work it out). */
+export function aiCallsText(values) {
+  if (values?.to_ask == null) return "";
+  const ask = values.to_ask ? t("types.ai.willAsk", { n: values.to_ask }) : t("types.ai.willAskNone");
+  return values.to_retry ? `${ask} ${t("types.ai.canRetry", { n: values.to_retry })}` : ask;
+}
+
+/** The labelled rows of the sample review a row rule keeps from this person: a number only. */
+export const aiRowsHiddenText = (n) => (n ? t("types.ai.rowsHidden", { n }) : "");
+
 /** "Agent 管道逐行判断员 · prompt pipeline_row_judge.v2 · model x": where the values come from. */
 export const aiOriginText = (ai) => t("types.ai.origin", { agent: ai.agent, version: ai.prompt_version, model: ai.model });

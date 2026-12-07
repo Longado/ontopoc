@@ -482,7 +482,12 @@ export default {
   "ai.noModel": "This service has no model credentials, so an AI-generated property cannot be defined here.",
   "ai.recompute": "Recompute",
   "ai.recomputing": "Computing…",
-  "ai.recomputeHint": "Asks the model for each row whose content has no kept answer; refused before the first call when that is more than one run may make.",
+  "ai.recomputeHint": "Asks the model only for rows with no value on this data version under this definition; rows that came back refused or without an answer keep that. Failed rows are asked again only by Retry failed, once per data version. Refused before the first call when that is more than one run may make.",
   "ai.recomputed": "{answered} answered, {refused} refused (outside the answer format), {unanswered} without an answer, {failed} failed, {skipped} skipped; {called} model calls",
   "ai.reviewTitle": "Sample review",
+  "ai.willAsk": "Recompute will ask the model {n} times.",
+  "ai.willAskNone": "Recompute will not ask the model: every row has a value on this data version.",
+  "ai.canRetry": "{n} rows failed; Retry failed asks them once more.",
+  "ai.retryFailed": "Retry failed ({n})",
+  "ai.rowsHidden": "{n} labelled rows are outside the rows you can see and are not shown.",
 };

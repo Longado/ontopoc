@@ -424,7 +424,8 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
         rows = {**rows, source: [(i, {**r, content['name']: text_of(result['values'].get(i), result['output_type'])}) for i, r in rows[source]]}
         extra[content['type']] = [*extra.get(content['type'], []), {'source': source, 'path': content['name']}]
         derived_attrs[f'{source}.{content["name"]}'] = {'element': element_id, 'type': result['output_type'], 'says': describe_derived(conn, content), 'name': content['name'],
-                                                        'source': alias[sc['types'][content['types'][-1]]['dataset']['name']], 'conditions': content['conditions']}   # the table its rows are counted from, and by which conditions (answer_checks)
+                                                        'source': alias[sc['types'][content['types'][-1]]['dataset']['name']], 'conditions': content['conditions'],
+                                                        **({'ai_text': True} if content.get('kind') == 'ai' and content['output']['kind'] == 'text' else {})}   # the table its rows are counted from, and by which conditions (answer_checks)
         derived_attrs[f'{source}.{content["name"]}'].update(**_each_row_once(conn, sc, content), waiting=_waiting_views(conn, sc, content), fn=content['fn'])   # whether it can stand for a view's rows (answer_checks)
     object_types = [{'key': k, 'label': t['content']['name'], 'populated_from': [{'source': alias[t['dataset']['name']], 'identity': {c: c for c in t['content']['key']}}],
                      'attributes': [*({'source': alias[t['dataset']['name']], 'path': p['column']} for p in t['content']['properties']), *extra.get(k, [])]} for k, t in sc['types'].items()]
@@ -1076,6 +1077,9 @@ def _finish(conn, user: dict | None, sc: dict, parts: dict, item: dict, applied:
         result['refusal'] = {'kind': 'not_in_scope', 'in_scope': [t['content']['name'] for t in sc['types'].values()], 'left_out': [*_unsettled(conn, user), *_unwalkable(sc)]}
     elif item['status'] == 'definition_unmet':
         result['refusal'] = {'kind': 'definition_unmet', 'definitions': item.get('unmet') or []}
+    ai = [sc['derived'][d['id']]['content']['name'] for d in lines if d.get('ai_generated') and d['id'] in sc['derived']]
+    if ai and item['status'] in ('answered', 'no_data'):   # a category or a number the model gave each row is in the answer: it says so
+        result['ai_generated'] = ai
     limited = [{'type': t['id'], 'name': t['name'], 'rule': describe_limit(sc['types'][t['id']]['limit'])} for t in types if sc['types'][t['id']]['limit'] is not None]
     if limited and item['status'] in ('answered', 'no_data'):   # the rows were limited before anything was counted: the answer says so
         result['limited_by_rule'] = limited

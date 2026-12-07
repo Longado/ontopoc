@@ -482,7 +482,12 @@ export default {
   "ai.noModel": "这个服务没有模型凭据，不能在这里定义 AI 生成的属性。",
   "ai.recompute": "重新计算",
   "ai.recomputing": "正在计算…",
-  "ai.recomputeHint": "对内容还没有记下答案的每一行问一次模型；要问的次数超过一次运行的上限时，一次也不问，直接拒绝。",
+  "ai.recomputeHint": "只对这一版数据上、按现在的定义还没有结果的行问模型；拒收或答不出的行保持原样。失败的行只在点“重试失败的行”时再问，每版数据最多一次。要问的次数超过一次运行的上限时，一次也不问，直接拒绝。",
   "ai.recomputed": "{answered} 行有答案，{refused} 行拒收（不在答案格式里），{unanswered} 行答不出，{failed} 行失败，{skipped} 行跳过；调用模型 {called} 次",
   "ai.reviewTitle": "样本审核",
+  "ai.willAsk": "重新计算会问模型 {n} 次。",
+  "ai.willAskNone": "重新计算不会问模型：这一版数据的每一行都已经有结果。",
+  "ai.canRetry": "{n} 行失败了；“重试失败的行”会再问一次。",
+  "ai.retryFailed": "重试失败的行（{n}）",
+  "ai.rowsHidden": "有 {n} 行标注不在你能看的行里，看不到，没有显示。",
 };

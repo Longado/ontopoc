@@ -9,8 +9,14 @@ a confirmed one stops being confirmed, and the count of its review, made with th
 
 Values are kept per data version (ai_value: one row per row of the type's dataset version, with the agent, the prompt version and the model), never per object
 across versions: a new version of the data has no values until someone recomputes, which is an explicit action, refused before the first call when it would make
-more calls than a run of a pipeline may (MAX_RUN_CALLS), the answers kept by the content of the row (llm_cache) asked again for nothing. An answer outside the
-output type (off the list, out of the range, too long) is refused for its row and counted, never coerced; the row has no value.
+more calls than a run of a pipeline may (MAX_RUN_CALLS), the answers kept by the content of the row (llm_cache) asked again for nothing. It asks only the rows that
+have no value on this data version under this definition: a row that came back refused or unanswered keeps that, and a failed one is asked again only when the person
+asks for it (retry_failed), at most once on a data version. An answer outside the output type (off the list, out of the range, too long) is refused for its row and
+counted, never coerced; the row has no value.
+
+The labelled rows of its sample review are rows of the data: a person shown the card reads only the labelled rows among the rows they may read (row rules), without the
+columns kept from them, and the count of those they may not, a number only. A short text the model wrote is shown beside its label and never grouped or filtered on
+(text_only_refusal): a category or a number is held to the list or the range, and may be.
 """
 from __future__ import annotations
 
@@ -25,7 +31,8 @@ from ontology_poc_generator.pipeline_llm import (
     LlmError, LlmService, PROMPT_VERSION, _blank, cache_clear, cache_get, cache_put, call_many, compile_prompt, contract_of, effective, read_rows, refuse_over,
     request_of, row_hash)
 from ontology_poc_generator.pipeline_llm_review import SAMPLE_ROWS, draw, labels_of, remove_label, review_rows, review_state, run_review, save_labels
-from ontology_poc_generator.type_access import hidden_values
+from ontology_poc_generator.row_rules import keeps, restriction
+from ontology_poc_generator.type_access import hidden_columns, hidden_values
 from ontology_poc_generator.workspace_store import current_dataset, log_line, now_text
 
 AGENT = 'row_judge'   # the agent card the calls go out under (docs/AGENTS.md): the pipelines' row judge, one judgement per row
@@ -56,6 +63,16 @@ def step_of(content: dict) -> dict:
 
 def contract(content: dict) -> str:
     return contract_of(effective(step_of(content)), content['model'])
+
+
+def is_text(content: dict | None) -> bool:
+    """An AI property whose value is a short text the model wrote: shown labelled, never grouped or filtered on."""
+    return is_ai(content) and content['output']['kind'] == 'text'
+
+
+def text_only_refusal(name: str) -> str:
+    return tr(f'「{name}」是 AI 生成的短文字，每一行是模型自己写的话，不能用来分组或筛选；类别或数（在列表或范围里）的 AI 属性可以',
+              f'"{name}" is an AI-generated short text, words the model wrote for each row, so it cannot be used to group or filter; an AI property that is a category or a number (held to its list or range) can')
 
 
 def output_words(output: dict) -> str:
@@ -133,7 +150,8 @@ def form(conn, owner: dict, cols: dict, model: str | None) -> dict:
 # unanswered, failed, skipped) and the agent, prompt version and model it came from. A new version has none until someone recomputes.
 AI_VALUE = '''CREATE TABLE IF NOT EXISTS ai_value (
     element_id TEXT NOT NULL, dataset_id INTEGER NOT NULL REFERENCES dataset(id), row_id INTEGER NOT NULL, contract TEXT NOT NULL, status TEXT NOT NULL, value_json TEXT, message TEXT,
-    agent TEXT NOT NULL, prompt_version TEXT NOT NULL, model TEXT, at TEXT NOT NULL, PRIMARY KEY (element_id, dataset_id, row_id))'''
+    agent TEXT NOT NULL, prompt_version TEXT NOT NULL, model TEXT, at TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (element_id, dataset_id, row_id))'''
+MAX_TRIES = 2   # a failed row: asked by the recompute that first reached it, and once more when a person asks for the failed ones again (retry_failed)
 
 
 def has_values_table(conn) -> bool:
@@ -167,7 +185,17 @@ def values_line(conn, content: dict) -> dict:
         counts[status] = counts.get(status, 0) + 1
     return {'computed': found['computed'], 'stale': found['stale'], 'computed_on': {dataset['name']: found['computed_on']} if found['computed_on'] is not None else None,
             'now': {dataset['name']: dataset['version']}, 'counts': counts, 'at': found['at'], 'model': found['model'], 'prompt_version': found['prompt_version'],
-            'agent': found['agent']}
+            'agent': found['agent'], **_calls_ahead(conn, content)}
+
+
+def _calls_ahead(conn, content: dict) -> dict:
+    """{'to_ask', 'to_retry'}: the model calls a recompute would make now, and the more a retry of the failed rows would; said before the press. None when it
+    could not run (the data or a column it reads is gone, or one is marked "don't send")."""
+    try:
+        plain, retried = _plan(conn, content, False), _plan(conn, content, True)
+    except TypeRefused:
+        return {'to_ask': None, 'to_retry': None}
+    return {'to_ask': len(plain['todo']), 'to_retry': len(retried['todo']) - len(plain['todo'])}
 
 
 def _owner(conn, content: dict) -> dict:
@@ -247,22 +275,23 @@ def review(conn, content: dict, service: LlmService | None, who: str | None, use
     return {**result, 'review': review_state(conn, element, step, content['model'])}
 
 
-def recompute(conn, content: dict, service: LlmService | None, who: str | None) -> dict:
-    """Work out the value of every row of the current data version and keep them with that version. The rows whose content has a kept answer under this definition ask
-    nothing; the rest are asked in the batches of a pipeline run, refused before the first call when they are more than MAX_RUN_CALLS. Every row is counted by what came
-    back: answered, refused (outside the output type), unanswered, failed, skipped (nothing to ask)."""
-    dataset, _, fields = _ready(conn, content, service, calls=True)
-    element, step = element_of(content), step_of(content)
-    eff = effective(step)
+def _plan(conn, content: dict, retry: bool) -> dict:
+    """What a recompute would do on the current data version: the rows it reaches (those with no value under this definition, and with `retry` the failed ones not yet
+    asked MAX_TRIES times), the requests it would send for their different contents (none for content with a kept answer, or too long to send), and the rest."""
+    dataset, _, fields = _ready(conn, content, None, calls=False)
+    element, key = element_of(content), contract(content)
+    eff = effective(step_of(content))
     parts, _ = compile_prompt(eff['prompt'], fields)
-    key = contract(content)
     rows = _rows(conn, dataset, fields)
+    have = {r: (s, t) for r, s, t in conn.execute('SELECT row_id, status, tries FROM ai_value WHERE element_id = ? AND dataset_id = ? AND contract = ?',
+                                                   (element, dataset['id'], key))} if has_values_table(conn) else {}
+    reached = [(rid, values) for rid, values in rows if rid not in have or (retry and have[rid][0] == 'failed' and have[rid][1] < MAX_TRIES)]
     distinct = {}
-    for _, values in rows:
+    for _, values in reached:
         if not all(_blank(values[f]) for f in fields):
             distinct.setdefault(row_hash(values, fields), values)
     kept = cache_get(conn, element, STEP, key, list(distinct))
-    todo, outcome = {}, {k: {'status': 'ok', 'values': v['values'], 'message': None} for k, v in kept.items()}
+    outcome, todo = {k: {'status': 'ok', 'values': v['values'], 'message': None} for k, v in kept.items()}, {}
     for k, values in distinct.items():
         if k in outcome:
             continue
@@ -270,15 +299,27 @@ def recompute(conn, content: dict, service: LlmService | None, who: str | None) 
             outcome[k] = {'status': 'failed', 'values': None, 'message': tr(f'内容超过 {pipeline_llm.MAX_FIELD_CHARS} 字，没有发送', f'The content is over {pipeline_llm.MAX_FIELD_CHARS} characters and was not sent')}
             continue
         todo[k] = request_of(eff, parts, values)
+    return {'dataset': dataset, 'fields': fields, 'eff': eff, 'key': key, 'rows': rows, 'have': have, 'reached': reached, 'outcome': outcome, 'todo': todo, 'kept': kept}
+
+
+def recompute(conn, content: dict, service: LlmService | None, who: str | None, retry: bool = False) -> dict:
+    """Work out the value of the rows of the current data version that have none under this definition, and keep them with that version (with `retry`, the failed rows
+    once more, at most MAX_TRIES asks on a version). The rows whose content has a kept answer ask nothing; the rest are asked in the batches of a pipeline run, refused
+    before the first call when they are more than MAX_RUN_CALLS. Every row is counted by what it has: answered, refused (outside the output type), unanswered, failed,
+    skipped (nothing to ask)."""
+    _ready(conn, content, service, calls=True)
+    plan = _plan(conn, content, retry)
+    dataset, fields, key, todo, outcome = plan['dataset'], plan['fields'], plan['key'], plan['todo'], plan['outcome']
+    element = element_of(content)
     try:
         refuse_over(len(todo), pipeline_llm.MAX_RUN_CALLS, tr('这次重新计算', 'This recompute'))
     except LlmError as exc:
         raise TypeRefused(str(exc), 409) from None
     if todo:
         cache_clear(conn, element, STEP, key)   # answers kept under an earlier definition are not this one's
-        outcome.update(call_many(service.gateway, eff, todo, lambda batch: cache_put(conn, element, STEP, key, content['model'], {k: g for k, g in batch.items() if g['status'] == 'ok'})))
-    at, written, counts, refused = now_text(), [], {'rows': len(rows), 'answered': 0, 'refused': 0, 'unanswered': 0, 'failed': 0, 'skipped': 0}, {}
-    for rid, values in rows:
+        outcome.update(call_many(service.gateway, plan['eff'], todo, lambda batch: cache_put(conn, element, STEP, key, content['model'], {k: g for k, g in batch.items() if g['status'] == 'ok'})))
+    at, written, refused, statuses = now_text(), [], {}, {r: s for r, (s, _) in plan['have'].items()}
+    for rid, values in plan['reached']:
         k = None if all(_blank(values[f]) for f in fields) else row_hash(values, fields)
         got = outcome.get(k) if k else None
         if got is None:
@@ -290,20 +331,53 @@ def recompute(conn, content: dict, service: LlmService | None, who: str | None) 
             value, message = None, got['message']
             if status == 'refused':
                 refused[got.get('answer', '')] = refused.get(got.get('answer', ''), 0) + 1
+        statuses[rid] = status
+        tries = plan['have'][rid][1] + 1 if rid in plan['have'] else 1
+        written.append((element, dataset['id'], rid, key, status, None if value is None else json.dumps(value, ensure_ascii=False), message, AGENT, content['prompt_version'], content['model'], at, tries))
+    counts = {'rows': len(plan['rows']), **{s: 0 for s in ('answered', 'refused', 'unanswered', 'failed', 'skipped')}}
+    for status in statuses.values():
         counts[status] += 1
-        written.append((element, dataset['id'], rid, key, status, None if value is None else json.dumps(value, ensure_ascii=False), message, AGENT, content['prompt_version'], content['model'], at))
-    conn.execute('BEGIN IMMEDIATE')
-    try:
-        conn.execute(AI_VALUE)
-        conn.execute('DELETE FROM ai_value WHERE element_id = ? AND dataset_id = ?', (element, dataset['id']))
-        conn.executemany('INSERT INTO ai_value(element_id, dataset_id, row_id, contract, status, value_json, message, agent, prompt_version, model, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', written)
-        log_line(conn, who or '未署名', element, 'ai_values_computed', after={'dataset': dataset['name'], 'version': dataset['version'], **counts, 'called': len(todo)})
-        conn.execute('COMMIT')
-    except BaseException:
-        conn.execute('ROLLBACK')
-        raise
-    return {'counts': {**counts, 'called': len(todo), 'from_kept': len(kept)}, 'refused_answers': refused, 'computed_on': {dataset['name']: dataset['version']},
-            'model': content['model'], 'prompt_version': content['prompt_version'], 'agent': AGENTS[AGENT], 'cap': pipeline_llm.MAX_RUN_CALLS}
+    if written:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            conn.execute(AI_VALUE)
+            conn.execute('DELETE FROM ai_value WHERE element_id = ? AND dataset_id = ? AND contract != ?', (element, dataset['id'], key))   # an earlier definition's
+            conn.executemany('INSERT OR REPLACE INTO ai_value(element_id, dataset_id, row_id, contract, status, value_json, message, agent, prompt_version, model, at, tries) '
+                             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', written)
+            log_line(conn, who or '未署名', element, 'ai_values_computed', after={'dataset': dataset['name'], 'version': dataset['version'], **counts, 'called': len(todo), 'retry_failed': retry})
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
+    return {'counts': {**counts, 'called': len(todo), 'from_kept': len(plan['kept']), 'reached': len(written)}, 'refused_answers': refused,
+            'computed_on': {dataset['name']: dataset['version']}, 'model': content['model'], 'prompt_version': content['prompt_version'], 'agent': AGENTS[AGENT],
+            'cap': pipeline_llm.MAX_RUN_CALLS}
+
+
+def _readable_rows(conn, content: dict, user: dict | None) -> set[str] | None:
+    """The row hashes (of the prompt's columns) of the rows of the type's data this person may read, or None when they may read every row."""
+    limit = restriction(conn, type_id(content['type']), user)
+    if limit is None:
+        return None
+    dataset = current_dataset(conn, _owner(conn, content)['dataset'])
+    if dataset is None:
+        return set()
+    from ontology_poc_generator.object_types import dataset_columns
+    cols = dataset_columns(conn, dataset['id'])
+    fields = [i['column'] for i in content['inputs'] if i['column'] in cols]
+    ruled = [c for clause in limit for c, _ in clause if c in cols]
+    return {row_hash(v, fields) for _, v in _rows(conn, dataset, list(dict.fromkeys([*fields, *ruled]))) if keeps(v, limit)}
+
+
+def _shown(conn, content: dict, user: dict | None) -> tuple[list[dict], list[dict], int]:
+    """(the review rows, the labels, how many labelled rows are not shown): the labelled rows among the rows this person may read, without the columns kept from them."""
+    element, step = element_of(content), step_of(content)
+    labels, rows = labels_of(conn, element, STEP), review_rows(conn, element, step)
+    readable = _readable_rows(conn, content, user)
+    keep = [readable is None or l['row_hash'] in readable for l in labels]
+    hidden = hidden_columns(conn, type_id(content['type']), user)
+    strip = lambda item: {**item, 'fields': {c: v for c, v in item['fields'].items() if c not in hidden}} if hidden else item
+    return [strip(r) for r, k in zip(rows, keep) if k], [strip(l) for l, k in zip(labels, keep) if k], keep.count(False)
 
 
 def page_line(conn, content: dict, user: dict | None) -> dict:
@@ -313,10 +387,11 @@ def page_line(conn, content: dict, user: dict | None) -> dict:
     unsent = unsent_columns(conn, content['type'])
     from ontology_poc_generator.derived_properties import _own_columns
     owner = _owner(conn, content)
+    rows, labels, hidden = _shown(conn, content, user)
     return {'prompt': content['prompt'], 'output': content['output'], 'output_words': output_words(content['output']), 'model': content['model'],
             'prompt_version': content['prompt_version'], 'agent': AGENTS[AGENT], 'min_match': content['min_match'], 'inputs': [i['column'] for i in content['inputs']],
             'allowed': [c for c in _own_columns(owner) if c not in unsent], 'unsent': sorted(unsent),
-            'review': review_state(conn, element, step, content['model']), 'review_rows': review_rows(conn, element, step), 'labels': labels_of(conn, element, STEP),
+            'review': review_state(conn, element, step, content['model']), 'review_rows': rows, 'labels': labels, 'rows_hidden': hidden,
             'values': values_line(conn, content), 'min_labelled': MIN_LABELLED}
 
 
@@ -366,4 +441,4 @@ def act(conn, route: str, payload: dict, who: str | None, user: dict | None, ser
             return label_rows(conn, content, payload, who, user)
     if route == '/derived/ai/review':
         return review(conn, content, service, who, user)
-    return recompute(conn, content, service, who)
+    return recompute(conn, content, service, who, payload.get('retry_failed') is True)
