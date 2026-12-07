@@ -6,6 +6,7 @@ The eight rules of the round, one test each: an unreviewed AI property is not co
 a column marked "don't send" cannot be chosen and never reaches a request; an answer off the list is refused and counted, never coerced; a new data version marks
 the values stale; Q&A over an unconfirmed one is refused, labelled AI-generated, with who can confirm; a token neither creates nor confirms one."""
 import json
+import sqlite3
 import unittest
 
 import tests  # noqa: F401  the package turns the model-text check on
@@ -481,6 +482,87 @@ class ReviewFollowUpTests(AiPropertyCase):
             status, body = self.act(ann, 'recompute', retry_failed=True)
             self.assertEqual((status, body['counts']['called'], len(model.requests)), (200, 0, again), body)
 
+
+wrong = lambda text: '其他' if keyword_answer(text) != '其他' else '质量缺陷'   # never what the keyword model answers
+
+
+class ReviewHoldsTheConfirmationTests(AiPropertyCase):
+    """The recheck of 6ab8796e: the passed sample review is part of what a confirmation stands on. A change of the labels, or a review that no longer passes, sends a
+    confirmed property back; putting an edited prompt back confirms it again only when the review is the one it was confirmed with and still passes."""
+
+    def relabel(self, client, answer):
+        labels = [{'fields': l['fields'], 'expected': answer(l['fields']['问题描述'])} for l in self.line(client)['ai']['labels']]
+        status, body = self.act(client, 'label', labels=labels)
+        self.assertEqual(status, 200, body)
+        return body
+
+    def edit(self, client, prompt):
+        line = self.line(client)
+        status, body = client.post(f'{AI_PATH}/update', {**AI, 'version': line['version'], 'prompt': prompt})
+        self.assertEqual(status, 200, body)
+        return body
+
+    def test_an_edit_put_back_with_the_review_untouched_is_confirmed_again(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base)
+            self.confirmed(team)
+            self.assertEqual(self.edit(team['ann'], AI['prompt'] + '。')['state'], 'checked')
+            self.assertEqual(self.edit(team['ann'], AI['prompt'])['state'], 'confirmed')
+
+    def test_p4b_an_edit_put_back_after_a_failing_review_is_not_confirmed_again(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base)
+            ann = team['ann']
+            self.confirmed(team)
+            self.assertEqual(self.edit(ann, AI['prompt'] + '。')['state'], 'checked')
+            self.relabel(ann, wrong)
+            status, counted = self.act(ann, 'review')
+            self.assertEqual((status, counted['matched'], counted['passed']), (200, 0, False), counted)
+            self.assertEqual(self.edit(ann, AI['prompt'])['state'], 'checked')
+            line = self.line(team['bob'])
+            self.assertEqual(line['state'], 'checked')
+            self.assertFalse(line['ai']['review']['passed'])
+            self.assertEqual(self.confirm(team['bob'])[0], 409)
+
+    def test_p4c_relabelling_a_confirmed_property_sends_it_back(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base)
+            ann = team['ann']
+            self.confirmed(team)
+            self.relabel(ann, wrong)
+            line = self.line(team['bob'])
+            self.assertEqual(line['state'], 'checked')
+            self.assertFalse(line['ai']['review']['passed'])   # the count was made on the labels before: it passes nothing now
+            status, counted = self.act(ann, 'review')
+            self.assertEqual((status, counted['passed']), (200, False), counted)
+            self.assertEqual(self.line(team['bob'])['state'], 'checked')
+            self.assertEqual(self.confirm(team['bob'])[0], 409)
+
+    def test_any_change_of_the_labels_of_a_confirmed_property_sends_it_back(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base)
+            self.confirmed(team)
+            first = self.line(team['bob'])['ai']['labels'][0]
+            status, body = self.act(team['bob'], 'label', labels=[{'fields': first['fields'], 'expected': wrong(first['fields']['问题描述'])}])
+            self.assertEqual(status, 200, body)
+            self.assertEqual(self.line(team['ann'])['state'], 'checked')
+            self.relabel(team['ann'], keyword_answer)   # the same labels again change nothing more, and a passing count does not confirm it by itself
+            self.assertTrue(self.act(team['ann'], 'review')[1]['passed'])
+            self.assertEqual(self.line(team['ann'])['state'], 'checked')
+
+    def test_a_review_that_no_longer_passes_sends_a_confirmed_property_back(self):
+        model = RowModel()
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.confirmed(team)
+            model.answer = wrong   # the same labels, and the model now answers otherwise once its kept answers are gone
+            db = sqlite3.connect(out / 'workspace.sqlite')
+            db.execute("DELETE FROM llm_cache WHERE pipeline_id = 'derived:ticket:issue_class'")
+            db.commit()
+            db.close()
+            status, counted = self.act(team['ann'], 'review')
+            self.assertEqual((status, counted['passed']), (200, False), counted)
+            self.assertEqual(self.line(team['bob'])['state'], 'checked')
 
 if __name__ == '__main__':
     unittest.main()
