@@ -49,6 +49,7 @@ import enObjects from "./en/objects.js"; // areas
 import enRelations from "./en/relations.js"; // areas
 import enReview from "./en/review.js"; // areas
 import enTypes from "./en/types.js"; // areas
+import enWriteback from "./en/writeback.js"; // areas
 import zhAccount from "./zh/account.js"; // areas
 import zhAuth from "./zh/auth.js"; // areas
 import zhCommon from "./zh/common.js"; // areas
@@ -69,6 +70,7 @@ import zhObjects from "./zh/objects.js"; // areas
 import zhRelations from "./zh/relations.js"; // areas
 import zhReview from "./zh/review.js"; // areas
 import zhTypes from "./zh/types.js"; // areas
+import zhWriteback from "./zh/writeback.js"; // areas
 
 /** The dictionaries: AREAS[locale][area] is a flat { key: text } object. */
 export const AREAS = {
@@ -80,6 +82,8 @@ Object.assign(AREAS.en, { agents: enAgents, ask: enAsk, boards: enBoards, cases:
 Object.assign(AREAS.zh, { agents: zhAgents, ask: zhAsk, boards: zhBoards, cases: zhCases, questions: zhQuestions, documents: zhDocuments, needed: zhNeeded, notices: zhNotices }); // areas (T3)
 
 export const LOCALES = ["en", "zh"];
+Object.assign(AREAS.en, { writeback: enWriteback }); // areas (A15)
+Object.assign(AREAS.zh, { writeback: zhWriteback }); // areas (A15)
 const STORAGE_KEY = "ontopoc.locale";
 const INTL = { en: "en-US", zh: "zh-CN" };
 const dev = () => Boolean(import.meta.env?.DEV);

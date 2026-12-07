@@ -134,6 +134,14 @@ export const submitAction = (action, key, params, reason) => send("/api/workspac
 export const decideRecord = (id, decision, note = "") => send("/api/workspace/actions/decide", { id, decision, note });
 export const withdrawRecord = (id) => send("/api/workspace/actions/withdraw", { id });
 export const undoRecord = (id) => send("/api/workspace/actions/undo", { id });
+// write-back: an action's settings and sends; save (confirmed again by another builder), show a test send, send it, resend. A person signed in only, never a token.
+export const getWriteback = (action) => request(`/api/workspace/writeback?action=${encodeURIComponent(action)}`);
+export const saveWriteback = (action, version, writeback) => send("/api/workspace/writeback", { action, version, writeback });
+/** What a test send from the row with this key would send ({method, url, headers, body, digest}): shown first, nothing is sent or written. */
+export const previewWriteback = (action, key) => tryOut("/api/workspace/writeback/preview", { action, key });
+/** Send what was shown, once, marked test: `digest` is the preview's, so a body that changed since is refused. */
+export const testWriteback = (action, key, digest) => send("/api/workspace/writeback/test", { action, key, digest });
+export const resendWriteback = (id) => send("/api/workspace/writeback/resend", { id });
 
 // pipelines. A try (preview, summary, expression trial) writes nothing, so it does not tell the navigation to count again.
 const pipelinePath = (name, tail = "") => `/api/workspace/pipelines/${encodeURIComponent(name)}${tail}`;
