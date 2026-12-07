@@ -57,7 +57,7 @@ class AskModelTests(unittest.TestCase):
                                   'question_writer': '出题员', 'variant_matcher': '名称对应员', 'field_describer': '字段释义员',
                                   'org_mapper': '组织梳理员', 'type_suggester': '对象类型建议员',
                                   'row_judge': '管道逐行判断员', 'condition_parser': '条件解析员', 'pipeline_planner': '管道编排员',
-                                  'pipeline_explainer': '管道说明员'})
+                                  'pipeline_explainer': '管道说明员', 'board_drafter': '看板起草员'})
         with self.assertRaises(KeyError):
             ask_model(Gateway('{}'), 'free_chat', 'v', 's', {})   # no call goes out under a name nobody defined
 

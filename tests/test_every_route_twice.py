@@ -259,6 +259,7 @@ POST_CLASSES = {
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE,
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
+    '/api/workspace/dashboards/draft': 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
     '/api/workspace/rule-items(/(confirm|choose))?': WRITES,
