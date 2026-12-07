@@ -333,7 +333,7 @@ class ScorerCompareTests(unittest.TestCase):
         report = module.compare(expected, [other, stale], body)
         c = report['clauses'][0]
         self.assertEqual((c['matched'], c['extra'], c['missing'], c['refused'], c['drafted']), (0, 1, 1, 1, 1))
-        self.assertEqual(c['close'], [{'same_forms': True, 'same_terms': False}])
+        self.assertEqual(c['close'], [{'same_forms': False, 'same_terms': True}])   # value against the hand-written value_set; the same two terms
         self.assertEqual(c['reasons'], ['kind is event or state'])
         self.assertEqual(report['totals']['refused'], 1)
 
