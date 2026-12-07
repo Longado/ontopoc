@@ -195,20 +195,21 @@ class ScopeTests(ProfileCase):
             self.assertEqual(status, 400, body)
 
     def test_two_askers_with_different_row_rules_get_their_own_counts_through_one_profile(self):
-        """5b. One confirmed profile; Vera's row rule keeps her to the customers in 宁波. Each gets the count of the rows they may read."""
+        """5b. One confirmed profile; row rules keep Vera to the customers in 宁波 and Ann to those in 苏州 (a rule is an allow-list: the admin reads every row).
+        Each gets the count of the rows they may read."""
         model = PlanModel(CHAIN)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin = team['admin']
             made = self.confirmed(team, scope={'types': ['order', 'customer', 'product', 'ticket'], 'relations': RELATIONS_ALL, 'views': [], 'measures': []})
-            rule = {'type': 'customer', 'rules': [{'column': '城市', 'value': '宁波', 'user_ids': [self.user_id(admin, 'vera')]}]}
+            rule = {'type': 'customer', 'rules': [{'column': '城市', 'value': '宁波', 'user_ids': [self.user_id(admin, 'vera')]},
+                                                  {'column': '城市', 'value': '苏州', 'user_ids': [self.user_id(admin, 'ann')]}]}
             self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
-            whole, limited = planted_sql().execute(TICKETS_SQL).fetchone()[0], planted_sql(customer_city='宁波').execute(TICKETS_SQL).fetchone()[0]
-            self.assertEqual((whole, limited), (36, 11))
-            status, body = self.ask_through(team['vera'], made['id'])
-            self.assertEqual((status, body['answer']['total']), (200, limited), body)
-            status, body = self.ask_through(team['ann'], made['id'])
-            self.assertEqual((status, body['answer']['total']), (200, whole), body)
+            truth = {who: planted_sql(customer_city=city).execute(TICKETS_SQL).fetchone()[0] for who, city in (('vera', '宁波'), ('ann', '苏州'), ('admin', None))}
+            self.assertEqual(truth, {'vera': 11, 'ann': 5, 'admin': 36})
+            for who, total in truth.items():
+                status, body = self.ask_through(team[who], made['id'])
+                self.assertEqual((status, body.get('status'), (body.get('answer') or {}).get('total')), (200, 'answered', total), (who, body))
 
     def test_a_type_outside_the_profile_is_not_in_what_the_model_reads_and_a_step_on_it_is_not_run(self):
         """5c. The profile covers orders, customers and products: tickets (confirmed, and Ann's to see) are not in the catalogue, and a step on them is not run."""
