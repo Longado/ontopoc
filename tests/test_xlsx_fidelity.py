@@ -61,6 +61,18 @@ def workbook(sheets: dict) -> bytes:
     return out.getvalue()
 
 
+def with_cell(data: bytes, cell: str, xml: str) -> bytes:
+    """The workbook with one cell of its first sheet written as the XML given (what Excel writes that openpyxl cannot, such as a cached empty string)."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            body = source.read(item)
+            if item.filename == 'xl/worksheets/sheet1.xml':
+                body = re.sub(rf'<c r="{cell}"[^>]*?(/>|>.*?</c>)', xml, body.decode(), count=1).encode()
+            target.writestr(item, body)
+    return out.getvalue()
+
+
 def part(filename, data, **more):
     return {'filename': filename, 'content_base64': base64.b64encode(data).decode(), **more}
 
@@ -88,6 +100,39 @@ class FormulaCellTests(unittest.TestCase):
         source = load_table_file('lab.xlsx', data)['sources']['测量']
         self.assertEqual([r['测量值'] for r in source['records']], ['12.5', '13', '9.75'])
         self.assertEqual(source['read_changes'], {'formula_values': 2})
+
+    def test_a_formula_whose_saved_result_is_empty_text_stays_empty(self):
+        """Excel saved the result: an empty text (t="str", with an empty or no <v>). That is a value, not a missing one: the cell stays empty."""
+        for xml in ('<c r="C2" t="str"><f>IF(B2="x","y","")</f><v></v></c>', '<c r="C2" t="str"><f>IF(B2="x","y","")</f></c>'):
+            with self.subTest(xml=xml):
+                data = with_cell(workbook({'测量': [HEADER, ['S001', 'B1', 'placeholder', '合格'], ['S002', 'B1', '13', '合格']]}), 'C2', xml)
+                source = load_table_file('lab.xlsx', data)['sources']['测量']
+                self.assertIsNone(source['records'][0]['测量值'])
+                self.assertEqual(source['read_changes'], {'formula_values': 1})
+
+    def test_the_version_keeps_its_formula_notes_for_its_page(self):
+        conn = open_workspace(':memory:')
+        self.addCleanup(conn.close)
+        upload(conn, [part('lab.xlsx', workbook({'测量': [HEADER, ['S001', 'B1', ('=', 'B9*2'), '合格'], ['S002', 'B1', ('=', '6.5*2', '13'), '合格']]}))], '小林')
+        said = {'formula_text': [{'sheet': '测量', 'row': 2, 'column': '测量值', 'cell': 'C2', 'formula': '=B9*2'}], 'formula_text_count': 1, 'formula_values': 1}
+        self.assertEqual(dataset_detail(conn, 'lab')['versions'][0]['formulas'], said)
+        viewer = {'id': 9, 'role': 'viewer', 'username': 'v', 'display_name': 'v'}
+        with mock.patch('ontology_poc_generator.workspace_datasets.dataset_hidden', return_value=False):
+            self.assertEqual(dataset_detail(conn, 'lab', user=viewer)['versions'][0]['formulas'], {'formula_text_count': 1, 'formula_values': 1})   # no cell, no formula text
+
+    def test_the_upload_preview_says_what_reading_the_formulas_did(self):
+        import tempfile
+        from pathlib import Path
+        from ontology_poc_generator.upload_preview import moved_by_upload
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'workspace.sqlite'
+            open_workspace(db).close()
+            data = workbook({'测量': [HEADER, ['S001', 'B1', ('=', 'B9*2'), '合格']]})
+            answer = moved_by_upload(db, [part('lab.xlsx', data)], '小林', None)
+            self.assertEqual(answer['read_changes']['lab']['formula_text'][0]['cell'], 'C2')
+            conn = open_workspace(db)
+            self.assertIsNone(current_dataset(conn, 'lab'))   # nothing written
+            conn.close()
 
     def test_a_workbook_without_formulas_says_nothing_about_them(self):
         source = load_table_file('lab.xlsx', workbook({'测量': [HEADER, *ROWS]}))['sources']['测量']
@@ -131,6 +176,17 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(again['样品']['records'], stored)
         self.assertNotIn('read_changes', again['样品'])
         self.assertEqual(dataset_xlsx(self.conn, '样品')[1], data)   # the same version gives the same bytes
+
+    def test_a_decimal_is_a_number_only_when_it_reads_back_as_the_same_text(self):
+        from ontology_poc_generator.workspace_datasets import dataset_xlsx, xlsx_changes
+        text = 'id,v\n1,1.0\n2,2.5\n3,-0.0\n4,1.10\n5,0.30000000000000004\n6,-0\n7,12\n'
+        upload(self.conn, [part('数.csv', text.encode())], '小林')
+        stored = dataset_records(self.conn, current_dataset(self.conn, '数'))
+        _, data = dataset_xlsx(self.conn, '数')
+        self.assertEqual(load_table_file('x.xlsx', data)['sources']['数']['records'], stored)
+        sheet = load_workbook(io.BytesIO(data)).active
+        self.assertEqual([sheet[f'B{r}'].data_type for r in range(2, 9)], ['s', 'n', 's', 's', 's', 's', 'n'])   # 2.5 and 12 stay numbers Excel can add up
+        self.assertEqual(xlsx_changes(self.conn, '数'), {'cells': 0, 'first': []})
 
     def test_an_exported_formula_like_text_reads_back_as_text(self):
         from ontology_poc_generator.workspace_datasets import dataset_xlsx
@@ -184,6 +240,18 @@ class ExportChangeTests(unittest.TestCase):
         self.assertEqual(xlsx_changes(self.conn, '干净'), {'cells': 0, 'first': []})
         self.assertNotIn('xlsx_changes', dataset_detail(self.conn, '干净'))
 
+    def test_counting_the_changed_cells_of_fifty_thousand_rows_takes_under_a_second(self):
+        import time
+        from ontology_poc_generator.workspace_datasets import xlsx_changes
+        from ontology_poc_generator.workspace_store import import_records
+        rows = [{'编号': f'K{i}', '值': f'a\x0bb{i}', '备注': 'x'} for i in range(50_000)]
+        import_records(self.conn, '大表', rows, 'upload', 'sha-big', '小林', mode='new')
+        started = time.perf_counter()
+        found = xlsx_changes(self.conn, '大表')
+        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertEqual(found['cells'], 50_000)
+        self.assertEqual(found['first'][:2], [{'sheet': '大表', 'row': 2, 'column': '值'}, {'sheet': '大表', 'row': 3, 'column': '值'}])
+
     def test_the_download_says_so_in_its_headers(self):
         from urllib.parse import unquote
         with OntologyServerTests().server(gateway=None) as (base, _):
@@ -225,6 +293,13 @@ class ReuploadDiffTests(unittest.TestCase):
     def test_without_a_key_rows_are_compared_by_content(self):
         diff = self.again([ROWS[0], ['S002', 'B1', '13.5', '合格'], ['S004', 'B3', '8', '合格']], mode='overwrite')['diff']
         self.assertEqual((diff['by'], diff['added'], diff['changed'], diff['removed'], diff['unchanged']), ('content', 2, 0, 2, 1))
+
+    def test_a_blank_key_is_said_to_be_blank_not_repeated(self):
+        from ontology_poc_generator.workspace_store import version_diff
+        diff = version_diff([{'id': 'a', 'v': '1'}, {'id': None, 'v': '2'}], [{'id': 'a', 'v': '1'}], ['id'])
+        self.assertEqual((diff['by'], diff['why']), ('content', 'key_empty'))
+        diff = version_diff([{'id': 'a', 'v': '1'}, {'id': 'a', 'v': '2'}], [{'id': 'a', 'v': '1'}], ['id'])
+        self.assertEqual(diff['why'], 'key_not_unique')
 
     def test_an_update_by_key_removes_nothing(self):
         diff = self.again([['S002', 'B1', '13.5', '合格'], ['S004', 'B3', '8', '合格']], mode='update_by_key', key_columns=['样品编号'])['diff']
