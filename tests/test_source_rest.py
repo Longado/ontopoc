@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records, open_workspace
 from tests.test_access import Client
@@ -134,7 +134,7 @@ class FakeApi:
                         return self.send(200, f'<p>{auth}</p>'.encode(), kind='text/html')
                     plain = auth.split(' ', 1)[-1]
                     rows = [{'id': f'E{i}', 'seen': auth, 'b64': base64.b64encode(auth.encode()).decode(), 'b64_token': base64.b64encode(plain.encode()).decode(),
-                             'nested': {'raw': plain, 'list': [plain, 'x']}, plain: 'as a key'} for i in range(3)]
+                             'url': quote(plain, safe=''), 'nested': {'raw': plain, 'list': [plain, 'x']}, plain: 'as a key'} for i in range(3)]
                     return self.send(200, rows, headers=[('X-Echo', auth)])
                 return self.send(404, {'error': 'no such path'})
 
@@ -417,6 +417,20 @@ class SecretTests(RestCase):
                 self.assertNotIn(form.encode(), stored, form)
                 self.assertNotIn(form, logged, form)
             self.assertIn('***', json.dumps(self.held(out, '回声')[1], ensure_ascii=False))
+
+    def test_a_header_key_with_a_space_is_masked_when_the_server_echoes_only_its_bare_token(self):
+        bare = 'tok/Rest+7f3a=9c21e5'   # what follows the space: echoed alone, plain, base64 and URL-encoded
+        with self.service() as (base, out):
+            admin = self.rest_team(base, url=self.api.base + '/echo', records_path='', paging={'mode': 'none'}, auth='header', header_name='X-Api-Key',
+                                   secret=f'Token {bare}')['admin']
+            run = self.pull_rest(admin, name='回声')
+            self.assertEqual(run['status'], 'success', run)
+            self.assertEqual(self.api.seen[-1]['headers'].get('X-Api-Key'), f'Token {bare}')
+            self.ask(admin, 'get', '/api/workspace/datasets/%E5%9B%9E%E5%A3%B0')
+            said, stored = ' '.join(self.said), self.dump(out)
+            for form in [bare, quote(bare, safe=''), base64.b64encode(bare.encode()).decode(), base64.b64encode(bare.encode()).decode().rstrip('=')]:
+                self.assertNotIn(form, said, form)
+                self.assertNotIn(form.encode(), stored, form)
 
     def test_a_header_key_goes_in_its_own_header(self):
         with self.service() as (base, out):
