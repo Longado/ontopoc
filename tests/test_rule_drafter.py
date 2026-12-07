@@ -233,3 +233,122 @@ class ScorerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# --- malformed replies (the first real-model run: a crash in the scorer, and the validator's own type checks) ---------------------------------------------
+
+class RawDrafter(Drafter):
+    """A fake model that answers with these words, whatever it is asked: not JSON, or JSON of the wrong shape."""
+
+    def __init__(self, content: str):
+        super().__init__()
+        self.content = content
+
+    def complete_json(self, *, system_prompt, user_prompt, **_):
+        self.requests.append(json.loads(user_prompt))
+        return ModelCompletion(provider='fake', model=self.model, content=self.content)
+
+
+R1_2 = entry('R1.2')['quote']
+_FLOW = {'form': 'threshold', 'term': 'flow_rate', 'op': 'gt', 'value': 5, 'unit': 'L/h'}
+_PRIMING = [{'form': 'reach', 'state': 'Dosing'}]
+WRONG_TYPES = {   # what is wrong -> the item as the model wrote it, on clause R1.2
+    'op as a list': {'when': {'all': [{**_FLOW, 'op': ['gt']}]}},
+    'time unit as a list': {'when': {'all': [{'form': 'duration', 'of': _FLOW, 'at_least': {'value': 3, 'unit': ['s']}}]}},
+    'then as text': {'then': 'enter Dosing'},
+    'then missing': {'then': None},
+    'a result as text': {'then': ['enter Dosing']},
+    'when as a list': {'when': [_FLOW]},
+    'a condition as text': {'when': {'all': ['flow above 5']}},
+    'kind as a number': {'kind': 7},
+    'start as a number': {'start': 5},
+    'links as text': {'links': 'R1.1'},
+    'a link as a list': {'links': [['verifies', 'R1.1']]},
+    'a value as a number': {'when': {'all': [{'form': 'value', 'term': 'start_cmd', 'equals': 1}]}},
+    'a threshold value as text': {'when': {'all': [{**_FLOW, 'value': 'five'}]}},
+    'a form as a list': {'when': {'all': [{**_FLOW, 'form': ['threshold']}]}},
+    'a term as a dict': {'when': {'all': [{**_FLOW, 'term': {'name': 'flow_rate'}}]}},
+    'ordered as text': {'then': {'ordered': 'yes', 'results': _PRIMING * 2}},
+}
+
+
+class MalformedReplyTests(Case):
+    def item(self, **changes):
+        base = {'clause': 'R1.2', 'quote': R1_2, 'kind': 'state', 'start': 'Priming', 'when': {'all': [{'form': 'duration', 'of': _FLOW, 'at_least': {'value': 3, 'unit': 's'}}]},
+                'then': _PRIMING}
+        return {k: v for k, v in {**base, **changes}.items() if v is not None}
+
+    def test_each_field_of_the_wrong_type_is_refused_with_a_reason_never_a_crash(self):
+        self.begin({'R1.2': [self.item(**changes) for changes in WRONG_TYPES.values()]})
+        body = self.draft('R1.2', headers=EN)
+        self.assertEqual((body['drafted'], body['dropped']), ([], []))
+        self.assertEqual(len(body['refused']), len(WRONG_TYPES), [r['reason'] for r in body['refused']])
+        for what, refused in zip(WRONG_TYPES, body['refused']):
+            self.assertTrue(refused['reason'].strip(), what)
+            self.assertEqual((refused['clause'], refused['quotes_model']), ('R1.2', True), what)
+        self.assertEqual(self.listed(), [])   # nothing malformed was kept
+
+    def test_then_as_a_plain_list_of_results_is_a_well_formed_draft(self):
+        self.begin({'R1.2': [self.item()]})
+        made = self.draft('R1.2')['drafted']
+        self.assertEqual([(d['then'], d['forms']) for d in made], [({'ordered': False, 'results': _PRIMING}, ['duration', 'reach', 'threshold'])])
+
+    def test_a_quote_or_an_item_of_the_wrong_type_is_dropped_or_refused(self):
+        self.begin({'R1.2': [self.item(quote=12), 'enter Dosing', ['R1.2'], self.item(clause=['R1.2'])]})
+        body = self.draft('R1.2', headers=EN)
+        self.assertEqual([(d['clause'], d['said']) for d in body['dropped']], [('R1.2', None)])
+        self.assertEqual(len(body['refused']), 3, body['refused'])
+        self.assertEqual(self.listed(), [])
+
+    def test_a_reply_that_is_not_json_or_not_the_agreed_shape_drafts_nothing_and_says_so(self):
+        for content in ('not json at all', '[]', '{"items": "R1.2"}', '{"items": {"R1.2": []}}', '{"rules": []}'):
+            with self.subTest(content=content):
+                self.drafter = started(self)
+                self.drafter.__class__ = RawDrafter
+                self.drafter.content = content
+                said = self.draft('R1.2', status=502, headers=EN)
+                self.assertIn('agreed JSON', said['error'])
+                self.assertEqual(self.listed(), [])
+
+    def test_the_validator_refuses_unhashable_fields_instead_of_raising_a_type_error(self):
+        from tests.test_rule_items import check, plain
+        from ontology_poc_generator import rule_items
+        for proposal in (plain({'all': [{**_FLOW, 'op': ['gt']}]}), plain({'all': [{'form': 'relation', 'left': 'flow_rate', 'op': {'gt': 1}, 'right': 'flow_setpoint'}]}),
+                         plain({'all': [{'form': 'duration', 'of': _FLOW, 'at_least': {'value': 3, 'unit': ['s']}}]}),
+                         plain({'all': [_FLOW]}, then={'ordered': 'yes', 'results': _PRIMING})):
+            with self.subTest(proposal=proposal), self.assertRaises(rule_items.RuleItemRefused):
+                check(proposal)
+        self.assertEqual(rule_items.forms_used({'when': None, 'then': _PRIMING}), ['reach'])   # a plain list of results, as a proposal writes it
+
+
+class ScorerCompareTests(unittest.TestCase):
+    def test_a_missing_item_beside_an_extra_one_is_compared_without_a_crash(self):
+        """The first real-model run: R2.1 drafted another reading, so the hand-written R2.1 (then written as a list) was missing beside an extra item."""
+        module = scorer()
+        expected = [as_drafted('R2.1')]
+        other = {'id': 'reqrule:0123456789ab-m1', 'clause': 'R2.1', 'kind': 'state', 'start': None, 'when': {'all': [{'form': 'value', 'term': 'dose_mode', 'equals': '1'}]},
+                 'then': {'ordered': False, 'results': [{'form': 'set', 'term': 'pump_run_cmd', 'to': '0'}]}, 'links': []}
+        stale = {**other, 'id': 'reqrule:0123456789ab-a'}   # an item this action did not draft: not scored
+        body = {'drafted': [{'id': other['id']}], 'refused': [{'clause': 'R2.1', 'reason': 'kind is event or state'}], 'dropped': [], 'covered': []}
+        report = module.compare(expected, [other, stale], body)
+        c = report['clauses'][0]
+        self.assertEqual((c['matched'], c['extra'], c['missing'], c['refused'], c['drafted']), (0, 1, 1, 1, 1))
+        self.assertEqual(c['close'], [{'same_forms': True, 'same_terms': False}])
+        self.assertEqual(c['reasons'], ['kind is event or state'])
+        self.assertEqual(report['totals']['refused'], 1)
+
+    def test_the_raw_replies_are_saved_beside_the_report_without_the_key(self):
+        import tempfile
+        module = scorer()
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': 'sk-or-not-a-real-key'}):
+                module.score(module.Recorded(RECORDED), out)
+            replies = [json.loads(line) for line in (out / 'replies.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(len(replies), 3)
+            self.assertEqual([r['call'] for r in replies], [1, 2, 3])
+            self.assertEqual({r['model'] for r in replies}, {'recorded'})
+            self.assertEqual(json.loads(replies[0]['content'])['items'][0]['clause'], 'R1.1')
+            self.assertEqual(replies[0]['clauses'][:2], ['R1.1', 'R1.2'])
+            for f in out.iterdir():
+                self.assertNotIn('sk-or-not-a-real-key', f.read_text(encoding='utf-8'), f.name)
