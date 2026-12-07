@@ -6,9 +6,9 @@ only, not how well a real model drafts).
 
 - A term or a state outside the vocabulary is refused with up to 3 near matches; a reply of the wrong shape or the wrong types is refused with a reason, never
   a crash.
-- Every cited source must exist (a clause of the document, a term of the vocabulary), and a cited clause must name one of the case's terms exactly (D25): a
-  citation that fails is an error on the case. A clause that names no term of the vocabulary cannot be checked by name: citing it is a note, never an
-  error (D26: a flag must not be wrong).
+- A citation is an error only when it is certainly wrong (D26: a flag must not be wrong): a clause id the document does not have, a term outside the
+  vocabulary, a clause that was not sent to the model. A cited clause that does not name the case's terms exactly (D25) may still support it (R2.2 names
+  only the state Dosing): a note, as is a clause that names no term at all.
 - Every expected value is labelled rule, evidence or default by the case check, beside the model's own claim; the default count heads the set, grouped by
   value ("within 500 ms x 3").
 - The set is stored as a model-drafted dataset version in the plain grammar, the case check runs on it at once, and its errors and omissions go to the
@@ -164,22 +164,43 @@ class VocabularyTests(Case):
 
 
 class CitationTests(Case):
-    def test_a_citation_to_a_clause_that_names_other_terms_is_an_error(self):
-        """R1.1 names start_cmd and Standby (pump_state) by exact name, never dose_mode or pump_run_cmd: cited for those, it names none of the case's terms."""
+    def test_a_citation_to_a_clause_that_names_other_terms_is_a_note_not_an_error(self):
+        """R1.1 names start_cmd and Standby (pump_state) by exact name, never dose_mode or pump_run_cmd: names alone cannot say it does not support the case."""
         wrong = case('Dose mode 5 stops the pump', ['R2.1'], 'equivalence_class', [step('dose_mode', '5', ['R1.1', 'dose_mode'])],
                      [expect('pump_run_cmd', '0', 'clause', ['R1.1'])])
         nowhere = case('A start edge cited to a clause that does not exist', ['R1.1'], 'state_transition',
                        [step('pump_state', 'Standby', ['R99.9']), edge('start_cmd', '0', '1', ['R1.1', 'start_cmd'])], [expect('pump_state', 'Priming', 'clause', ['R1.1'])])
         self.begin({'R1.1': [R11_POSITIVE, nowhere], 'R2.1': [wrong]})
         made = self.draft(['R1.1', 'R2.1'], headers=EN)['set']
-        self.assertEqual(by_purpose(made, R11_POSITIVE['purpose'])['errors'], [])   # R1.1 names start_cmd and Standby (pump_state): it stands
-        said = [e['says'] for e in by_purpose(made, wrong['purpose'])['errors']]
-        self.assertEqual(said, ['cited source R1.1 doesn\'t mention dose_mode, pump_run_cmd'])
+        self.assertEqual(by_purpose(made, R11_POSITIVE['purpose'])['errors'], [])
+        drafted = by_purpose(made, wrong['purpose'])
+        self.assertEqual(drafted['errors'], [])
+        self.assertIn('cited source R1.1 doesn\'t mention dose_mode, pump_run_cmd', [n['says'] for n in drafted['notes']])
         said = [e['says'] for e in by_purpose(made, nowhere['purpose'])['errors']]
         self.assertEqual(len(said), 1, said)
         self.assertIn('R99.9', said[0])
-        self.assertEqual((made['citation_failures'], made['citation_notes']), (2, 0))
+        self.assertEqual(made['citation_failures'], 1)
         self.assertEqual(made, self.latest_set(headers=EN)['set'])   # stored as returned
+
+    def test_a_correct_case_whose_clauses_name_other_terms_carries_no_citation_error(self):
+        """The review's failing input: R2.2 names only the state Dosing, R1.1 and R1.2 name start_cmd and Priming/Dosing; the case check passes the case."""
+        r22 = case('Dose mode 3 runs the pump in Dosing', ['R2.2'], 'equivalence_class',
+                   [step('dose_mode', '3', ['R2.2']), edge('start_cmd', '0', '1', ['R1.1']), step('flow_rate', '8', ['R1.2'], **{'for': {'value': 3, 'unit': 's'}})],
+                   [expect('pump_run_cmd', '1', 'clause', ['R2.2'])])
+        self.begin({'R2.2': [r22]})
+        made = self.draft(['R1.1', 'R1.2', 'R2.2'], headers=EN)['set']
+        drafted = by_purpose(made, r22['purpose'])
+        self.assertEqual((drafted['errors'], drafted['verdict']), ([], 'passes'))
+        self.assertEqual(made['citation_failures'], 0)
+        self.assertTrue(drafted['notes'])   # what names alone could not confirm is shown, as notes
+
+    def test_a_clause_that_was_not_sent_to_the_model_is_an_error(self):
+        """R5.1 is in the document, but neither asked about nor named by R1.1: the model never saw it, so citing it is certainly not reading it."""
+        unseen = case('A start edge cited to a clause the model was not sent', ['R1.1'], 'state_transition',
+                      [step('pump_state', 'Standby', ['R5.1']), edge('start_cmd', '0', '1', ['R1.1'])], [expect('pump_state', 'Priming', 'clause', ['R1.1'])])
+        self.begin({'R1.1': [unseen]})
+        made = self.draft(['R1.1'], headers=EN)['set']
+        self.assertEqual([e['says'] for e in by_purpose(made, unseen['purpose'])['errors']], ['cited source R5.1 was not sent to the AI'])
 
     def test_a_clause_that_names_no_term_cannot_be_checked_by_name_so_citing_it_is_a_note(self):
         """R2.1 says "dose modes" and "the pump run command", never a term of the vocabulary by its name: whether it supports the case cannot be checked by
@@ -359,6 +380,78 @@ class ReviewTests(Case):
         for refused in made['refused']:
             self.assertNotIn('x' * 301, refused['reason'])
             self.assertIn('x' * 300 + '…(700 more)', refused['reason'])
+
+
+class SecondReviewTests(Case):
+    def test_a_draft_never_writes_over_a_dataset_it_did_not_draft(self):
+        """The set is named from the document's id; a dataset under that name that the case drafter did not draft for this document is refused, never
+        given a new current version."""
+        module = drafter()
+        self.begin({'R1.1': [R11_POSITIVE]})
+        own = 'id,purpose\nX1,a person\'s own row\n'
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('drafted-cases-dosing-spec-md.csv', own)]}))
+        made = self.draft(['R1.1'])['set']
+        self.assertEqual(made['dataset'], 'drafted-cases-' + self.doc['id'].split(':', 1)[1])
+        self.assertEqual(self.ok(self.ann.get('/api/workspace/datasets/drafted-cases-dosing-spec-md'))['current_version'], 1)   # the old name: untouched
+        taken = module._dataset_name({'element_id': self.doc['id']})
+        self.assertEqual(taken, made['dataset'])
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part(f'{taken}.csv', own)]}))   # a person's version on top of the drafted one
+        said = self.draft(['R1.1'], status=409, headers=EN)
+        self.assertIn(taken, said['error'])
+        self.assertEqual(self.ok(self.ann.get(f'/api/workspace/datasets/{taken}'))['current_version'], 2)   # theirs stays current
+
+    def test_only_values_the_vocabulary_takes_are_sent_as_observed(self):
+        """A record's free text (a value outside a term's listed values or range, a state the map does not have, any value of a term with neither) never
+        goes to the model."""
+        records = ('run,requirement,outcome,steps,observed\n'
+                   'Z1,R1.1,passed,pump_state=Standby; start_cmd=0->1,pump_state=Priming; leak_alarm=maybe; flow_rate=lots; pump_state=Banana\n')
+        model = self.begin({'R1.1': [R11_POSITIVE]})
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('odd-records.csv', records)]}))
+        self.draft(['R1.1'], records='odd-records')
+        sent = {o['term']: o['values'] for o in model.requests[0]['observed']}
+        self.assertEqual(sent.get('pump_state'), ['Priming'])
+        for word in ('maybe', 'lots', 'Banana'):
+            self.assertNotIn(word, json.dumps(model.requests[0]))
+
+    def test_model_text_in_a_drafted_set_is_labelled_by_its_origin_not_its_name(self):
+        from ontology_poc_generator import model_text
+        self.begin({'R1.1': [R11_POSITIVE]})
+        made = self.draft(['R1.1'])
+        self.assertIs(made['run']['drafted_by_model'], True)
+        self.assertIs(self.ok(self.bob.get(f'/api/workspace/datasets/{made["set"]["dataset"]}'))['drafted_by_model'], True)
+        self.assertIs(self.ok(self.bob.get('/api/workspace/case-check'))['run']['drafted_by_model'], True)
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('external-cases.csv', (FIXTURE / 'external-cases.csv').read_text(encoding='utf-8'))]}))
+        run = self.ok(self.ann.post('/api/workspace/case-check/run', {'document': self.doc['id'], 'cases': 'external-cases', 'records': 'executed-records'}))['run']
+        self.assertNotIn('drafted_by_model', run)   # a set written elsewhere: no label
+        self.assertNotIn('drafted_by_model', self.ok(self.bob.get('/api/workspace/datasets/external-cases')))
+        for where, key in (('GET /api/workspace/datasets/drafted-cases-anything', 'preview.rows[0][1]'), ('GET /api/workspace/case-check', 'run.verdicts[0].purpose'),
+                           ('POST /api/workspace/case-check/run', 'run.verdicts[0].purpose')):
+            self.assertFalse(model_text.allowed('http', where, key), (where, key))   # no longer allowed by a route or a name
+
+    def test_ask_model_reads_a_reply_nested_past_the_depth_limit_as_not_json(self):
+        from ontology_poc_generator import agent_harness
+
+        class Says:
+            model = 'm'
+
+            def __init__(self, content):
+                self.content = content
+
+            def complete_json(self, **_):
+                return ModelCompletion(provider='fake', model='m', content=self.content)
+
+        deep = agent_harness.MAX_JSON_DEPTH
+        self.assertEqual(agent_harness.ask_model(Says('[' * deep + ']' * deep), 'case_drafter', 'v', 's', {}).failure, None)
+        for depth in (deep + 1, 100000):
+            judgement = agent_harness.ask_model(Says('[' * depth + ']' * depth), 'case_drafter', 'v', 's', {})
+            self.assertEqual((judgement.reply, judgement.failure), (None, 'not_json'))
+
+    def test_a_deeply_nested_reply_is_not_json_and_the_connection_stays(self):
+        for depth in (100, 100000):
+            with self.subTest(depth=depth):
+                self.begin(raw='[' * depth + ']' * depth, items=False)
+                said = self.draft(['R1.1'], status=502, headers=EN, vocabulary='term', states=STATES)
+                self.assertIn('agreed JSON', said['error'])
 
 
 class MalformedReplyTests(Case):
