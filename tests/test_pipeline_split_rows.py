@@ -8,6 +8,7 @@ matches per value."""
 import json
 from urllib.parse import quote
 
+from ontology_poc_generator.pipeline_assist import PLAN_VERSION
 from ontology_poc_generator.pipeline_ops import new_context
 from ontology_poc_generator.pipelines import run_pipeline
 from ontology_poc_generator.recognition import ModelCompletion
@@ -120,6 +121,37 @@ class SplitRowsOperatorTests(Workspace):
         once = sum(int(r['amount']) for r in self.ROWS)
         copied = sum(int(r['amount']) * len(parts_of(r['tags'], '、')) for r in self.ROWS)
         self.assertEqual((doubled['examples'][0]['with'], doubled['examples'][0]['true']), (copied, once))
+
+    def test_a_sum_after_two_splits_gives_the_true_figure_once_per_source_row(self):
+        tables = store(self.conn, {'two': [{'id': 'K1', 'tags': 'a、b', 'cats': 'x;y', 'amount': '10'}]})
+        split_twice = [self.op(), {'op': 'split_rows', 'column': 'cats', 'separator': ';'},
+                       {'op': 'aggregate', 'group_by': [], 'aggregations': [{'fn': 'sum', 'column': 'amount', 'as': 'total'}]}]
+        report = self.run_ops(split_twice, 'two', tables=tables)['t']['operators'][2]
+        [doubled] = report['double_counted']
+        self.assertEqual((doubled['examples'][0]['with'], doubled['examples'][0]['true']), (40, 10))   # four rows hold the one row's 10
+
+    def test_two_splits_in_two_steps_can_be_joined_and_no_internal_name_reaches_a_message(self):
+        tables = store(self.conn, {'orders': [{'oid': 'O1', 'tags': 'red,blue'}, {'oid': 'O2', 'tags': 'blue'}],
+                                   'tagmeta': [{'tag': 'red', 'group': 'warm,bright'}, {'tag': 'blue', 'group': 'cold'}]})
+        spec = {'steps': [{'id': 'o', 'type': 'input', 'dataset': 'orders'}, {'id': 'm', 'type': 'input', 'dataset': 'tagmeta'},
+                          {'id': 'a', 'type': 'transform', 'from': 'o', 'operators': [{'op': 'split_rows', 'column': 'tags', 'separator': ','}]},
+                          {'id': 'b', 'type': 'transform', 'from': 'm', 'operators': [{'op': 'split_rows', 'column': 'group', 'separator': ','}]},
+                          {'id': 'j', 'type': 'join', 'left': 'a', 'right': 'b', 'how': 'inner', 'on': [{'left': 'tags', 'right': 'tag'}]}]}
+        nodes = {n['id']: n for n in run_pipeline(self.conn, spec, tables)['nodes']}
+        self.assertEqual(nodes['j']['rows_out'], 4)   # red twice (warm, bright), blue on O1 and O2 once each
+        selfjoin = {'steps': [*spec['steps'][:3], {'id': 'j', 'type': 'join', 'left': 'a', 'right': 'a', 'how': 'inner', 'on': [{'left': 'tags', 'right': 'tags'}]}]}
+        try:
+            run_pipeline(self.conn, selfjoin, tables)
+        except ValueError as exc:
+            self.assertNotIn('__', str(exc))
+
+    def test_a_split_that_would_make_more_than_the_row_cap_is_refused_before_it_runs(self):
+        tables = store(self.conn, {'wide': [{'id': str(i), 'tags': ','.join(['v'] * 500)} for i in range(2001)]})
+        with self.assertRaises(ValueError) as caught:
+            self.run_ops([self.op(separator=',')], 'wide', tables=tables)
+        self.assertIn('1,000,500', str(caught.exception))
+        self.assertIn('1,000,000', str(caught.exception))
+        self.assertIn('没有运行', str(caught.exception))
 
     def test_what_cannot_be_run_is_refused_in_words(self):
         bad = [({'separator': ''}, '1 到 10 个字'), ({'separator': 'x' * 11}, '1 到 10 个字'), ({'separator': 3}, '1 到 10 个字'), ({'column': 'nope'}, '没有列「nope」'),
@@ -266,13 +298,14 @@ class SplitRowsThroughTheServiceTests(SigningTestCase):
             self.assertIn('原样', zh['split_rows']['text'])
             self.assertIn('literal', en['split_rows']['text'])
 
-    def test_the_ai_drafter_can_propose_it_and_the_same_dry_run_checks_it(self):
+    def test_a_draft_that_holds_it_goes_through_the_same_dry_run_though_the_planner_is_not_yet_told_of_it(self):
         model = Planner()
         with self.service(gateway=model) as (base, out):
             ann = self.team(base)['ann']
             status, draft = ann.post(f'{PIPELINES}/ai/draft', {'spec': {'steps': [{'id': 'r', 'type': 'input', 'dataset': 'recipes'}]}, 'selected': ['r'], 'text': '每种配料拆成一行'})
             self.assertEqual(status, 200, draft)
-            self.assertIn('split_rows', model.prompts[0])   # the drafter is told the operator exists
+            self.assertNotIn('split_rows', model.prompts[0])   # the planner's prompt is unchanged (pipeline_planner.v1) until it is compared on labelled samples
+            self.assertEqual(PLAN_VERSION, 'pipeline_planner.v1')
             self.assertTrue(draft['check']['ok'], draft['check'])
             [step] = draft['steps']
             self.assertEqual((step['rows_in'], step['rows_out']), ([5], 9))
