@@ -97,6 +97,12 @@ SELECT ONE m FROM (m:measure) WHERE m.measure_id = 'M-17'
 - Viewers can use it too: a viewer can already see the objects of confirmed types on a type's Objects page (by the row rule, without the columns they cannot see), and this gives no more than that. `SELECT GRAPH` is still not given to viewers.
 - Board query widgets give only numbers and do not accept `SELECT LIST` or `SELECT ONE`.
 
+## Many-to-many relations and keys on several columns
+
+A relation may join on 2 to 4 column pairs (`site + slot = site + slot`): a row finds the other side when every pair holds. A many-to-many relation goes through a link dataset (each row names one object at each end; its columns must hold each type's whole key for a query to walk it) or joins the two types on a key they share (`variable + value`). The relation check counts each side: rows matched and not, keys that would match only once letter case and spaces are ignored (near misses, never joined), and for a link the rows that find neither end. `via`, `GROUP BY` across it and `SELECT GRAPH` walk it like any relation; `SELECT LIST` follows no relation of any kind.
+
+A sum or count grouped across a many-to-many relation can put one object in several groups. Each group is right on its own, but the groups together add up to more than the total, so the answer says so in `evidence.overlap` (how many objects, a few of them, the relation), and the page shows it under the answer. The total in `answer.measure` counts each object once. Counting the objects reached (`count(g)`) counts each once. The explorer's pivot and a derived property's path do not follow these relations yet.
+
 ## What is not supported yet
 
 These are refused outright, with the reason, and never read as meaning something else:
