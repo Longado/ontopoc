@@ -1,0 +1,2864 @@
+{
+ "about": "Invented replies for scripts/score_case_drafter.py (tests only). The cases are the held-out compact set (independent/direct-ai-compact-v1.csv) written in the case drafter's reply shape, every expected value claimed as the clause's (self-reported, as the direct AI did); planted: three cases whose 500 ms no rule gives (a default claimed as a clause's), one with a term outside the vocabulary (tank_levl), and one case written as text. Each call is answered with the cases of the clauses it asked about, and a report that claims every asked clause covered.",
+ "model": "recorded",
+ "by_clause": {
+  "R1.1": [
+   {
+    "purpose": "Start edge in Standby enters Priming",
+    "clauses": [
+     "R1.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "sources": [
+       "R1.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R1.1",
+       "start_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Start edge outside Standby is ignored",
+    "clauses": [
+     "R1.1"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Off",
+      "sources": [
+       "R1.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R1.1",
+       "start_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Off",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Held start without a rising edge does not start",
+    "clauses": [
+     "R1.1"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "sources": [
+       "R1.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "value": "1",
+      "sources": [
+       "R1.1",
+       "start_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "No flow 20 s after start gives Fault with no_flow latched and pump off",
+    "clauses": [
+     "R1.1",
+     "R1.3",
+     "R7.1",
+     "R7.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "sources": [
+       "R1.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R1.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R1.1",
+       "start_cmd"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "5",
+      "for": {
+       "value": 20,
+       "unit": "s"
+      },
+      "sources": [
+       "R1.1",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1",
+       "R1.3",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "no_flow",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1",
+       "R1.3",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1",
+       "R1.3",
+       "R7.1",
+       "R7.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Priming follows the start edge within 500 ms",
+    "clauses": [
+     "R1.1"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "sources": [
+       "R1.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R1.1",
+       "start_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1"
+      ],
+      "within": {
+       "value": 500,
+       "unit": "ms",
+       "comes_from": "clause"
+      }
+     }
+    ]
+   },
+   {
+    "purpose": "Priming within 500 ms in dose mode 2",
+    "clauses": [
+     "R1.1"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "sources": [
+       "R1.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R1.1",
+       "start_cmd"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "2",
+      "sources": [
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1"
+      ],
+      "within": {
+       "value": 500,
+       "unit": "ms",
+       "comes_from": "clause"
+      }
+     }
+    ]
+   },
+   {
+    "purpose": "Priming within 500 ms with the tank half full",
+    "clauses": [
+     "R1.1"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "sources": [
+       "R1.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R1.1",
+       "start_cmd"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "50",
+      "sources": [
+       "tank_level"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R1.1"
+      ],
+      "within": {
+       "value": 500,
+       "unit": "ms",
+       "comes_from": "clause"
+      }
+     }
+    ]
+   }
+  ],
+  "R1.2": [
+   {
+    "purpose": "Flow above 5 L/h for exactly 3 s enters Dosing",
+    "clauses": [
+     "R1.2"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "sources": [
+       "R1.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "8",
+      "for": {
+       "value": 3,
+       "unit": "s"
+      },
+      "sources": [
+       "R1.2",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "comes_from": "clause",
+      "sources": [
+       "R1.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Flow above 5 L/h for under 3 s stays Priming",
+    "clauses": [
+     "R1.2"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "sources": [
+       "R1.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "8",
+      "for": {
+       "value": 2,
+       "unit": "s"
+      },
+      "sources": [
+       "R1.2",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R1.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Flow exactly 5 L/h is not above threshold",
+    "clauses": [
+     "R1.2"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "sources": [
+       "R1.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "5",
+      "for": {
+       "value": 4,
+       "unit": "s"
+      },
+      "sources": [
+       "R1.2",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R1.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R1.3": [
+   {
+    "purpose": "No-flow timeout does not fire before 20 s",
+    "clauses": [
+     "R1.3"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "sources": [
+       "R1.3",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R1.3",
+       "start_cmd"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "4",
+      "for": {
+       "value": 19,
+       "unit": "s"
+      },
+      "sources": [
+       "R1.3",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R1.3"
+      ]
+     }
+    ]
+   }
+  ],
+  "R2.2": [
+   {
+    "purpose": "Mode 2 runs pump while Dosing",
+    "clauses": [
+     "R2.2"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R2.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "2",
+      "sources": [
+       "R2.2",
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R2.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Mode 4 upper bound runs pump while Dosing",
+    "clauses": [
+     "R2.2"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R2.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "4",
+      "sources": [
+       "R2.2",
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R2.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R2.1": [
+   {
+    "purpose": "Mode 1 keeps pump off even while Dosing",
+    "clauses": [
+     "R2.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R2.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "1",
+      "sources": [
+       "R2.1",
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R2.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Mode 5 keeps pump off even while Dosing",
+    "clauses": [
+     "R2.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R2.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "5",
+      "sources": [
+       "R2.1",
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R2.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Mode 6 enters Maintenance with pump off",
+    "clauses": [
+     "R2.1",
+     "R2.3"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R2.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "6",
+      "sources": [
+       "R2.1",
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Maintenance",
+      "comes_from": "clause",
+      "sources": [
+       "R2.1",
+       "R2.3"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R2.1",
+       "R2.3"
+      ]
+     }
+    ]
+   }
+  ],
+  "R3.1": [
+   {
+    "purpose": "Tank below 10 % closes valve and stops pump over refill and latches dry_run",
+    "clauses": [
+     "R3.1",
+     "R3.2",
+     "R3.3",
+     "R7.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R3.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R3.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "8",
+      "sources": [
+       "R3.1",
+       "tank_level"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.2",
+       "R3.3",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.2",
+       "R3.3",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "dry_run",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.2",
+       "R3.3",
+       "R7.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Tank exactly 10 % is not below 10 %",
+    "clauses": [
+     "R3.1",
+     "R3.3"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R3.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R3.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "10",
+      "sources": [
+       "R3.1",
+       "tank_level"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.3"
+      ]
+     },
+     {
+      "term": "inlet_valve_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.3"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "none",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.3"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Maintenance does not latch dry_run but still closes valve",
+    "clauses": [
+     "R3.1",
+     "R3.3"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Maintenance",
+      "sources": [
+       "R3.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "8",
+      "sources": [
+       "R3.1",
+       "tank_level"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "first_fault",
+      "value": "none",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.3"
+      ]
+     },
+     {
+      "term": "inlet_valve_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R3.1",
+       "R3.3"
+      ]
+     }
+    ]
+   }
+  ],
+  "R3.2": [
+   {
+    "purpose": "Refill request below 15 % opens valve without dry_run",
+    "clauses": [
+     "R3.2",
+     "R3.3"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R3.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R3.2",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "from": "20",
+      "value": "12",
+      "sources": [
+       "R3.2",
+       "tank_level"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R3.2",
+       "R3.3"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R3.2",
+       "R3.3"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "none",
+      "comes_from": "clause",
+      "sources": [
+       "R3.2",
+       "R3.3"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Tank just under the refill line opens the valve",
+    "clauses": [
+     "R3.2"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "tank_levl",
+      "value": "14",
+      "sources": [
+       "R3.2"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R3.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R4.1": [
+   {
+    "purpose": "Overpressure for 2 s gives Fault with overpressure latched and pump off",
+    "clauses": [
+     "R4.1",
+     "R7.1",
+     "R7.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R4.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R4.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "8.5",
+      "for": {
+       "value": 2,
+       "unit": "s"
+      },
+      "sources": [
+       "R4.1",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R4.1",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "overpressure",
+      "comes_from": "clause",
+      "sources": [
+       "R4.1",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R4.1",
+       "R7.1",
+       "R7.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Overpressure under 2 s does not trip",
+    "clauses": [
+     "R4.1"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R4.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "8.5",
+      "for": {
+       "value": 1,
+       "unit": "s"
+      },
+      "sources": [
+       "R4.1",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "comes_from": "clause",
+      "sources": [
+       "R4.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Pressure exactly 8 bar is not above threshold",
+    "clauses": [
+     "R4.1"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R4.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "8",
+      "for": {
+       "value": 3,
+       "unit": "s"
+      },
+      "sources": [
+       "R4.1",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "comes_from": "clause",
+      "sources": [
+       "R4.1"
+      ]
+     }
+    ]
+   }
+  ],
+  "R11.1": [
+   {
+    "purpose": "Pressure above 9 bar trips at once without the 2 s delay",
+    "clauses": [
+     "R11.1",
+     "R7.1"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R11.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "9.5",
+      "for": {
+       "value": 1,
+       "unit": "s"
+      },
+      "sources": [
+       "R11.1",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R11.1",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "overpressure",
+      "comes_from": "clause",
+      "sources": [
+       "R11.1",
+       "R7.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Pressure exactly 9 bar does not trip at once",
+    "clauses": [
+     "R11.1"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R11.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "9",
+      "for": {
+       "value": 1,
+       "unit": "s"
+      },
+      "sources": [
+       "R11.1",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "comes_from": "clause",
+      "sources": [
+       "R11.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Flow sensor failure in mode 3 faults and stops pump",
+    "clauses": [
+     "R11.1",
+     "R11.2",
+     "R7.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R11.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R11.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "flow_sensor_ok",
+      "value": "0",
+      "sources": [
+       "R11.1",
+       "flow_sensor_ok"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R11.1",
+       "R11.2",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R11.1",
+       "R11.2",
+       "R7.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Flow sensor recovery does not restart pump without reset",
+    "clauses": [
+     "R11.1",
+     "R11.2",
+     "R8.2"
+    ],
+    "method": "recovery",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R11.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R11.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "flow_sensor_ok",
+      "from": "1",
+      "value": "0",
+      "sources": [
+       "R11.1",
+       "flow_sensor_ok"
+      ]
+     },
+     {
+      "wait": {
+       "value": 2,
+       "unit": "s"
+      },
+      "sources": [
+       "R11.1"
+      ]
+     },
+     {
+      "term": "flow_sensor_ok",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R11.1",
+       "flow_sensor_ok"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R11.1",
+       "R11.2",
+       "R8.2"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R11.1",
+       "R11.2",
+       "R8.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R4.2": [
+   {
+    "purpose": "Flow deficit over 10 L/h for 5 s gives Fault and pump off",
+    "clauses": [
+     "R4.2",
+     "R7.1",
+     "R7.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R4.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R4.2",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "flow_setpoint",
+      "value": "60",
+      "sources": [
+       "R4.2",
+       "flow_setpoint"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "40",
+      "for": {
+       "value": 5,
+       "unit": "s"
+      },
+      "sources": [
+       "R4.2",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R4.2",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "no_flow",
+      "comes_from": "clause",
+      "sources": [
+       "R4.2",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R4.2",
+       "R7.1",
+       "R7.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Flow deficit for under 5 s does not trip",
+    "clauses": [
+     "R4.2"
+    ],
+    "method": "decision_table",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R4.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "flow_setpoint",
+      "value": "60",
+      "sources": [
+       "R4.2",
+       "flow_setpoint"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "40",
+      "for": {
+       "value": 4,
+       "unit": "s"
+      },
+      "sources": [
+       "R4.2",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "comes_from": "clause",
+      "sources": [
+       "R4.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Deficit of exactly 10 L/h does not trip",
+    "clauses": [
+     "R4.2"
+    ],
+    "method": "boundary",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R4.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "flow_setpoint",
+      "value": "60",
+      "sources": [
+       "R4.2",
+       "flow_setpoint"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "50",
+      "for": {
+       "value": 6,
+       "unit": "s"
+      },
+      "sources": [
+       "R4.2",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "comes_from": "clause",
+      "sources": [
+       "R4.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R5.1": [
+   {
+    "purpose": "Leak raises alarm then stops pump then closes valve in that order and faults",
+    "clauses": [
+     "R5.1",
+     "R11.1",
+     "R7.1",
+     "R7.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R5.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R5.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "50",
+      "sources": [
+       "R5.1",
+       "tank_level"
+      ]
+     },
+     {
+      "term": "leak_sensor",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R5.1",
+       "leak_sensor"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "leak_alarm",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R5.1",
+       "R11.1",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R5.1",
+       "R11.1",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "inlet_valve_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R5.1",
+       "R11.1",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R5.1",
+       "R11.1",
+       "R7.1",
+       "R7.2"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "leak",
+      "comes_from": "clause",
+      "sources": [
+       "R5.1",
+       "R11.1",
+       "R7.1",
+       "R7.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R5.2": [
+   {
+    "purpose": "Reset while leak still present keeps alarm and Fault",
+    "clauses": [
+     "R5.2",
+     "R8.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R5.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "leak_alarm",
+      "value": "1",
+      "sources": [
+       "R5.2",
+       "leak_alarm"
+      ]
+     },
+     {
+      "term": "leak_sensor",
+      "value": "1",
+      "sources": [
+       "R5.2",
+       "leak_sensor"
+      ]
+     },
+     {
+      "term": "fault_reset",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R5.2",
+       "fault_reset"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "leak_alarm",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R5.2",
+       "R8.2"
+      ]
+     },
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R5.2",
+       "R8.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Reset after leak clears alarm and first fault",
+    "clauses": [
+     "R5.2",
+     "R7.1"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R5.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "leak_alarm",
+      "value": "1",
+      "sources": [
+       "R5.2",
+       "leak_alarm"
+      ]
+     },
+     {
+      "term": "leak_sensor",
+      "value": "0",
+      "sources": [
+       "R5.2",
+       "leak_sensor"
+      ]
+     },
+     {
+      "term": "fault_reset",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R5.2",
+       "fault_reset"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "leak_alarm",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R5.2",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "none",
+      "comes_from": "clause",
+      "sources": [
+       "R5.2",
+       "R7.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Held reset level does not clear alarm when leak clears",
+    "clauses": [
+     "R5.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "leak_sensor",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R5.2",
+       "leak_sensor"
+      ]
+     },
+     {
+      "term": "fault_reset",
+      "value": "1",
+      "sources": [
+       "R5.2",
+       "fault_reset"
+      ]
+     },
+     {
+      "wait": {
+       "value": 5,
+       "unit": "s"
+      },
+      "sources": [
+       "R5.2"
+      ]
+     },
+     {
+      "term": "leak_sensor",
+      "from": "1",
+      "value": "0",
+      "sources": [
+       "R5.2",
+       "leak_sensor"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "leak_alarm",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R5.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R6.1": [
+   {
+    "purpose": "Run command falling edge closes valve after 30 s",
+    "clauses": [
+     "R6.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R6.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "50",
+      "sources": [
+       "R6.1",
+       "tank_level"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "from": "1",
+      "value": "0",
+      "sources": [
+       "R6.1",
+       "pump_run_cmd"
+      ]
+     },
+     {
+      "wait": {
+       "value": 30,
+       "unit": "s"
+      },
+      "sources": [
+       "R6.1"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R6.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Valve stays open before 30 s after run command fell",
+    "clauses": [
+     "R6.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R6.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "50",
+      "sources": [
+       "R6.1",
+       "tank_level"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "from": "1",
+      "value": "0",
+      "sources": [
+       "R6.1",
+       "pump_run_cmd"
+      ]
+     },
+     {
+      "wait": {
+       "value": 29,
+       "unit": "s"
+      },
+      "sources": [
+       "R6.1"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R6.1"
+      ]
+     }
+    ]
+   }
+  ],
+  "R6.2": [
+   {
+    "purpose": "Flushing returns to Standby after 30 s with pump off",
+    "clauses": [
+     "R6.2"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Flushing",
+      "sources": [
+       "R6.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "for": {
+       "value": 30,
+       "unit": "s"
+      },
+      "sources": [
+       "R6.2",
+       "pump_run_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "comes_from": "clause",
+      "sources": [
+       "R6.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Flushing stays before 30 s",
+    "clauses": [
+     "R6.2"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Flushing",
+      "sources": [
+       "R6.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "for": {
+       "value": 29,
+       "unit": "s"
+      },
+      "sources": [
+       "R6.2",
+       "pump_run_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Flushing",
+      "comes_from": "clause",
+      "sources": [
+       "R6.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R6.3": [
+   {
+    "purpose": "Leak during Flushing faults and latches leak",
+    "clauses": [
+     "R6.3",
+     "R5.1",
+     "R7.1"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Flushing",
+      "sources": [
+       "R6.3",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "leak_sensor",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R6.3",
+       "leak_sensor"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R6.3",
+       "R5.1",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "leak_alarm",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R6.3",
+       "R5.1",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "leak",
+      "comes_from": "clause",
+      "sources": [
+       "R6.3",
+       "R5.1",
+       "R7.1"
+      ]
+     }
+    ]
+   }
+  ],
+  "R10.1": [
+   {
+    "purpose": "Full stop sequence from Dosing through Flushing to Standby",
+    "clauses": [
+     "R10.1",
+     "R6.1",
+     "R6.2"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R10.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R10.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "50",
+      "sources": [
+       "R10.1",
+       "tank_level"
+      ]
+     },
+     {
+      "term": "stop_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R10.1",
+       "stop_cmd"
+      ]
+     },
+     {
+      "wait": {
+       "value": 30,
+       "unit": "s"
+      },
+      "sources": [
+       "R10.1"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R10.1",
+       "R6.1",
+       "R6.2"
+      ]
+     },
+     {
+      "term": "inlet_valve_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R10.1",
+       "R6.1",
+       "R6.2"
+      ]
+     },
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "comes_from": "clause",
+      "sources": [
+       "R10.1",
+       "R6.1",
+       "R6.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Stop with low tank opens valve and stops pump within 200 ms",
+    "clauses": [
+     "R10.1",
+     "R12.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R10.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R10.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "18",
+      "sources": [
+       "R10.1",
+       "tank_level"
+      ]
+     },
+     {
+      "term": "stop_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R10.1",
+       "stop_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R10.1",
+       "R12.1"
+      ],
+      "within": {
+       "value": 200,
+       "unit": "ms",
+       "comes_from": "clause"
+      }
+     },
+     {
+      "term": "inlet_valve_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R10.1",
+       "R12.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Stop with tank below 10 % keeps valve closed",
+    "clauses": [
+     "R10.1",
+     "R3.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R10.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R10.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "8",
+      "sources": [
+       "R10.1",
+       "tank_level"
+      ]
+     },
+     {
+      "term": "stop_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R10.1",
+       "stop_cmd"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R10.1",
+       "R3.1"
+      ]
+     },
+     {
+      "term": "inlet_valve_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R10.1",
+       "R3.1"
+      ]
+     }
+    ]
+   }
+  ],
+  "R7.1": [
+   {
+    "purpose": "First fault stays latched when a second fault follows",
+    "clauses": [
+     "R7.1",
+     "R4.1",
+     "R11.1"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Dosing",
+      "sources": [
+       "R7.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R7.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "8.5",
+      "for": {
+       "value": 2,
+       "unit": "s"
+      },
+      "sources": [
+       "R7.1",
+       "line_pressure"
+      ]
+     },
+     {
+      "term": "leak_sensor",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R7.1",
+       "leak_sensor"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "first_fault",
+      "value": "overpressure",
+      "comes_from": "clause",
+      "sources": [
+       "R7.1",
+       "R4.1",
+       "R11.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Reset edge clears first fault and returns to Standby",
+    "clauses": [
+     "R7.1",
+     "R8.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R7.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "overpressure",
+      "sources": [
+       "R7.1",
+       "first_fault"
+      ]
+     },
+     {
+      "term": "leak_alarm",
+      "value": "0",
+      "sources": [
+       "R7.1",
+       "leak_alarm"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "5",
+      "sources": [
+       "R7.1",
+       "line_pressure"
+      ]
+     },
+     {
+      "term": "fault_reset",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R7.1",
+       "fault_reset"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "first_fault",
+      "value": "none",
+      "comes_from": "clause",
+      "sources": [
+       "R7.1",
+       "R8.2"
+      ]
+     },
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "comes_from": "clause",
+      "sources": [
+       "R7.1",
+       "R8.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Held reset level neither clears first fault nor leaves Fault",
+    "clauses": [
+     "R7.1",
+     "R8.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R7.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "overpressure",
+      "sources": [
+       "R7.1",
+       "first_fault"
+      ]
+     },
+     {
+      "term": "leak_alarm",
+      "value": "0",
+      "sources": [
+       "R7.1",
+       "leak_alarm"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "5",
+      "sources": [
+       "R7.1",
+       "line_pressure"
+      ]
+     },
+     {
+      "term": "fault_reset",
+      "value": "1",
+      "sources": [
+       "R7.1",
+       "fault_reset"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "first_fault",
+      "value": "overpressure",
+      "comes_from": "clause",
+      "sources": [
+       "R7.1",
+       "R8.2"
+      ]
+     },
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R7.1",
+       "R8.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R7.2": [
+   {
+    "purpose": "Pump off in Fault for a running mode",
+    "clauses": [
+     "R7.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R7.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "4",
+      "sources": [
+       "R7.2",
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R7.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Mode 6 in Fault goes to Maintenance with pump still off",
+    "clauses": [
+     "R7.2",
+     "R2.1",
+     "R2.3"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R7.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "6",
+      "sources": [
+       "R7.2",
+       "dose_mode"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Maintenance",
+      "comes_from": "clause",
+      "sources": [
+       "R7.2",
+       "R2.1",
+       "R2.3"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R7.2",
+       "R2.1",
+       "R2.3"
+      ]
+     }
+    ]
+   }
+  ],
+  "R8.1": [
+   {
+    "purpose": "Start and good flow in Fault never reach Dosing",
+    "clauses": [
+     "R8.1",
+     "R1.1",
+     "R1.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R8.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "dose_mode",
+      "value": "3",
+      "sources": [
+       "R8.1",
+       "dose_mode"
+      ]
+     },
+     {
+      "term": "start_cmd",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R8.1",
+       "start_cmd"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "8",
+      "for": {
+       "value": 4,
+       "unit": "s"
+      },
+      "sources": [
+       "R8.1",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R8.1",
+       "R1.1",
+       "R1.2"
+      ]
+     },
+     {
+      "term": "pump_run_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R8.1",
+       "R1.1",
+       "R1.2"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Reset from Fault with good flow goes to Standby not Dosing",
+    "clauses": [
+     "R8.1",
+     "R8.2"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "sources": [
+       "R8.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "leak_alarm",
+      "value": "0",
+      "sources": [
+       "R8.1",
+       "leak_alarm"
+      ]
+     },
+     {
+      "term": "fault_reset",
+      "from": "0",
+      "value": "1",
+      "sources": [
+       "R8.1",
+       "fault_reset"
+      ]
+     },
+     {
+      "term": "flow_rate",
+      "value": "8",
+      "for": {
+       "value": 4,
+       "unit": "s"
+      },
+      "sources": [
+       "R8.1",
+       "flow_rate"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "pump_state",
+      "value": "Standby",
+      "comes_from": "clause",
+      "sources": [
+       "R8.1",
+       "R8.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R9.1": [
+   {
+    "purpose": "Overpressure in Priming closes valve and faults",
+    "clauses": [
+     "R9.1",
+     "R4.1",
+     "R7.1"
+    ],
+    "method": "fault_injection",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "sources": [
+       "R9.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "8.5",
+      "for": {
+       "value": 2,
+       "unit": "s"
+      },
+      "sources": [
+       "R9.1",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "0",
+      "comes_from": "clause",
+      "sources": [
+       "R9.1",
+       "R4.1",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "pump_state",
+      "value": "Fault",
+      "comes_from": "clause",
+      "sources": [
+       "R9.1",
+       "R4.1",
+       "R7.1"
+      ]
+     },
+     {
+      "term": "first_fault",
+      "value": "overpressure",
+      "comes_from": "clause",
+      "sources": [
+       "R9.1",
+       "R4.1",
+       "R7.1"
+      ]
+     }
+    ]
+   },
+   {
+    "purpose": "Short overpressure in Priming leaves valve open",
+    "clauses": [
+     "R9.1"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "sources": [
+       "R9.1",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "8.5",
+      "for": {
+       "value": 1,
+       "unit": "s"
+      },
+      "sources": [
+       "R9.1",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R9.1"
+      ]
+     },
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "comes_from": "clause",
+      "sources": [
+       "R9.1"
+      ]
+     }
+    ]
+   }
+  ],
+  "R9.2": [
+   {
+    "purpose": "Valve reopens when Priming overpressure clears",
+    "clauses": [
+     "R9.2"
+    ],
+    "method": "state_transition",
+    "steps": [
+     {
+      "term": "pump_state",
+      "value": "Priming",
+      "sources": [
+       "R9.2",
+       "pump_state"
+      ]
+     },
+     {
+      "term": "tank_level",
+      "value": "50",
+      "sources": [
+       "R9.2",
+       "tank_level"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "8.5",
+      "for": {
+       "value": 2,
+       "unit": "s"
+      },
+      "sources": [
+       "R9.2",
+       "line_pressure"
+      ]
+     },
+     {
+      "term": "line_pressure",
+      "value": "6",
+      "sources": [
+       "R9.2",
+       "line_pressure"
+      ]
+     }
+    ],
+    "expected": [
+     {
+      "term": "inlet_valve_cmd",
+      "value": "1",
+      "comes_from": "clause",
+      "sources": [
+       "R9.2"
+      ]
+     }
+    ]
+   }
+  ],
+  "R12.1": [
+   "the stop button is pressed and the pump stops quickly"
+  ]
+ }
+}

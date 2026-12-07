@@ -10,34 +10,124 @@ import { Drawer } from "./ui/Drawer.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { sentBackLine } from "./relationModel.js";
-import { KIND_WORD, OP_WORD, actionPayload, actionRow, emptyActionForm, emptyCondition, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
+import { AGG_FNS, AGG_OPS, KIND_WORD, OP_WORD, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
+import { CHANNELS, channelText } from "./noticeModel.js";
+
+/** The notice conditions as rows: a property of the row compared as in the action's own conditions, or an aggregate over one relation (count, sum, average,
+ * smallest or largest of a column at the other end) compared with a number. All must hold. */
+function NoticeConditions({ rows, props, relations, onChange }) {
+  const set = (i, next) => onChange(rows.map((c, j) => (j === i ? { ...c, ...next } : c)));
+  return (
+    <>
+      {rows.map((c, i) => {
+        const n = i + 1;
+        const remove = <button className="plain" onClick={() => onChange(rows.filter((_, j) => j !== i))}>{t("actions.notice.remove")}</button>;
+        if (c.kind === "aggregate") {
+          const rel = relations.find((r) => r.relation === c.relation);
+          return (
+            <div className="inline wide" style={{ flexWrap: "wrap" }} key={i}>
+              <Select label={t("actions.notice.aggRelation", { n })} value={c.relation} onChange={(relation) => set(i, { relation, column: "" })}>
+                <option value="">{t("actions.notice.pickRelation")}</option>
+                {relations.map((r) => <option key={r.relation} value={r.relation}>{r.name} → {r.other_name}</option>)}
+              </Select>
+              <Select label={t("actions.notice.aggFn", { n })} value={c.fn} onChange={(fn) => set(i, { fn, column: fn === "count" ? "" : c.column })}>
+                {AGG_FNS.map((fn) => <option key={fn} value={fn}>{t(`actions.notice.fn.${fn}`)}</option>)}
+              </Select>
+              {c.fn !== "count" && (
+                <Select label={t("actions.notice.aggColumn", { n })} value={c.column} onChange={(column) => set(i, { column })}>
+                  <option value="">{t("actions.notice.pickColumn")}</option>
+                  {(rel?.columns ?? []).map((col) => <option key={col.column} value={col.column}>{col.name}</option>)}
+                </Select>
+              )}
+              <Select label={t("actions.notice.condOp", { n })} value={c.op} onChange={(op) => set(i, { op })}>
+                {AGG_OPS.map((op) => <option key={op} value={op}>{OP_WORD[op]}</option>)}
+              </Select>
+              <input type="text" inputMode="decimal" aria-label={t("actions.notice.condValue", { n })} value={c.value} maxLength={30} onChange={(e) => set(i, { value: e.target.value })} />
+              {remove}
+            </div>
+          );
+        }
+        const prop = props.find((p) => p.column === c.column);
+        return (
+          <div className="inline wide" style={{ flexWrap: "wrap" }} key={i}>
+            <Select label={t("actions.notice.condProp", { n })} value={c.column} onChange={(column) => set(i, { column, op: "eq", value: "" })}>
+              <option value="">{t("actions.new.pickProp")}</option>
+              {props.map((p) => <option key={p.column} value={p.column}>{p.name}</option>)}
+            </Select>
+            <Select label={t("actions.notice.condOp", { n })} value={c.op} onChange={(op) => set(i, { op, value: "" })}>
+              {opsFor(prop).map((op) => <option key={op} value={op}>{OP_WORD[op]}</option>)}
+            </Select>
+            {!["empty", "not_empty"].includes(c.op) && (prop?.values && ["eq", "ne"].includes(c.op) ? (
+              <Select label={t("actions.notice.condValue", { n })} value={c.value} onChange={(value) => set(i, { value })}>
+                <option value="">{t("actions.new.pickMeaning")}</option>
+                {prop.values.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
+              </Select>
+            ) : (
+              <input type="text" aria-label={t("actions.notice.condValue", { n })} value={c.value} maxLength={c.op === "in" ? 400 : 100}
+                placeholder={c.op === "in" ? t("actions.new.commas") : ""} onChange={(e) => set(i, { value: e.target.value })} />
+            ))}
+            {remove}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** The notice runs of an action, newest first: when, which submission, and how it came out (whom it reached or skipped). */
+function NoticeRuns({ runs }) {
+  if (!runs.length) return <p className="muted small">{t("actions.notice.noRuns")}</p>;
+  return (
+    <details className="trace">
+      <summary>{t("actions.notice.runs", { count: runs.length })}</summary>
+      <div className="table-wrap">
+        <table className="log">
+          <thead><tr><th>{t("actions.notice.colAt")}</th><th>{t("actions.notice.colRecord")}</th><th>{t("actions.notice.colOutcome")}</th></tr></thead>
+          <tbody>{runs.map((r) => <tr key={r.id}><td className="keep">{timeText(r.at)}</td><td className="keep">{r.record != null ? `#${r.record}` : ""}</td><td>{noticeRunText(r)}</td></tr>)}</tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
 
 /** Who the action tells when a change is approved: named people (kept as they are: an admin names them), people by an attribute equal to a column of the row, or
- * people by an attribute equal to a column of the object the row points to through a relation. Saved at once; not part of what is confirmed. */
-function Notify({ name, type, notify, mayBuild, onSaved }) {
+ * people by an attribute equal to a column of the object the row points to through a relation; how (in the app, by e-mail or both) and only when which conditions
+ * hold. Recipients are saved at once; the channel and the conditions with their own button. Every save sends all four parts. Not part of what is confirmed. */
+function Notify({ name, type, notify, options, mayBuild, onSaved }) {
   const [relations] = useLoad(getRelations, []);
   const [f, setF] = useState({ kind: "attr", column: "", relation: "", attr: "" });
+  const [settings, setSettings] = useState(() => noticeForm(notify));
   const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
   const mine = (relations.data ?? []).filter((r) => (r.from === type.id) !== (r.to === type.id));
-  const save = async (recipients) => {
+  const condProps = options?.condition_properties ?? options?.properties ?? type.properties;
+  const send = async (payload, after) => {
     setError("");
+    setSaved(false);
     try {
-      await setActionNotify(name, recipients);
-      setF({ kind: f.kind, column: "", relation: "", attr: "" });
+      await setActionNotify(payload.action, payload.recipients, payload.channel, payload.conditions);
+      after?.();
       onSaved();
     } catch (e) {
       setError(e.message);
     }
   };
+  // a recipient change keeps the saved channel and conditions as the service sent them
+  const saveRecipients = (recipients) => send({ action: name, recipients, channel: notify.channel ?? "in_app", conditions: notify.conditions ?? [] }, () => setF({ kind: f.kind, column: "", relation: "", attr: "" }));
+  const problem = noticeProblem(settings);
   const fresh = notifyRecipient(f);
+  const lines = notify.condition_lines ?? [];
+  const wantsEmail = settings.channel !== "in_app" || (notify.channel ?? "in_app") !== "in_app";
   return (
     <div className="trace">
-      {mayBuild && notify.recipients.length > 0 && (
+      <p className="small">{t("actions.notice.channel")}: {channelText(notify.channel ?? "in_app")}{lines.length > 0 ? ` · ${t("actions.notice.when", { lines: lines.join(t("types.semi")) })}` : ""}</p>
+      {notify.conditions_hidden && <p className="muted small">{t("actions.notice.conditionsHidden")}</p>}
+      {mayBuild && !notify.conditions_hidden && notify.recipients.length > 0 && (
         <ul className="checks">
-          {notify.recipients.map((r, i) => <li key={i} className="small">{notify.lines[i]} <button className="plain" onClick={() => save(notify.recipients.filter((_, j) => j !== i))}>{t("actions.notify.remove")}</button></li>)}
+          {notify.recipients.map((r, i) => <li key={i} className="small">{notify.lines[i]} <button className="plain" onClick={() => saveRecipients(notify.recipients.filter((_, j) => j !== i))}>{t("actions.notify.remove")}</button></li>)}
         </ul>
       )}
-      {mayBuild && notify.recipients.length < 5 && (
+      {mayBuild && !notify.conditions_hidden && notify.recipients.length < 5 && (
         <div className="inline wide" style={{ flexWrap: "wrap" }}>
           <Select label={t("actions.notify.who", { name })} value={f.kind} onChange={(kind) => setF({ ...f, kind })}>
             <option value="attr">{t("actions.notify.attr")}</option>
@@ -59,16 +149,47 @@ function Notify({ name, type, notify, mayBuild, onSaved }) {
           )}
           <span>{t("actions.notify.equals")}</span>
           <input type="text" aria-label={t("actions.notify.attrName", { name })} placeholder={t("actions.notify.attrPlaceholder")} maxLength={20} value={f.attr} onChange={(e) => setF({ ...f, attr: e.target.value })} />
-          <button className="secondary" disabled={!fresh} onClick={() => save([...notify.recipients, fresh])}>{t("actions.notify.add")}</button>
+          <button className="secondary" disabled={!fresh} onClick={() => saveRecipients([...notify.recipients, fresh])}>{t("actions.notify.add")}</button>
         </div>
       )}
+      {mayBuild && !notify.conditions_hidden && (
+        <>
+          <div className="field">
+            <span className="caption">{t("actions.notice.channel")}</span>
+            <Select label={t("actions.notice.channelAria", { name })} value={settings.channel} onChange={(channel) => setSettings({ ...settings, channel })}>
+              {CHANNELS.map((c) => <option key={c} value={c}>{channelText(c)}</option>)}
+            </Select>
+            {settings.channel !== "in_app" && <span className="muted small">{t("actions.notice.emailWho")}</span>}
+          </div>
+          <div className="field">
+            <span className="caption">{t("actions.notice.conditions")}</span>
+            {!settings.conditions.length && <span className="muted small">{t("actions.notice.conditionsNone")}</span>}
+            <NoticeConditions rows={settings.conditions} props={condProps} relations={notify.aggregate_relations ?? []} onChange={(conditions) => setSettings({ ...settings, conditions })} />
+            {settings.conditions.length < 5 && (
+              <div className="inline">
+                <button className="plain" onClick={() => setSettings({ ...settings, conditions: [...settings.conditions, emptyNoticeCondition("column")] })}>{t("actions.notice.addColumn")}</button>
+                {(notify.aggregate_relations ?? []).length > 0
+                  ? <button className="plain" onClick={() => setSettings({ ...settings, conditions: [...settings.conditions, emptyNoticeCondition("aggregate")] })}>{t("actions.notice.addAggregate")}</button>
+                  : <span className="muted small">{t("actions.notice.noRelations")}</span>}
+              </div>
+            )}
+          </div>
+          <div className="inline">
+            <button className="secondary" disabled={!!problem} onClick={() => send(noticePayload(name, notify, settings), () => setSaved(true))}>{t("actions.notice.save")}</button>
+            {problem && <span className="muted small">{problem}</span>}
+            {saved && <span className="ok small" role="status">{t("actions.notice.saved")}</span>}
+          </div>
+        </>
+      )}
+      {wantsEmail && notify.email_ready === false && <p className="warn small">{t("actions.notice.emailNotReady")}</p>}
       {error && <p className="error">{error}</p>}
+      {!notify.conditions_hidden && <NoticeRuns runs={notify.runs ?? []} />}
     </div>
   );
 }
 
 /** The records of one action, with Withdraw and Undo, the notification setting (folded: most never touch it) and the log (folded). */
-function Records({ name, type, mayBuild, detail, onChanged }) {
+function Records({ name, type, options, mayBuild, detail, onChanged }) {
   const [error, setError] = useState("");
   const { records, log, notify } = detail;
   const act = (call) => async (id) => {
@@ -111,7 +232,7 @@ function Records({ name, type, mayBuild, detail, onChanged }) {
       {notify && type && (
         <details className="trace">
           <summary>{t("actions.drawer.notify", { who: notify.lines.length ? notify.lines.join(t("types.semi")) : t("actions.drawer.notifyNobody") })}</summary>
-          <Notify name={name} type={type} notify={notify} mayBuild={mayBuild} onSaved={onChanged} />
+          <Notify name={name} type={type} notify={notify} options={options} mayBuild={mayBuild} onSaved={onChanged} />
         </details>
       )}
       {log.length > 0 && (
@@ -134,7 +255,7 @@ function Records({ name, type, mayBuild, detail, onChanged }) {
 }
 
 /** What one action is, who stands behind it and what has been done with it: the drawer a row opens. */
-function ActionDrawer({ action, detail, type, mayBuild, onChanged, onRun, onClose }) {
+function ActionDrawer({ action, detail, type, options, mayBuild, onChanged, onRun, onClose }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const confirm = async () => {
@@ -170,7 +291,7 @@ function ActionDrawer({ action, detail, type, mayBuild, onChanged, onRun, onClos
       {action.state === "needs_look" && action.reason && <div className="reason"><strong>{t("types.page.whyLook")}</strong><p>{action.reason}</p></div>}
       {action.submitters?.length > 0 && <p className="muted small">{t("actions.drawer.submitters", { names: joinList(action.submitters.map((p) => p.name)) })}</p>}
       {error && <p className="error">{error}</p>}
-      {detail ? <Records name={action.id} type={type} mayBuild={mayBuild} detail={detail} onChanged={onChanged} /> : <p className="muted">{t("common.loading")}</p>}
+      {detail ? <Records name={action.id} type={type} options={options} mayBuild={mayBuild} detail={detail} onChanged={onChanged} /> : <p className="muted">{t("common.loading")}</p>}
     </Drawer>
   );
 }
@@ -354,7 +475,7 @@ export function TypeActions({ type, mayBuild, onCount }) {
           </table>
         </div>
       )}
-      {opened && <ActionDrawer key={opened.id} action={opened} detail={details[opened.id]} type={type} mayBuild={mayBuild} onChanged={reload} onRun={(a) => { setOpen(null); setRunning(a); }} onClose={() => setOpen(null)} />}
+      {opened && <ActionDrawer key={opened.id} action={opened} detail={details[opened.id]} type={type} options={form} mayBuild={mayBuild} onChanged={reload} onRun={(a) => { setOpen(null); setRunning(a); }} onClose={() => setOpen(null)} />}
       {running && (
         <Drawer open title={t("actions.tab.runTitle", { name: running.name, object: t("actions.tab.newObject", { type: running.type_name }) })} onClose={() => { setRunning(null); reload(); }} width={520}>
           <RunAction action={running} objectText={t("actions.tab.newObject", { type: running.type_name })} onDone={reload} onCancel={() => { setRunning(null); reload(); }} />

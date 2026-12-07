@@ -197,7 +197,7 @@ def columns_read(conn, element_id: str, content: dict | None = None) -> set[tupl
             out |= columns_read(conn, f'derived:{content["type"]}:{d["property"]}')
         return out
     if kind == 'relation':
-        return {(t(content['from']), content['from_column']), (t(content['to']), content['to_column'])}
+        return {(t(content[e]), c) for e in ('from', 'to') for c in (content[f'{e}_column'] if isinstance(content[f'{e}_column'], list) else [content[f'{e}_column']])}
     if kind == 'objaction':
         from ontology_poc_generator.object_actions import conditions_of, kind_of
         written = list(content['properties'])

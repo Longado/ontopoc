@@ -31,6 +31,8 @@ test("an origin becomes a label and, where there is a page, a link", () => {
   assert.deepEqual(originLink("pipeline:工单关联订单@run3"), { kind: "pipeline", label: "管道 工单关联订单（第 3 次运行）", href: "#/pipelines/%E5%B7%A5%E5%8D%95%E5%85%B3%E8%81%94%E8%AE%A2%E5%8D%95" });
   assert.deepEqual(originLink("pipeline"), { kind: "pipeline", label: "管道（你没有权限看）", href: null });
   assert.equal(originLink("something").kind, "other");
+  assert.deepEqual(originLink("case_drafter:case_drafter.v1:deepseek/deepseek-v4.1-flash"),
+                   { kind: "drafted", label: "AI 起草的用例（deepseek/deepseek-v4.1-flash，case_drafter.v1），级别：草稿", href: "#/cases" });
 });
 
 test("readers link to their page: pipelines by name, types by the id found from their name", () => {

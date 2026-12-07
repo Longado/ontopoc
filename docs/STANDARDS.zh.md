@@ -27,6 +27,7 @@ OntoPoc 的团队应用用自己的模型记团队的定义：带主键的对象
 | 代码含义 | 每个代码列一个 `skos:ConceptScheme`，每个有含义的代码一个 `skos:Concept`（`skos:notation` 是代码，`skos:prefLabel` 是含义）。属性用 `op:codeList` 指向它的概念体系。数据里的值仍是普通的值，不把代码变成概念 | 关于概念体系和其中概念的断言（`skos:prefLabel` 是注释）；不是关于属性取值的公理 | `sh:in ( … )`：有含义的那些代码 |
 | 值规则（随类型一起确认） | — | — | 每条规则一个属性形状，规则的那句话写在 `sh:message` 里。不能为空：`sh:minCount 1`。大于、至少、小于、最多：`sh:minExclusive`、`sh:minInclusive`、`sh:maxExclusive`、`sh:maxInclusive`；在两数之间：两端都含。一个日期不早于另一个：写在较早那一列上的 `sh:lessThanOrEquals`，两列上都再加 `sh:datatype xsd:dateTime` 和要求写成 `YYYY-MM-DDThh:mm:ss` 的 `sh:pattern`。只报告：`sh:severity sh:Warning`。是写了含义的代码之一：就是上面代码表的 `sh:in`，不另写 |
 | 关系 | `owl:ObjectProperty`，`rdfs:domain` 和 `rdfs:range` 是两头的类型。多对一：`owl:FunctionalProperty`。一对多：`owl:InverseFunctionalProperty`。一对一：两个都有。连接两边的那一对列写在 `op:definitionText` 里 | 公理；那一对列是注释 | 在起点类型上：`sh:class` 另一头的类型，多对一和一对一再加 `sh:maxCount 1`。一对多和一对一，在终点类型上：`sh:inversePath` 这个关系，`sh:maxCount 1` |
+| 多对多关系，以及按几对列连接的关系 | 多对多：`owl:ObjectProperty`，带 `rdfs:domain` 和 `rdfs:range`，既不是 functional 也不是 inverse-functional。一条 `rdfs:comment` 写明它按什么连接：链接表和它的两列，或共有的键的那几列。按几对列连接的关系（site + slot）保留上面按基数写的公理，连接的列写在 `rdfs:comment` 里：OWL 和核心 SHACL 都没有公理能说一个关系按哪些列连接 | 属性本身是公理；链接表和那几列是注释 | 多对多：在起点类型上 `sh:class` 另一头的类型，两边都不写 `sh:minCount` 或 `sh:maxCount`。按几对列连接：同上面的基数 |
 | 视图（取哪些行） | `owl:Class`，`rdfs:subClassOf` 所属类型，带 `op:definitionText`（OntoPoc 确认的那句话）和一句说明：这段话不是 OWL 公理 | “是子类”是公理；哪些行属于它只是文字 | — |
 | 派生属性 | `owl:DatatypeProperty`，`rdfs:domain` 所属类型，`rdfs:range` 输出类型，带 `op:definitionText`（算式或统计的文字）和同样的说明 | 属性有声明；算法只是文字 | — |
 | 谁确认、什么时候、在哪版数据上 | `op:definitionId`（CSV 里的编号）、`op:confirmedBy`、`op:confirmedAt`（`xsd:dateTime`）、`op:confirmedOnData`（例如 `订单 v1`） | 注释 | — |
@@ -63,7 +64,7 @@ OWL 2 有一张固定的数据类型表（“datatype map”），OWL 2 DL 本�
 
 OWL 按开放世界读文件：没写的是“不知道”，不是“不成立”。OntoPoc 会拒绝的地方，OWL 往往会推出新的结论：
 
-- **主键重复。** OWL 2 说主键的意思是每个有名字的实例“由”这些值“唯一确定”，主键值相同的两个有名字的个体就是同一个个体。OntoPoc 会拒绝重复的主键。检查数据用 `shapes.ttl`。
+- **主键重复。** OWL 2 说主键的意思是每个有名字的实例“由”这些值“唯一确定”，主键值相同的两个有名字的个体就是同一个个体。OntoPoc 会拒绝重复的主键。检查数据用 `shapes.ttl`。Python 用户请注意：推理机 owlrl 7.6.2 会把 `owl:hasKey` 只有一列的类型的所有对象合并成一个（上游 issue #89），所以不要拿它在这些文件和数据上推理。
 - **多对一的关系连了两个。** 函数属性有两个值，OWL 推出的是这两个值是同一个个体，而不是数据错了。
 - **连到一个不认识的东西。** 有了 `rdfs:range`，读的人可以推出关系指向的东西就是另一头类型的对象。
 
