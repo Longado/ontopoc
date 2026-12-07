@@ -241,3 +241,55 @@ export function actionState(card, plan = {}) {
   const closed = frozen === "superseded" || frozen === "discarded";
   return { apply: { enabled: !reason && card.canApply, reason: reason || (card.canApply ? "" : card.blocked) }, revise: !closed, discard: !frozen };
 }
+
+// A question in steps (writes: "steps"): the page's thread is a conversation the service keeps the last turns of, per person, so a follow-up is read
+// against them. The id is kept in session storage with the thread, and a new thread gets a new one.
+const conversationKey = (user) => `assistant-conversation:${user}`;
+const freshId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+export function newConversation(storage, user) {
+  const id = freshId();
+  try {
+    storage.setItem(conversationKey(user), id);
+  } catch {
+    // storage unavailable: the id lives as long as this call's caller keeps it
+  }
+  return id;
+}
+export function conversationId(storage, user) {
+  try {
+    const kept = storage.getItem(conversationKey(user));
+    if (kept && /^[A-Za-z0-9_-]{8,64}$/.test(kept)) return kept;
+  } catch {
+    // fall through to a new one
+  }
+  return newConversation(storage, user);
+}
+/** What an Ask sends: one query as before, or a plan in steps with the conversation it belongs to. */
+export const askPayload = (question, { steps = false, conversation } = {}) => (steps ? { question, writes: "steps", conversation } : { question });
+
+/** The steps of an answer in steps, as the page lists them: each step's query and count, failed and unrun ones too, who confirmed what it stood on, and
+ * `source` on the step a number of the answer comes from. [] for an answer of one query. */
+export function traceView(record) {
+  const trace = Array.isArray(record?.trace) ? record.trace : [];
+  const sources = new Set((record?.numbers ?? []).map((n) => n.step));
+  return trace.map((s) => ({
+    step: s.step,
+    purpose: s.purpose ?? "",
+    status: s.status,
+    ran: s.status !== "not_run",
+    failed: !["answered", "no_data"].includes(s.status),
+    query: s.query_text ?? s.written ?? "",
+    count: Number.isInteger(s.count) ? s.count : null,
+    reason: s.reason ?? "",
+    confirmers: [...new Set((s.definitions ?? []).map((d) => d.confirmed_by).filter(Boolean))].join(", "),
+    datasets: Object.entries(s.datasets ?? {}).map(([name, version]) => `${name} v${version}`),
+    ms: Number.isInteger(s.ms) ? s.ms : null,
+    anchors: (s.anchors ?? []).filter((a) => a.mark !== "exact"),
+    source: sources.has(s.step),
+  }));
+}
+/** The step and query a number of the answer came from, or null. */
+export function numberSource(record, value) {
+  const found = (record?.numbers ?? []).find((n) => n.value === value);
+  return found ? { step: found.step, query_text: found.query_text } : null;
+}

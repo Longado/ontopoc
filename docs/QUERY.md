@@ -173,6 +173,16 @@ A board widget can be an OntoPoc Query (choose the kind "Ontology query"), that 
 - The answer also carries `writes: "query"` and `written`; `query_text` is the canonical form.
 - Which of the two forms goes wrong less often is measured with `scripts/real_model_check.py --writes both --repeat 3`: the same questions, asked in each form in turn, counted separately.
 
+## A question in steps
+
+`POST /api/workspace/ask {question, writes: "steps", conversation?}` has the model write a plan of at most 3 OntoPoc Queries in one call (prompt `workspace_query_text.v2`, `src/ontology_poc_generator/ask_steps.py`). Code runs them in order; the model sees nothing between steps.
+
+- A later step uses an earlier step's objects only as a list condition: `WHERE p IN (STEP 1)`. `p` can be any node in `FROM`, so the condition crosses confirmed relations, many-to-many included: `SELECT count(c) FROM (c:customer)<-[:order_customer]-(o:order)-[:order_product]->(p:product) WHERE p IN (STEP 1)` counts the customers with an order of a product step 1 found. A step's objects are those a `SELECT LIST` lists, or those a `count(x)` with no `GROUP BY` counts; a sum, a share or a grouping gives numbers, and a later step cannot use them.
+- Every step is checked before any runs. A step that names a definition that is not confirmed refuses the whole answer, naming the step; a 4th step is refused and nothing runs. A plan that cannot be read gets one more call with the reason, and no more (at most 2 model calls; a question counts once in the hourly allowance).
+- Before a step runs, each value its `WHERE` writes is looked up among the stored values of its column, in the rows the asker may read: `exact`, `partial` or `absent`. An absent value stops the plan, "not in the data", with the closest values the asker may read. A step in the middle that finds nothing stops it too. Neither is passed on as 0.
+- Each step runs with the asker's row rules and hidden columns. The answer is the last step's, with `trace` (each step: the query code compiled as `query_text`, the model's `written` text and `purpose`, `status`, `count`, the definitions it stood on and who confirmed them, `datasets`, `limited_by_rule`, `anchors`, `ms`; steps that failed or did not run are there too) and `numbers` (each number of the answer with its step and query). The trace keeps counts, not the rows a step found. A list at the end of a plan is not worked out again when the answer is reopened (`rows_not_kept`).
+- `conversation` (the page's thread id) carries this person's last 3 kept turns in it into the call as `earlier`: each question, its plan, how many each step found and the answer's numbers. Never a row. Another person's turns, and other conversations, are not read.
+
 ## Compared with other approaches
 
 - **Cypher / ISO GQL / SQL:2023's `GRAPH_TABLE … MATCH`**: the path form `(a:类型)-[:关系]->(b)` comes from here; it is not a syntax we invented.

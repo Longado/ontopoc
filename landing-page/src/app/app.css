@@ -400,6 +400,9 @@ dl.defs dd { margin: 0; }
 details.trace { margin: 8px 0; }
 details.trace ol { margin: 8px 0 0; padding-left: 20px; }
 details.trace li { padding: 2px 0; }
+details.steps-trace li.source { background: var(--accent-soft, rgba(37, 99, 235, 0.08)); border-left: 3px solid var(--accent, #2563eb); padding-left: 6px; }   /* the step a number of the answer comes from */
+details.steps-trace pre.query-text { margin: 4px 0; }
+.steps-toggle { display: inline-flex; align-items: center; gap: 4px; }
 details.trace code { display: block; font-size: var(--small); color: var(--muted); overflow-wrap: anywhere; }
 
 /* graphs: relation graph, lineage */

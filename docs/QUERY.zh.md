@@ -169,6 +169,16 @@ target    := name | agg
 - 回答多带 `writes: "query"` 和 `written`；`query_text` 是规范写法。
 - 两种写法哪个更少出错，用 `scripts/real_model_check.py --writes both --repeat 3` 量：同一批问题，两种写法轮流问，各自计数。
 
+## 分几步回答一个问题
+
+`POST /api/workspace/ask {question, writes: "steps", conversation?}` 让模型在一次调用里写一份最多 3 条本体查询的计划（提示词 `workspace_query_text.v2`，`src/ontology_poc_generator/ask_steps.py`）。代码按顺序执行；步与步之间模型什么都看不到。
+
+- 后面的步只能把前面某一步找到的对象当作一个列表条件来用：`WHERE p IN (STEP 1)`。`p` 可以是 `FROM` 里的任何节点，所以这个条件可以沿已确认的关系走，多对多也可以：`SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE p IN (STEP 1)` 数的是下过第 1 步那些产品的订单的客户。一步的对象是 `SELECT LIST` 列出的对象，或者没有 `GROUP BY` 的 `count(x)` 数的对象；求和、占比、分组给出的是数，后面的步不能用。
+- 所有步在执行前都先核一遍。哪一步用到没确认的定义，整个回答拒答，并说是第几步；第 4 步直接拒绝，什么都不执行。计划读不了，带着原因再问一次，只一次（最多 2 次模型调用；每小时的提问额度按一个问题算）。
+- 每一步执行前，`WHERE` 里写的每个值都在提问人能看的行里、这一列存着的值中查一遍：`exact`（有）、`partial`（只在别的值里出现）或 `absent`（没有）。没有的值让计划停下，说“不在数据里”，并给出提问人能看的最接近的几个值。中间某一步什么都没找到，也停下。两种情况都不会把 0 往下传。
+- 每一步都按提问人的行规则和隐藏列执行。回答是最后一步的结果，带 `trace`（每一步：代码编译出的 `query_text`、模型写的 `written` 和 `purpose`、`status`、`count`、用到的定义和确认人、`datasets`、`limited_by_rule`、`anchors`、`ms`；失败的和没执行的步也在）和 `numbers`（回答里的每个数，连着算出它的那一步和那条查询）。记录里只留计数，不留一步找到的行。计划最后一步是列表时，重新打开回答不会再算一遍（`rows_not_kept`）。
+- `conversation`（页面这条对话的编号）把这个人在这条对话里最近 3 次留下的回答作为 `earlier` 带进调用：每次的问题、计划、每一步找到多少、回答里的数。不带任何一行数据。别人的、别的对话的都不读。
+
 ## 和别的做法比
 
 - **Cypher / ISO GQL / SQL:2023 的 `GRAPH_TABLE … MATCH`**：路径写法 `(a:类型)-[:关系]->(b)` 就是从这里来的，不是自己发明的语法。

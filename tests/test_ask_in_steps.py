@@ -311,3 +311,64 @@ class ManyToManyStepTests(StepsCase):
             self.assertEqual([s['count'] for s in body['trace']], [3, truth])
             self.assertEqual(body['answer']['total'], truth)
             self.assertIn('article_tags', body['trace'][1]['datasets'])   # the step says it read the link table
+
+
+class ReopenStepsTests(StepsCase):
+    def test_a_list_at_the_end_of_a_plan_is_not_worked_out_again_without_its_earlier_steps(self):
+        plan = {'reasoning': '先找电机，再列出买过的客户',
+                'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS},
+                          {'purpose': '列出客户', 'query': 'SELECT LIST c FROM (c:客户) WHERE c IN (STEP 2)'}]}
+        model = PlanModel(plan)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'])
+            self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', 24), body)
+            self.assertEqual(len(body['answer']['objects']['rows']), 24)
+            kept = team['ann'].get(f'/api/workspace/ask/{body["id"]}')[1]
+            self.assertTrue(kept['rows_not_kept'])
+            self.assertEqual(kept['answer']['total'], 24)   # not the 31 customers its last query alone would list
+            self.assertNotIn('rows', kept['answer']['objects'])
+
+
+class ScorerSampleTests(StepsCase):
+    """The chained samples of scripts/score_ask_in_steps.py can be written as plans, and those plans give the scorer's SQL truths: a real model that misses
+    one misses something the plan form can say."""
+    PLANS = [
+        [MOTOR, MOTOR_CUSTOMERS, THEIR_TICKETS],
+        [MOTOR, MOTOR_CUSTOMERS],
+        ["SELECT LIST c FROM (c:客户) WHERE c.城市 = '宁波'", 'SELECT count(t) FROM (t:售后工单)-[:工单属于订单]->(o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 1)'],
+        ["SELECT LIST p FROM (p:产品) WHERE p.品类 = '传感器'", "SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE c.客户等级 = 'A' AND p IN (STEP 1)"],
+        ['SELECT LIST t FROM (t:售后工单)', 'SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)<-[:工单属于订单]-(t:售后工单) WHERE t IN (STEP 1)',
+         'SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 2)'],
+        ["SELECT LIST c FROM (c:客户) WHERE c.城市 = '合肥'", "SELECT count(p) FROM (p:产品)<-[:订单买的产品]-(o:订单)-[:订单属于客户]->(c:客户) WHERE p.品类 = '电机' AND c IN (STEP 1)"],
+    ]
+
+    def test_the_scorers_chained_samples_have_plans_that_give_the_sql_truths(self):
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location('score_ask_in_steps', Path(__file__).resolve().parent.parent / 'scripts' / 'score_ask_in_steps.py')
+        scorer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scorer)
+        truths = scorer.chained_truths()
+        self.assertEqual(len(truths), len(self.PLANS))
+        self.assertGreaterEqual(len(truths), 5)
+        model = PlanModel(*({'reasoning': '分步', 'steps': [{'purpose': f'第 {i} 步', 'query': q} for i, q in enumerate(plan, 1)]} for plan in self.PLANS))
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            for (question, _, _), truth, plan in zip(scorer.CHAINED, truths, self.PLANS):
+                status, body = self.ask(team['ann'], question)
+                self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', truth), (question, body.get('reason'), body.get('trace')))
+                self.assertEqual(len(body['trace']), len(plan))
+
+
+class ModelWordsTests(StepsCase):
+    def test_a_long_value_and_purpose_only_the_model_wrote_go_out_labelled_as_the_models(self):
+        """Check D-1: the purpose line, the query as written and a value the model made up are the model's; they reach the page only where it says so."""
+        plan = {'reasoning': '先找这一类产品再数客户',
+                'steps': [{'purpose': '找出全部高精度伺服电机驱动器系列的产品', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '高精度伺服驱动装置系列的产品'"},
+                          {'purpose': '数一数买过这些产品的全部客户有多少', 'query': MOTOR_CUSTOMERS}]}
+        with self.service(gateway=PlanModel(plan)) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'], '这一类产品有多少客户买过？')
+            self.assertEqual((status, body['status'], body['quotes_model']), (200, 'stopped', True), body)
+            self.assertEqual(team['ann'].get(f'/api/workspace/ask/{body["id"]}')[0], 200)
