@@ -400,6 +400,46 @@ class WorkerAnswerTests(unittest.TestCase):
         self.assertIn('启动也算在内', str(caught.exception))
         self.assertEqual(workers(), [])
 
+    def test_a_worker_that_dies_after_the_budget_is_a_slow_pattern_naming_the_last_row_sent(self):
+        class DiesLate:   # under load the worker's own clock or CPU limit can end it before the server's wait does: the server then reads an end of file, late
+            def __init__(self, scope):
+                self.scope = scope
+
+            def send(self, _):
+                pass
+
+            def poll(self, timeout):
+                time.sleep(timeout + 0.05)
+                return True
+
+            def recv(self):
+                raise EOFError
+
+            def close(self):
+                pass
+
+        with pattern_scope(0.5) as scope:
+            scope.run([('x', 0, ['x'])])
+            scope.pipe.close()
+            scope.pipe = DiesLate(scope)
+            with self.assertRaises(PatternTooSlow) as caught:
+                scope.run([('[0-9]+', 0, ['12', 'ab', 'cd'])], [4, 7, 9])
+        self.assertEqual(caught.exception.row, 9)
+        self.assertIn('每步限 0.5 秒', str(caught.exception))
+        self.assertIn('第 9 行', str(caught.exception))
+        self.assertEqual(workers(), [])
+
+    def test_a_worker_that_dies_before_the_budget_has_a_reason_of_its_own(self):
+        with pattern_scope(10.0) as scope:
+            scope.run([('x', 0, ['x'])])
+            os.kill(scope.process.pid, signal.SIGKILL)
+            scope.process.join(5)
+            with self.assertRaises(PatternFailed) as caught:
+                scope.run([('[0-9]+', 0, ['12'])], [1])
+        self.assertNotIsInstance(caught.exception, PatternTooSlow)
+        self.assertIn('时限之前就停了', str(caught.exception))
+        self.assertEqual(workers(), [])
+
     def test_an_answer_that_is_not_one_text_or_none_per_cell_fails_the_step(self):
         class Lying:
             def __init__(self, answer):
