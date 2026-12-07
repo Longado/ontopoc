@@ -351,7 +351,10 @@ class ScorerTests(unittest.TestCase):
             self.assertIn(key, report)
         self.assertGreaterEqual(report['refused'], 1)   # the recording holds a term outside the vocabulary
         self.assertEqual(report['model'], 'recorded')
-        self.assertEqual(sorted(report['reference']), ['direct-ai-cases-v1', 'direct-ai-cases-v2', 'direct-ai-compact-v1'])   # the independent sets, held the same way
+        self.assertEqual(sorted(report['reference']), ['direct-ai-cases-v1', 'direct-ai-compact-v1'])   # the independent sets on version 1, held the same way
+        reference = report['reference']['direct-ai-cases-v1']['required']
+        self.assertEqual(reference['of'], 66)
+        self.assertGreaterEqual(reference['covered'], 66 - 8)   # at most 8 omitted: what tests/test_check_precision.py holds
 
 
 if __name__ == '__main__':
