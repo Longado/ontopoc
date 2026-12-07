@@ -34,7 +34,7 @@ import time
 
 from ontology_poc_generator.pipeline_funcs import register
 from ontology_poc_generator.pipeline_llm import check_llm_step, llm_sql
-from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
+from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.pipeline_expr import WordMap
 
@@ -173,7 +173,7 @@ def _join_columns(step: dict, left: list[dict], right: list[dict]) -> list[dict]
     right_shown = [c for c in visible(right) if c['name'] not in same_key and (chosen is None or c['name'] in chosen)]
     clash = {c['name'] for c in visible(left)} & {c['name'] for c in right_shown}
     lname, rname = _lineage(step['id'], 'l'), _lineage(step['id'], 'r')
-    prefixed = lambda c, side, tag: {**c, 'name': f'{side}_{c["name"]}' if c['name'] in clash else c['name'], 'source': c['name'], 'side': side[0], 'fan': [*c.get('fan', []), tag],
+    prefixed = lambda c, side, tag: {**c, 'name': f'{side}_{c["name"]}' if c['name'] in clash else c['name'], 'source': c['name'], 'side': side[0], 'fan': _join_fan(c, tag),
                                      'rep': [*c.get('rep', []), tag]}
     carried = lambda c, side: {**{k: v for k, v in c.items() if k != 'rowid_of'}, 'source': c['name'], 'side': side}   # a hidden column of an earlier join is passed along as it is
     out = [prefixed(c, 'left', lname) if not c.get('hidden') else carried(c, 'l') for c in left] \
@@ -193,6 +193,16 @@ def _join_columns(step: dict, left: list[dict], right: list[dict]) -> list[dict]
             raise ValueError(tr(f'步骤 {step["id"]}：两边读到的是同一个之前的连接或拆成多行，分不清每行来自哪一边；请连接两个不同的步骤', f'Step {step["id"]}: both sides read the same earlier join or split into rows, so which side a row came from cannot be told; join two different steps'))
         raise ValueError(tr(f'步骤 {step["id"]}：连接后有重名的列：{same[0]}', f'Step {step["id"]}: columns have the same name after the join: {same[0]}'))
     return out
+
+
+def _join_fan(c: dict, tag: str) -> list[str]:
+    """The hidden columns that identify the source row of a column after a join: the join's own row column added to what it had, except for a column a split into rows
+    copied (a split side in `rep`) that has `fan` already: those hidden columns still identify its source row (the join copies them along), and adding the join's row
+    column, which differs on every split row, would count each copy the split made as a row of its own."""
+    fan = c.get('fan') or []
+    if fan and any(t.startswith(SPLIT_SIDE) for t in c.get('rep', ())):
+        return list(fan)
+    return [*fan, tag]
 
 
 def _on(step: dict) -> str:
