@@ -45,6 +45,7 @@ export function formulaLines(changes) {
   if (!changes) return [];
   const named = (changes.formula_text ?? []).map((f) => t("data.formula.cell", { sheet: f.sheet, row: f.row, column: f.column, cell: f.cell, formula: f.formula }));
   return [
+    !named.length && changes.formula_text_count ? t("data.formula.asTextCount", { count: changes.formula_text_count }) : null,   // a viewer: the count, no cell
     named.length ? t("data.formula.asText", { count: changes.formula_text_count, cells: named.join(t("data.semi")) + (changes.formula_text_count > named.length ? t("data.formula.more", { total: changes.formula_text_count }) : "") }) : null,
     changes.formula_values ? t("data.formula.values", { count: changes.formula_values }) : null,
   ].filter(Boolean);

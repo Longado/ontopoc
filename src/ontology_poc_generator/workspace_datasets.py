@@ -17,12 +17,12 @@ from pathlib import PurePath
 import zipfile
 
 from ontology_poc_generator.actor import actor_id_for, token_mark
-from ontology_poc_generator.company_sources import TABLE_SUFFIXES, SourceFileError, load_table_file
+from ontology_poc_generator.company_sources import TABLE_SUFFIXES, SourceFileError, _cell, load_table_file
 from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import dataset_readers_of, element_row, one_telling, recheck_after_write
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
-    _DECIMAL, _INTEGER, _LEADING_ZERO, DELETED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, current_dataset, dataset_records, fan_marks, now_text as _now_text,
+    _DECIMAL, _INTEGER, DELETED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, current_dataset, dataset_records, fan_marks, now_text as _now_text,
     plan_upload)
 
 PREVIEW_ROWS = 50   # rows on one page of the preview
@@ -101,7 +101,8 @@ def _version_row(conn, row: dict, current_id: int, user: dict | None) -> dict:
             'pipeline': shown,   # a version a pipeline run wrote: the pipeline, the run, the definition version and the input versions it read
             'source': changes.get('source'),   # a version a pull from a data source wrote: {name, table, left_out (columns of bytes that were not read)}
             'current': row['id'] == current_id,
-            **({'diff': changes['diff']} if changes.get('diff') else {})}   # an upload's new version against the one before it (workspace_store.version_diff)
+            **({'diff': changes['diff']} if changes.get('diff') else {}),   # an upload's new version against the one before it (workspace_store.version_diff)
+            **({'formulas': changes['formulas']} if changes.get('formulas') else {})}   # formula cells read as their text, and those read as their saved value
 
 
 def _key_columns(element_id: str, name: str, known: set[str]) -> list[str]:
@@ -185,7 +186,8 @@ def without_rows(detail: dict) -> dict:
     that quotes a value either (the values of a code column, the keys that repeat or changed): a viewer reads data through the object types they may see."""
     return {**detail, 'rows_hidden': True, 'key_checks': [], 'no_change_updates': [], **({'xlsx_changes': {'cells': detail['xlsx_changes']['cells'], 'first': []}} if detail.get('xlsx_changes') else {}),
             'columns': [{**c, 'key_check': None, 'near_key': None, 'values': None} for c in detail['columns']],
-            'versions': [{**v, 'changed_keys': [], 'added_keys': [], **({'diff': diff_counts(v['diff'])} if v.get('diff') else {})} for v in detail['versions']],
+            'versions': [{**v, 'changed_keys': [], 'added_keys': [], **({'diff': diff_counts(v['diff'])} if v.get('diff') else {}),
+                          **({'formulas': {k: n for k, n in v['formulas'].items() if k != 'formula_text'}} if v.get('formulas') else {})} for v in detail['versions']],
             'preview': {'columns': [], 'rows': [], 'limit': detail['preview']['limit'], 'total': detail['preview']['total'], 'page': 1, 'pages': 1}}
 
 
@@ -202,14 +204,16 @@ def _export_version(conn, name: str, version: int | None, user: dict | None) -> 
 
 def _xlsx_value(value, kind: str):
     """A stored cell as the .xlsx holds it. A number column's value is a number when reading it back gives the same text (12.5, 13, -5; not 1.50, 007 or a
-    number of more than EXACT_DIGITS digits); everything else is text, and text that Excel would run (starting with = + - @) is marked as text."""
+    number of more than EXACT_DIGITS digits, nor 1.0 or -0.0, which come back as 1 and 0); everything else is text, and text that Excel would run (starting
+    with = + - @) is marked as text."""
     if value is None:
         return None
     text = str(value)
     if kind in ('integer', 'decimal'):
-        if _INTEGER.fullmatch(text) and not _LEADING_ZERO.match(text) and text != '-0' and len(text.lstrip('-')) <= EXACT_DIGITS:
+        digits = len(text.replace('-', '').replace('.', ''))
+        if _INTEGER.fullmatch(text) and digits <= EXACT_DIGITS and _cell(int(text)) == text:
             return int(text)
-        if _DECIMAL.fullmatch(text) and len(text.replace('-', '').replace('.', '')) <= EXACT_DIGITS and repr(float(text)) == text:
+        if _DECIMAL.fullmatch(text) and digits <= EXACT_DIGITS and _cell(float(text)) == text:   # what reading it back gives (company_sources._cell)
             return float(text)
     return text
 
@@ -227,11 +231,12 @@ def _xlsx_changes_of(conn, shown: dict) -> dict:
     if not columns:
         return {'cells': 0, 'first': []}
     hits = ' OR '.join(f'{_quote(c)} GLOB ? OR instr({_quote(c)}, char(0)) > 0' for c in columns)
+    globs = tuple(_NOT_IN_XLSX_GLOB for _ in columns)
+    # one pass each: the places of the rows hit (the inner query names only its own two columns, so no column of the data can clash), then those rows' values
+    numbers = [n for (n,) in conn.execute(f'SELECT n FROM (SELECT ROW_NUMBER() OVER (ORDER BY rowid) AS n, ({hits}) AS hit FROM {table}) WHERE hit ORDER BY n', globs)]
     cells, first = 0, []
-    listed = ', '.join(_quote(c) for c in columns)
-    found = conn.execute(f'SELECT (SELECT COUNT(*) FROM {table} AS u WHERE u.rowid <= v.rowid), {listed} FROM {table} AS v WHERE {hits} ORDER BY v.rowid',   # the row's place, whatever the columns are called
-                         tuple(_NOT_IN_XLSX_GLOB for _ in columns))
-    for number, *values in found:
+    found = conn.execute(f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {hits} ORDER BY rowid', globs)
+    for number, values in zip(numbers, found):
         for column, value in zip(columns, values):
             if isinstance(value, str) and _NOT_IN_XLSX.search(value):
                 cells += 1
@@ -384,6 +389,9 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
                                rows_in=source.get('rows_read'), dropped=source.get('dropped_rows'), diff=True, places=source.get('row_numbers'), sheet=sheet)
         except ValueError as exc:
             raise ValueError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
+        formulas = {k: v for k, v in (source.get('read_changes') or {}).items() if k.startswith('formula_')}
+        if formulas:
+            plan['changes']['formulas'] = formulas   # kept with the version, for its page to say what reading the formulas did
         taken[name] = label   # only a write that will happen takes the name
         jobs.append({'file': label, 'plan': plan, **({'read_changes': source['read_changes']} if source.get('read_changes') else {})})
     return jobs
@@ -407,7 +415,7 @@ def _jobs(conn, parts: list, user: dict | None = None) -> list[dict]:
 
 def _outcome(job: dict, done: dict) -> dict:
     dataset = done['dataset']
-    changes = {k: v for k, v in done['changes'].items() if k != 'diff'}
+    changes = {k: v for k, v in done['changes'].items() if k not in ('diff', 'formulas')}   # both said on their own: diff here, formulas in read_changes
     return {'file': job['file'], 'name': job['plan']['name'], 'mode': done['mode'], 'version': dataset['version'], 'rows': dataset['rows_stored'],
             'created_version': done['created'], 'reused': done['reused'], 'same_as': changes.get('same_as'), 'changes': changes,
             **({'diff': done['changes']['diff']} if done['changes'].get('diff') else {}),   # what the new version adds, changes and removes (workspace_store.version_diff)

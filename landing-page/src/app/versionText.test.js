@@ -75,6 +75,7 @@ test("formula cells read from Excel are named by sheet, row and column", () => {
   assert.deepEqual(formulaLines(changes), ["3 个公式格子没有存下计算结果，按公式原文读入：工作表“测量”第 2 行“测量值”列（C2）=B9*2 等，共 3 个", "2 个公式格子读的是 Excel 存下的计算结果"]);
   assert.deepEqual(formulaLines({ trimmed_cells: { a: 1 } }), []);
   assert.deepEqual(formulaLines(undefined), []);
+  assert.deepEqual(formulaLines({ formula_text_count: 2 }), ["2 个公式格子没有存下计算结果，按公式原文读入"]);   // what a viewer is told: no cell
 });
 
 test("the Excel download says which cells it had to change", () => {

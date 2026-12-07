@@ -1,4 +1,5 @@
 import { t } from "./i18n/index.js";
+import { formulaLines } from "./versionText.js";
 
 // The upload dialog's decisions, before anything is sent. A file whose name is already a dataset is never guessed about:
 // the person says whether it makes a new dataset, updates one by key, or overwrites one.
@@ -84,6 +85,13 @@ export function uploadPayload(who, files, contents, choices) {
 const KIND_WORDS = ["type", "view", "meaning", "relation", "derived", "pipeline", "action"];
 
 /** Whether the upload changes a dataset that exists, so it is worth asking what that sends back before it is made. */
+/** Whether any chosen file is an Excel workbook: its formula cells are read on a copy first, so what reading them did is said before anything is written. */
+export const hasExcel = (files) => [...files].some((f) => /\.xlsx$/i.test(f.name));
+
+/** What reading each dataset's formula cells did, from the upload preview's read_changes ({dataset: changes}), one line each, prefixed with the dataset. */
+export const previewFormulaLines = (readChanges) =>
+  Object.entries(readChanges ?? {}).flatMap(([name, changes]) => formulaLines(changes).map((line) => `${name}${t("data.upl.namedSep")}${line}`));
+
 export const changesExisting = (payload) => payload.files.some((f) => f.mode === "overwrite" || f.mode === "update_by_key");
 
 /** The definitions an upload would send back to needs another look, one line each: what it is and why. */

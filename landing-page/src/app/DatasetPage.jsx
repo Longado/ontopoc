@@ -12,7 +12,7 @@ import { UploadDialog } from "./UploadDialog.jsx";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { useLoad } from "./useLoad.js";
-import { diffRowLines, diffText, exportChangeText, keyListText, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
+import { diffRowLines, diffText, exportChangeText, formulaLines, keyListText, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
 
 function Fields({ page }) {
   const multi = page.key_checks.filter((c) => c.columns.length > 1);
@@ -125,6 +125,7 @@ function Versions({ page, name, mayRead }) {
                 <td>
                   {versionChangeText(r)}
                   {r.diff && <span className="block small">{diffText(r.diff)}</span>}
+                  {formulaLines(r.formulas).map((line) => <span key={line} className="warn block small">{line}</span>)}
                   {r.diff && diffRowLines(r.diff).length > 0 && (
                     <details className="which">
                       <summary>{t("data.versions.which")}</summary>

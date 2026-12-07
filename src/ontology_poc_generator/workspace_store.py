@@ -1083,7 +1083,7 @@ def version_diff(before: list[dict], after: list[dict], key_columns: list[str] |
                 for r in rows:
                     key = _key_of(r, key_columns)
                     if any(v in (None, '') for v in key) or key in by:
-                        why = 'key_not_unique'
+                        why = 'key_empty' if any(v in (None, '') for v in key) else 'key_not_unique'
                         break
                     by[key] = r
                 sides.append(by)

@@ -172,7 +172,8 @@ def _formula_text(value) -> str:
 
 def _read_xlsx(data: bytes, places: bool = False) -> dict[str, tuple[list[dict], dict]]:
     """Each sheet's records, as _records reads them. A cell's value is what Excel last worked out (data_only); a formula cell with no such value (a file
-    written by a program that does not calculate) is read as the formula's text, never as an empty cell, and _records reports it."""
+    written by a program that does not calculate) is read as the formula's text, never as an empty cell, and _records reports it. A formula whose saved result is
+    empty text (t="str", which Excel writes only once it has calculated) has a value: it stays empty."""
     import openpyxl
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -194,16 +195,20 @@ def _read_xlsx(data: bytes, places: bool = False) -> dict[str, tuple[list[dict],
         for at, sheet in enumerate(book.worksheets):
             rows, formulas = [], {}
             as_written = written.worksheets[at].iter_rows() if written is not None else None
-            for r in sheet.iter_rows(values_only=True):
+            for r in sheet.iter_rows(values_only=as_written is None):   # with formulas, the cells: a saved empty text and no saved value are both None
                 cells += max(len(r), 1)
                 if cells > MAX_CELLS:
                     raise SourceFileError(f'这个 Excel 文件超过 {MAX_CELLS:,} 个单元格，读不完：请拆成几个文件，或只留要用的列')
-                row = list(r)
-                for i, cell in enumerate(next(as_written, ()) if as_written is not None else ()):
+                if as_written is None:
+                    rows.append(list(r))
+                    continue
+                row = [getattr(c, 'value', None) for c in r]
+                for i, cell in enumerate(next(as_written, ())):
                     if getattr(cell, 'data_type', None) == 'f' and i < len(row):
                         formula = _formula_text(cell.value)
-                        formulas[(len(rows), i)] = (formula, row[i] is not None)
-                        if row[i] is None:
+                        saved = row[i] is not None or getattr(r[i], 'data_type', None) in ('s', 'str')   # 'str': a saved text result, empty here
+                        formulas[(len(rows), i)] = (formula, saved)
+                        if not saved:
                             row[i] = formula
                 rows.append(row)
             sheets[sheet.title] = _records(rows, formulas, sheet.title, places)
