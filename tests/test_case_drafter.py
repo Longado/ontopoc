@@ -13,8 +13,9 @@ only, not how well a real model drafts).
   value ("within 500 ms x 3").
 - The set is stored as a model-drafted dataset version in the plain grammar, the case check runs on it at once, and its errors and omissions go to the
   question queue (source case_check). Nothing drafted is confirmed; the model and the prompt version are recorded.
-- At most 3 model calls in one action, 9 clauses each (27 an action); each call at most 16000 tokens with the thinking capped at 3000, the settings on the
-  call log and on the set; a reply cut off keeps its complete cases and lists the clauses it did not reach as not_returned. What the model is sent holds
+- At most 3 model calls in one action, 9 clauses each (27 an action); each call's max_tokens by provider (OpenRouter 16000, otherwise 8192) and its
+  thinking setting by provider and model (model_gateway.reasoning_for), the settings on the call log and on the set; the whole action is written or
+  nothing is; a reply holding a lone surrogate is not JSON; a refusal repeats at most 300 characters of what the model wrote; a reply cut off keeps its complete cases and lists the clauses it did not reach as not_returned. What the model is sent holds
   no data row and no column marked not to be sent.
 - Uncovered clauses are worked out by code from the clause list; when the model claims otherwise, both are shown."""
 import importlib
@@ -82,8 +83,11 @@ class CaseModel:
     claims everything asked is covered unless `report` says otherwise. Every request is kept, as sent. `raw`: answer these words, whatever is asked."""
     model = 'fake-case-drafter'
 
-    def __init__(self, by_clause=None, report=None, raw=None, cut=None):
+    def __init__(self, by_clause=None, report=None, raw=None, cut=None, provider=None, model=None):
         self.by_clause, self.report, self.raw = by_clause or {}, report, raw
+        self.provider = provider   # who serves it, as OpenAICompatibleGateway says ("openrouter", "deepseek"); None: a fake that names none
+        if model:
+            self.model = model
         self.cut = cut or {}   # call number -> a whole reply cut at this many characters (finish_reason length), or 0: thinking only, nothing written
         self.requests, self.systems, self.limits = [], [], []
 
@@ -116,8 +120,8 @@ class Case(DosingCase):
     """The dosing workspace on a service whose model is a fake case drafter: every rule item proposed by ann and confirmed by bob (R12.2, which fits no
     form, stays a question), and the executed records uploaded as a dataset."""
 
-    def begin(self, by_clause=None, report=None, raw=None, items=True, cut=None) -> CaseModel:
-        self.model_ = CaseModel(by_clause, report, raw, cut)
+    def begin(self, by_clause=None, report=None, raw=None, items=True, cut=None, provider=None, model=None) -> CaseModel:
+        self.model_ = CaseModel(by_clause, report, raw, cut, provider, model)
         with mock.patch('tests.test_rule_items.NoModel', lambda: self.model_):
             DosingCase.start(self)
         if items:
@@ -274,18 +278,28 @@ SETTINGS = {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}
 
 
 class BudgetTests(Case):
-    """The sibling rule drafter's real runs: one call spent all 8192 of its output tokens thinking (finish_reason length). Each call now asks for at most
-    16000 tokens with the thinking capped at 3000 (OpenRouter's reasoning field); what a cut-off reply did write is kept."""
+    """The sibling rule drafter's real runs: one call spent all 8192 of its output tokens thinking (finish_reason length). Each call's max_tokens follows
+    the provider and its thinking setting the provider and model (on OpenRouter deepseek/* ignores reasoning.max_tokens, so it gets effort low); what a
+    cut-off reply did write is kept."""
 
-    def test_every_call_asks_for_16000_tokens_with_the_thinking_capped_and_the_settings_are_kept(self):
+    def test_every_call_asks_for_the_providers_limits_and_the_settings_are_kept(self):
         module = drafter()
-        model = self.begin({'R1.1': [R11_POSITIVE]})
+        self.assertEqual(module.OUTPUT_LIMITS, {'openrouter': {'max_tokens': 16000}, 'deepseek': {'max_tokens': 8192}})
+        self.assertEqual(module.DEFAULT_LIMITS, {'max_tokens': 8192})
+        model = self.begin({'R1.1': [R11_POSITIVE]}, provider='openrouter', model='invented/thinking-model-1')
         made = self.draft(['R1.1'])['set']
-        self.assertEqual((module.MAX_OUTPUT_TOKENS, module.REASONING), (16000, {'max_tokens': 3000}))
         self.assertEqual(model.limits[0], {'timeout_seconds': module.MODEL_SECONDS, **SETTINGS})
         self.assertEqual(made['settings'], SETTINGS)   # a fake that does not say what it sent: what was asked
         logged = [json.loads(line) for line in (self.out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
         self.assertEqual([r['settings'] for r in logged], [SETTINGS])
+
+    def test_deepseek_on_openrouter_thinks_at_effort_low_and_a_fake_naming_no_provider_gets_the_default(self):
+        module = drafter()
+        model = self.begin({'R1.1': [R11_POSITIVE]}, provider='openrouter', model='deepseek/deepseek-v4.1-flash')
+        self.assertEqual(self.draft(['R1.1'])['set']['settings'], {'max_tokens': 16000, 'reasoning': {'effort': 'low'}})
+        self.assertEqual(model.limits[0]['reasoning'], {'effort': 'low'})
+        self.assertEqual(module.limits_for(CaseModel()), {'max_tokens': 8192})
+        self.assertEqual(module.limits_for(CaseModel(provider='deepseek', model='deepseek-flash')), {'max_tokens': 8192})
 
     def test_a_reply_cut_off_keeps_its_complete_cases_and_lists_the_clauses_not_reached(self):
         r12 = case('Leak alarm in Dosing stops the pump', ['R1.2'], 'fault_injection', [step('pump_state', 'Dosing', ['R1.2', 'pump_state'])],
@@ -312,6 +326,36 @@ class BudgetTests(Case):
         made = self.draft(['R1.1'], headers=EN)['set']
         self.assertEqual((made['cases'], made['not_returned'], made['failed']), ([], ['R1.1'], []))
         self.assertTrue(made['check']['refused'])
+
+
+class ReviewTests(Case):
+    def test_a_failure_part_way_leaves_no_dataset_version_no_check_run_and_no_set(self):
+        module = drafter()
+        self.begin({'R1.1': [R11_POSITIVE]})
+        before = self.ok(self.ann.get('/api/workspace/datasets'))
+        with mock.patch.object(module, '_store', side_effect=RuntimeError('disk full')):
+            self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'records': 'executed-records', 'clauses': ['R1.1']})
+        self.assertEqual(self.ok(self.ann.get('/api/workspace/datasets')), before)   # no drafted-cases dataset
+        self.assertIsNone(self.ok(self.bob.get('/api/workspace/case-check'))['run'])   # and no case check run kept
+        self.assertIsNone(self.latest_set()['set'])
+
+    def test_a_reply_holding_a_lone_surrogate_is_not_json(self):
+        self.begin(raw='{"covering": {"clauses": ["R1.1"]}, "cases": [{"purpose": "flow\\ud800"}], "report": {}}', items=False)
+        said = self.draft(['R1.1'], status=502, headers=EN, vocabulary='term', states=STATES)
+        self.assertIn('agreed JSON', said['error'])
+
+    def test_a_cut_reply_is_cut_before_a_case_holding_a_lone_surrogate(self):
+        drafted = drafter()._cut('{"covering": {"clauses": ["R1.1"]}, "cases": [{"purpose": "a"}, {"purpose": "b\\ud800"}, {"purpose": "c"')
+        self.assertEqual(drafted['cases'], [{'purpose': 'a'}])
+
+    def test_a_refusal_repeats_at_most_300_characters_of_what_the_model_wrote(self):
+        long = 'x' * 1000
+        self.begin({'R1.1': [R11_POSITIVE, case('A long term', ['R1.1'], 'boundary', [step(long, '1', ['R1.1'])], [expect('pump_state', 'Priming', 'clause', ['R1.1'])]),
+                             {**R11_POSITIVE, long: 1}]})
+        made = self.draft(['R1.1'], headers=EN)['set']
+        for refused in made['refused']:
+            self.assertNotIn('x' * 301, refused['reason'])
+            self.assertIn('x' * 300 + '…(700 more)', refused['reason'])
 
 
 class MalformedReplyTests(Case):
@@ -430,7 +474,7 @@ class ScorerTests(unittest.TestCase):
             self.assertIn(key, report)
         self.assertGreaterEqual(report['refused'], 1)   # the recording holds a term outside the vocabulary
         self.assertEqual(report['model'], 'recorded')
-        self.assertEqual(report['settings'], SETTINGS)
+        self.assertEqual(report['settings'], {'max_tokens': 8192})   # recorded replies name no provider: the default limits
         self.assertIn('citation_notes', report)
         for r in replies:
             self.assertIn('finish_reason', r)
@@ -440,13 +484,36 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(reference['of'], 66)
         self.assertGreaterEqual(reference['covered'], 66 - 8)   # at most 8 omitted: what tests/test_check_precision.py holds
 
+    def test_the_reasoning_flag_overrides_the_thinking_setting_of_every_call(self):
+        import tempfile
+        module = scorer()
+        self.assertEqual([module.reasoning_flag(v) for v in ('off', 'low', 'cap:1000')], [{'enabled': False}, {'effort': 'low'}, {'max_tokens': 1000}])
+        for bad in ('', 'high', 'cap:0', 'cap:x'):
+            with self.assertRaises(ValueError):
+                module.reasoning_flag(bad)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            report = module.score(module.Recorded(RECORDED), out, reasoning={'enabled': False})
+            replies = [json.loads(line) for line in (out / 'replies.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(report['settings'], {'max_tokens': 8192, 'reasoning': {'enabled': False}})
+        self.assertEqual(report['reasoning_override'], {'enabled': False})
+        self.assertEqual({json.dumps(r['sent'], sort_keys=True) for r in replies}, {json.dumps({'max_tokens': 8192, 'reasoning': {'enabled': False}}, sort_keys=True)})
+        seen = []
+        with mock.patch.object(module, 'score', lambda gateway, out=None, reasoning=None: seen.append(reasoning) or self.done()):
+            self.assertEqual(module.main(['--recorded', str(RECORDED), '--reasoning', 'cap:1000']), 0)
+        self.assertEqual(seen, [{'max_tokens': 1000}])
+
+    def done(self) -> dict:
+        return {'model': 'm', 'prompt_version': 'v', 'calls': 0, 'cases': 0, 'refused': 0, 'required': {'covered': 0, 'of': 66}, 'errors': {'count': 0},
+                'notes': {'count': 0}, 'citation_failures': 0, 'citation_notes': 0, 'defaults': {'count': 0, 'of': 0}, 'reference': {}}
+
     def test_the_model_flag_names_another_model_through_the_same_gateway(self):
         module = scorer()
         used = []
         done = {'model': 'm', 'prompt_version': 'v', 'calls': 0, 'cases': 0, 'refused': 0, 'required': {'covered': 0, 'of': 66}, 'errors': {'count': 0},
                 'notes': {'count': 0}, 'citation_failures': 0, 'citation_notes': 0, 'defaults': {'count': 0, 'of': 0}, 'reference': {}}
         with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': 'sk-or-not-a-real-key'}, clear=False), \
-                mock.patch.object(module, 'score', lambda gateway, out=None: used.append(gateway) or done):
+                mock.patch.object(module, 'score', lambda gateway, out=None, reasoning=None: used.append(gateway) or done):
             for name in ('DEEPSEEK_API_KEY', 'EIP_MODEL_API_KEY', 'EIP_MODEL_NAME', 'EIP_MODEL_API_BASE'):
                 os.environ.pop(name, None)
             self.assertEqual(module.main(['--model', 'anthropic/claude-sonnet-5.5']), 0)
