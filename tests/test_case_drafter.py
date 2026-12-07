@@ -17,6 +17,7 @@ only, not how well a real model drafts).
 import importlib
 import importlib.util
 import json
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -185,7 +186,7 @@ class LevelTests(Case):
         made = self.draft(['R1.1'])['set']
         self.assertEqual(made['level'], 'drafted')
         self.assertEqual({c['level'] for c in made['cases']}, {'drafted'})
-        self.assertNotIn('confirmed', json.dumps({k: v for k, v in made.items() if k != 'check'}))   # nothing of the set claims a confirmation
+        self.assertEqual(set(re.findall(r'"level": "([a-z_]+)"', json.dumps({k: v for k, v in made.items() if k != 'check'}))), {'drafted'})   # no level of the set is confirmed
         self.assertEqual((made['model'], made['prompt_version'], made['by']), ('fake-case-drafter', 'case_drafter.v1', 'Ann'))
         dataset = self.ok(self.bob.get(f'/api/workspace/datasets/{made["dataset"]}'))
         self.assertEqual(dataset['origin'], 'case_drafter:case_drafter.v1:fake-case-drafter')   # on the dataset version itself
