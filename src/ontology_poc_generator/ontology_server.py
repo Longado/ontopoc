@@ -1902,9 +1902,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             try:
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
+                    ask_budget.take(conn, self.user)   # one draft is one ask of the person's hourly allowance, however many calls it makes
                     body = board_drafter.draft(conn, gateway, self.user, payload)
                 finally:
                     conn.close()
+            except ask_budget.AskBudgetSpent as exc:
+                self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                return
             except board_drafter.BoardDraftRefused as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return

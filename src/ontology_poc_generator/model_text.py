@@ -96,7 +96,7 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     ('http', r'POST /api/workspace/types/suggest|GET /api/workspace/tasks', r'(proposed|tasks\[\d+\]\.proposed)\[\d+\]\.basis',
      "object type suggestions are drafts shown as the model's; applied only with a draft receipt"),
     ('http', r'POST /api/workspace/dashboards/draft',
-     r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
+     r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query is code's own text of the query it compiled and ran, and nothing is saved until the person presses Apply"),
 ]
 

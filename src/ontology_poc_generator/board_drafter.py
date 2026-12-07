@@ -112,7 +112,11 @@ class Calls:
 
 
 class _Drop(Exception):
-    """A component that cannot go on the board, and why (said to the person)."""
+    """A component that cannot go on the board, and why (said to the person). `final`: the model cannot fix it (it waits for a person), so it is not sent back."""
+
+    def __init__(self, message: str, final: bool = False):
+        super().__init__(message)
+        self.final = final
 
 
 def _readable(value) -> bool:
@@ -141,15 +145,31 @@ def _cut(text) -> str | None:
 
 def _drafting_catalog(conn, user: dict | None, sc: dict) -> tuple[dict, dict]:
     """(what a query may name: query_catalog plus the derived properties this person may see that are not confirmed, {(type, name): explorer field key} for every
-    derived property in it). The model is told only the confirmed ones; one it names that waits for a confirmation is kept grey, not dropped as missing."""
+    derived property in it). The model is told only the confirmed ones; one it names that waits for a confirmation is kept grey, not dropped as missing. The
+    unconfirmed ones are also in derived['waiting'] ({(type, name): element id}), to name them when a query card cannot be kept over them."""
     catalog = query_catalog(sc)
-    derived = {}
+    derived = {'waiting': {}}
     for typ, entry in catalog['types'].items():
         for d in confirmed_columns(conn, typ, user):
             derived[(typ, d['name'])] = f'derived:{d["english_name"]}'
             if d['name'] not in entry['properties'] and (d['confirmed'] is False):
                 entry['properties'].append(d['name'])
+                derived['waiting'][(typ, d['name'])] = d['id']
     return catalog, derived
+
+
+def _reads(query: dict, catalog: dict) -> set:
+    """{(type, property)} a compiled query reads: its conditions, its number and its groups (a group through relations on the type at the end of the path)."""
+    start = query['start']
+    out = {(start, w['field']) for w in query['where']}
+    out |= {(start, part['field']) for part in (query['measure'], query['share']) if part}
+    for g in query['group_by'] or []:
+        here = start
+        for key in g['via']:
+            rel = catalog['relations'][key]
+            here = rel['to'] if rel['from'] == here else rel['from']
+        out.add((here, g['field']))
+    return out
 
 
 def _view(conn, user: dict | None, name, start: str) -> str | None:
@@ -258,7 +278,8 @@ def _component(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, 
         spec = {'id': ident, 'title': caption.strip(), 'text': shown, 'chart': {'kind': 'query'}}
     else:
         spec = {'id': ident, 'title': caption.strip(), **chart}
-    return {'spec': spec, 'kind': kind, 'drawn_as': spec['chart']['kind'], 'query_text': shown, 'confirmed_only': _compiles(text, query_catalog(sc))}
+    waits = [derived['waiting'][r] for r in sorted(_reads(query, catalog)) if r in derived['waiting']]
+    return {'spec': spec, 'kind': kind, 'drawn_as': spec['chart']['kind'], 'query_text': shown, 'confirmed_only': _compiles(text, query_catalog(sc)), 'waits': waits}
 
 
 def _compiles(text: str, catalog: dict) -> bool:
@@ -293,8 +314,12 @@ def _dry_run(conn, user: dict | None, checked: dict) -> dict:
     got = dashboards.evaluate(conn, user, spec, {}, {})[0]
     if got['status'] != 'ok':
         if checked['drawn_as'] == 'query' and not checked['confirmed_only']:
-            raise _Drop(tr('它用到的定义还没有确认，而这条查询只能放在本体查询卡片上，卡片要等定义确认后才能存：等确认后再起草，或换一种写法',
-                           'A definition it uses is not confirmed, and this query can only go on an ontology query card, which can be saved once the definition is confirmed: draft it again then, or write it another way'))
+            rows = [r for r in (element_row(conn, e) for e in checked['waits']) if r]
+            named = tr('、', ', ').join(f'“{_content(r)["name"]}”' for r in rows) or tr('一个定义', 'a definition')
+            who = _waiting_text(list(dict.fromkeys(n for r in rows for n in _confirmers(conn, r, user)[1])))
+            raise _Drop(tr(f'它用到的{named}还没有确认，{who}；这条查询只能放在本体查询卡片上，卡片要等定义确认后才能存：确认后再起草，或换一种写法',
+                           f'It uses {named}, which is not confirmed. {who}. This query can only go on an ontology query card, which can be saved once the definition is confirmed: draft it again then, or write it another way'),
+                        final=True)
         raise _Drop(got.get('message') or tr('这个组件现在算不了', 'This component cannot be computed now'))
     standing = got['result']['standing']
     grey = not standing['confirmed']
@@ -381,9 +406,10 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
                     slots[i] = slots[i]['previous']
                 else:
                     slots[i]['dropped'] = str(exc)
+                    slots[i]['final'] = exc.final   # waits for a person: the model is not asked to fix it
         if calls.made > 1 and not fixed:
             break
-        fix = [{'index': i, **{k: s['given'].get(k) for k in ('kind', 'query', 'view', 'caption')}, 'problem': s['dropped']}
+        fix = [{'index': i, **{k: _cut(v) if isinstance(v, str) else v for k, v in ((k, s['given'].get(k)) for k in ('kind', 'query', 'view', 'caption'))}, 'problem': s['dropped']}
                for i, s in sorted(slots.items()) if 'dropped' in s and not s.get('final') and isinstance(s['given'], dict) and _readable(s['given'])]
         if not fix:
             break
