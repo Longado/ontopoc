@@ -66,3 +66,16 @@ test("a draft's outcome is said clause by clause from what the service counted; 
   assert.equal(parseStates(""), null);
   setLocale("en");
 });
+
+test("clauses a reply cut off at the model's output limit did not reach are named, apart from clauses with nothing to draft", () => {
+  for (const lang of ["en", "zh"]) {
+    setLocale(lang);
+    const lines = draftSummary({ drafted: [], calls: 1, max_calls: 3, failed: [], empty: ["R7.1"], not_returned: ["R1.3", "R2.1"] });
+    assert.deepEqual(lines.notes.map((n) => n.kind), ["empty", "not_returned"]);
+    const cut = lines.notes.find((n) => n.kind === "not_returned");
+    assert.match(cut.text, /R1\.3/);
+    assert.match(cut.text, /R2\.1/);
+    assert.equal(cut.fromModel, false);
+  }
+  setLocale("en");
+});
