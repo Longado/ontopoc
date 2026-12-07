@@ -2,16 +2,19 @@
 
 No model is asked anywhere here: clauses are found, matched and classed by code, from the document's own text.
 
-- A clause is a sentence of a passage (it ends after 。！？!? or after a full stop followed by a space or the end; rule_items.clause_of), numbered when it starts
-  with its own number ("R4.1 ", "4.1.2 "). Its anchor is its document and its words with that number, case and spacing taken out (rule_items.anchor).
-- A citation stands while its clause anchor is unchanged (D22.6): the cited clause is once in the document's current text, with the quote word for word in
-  it, and also in the text last confirmed, so a new version that waits for confirmation keeps the citations of the clauses it did not change. A document sent
-  back, waiting for its first confirmation or removed holds no citation. When the clause cannot be told (the version it was cited from is not kept) a citation
-  stands only on that same file, confirmed, as before; when it cannot be found or matched (gone, changed, or there twice), it does not stand, and what cites it
-  goes back. Every version of a document's text is kept for this (document_answers.version_passages); only the current one is indexed for answers.
-- The diff of two versions pairs their clauses: the same words (renumbered when the number differs), then the same number (value only when nothing but numbers
-  differ, structural otherwise), then the same words but for numbers; what is left was removed or added. Text outside numbered clauses (a title, an
-  introduction) is reported apart.
+- A numbered clause runs from its own number ("R4.1 ", "4.1.2 ") to the next number or heading: the unnumbered sentences and paragraphs after it are part of
+  it (clauses). A rule item still points at the sentence it quotes (its anchor, rule_items.anchor: that sentence's words without number, case or spacing), and
+  that sentence, found in the version it was cited from, says which clause it belongs to.
+- A citation stands while its clause is unchanged (D22.6): the whole clause, without its number, is word for word once in the document's current text, and in
+  the text last confirmed, under the same number while that number exists (a move is followed only when the old number is gone: if the number is still there
+  with other words, the item goes back even when its old words appear under another number). So a new version that waits for confirmation keeps the citations
+  of the clauses it did not change. A document sent back, waiting for its first confirmation or removed holds no citation. When the clause cannot be told (the
+  version it was cited from is not kept) a citation stands only on that same file, confirmed, as before; when it cannot be found or matched (gone, changed, or
+  there twice), it does not stand, and what cites it goes back. Every version's text is kept for this (document_answers.version_passages); only the current
+  one is indexed for answers.
+- The diff of two versions pairs their clauses: the same number (when it is once in each: value only when nothing but numbers differ, structural otherwise),
+  then the same words (renumbered), then the same words but for numbers; what is left was removed or added. A changed clause whose old words are now also under
+  another number says so (also_at). Text outside numbered clauses (a title, an introduction) is reported apart.
 - The walk lists, for the reader: the changed clauses; the touched rule items (those citing the document whose citation does not stand now); the siblings of
   each touched condition in its all/any group, all of them for a structural change, each flagged "its negative may flip" (an any-group: a negative that held
   every branch false may now meet the new or changed one; an all-group: a negative's positive may no longer hold); the items that refer or link to a touched one,
@@ -71,24 +74,52 @@ def _skeleton(body: str) -> str:
     return _NUMBER.sub('#', body)
 
 
+def _is_heading(text: str) -> bool:
+    """A paragraph that ends no sentence and is short: a title or a section heading (a Markdown "#" is already taken off when the file is read)."""
+    return len(text) <= 120 and not rule_items._CLAUSE_END.search(text)
+
+
 def clauses(passages: list[dict]) -> list[dict]:
-    """Every clause of these passages, in order: {'passage', 'where', 'label', 'text', 'body'}."""
-    out = []
+    """Every clause of these passages, in order. A numbered clause runs from its number to the next number or heading: the unnumbered sentences and paragraphs
+    after it are part of it. Outside a numbered clause (before the first number, after a heading, or in a document whose numbers are not read as such) each
+    paragraph is a clause without a number; a heading is a clause of its own.
+    Each: {'passage' (where it starts), 'where', 'label', 'text' (its sentences, a paragraph break between paragraphs), 'body' (_parts), 'pieces': [(passage, start,
+    end)]}."""
+    out: list[dict] = []
+    current = None
     for p in passages:
         text = p['text']
+        heading = _is_heading(text.strip())
         cuts = sorted({0, *(m.end() for m in rule_items._CLAUSE_END.finditer(text)), len(text)})
         for a, b in zip(cuts, cuts[1:]):
-            piece = text[a:b].strip()
+            raw = text[a:b]
+            piece = raw.strip()
             if not any(ch.isalnum() for ch in piece):
                 continue
-            label, body = _parts(piece)
-            out.append({'passage': p['id'], 'where': p['where'], 'label': label, 'text': piece, 'body': body})
+            start = a + len(raw) - len(raw.lstrip())
+            label = _parts(piece)[0]
+            fresh = current is None or current['heading'] or (current['label'] is None and current['pieces'][-1][0] != p['id'])
+            if heading or label is not None or fresh:
+                current = {'passage': p['id'], 'where': p['where'], 'label': label, 'heading': heading, 'pieces': [], 'texts': []}
+                out.append(current)
+            current['pieces'].append((p['id'], start, start + len(piece)))
+            current['texts'].append((p['id'], piece))
+    for c in out:
+        joined = ''
+        for n, (passage, piece) in enumerate(c.pop('texts')):
+            joined += ('' if n == 0 else ' ' if passage == c['pieces'][n - 1][0] else '\n\n') + piece
+        c['text'] = joined
+        c['body'] = _parts(joined)[1]
     return out
 
 
-def locate(passages: list[dict], document: str, anchor: str, quote: str) -> dict | None:
-    """The passage that holds the clause with this anchor with the quote word for word in it, when exactly one place does; None when none does or more than
-    one (then which one is meant cannot be told)."""
+def _holding(spans: list[dict], passage: str, at: int) -> dict | None:
+    return next((c for c in spans if any(p == passage and a <= at < b for p, a, b in c['pieces'])), None)
+
+
+def span_of(passages: list[dict], document: str, anchor: str, quote) -> dict | None:
+    """The clause (clauses()) that holds the cited sentence: the sentence with this anchor with the quote word for word in it, when exactly one place has it;
+    None when none does or more than one (then which one is meant cannot be told)."""
     if not isinstance(quote, str) or not quote:
         return None
     hits = []
@@ -96,9 +127,22 @@ def locate(passages: list[dict], document: str, anchor: str, quote: str) -> dict
         at = p['text'].find(quote)
         while at >= 0:
             if rule_items.anchor(document, _clause_at(p['text'], at, at + len(quote))) == anchor:
-                hits.append(p)
+                hits.append((p['id'], at))
             at = p['text'].find(quote, at + 1)
-    return hits[0] if len(hits) == 1 else None
+    return _holding(clauses(passages), *hits[0]) if len(hits) == 1 else None
+
+
+def find(spans: list[dict], label: str | None, body: str) -> dict | None:
+    """The clause of `spans` that a clause with this number and these words still is: the one clause with the same words, under the same number while that
+    number exists (a move is followed only when the old number is gone: if the number is still there with other words, or there twice, it is not). None when
+    the words are not there, or there more than once."""
+    same = [c for c in spans if c['body'] == body]
+    if len(same) != 1:
+        return None
+    numbered = [c for c in spans if label is not None and c['label'] == label]
+    if numbered and (len(numbered) != 1 or numbered[0] is not same[0]):
+        return None
+    return same[0]
 
 
 def kind_of(old: str | None, new: str | None) -> str:
@@ -115,7 +159,8 @@ def kind_of(old: str | None, new: str | None) -> str:
 
 def diff(old: list[dict], new: list[dict]) -> list[dict]:
     """The changes between two versions' clauses (clauses()), in the order of the old text (an added clause after the one before it): {'kind', 'old', 'new'}, each
-    side the clause or None. Paired first by the same words, then by the same number, then by the same words but for numbers."""
+    side the clause or None, and 'also_at' on a changed clause whose old words are now also under another number. Paired first by the same number (when it is
+    once in each), then by the same words (renumbered when the number differs), then by the same words but for numbers."""
     left_old, left_new = list(range(len(old))), list(range(len(new)))
     paired: list[tuple[int, int]] = []
 
@@ -133,14 +178,22 @@ def diff(old: list[dict], new: list[dict]) -> list[dict]:
                 left_old.remove(i)
                 left_new.remove(j)
 
+    def once(spans):
+        labels = [c['label'] for c in spans if c['label'] is not None]
+        return {label for label in labels if labels.count(label) == 1}
+    unique = once(old) & once(new)
+    pair(lambda c: c['label'] if c['label'] in unique else None)
     pair(lambda c: c['body'])
-    pair(lambda c: c['label'])
     pair(lambda c: _skeleton(c['body']))
     out = []
     for i, j in paired:
         kind = kind_of(old[i]['text'], new[j]['text'])
         if kind != 'same':
-            out.append((i, j, {'kind': kind, 'old': old[i], 'new': new[j]}))
+            change = {'kind': kind, 'old': old[i], 'new': new[j]}
+            also = [c['label'] for c in new if c is not new[j] and c['body'] == old[i]['body']] if kind in ('value', 'structural') else []
+            if also:
+                change['also_at'] = also
+            out.append((i, j, change))
     out += [(i, -1, {'kind': 'removed', 'old': old[i], 'new': None}) for i in left_old]
     after = {j: max([i for i, jj in paired if jj < j], default=-1) for j in left_new}
     out += [(after[j] + 0.5, j, {'kind': 'added', 'old': None, 'new': new[j]}) for j in left_new]
@@ -149,6 +202,10 @@ def diff(old: list[dict], new: list[dict]) -> list[dict]:
 
 def _side(c: dict | None) -> dict | None:
     return None if c is None else {'label': c['label'], 'text': c['text'], 'where': c['where']}
+
+
+def _shown_change(c: dict) -> dict:
+    return {'kind': c['kind'], 'old': _side(c['old']), 'new': _side(c['new']), **({'also_at': c['also_at']} if c.get('also_at') else {})}
 
 
 # --- versions and standing ---------------------------------------------------------------------------------------------------------------------------
@@ -205,19 +262,42 @@ def stands(conn, document: str, anchor: str | None, quote, passage=None, sha256=
     basis = _basis(row)
     if basis is None:
         return row, None, 'waiting'
-    now = _text(conn, document, _content(row).get('sha256'), cache) or []
-    if anchor is None:
+    current = _content(row).get('sha256')
+    now = _text(conn, document, current, cache) or []
+    cited = _text(conn, document, sha256, cache) if anchor is not None else None
+    if cited is None:   # the clause cannot be told: the same file only, as before
         found = next((p for p in now if p['id'] == passage), None)
-        same = row['state'] == 'confirmed' and _content(row).get('sha256') == sha256 and found is not None and document_answers.check_quote(quote, found['text'])[0] is None
+        same = row['state'] == 'confirmed' and current == sha256 and found is not None and document_answers.check_quote(quote, found['text'])[0] is None
         return (row, found, None) if same else (row, None, 'changed' if row['state'] == 'confirmed' else 'waiting')
-    found = locate(now, document, anchor, quote)
-    if found is None:
+    origin = _span(conn, document, sha256, cached=cache, anchor=anchor, quote=quote)
+    if origin is None:
         return row, None, 'changed'
-    if basis != _content(row).get('sha256'):
-        then = _text(conn, document, basis, cache)
-        if then is None or locate(then, document, anchor, quote) is None:
-            return row, None, 'changed'
-    return row, found, None
+    held = find(_spans(conn, document, current, cache), origin['label'], origin['body'])
+    if held is None:
+        return row, None, 'changed'
+    if basis != current and find(_spans(conn, document, basis, cache) or [], origin['label'], origin['body']) is None:
+        return row, None, 'changed'
+    ids = [p for p, _, _ in held['pieces']]
+    found = next((p for p in now if p['id'] in ids and quote in p['text']), None)
+    return (row, found, None) if found is not None else (row, None, 'changed')
+
+
+def _spans(conn, document: str, sha256, cache: dict | None = None) -> list[dict] | None:
+    """clauses() of the version with this fingerprint (None when it is not kept), once per request."""
+    key = ('clauses', document, sha256)
+    if cache is not None and key in cache:
+        return cache[key]
+    passages = _text(conn, document, sha256, cache)
+    found = clauses(passages) if passages is not None else None
+    if cache is not None:
+        cache[key] = found
+    return found
+
+
+def _span(conn, document: str, sha256, cached: dict | None, anchor: str, quote) -> dict | None:
+    """The clause that holds the cited sentence in the version it was cited from."""
+    passages = _text(conn, document, sha256, cached)
+    return span_of(passages, document, anchor, quote) if passages is not None else None
 
 
 def cite_anchor(conn, cite: dict, cache: dict | None = None) -> str | None:
@@ -517,7 +597,6 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
     old = _text(conn, row['element_id'], old_sha)
     anchored = old is not None
     changed = diff(clauses(old), clauses(document_answers._passages(conn, row['element_id']))) if anchored else []
-    by_anchor = {rule_items.anchor(row['element_id'], c['old']['text']): c for c in changed if c['old'] is not None}
     rows = [element_row(conn, e) for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'reqrule:%' ORDER BY element_id").fetchall()]
     rows = {r['element_id']: r for r in rows if r is not None and rule_items.visible(conn, r, user)}
     items = {e: _content(r) for e, r in rows.items()}
@@ -531,9 +610,11 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
         why = item_stands(conn, c, texts)[2]
         if not why:
             continue
-        change = by_anchor.get(c.get('anchor'))
+        was = span_of(old, row['element_id'], c.get('anchor'), c.get('quote')) if anchored and c.get('anchor') else None   # its clause in the old version
+        change = next((d for d in changed if was is not None and d['old'] is not None and d['old']['pieces'] == was['pieces']), None)
         kind = change['kind'] if change else ('unmatched' if anchored else 'unanchored')
-        touched.append({'id': element_id, 'clause': c.get('clause'), 'change': kind, 'state': rows[element_id]['state']})
+        touched.append({'id': element_id, 'clause': c.get('clause'), 'change': kind, 'state': rows[element_id]['state'],
+                        **({'also_at': change['also_at']} if change and change.get('also_at') else {})})
         reading, paths = projected(c, change['old']['text'], change['new']['text']) if kind == 'value' and c.get('then') else (None, [])
         if reading is not None:
             after[element_id] = reading
@@ -555,8 +636,7 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
     numbered = [c for c in changed if (c['old'] or {}).get('label') is not None or (c['new'] or {}).get('label') is not None]
     other = [c for c in changed if c not in numbered]
     out = {**head, 'anchored': anchored,
-           'changes': [{'kind': c['kind'], 'old': _side(c['old']), 'new': _side(c['new'])} for c in numbered],
-           'other_text': [{'kind': c['kind'], 'old': _side(c['old']), 'new': _side(c['new'])} for c in other],
+           'changes': [_shown_change(c) for c in numbered], 'other_text': [_shown_change(c) for c in other],
            'touched': touched, 'siblings': flagged, 'referrers': reached, 'conflicts': {'added': added, 'removed': removed}}
     out['counts'] = {'changes': len(numbered), 'other_text': len(other), 'touched': len(touched), 'siblings': len(flagged), 'referrers': len(reached),
                      'conflicts_added': len(added), 'conflicts_removed': len(removed)}
