@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "./i18n/index.js";
 import { KindChip, PIcon, kindOf } from "./PipelineIcons.jsx";
-import { keepPlaces, nodeCounts, placeNode, readPlaces } from "./canvasModel.js";
-import { branchOwners, cardFlags, countsShort, kindLine, layout, linkSteps, numberText, orphans, placed, rowsText, stepTitle } from "./pipelineModel.js";
+import { canLink, keepPlaces, nodeCounts, placeNode, readPlaces } from "./canvasModel.js";
+import { branchOwners, cardFlags, countsShort, kindLine, layout, numberText, orphans, placed, rowsText, stepTitle } from "./pipelineModel.js";
 
 export const NODE = { w: 200, h: 84, gx: 72, gy: 24 };   // the card: 200 x 84, a gap of 72 between columns and 24 between rows
 const PAD = 24;
@@ -324,7 +324,7 @@ export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, r
               const state = stateOf({ node, flags, todo, lost: lost.has(s.id), result });
               const kind = kindOf(s);
               const isLost = lost.has(s.id);
-              const verdict = link && link.from !== s.id ? (linkSteps(steps, link.from, s.id, link.over?.to === s.id ? link.over.slot : "left").error ? " link-no" : " link-ok") : "";
+              const verdict = link && link.from !== s.id ? (canLink(steps, link.from, s.id, link.over?.to === s.id ? link.over.slot : "left") ? " link-ok" : " link-no") : "";   // what the drop would do
               const tip = [old ? `${old.word}: ${old.reason}` : "", trouble.map((f) => f.text).join("; "), todo.length ? todo.join("; ") : "", own.length > shownOwn ? own.map((o) => o.text).join(" · ") : ""].filter(Boolean).join(" · ");
               return (
                 <button key={s.id} ref={selected === s.id ? chosen : null} type="button" title={tip || undefined}

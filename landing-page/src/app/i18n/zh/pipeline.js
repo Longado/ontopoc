@@ -600,4 +600,6 @@ export default {
   "canvas.keys": "Tab 选到卡片，回车打开，Delete 删除，Alt+上/下 在列表里移动",
   "canvas.counts.dryWhy": "按现在的数据试运行草稿，不写入任何数据",
   "canvas.counts.runWhy": "第 {id} 次运行时数出的行数，用的是当时读到的数据",
+  "canvas.stale.maybe": "可能过时（上游）",
+  "canvas.stale.maybeWhy": "可能过时（上游）：{reason}",
 };

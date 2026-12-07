@@ -117,20 +117,30 @@ const staleWord = (cause) => t(`pipeline.canvas.stale.${cause}`);
 const inputKey = (s) => (s.view ? `view:${s.view}` : s.version != null ? `${s.dataset}@v${s.version}` : s.dataset);
 
 /** {step id: {cause, word, reason}} for the cards out of date against the last successful run. The roots: an input whose dataset version moved since that run
- * (data), a step added or changed since its definition (`changed`, the ids; definition), an output the service says is stale (its cause and words), an input
- * standing on a pipeline or view the service says is out of date (its `via`, parent or ancestor). Every other step reading a root is "Upstream" (directly) or
- * "Far upstream". */
+ * (data), a step added or changed since its definition (`changed`, the ids; definition), an output the service says is stale (its cause and words), and,
+ * while the service says the pipeline is out of date through what it stands on (its `via`, parent or ancestor), an input the service names in `waiting_on`: a
+ * view by its id, a pipeline-written dataset by the producer named (one whose producer this person may not see only when exactly one such input is left to
+ * explain a named producer). An input the service does not name is not marked: upstreamNote says the pipeline may be out of date instead. Every other step
+ * reading a root is "Upstream" (directly) or "Far upstream". */
 export function staleCauses({ steps, detail, datasets = [], run = null, changed = [] }) {
   const out = {};
   const mark = (id, cause, reason) => { out[id] = { cause, word: staleWord(cause), reason }; };
   const via = detail?.state === "needs_look" && (detail.via === "parent" || detail.via === "ancestor") ? detail.via : null;
   const origin = Object.fromEntries(datasets.map((d) => [d.name, d.origin ?? ""]));
-  for (const s of steps.filter((x) => x.type === "input")) {
+  const inputs = steps.filter((x) => x.type === "input");
+  const waiting = via ? detail.waiting_on ?? [] : [];
+  const views = new Set(waiting.filter((w) => String(w.id).startsWith("objview:") && w.state !== "confirmed").map((w) => String(w.id).slice("objview:".length)));
+  const producers = new Set(waiting.filter((w) => String(w.id).startsWith("pipeline:")).map((w) => String(w.id).slice("pipeline:".length)));
+  const producerOf = (name) => /^pipeline:(.*)@run\d+$/.exec(origin[name] ?? "")?.[1] ?? null;
+  const explained = new Set(inputs.map((x) => producerOf(x.dataset)).filter((p) => p != null && producers.has(p)));
+  const hidden = inputs.filter((x) => x.dataset && origin[x.dataset] === "pipeline");   // its producer is not shown to this person
+  const named = (x) => (x.view ? views.has(x.view) : producers.has(producerOf(x.dataset)) || ([...producers].some((p) => !explained.has(p)) && hidden.length === 1 && hidden[0] === x));
+  for (const s of inputs) {
     const key = inputKey(s);
     const was = run?.input_versions?.[key];
     const now = detail?.inputs_now?.[key];
     if (key && !key.includes("@v") && was != null && now != null && was !== now) mark(s.id, "data", t("pipeline.canvas.stale.dataWhy", { name: key.replace(/^view:/, ""), was, now }));
-    else if (via && (s.view || String(origin[s.dataset] ?? "").startsWith("pipeline:"))) mark(s.id, via, detail.reason ?? "");
+    else if (via && named(s)) out[s.id] = { cause: via, word: staleWord(via), reason: detail.reason || detail.reason_hidden || "", upstream: true };
   }
   if (run && detail && run.definition_version !== detail.definition_version) {
     for (const id of changed) if (steps.some((s) => s.id === id) && !out[id]) mark(id, "definition", t("pipeline.canvas.stale.definitionWhy", { was: run.definition_version, now: detail.definition_version }));
@@ -151,3 +161,15 @@ export function staleCauses({ steps, detail, datasets = [], run = null, changed 
   }
   return out;
 }
+
+/** The pipeline-wide words when the service says it is out of date through what it stands on but names no input a card stands for (a set of code
+ * meanings, a producer that cannot be told apart): "May be out of date (upstream)", with the service's reason; "" otherwise. */
+export function upstreamNote(detail, stale) {
+  const via = detail?.state === "needs_look" && (detail.via === "parent" || detail.via === "ancestor");
+  if (!via || Object.values(stale ?? {}).some((x) => x.upstream)) return "";
+  const reason = detail.reason || detail.reason_hidden || "";
+  return reason ? t("pipeline.canvas.stale.maybeWhy", { reason }) : t("pipeline.canvas.stale.maybe");
+}
+
+/** Whether a link drawn from `from` to `to` (on `slot`) would be taken: what the card lights up as while the link is drawn. */
+export const canLink = (steps, from, to, slot = "left") => !canvasLink({ steps }, from, to, slot).error;

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { getDatasets, getPipelineOptions, getPipelineRun, getPipelineVersions, markAssistantTurn, pipelineSummary, previewNode, runPipeline, savePipeline } from "./api.js";
 import { AiDraftPanel, RunDialog } from "./AiDraftPanel.jsx";
 import { takeHandover } from "./assistantModel.js";
-import { canvasLink, countsFrom, moveStep, staleCauses } from "./canvasModel.js";
+import { canvasLink, countsFrom, moveStep, staleCauses, upstreamNote } from "./canvasModel.js";
 import { t } from "./i18n/index.js";
 import { PipelineBar } from "./PipelineBar.jsx";
 import { PipelineGraph } from "./PipelineGraph.jsx";
@@ -307,6 +307,7 @@ export function PipelineEditor({ detail, reload }) {
   const results = runResults(ran);
   const counts = countsFrom({ run: lastRun, dry: nodes, version: detail.definition_version, dirty });
   const stale = dirty ? {} : staleCauses({ steps: draft.steps, detail, datasets, run: lastRun, changed });   // out of date against the saved definition
+  const maybeStale = dirty ? "" : upstreamNote(detail, stale);   // out of date through something no card stands for
   const titleOfStep = (id) => { const x = draft.steps.find((s) => s.id === id); return x ? stepTitle(x, draft.steps) : id; };
   const firstTodo = Object.entries(issues).flatMap(([id, list]) => list.map((l) => (/[:\uff1a]/.test(l) || /^[(\uff08]/.test(titleOfStep(id)) ? l : t("pipeline.editor.todoLine", { title: titleOfStep(id), issue: l }))))[0];
   const problem = summary.status === "ready" && summary.data.error ? summary.data.error : summary.status === "error" ? summary.error : "";
@@ -371,6 +372,7 @@ export function PipelineEditor({ detail, reload }) {
               <StepSearch steps={draft.steps} onPick={select} />
             </div>
             <div className="pl-notices">
+              {maybeStale && <p className="pl-note neutral"><PIcon name="clock" size={14} /><span>{maybeStale}</span></p>}
               {error && <p className="pl-note bad" role="alert"><PIcon name="alert" size={14} /><span>{friendlyError(error, draft.steps)} {error.includes(CHANGED_BY_OTHER) && <button type="button" className="plain" onClick={reload}>{t("pipeline.editor.reload")}</button>}</span></p>}
               {problem && (quiet
                 ? <p className="pl-note neutral"><PIcon name="info" size={14} /><span><strong>{t("pipeline.graph.unconfigured")}.</strong> {t("pipeline.editor.quiet", { first: firstTodo })}</span></p>

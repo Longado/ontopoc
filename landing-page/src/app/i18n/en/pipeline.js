@@ -600,4 +600,6 @@ export default {
   "canvas.keys": "Tab to a card, Enter opens it, Delete removes it, Alt+Up or Alt+Down moves it in the list",
   "canvas.counts.dryWhy": "A dry run of the draft on today's data; nothing is written",
   "canvas.counts.runWhy": "What run #{id} counted, on the data it read then",
+  "canvas.stale.maybe": "May be out of date (upstream)",
+  "canvas.stale.maybeWhy": "May be out of date (upstream): {reason}",
 };
