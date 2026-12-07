@@ -94,7 +94,7 @@ from ontology_poc_generator.object_views import confirm_view, create_view, list_
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
 from ontology_poc_generator.row_rules import RuleRefused, set_rules
 from ontology_poc_generator.object_relations import (
-    confirm_relation, create_relation, list_relations, preview_relation, relation_columns, relation_detail, relation_log, update_relation)
+    confirm_relation, create_relation, link_datasets, list_relations, preview_relation, relation_columns, relation_detail, relation_log, update_relation)
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
@@ -1954,8 +1954,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = relation_detail(conn, parts[1], self.user)
                 elif len(parts) == 3 and parts[0] == 'relations' and parts[2] == 'log':
                     body = {'log': relation_log(conn, parts[1], self.user)}
-                elif parts == ['relation-form']:
-                    body = {'types': relation_columns(conn, self.user)}
+                elif parts == ['relation-form']:   # the types and their columns, and the datasets a many-to-many relation can go through
+                    body = {'types': relation_columns(conn, self.user), 'datasets': link_datasets(conn, self.user)}
                 elif parts == ['queue']:   # ?count=1: only how many this person may confirm, read from the states (the navigation item asks on every page)
                     with derived_time_limit(conn):
                         body = queue_with_groups(conn, self.user, light='count' in parse_qs(url.query))
