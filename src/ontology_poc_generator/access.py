@@ -68,6 +68,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/queue/(confirm|confirm-group|send-back)', 'builder'),
     ('POST', r'/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?', 'builder'),   # a person may not approve their own submission (object_actions.decide)
     ('GET', r'/api/workspace/notices', 'viewer'),   # each person's own notices
+    ('GET', r'/api/workspace/watches(/[0-9]+)?', 'viewer'),   # the watches a person may read (watches.readable): what they watch, and their own last number
+    ('POST', r'/api/workspace/watches(/(update|delete|run))?', 'builder'),   # a builder defines a watch and names who hears; run: recompute now (a watcher never acts)
+    ('POST', r'/api/workspace/watches/subscribe', 'viewer'),   # anyone may subscribe to a watch they may read
     ('POST', r'/api/workspace/notices/read', 'viewer'),
     ('POST', r'/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?', 'builder'),   # confirming needs a second person who did not edit it (workspace_pipelines.confirm_pipeline)
     ('POST', r'/api/workspace/sources/(pull|refresh)', 'builder'),   # reading a table into a dataset is a builder's, like an upload
@@ -145,7 +148,10 @@ PERSON_ONLY_POSTS = (
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
 # confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page).
-SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run')
+SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
+                   # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
+                   '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
+                   '/api/workspace/watches/subscribe')
 
 
 def token_allows(method: str, path: str) -> bool:

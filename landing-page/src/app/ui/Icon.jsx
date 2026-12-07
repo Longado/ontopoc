@@ -5,6 +5,7 @@ const P = {
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
   chat: "M4 5h16v11H9l-5 4z",
   board: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
   bell: "M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4",
   check: "M5 12.5l4.5 4.5L19 7.5",
   "check-circle": "M12 21a9 9 0 100-18 9 9 0 000 18zM8 12.5l3 3 5-6",
@@ -44,7 +45,7 @@ const P = {
   send: "M4 12l16-8-6 16-3-7z",
 };
 
-/** An inline SVG icon. Props: `name` (a key of the list above: home chat board bell check check-circle database table plug pipeline clock lineage tasks cube link apps bot users user shield
+/** An inline SVG icon. Props: `name` (a key of the list above: home chat board eye bell check check-circle database table plug pipeline clock lineage tasks cube link apps bot users user shield
  * settings search chevron-down chevron-right chevrons-left chevrons-right menu close more plus upload logout info alert play trash edit external arrow send), `size` (px, default 18).
  * It takes the text colour and is hidden from screen readers; put the words next to it or give the button an aria-label. */
 export function Icon({ name, size = 18 }) {

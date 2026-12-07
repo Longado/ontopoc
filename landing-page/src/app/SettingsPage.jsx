@@ -1,7 +1,8 @@
-import React from "react";
-import { getAsk, getHealth, getTwoPerson } from "./api.js";
+import React, { useState } from "react";
+import { getAsk, getHealth, getSettings, setSmtp } from "./api.js";
 import { t } from "./i18n/index.js";
-import { BACKUP_FILES, workspaceRows } from "./settingsModel.js";
+import { Select } from "./Select.jsx";
+import { BACKUP_FILES, SMTP_TLS, smtpForm, smtpPayload, smtpProblem, smtpStatus, workspaceRows } from "./settingsModel.js";
 import { useLoad } from "./useLoad.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import { StatusChip } from "./ui/StatusChip.jsx";
@@ -13,13 +14,73 @@ const BACKUP_COMMAND = 'sqlite3 workspace.sqlite ".backup /path/backup.sqlite"';
 /** Reads what the workspace is set up with; a part this service will not tell comes back as null instead of failing the page. */
 async function loadSettings() {
   const ok = (p) => p.then((v) => v, () => null);
-  const [ask, two, health] = await Promise.all([ok(getAsk()), ok(getTwoPerson()), ok(getHealth())]);
-  return { modelReady: typeof ask?.model_ready === "boolean" ? ask.model_ready : null, twoPerson: two, health };
+  const [ask, settings, health] = await Promise.all([ok(getAsk()), ok(getSettings()), ok(getHealth())]);
+  return { modelReady: typeof ask?.model_ready === "boolean" ? ask.model_ready : null, twoPerson: settings?.two_person ?? null, health, smtp: settings?.smtp ?? null, smtpKnown: Boolean(settings) };
 }
 
-/** Settings · Workspace (admin): whether questions can be answered, the two-person rule, the running build, and what to back up. Read only: each setting changes where it lives. */
+/** The mail server notices by e-mail go out through (admin). The password is write-only: blank keeps the stored one, "remove" deletes it, and it never comes back. */
+function SmtpSection({ smtp, onSaved }) {
+  const [f, setF] = useState(() => smtpForm(smtp));
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (v) => setF({ ...f, [k]: v });
+  const status = smtpStatus(smtp);
+  const problem = smtpProblem(f);
+  const send = async (body, done) => {
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const next = await setSmtp(body);
+      setF(smtpForm(next));
+      setNote(done);
+      onSaved();
+    } catch (e) {
+      setError(e.message);
+    }
+    setBusy(false);
+  };
+  return (
+    <section className="card" aria-labelledby="smtp-title">
+      <h2 id="smtp-title">{t("settings.smtp.title")}</h2>
+      <p className="muted">{t("settings.smtp.intro")} <a href="#/users">{t("settings.smtp.usersLink")}</a></p>
+      <div className="setting-name"><StatusChip state={CHIP[status.state]} label={t(`settings.chip.${status.state}`)} /> <span className="muted">{status.text}</span></div>
+      <label className="field"><span className="caption">{t("settings.smtp.host")}</span><input type="text" value={f.host} maxLength={200} onChange={(e) => set("host")(e.target.value)} /></label>
+      <label className="field"><span className="caption">{t("settings.smtp.port")}</span><input type="text" inputMode="numeric" value={f.port} maxLength={5} onChange={(e) => set("port")(e.target.value)} /></label>
+      <label className="field"><span className="caption">{t("settings.smtp.from")}</span><input type="email" value={f.from_address} maxLength={200} onChange={(e) => set("from_address")(e.target.value)} /></label>
+      <div className="field">
+        <span className="caption">{t("settings.smtp.tlsLabel")}</span>
+        <Select label={t("settings.smtp.tlsLabel")} value={f.tls} onChange={set("tls")}>
+          {SMTP_TLS.map((x) => <option key={x} value={x}>{t(`settings.smtp.tls.${x}`)}</option>)}
+        </Select>
+        {f.tls === "none" && <span className="muted small">{t("settings.smtp.tlsNoneHint")}</span>}
+      </div>
+      <label className="field"><span className="caption">{t("settings.smtp.username")}</span><input type="text" autoComplete="off" value={f.username} maxLength={200} onChange={(e) => set("username")(e.target.value)} /></label>
+      <label className="field">
+        <span className="caption">{t("settings.smtp.password")}</span>
+        <input type="password" autoComplete="new-password" value={f.password} disabled={f.clear_password} placeholder={smtp?.has_password ? t("settings.smtp.passwordKeep") : t("settings.smtp.passwordNone")}
+          onChange={(e) => set("password")(e.target.value)} />
+        {smtp?.has_password && <span className="muted small">{t("settings.smtp.hasPassword")}</span>}
+      </label>
+      {smtp?.has_password && (
+        <label className="check"><input type="checkbox" checked={f.clear_password} onChange={(e) => setF({ ...f, clear_password: e.target.checked, password: "" })} /> {t("settings.smtp.clearPassword")}</label>
+      )}
+      <div className="inline">
+        <button className="primary" disabled={busy || !!problem} onClick={() => send(smtpPayload(f), t("settings.smtp.saved"))}>{t("settings.smtp.save")}</button>
+        {smtp?.configured && <button className="secondary" disabled={busy} onClick={() => send(null, t("settings.smtp.switchedOff"))}>{t("settings.smtp.switchOff")}</button>}
+        {problem && <span className="muted small">{problem}</span>}
+      </div>
+      {note && <p className="ok" role="status">{note}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+/** Settings · Workspace (admin): whether questions can be answered, the two-person rule, the running build, the mail server for notices by e-mail, and what to
+ * back up. The mail server is set here; each other setting changes where it lives. */
 export function SettingsPage() {
-  const [state] = useLoad(loadSettings, []);
+  const [state, reload] = useLoad(loadSettings, []);
   const rows = state.data ? workspaceRows(state.data) : [];
   return (
     <main className="page settings">
@@ -37,6 +98,7 @@ export function SettingsPage() {
           </ul>
         )}
       </section>
+      {state.data?.smtpKnown && <SmtpSection smtp={state.data.smtp} onSaved={reload} />}
       <section className="card" aria-labelledby="backup-title">
         <h2 id="backup-title">{t("settings.backup.title")}</h2>
         <p className="muted">{t("settings.backup.intro")}</p>

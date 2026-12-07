@@ -116,3 +116,55 @@ test("long numbers keep every digit, as the service keeps them", () => {
   assert.equal(holds({ op: "eq", value: "12.50" }, "12.5"), true);
   assert.equal(holds({ op: "eq", value: "-0.0" }, "0"), true);
 });
+
+import { emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText } from "./actionModel.js";
+
+test("notice settings start from what is saved: the channel (in the app when none) and the conditions as form rows", () => {
+  assert.deepEqual(noticeForm(undefined), { channel: "in_app", conditions: [] });
+  const notify = { recipients: [{ kind: "attr", column: "region", user_attr: "region" }], channel: "both",
+    conditions: [{ column: "grade", op: "in", value: ["A", "B"] }, { aggregate: { relation: "order_line", fn: "count", column: null }, op: "gt", value: 3 }] };
+  assert.deepEqual(noticeForm(notify).conditions, [
+    { kind: "column", column: "grade", op: "in", value: "A, B" },
+    { kind: "aggregate", relation: "order_line", fn: "count", column: "", op: "gt", value: "3" },
+  ]);
+});
+
+test("saving notice settings sends all four parts; a count has no column and an aggregate compares with a number", () => {
+  const notify = { recipients: [{ kind: "attr", column: "region", user_attr: "region" }], channel: "in_app", conditions: [] };
+  const form = { channel: "email", conditions: [
+    { kind: "column", column: "grade", op: "in", value: "A, B" },
+    { kind: "column", column: "note", op: "empty", value: "x" },
+    { kind: "aggregate", relation: "order_line", fn: "count", column: "qty", op: "gt", value: " 3 " },
+    { kind: "aggregate", relation: "order_line", fn: "sum", column: "qty", op: "le", value: "12.5" },
+  ] };
+  assert.deepEqual(noticePayload("raise_grade", notify, form), {
+    action: "raise_grade", recipients: notify.recipients, channel: "email", conditions: [
+      { column: "grade", op: "in", value: ["A", "B"] },
+      { column: "note", op: "empty" },
+      { aggregate: { relation: "order_line", fn: "count", column: null }, op: "gt", value: 3 },
+      { aggregate: { relation: "order_line", fn: "sum", column: "qty" }, op: "le", value: 12.5 },
+    ],
+  });
+  assert.deepEqual(noticePayload("raise_grade", notify, { channel: "in_app", conditions: [] }, []).recipients, []);
+});
+
+test("notice settings with a half-filled condition are not sent, and say what is missing", () => {
+  assert.equal(noticeProblem({ channel: "in_app", conditions: [] }), "");
+  assert.ok(noticeProblem({ conditions: [emptyNoticeCondition("column")] }));
+  assert.ok(noticeProblem({ conditions: [emptyNoticeCondition("aggregate")] }));
+  assert.ok(noticeProblem({ conditions: [{ ...emptyNoticeCondition("aggregate"), relation: "order_line", fn: "sum", value: "3" }] }));   // a sum needs its column
+  assert.ok(noticeProblem({ conditions: [{ ...emptyNoticeCondition("aggregate"), relation: "order_line", value: "many" }] }));
+  assert.equal(noticeProblem({ conditions: [{ ...emptyNoticeCondition("aggregate"), relation: "order_line", value: "-2" }] }), "");
+});
+
+test("a notice run reads as its outcome, then whom it reached or skipped", () => {
+  setLocale("en");
+  try {
+    assert.equal(noticeRunText({ outcome: "sent", counts: { in_app_sent: 2, skipped_no_access: 1, email_sent: 0 } }), "Sent: 2 notified in the app, 1 skipped: no access");
+    assert.equal(noticeRunText({ outcome: "condition_false", counts: {} }), "Condition false, nobody notified");
+    assert.equal(noticeRunText({ outcome: "nobody", counts: { skipped_no_address: 1 } }), "Nobody notified: 1 skipped: no e-mail address");
+    assert.equal(noticeRunText({ outcome: "not_evaluated", reason: "The row is gone" }), "Not evaluated · The row is gone");
+  } finally {
+    setLocale("zh");
+  }
+});

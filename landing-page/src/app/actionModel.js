@@ -1,6 +1,7 @@
 // The words and payload of the 行为 tab and the approval cards, as plain functions of what the service sends, so they can be tested without a browser.
 import { timeText } from "./format.js";
 import { formatDateTime, t } from "./i18n/index.js";
+import { countsText } from "./noticeModel.js";
 
 /** An object whose keys read their words from the dictionary at the moment they are read, so the words follow the language. */
 const worded = (keys, prefix) => {
@@ -160,4 +161,55 @@ export function saveBlock(form, busy) {
   if (busy) return { disabled: true, reason: t("actions.saving") };
   const reason = actionProblem(form);
   return { disabled: Boolean(reason), reason };
+}
+
+/** The aggregate functions and comparisons a notice condition over one relation takes (fn of a column at the other end, compared with a number). */
+export const AGG_FNS = ["count", "sum", "avg", "min", "max"];
+export const AGG_OPS = ["eq", "ne", "gt", "ge", "lt", "le"];
+
+/** A fresh notice condition: on a column of the row ("column") or an aggregate over one relation ("aggregate"). */
+export const emptyNoticeCondition = (kind = "column") =>
+  kind === "aggregate" ? { kind, relation: "", fn: "count", column: "", op: "gt", value: "" } : { kind: "column", column: "", op: "eq", value: "" };
+
+/** The service's notice conditions as form rows: "one of" is shown as a comma list, numbers as text. */
+export const noticeConditionRows = (conditions) =>
+  (conditions ?? []).map((c) => (c.aggregate
+    ? { kind: "aggregate", relation: c.aggregate.relation ?? "", fn: c.aggregate.fn ?? "count", column: c.aggregate.column ?? "", op: c.op ?? "gt", value: c.value == null ? "" : String(c.value) }
+    : { kind: "column", column: c.column ?? "", op: c.op ?? "eq", value: Array.isArray(c.value) ? c.value.join(", ") : c.value == null ? "" : String(c.value) }));
+
+/** The notice settings as the form starts them: the saved channel (in the app when none) and conditions. */
+export const noticeForm = (notify) => ({ channel: notify?.channel ?? "in_app", conditions: noticeConditionRows(notify?.conditions) });
+
+/** The first thing missing before the notice settings can be saved; "" when they can. The service checks each condition again. */
+export function noticeProblem(form) {
+  for (const c of form.conditions ?? []) {
+    if (c.kind === "aggregate") {
+      if (!c.relation) return t("actions.notice.problem.relation");
+      if (c.fn !== "count" && !c.column) return t("actions.notice.problem.aggColumn");
+      if (!/^-?\d+(\.\d+)?$/.test(plain(c.value))) return t("actions.notice.problem.number");
+    } else {
+      if (!c.column) return t("actions.problem.conditionColumn");
+      if (!NO_VALUE.includes(c.op) && !plain(c.value)) return t("actions.problem.conditionValue");
+    }
+  }
+  return "";
+}
+
+/** One notice condition as the service takes it: a column condition as the action's own; an aggregate with no column for a count and its value as a number. */
+const noticeConditionPayload = (c) =>
+  c.kind === "aggregate"
+    ? { aggregate: { relation: c.relation, fn: c.fn, column: c.fn === "count" ? null : c.column }, op: c.op, value: Number(plain(c.value)) }
+    : conditionPayload(c);
+
+/** What "save" sends: all four parts, since the route replaces them all. `recipients` defaults to the saved ones. */
+export const noticePayload = (action, notify, form, recipients = notify?.recipients ?? []) => ({
+  action, recipients, channel: form.channel, conditions: (form.conditions ?? []).map(noticeConditionPayload),
+});
+
+const RUN_OUTCOMES = ["sent", "condition_false", "not_evaluated", "nobody"];
+/** One notice run in one line: how it came out, then whom it reached or skipped ("Sent: 2 notified in the app, 1 skipped: no access"), then the service's reason. */
+export function noticeRunText(run) {
+  const outcome = RUN_OUTCOMES.includes(run?.outcome) ? t(`actions.notice.outcome.${run.outcome}`) : run?.outcome ?? "";
+  const counts = countsText(run?.counts);
+  return [counts ? t("actions.notice.runLine", { outcome, counts }) : outcome, run?.reason].filter(Boolean).join(" · ");
 }
