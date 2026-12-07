@@ -55,7 +55,7 @@ test("a many-to-many check reads as one line per side, with the near misses and 
   ]);
   const shared = { sides: { from: { name: "Answer", rows: 6, matched: 4, unmatched: 2, empty: 0, if_trimmed: 1, respelled: 1, samples: [] }, to: { name: "Label", rows: 6, matched: 6, unmatched: 0, empty: 0, if_trimmed: 0, respelled: 0, samples: [] } } };
   assert.deepEqual(sideLines(shared), [
-    "Answer: 4 of 6 rows have a match in Label; 2 do not; 1 of them would match if letter case and spaces were ignored; 1 joined only once outer spaces were trimmed",
+    "Answer: 4 of 6 rows have a match in Label; 2 do not; 1 of them would match if letter case and spaces were ignored; 1 matched only when read as a key (outer spaces trimmed, numbers by value)",
     "Label: all 6 rows have a match in Answer",
   ]);
   assert.deepEqual(sideLines({ numbers: { rows: 3 } }), []);   // a relation with one key pair has no sides
