@@ -736,18 +736,21 @@ def _extract(op, src, columns, ctx, label):
 
 # --- split_rows ---------------------------------------------------------------------------------------------------------------------------------------
 
-SPLIT_SIDE = '__split_'   # the hidden column a split_rows adds, `__split_<the table it reads>`: the row each new row came from
+SPLIT_SIDE = '__split_'   # the hidden column a split_rows adds, `__split_<step id>_<position>` (as a join's `__l_<step id>`): the row each new row came from
 
 
-def _split_rows(op, src, columns, ctx, label):
+def _split_rows(op, src, columns, ctx, label, place=''):
     """{column, separator, trim?, drop_empty?}: one row per value of a text cell that holds several ("a、b、c"), split on the separator taken exactly as written (never a
     pattern, as replace and extract). The other columns are copied onto each row. An empty cell gives one row, untouched; with drop_empty the empty parts go, and a cell
     left with none gives one empty row: no row is lost. The report says the rows in and out and the rows added, the cells split (0 when the separator never occurs), the
     empty cells and the parts dropped.
 
-    The copies are marked as a join marks them: a hidden column holds the row each new row came from, and every other column names it in `fan` and `rep`, so a later sum
-    says what it counted twice and an output says which columns hold a copied value. The split column is not a copy (each value is its own) and keeps the marks of its
-    source (carry), says where it came from (`split`) and has no `origin`: the confirmed meanings of the whole cell do not pass to one value of it."""
+    The copies are marked as a join marks them: a hidden column (named from `place`, the step and position) holds the row each new row came from, and every other column
+    names it in `rep`, so an output says which columns hold a copied value. In `fan`, the hidden columns that identify the source row of a value, a column gets it only
+    when it has none yet: one that an earlier split or join copied is still identified by that one, which this split copies along, so after two splits a sum counts
+    each source row once. The split column is not a copy (each value is its own): it keeps the marks of its source (carry) but no `fan` (which copies of a value are
+    the same cannot be told from rows), says where it came from (`split`) and has no `origin`: the confirmed meanings of the whole cell do not pass to one value of it.
+    `before` refuses, before the split runs, one that would make more rows than the run's cap."""
     col = _col(columns, op.get('column'), label)
     if col['type'] != 'text':
         raise OpError(tr(f'{label}：「{col["name"]}」是{TYPE_WORD[EXPR_TYPE[col["type"]]]}列，拆成多行只用在文本列上', f'{label}: "{col["name"]}" is a {TYPE_WORD[EXPR_TYPE[col["type"]]]} column, and splitting into rows only works on text columns'))
@@ -760,13 +763,19 @@ def _split_rows(op, src, columns, ctx, label):
         if not isinstance(op.get(flag, False), bool):
             raise OpError(tr(f'{label}：{flag} 要写 true 或 false', f'{label}: {flag} must be true or false'))
     trim, drop = op.get('trim', False), op.get('drop_empty', False)
-    side = f'{SPLIT_SIDE}{src}'
-    split = {'name': col['name'], 'type': 'text', 'badge': 'replaced', **carry(col), **({'fan': col['fan']} if col.get('fan') else {}),
-             'split': {'column': col['name'], 'origin': col.get('origin'), 'separator': separator}}
-    out_columns = [split if c is col else c if c.get('hidden') else {**c, 'fan': [*c.get('fan', []), side], 'rep': [*c.get('rep', []), side]} for c in columns] + \
+    side = f'{SPLIT_SIDE}{place or src}'
+    split = {'name': col['name'], 'type': 'text', 'badge': 'replaced', **carry(col), 'split': {'column': col['name'], 'origin': col.get('origin'), 'separator': separator}}
+    out_columns = [split if c is col else c if c.get('hidden') else {**c, 'fan': c.get('fan') or [side], 'rep': [*c.get('rep', []), side]} for c in columns] + \
                   [{'name': side, 'type': 'integer', 'hidden': True}]
     selects = [f'j.value AS {_q(c["name"])}' if c is col else f's.{_q(c["name"])}' for c in columns] + [f's.rowid AS {_q(side)}']
     params = [separator, int(trim), int(drop)]
+
+    def before(conn, src, row_cap):
+        rows = conn.execute(f'SELECT COALESCE(SUM(json_array_length(pl_split({_q(col["name"])}, ?, ?, ?))), 0) FROM {src}', params).fetchone()[0]
+        if rows > row_cap:
+            raise OpError(tr(f'{label}：拆成多行会产生 {rows:,} 行，超过一次最多 {row_cap:,} 行，没有运行。通常是分隔符选错了，或一格里的值太多：先换一个分隔符或先过滤',
+                             f'{label}: splitting into rows would produce {rows:,} rows, more than the {row_cap:,} allowed at once, so it did not run. '
+                             f'Usually the separator is wrong or a cell holds too many values: use another separator or filter first'))
 
     def measure(conn, src, out):
         rows_in, rows_out = _count(conn, src), _count(conn, out)
@@ -791,15 +800,15 @@ def _split_rows(op, src, columns, ctx, label):
         return {'rows_added': added, 'cells_split': cells, 'with_separator': with_separator, 'empty_cells': empty, 'parts_dropped': dropped, 'emptied_cells': emptied,
                 'affected': cells, 'text': text}
     return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src} AS s, json_each(pl_split(s.{_q(col["name"])}, ?, ?, ?)) AS j ORDER BY s.rowid, j.key',
-            'params': params, 'measure': measure}
+            'params': params, 'measure': measure, 'before': before}
 
 
 OPERATORS = {'filter': _filter, 'fill_null': _fill_null, 'text_clean': _text_clean, 'cast': _cast, 'calc': _calc, 'aggregate': _aggregate, 'dedupe': _dedupe, 'label': _label, 'extract': _extract,
              'split_rows': _split_rows}
 
 
-def compile_op(op, src: str, columns: list[dict], ctx: dict, label: str) -> dict:
+def compile_op(op, src: str, columns: list[dict], ctx: dict, label: str, place: str = '') -> dict:
     """{'columns', 'select', 'params', 'measure'} for one operator reading the table `src` of `columns`; OpError says what is wrong."""
     if not isinstance(op, dict) or not isinstance(op.get('op'), str) or op['op'] not in OPERATORS:
         raise OpError(tr(f'{label}：操作类型要是 {"、".join(OPERATORS)} 之一', f'{label}: the operator must be one of {", ".join(OPERATORS)}'))
-    return OPERATORS[op['op']](op, src, columns, ctx, label)
+    return OPERATORS[op['op']](op, src, columns, ctx, label, **({'place': place} if op['op'] == 'split_rows' else {}))
