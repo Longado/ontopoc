@@ -273,7 +273,7 @@ class _Check:
     def time(self, given, where: str) -> dict:
         if not (isinstance(given, dict) and set(given) == {'value', 'unit'} and _number(given['value']) and given['value'] > 0):
             _refuse(f'{where}：时间写成 {{value, unit}}，value 大于 0', f'{where}: a time is written as {{value, unit}}, value above 0')
-        if given['unit'] not in TIME_UNITS:
+        if not isinstance(given['unit'], str) or given['unit'] not in TIME_UNITS:
             _refuse(f'{where}：时间单位“{given["unit"]}”不认识（{"、".join(TIME_UNITS)}）', f'{where}: the time unit "{given["unit"]}" is not known ({", ".join(TIME_UNITS)})')
         return {'value': given['value'], 'unit': given['unit']}
 
@@ -345,7 +345,7 @@ class _Check:
                 self.edges += 1
         elif form == 'threshold':
             term = self.ranged(node['term'], where)
-            if node['op'] not in OPS:
+            if not isinstance(node['op'], str) or node['op'] not in OPS:   # a list or a dict from a model is refused, not looked up
                 _refuse(f'{where}：op 只能是 {"、".join(OPS)}', f'{where}: op is one of {", ".join(OPS)}')
             low, high = self.vocabulary[term]['range']
             if not _number(node['value']) or not low <= node['value'] <= high:
@@ -357,7 +357,7 @@ class _Check:
                 out['unit'] = node['unit']
         elif form == 'relation':
             left, right = self.ranged(node['left'], where), self.ranged(node['right'], where)
-            if left == right or node['op'] not in OPS:
+            if left == right or not isinstance(node['op'], str) or node['op'] not in OPS:
                 _refuse(f'{where}：两边是两个不同的量，op 只能是 {"、".join(OPS)}', f'{where}: two different quantities, and op is one of {", ".join(OPS)}')
             if self.vocabulary[left]['unit'] != self.vocabulary[right]['unit']:
                 _refuse(f'{where}：“{left}”和“{right}”的单位不同', f'{where}: "{left}" and "{right}" have different units')
@@ -517,7 +517,8 @@ def forms_used(item: dict) -> list[str]:
             for value in node:
                 walk(value)
     walk([item.get('when'), item.get('then')])
-    if (item.get('then') or {}).get('ordered'):
+    then = item.get('then')
+    if isinstance(then, dict) and then.get('ordered') is True:   # then may be a plain list of results, as a proposal writes it
         found.add('ordered')
     return sorted(found & set(CATALOGUE))
 

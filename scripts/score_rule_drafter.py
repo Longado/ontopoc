@@ -22,7 +22,7 @@ Replies written beforehand (no model; what the tests run):
 
     PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --recorded tests/fixtures/dosing/drafter-replies-v1.json
 
-Writes report.json and report.md to --out when given; prints the totals.
+Writes report.json, report.md and replies.jsonl (each raw model reply, with the clauses it was asked about; no key) to --out when given; prints the totals.
 """
 from __future__ import annotations
 
@@ -62,6 +62,33 @@ class Recorded:
         request = json.loads(user_prompt)
         items = [it for c in request.get('clauses', []) for it in self.by_clause.get(c['id'], [])]
         return ModelCompletion(provider='recorded', model=self.model, content=json.dumps({'items': items}))
+
+
+class Kept:
+    """The model as the service asks it, with each raw reply kept (call number, clauses asked, model, the reply's text, or the error), for replies.jsonl. Only
+    the reply is kept: never the gateway itself, its settings or its key."""
+
+    def __init__(self, gateway):
+        self._gateway, self.replies = gateway, []
+
+    @property
+    def model(self):
+        return getattr(self._gateway, 'model', None)
+
+    def complete_json(self, *, system_prompt, user_prompt, **limits):
+        try:
+            clauses = [c.get('id') for c in json.loads(user_prompt).get('clauses', [])]
+        except (ValueError, AttributeError):
+            clauses = []
+        entry = {'call': len(self.replies) + 1, 'clauses': clauses}
+        self.replies.append(entry)
+        try:
+            completion = self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
+        except Exception as exc:
+            entry['error'] = str(exc)[:500]
+            raise
+        entry.update(model=completion.model, content=completion.content)
+        return completion
 
 
 class _Person:
@@ -166,7 +193,10 @@ def _expected() -> list[dict]:
 
 
 def compare(expected: list[dict], drafted: list[dict], body: dict) -> dict:
-    """The report, clause by clause, from the hand-written items, the drafted items read back, and what the draft action said."""
+    """The report, clause by clause, from the hand-written items, the drafted items read back, and what the draft action said. Only the items this action
+    drafted are scored (each passed the validator before it was kept); the ones refused or dropped are counted with their reasons."""
+    ours = {d['id'] for d in body['drafted']}
+    drafted = [d for d in drafted if d['id'] in ours]
     names = {d['id']: d['clause'] for d in drafted if d.get('clause')}
     clauses = []
     for label in dict.fromkeys(e['clause'] for e in expected):
@@ -199,9 +229,10 @@ def compare(expected: list[dict], drafted: list[dict], body: dict) -> dict:
 def score(gateway, out: Path | None = None) -> dict:
     """Run the drafter once on every labelled clause, through the service, and compare. `gateway`: a real model or Recorded."""
     expected = _expected()
+    kept = Kept(gateway)
     with tempfile.TemporaryDirectory() as folder:
         data = Path(folder)
-        server = ontology_server.make_server(port=0, gateway=gateway, output_dir=data)
+        server = ontology_server.make_server(port=0, gateway=kept, output_dir=data)
         conn = open_workspace(data / 'workspace.sqlite')
         for name in ('ann', 'bob'):
             accounts.create_user(conn, name, name.title(), 'builder', PASSWORD, 'host', must_change=False)
@@ -212,7 +243,11 @@ def score(gateway, out: Path | None = None) -> dict:
             base = f'http://127.0.0.1:{server.server_port}'
             ann, doc = _setup(base)
             labels = list(dict.fromkeys(e['clause'] for e in expected))
-            body = ann.ok('POST', ITEMS_URL + '/draft', {'document': doc['id'], 'clauses': labels, 'vocabulary': 'term', 'states': STATES})
+            status, body = ann.call('POST', ITEMS_URL + '/draft', {'document': doc['id'], 'clauses': labels, 'vocabulary': 'term', 'states': STATES})
+            if out is not None:   # the raw replies first, so a run that fails can still be read
+                _save_replies(out, kept.replies)
+            if status != 200:
+                raise RuntimeError(f'the draft action answered {status}: {body}')
             drafted = ann.ok('GET', f'{ITEMS_URL}?document={url_quote(doc["id"], safe="")}')['items']
             calls = [json.loads(line) for line in (data / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()] if (data / 'model_calls.jsonl').exists() else []
         finally:
@@ -226,6 +261,11 @@ def score(gateway, out: Path | None = None) -> dict:
         (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
         (out / 'report.md').write_text(_markdown(report), encoding='utf-8')
     return report
+
+
+def _save_replies(out: Path, replies: list[dict]) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'replies.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in replies), encoding='utf-8')
 
 
 def _markdown(report: dict) -> str:

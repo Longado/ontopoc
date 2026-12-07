@@ -316,8 +316,11 @@ class _Action:
         sentence, _ = rule_items.clause_of(self.passages[passage]['text'], quote)
         anchor = rule_items.anchor(self.doc['element_id'], sentence)
         try:
-            checked = rule_items.validate({k: payload[k] for k in rule_items.RULE_FIELDS if k in payload}, self.vocabulary, self.states,
-                                          rule_items._Visible(self.conn, self.user), None)
+            try:
+                checked = rule_items.validate({k: payload[k] for k in rule_items.RULE_FIELDS if k in payload}, self.vocabulary, self.states,
+                                              rule_items._Visible(self.conn, self.user), None)
+            except (TypeError, KeyError, AttributeError):   # a shape no check above names: refused, before anything is kept
+                raise rule_items.RuleItemRefused(tr('这一条不是目录里的写法（某个字段的类型不对）', 'This item is not written in the shape of the catalogue (a field of the wrong type)'))
             covered = self._covered(anchor, checked)
             if covered:
                 self.out['covered'].append({'clause': label, 'by': covered})
@@ -426,11 +429,11 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             wrote = set()
             for c in batch:   # in the order of the clauses: a later clause may refer to an earlier one
                 for given in items:
-                    if isinstance(given, dict) and given.get('clause') == c['label']:
+                    if isinstance(given, dict) and isinstance(given.get('clause'), str) and given['clause'] == c['label']:
                         action.one(c, given)
                         wrote.add(c['label'])
             for given in items:
-                if not (isinstance(given, dict) and given.get('clause') in by_label):
+                if not (isinstance(given, dict) and isinstance(given.get('clause'), str) and given['clause'] in by_label):
                     named = given.get('clause') if isinstance(given, dict) else None
                     action.refused(named if isinstance(named, str) and _LABEL.fullmatch(named) else '?', tr('这一项没有写明问到的条款', 'This item does not name a clause that was asked about'))
             empty += [c['label'] for c in batch if c['label'] not in wrote]
