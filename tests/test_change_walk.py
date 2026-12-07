@@ -162,6 +162,60 @@ class WholeClauseTests(ChangeWalkCase):
         self.assertIn(('added', None, 'R13.1'), kinds(walk))
 
 
+
+LIST_LINE = SPEC.replace(R1_1 + '\n', R1_1 + '\n\nExcept while leak_alarm is 1\n')   # a list line without a full stop: no heading, part of R1.1
+LIST_DASH = SPEC.replace(R1_1 + '\n', R1_1 + '\n\n- except while leak_alarm is 1\n')
+
+
+class ListContinuationTests(ChangeWalkCase):
+    """A clause ends only at the next number the code can read, never at a guessed heading (recheck of 42d268fa)."""
+    sent_back_with_r1_1 = WholeClauseTests.sent_back_with_r1_1
+
+    def test_a_list_line_without_a_full_stop_is_part_of_the_clause(self):
+        self.sent_back_with_r1_1(LIST_LINE, 'structural')
+
+    def test_a_dash_list_line_is_part_of_the_clause(self):
+        self.sent_back_with_r1_1(LIST_DASH, 'structural')
+
+
+def passages_of(markdown: str) -> list[dict]:
+    """Passages as a document is read (paragraphs, a Markdown "#" taken off), for the clause functions alone."""
+    import re
+    paragraphs = [re.sub(r'\s+', ' ', p).strip().lstrip('#').strip() for p in re.split(r'\n\s*\n', markdown) if p.strip('# \n')]
+    return [{'id': f'p{n}', 'where': f'paragraph {n}', 'text': t} for n, t in enumerate(paragraphs, start=1)]
+
+
+LABEL_FORMS = [('DS-1', 'DS-2'), ('REQ-001', 'REQ-002'), ('(a)', '(b)'), ('1)', '2)'), ('§4.2', '§4.3'), ('R1.1:', 'R1.2:'), ('R1.1', 'R1.2'), ('4.2.1', '4.2.2')]
+QUOTE = 'the pump shall run'
+
+
+class LabelFormTests(unittest.TestCase):
+    """Every label form the reviewer probed: an exception added as the next paragraph changes the cited clause, so its citation does not stand; a change to
+    the next clause of the same form leaves it standing. A cited clause with no readable label stands only while everything up to the next label is unchanged."""
+
+    def held(self, old: str, new: str):
+        from ontology_poc_generator import change_walk, rule_items
+        before = passages_of(old)
+        cited = next(p for p in before if QUOTE in p['text'])
+        anchor = rule_items.anchor('document:t', rule_items.clause_of(cited['text'], QUOTE)[0])
+        return change_walk.clause_held(before, passages_of(new), 'document:t', anchor, QUOTE)
+
+    def test_an_exception_in_the_next_paragraph_changes_the_clause_in_every_label_form(self):
+        for first, second in LABEL_FORMS:
+            with self.subTest(label=first):
+                old = f'# Pump rules\n\n{first} When start_cmd is 1 {QUOTE}.\n\n{second} When stop_cmd is 1 the pump shall stop.\n'
+                self.assertIsNotNone(self.held(old, old))
+                excepted = old.replace(f'{QUOTE}.\n', f'{QUOTE}.\n\nThis does not apply while leak_alarm is 1.\n')
+                self.assertIsNone(self.held(old, excepted))
+                self.assertIsNotNone(self.held(old, old.replace('stop_cmd is 1', 'stop_cmd is 0')))   # the next clause changed, not this one
+
+    def test_a_clause_with_no_readable_label_stands_only_while_all_text_up_to_the_next_label_is_unchanged(self):
+        old = f'# Pump rules\n\nWhen start_cmd is 1 {QUOTE}.\n\nThe pump is a dosing pump.\n\nR2.1 When stop_cmd is 1 the pump shall stop.\n'
+        self.assertIsNotNone(self.held(old, old))
+        self.assertIsNone(self.held(old, old.replace('The pump is a dosing pump.', 'The pump is a dosing pump, except in Maintenance.')))
+        self.assertIsNotNone(self.held(old, old.replace('stop_cmd is 1', 'stop_cmd is 0')))
+
+
 class WalkTests(ChangeWalkCase):
     def test_the_diff_finds_four_changes_of_four_kinds(self):
         self.start()
