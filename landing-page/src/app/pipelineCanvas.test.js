@@ -110,10 +110,12 @@ test("a stale node shows its cause: one of the four (data changed, definition ch
   // the definition changed since the run: the steps added or changed are the root
   const edited = staleCauses({ steps: LINKED.steps, detail: { ...DETAIL, definition_version: 5, inputs_now: { Orders: 2, Tickets: 1 }, outputs: [{ ...DETAIL.outputs[0], cause: "definition", word: "Definition changed", reason: "The definition changed" }] }, datasets: [], run, changed: ["t"] });
   assert.deepEqual(Object.fromEntries(Object.entries(edited).map(([id, s]) => [id, s.word])), { t: "Definition changed", j: "Upstream", o: "Definition changed" });
-  // the pipeline is out of date because the pipeline that writes one of its inputs is, and the service names it in waiting_on: that input carries the word
+  // waiting_on names the pipeline that writes an input, but only as "unconfirmed": the service does not say it needs another look, so no card is marked
   const upDetail = { ...DETAIL, cause: "definition", via: "parent", inputs_now: { Orders: 2, Tickets: 1 }, outputs: [], waiting_on: [{ id: "pipeline:Ticket intake", name: "Ticket intake", state: "unconfirmed" }] };
   const upstream = staleCauses({ steps: LINKED.steps, detail: upDetail, datasets: [{ name: "Tickets", origin: "pipeline:Ticket intake@run3" }, { name: "Orders", origin: "upload" }], run });
-  assert.deepEqual(Object.fromEntries(Object.entries(upstream).map(([id, s]) => [id, s.cause])), { b: "parent", j: "parent", o: "ancestor" });
+  assert.deepEqual(upstream, {});
+  const { upstreamNote } = await canvas();
+  assert.match(upstreamNote(upDetail, upstream), /^May be out of date \(upstream\)/);
   // a pipeline-written input whose producer the service does not name is left alone
   const unnamed = staleCauses({ steps: LINKED.steps, detail: { ...upDetail, waiting_on: [] }, datasets: [{ name: "Tickets", origin: "pipeline:Ticket intake@run3" }], run });
   assert.deepEqual(unnamed, {});
@@ -164,22 +166,25 @@ const UPSTREAM = { name: "All orders", definition_version: 2, state: "needs_look
 test("only the inputs the service names as waiting are marked upstream; otherwise the pipeline only may be out of date", async () => {
   const { staleCauses, upstreamNote } = await canvas();
   const run = { id: 3, definition_version: 2, input_versions: {} };
-  // one view needs another look, the other is confirmed: only its input and what reads it
-  const one = staleCauses({ steps: VIEWS.steps, detail: { ...UPSTREAM, waiting_on: [{ id: "objview:Open orders", name: "Open orders", state: "needs_look" }] }, datasets: [], run });
+  // one view needs another look, the other is only proposed (never confirmed, so nothing went out of date): only the first input and what reads it
+  const proposed = { id: "objview:Closed orders", name: "Closed orders", state: "proposed" };
+  const one = staleCauses({ steps: VIEWS.steps, detail: { ...UPSTREAM, waiting_on: [{ id: "objview:Open orders", name: "Open orders", state: "needs_look" }, proposed] }, datasets: [], run });
   assert.deepEqual(Object.fromEntries(Object.entries(one).map(([id, s]) => [id, s.cause])), { v1: "parent", u: "parent", o: "ancestor" });
   assert.equal(upstreamNote({ ...UPSTREAM, waiting_on: [{ id: "objview:Open orders" }] }, one), "");
   // the root is a set of code meanings: no input can be named, so no card is marked and the pipeline says it may be out of date
-  const meaning = { ...UPSTREAM, reason: "It uses the meanings of status, which need review", waiting_on: [{ id: "enum:order:status", name: "enum:order:status", state: "needs_look" }] };
+  const meaning = { ...UPSTREAM, reason: "It uses the meanings of status, which need review", waiting_on: [{ id: "enum:order:status", name: "enum:order:status", state: "needs_look" }, proposed] };
   const none = staleCauses({ steps: VIEWS.steps, detail: meaning, datasets: [], run });
   assert.deepEqual(none, {});
   assert.match(upstreamNote(meaning, none), /^May be out of date \(upstream\)/);
   assert.equal(upstreamNote({ ...meaning, state: "confirmed", via: null }, none), "");
-  // a dataset whose producing pipeline this person may not see (origin "pipeline"): marked when waiting_on names a producer no visible input explains
+  // a producer this person may not see, or one no input's recorded origin matches, is never guessed onto a card: Q also writes Orders (whose recorded
+  // origin is the visible P) and Tickets is the only hidden input, though its own producer is confirmed; nothing is marked and the note says so
   const steps = [{ id: "a", type: "input", dataset: "Orders" }, { id: "b", type: "input", dataset: "Tickets" }, { id: "o", type: "output", from: "b", name: "Out" }];
-  const hidden = { ...UPSTREAM, waiting_on: [{ id: "pipeline:Ticket intake", name: "Ticket intake", state: "unconfirmed" }] };
-  const datasets = [{ name: "Orders", origin: "upload" }, { name: "Tickets", origin: "pipeline" }];
-  assert.deepEqual(Object.fromEntries(Object.entries(staleCauses({ steps, detail: hidden, datasets, run })).map(([id, s]) => [id, s.cause])), { b: "parent", o: "parent" });
-  assert.deepEqual(staleCauses({ steps, detail: { ...hidden, waiting_on: [] }, datasets, run }), {});
+  const hidden = { ...UPSTREAM, waiting_on: [{ id: "pipeline:Q", name: "Q", state: "unconfirmed" }] };
+  const datasets = [{ name: "Orders", origin: "pipeline:P@run2" }, { name: "Tickets", origin: "pipeline" }];
+  const guessed = staleCauses({ steps, detail: hidden, datasets, run });
+  assert.deepEqual(guessed, {});
+  assert.match(upstreamNote(hidden, guessed), /^May be out of date \(upstream\)/);
 });
 
 test("while a link is drawn, a card lights up only when the canvas would take the link", async () => {
