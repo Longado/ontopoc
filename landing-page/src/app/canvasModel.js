@@ -118,23 +118,18 @@ const inputKey = (s) => (s.view ? `view:${s.view}` : s.version != null ? `${s.da
 
 /** {step id: {cause, word, reason}} for the cards out of date against the last successful run. The roots: an input whose dataset version moved since that run
  * (data), a step added or changed since its definition (`changed`, the ids; definition), an output the service says is stale (its cause and words), and,
- * while the service says the pipeline is out of date through what it stands on (its `via`, parent or ancestor), an input the service names in `waiting_on`: a
- * view by its id, a pipeline-written dataset by the producer named (one whose producer this person may not see only when exactly one such input is left to
- * explain a named producer). An input the service does not name is not marked: upstreamNote says the pipeline may be out of date instead. Every other step
- * reading a root is "Upstream" (directly) or "Far upstream". */
+ * while the service says the pipeline is out of date through what it stands on (its `via`, parent or ancestor), an input reading a view `waiting_on` names as
+ * needing another look (needs_look is the only state the service's _flag passes down; a proposed view was never confirmed, so nothing went out of date). A
+ * producer pipeline waiting_on names only as "unconfirmed", which does not say it needs another look, so no card is marked for it, nor guessed for one this
+ * person may not see: upstreamNote says the pipeline may be out of date instead. Every other step reading a root is "Upstream" (directly) or "Far upstream". */
 export function staleCauses({ steps, detail, datasets = [], run = null, changed = [] }) {
   const out = {};
   const mark = (id, cause, reason) => { out[id] = { cause, word: staleWord(cause), reason }; };
   const via = detail?.state === "needs_look" && (detail.via === "parent" || detail.via === "ancestor") ? detail.via : null;
-  const origin = Object.fromEntries(datasets.map((d) => [d.name, d.origin ?? ""]));
   const inputs = steps.filter((x) => x.type === "input");
   const waiting = via ? detail.waiting_on ?? [] : [];
-  const views = new Set(waiting.filter((w) => String(w.id).startsWith("objview:") && w.state !== "confirmed").map((w) => String(w.id).slice("objview:".length)));
-  const producers = new Set(waiting.filter((w) => String(w.id).startsWith("pipeline:")).map((w) => String(w.id).slice("pipeline:".length)));
-  const producerOf = (name) => /^pipeline:(.*)@run\d+$/.exec(origin[name] ?? "")?.[1] ?? null;
-  const explained = new Set(inputs.map((x) => producerOf(x.dataset)).filter((p) => p != null && producers.has(p)));
-  const hidden = inputs.filter((x) => x.dataset && origin[x.dataset] === "pipeline");   // its producer is not shown to this person
-  const named = (x) => (x.view ? views.has(x.view) : producers.has(producerOf(x.dataset)) || ([...producers].some((p) => !explained.has(p)) && hidden.length === 1 && hidden[0] === x));
+  const views = new Set(waiting.filter((w) => String(w.id).startsWith("objview:") && w.state === "needs_look").map((w) => String(w.id).slice("objview:".length)));
+  const named = (x) => Boolean(x.view) && views.has(x.view);
   for (const s of inputs) {
     const key = inputKey(s);
     const was = run?.input_versions?.[key];
