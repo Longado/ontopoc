@@ -393,10 +393,10 @@ def _packet_text(name: str, changes: int, packet: dict) -> str:
     t, s, r = len(packet['touched']), len(packet['siblings']), len(packet['referrers'])
     c = sum(item.get('label') == 'clause_changed' for item in packet['touched'])
     a, d = len(packet['conflicts']['added']), len(packet['conflicts']['removed'])
-    return tr(f'《{name}》有了新版本：{changes} 条编号条款改了。和你有关的：{t} 条规则条目退回再看，其中 {c} 条引用的条款改了（先看这些），其余条款原文没变、文档在它周围变了；'
+    return tr(f'《{name}》有了新版本：{changes} 条编号条款改了。和你有关的：{t} 条规则条目退回再看，其中 {c} 条引用的条款改了（先看这些），其余条款原文没变、文档在它周围变了，再次确认前先看它周围改了什么；'
               f'{s} 个条件的反例可能翻转，{r} 条条目引用或链接到改了的条目，冲突对新增 {a}、消失 {d}。',
               f'"{name}" has a new version: {changes} numbered clauses changed. For you: {t} rule items were sent back for another look, {c} of them with their '
-              f'clause changed (look at these first), the rest with their clause unchanged and the document changed around it; {s} conditions whose negative may '
+              f'clause changed (look at these first), the rest with their clause unchanged and the document changed around it (check what changed around it before confirming again); {s} conditions whose negative may '
               f'flip, {r} items refer or link to a changed one, conflict pairs +{a} / -{d}.')
 
 
