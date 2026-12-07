@@ -37,6 +37,17 @@ test("the defaults head the run, then the errors and the notes apart, and every 
   setLocale("en");
 });
 
+test("an order no case can cover is said once, with why, under the omissions", () => {
+  setLocale("en");
+  const run = { ...RUN, omissions: { count: 1, of: 67, missing: [{ item: "reqrule:x-a", clause: "R5.1", check: "order", why: "no_order_grammar" }] } };
+  const line = headLines(run).find((l) => l.key === "order");
+  assert.equal(line.text, "Not coverable: the order of R5.1's results. The plain columns cannot state an order; it needs a grammar with per-output timing or sequence.");
+  assert.equal(headLines(RUN).find((l) => l.key === "order"), undefined);   // none when no item has an order
+  setLocale("zh");
+  assert.equal(headLines(run).find((l) => l.key === "order").text, "覆盖不了：R5.1 各结果的先后顺序。普通的列写不出顺序，要用能给每个输出写时间或先后的用例格式。");
+  setLocale("en");
+});
+
 test("the recall checks have their words: a positive that cannot fail, and results in order whose order is not checked", () => {
   setLocale("en");
   assert.equal(kindWord("positive_cannot_fail"), "Positive cannot fail");

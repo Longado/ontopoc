@@ -10,7 +10,8 @@ This holds the fixed checker to that sample: every flag called real is still an 
 and each is real or debatable, and the omissions are few, each with its reason.
 
 Recall, the other side: a held-out set of 49 cases (tests/fixtures/dosing/independent/direct-ai-compact-v1.csv, written the same way by a second run and
-adjudicated blind, eval-rehearsal/heldout-adjudication.md) has 6 real defects; each must be an error (HeldOutTests). And defects the precision fix first let
+adjudicated blind, eval-rehearsal/heldout-adjudication.md) has 6 real defects; 5 must be errors, and the sixth (C26, an order the
+case's columns cannot state) a note and an omission of the set (HeldOutTests). And defects the precision fix first let
 through (a contradiction excused by an item the case does not cite, a release that could never fire, an effect excused by a case where another condition
 fired, a reset read twice) are errors again (RecallTests).
 
@@ -54,9 +55,7 @@ HELD_OUT_CLASS = {
     'TC-027': 'C15: R3.2 "opens" the valve in Dosing, where it is 1 already (T09, T15): the case passes whether or not R3.2 is built',
     'TC-028': 'C15: the same, at 12 %',
     'TC-089': 'C46: R10.1 "opens" the valve on a stop in Dosing, where it is 1 already',
-    'TC-048': 'C26: R5.1\'s three results asserted with nothing that fixes their order (its purpose asks for timestamps; the grammar has none)',
-    'TC-049': 'C26: the same',
-    'TC-064': 'C34: cites R5.1 in Flushing and leaves out the run command R5.1 sets there, which no case asserts in Flushing; and C26, the order',
+    'TC-064': 'C34: cites R5.1 in Flushing and leaves out the run command R5.1 sets there, which no case asserts in Flushing',
     'TC-072': 'C34: cites R4.1 and leaves out the Fault R4.1 enters, which no case asserts from Standby',
 }
 # The sampled omissions (section 2) and whether the fixed check still counts each as not covered, with why.
@@ -72,6 +71,7 @@ OMITTED = {
     ('R8.2', 'start'): 'no case gives a reset edge with leak_alarm 0 outside Fault',
     ('R8.2', 'when.0'): 'TC-082 is that negative, but it is an error on R8.2 itself (fault_reset before it changes is unsaid)',
     ('R9.1', 'start'): 'no case asserts the valve under overpressure outside Priming',
+    ('R5.1', 'order'): 'the plain columns cannot state an order; it needs a grammar with per-output timing or sequence (D27)',
     ('R11.1', 'when.0'): STILL_OMITTED[('R11.1', 'when.1')],
     ('R11.1', 'when.1'): STILL_OMITTED[('R11.1', 'when.1')],
     ('R11.1', 'when.2'): STILL_OMITTED[('R11.1', 'when.1')],
@@ -142,10 +142,10 @@ class PrecisionTests(unittest.TestCase):
 
     def test_the_error_cases_are_few_and_each_real_or_debatable(self):
         """The adjudication estimates about 4 failing cases with a real defect (plausible range 2 to 8), and 12 to 20 counting the debatable ones. The first
-        fix kept to 8; the recall fixes add the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), so the bound is 16: the 2 real
-        ones, cases the adjudication calls debatable or did not judge for a reason it gives, and those 7."""
+        fix kept to 8; the recall fixes add the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), so the bound is 14: the 2 real
+        ones, cases the adjudication calls debatable or did not judge for a reason it gives, and those 5."""
         failing = sorted(v['id'] for v in self.result['verdicts'] if v['verdict'] == 'fails')
-        self.assertLessEqual(len(failing), 16, failing)
+        self.assertLessEqual(len(failing), 14, failing)
         self.assertEqual(self.result['errors']['cases'], len(failing))
         for case_id in failing:
             self.assertIn(case_id, REAL_OR_DEBATABLE | set(NOT_JUDGED) | set(HELD_OUT_CLASS), case_id)
@@ -155,10 +155,12 @@ class PrecisionTests(unittest.TestCase):
     def test_omissions_are_few_and_each_has_its_reason(self):
         """Coverage counts substance: a required check is covered by any case that exercises it with a correct expectation, whatever notes or other errors
         it carries. Of the 12 omissions the adjudication sampled, 10 are covered now; the 2 left are a fault input whose negative no case states in full and a
-        guard the adjudication itself calls unobservable. Every omission left (at most the 8 below) names a check no case covers in substance."""
+        guard the adjudication itself calls unobservable. Every omission left (at most the 9 below) names a check no case covers in substance, R5.1's order
+        among them: no case in these columns can cover it."""
         missing = {(m['clause'], m['check']) for m in self.result['omissions']['missing']}
-        self.assertEqual(self.result['omissions']['of'], 66)
-        self.assertLessEqual(len(missing), 8, sorted(missing))
+        self.assertEqual(self.result['omissions']['of'], 67)
+        self.assertLessEqual(len(missing), 9, sorted(missing))
+        self.assertIn(('R5.1', 'order'), missing)
         self.assertLessEqual(missing, set(OMITTED), sorted(missing - set(OMITTED)))
         self.assertEqual({o for o in OMISSIONS_SAMPLED if o in missing}, set(STILL_OMITTED))
 
@@ -269,8 +271,11 @@ class RecallTests(unittest.TestCase):
         self.assertIn('a latch excuses any of its causes', case_check.__doc__)
 
 
-# The held-out set's real defects (heldout-adjudication.md, Pass 1 and Pass 2) and the kind each is found as.
-HELD_OUT_REAL = {'C15': 'positive_cannot_fail', 'C46': 'positive_cannot_fail', 'C34': 'effect_not_asserted', 'C26': 'order_not_checked',
+# The held-out set's real defects (heldout-adjudication.md, Pass 1 and Pass 2) and the kind each is found as: 5 of its 6. The sixth, C26, asserts R5.1's
+# results ("in that order") without their order. It is a note, not an error (D27): a case-level error is only what the author could fix in the case's own
+# grammar, and the plain columns cannot state an order ("within N ms" is an upper bound from the trigger, for every output alike). The order is reported
+# instead as a required check no case covers, for every item whose results follow in order.
+HELD_OUT_REAL = {'C15': 'positive_cannot_fail', 'C46': 'positive_cannot_fail', 'C34': 'effect_not_asserted',
                  'C35': 'requirement_not_exercised', 'C49': None}   # C49: R8.2 is cited and never exercised; any error kind
 
 
@@ -296,9 +301,13 @@ class HeldOutTests(unittest.TestCase):
             check = check_of(verdict(self.result, case_id), 'positives_fail')
             self.assertEqual((check['severity'], [c['cell'] for c in check['facts']['cells']]), ('error', ['inlet_valve_cmd=1']), case_id)
 
-    def test_results_in_order_need_a_case_that_checks_the_order(self):
-        check = check_of(verdict(self.result, 'C26'), 'order_checked')
-        self.assertEqual((check['severity'], check['facts']['items'][0]['item']), ('error', 'R5.1'))
+    def test_results_in_order_are_a_note_on_the_case_and_an_omission_of_the_set(self):
+        """C26: a note that it cannot check the order of R5.1's results (see HELD_OUT_REAL), and the order an omission of the set."""
+        v = verdict(self.result, 'C26')
+        check = check_of(v, 'order_checked')
+        self.assertEqual((check['severity'], check['facts']['items'][0]['item']), ('note', 'R5.1'))
+        self.assertNotIn('order_not_checked', kinds(v))
+        self.assertIn(('R5.1', 'order'), {(m['clause'], m['check']) for m in self.result['omissions']['missing']})
 
     def test_c45_exercises_r9_2(self):
         """C45 makes R9.1 hold in Priming and then release (6 bar): R9.2 is exercised, and the case is judged on substance, not as "not exercised"."""
