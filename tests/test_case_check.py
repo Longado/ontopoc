@@ -232,21 +232,21 @@ class JudgeTests(unittest.TestCase):
 
     def test_omissions_are_counted_so_a_small_set_cannot_look_good(self):
         omissions = self.result['omissions']
-        # one positive per confirmed item in a form, one negative per condition with one, and the order of an item whose results follow in order: 67 (R9.2,
+        # one positive per confirmed item in a form, one negative per condition with one, and the order of an item whose results follow in order: 66 (R9.2,
         # the release of R9.1, has one condition; R5.1 has an order). Covered by any case that exercises the check with a correct expectation, whatever
-        # notes or other errors it carries (precision fix): 38 left, not 55. The order is never covered: the plain columns cannot state one (D27)
-        self.assertEqual((omissions['count'], omissions['of']), (38, 67))
+        # notes or other errors it carries (precision fix): 37 left. R1.3 has no start state (the spec text names none). The order is never covered: the plain columns cannot state one (D27)
+        self.assertEqual((omissions['count'], omissions['of']), (37, 66))
         order = [m for m in omissions['missing'] if m['check'] == 'order']
         self.assertEqual([(m['clause'], m['why']) for m in order], [('R5.1', 'no_order_grammar')])
-        self.assertEqual(len(omissions['missing']), 38)
+        self.assertEqual(len(omissions['missing']), 37)
         one = judged(cases=[c for c in CASES if c['id'] == 'C01'])
         self.assertEqual((one['passes'], one['errors']['count']), (1, 0))   # no error in a set of one ...
-        self.assertEqual((one['omissions']['count'], one['omissions']['of']), (64, 67))   # ... and nearly every required check missing: C01 covers
+        self.assertEqual((one['omissions']['count'], one['omissions']['of']), (63, 66))   # ... and nearly every required check missing: C01 covers
         self.assertEqual(sorted({(m['clause'], m['check']) for m in judged(cases=[])['omissions']['missing']} - {(m['clause'], m['check']) for m in one['omissions']['missing']}),
                          [('R1.1', 'positive'), ('R5.1', 'when.0'), ('R6.1', 'when.0')])   # R1.1's positive; no leak, no run command edge, and the valve it asserts stays 1
         self.assertNotIn(IDS[NO_FORM], {m['item'] for m in omissions['missing']})   # a sentence that fits no form implies no check
         fewer = judged(drafted=('R1.1',))   # only confirmed items imply required checks
-        self.assertEqual(fewer['omissions']['of'], 67 - 3)
+        self.assertEqual(fewer['omissions']['of'], 66 - 3)
 
     def test_values_without_justified_support_are_counted(self):
         self.assertEqual(self.result['unsupported'], {'count': 4, 'of': 88})   # two step values never seen, two defaults
@@ -328,7 +328,7 @@ class CaseCheckServiceTests(DosingCase):
             self.assertEqual(made[name]['by_kind'], {k: (len(PLANTED.get(k, [])) if SEVERITY.get(k) == level else 0) + (len(UNORDERED) if (k, level) == ('order_not_checked', 'note') else 0)
                                                      for k in case_check.KINDS.values()})
         self.assertEqual((made['errors']['count'], made['errors']['cases'], made['notes']['count'], made['notes']['cases']), (8, 8, 8, 7))
-        self.assertEqual((made['omissions']['count'], made['omissions']['of']), (38, 67))
+        self.assertEqual((made['omissions']['count'], made['omissions']['of']), (37, 66))
         order = next(m for m in made['omissions']['missing'] if m['check'] == 'order')
         self.assertEqual(order['clause'], 'R5.1')
         self.assertIn('普通的列写不出顺序', order['says'])

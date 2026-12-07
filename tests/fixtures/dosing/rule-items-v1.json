@@ -57,7 +57,6 @@
    "clause": "R1.3",
    "quote": "If the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1",
    "kind": "event",
-   "start": "Priming",
    "when": {
     "all": [
      {

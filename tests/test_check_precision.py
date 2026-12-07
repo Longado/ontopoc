@@ -67,7 +67,6 @@ STILL_OMITTED = {
 }
 # Every omission left on the set, with why: none is a check a case covers in substance.
 OMITTED = {
-    ('R1.3', 'start'): 'no case lets 20 s pass with no flow outside Priming',
     ('R8.2', 'start'): 'no case gives a reset edge with leak_alarm 0 outside Fault',
     ('R8.2', 'when.0'): 'TC-082 is that negative, but it is an error on R8.2 itself (fault_reset before it changes is unsaid)',
     ('R9.1', 'start'): 'no case asserts the valve under overpressure outside Priming',
@@ -155,11 +154,11 @@ class PrecisionTests(unittest.TestCase):
     def test_omissions_are_few_and_each_has_its_reason(self):
         """Coverage counts substance: a required check is covered by any case that exercises it with a correct expectation, whatever notes or other errors
         it carries. Of the 12 omissions the adjudication sampled, 10 are covered now; the 2 left are a fault input whose negative no case states in full and a
-        guard the adjudication itself calls unobservable. Every omission left (at most the 9 below) names a check no case covers in substance, R5.1's order
+        guard the adjudication itself calls unobservable. Every omission left (at most the 8 below) names a check no case covers in substance, R5.1's order
         among them: no case in these columns can cover it."""
         missing = {(m['clause'], m['check']) for m in self.result['omissions']['missing']}
-        self.assertEqual(self.result['omissions']['of'], 67)
-        self.assertLessEqual(len(missing), 9, sorted(missing))
+        self.assertEqual(self.result['omissions']['of'], 66)   # R1.3 has no start state: the spec text names none
+        self.assertLessEqual(len(missing), 8, sorted(missing))
         self.assertIn(('R5.1', 'order'), missing)
         self.assertLessEqual(missing, set(OMITTED), sorted(missing - set(OMITTED)))
         self.assertEqual({o for o in OMISSIONS_SAMPLED if o in missing}, set(STILL_OMITTED))
