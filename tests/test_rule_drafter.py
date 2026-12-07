@@ -275,6 +275,22 @@ class CutReplyTests(Case):
         self.assertEqual(sent[0]['max_tokens'], rule_drafter.DEFAULT_LIMITS['max_tokens'])   # an endpoint the table does not name: the default
         self.assertNotIn('reasoning', sent[0])   # its way of limiting the thinking is not known, so none is sent
 
+    def test_a_cut_reply_nested_too_deep_recovers_nothing_says_why_and_never_crashes(self):
+        """Review of the case drafter: _items_before_cut let raw_decode raise RecursionError on a cut reply nested 100000 deep. A cut reply nested past
+        agent_harness.MAX_JSON_DEPTH recovers nothing, not even the items before the deep one, and says why."""
+        from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH
+        item = json.dumps(as_drafted('R1.1'))
+        for deep in ('[' * 100000, '[' * (MAX_JSON_DEPTH + 1) + ']' * (MAX_JSON_DEPTH + 1) + ', {"clau'):
+            with self.subTest(depth=len(deep)):
+                body = {'model': 'invented/cut-model-1', 'choices': [{'finish_reason': 'length', 'message': {'role': 'assistant', 'content': '{"items": [' + item + ', ' + deep}}]}
+                self.begin_provider(body)
+                said = self.draft(['R1.1', 'R1.2'], status=502, headers=EN)
+                self.assertIn('nests too deep', said['error'])
+                self.assertEqual(self.listed(), [])
+        from ontology_poc_generator import rule_drafter
+        with self.assertRaises(rule_drafter.TooDeep):
+            rule_drafter._items_before_cut('{"items": [' + '[' * 100000)
+
     def test_an_empty_reply_cut_at_the_limit_lists_all_its_clauses_as_not_returned(self):
         self.begin_provider(CUT_EMPTY)
         body = self.draft(['R1.1', 'R1.2'], headers=EN)
