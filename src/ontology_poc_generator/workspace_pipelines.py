@@ -20,7 +20,7 @@ import hashlib
 import json
 import time
 
-from ontology_poc_generator import pipeline_llm
+from ontology_poc_generator import pipeline_llm, pipeline_regex
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
 from ontology_poc_generator.draft_receipts import spend as spend_receipt
@@ -29,10 +29,10 @@ from ontology_poc_generator.object_types import (
     MAX_DESCRIPTION, MAX_NAME, PIPELINE_PREFIX, stale_note, TYPE_PREFIX, VIEW_PREFIX, TypeRefused, _content, _flag, _flag_readers, _state_view, _text, dataset_columns,
     element_row, held_note, keep_unsaid, log_entries, one_telling, recheck_after_write, unconfirmed_producers, write_confirmation)
 from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, FUNCTION_DOCS, compile_expression, error_condition
-from ontology_poc_generator.pipeline_funcs import guess_formats, number_text, register
+from ontology_poc_generator.pipeline_funcs import guess_formats, number_text, prepare_patterns, register
 from ontology_poc_generator.pipeline_llm import LlmRun, LlmService, cache_counts, contract_of, effective
 from ontology_poc_generator.pipeline_llm_review import review_rows, review_state
-from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, CATALOG, UPSTREAM, aggregation_options, new_context, shift_notices, visible
+from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, CATALOG, UPSTREAM, aggregation_options, lpad_notices, new_context, shift_notices, visible
 from ontology_poc_generator.pipelines import (
     HOWS, OUTPUT_CAP, ROW_CAP, RUN_SECONDS, PipelineRunError, check_pipeline, compile_pipeline, dataset_key, deadline, needed_steps, run_pipeline, workspace_datasets)
 from ontology_poc_generator.row_rules import has_rules
@@ -388,7 +388,7 @@ def _column_info(columns: list[dict], ctx: dict) -> list[dict]:
     """The columns a person sees with their types, the badge (new or replaced) a step gave them, and what each may be used for: its confirmed meanings, the
     aggregations it may have."""
     options = aggregation_options(columns, ctx['codes'])
-    return [{**{k: c[k] for k in ('name', 'type', 'badge', 'aggregation', 'origin', 'english_name', 'extracted', 'split') if k in c},
+    return [{**{k: c[k] for k in ('name', 'type', 'badge', 'aggregation', 'origin', 'english_name', 'extracted', 'split', 'cut', 'json', 'constant', 'renamed_from') if k in c},
              'code': c.get('origin') in ctx['codes'], 'meanings': ctx['meanings'].get(c.get('origin')), 'aggregations': options[c['name']]} for c in visible(columns)]
 
 
@@ -567,7 +567,8 @@ def _dry_run(conn, engine, row: dict, user: dict | None, llm: LlmService | None 
     stats = {}
     try:
         register(engine)
-        result = _execute(engine, content['spec'], resolved, ctx, None, lambda c, report, compiled: stats.__setitem__(report['id'], node_stats(c, compiled['table'], compiled['columns'])),
+        result = _execute(engine, content['spec'], resolved, {**ctx, 'pattern_budget': pipeline_regex.BUDGET_RUN}, None,   # the whole data, as a run reads it
+                          lambda c, report, compiled: stats.__setitem__(report['id'], node_stats(c, compiled['table'], compiled['columns'])),
                           llm_run(conn, llm, pipeline_id(content['name']), 'cache'))
         problems = _output_problems(conn, result['nodes'], content['spec'])
         if problems:
@@ -645,7 +646,7 @@ def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService
         register(engine)
         with deadline(engine, RUN_SECONDS) as lease:
             run = llm_run(conn, llm, element_id, 'run', lease, limit=pipeline_llm.MAX_RUN_CALLS)
-            _execute(engine, content['spec'], resolved, ctx, needed_steps(content['spec'], asking), None, run)
+            _execute(engine, content['spec'], resolved, {**ctx, 'pattern_budget': pipeline_regex.BUDGET_RUN}, needed_steps(content['spec'], asking), None, run)
     except (ValueError, PipelineRunError) as exc:
         if isinstance(exc, TypeRefused):
             raise
@@ -665,13 +666,14 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     engine = engine or conn
     row = _pipeline_row(conn, payload.get('id'), user)
     content, element_id = _content(row), row['element_id']
-    started = time.monotonic()
+    started, started_at = time.monotonic(), now_text()
     run_id = conn.execute('INSERT INTO pipeline_run(pipeline_id, definition_version, status, who, who_user_id, started_at) VALUES (?, ?, ?, ?, ?, ?)',
-                          (element_id, content['definition_version'], 'running', who, actor_id_for(who), now_text())).lastrowid
+                          (element_id, content['definition_version'], 'running', who, actor_id_for(who), started_at)).lastrowid
     resolved = None
     try:
         resolved = resolve_inputs(conn, engine, content['spec'], user)
         ctx, _ = build_context(conn)
+        ctx['run'] = {'id': run_id, 'at': started_at}   # what a constant of the run's time writes, on every row: when this run started, and which run it was
         _record(conn, run_id, input_versions_json=resolved['versions'])
         _check_outputs(conn, content['spec'], element_id, user)
         outputs, made_one = {}, {}
@@ -690,7 +692,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
                     made_one[report['id']] = keys_made_one(([r[i] for i in at], [w[i] for i in at]) for r, w in zip(read, outputs[report['id']]))
         register(engine)
         with deadline(engine, RUN_SECONDS):
-            result = _execute(engine, content['spec'], resolved, ctx, feeds, take, llm_run(conn, llm, element_id, 'cache', known=filled))
+            result = _execute(engine, content['spec'], resolved, {**ctx, 'pattern_budget': pipeline_regex.BUDGET_RUN}, feeds, take, llm_run(conn, llm, element_id, 'cache', known=filled))
         if any((n.get('llm') or {}).get('pending') for n in result['nodes']):   # rows that arrived after the model was asked have no answer
             raise PipelineRunError(tr('数据在问模型的这段时间里变了，有的行还没有答案，没有写数据集。请再运行一次', 'The data changed while the model was being asked, and some rows have no answer yet, so no dataset was written. Run it again'))
         problems = _output_problems(conn, result['nodes'], content['spec'])
@@ -1049,6 +1051,9 @@ def trial_expression(conn, engine, payload: dict, user: dict | None, llm: LlmSer
                 return
             table = comp['table']
             fields = result['fields']
+            patterns = pipeline_regex.current()
+            patterns.begin_step()   # the expression tried is a step of its own, with the preview budget
+            prepare_patterns(c, f'{table} ORDER BY rowid LIMIT {max(sample, TRIAL_SHOWN)}', result.get('patterns'))
             shown = f'SELECT {"".join(_q(f) + ", " for f in fields)}{result["sql"]} FROM (SELECT * FROM {table} ORDER BY rowid LIMIT {TRIAL_SHOWN})'
             out['rows'] = [{'fields': dict(zip(fields, r[:-1])), 'value': r[-1]} for r in c.execute(shown, result['params'])]
             failing, params = error_condition(result['sql'], result['params'], fields)
@@ -1058,6 +1063,9 @@ def trial_expression(conn, engine, payload: dict, user: dict | None, llm: LlmSer
                 by_name = {col['name']: col for col in columns}
                 out['notices'] = shift_notices(c, f'(SELECT * FROM {table} ORDER BY rowid LIMIT {sample})', result['sql'], result['params'],
                                                 [by_name[f] for f in fields if by_name[f]['type'] in ('date', 'datetime')], result['truncates'])
+            longer = lpad_notices(c, f'(SELECT * FROM {table} ORDER BY rowid LIMIT {sample})', result)
+            if longer:
+                out['notices'] = out.get('notices', []) + longer
         register(engine)
         _execute(engine, found['content']['spec'], found['resolved'], found['ctx'], needed_steps(found['content']['spec'], [step_id]), take, llm_run(conn, llm, llm_scope(payload.get('id'), user, found['content']['spec']), 'cache'))
         return {'ok': True, 'type': result['type'], 'errors': out['errors'], 'rows': out['rows'], 'rows_tried': out['rows_tried'], 'notices': out.get('notices', []), 'basis': tr('样本', 'Sample')}
