@@ -333,8 +333,11 @@ class ReviewTests(Case):
         module = drafter()
         self.begin({'R1.1': [R11_POSITIVE]})
         before = self.ok(self.ann.get('/api/workspace/datasets'))
-        with mock.patch.object(module, '_store', side_effect=RuntimeError('disk full')):
-            self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'records': 'executed-records', 'clauses': ['R1.1']})
+        with mock.patch.object(module, '_store', side_effect=RuntimeError('disk full')):   # after the dataset version and the check run were written
+            try:
+                self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'records': 'executed-records', 'clauses': ['R1.1']})
+            except OSError:
+                pass   # however the failure is answered (this route closes the connection on one it did not expect)
         self.assertEqual(self.ok(self.ann.get('/api/workspace/datasets')), before)   # no drafted-cases dataset
         self.assertIsNone(self.ok(self.bob.get('/api/workspace/case-check'))['run'])   # and no case check run kept
         self.assertIsNone(self.latest_set()['set'])
