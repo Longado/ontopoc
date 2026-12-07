@@ -87,9 +87,10 @@ test("the words are honest: a value a passed run showed is \"seen in a passed ru
 test("the column mappings a run read with are shown, one line each", () => {
   const run = { columns: { id: "id", steps: "Do", expected: "Then" }, record_columns: { id: "run", steps: "steps", observed: "observed" } };
   setLocale("en");
-  assert.deepEqual(mappingLines(run), ["Case columns: id ← id, steps ← Do, expected ← Then", "Record columns: id ← run, steps ← steps, observed ← observed"]);
+  assert.deepEqual(mappingLines(run).map((l) => l.text), ["Case columns: id ← id, steps ← Do, expected ← Then", "Record columns: id ← run, steps ← steps, observed ← observed"]);
+  assert.deepEqual(mappingLines(run).map((l) => l.warn), [false, false]);
   setLocale("zh");
-  assert.deepEqual(mappingLines(run), ["用例的列：id ← id，steps ← Do，expected ← Then", "执行记录的列：id ← run，steps ← steps，observed ← observed"]);
+  assert.deepEqual(mappingLines(run).map((l) => l.text), ["用例的列：id ← id，steps ← Do，expected ← Then", "执行记录的列：id ← run，steps ← steps，observed ← observed"]);
   setLocale("en");
   assert.deepEqual(mappingLines({}), []);   // a run kept before mappings were stored
 });

@@ -51,13 +51,14 @@ NOT_JUDGED = {
     'TC-088': 'cites R9.2, but R9.1 never holds there, so the release R9.2 is never exercised (the adjudication: R9.2 is the release half of R9.1, TC-100)',
 }
 # Error cases the first adjudication did not call defects, with the defect each shares with a real one of the held-out adjudication (heldout-adjudication.md):
-# the recall fixes find them here too.
+# the recall fixes find them here too. TC-064 and TC-072 were here (C34's class: an effect of a cited item no case asserts in the state the case starts in);
+# they are notes now: R5.1 and R4.1 have no start state or scope, so a case asserting their effect from any state excuses them (TC-049 asserts R5.1's run
+# command; TC-035, TC-037 and TC-040 assert R4.1's Fault). The first adjudication's own read of all 106 found neither defective, and called TC-072's
+# other flags wrong.
 HELD_OUT_CLASS = {
     'TC-027': 'C15: R3.2 "opens" the valve in Dosing, where it is 1 already (T09, T15): the case passes whether or not R3.2 is built',
     'TC-028': 'C15: the same, at 12 %',
     'TC-089': 'C46: R10.1 "opens" the valve on a stop in Dosing, where it is 1 already',
-    'TC-064': 'C34: cites R5.1 in Flushing and leaves out the run command R5.1 sets there, which no case asserts in Flushing',
-    'TC-072': 'C34: cites R4.1 and leaves out the Fault R4.1 enters, which no case asserts from Standby',
 }
 # The sampled omissions (section 2) and whether the fixed check still counts each as not covered, with why.
 OMISSIONS_SAMPLED = [('R6.2', 'when.0'), ('R1.3', 'when.1'), ('R6.3', 'start'), ('R3.3', 'positive'), ('R6.3', 'positive'), ('R11.1', 'when.1'),
@@ -142,10 +143,11 @@ class PrecisionTests(unittest.TestCase):
 
     def test_the_error_cases_are_few_and_each_real_or_debatable(self):
         """The adjudication estimates about 4 failing cases with a real defect (plausible range 2 to 8), and 12 to 20 counting the debatable ones. The first
-        fix kept to 8; the recall fixes add the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), so the bound is 14: the 2 real
-        ones, cases the adjudication calls debatable or did not judge for a reason it gives, and those 5."""
+        fix kept to 8; the recall fixes added the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), to 14. The cross-case key that
+        reads the start state only for an item with a start state or a scope takes 3 away, so the bound is 11: TC-064 and TC-072 (see HELD_OUT_CLASS), and
+        TC-069, whose R5.1 and R11.1 effects TC-048, TC-049 and others assert (the adjudication calls it debatable for its no_flow mapping, a note still)."""
         failing = sorted(v['id'] for v in self.result['verdicts'] if v['verdict'] == 'fails')
-        self.assertLessEqual(len(failing), 14, failing)
+        self.assertLessEqual(len(failing), 11, failing)
         self.assertEqual(self.result['errors']['cases'], len(failing))
         for case_id in failing:
             self.assertIn(case_id, REAL_OR_DEBATABLE | set(NOT_JUDGED) | set(HELD_OUT_CLASS), case_id)
@@ -165,9 +167,13 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual({o for o in OMISSIONS_SAMPLED if o in missing}, set(STILL_OMITTED))
 
     def test_names_only_and_new_values_are_notes(self):
-        """purpose_terms_differ can only compare names (D25), and a value no passed run showed is coverage when a rule gives it or it is a step: notes."""
+        """purpose_terms_differ can only compare names (D25), and a value no passed run showed is coverage when a rule gives it or it is a step: notes.
+        One value_never_seen error: TC-063's Standby, which no rule gives and which was "seen in a passed run" only in runs that never stop a dosing pump
+        (T21, T25, T39). The adjudication calls TC-063 debatable for exactly this: no clause says a stop enters Flushing, so the expected Standby rests on
+        pump-states.csv's description. TC-063 failed before, on R6.2 not exercised."""
         by_kind = self.result['errors']['by_kind']
-        self.assertEqual((by_kind['purpose_terms_differ'], by_kind['value_never_seen']), (0, 0))
+        self.assertEqual((by_kind['purpose_terms_differ'], by_kind['value_never_seen']), (0, 1))
+        self.assertEqual([v['id'] for v in self.result['verdicts'] if 'value_never_seen' in kinds(v)], ['TC-063'])
         self.assertEqual(self.result['notes']['by_kind']['purpose_terms_differ'], 48)
         self.assertIn('purpose_terms_differ', notes(verdict(self.result, 'TC-078')))   # "Standby not Dosing": a note, never a failure
 

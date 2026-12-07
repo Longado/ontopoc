@@ -364,9 +364,10 @@ class UpstreamTests(unittest.TestCase):
         self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.状态码', 'equals': '已交付'}]}, meanings), {'订单': [('状态码', {'1.0'}, True)]})
 
     def test_the_filters_become_the_values_each_table_column_accepts(self):
-        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'customer', 'where': [{'field': '客户.城市', 'equals': 'x'}]}, None), {'客户': [('城市', {'X'})]})
+        # each with whether its values are exact code spellings: a run's draft folds them (normalize_value), as its answers do
+        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'customer', 'where': [{'field': '客户.城市', 'equals': 'x'}]}, None), {'客户': [('城市', {'X'}, False)]})
         meanings = {'订单.状态码': {'labels': {'2': '已取消', '3': '已取消'}}}
-        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'order', 'where': [{'field': '状态码', 'equals': '已取消'}]}, meanings), {'订单': [('状态码', {'2', '3'})]})
+        self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'order', 'where': [{'field': '状态码', 'equals': '已取消'}]}, meanings), {'订单': [('状态码', {'2', '3'}, False)]})
         self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'order', 'where': []}, None), {})
 
 
