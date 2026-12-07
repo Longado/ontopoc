@@ -76,15 +76,18 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
   useT();
   const ref = useRef(null);
   const input = useRef(null);
+  const revision = useRef(0);
   const signedIn = useAuth().auth;   // signed in: the service signs with the account's name; the name box is only for a service run without sign-in
   const [who, setWho] = useState(() => window.localStorage.getItem(WHO_KEY) ?? "");
   const [names, setNames] = useState([]);
   const [files, setFiles] = useState([]);
   const [choices, setChoices] = useState([]);
   const [columnsOf, setColumnsOf] = useState({});
-  const [phase, setPhase] = useState("pick");   // pick, sending, ask (what the upload would send back, waiting for a yes), done
-  const [moved, setMoved] = useState([]);
-  const [boards, setBoards] = useState(null);   // the board cards the upload would move (change_preview), shown with what it sends back
+  const [phase, setPhase] = useState("pick");   // pick, checking, ask, writing, done
+  const [review, setReview] = useState(null);   // keep the exact upload together with its impact
+  const moved = review?.moved ?? [];
+  const boards = review?.boards;
+  const canEdit = phase === "pick" || phase === "checking";
   const [results, setResults] = useState([]);
   const [error, setError] = useState("");
   const [refused, setRefused] = useState({});   // the service's problem with each file, by its position
@@ -104,7 +107,10 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     }
   }, [wanted.join("\u0000")]);
 
-  const settle = () => {
+  const edited = () => {
+    revision.current += 1;
+    setReview(null);
+    setPhase("pick");
     setError("");
     setRefused({});
   };
@@ -112,12 +118,12 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     const fresh = [...picked];
     setFiles((old) => [...old, ...fresh]);
     setChoices((old) => [...old, ...fresh.map((f) => firstChoice(f.name, names, presetTarget))]);
-    settle();
+    edited();
   };
   const remove = (i) => {
     setFiles(files.filter((_, j) => j !== i));
     setChoices(choices.filter((_, j) => j !== i));
-    settle();
+    edited();
   };
   useEffect(() => {
     ref.current?.querySelector(".file.refused")?.scrollIntoView({ block: "nearest" });   // the refused file may be below the fold
@@ -128,27 +134,34 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     onClose();
   };
 
-  const send = async (asked = false) => {
-    setPhase("sending");
+  const send = async (reviewedPayload = null) => {
+    const started = ++revision.current;
+    const isCurrent = () => ref.current?.open && revision.current === started;
+    if (!reviewedPayload) setPhase("checking");
     setError("");
     try {
-      const contents = await Promise.all(files.map(fileToBase64));
-      const payload = uploadPayload(who, files, contents, choices);
-      if (!asked && changesExisting(payload)) {
+      const payload = reviewedPayload ?? uploadPayload(who, files, await Promise.all(files.map(fileToBase64)), choices);
+      if (!isCurrent()) return;
+      if (!reviewedPayload && changesExisting(payload)) {
         const found = await previewUpload(payload);
+        if (!isCurrent()) return;
         if (found.moved.length || impactMatters(found.boards)) {
-          setMoved(found.moved);
-          setBoards(found.boards ?? null);
+          setReview({ payload, moved: found.moved, boards: found.boards });
           setPhase("ask");
           return;
         }
       }
+      setPhase("writing");
       const saved = await uploadDatasets(payload);
-      window.localStorage.setItem(WHO_KEY, who.trim());
+      if (!isCurrent()) return;
+      window.localStorage.setItem(WHO_KEY, payload.who);
+      setReview(null);
       setResults(saved);
       setPhase("done");
       onDone();   // the list behind the dialog is up to date before the person has pressed anything
     } catch (e) {
+      if (!isCurrent()) return;
+      setReview(null);
       setError(e.message);
       setRefused(e.files ?? {});
       setPhase("pick");
@@ -156,8 +169,8 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
   };
 
   return (
-    <dialog ref={ref} className="upload" onCancel={(e) => { e.preventDefault(); close(); }}
-      onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (phase === "pick" && loaded) add(e.dataTransfer.files); }}>
+    <dialog ref={ref} className="upload" onCancel={(e) => { e.preventDefault(); if (phase !== "writing") close(); }}
+      onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (canEdit && loaded) add(e.dataTransfer.files); }}>
       <div className="dialog-body">
       <h2>{presetTarget ? t("data.upl.titleVersion", { name: presetTarget }) : t("data.upl.title")}</h2>
       {phase === "ask" && (
@@ -173,22 +186,22 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
           )}
         </>
       )}
-      {(phase === "pick" || phase === "sending") && (
+      {canEdit && (
         <>
           {!signedIn && (
             <label className="field">
               <span className="caption">{t("data.upl.who")}</span>
-              <input type="text" value={who} placeholder={t("data.upl.whoHint")} onChange={(e) => setWho(e.target.value)} />
+              <input type="text" value={who} placeholder={t("data.upl.whoHint")} onChange={(e) => { setWho(e.target.value); edited(); }} />
             </label>
           )}
           <div className="pick">
-            <button className="secondary" onClick={() => input.current.click()} disabled={phase === "sending" || !loaded}>{t("data.upl.chooseFiles")}</button>
+            <button className="secondary" onClick={() => input.current.click()} disabled={!loaded}>{t("data.upl.chooseFiles")}</button>
             <span className="muted">{t("data.upl.pickHint")}</span>
             <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
           </div>
           {files.map((f, i) => (
             <FileChoice key={`${f.name}-${i}`} file={f} choice={choices[i]} names={names} columns={columnsOf[choices[i].target]}
-              refused={refused[i]} onChange={(c) => { setChoices(choices.map((x, j) => (j === i ? c : x))); settle(); }} onRemove={() => remove(i)} />
+              refused={refused[i]} onChange={(c) => { setChoices(choices.map((x, j) => (j === i ? c : x))); edited(); }} onRemove={() => remove(i)} />
           ))}
         </>
       )}
@@ -198,14 +211,14 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       {phase === "ask" ? (
         <div className="actions">
           <span className="muted">{t(moved.length ? "data.upl.askFoot" : "data.upl.askFootBoards")}</span>
-          <button className="plain" onClick={() => setPhase("pick")}>{t("data.upl.back")}</button>
-          <button className="primary" onClick={() => send(true)}>{t("data.upl.continue")}</button>
+          <button className="plain" onClick={edited}>{t("data.upl.back")}</button>
+          <button className="primary" onClick={() => send(review.payload)}>{t("data.upl.continue")}</button>
         </div>
       ) : phase !== "done" ? (
         <div className="actions">
           {error ? <span className="error">{error}</span> : <span className="muted">{files.length ? problem : ""}</span>}
-          <button className="plain" onClick={close}>{t("common.cancel")}</button>
-          <button className="primary" onClick={() => send()} disabled={!files.length || !!problem || phase === "sending"}>{phase === "sending" ? t("data.upl.sending") : t("data.upl.submit")}</button>
+          <button className="plain" onClick={close} disabled={phase === "writing"}>{t("common.cancel")}</button>
+          <button className="primary" onClick={() => send()} disabled={!files.length || !!problem || phase !== "pick"}>{phase === "pick" ? t("data.upl.submit") : t("data.upl.sending")}</button>
         </div>
       ) : (
         <div className="actions">

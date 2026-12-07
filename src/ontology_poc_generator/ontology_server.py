@@ -13,6 +13,7 @@ import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 import re
+import socket
 import sqlite3
 import sys
 import threading
@@ -191,6 +192,11 @@ def close_to_others(folder: Path) -> None:
             mode = 0o700 if path.is_dir() else 0o600
             if path.stat().st_mode & 0o777 != mode:
                 path.chmod(mode)
+
+
+class _WorkspaceHTTPServer(ThreadingHTTPServer):
+    # Python before 3.15 otherwise queues only five connections waiting to be accepted.
+    request_queue_size = socket.SOMAXCONN
 
 
 def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontology-runs', code_dir: Path = Path(__file__).parent,
@@ -3423,7 +3429,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             interrupted_runs(startup)   # a pull or run left "running" by a process that is gone
         finally:
             startup.close()
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server = _WorkspaceHTTPServer(('127.0.0.1', port), Handler)
     server.settled = threading.Event()   # set once the start-up judgement of value rules is done
 
     def settle_at_start():

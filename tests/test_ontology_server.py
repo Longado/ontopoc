@@ -2,9 +2,11 @@ import base64
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import socket
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -52,6 +54,20 @@ class OntologyServerTests(unittest.TestCase):
                 return response.status, json.load(response)
         except HTTPError as exc:
             return exc.code, json.load(exc)
+
+    def test_listening_socket_uses_the_system_backlog_for_concurrent_requests(self):
+        from ontology_poc_generator.ontology_server import make_server
+        backlogs = []
+        listen = socket.socket.listen
+
+        def record_listen(sock, backlog):
+            backlogs.append(backlog)
+            return listen(sock, backlog)
+
+        with tempfile.TemporaryDirectory() as out, patch.object(socket.socket, 'listen', record_listen):
+            with make_server(port=0, output_dir=Path(out)) as server:
+                self.assertTrue(server.settled.wait(5))
+        self.assertEqual(backlogs, [socket.SOMAXCONN])
 
     def test_upload_returns_the_ontology_and_its_evaluation_and_keeps_a_local_copy(self):
         with self.server() as (base, out):
