@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { headLines, reasonLines, runPayload } from "./caseCheckModel.js";
+import { headLines, levelWord, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const RUN = {
@@ -34,4 +34,14 @@ test("a verdict says why it failed, or why it needs another look and what it was
   assert.deepEqual(reasonLines({ verdict: "needs_look", found_then: "passes", why: ["R4.1 has changed"], checks: [] }), ["Found then: Passes", "R4.1 has changed"]);
   assert.equal(runPayload({ document: "document:x", cases: "c", records: "" }), null);
   assert.deepEqual(runPayload({ document: "document:x", cases: "c", records: "r" }), { document: "document:x", cases: "c", records: "r" });
+});
+
+test("the words are honest: a value a passed run showed is \"seen in a passed run\", and resting on nothing is never \"confirmed\"", () => {
+  setLocale("en");
+  assert.equal(sourceWord("evidence"), "seen in a passed run");
+  assert.equal(levelWord("none"), "rests on no confirmed item");
+  setLocale("zh");
+  assert.equal(sourceWord("evidence"), "在通过的执行记录里见过");
+  assert.equal(levelWord("none"), "没有依据任何已确认的条目");
+  setLocale("en");
 });

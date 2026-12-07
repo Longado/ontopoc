@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 from urllib.parse import quote as url_quote
 
+from unittest import mock
+
 from ontology_poc_generator import access, case_check
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import speaking
@@ -30,7 +32,7 @@ CASES = [plain.read_case(r) for r in csv.DictReader(io.StringIO(CASES_TEXT))]
 RECORDS = [plain.read_record(r) for r in csv.DictReader(io.StringIO(RECORDS_TEXT))]
 CLEAN = [f'C{n:02d}' for n in range(1, 11)]
 PLANTED = {'wrong_version': ['D01', 'D02', 'D03'], 'value_never_seen': ['D04', 'D05'], 'negative_cannot_fail': ['D06', 'D07', 'D08'],
-           'effect_not_asserted': ['D09', 'D10'], 'purpose_disagrees': ['D11', 'D12'], 'rests_on_default': ['D13', 'D14']}
+           'effect_not_asserted': ['D09', 'D10'], 'purpose_terms_differ': ['D11', 'D12'], 'rests_on_default': ['D13', 'D14']}
 URL = '/api/workspace/case-check'
 NO_FORM = 'R12.2'
 
@@ -124,12 +126,16 @@ class JudgeTests(unittest.TestCase):
         missing = next(c for c in verdict(self.result, 'D09')['checks'] if c['check'] == 'effects_asserted')['facts']['missing']
         self.assertEqual(missing, [{'item': 'R11.1', 'cited': False, 'value': 'pump_state=Fault'}])   # a leak also enters Fault (R11.1)
 
-    def test_a_purpose_that_disagrees_with_the_expectation_is_found(self):
-        self.planted('purpose_disagrees')
-        apart = next(c for c in verdict(self.result, 'D11')['checks'] if c['check'] == 'purpose_agrees')['facts']['apart']
-        self.assertEqual(apart, ['pump_state=Fault'])
+    def test_a_purpose_that_names_other_terms_or_values_is_found(self):
+        self.planted('purpose_terms_differ')
+        check = next(c for c in verdict(self.result, 'D11')['checks'] if c['check'] == 'purpose_terms')
+        self.assertEqual(check['facts']['apart'], ['pump_state=Fault'])
         names = case_check.purpose_names('From Standby, start_cmd going from 0 to 1 enters Priming', case_check._Terms(VOCABULARY, STATE_NAMES))
         self.assertEqual(names, [{'term': 'pump_state', 'value': '2'}, {'term': 'start_cmd', 'value': '1'}, {'term': 'pump_state', 'value': '1'}])
+        with speaking('en'):   # D25: it compares the terms and values each names; it does not read the sentence (a "not" is not read), so it never says "agrees"
+            said = [case_check.says(check), case_check.says(next(c for c in verdict(self.result, 'C01')['checks'] if c['check'] == 'purpose_terms'))]
+        self.assertIn('names the same terms and values', said[1])
+        self.assertNotIn('agree', ' '.join(said).lower())
 
     def test_a_case_resting_on_a_default_is_found_and_says_one_value(self):
         self.planted('rests_on_default')
@@ -137,9 +143,38 @@ class JudgeTests(unittest.TestCase):
             self.assertEqual(verdict(self.result, case_id)['defaults'], 1)   # "default: 1 value"
         self.assertEqual([v['id'] for v in self.result['verdicts'] if v['defaults']], PLANTED['rests_on_default'])
 
+    def test_a_default_says_which_part_has_no_support(self):
+        with speaking('en'):
+            said = case_check.says(next(c for c in verdict(self.result, 'D14')['checks'] if c['check'] == 'no_default'))
+        self.assertIn('inlet_valve_cmd=0 within 1 s', said)
+        self.assertIn('R6.1 gives the value', said)   # the value has a rule; only the time has none
+        self.assertIn('the time', said)
+        with speaking('en'):
+            said = case_check.says(next(c for c in verdict(self.result, 'D13')['checks'] if c['check'] == 'no_default'))
+        self.assertIn('the time', said)
+        self.assertIn('seen in a passed run', said)   # Priming itself was seen; its time was not
+
+    def test_a_case_resting_on_nothing_is_never_called_confirmed(self):
+        lone = plain.read_case({'id': 'X', 'purpose': 'dose_mode = 2', 'requirements': 'R99', 'version': '1', 'steps': 'dose_mode=2', 'expected': 'leak_alarm=0'})
+        got = judged(cases=[lone])
+        self.assertEqual((verdict(got, 'X')['rests_on'], verdict(got, 'X')['level']), ([], 'none'))
+        self.assertEqual(got['level'], 'none')
+
     def test_the_number_of_defaults_heads_the_result(self):
         self.assertEqual(list(self.result)[0], 'defaults')
         self.assertEqual(self.result['defaults'], {'count': 2, 'of': 41})
+
+    def test_a_value_only_given_as_a_step_is_not_seen_in_a_passed_run(self):
+        """flow_setpoint=60 is a stimulus of a passed run (T16), never observed: as an expected cell it rests on a default, and it was never seen."""
+        c03 = next(c for c in CASES if c['id'] == 'C03')
+        probe = plain.read_case({'id': 'P', 'purpose': c03['purpose'], 'requirements': 'R2.1', 'version': '1', 'steps': 'dose_mode=5', 'expected': 'pump_run_cmd=0; flow_setpoint=60'})
+        v = verdict(judged(cases=[probe]), 'P')
+        self.assertEqual([c['source'] for c in v['cells']], ['rule', 'default'])
+        self.assertEqual(next(c for c in v['checks'] if c['check'] == 'values_seen')['facts']['expected'], ['flow_setpoint=60'])
+        self.assertEqual(v['verdict'], 'fails')
+        stepped = plain.read_case({'id': 'Q', 'purpose': 'flow_setpoint = 60, dose_mode = 5, pump_run_cmd is 0', 'requirements': 'R2.1', 'version': '1',
+                                   'steps': 'flow_setpoint=60; dose_mode=5', 'expected': 'pump_run_cmd=0'})
+        self.assertEqual(verdict(judged(cases=[stepped]), 'Q')['verdict'], 'passes')   # as a step it was seen: a passed run was given it
 
     def test_a_default_is_never_reported_as_evidence(self):
         cell = verdict(self.result, 'D13')['cells'][0]   # Priming was seen in passed runs, but no passed run timed it: a failed one did, within 400 ms
@@ -240,21 +275,46 @@ class CaseCheckServiceTests(DosingCase):
         self.propose('R4.1', when={'all': [{'form': 'duration', 'of': {'form': 'threshold', 'term': 'line_pressure', 'op': 'gt', 'value': 7, 'unit': 'bar'},
                                             'at_least': {'value': 2, 'unit': 's'}}]})   # R4.1 changed: it goes back to waiting
         run = self.latest(headers={'Accept-Language': 'en'})['run']
-        moved = {v['id'] for v in run['verdicts'] if v['verdict'] == 'needs_look'}
-        # R4.1 changed, and so did what reads it (R9.1 refers to R4.1, R9.2 to R9.1): exactly the verdicts resting on one of those three need another look
-        resting = {v['id'] for v in before['verdicts'] if {r['clause'] for r in v['rests_on']} & {'R4.1', 'R9.1', 'R9.2'}}
-        self.assertEqual(moved, resting)
-        self.assertIn('C05', moved)
-        self.assertNotIn('C03', moved)   # rests on R2.1 alone
+        self.assertEqual(run['needs_look'], 24)   # an item of the document changed: every verdict needs another look (any verdict's effects read every item)
         c05 = verdict(run, 'C05')
-        self.assertEqual((c05['found_then'], c05['why']), ('passes', ['R4.1 has changed']))
-        self.assertEqual(run['needs_look'], len(resting))
+        self.assertEqual(c05['found_then'], 'passes')
+        self.assertIn('R4.1 has changed', c05['why'])   # it rests on R4.1: said by name
+        self.assertIn('The rule items of the document changed since this run', verdict(run, 'C03')['why'])
         doc = self.ok(self.bob.get(f'/api/workspace/documents/{url_quote(self.doc["id"], safe="")}'))
         self.ok(self.carl.post('/api/workspace/documents/send-back', {'id': self.doc['id'], 'version': doc['version'], 'reason': 'clause R2 is being rewritten'}))
         run = self.latest(headers={'Accept-Language': 'en'})['run']
         self.assertEqual(run['needs_look'], 24)   # every confirmed item citing the document went back
         self.assertIn('R1.1 was sent back for another look', verdict(run, 'C01')['why'])
         self.assertEqual(run['defects']['count'], 0)   # a verdict that needs another look is not counted as a defect now
+
+    def test_a_new_item_that_holds_sends_every_verdict_back(self):
+        """Review probe: a new confirmed item that holds in C03 left it passing; a rerun would fail it (its effect is not asserted)."""
+        self.prepare()
+        self.run_check()
+        e = {**next(x for x in ITEMS if x['clause'] == 'R2.1'), 'when': {'all': [{'form': 'value', 'term': 'dose_mode', 'equals': '5'}]},
+             'then': [{'form': 'set', 'term': 'inlet_valve_cmd', 'to': '0'}]}
+        made = self.ok(self.ann.post('/api/workspace/rule-items', self.payload(e, suffix='b')))
+        self.confirm(made['id'])
+        run = self.latest()['run']
+        self.assertEqual(verdict(run, 'C03')['verdict'], 'needs_look')
+        self.assertEqual(run['needs_look'], 24)
+        again = self.run_check()['run']
+        self.assertEqual(verdict(again, 'C03')['verdict'], 'fails')   # what the stale "passes" hid
+
+    def test_an_item_a_verdict_does_not_rest_on_changing_sends_it_back(self):
+        """Review probe: changing R2.3 left C03 passing, though C03's effects check read R2.3."""
+        self.prepare()
+        self.run_check()
+        self.propose('R2.3', then=[{'form': 'reach', 'state': 'Fault'}])
+        self.assertEqual(verdict(self.latest()['run'], 'C03')['verdict'], 'needs_look')
+
+    def test_a_run_resting_on_an_item_the_reader_cannot_see_is_not_shown(self):
+        """The fail-closed branch of latest(): unreachable through the routes today (only builders no rule limits read it, and they see every item), held here."""
+        self.prepare()
+        self.run_check()
+        with mock.patch.object(case_check.rule_items, 'visible', return_value=False):
+            self.assertIsNone(self.latest()['run'])
+        self.assertIsNotNone(self.latest()['run'])
 
     def test_a_new_version_of_the_case_set_needs_another_look(self):
         self.prepare()
