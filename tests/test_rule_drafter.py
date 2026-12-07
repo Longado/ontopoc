@@ -378,7 +378,7 @@ class ScorerReportTests(unittest.TestCase):
     def test_the_model_flag_names_another_model_through_the_same_gateway(self):
         module = scorer()
         used = []
-        with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': KEY}, clear=False), mock.patch.object(module, 'score', lambda gateway, out=None: used.append(gateway) or {
+        with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': KEY}, clear=False), mock.patch.object(module, 'score', lambda gateway, out=None, reasoning=None: used.append(gateway) or {
                 'model': gateway.model, 'prompt_version': 'v', 'calls': 0, 'totals': {k: 0 for k in ('matched', 'expected', 'extra', 'missing', 'refused', 'dropped')}}):
             for name in ('DEEPSEEK_API_KEY', 'EIP_MODEL_API_KEY', 'EIP_MODEL_NAME', 'EIP_MODEL_API_BASE'):
                 os.environ.pop(name, None)
@@ -452,10 +452,11 @@ class ReviewTests(Case):
         from ontology_poc_generator.agent_harness import LoggedGateway
         from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
         at = lambda base: OpenAICompatibleGateway(api_base=base, api_key='k', model='m')
-        self.assertEqual(rule_drafter.OUTPUT_LIMITS, {'openrouter': {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}, 'deepseek': {'max_tokens': 8192}})
+        self.assertEqual(rule_drafter.OUTPUT_LIMITS, {'openrouter': {'max_tokens': 16000}, 'deepseek': {'max_tokens': 8192}})   # the thinking: model_gateway.reasoning_for
         self.assertEqual(rule_drafter.DEFAULT_LIMITS, {'max_tokens': 8192})
-        self.assertEqual(rule_drafter.limits_for(at(OPENROUTER)), rule_drafter.OUTPUT_LIMITS['openrouter'])
-        self.assertEqual(rule_drafter.limits_for(LoggedGateway(at(OPENROUTER), Path('unused.jsonl'))), rule_drafter.OUTPUT_LIMITS['openrouter'])   # as the service wraps it
+        capped = {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}   # model "m" on OpenRouter: not a DeepSeek model
+        self.assertEqual(rule_drafter.limits_for(at(OPENROUTER)), capped)
+        self.assertEqual(rule_drafter.limits_for(LoggedGateway(at(OPENROUTER), Path('unused.jsonl'))), capped)   # as the service wraps it
         self.assertEqual(rule_drafter.limits_for(scorer().Kept(at('https://api.deepseek.com'))), {'max_tokens': 8192})   # as the scorer wraps it
         self.assertEqual(rule_drafter.limits_for(at('https://models.example/v1')), rule_drafter.DEFAULT_LIMITS)
         self.assertEqual(rule_drafter.limits_for(Drafter()), rule_drafter.DEFAULT_LIMITS)
