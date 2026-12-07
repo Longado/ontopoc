@@ -1,0 +1,8 @@
+state_id,pump_state,description
+S0,0,Pump off
+S1,1,Line filling
+S2,2,Ready to start
+S3,3,Pump dosing
+S4,4,Line flushing after a stop
+S5,5,Stopped on a fault
+S6,6,Service mode

@@ -8,6 +8,9 @@ column is unique. An exact round trip, not "close".
   pipeline output   a confirmed pipeline that casts a column and publishes it under a key; the run's own key check (no empty, no repeated keys) is the verdict
                     on the input, and the same question is asked of the rows the output dataset holds
 
+  rule item         a requirement rule item (rule_items) proposed through POST /api/workspace/rule-items and read back through GET; what is stored must be
+                    what the validator made of the input, and proposing the stored item again must pass the same checks and change nothing
+
 Not done here: the confirmation of a definition (a type, a relation, a view) re-read against its check; Excel uploads; update-by-key uploads.
 A control case (its name says so) must be accepted and published: a control that is refused fails, it does not pass by checking nothing.
 
@@ -36,6 +39,23 @@ OUTPUTS = [
     ('trailing_zero', ['2.0', '3.5']),
     ('eleven_places', ['1.00000000001', '1.00000000002']),
 ]
+# --- rule items: (case, the item as proposed, the fields stored otherwise than sent, by design) ------------------------------------------------------------
+_STOP = {'form': 'edge', 'term': 'stop_cmd', 'from': '0', 'to': '1'}
+RULES = [
+    ('plain_control', {'kind': 'state', 'when': {'all': [{'form': 'value', 'term': 'leak_sensor', 'equals': '1'}]}, 'then': [{'form': 'reach', 'state': 'Fault'}]}, {}),
+    ('nested_groups', {'kind': 'event', 'when': {'all': [_STOP, {'any': [{'form': 'value', 'term': 'leak_sensor', 'equals': '1'},
+                                                                        {'form': 'threshold', 'term': 'tank_level', 'op': 'lt', 'value': 20, 'unit': '%'}]}]},
+                       'then': {'ordered': True, 'results': [{'form': 'set', 'term': 'pump_run_cmd', 'to': '0'}, {'form': 'set', 'term': 'inlet_valve_cmd', 'to': '0'}]}}, {}),
+    ('decimal_threshold', {'kind': 'state', 'when': {'all': [{'form': 'threshold', 'term': 'line_pressure', 'op': 'ge', 'value': 7.25, 'unit': 'bar'}]},
+                           'then': [{'form': 'set', 'term': 'pump_run_cmd', 'to': '0', 'within': {'value': 0.5, 'unit': 's'}}]}, {}),
+    ('timer_and_negation', {'kind': 'event', 'when': {'all': [{'form': 'timer', 'after': {'form': 'edge', 'term': 'pump_run_cmd', 'from': '1', 'to': '0'}, 'at_least': {'value': 30, 'unit': 's'}},
+                                                              {'form': 'not', 'of': {'form': 'value', 'term': 'leak_sensor', 'equals': '1'}}]},
+                            'then': [{'form': 'hold_until', 'term': 'inlet_valve_cmd', 'to': '0', 'until': _STOP}]}, {}),
+    ('state_name_other_spelling', {'kind': 'state', 'start': 'Stand-by', 'when': {'all': [{'form': 'value', 'term': 'pump_state', 'equals': 'Stand-by'}]},
+                                   'then': [{'form': 'reach', 'state': 'Stand-by'}]},
+     {'start': 'Standby', 'when': {'all': [{'form': 'value', 'term': 'pump_state', 'equals': '2'}]}, 'then': {'ordered': False, 'results': [{'form': 'reach', 'state': 'Standby'}]}}),
+]
+RULE_QUOTE = 'When stop_cmd changes from 0 to 1, the controller shall set the pump run command to 0'
 
 # case -> what was seen on main (a222558c)
 # LOSS: the stored version holds less than, or something other than, what was checked. RESPELLED: every value is still there and still distinct, written
@@ -145,6 +165,27 @@ class VerifyAfterWrite(PipelineServerTests):
         self.assertEqual(sorted(Decimal(v) for v in published), sorted(Decimal(v) for v in values), said)   # every number is the number that was checked
         self.assertEqual(sorted(published), sorted(values), said)   # and is written as it was
 
+    def check_rule(self, case):
+        from tests.test_rule_items import STATES, dosing_basis, passage_of
+        sent, respelled = next((s, r) for name, s, r in RULES if name == case)
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob')
+            ann = team['ann']
+            doc = dosing_basis(ann, team['bob'])
+            payload = {'document': doc['id'], 'passage': passage_of(ann, doc, RULE_QUOTE), 'quote': RULE_QUOTE, 'suffix': 'v', 'vocabulary': 'term', 'states': STATES, **sent}
+            status, written = ann.post('/api/workspace/rule-items', payload)
+            self.assertEqual(status, 200, f'{case}: {written}')   # every case here is accepted: a refusal would check nothing
+            status, stored = ann.get('/api/workspace/rule-items/' + written['id'].replace(':', '%3A'))
+            self.assertEqual(status, 200, stored)
+            expected = {'start': None, 'links': [], **sent, 'then': sent['then'] if isinstance(sent['then'], dict) else {'ordered': False, 'results': sent['then']}, **respelled}
+            said = f'{case}: sent {sent}, stored {stored}'
+            self.assertEqual({k: stored[k] for k in expected}, expected, said)   # stored is the input, but for what the case lists as read through the state map
+            self.assertEqual(stored, written, said)   # what the write answered is what a read gets
+            again = {**payload, **{k: stored[k] for k in ('kind', 'start', 'when', 'then', 'links')}}
+            status, rewritten = ann.post('/api/workspace/rule-items', again)
+            self.assertEqual(status, 200, said)   # the stored item passes the checks the input passed
+            self.assertEqual((rewritten['id'], rewritten['version'], rewritten['questions']), (stored['id'], stored['version'], stored['questions']), said)   # and is the same item
+
     def check_seen(self, kind, case):
         self.assertEqual(getattr(self, f'observe_{kind}')(case), SEEN[f'{kind}:{case}'], f'{kind}:{case}: the known difference is not the one recorded in SEEN')
 
@@ -181,10 +222,12 @@ for _case, *_ in UPLOADS:
     setattr(VerifyAfterWrite, f'test_upload_{_case}', _test('upload', _case))
 for _case, _ in OUTPUTS:
     setattr(VerifyAfterWrite, f'test_output_{_case}', _test('output', _case))
+for _case, *_ in RULES:
+    setattr(VerifyAfterWrite, f'test_rule_{_case}', (lambda case: lambda self: self.check_rule(case))(_case))
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(VerifyAfterWrite(name) for name in sorted(vars(VerifyAfterWrite)) if name.startswith(('test_upload_', 'test_output_', 'test_seen_')))   # not the inherited pipeline tests
+    return unittest.TestSuite(VerifyAfterWrite(name) for name in sorted(vars(VerifyAfterWrite)) if name.startswith(('test_upload_', 'test_output_', 'test_rule_', 'test_seen_')))   # not the inherited pipeline tests
 
 
 if __name__ == '__main__':

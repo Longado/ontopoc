@@ -41,7 +41,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from ontology_poc_generator import access, accounts, mcp_server, ontology_server, sources_http, use_layer
+from ontology_poc_generator import access, accounts, mcp_server, ontology_server, rule_items, sources_http, use_layer
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_two_person import SigningTestCase
 
@@ -62,6 +62,13 @@ QUESTION = 'How many orders are there?'
 DOC_QUESTION = 'Is a paid order shipped within five working days, is the list price of an order reviewed, and may a delivered order be returned within thirty days?'
 # The fake model declines this one (no query), so the refusal, which names waiting documents to those who may read them, is compared too.
 DECLINE_QUESTION = 'May a delivered order be returned within thirty days?'
+# Rule items (rule_items): a small vocabulary over the order words, one confirmed item citing the visible document in every state, and in the doc variant one
+# citing the builders-only document, which the viewer must not see a trace of.
+ORDER_TERMS = 'term,kind,values,unit\nstatus,input,paid|cancelled|delivered,\nshipped,output,0|1,\nrefunded,output,0|1,\nlist_price,input,0..100000,\nreviewed,output,0|1,\n'
+VISIBLE_RULE = ('A paid order is shipped within five working days', {'kind': 'state', 'when': {'all': [{'form': 'value', 'term': 'status', 'equals': 'paid'}]},
+                                                                      'then': [{'form': 'set', 'term': 'shipped', 'to': '1'}]})
+HIDDEN_RULE = ('The list price of an order above 5000 is reviewed by a second builder', {'kind': 'state', 'when': {'all': [{'form': 'threshold', 'term': 'list_price', 'op': 'gt', 'value': 5000}]},
+                                                                                         'then': [{'form': 'set', 'term': 'reviewed', 'to': '1'}]})
 VISIBLE_PIPELINE = {'steps': [{'id': 'c', 'type': 'input', 'dataset': 'customers'}, {'id': 'out', 'type': 'output', 'from': 'c', 'name': 'customer_copy', 'key': {'columns': ['customer_id']}}]}
 DERIVED = ({'type': 'order', 'english_name': 'gross', 'name': 'Gross', 'kind': 'function', 'expression': 'amount * 1.13'},
            {'type': 'customer', 'english_name': 'order_count', 'name': 'Order count', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count', 'conditions': []})
@@ -79,6 +86,12 @@ HIDDEN_KIND = {'row': 'a row outside the reader\'s row rule', 'row_broken': 'a r
 
 def doc_id(name: str) -> str:
     return 'document:' + hashlib.sha256(name.encode()).hexdigest()[:16]   # document_answers._id_for: the id follows the name
+
+
+def hidden_rule_id() -> str:
+    """The id the rule item on the builders-only document gets (rule_items: the clause's anchor and the suffix), so its own address is called in every state."""
+    text = HIDDEN_DOCS[0][1].split('\n\n')[1].strip()
+    return rule_items.item_id(doc_id(HIDDEN_DOCS[0][0]), rule_items.clause_of(text, HIDDEN_RULE[0])[0], 'a')
 
 
 # Every read route, called once per reader per state, in this order. {q}, {board} and {doc} are filled from what the reader was served earlier in the same run.
@@ -144,6 +157,11 @@ CALLS = [
     ('GET', '/api/workspace/documents/{doc}', None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[1][0]), safe=''), None),
+    ('GET', '/api/workspace/rule-items', None),
+    ('GET', '/api/workspace/rule-items?document={doc}', None),
+    ('GET', '/api/workspace/rule-items?document=' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
+    ('GET', '/api/workspace/rule-items/{rule}', None),
+    ('GET', '/api/workspace/rule-items/' + quote(hidden_rule_id(), safe=''), None),
     ('POST', '/api/workspace/ask', {'question': QUESTION}),
     ('POST', '/api/workspace/ask', {'question': DOC_QUESTION}),
     ('POST', '/api/workspace/ask', {'question': DECLINE_QUESTION}),
@@ -227,6 +245,7 @@ POST_CLASSES = {
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
+    '/api/workspace/rule-items(/confirm)?': WRITES,
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
@@ -312,11 +331,11 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 17, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2}
+                 'graph_get': 0, 'use_layer.get': 17, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
-                   'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules'}
+                   'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
@@ -438,6 +457,16 @@ def put_doc(ann, bob, name, text, builders_only=False, confirm=True):
     doc = must(ann.post('/api/workspace/documents/upload', csv_part(name, text, builders_only=builders_only)), name)
     if confirm:
         must(bob.post('/api/workspace/documents/confirm', {'id': doc['id'], 'version': doc['version']}), f'confirm {name}')
+    return doc
+
+
+def put_rule(ann, bob, doc_id_: str, rule: tuple):
+    """A rule item on the order words citing this document, put forward by ann and confirmed by bob."""
+    quoted, item = rule
+    passages = must(ann.get('/api/workspace/documents/' + quote(doc_id_, safe='')), 'document')['passages']
+    payload = {'document': doc_id_, 'passage': next(p['id'] for p in passages if quoted in p['text']), 'quote': quoted, 'vocabulary': 'order_term', **item}
+    made = must(ann.post('/api/workspace/rule-items', payload), 'rule item')
+    must(bob.post('/api/workspace/rule-items/confirm', {'id': made['id'], 'version': made['version'], 'answered': []}), 'confirm rule item')
 
 
 def build_state(team, variant: str):
@@ -467,6 +496,11 @@ def build_state(team, variant: str):
         {'id': 'all_count', 'title': 'All orders', 'query': every, 'chart': {'kind': 'number'}},
         {'id': 'by_status', 'title': 'Amount by status', 'query': every, 'chart': {'kind': 'bar', 'group': 'status_code', 'measure': 'amount', 'fn': 'sum'}}], 'filters': []}}), 'board')
     put_doc(ann, bob, *VISIBLE_DOC)
+    must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('order_terms.csv', ORDER_TERMS)]}), 'order terms')
+    must(ann.post('/api/workspace/types', {'english_name': 'order_term', 'name': 'Order term', 'dataset': 'order_terms', 'key': ['term'],
+                                           'properties': [{'column': c} for c in ('term', 'kind', 'values', 'unit')]}), 'order term')
+    confirm_type(bob, 'order_term')
+    put_rule(ann, bob, doc_id(VISIBLE_DOC[0]), VISIBLE_RULE)
     for derived in DERIVED:   # one on each order, one counting a customer's orders through the relation (rows outside the row rule must not count)
         must(ann.post('/api/workspace/types/derived', derived), derived['english_name'])
         line = next(d for d in must(bob.get(f'/api/workspace/types/{derived["type"]}/derived'), 'derived')['derived'] if d['id'] == derived['english_name'])
@@ -486,10 +520,11 @@ def build_state(team, variant: str):
     if variant == 'doc':
         for name, text, builders_only, confirm in HIDDEN_DOCS:
             put_doc(ann, bob, name, text, builders_only, confirm)
+        put_rule(ann, bob, doc_id(HIDDEN_DOCS[0][0]), HIDDEN_RULE)
 
 
 def read_as(client, base: str, model: RecordingModel) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0'}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0', 'rule': 'none'}
     for headers in LANGUAGES:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
@@ -506,6 +541,8 @@ def read_as(client, base: str, model: RecordingModel) -> dict:
                     fill['board'] = str(got['dashboards'][0]['id'])
                 elif path == '/api/workspace/documents':
                     fill['doc'] = next((quote(d['id'], safe='') for d in got.get('documents', []) if d.get('name') == VISIBLE_DOC[0]), 'none')
+                elif path == '/api/workspace/rule-items':
+                    fill['rule'] = next((quote(i['id'], safe='') for i in got.get('items', [])), 'none')
         seen[f'{lang} model input'] = (0, normalised('\n'.join(model.calls[before:])))
     # the MCP tools, as an agent holding this person's read token
     _, made = client.post('/api/auth/tokens', {'label': 'd2', 'scope': 'read'})
@@ -576,14 +613,14 @@ class RouteListTests(unittest.TestCase):
     def test_every_read_route_is_run_twice_or_exempt_with_a_reason(self):
         called = [(m, p.split('?')[0]) for m, p, _ in CALLS]
         missing = [(m, p) for m, p in read_routes() if (m, p) not in EXEMPT_ROUTES
-                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1')) for cm, cp in called)]
+                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')) for cm, cp in called)]
         self.assertEqual(missing, [], 'route has no twice-run entry in CALLS, or an exemption with its reason in EXEMPT_ROUTES')
         self.assertTrue(all(isinstance(why, str) and why for why in EXEMPT_ROUTES.values()))
 
     def test_every_call_is_a_read_route(self):
         routes = read_routes()
         for m, p, _ in CALLS:
-            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1')
+            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')
             self.assertTrue(any(m == rm and re.fullmatch(rp, concrete) for rm, rp in routes), (m, p))
 
     def test_the_allow_list_sets_aside_only_the_count_of_hidden_types(self):

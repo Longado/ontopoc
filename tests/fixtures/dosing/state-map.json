@@ -1,0 +1,9 @@
+[
+  {"value": "0", "label": "Off"},
+  {"value": "1", "label": "Priming"},
+  {"value": "2", "label": "Standby", "other_names": ["Stand-by"]},
+  {"value": "3", "label": "Dosing"},
+  {"value": "4", "label": "Flushing"},
+  {"value": "5", "label": "Fault"},
+  {"value": "6", "label": "Maintenance"}
+]
