@@ -319,6 +319,18 @@ class CaseCheckServiceTests(DosingCase):
         self.assertEqual((made['columns'], made['record_columns']), (plain.COLUMNS, plain.RECORD_COLUMNS))
         self.assertEqual(made, self.latest()['run'])
 
+    def test_steps_and_observed_swapped_are_run_and_flagged_for_a_warning(self):
+        """Each field reads its own column, so #148 cannot refuse steps read from "observed" and observed from "steps"; the run says which fields each read
+        the other's usual column, for the page to show the mapping line with a warning."""
+        self.assertEqual(plain.crossed({**plain.RECORD_COLUMNS, 'steps': 'observed', 'observed': 'steps'}, plain.RECORD_COLUMNS), [['steps', 'observed']])
+        self.assertEqual(plain.crossed({**plain.RECORD_COLUMNS, 'steps': 'Do', 'observed': 'steps'}, plain.RECORD_COLUMNS), [])   # one way only: not a swap
+        self.assertEqual(plain.crossed(plain.COLUMNS, plain.COLUMNS), [])
+        self.prepare()
+        made = self.run_check(record_columns={'steps': 'observed', 'observed': 'steps'})['run']
+        self.assertEqual(made['crossed'], {'columns': [], 'record_columns': [['steps', 'observed']]})
+        self.assertEqual(made, self.latest()['run'])
+        self.assertEqual(self.run_check()['run']['crossed'], {'columns': [], 'record_columns': []})
+
     def test_a_run_gives_every_verdict_and_reads_back(self):
         self.prepare()
         made = self.run_check()['run']

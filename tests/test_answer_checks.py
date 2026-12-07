@@ -342,6 +342,27 @@ class UpstreamTests(unittest.TestCase):
         answered = {'status': 'answered', 'answer': {'total': 3}}
         self.assertEqual(with_upstream(answered, ['x']), answered)
 
+    def test_a_warning_reads_a_confirmed_code_by_its_spelling_as_the_answer_does(self):
+        """A workspace code is matched by its exact spelling (code_meanings.code_spelling, #145): a and A, 1 and 1.0 are two codes. The answer to 状态码 = a
+        finds no order (D2 holds A); the warning used to fold A into a and say a row with an empty key matched the filter, a row the answer's own filter
+        would never read. Now the warning and the answer agree; a row spelled a is still reported."""
+        from ontology_poc_generator.ontology_questions import answer_query
+        from tests.test_code_meanings import ORDERS
+        meanings = {'订单.状态码': {'labels': {'a': '已取消', '1.0': '已交付'}, 'exact_codes': True}}
+        rows = [{'订单号': 'D1', '状态码': 'b', '金额': '10'}, {'订单号': '', '状态码': 'A', '金额': '5'}, {'订单号': 'D2', '状态码': 'A', '金额': '7'}]
+        bundle = {'sources': {'订单': {'records': rows, 'requests': []}}, 'meanings': meanings, 'exact_keys': True}
+        query = {'start': 'order', 'where': [{'field': '订单.状态码', 'equals': 'a'}]}
+        self.assertEqual(answer_query(ORDERS, bundle, query, '有多少订单已取消？')['status'], 'no_data')
+        checks = {'tables': [{'dataset': '订单', 'status': 'ok'}],
+                  'keys': [{'object_type': 'order', 'dataset': '订单', 'check_type': 'key_unique', 'status': 'failed', 'violations': 0, 'null_key_rows': 1,
+                            'key_columns': ['订单号']}]}
+        conditions = filter_conditions(ORDERS, query, meanings)
+        self.assertEqual(conditions, {'订单': [('状态码', {'a'}, True)]})
+        self.assertEqual(upstream_problems(checks, conditions, {}, {'订单': rows}), [])   # was: "1 row has an empty key and matches this filter"
+        spelled = [{**r, '状态码': 'a'} if not r['订单号'] else r for r in rows]
+        self.assertEqual(len(upstream_problems(checks, conditions, {}, {'订单': spelled})), 1)
+        self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.状态码', 'equals': '已交付'}]}, meanings), {'订单': [('状态码', {'1.0'}, True)]})
+
     def test_the_filters_become_the_values_each_table_column_accepts(self):
         self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'customer', 'where': [{'field': '客户.城市', 'equals': 'x'}]}, None), {'客户': [('城市', {'X'})]})
         meanings = {'订单.状态码': {'labels': {'2': '已取消', '3': '已取消'}}}

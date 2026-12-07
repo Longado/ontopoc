@@ -141,6 +141,24 @@ class VersionOneTests(QueueCase):
         self.assertTrue(again['reopened']['zh'])
 
 
+class UndoQuestionTests(QueueCase):
+    def test_an_event_undoing_another_rules_write_is_a_question_naming_both(self):
+        """R9.2 reopening the valve R5.1's leak shut: the case check's conflict note names both rules, and the queue asks which holds there (never settled
+        by who wrote last). An invented case on the invented fixture: mechanics only."""
+        self.prepare(check=False)
+        cases = ('id,purpose,requirements,version,steps,expected\n'
+                 'U1,the valve after a leak and a pressure release,R9.2 R5.1,1,pump_state=Priming; line_pressure=8.5 for 3 s; leak_sensor=0->1; line_pressure=6,inlet_valve_cmd=1\n')
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('undo-cases.csv', cases), part('executed-records.csv', RECORDS_TEXT)]}))
+        self.ok(self.ann.post('/api/workspace/case-check/run', {'document': self.doc['id'], 'cases': 'undo-cases', 'records': 'executed-records'}))
+        listed = self.listed(headers=EN)
+        undo = [q for q in by_source(listed, 'case_check') if q['cases'] == ['U1'] and 'undoing it' in q['statement']['en']]
+        self.assertEqual(len(undo), 1, [q['statement']['en'] for q in by_source(listed, 'case_check')])
+        self.assertEqual((undo[0]['clauses'], undo[0]['check']), (['R5.1', 'R9.2'], 'conflict_note'))
+        self.assertIn('R5.1 gives inlet_valve_cmd=0; then R9.2 sets inlet_valve_cmd=1, undoing it', undo[0]['statement']['en'])
+        self.assertTrue(undo[0]['statement']['zh'])
+        self.assertEqual([o['says']['en'] for o in undo[0]['options']], ['R5.1: inlet_valve_cmd=0', 'R9.2: inlet_valve_cmd=1'])
+
+
 class ReadingTests(QueueCase):
     def test_a_two_reading_question_is_ruled_through_choose_and_the_picker_does_not_confirm(self):
         self.prepare(check=False)

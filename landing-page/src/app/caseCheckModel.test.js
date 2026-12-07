@@ -93,3 +93,16 @@ test("the column mappings a run read with are shown, one line each", () => {
   setLocale("en");
   assert.deepEqual(mappingLines({}), []);   // a run kept before mappings were stored
 });
+
+test("steps and observed swapped: the mapping line warns and says which fields each read the other's column, not muted", () => {
+  const run = { columns: { id: "id" }, record_columns: { id: "run", steps: "observed", observed: "steps" }, crossed: { columns: [], record_columns: [["steps", "observed"]] } };
+  setLocale("en");
+  const [cases, records] = mappingLines(run);
+  assert.equal(cases.warn, false);
+  assert.equal(records.warn, true);
+  assert.equal(records.text, "Record columns: id ← run, steps ← observed, observed ← steps. steps and observed each read the other's usual column: check they are not swapped");
+  setLocale("zh");
+  assert.equal(mappingLines(run)[1].text, "执行记录的列：id ← run，steps ← observed，observed ← steps。steps 和 observed 各读了对方通常的那一列：看看是不是对调了");
+  setLocale("en");
+  assert.equal(mappingLines({ ...run, crossed: undefined })[1].warn, false);   // a run kept before the service said so: no warning
+});
