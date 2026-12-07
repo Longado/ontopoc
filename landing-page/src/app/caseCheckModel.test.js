@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { headLines, kindWord, levelWord, mappingLines, noteLines, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
+import { cellLine, coverageLines, draftPayload, headLines, kindWord, levelWord, mappingLines, noteLines, reasonLines, runPayload, setHeadLines, sourceWord } from "./caseCheckModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const RUN = {
@@ -106,4 +106,56 @@ test("steps and observed swapped: the mapping line warns and says which fields e
   assert.equal(mappingLines(run)[1].text, "执行记录的列：id ← run，steps ← observed，observed ← steps。steps 和 observed 各读了对方通常的那一列：看看是不是对调了");
   setLocale("en");
   assert.equal(mappingLines({ ...run, crossed: undefined })[1].warn, false);   // a run kept before the service said so: no warning
+});
+
+// --- the case drafter (case_drafter.py): a set the model drafted, checked by code ---------------------------------------------------------------------
+
+const DRAFTED = {
+  defaults: { count: 70, of: 120, by_value: [{ value: "within 500 ms", count: 68 }, { value: "pump_state=Fault", count: 2 }], basis: "checked" },
+  level: "drafted", model: "deepseek-v4.1-flash", prompt_version: "case_drafter.v1", by: "Ann", calls: 3, max_calls: 3, citation_failures: 4,
+  cases: [{ id: "AI-001" }, { id: "AI-002" }], refused: [{ reason: "x" }], failed: [],
+  coverage: { asked: ["R1.1", "R1.2", "R2.1"], covered: ["R1.1"], uncovered: ["R1.2", "R2.1"], claimed: { uncovered: [], covered: ["R1.1", "R1.2", "R2.1"], cannot_read: [] },
+              differs: true, contradictions: ["R1.3 and R4.1 both reach Fault"], decisions: [], not_automatable: ["a leak on the bench"], required: { covered: 20, of: 66 } },
+  check: { run: 4, passes: 1, fails: 1, errors: 3, notes: 2 },
+};
+
+test("a drafted set is headed by its defaults, grouped by value, then says who drafted it at which level", () => {
+  setLocale("en");
+  const lines = setHeadLines(DRAFTED);
+  assert.equal(lines[0].key, "defaults");
+  assert.equal(lines[0].text, "Defaults: 70 of 120 expected values rest on a default (within 500 ms × 68, pump_state=Fault × 2)");
+  assert.equal(lines[0].warn, true);
+  assert.ok(lines.some((l) => l.text === "Drafted by AI (deepseek-v4.1-flash, case_drafter.v1) for Ann: 2 cases kept, 1 refused, 3 of 3 model calls. Level: drafted; a person rules on each."));
+  assert.ok(lines.some((l) => l.text === "Citations that fail: 4" && l.warn));
+  setLocale("zh");
+  assert.equal(setHeadLines(DRAFTED)[0].text, "默认值：120 个中的 70 个预期值靠默认值（within 500 ms × 68、pump_state=Fault × 2）");
+  setLocale("en");
+});
+
+test("uncovered clauses are code's, and a claim that differs is shown beside them", () => {
+  setLocale("en");
+  const lines = coverageLines(DRAFTED);
+  assert.deepEqual(lines.map((l) => l.text).slice(0, 3), [
+    "Required checks covered: 20 of 66",
+    "Clauses covered: 1 of 3. Not covered (worked out by code): R1.2, R2.1",
+    "The AI said it left none uncovered: its claim differs from the cases it wrote",
+  ]);
+  assert.equal(lines[2].warn, true);
+  assert.ok(lines.some((l) => l.text === "Contradictions it saw: R1.3 and R4.1 both reach Fault"));
+  assert.ok(lines.some((l) => l.text === "Steps it says cannot be automated: a leak on the bench"));
+  assert.equal(coverageLines({ ...DRAFTED, coverage: { ...DRAFTED.coverage, differs: false, claimed: { uncovered: ["R1.2", "R2.1"] } } }).some((l) => l.warn && l.key === "claim"), false);
+});
+
+test("each expected cell says where its value comes from, and the AI's own claim when it differs", () => {
+  setLocale("en");
+  assert.equal(cellLine({ cell: "pump_state=Priming", label: "rule", by: ["R1.1"], claimed: "rule", differs: false }), "pump_state=Priming · rule (R1.1)");
+  assert.equal(cellLine({ cell: "pump_state=Priming within 500 ms", label: "default", by: [], claimed: "rule", differs: true }),
+               "pump_state=Priming within 500 ms · default (the AI said: rule)");
+  assert.equal(cellLine({ cell: "leak_alarm=1", label: null, by: [], claimed: "evidence", differs: false }), "leak_alarm=1 · not checked (the AI said: seen in a passed run)");
+});
+
+test("drafting needs a document and the executed records, not a case set", () => {
+  assert.equal(draftPayload({ document: "", cases: "", records: "runs" }), null);
+  assert.equal(draftPayload({ document: "document:x", cases: "", records: "" }), null);
+  assert.deepEqual(draftPayload({ document: "document:x", cases: "c", records: "runs" }), { document: "document:x", records: "runs" });
 });
