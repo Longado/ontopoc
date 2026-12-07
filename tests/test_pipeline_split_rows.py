@@ -130,6 +130,17 @@ class SplitRowsOperatorTests(Workspace):
         [doubled] = report['double_counted']
         self.assertEqual((doubled['examples'][0]['with'], doubled['examples'][0]['true']), (40, 10))   # four rows hold the one row's 10
 
+    def test_a_sum_after_a_split_and_a_many_to_one_join_gives_the_true_figure_once_per_source_row(self):
+        tables = store(self.conn, {'orders': [{'oid': 'O1', 'tags': 'a,b', 'amount': '10'}, {'oid': 'O2', 'tags': 'c', 'amount': '5'}],
+                                   'lookup': [{'tag': 'a', 'kind': 'x'}, {'tag': 'b', 'kind': 'y'}, {'tag': 'c', 'kind': 'z'}]})
+        spec = {'steps': [{'id': 'o', 'type': 'input', 'dataset': 'orders'}, {'id': 'l', 'type': 'input', 'dataset': 'lookup'},
+                          {'id': 's', 'type': 'transform', 'from': 'o', 'operators': [{'op': 'split_rows', 'column': 'tags', 'separator': ','}]},
+                          {'id': 'j', 'type': 'join', 'left': 's', 'right': 'l', 'how': 'left', 'on': [{'left': 'tags', 'right': 'tag'}]},
+                          {'id': 'g', 'type': 'transform', 'from': 'j', 'operators': [{'op': 'aggregate', 'group_by': [], 'aggregations': [{'fn': 'sum', 'column': 'amount', 'as': 'total'}]}]}]}
+        nodes = {n['id']: n for n in run_pipeline(self.conn, spec, tables)['nodes']}
+        [doubled] = nodes['g']['operators'][0]['double_counted']
+        self.assertEqual((doubled['examples'][0]['with'], doubled['examples'][0]['true']), (25, 15))   # each lookup row matches one tag: only the split copied O1's 10
+
     def test_two_splits_in_two_steps_can_be_joined_and_no_internal_name_reaches_a_message(self):
         tables = store(self.conn, {'orders': [{'oid': 'O1', 'tags': 'red,blue'}, {'oid': 'O2', 'tags': 'blue'}],
                                    'tagmeta': [{'tag': 'red', 'group': 'warm,bright'}, {'tag': 'blue', 'group': 'cold'}]})
