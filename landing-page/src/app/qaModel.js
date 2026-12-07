@@ -2,6 +2,7 @@
 import { timeText } from "./format.js";
 import { t } from "./i18n/index.js";
 import { graphNote } from "./objectGraphModel.js";
+import { overlapNote } from "./relationModel.js";
 import { STATE_LABEL } from "./typeModel.js";
 
 const count = (n) => Number(n).toLocaleString("en-US");
@@ -170,12 +171,13 @@ export function queryParams(text, values) {
 export const queryRecord = (body) => ({ definitions: [], steps: [], datasets: {}, ...body });
 
 /** The values a range could not read as numbers or dates, one line per range, and the dates a month or year grouping could not read: they are not counted,
- * and the answer says so. */
+ * and the answer says so; and, for groups reached across a many-to-many relation, that one object is in several of them. */
 export function rangeNotes(record) {
   const eg = (list) => (list?.length ? t("ask.eg", { list: list.join(t("ask.sep")) }) : "");
   const ranges = (record.evidence?.filters ?? []).filter((f) => f.range && f.unreadable).map((f) => t("ask.range.unreadable", { count: f.unreadable, range: f.range, eg: eg(f.unreadable_examples) }));
   const u = record.answer?.unreadable;
-  return u ? [...ranges, t("ask.range.undated", { count: u.count, field: u.field, eg: eg(u.unreadable_examples) })] : ranges;
+  const overlap = overlapNote(record);   // groups across a many-to-many relation: one object in several groups
+  return [...ranges, ...(u ? [t("ask.range.undated", { count: u.count, field: u.field, eg: eg(u.unreadable_examples) })] : []), ...(overlap ? [overlap] : [])];
 }
 
 // The Chinese time words (this month, last month, this year, today, yesterday, this week, last N days, 2026-03 ...) are written as \u escapes so this file holds no Chinese literals.

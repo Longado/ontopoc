@@ -4,13 +4,52 @@ import { hrefFor } from "./routeModel.js";
 import { joinList, selfTag } from "./typeModel.js";
 
 export const CARDINALITY_LABEL = {};
-for (const k of ["many_to_one", "one_to_many", "one_to_one"]) Object.defineProperty(CARDINALITY_LABEL, k, { get: () => t(`relations.card.${k}`), enumerable: true });
+for (const k of ["many_to_one", "one_to_many", "one_to_one", "many_to_many"]) Object.defineProperty(CARDINALITY_LABEL, k, { get: () => t(`relations.card.${k}`), enumerable: true });
 
 /** "157 / 160", or "—" when the check could not run. */
 export const connectedText = (numbers) => (numbers ? `${numbers.matched} / ${numbers.rows}` : "—");
 
-/** The sentence a relation's two ends make: "Order.customer_id = Customer.customer_id". */
-export const keyPairText = (r) => `${r.from_name}.${r.from_column} = ${r.to_name}.${r.to_column}`;
+/** One column, or several joined in pair order: "site + slot". */
+export const columnsText = (c) => (Array.isArray(c) ? c.join(" + ") : c ?? "");
+
+/** The sentence a relation's two ends make: "Order.customer_id = Customer.customer_id", "Parcel.site + slot = Slot.site + slot", or through a link table
+ * "Article.id = article_tags.article · article_tags.tag = Tag.tag". */
+export function keyPairText(r) {
+  const link = r.link;
+  if (!link) return `${r.from_name}.${columnsText(r.from_column)} = ${r.to_name}.${columnsText(r.to_column)}`;
+  return `${r.from_name}.${columnsText(r.from_column)} = ${link.dataset}.${columnsText(link.from_column)} · ${link.dataset}.${columnsText(link.to_column)} = ${r.to_name}.${columnsText(r.to_column)}`;
+}
+
+/** The lines of a many-to-many check, one per side, then the link rows that find neither end; [] for a relation with no sides. `check` is a relation's
+ * check or a preview. */
+export function sideLines(check) {
+  const sides = check?.sides;
+  if (!sides) return [];
+  const link = check.link;
+  const out = ["from", "to"].map((end) => {
+    const s = sides[end];
+    const other = sides[end === "from" ? "to" : "from"].name;
+    const head = link
+      ? (s.unmatched || s.empty ? t("relations.side.linkSome", { name: s.name, matched: s.matched, rows: s.rows }) : t("relations.side.linkAll", { name: s.name, rows: s.rows }))
+      : (s.unmatched || s.empty ? t("relations.side.sharedSome", { name: s.name, matched: s.matched, rows: s.rows, other }) : t("relations.side.sharedAll", { name: s.name, rows: s.rows, other }));
+    const parts = [head];
+    if (s.unmatched) parts.push(t("relations.side.miss", { count: s.unmatched, keys: s.samples?.length ? t("relations.preview.samples", { keys: joinList(s.samples.slice(0, 3).map((x) => x.key)) }) : "" }));
+    if (s.if_trimmed) parts.push(t("relations.side.near", { count: s.if_trimmed }));
+    if (s.respelled) parts.push(t("relations.side.respelled", { count: s.respelled }));
+    if (s.empty) parts.push(t("relations.side.empty", { count: s.empty }));
+    if (s.unlinked) parts.push(t("relations.side.unlinked", { count: s.unlinked, name: s.name }));
+    return parts.join("; ");
+  });
+  if (link?.neither) out.push(t("relations.side.neither", { count: link.neither }));
+  return out;
+}
+
+/** The note under an answer whose groups were reached across a many-to-many relation: one object in several groups. "" when there is none. */
+export function overlapNote(record) {
+  const o = record?.evidence?.overlap;
+  if (!o) return "";
+  return t("relations.overlap", { count: o.objects, start: o.start, relations: joinList(o.relations), examples: o.examples?.length ? ` (${o.examples.join(", ")})` : "" });
+}
 
 /** What stops a relation or a type being confirmed yet, for the reader who would otherwise look for a button; "" when nothing does. */
 export function waitingText(r) {
@@ -44,10 +83,20 @@ export function previewText(p) {
   return parts.join(t("types.comma"));
 }
 
+const asList = (c) => (Array.isArray(c) ? c : c ? [c] : []);
+/** A side's columns as the service stores them: one column as itself, several as a list. */
+const stored = (c) => { const list = asList(c); return list.length === 1 ? list[0] : list; };
+const filled = (c) => asList(c).length > 0 && asList(c).every(Boolean);
+const usesLink = (form) => form.cardinality === "many_to_many" && Boolean(form.link?.dataset);
+
+/** The link part of a payload: {dataset, from_column, to_column}, for a many-to-many relation through a link table. */
+const linkPayload = (form) => (usesLink(form) ? { link: { dataset: form.link.dataset, from_column: stored(form.link.fromColumn), to_column: stored(form.link.toColumn) } } : {});
+
 /** What the preview is asked with, or null while a type or a column is not picked yet. */
 export function previewPayload(form) {
-  if (!form.from || !form.to || !form.fromColumn || !form.toColumn) return null;
-  return { from: form.from, to: form.to, cardinality: form.cardinality, from_column: form.fromColumn, to_column: form.toColumn };
+  if (!form.from || !form.to || !filled(form.fromColumn) || !filled(form.toColumn)) return null;
+  if (usesLink(form) && (!filled(form.link.fromColumn) || !filled(form.link.toColumn))) return null;
+  return { from: form.from, to: form.to, cardinality: form.cardinality, from_column: stored(form.fromColumn), to_column: stored(form.toColumn), ...linkPayload(form) };
 }
 
 /** The line for a definition that was sent back: "Sent back" and the reason when there is one; "" for anything else. */
@@ -60,7 +109,7 @@ export function sentBackLine(item) {
 export function relationPayload(form) {
   return {
     english_name: form.english.trim(), name: form.name.trim(), description: form.description.trim(), from: form.from, to: form.to,
-    cardinality: form.cardinality, from_column: form.fromColumn, to_column: form.toColumn,
+    cardinality: form.cardinality, from_column: stored(form.fromColumn), to_column: stored(form.toColumn), ...linkPayload(form),
   };
 }
 
@@ -68,6 +117,7 @@ export function relationPayload(form) {
  * same name when it has one. A join on the one side's key is what keeps it from repeating. */
 export function suggestedColumns(fromType, toType, cardinality = "many_to_one") {
   if (!fromType || !toType) return { fromColumn: "", toColumn: "" };
+  if (cardinality === "many_to_many") return { fromColumn: stored(fromType.key), toColumn: stored(toType.key) };   // through a link table: each side's key
   const [one, many] = cardinality === "one_to_many" ? [fromType, toType] : [toType, fromType];
   const oneColumn = one.key[0];
   const manyColumn = many.columns.some((c) => c.name === oneColumn) ? oneColumn : "";
@@ -79,7 +129,12 @@ export function relationProblem(form, editing) {
   if (!form.name.trim()) return t("relations.problem.name");
   if (!editing && !form.english.trim()) return t("relations.problem.english");
   if (!form.from || !form.to) return t("relations.problem.types");
-  if (!form.fromColumn || !form.toColumn) return t("relations.problem.columns");
+  if (!filled(form.fromColumn) || !filled(form.toColumn)) return t("relations.problem.columns");
+  if (asList(form.fromColumn).length !== asList(form.toColumn).length) return t("relations.problem.pairs");
+  if (usesLink(form)) {
+    if (!filled(form.link.fromColumn) || !filled(form.link.toColumn)) return t("relations.problem.link");
+    if (asList(form.link.fromColumn).length !== asList(form.fromColumn).length || asList(form.link.toColumn).length !== asList(form.toColumn).length) return t("relations.problem.pairs");
+  }
   return "";
 }
 
@@ -116,7 +171,7 @@ export function toggled(ids, id, on) {
 export const sentenceParts = (r) => [t("relations.sentence.each"), r.from_name, t(`relations.sentence.mid.${r.cardinality}`), r.to_name];
 
 /** The ends of a relation by role: the "many" side is the one whose rows are counted. */
-export const manyOne = (r) => (r.cardinality === "one_to_many" ? { many: r.to_name, one: r.from_name } : { many: r.from_name, one: r.to_name });
+export const manyOne = (r) => (r.cardinality === "many_to_many" ? { many: r.from_name, one: r.to_name } : r.cardinality === "one_to_many" ? { many: r.to_name, one: r.from_name } : { many: r.from_name, one: r.to_name });
 
 /** How well the relation matches the data, from its numbers alone: "ok" (every row connects, nothing repeats), "warn" (a few rows don't, or keys repeat), "bad" (under 90% connect), "unknown" (no check). */
 export function healthOf(r) {
@@ -130,6 +185,7 @@ export function healthOf(r) {
 export function matchLine(r, samples = []) {
   const n = r.numbers;
   if (!n) return t("relations.check.cannot");
+  if (r.cardinality === "many_to_many") return r.link ? t("relations.health.manyLink", { matched: n.matched, rows: n.rows }) : t("relations.health.manyShared", { matched: n.matched, rows: n.rows });
   const { many, one } = manyOne(r);
   const head = n.matched >= n.rows ? t("relations.health.all", { rows: n.rows, many, one }) : t("relations.health.some", { matched: n.matched, rows: n.rows, many, one });
   const missing = n.rows - n.matched;

@@ -1,11 +1,11 @@
 import React, { useState } from "react";
-import { chooseReading, confirmRuleItem, getRuleItems, getTypes, proposeRuleItem } from "./api.js";
+import { chooseReading, confirmRuleItem, draftRuleItems, getRuleItems, getTypes, proposeRuleItem } from "./api.js";
 import { useAuth } from "./Auth.jsx";
-import { canBuild } from "./authModel.js";
 import { useT } from "./i18n/index.js";
 import {
   CONDITION_FIELDS, CONDITION_FORMS, GROUP, LINK_KINDS, OPS, RESULT_FIELDS, RESULT_FORMS, TIME_UNITS, choosePayload, clauseSentences, confirmPayload, itemCard,
-  newCondition, newForm, newGuard, newResult, noFormPayload, proposalPayload, quoteOf, refusalField, ruleItemLine,
+  draftSummary, newCondition, newForm, newGuard, newResult, noFormPayload, panelActions, parseClauses, parseStates, proposalPayload, quoteOf, refusalField,
+  ruleItemLine,
 } from "./ruleItemModel.js";
 import { useLoad } from "./useLoad.js";
 import { StatusChip } from "./ui/StatusChip.jsx";
@@ -13,21 +13,28 @@ import { StatusChip } from "./ui/StatusChip.jsx";
 const TONE = { drafted: "orange", validated_by_use: "blue", confirmed: "green" };
 const OP_SIGN = { gt: ">", ge: "≥", lt: "<", le: "≤" };
 
-/** The rule items citing a document (rule_items.py): for a builder the form to propose one from a quoted clause first, then each item with its level, its
- * use check, who put it forward, and confirm or pick a reading where this person may. The service decides; a refusal is its own sentence. */
+/** The rule items citing a document (rule_items.py): for a builder the form to propose one from a quoted clause and "Draft with AI" side by side first,
+ * then each item with its level, its use check, who put it forward, and confirm or pick a reading where this person may. The service decides; a refusal is
+ * its own sentence. */
 export function RuleItemsPanel({ doc }) {
   const t = useT();
   const user = useAuth().user;
   const [state, reload] = useLoad(() => getRuleItems(doc.id), [doc.id]);
-  const [open, setOpen] = useState(false);
-  const mayPropose = canBuild(user) && doc.state === "confirmed";
+  const [open, setOpen] = useState(null);   // null, "propose" or "draft"
+  const may = panelActions(user, doc);
   if (state.status === "error") return <p className="error">{state.error}</p>;
   if (!state.data) return <p className="muted">{t("documents.rules.loading")}</p>;
   const items = state.data.items;
   return (
     <>
-      {mayPropose && !open && <p><button type="button" className="secondary" onClick={() => setOpen(true)}>{t("documents.rules.propose")}</button></p>}
-      {mayPropose && open && <ProposeForm doc={doc} items={items} onDone={reload} onClose={() => setOpen(false)} />}
+      {!open && (may.propose || may.draft) && (
+        <p className="ri-actions">
+          {may.propose && <button type="button" className="secondary" onClick={() => setOpen("propose")}>{t("documents.rules.propose")}</button>}
+          {may.draft && <button type="button" className="secondary" onClick={() => setOpen("draft")}>{t("documents.draft.button")}</button>}
+        </p>
+      )}
+      {may.propose && open === "propose" && <ProposeForm doc={doc} items={items} onDone={reload} onClose={() => setOpen(null)} />}
+      {may.draft && open === "draft" && <DraftForm document={doc.id} onDone={reload} onClose={() => setOpen(null)} />}
       {!items.length && <p className="muted">{t("documents.rules.empty")}</p>}
       {items.length > 0 && (
         <ol className="ri-list">
@@ -59,6 +66,7 @@ function ItemCard({ item, user, onDone }) {
         </ul>
       )}
       <p className="muted small">{[card.proposedBy, card.confirmedBy, card.whoCanConfirm].filter(Boolean).join(" · ")}</p>
+      {line.drafted && <p className="muted small">{line.drafted}</p>}
       {line.reason && <p className="warn small">{line.reason}</p>}
       {card.problems.length > 0 && <ul className="ri-checks small warn">{card.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
       {line.questions.length > 0 && !card.confirm.may && <><p className="small">{t("documents.rules.questions")}</p><ul className="ri-checks small">{line.questions.map((q) => <li key={q}>{q}</li>)}</ul></>}
@@ -131,6 +139,54 @@ function Confirm({ item, card, onDone }) {
       {error && <p className="error" role="alert">{error}</p>}
       <button type="button" className="secondary" disabled={!payload || busy} onClick={go}>{busy ? t("documents.rules.confirming") : t("documents.rules.confirm")}</button>
     </div>
+  );
+}
+
+// --- "Draft with AI" (rule_drafter.py) ---------------------------------------------------------------------------------------------------------------------
+
+/** The clause numbers, and the vocabulary and state map when the document's items do not name them yet. What is sent to the model is said before anything is
+ * sent; the outcome is the service's own count, the model's words shown as the model's. */
+function DraftForm({ document, onDone, onClose }) {
+  const t = useT();
+  const [clauses, setClauses] = useState("");
+  const [vocabulary, setVocabulary] = useState("");
+  const [states, setStates] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState({ error: "", result: null });
+  const go = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setSaid({ error: "", result: null });
+    try {
+      const result = await draftRuleItems(document, parseClauses(clauses), vocabulary.trim(), parseStates(states));
+      setSaid({ error: "", result: draftSummary(result) });
+      onDone();
+    } catch (err) {
+      setSaid({ error: err.message, result: null });
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="card doc-upload" onSubmit={go}>
+      <h2 className="section">{t("documents.draft.title")}</h2>
+      <p className="muted small">{t("documents.draft.sent")}</p>
+      <label className="field"><span>{t("documents.draft.clauses")}</span>
+        <input value={clauses} placeholder={t("documents.draft.clausesHint")} onChange={(e) => setClauses(e.target.value)} /></label>
+      <label className="field"><span>{t("documents.draft.vocabulary")}</span><input value={vocabulary} onChange={(e) => setVocabulary(e.target.value)} /></label>
+      <label className="field"><span>{t("documents.draft.states")}</span><input value={states} onChange={(e) => setStates(e.target.value)} /></label>
+      <p className="muted small">{t("documents.draft.basisHint")}</p>
+      <div className="ri-actions">
+        <button type="submit" className="primary" disabled={busy || !parseClauses(clauses).length}>{busy ? t("documents.draft.busy") : t("documents.draft.button")}</button>
+        <button type="button" className="plain" onClick={onClose}>{t("documents.form.cancel")}</button>
+      </div>
+      {said.error && <p className="error">{said.error}</p>}
+      {said.result && (
+        <>
+          <p className="small">{said.result.head}</p>
+          <ul>{said.result.notes.map((n, i) => <li key={i} className="small">{n.text}{n.fromModel && <span className="muted"> ({t("documents.draft.fromModel")})</span>}</li>)}</ul>
+        </>
+      )}
+    </form>
   );
 }
 

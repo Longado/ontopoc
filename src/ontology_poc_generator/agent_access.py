@@ -23,6 +23,7 @@ from ontology_poc_generator import other_names, rule_items, rule_levels
 from ontology_poc_generator.caliber import confirmed_words, line_of
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate
 from ontology_poc_generator.explorer import _load, _object_key, whole_page
+from ontology_poc_generator.object_relations import join_text
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, OBJECT_PAGE, TypeRefused, _confirmers, _content, element_row, presented_row, reason_for, stale_word, type_id)
 from ontology_poc_generator.object_views import describe as describe_view
@@ -88,7 +89,8 @@ def definitions(conn, user: dict | None) -> dict:
                       'properties': [{'column': p['column'], 'name': p['name'], **_called(p), 'type': p['type'], 'code': p['enum'] and p['column'] in meanings} for p in content['properties']],
                       'meanings': meanings, **({'value_rules': rules} if rules else {}), **({'reported_rules': reported} if reported else {}), **_stamp(conn, t['row']['element_id'])})
     relations = [{'id': name, 'name': r['content']['name'], 'from': r['content']['from'], 'to': r['content']['to'], 'cardinality': r['content']['cardinality'],
-                  'from_column': r['content']['from_column'], 'to_column': r['content']['to_column'], **_stamp(conn, r['row']['element_id'])} for name, r in sc['relations'].items()]
+                  'from_column': r['content']['from_column'], 'to_column': r['content']['to_column'], **({'link': r['content']['link']} if r['content'].get('link') else {}),
+                  **_stamp(conn, r['row']['element_id'])} for name, r in sc['relations'].items()]
     views = [{'id': name, 'name': name, **_called(v['content']), 'type': v['content']['type'], 'says': describe_view(v['content'], sc['types'][v['content']['type']]['content']['name']),
               'line': line_of(conn, v['row']['element_id'])['line'], **_stamp(conn, v['row']['element_id'])} for name, v in sc['views'].items()]
     derived = [{'id': d['content']['english_name'], 'name': d['content']['name'], **_called(d['content']), 'type': d['content']['type'], 'kind': d['content']['kind'], 'output_type': d['content']['output_type'],
@@ -222,7 +224,7 @@ def _says(conn, sc: dict, kind: str, content: dict) -> str:
         return tr('、', ', ').join(f'{e["value"]} = {e["label"]}' for e in content['values'] if e['label'])
     if kind == 'relation':
         ends = tr(' → ', ' → ').join(sc['types'][content[e]]['content']['name'] for e in ('from', 'to'))
-        return f'{ends}{tr("（", " (")}{content["cardinality"]}{tr("，", ", ")}{content["from_column"]} = {content["to_column"]}{tr("）", ")")}'
+        return f'{ends}{tr("（", " (")}{content["cardinality"]}{tr("，", ", ")}{join_text(content)}{tr("）", ")")}'
     if kind == 'view':
         return describe_view(content, sc['types'][content['type']]['content']['name'])
     return describe_derived(conn, content)
@@ -321,7 +323,7 @@ def skill_files(conn, user: dict | None, today: date | None = None) -> dict[str,
     by_type = {t['id']: t for t in d['types']}
     files = {f'definitions/{t["id"]}.md': _type_file(t) for t in d['types']}
     files['definitions/relations.md'] = '# 关系\n\n' + ('\n'.join(
-        f'- {r["name"]}：{by_type[r["from"]]["name"]} → {by_type[r["to"]]["name"]}（{r["cardinality"]}，{r["from_column"]} = {r["to_column"]}；{_confirmed(r)}）'
+        f'- {r["name"]}：{by_type[r["from"]]["name"]} → {by_type[r["to"]]["name"]}（{r["cardinality"]}，{join_text(r)}；{_confirmed(r)}）'
         for r in d['relations']) or '还没有已确认的关系。') + '\n'
     files['definitions/views.md'] = '# 视图（取哪些行）\n\n' + ('\n'.join(f'- {v["name"]}{_also(v.get("other_names"))}：{v["line"]}' for v in d['views']) or '还没有已确认的视图。') + '\n'
     files['definitions/derived.md'] = '# 派生属性\n\n' + ('\n'.join(f'- {x["name"]}{_also(x.get("other_names"))}：{x["says"] or "算法没有写出来（用到的列的含义不对模型开放），值用 read_derived_property 读"}（{_confirmed(x)}）' for x in d['derived']) or '还没有已确认的派生属性。') + '\n'

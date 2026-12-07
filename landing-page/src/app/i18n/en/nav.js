@@ -3,6 +3,7 @@ export default {
   "home": "Home",
   "qa": "Assistant",
   "boards": "Boards",
+  "watches": "Watches",
   "notices": "Notifications",
   "group.data": "Data",
   "group.data.hint": "Definitions are built on these tables; every upload or pull is a new version",

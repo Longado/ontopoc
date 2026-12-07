@@ -25,6 +25,7 @@ export default {
   "source.reference": "引用了已删除的条款",
   "source.conflict": "规则互相冲突",
   "source.case_check": "用例核对",
+  "source.no_form": "写不进任何形式",
   "reach.title": "改版影响",
   "reach.plan": "文档的新版本影响哪些用例、为什么。这里只列出和排序：引用这份文档的每条规则条目照样退回再看。",
   "reach.button": "看影响",

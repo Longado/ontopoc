@@ -48,6 +48,10 @@ export const setUserDisabled = (id, disabled) => send("/api/users/disable", { id
 export const resetUserPassword = (id, password) => send("/api/users/reset-password", { id, password });
 export const getTwoPerson = () => request("/api/settings").then((b) => b.two_person);
 export const setTwoPerson = (enabled) => send("/api/settings", { two_person: enabled }).then((b) => b.two_person);
+/** The whole settings object ({two_person, smtp}): the Settings page reads both at once. */
+export const getSettings = () => request("/api/settings");
+/** The e-mail (SMTP) settings: `smtp` {host, port, from_address, tls, username, password?, clear_password?}, or null to switch e-mail off. The password never comes back. */
+export const setSmtp = (smtp) => send("/api/settings", { smtp }).then((b) => b.smtp);
 
 export const getDatasets = () => request("/api/workspace/datasets").then((b) => b.datasets);
 
@@ -183,7 +187,7 @@ export const getRelations = () => request("/api/workspace/relations").then((b) =
 export const getRelation = (id) => request(relationPath(id));
 export const getRelationLog = (id) => request(relationPath(id, "/log")).then((b) => b.log);
 /** The types the person may see with their dataset's columns: what a relation's two ends are picked from. */
-export const getRelationForm = () => request("/api/workspace/relation-form").then((b) => b.types);
+export const getRelationForm = () => request("/api/workspace/relation-form");   // {types, datasets}: the datasets a many-to-many relation can go through
 export const createRelation = (payload) => send("/api/workspace/relations", payload);
 export const updateRelation = (payload) => send("/api/workspace/relations/update", payload);
 /** How many rows a relation not yet saved would connect: {rows, matched, unmatched, empty, samples, many_name, one_name}. Writes nothing. */
@@ -213,7 +217,8 @@ export const setPermission = (type, visibleTo) => send("/api/workspace/permissio
 export const setRowRules = (type, rules) => send("/api/workspace/row-rules", { type, rules });
 export const getNotices = () => request("/api/workspace/notices");
 export const readNotices = (fields) => send("/api/workspace/notices/read", fields);
-export const setActionNotify = (action, recipients) => send("/api/workspace/actions/notify", { action, recipients });
+/** The route replaces all four, so every save sends them all: `channel` "in_app" | "email" | "both", `conditions` the notice conditions (all must hold). */
+export const setActionNotify = (action, recipients, channel, conditions) => send("/api/workspace/actions/notify", { action, recipients, channel, conditions });
 export const setColumnAccess = (type, column, visibleTo) => send("/api/workspace/column-access", { type, column, visible_to: visibleTo });
 
 // Q&A: the scope line with the person's own history, one saved answer as it stands now, a new question
@@ -247,6 +252,15 @@ export const testSource = (name) => send("/api/workspace/sources/test", { name }
 /** Reads a table as a dataset: {source, table, name?, mode?, key_columns?}. Returns the run: {status, rows, version, error, detail}. */
 export const pullTable = (fields) => send("/api/workspace/sources/pull", fields).then((b) => b.run);
 export const refreshDataset = (dataset) => send("/api/workspace/sources/refresh", { dataset }).then((b) => b.run);
+// watches: a number on a type checked after each new data version, and the people told when it crosses a line. A watch never changes data.
+export const getWatches = () => request("/api/workspace/watches");
+export const getWatch = (id) => request(`/api/workspace/watches/${encodeURIComponent(id)}`);
+export const createWatch = (fields) => send("/api/workspace/watches", fields);
+export const updateWatch = (fields) => send("/api/workspace/watches/update", fields);
+export const deleteWatch = (id) => send("/api/workspace/watches/delete", { id });
+export const runWatch = (id) => send("/api/workspace/watches/run", { id }).then((b) => b.run);
+export const subscribeWatch = (id, on) => send("/api/workspace/watches/subscribe", { id, on });
+
 export const getSchedules = () => request("/api/workspace/schedules").then((b) => b.schedules);
 export const getScheduleRuns = (id) => request(`/api/workspace/schedules/${id}/runs`).then((b) => b.runs);
 export const createSchedule = (fields) => send("/api/workspace/schedules", fields);
@@ -284,6 +298,9 @@ export const runNeeded = (repeats) => send("/api/workspace/needed/run", { repeat
 // case check (case_check.py): the last run, and a new run of a case set against a document's rule items
 export const getCaseCheck = (document) => request(`/api/workspace/case-check${document ? `?document=${encodeURIComponent(document)}` : ""}`);
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
+// the case drafter (case_drafter.py): the last set the AI drafted, and a new draft (at most 3 model calls; the case check runs on it at once)
+export const getCaseSet = (document) => request(`/api/workspace/case-sets${document ? `?document=${encodeURIComponent(document)}` : ""}`);
+export const draftCaseSet = (payload) => send("/api/workspace/case-sets/draft", payload);   // {document, records}
 export const getChangeReach = (document, cases) => request(`/api/workspace/case-check/change-reach?document=${encodeURIComponent(document)}&cases=${encodeURIComponent(cases)}`);
 // the question queue (question_queue.py): the judgement calls to rule on, and a ruling
 export const getQuestions = () => request("/api/workspace/questions-queue");
@@ -310,6 +327,10 @@ export const sendBackDocument = (id, version, reason) => send("/api/workspace/do
 export const removeDocument = (id, version, reason) => send("/api/workspace/documents/remove", { id, version, reason });
 /** {items, questions, catalogue}: the rule items of one document this person may see (rule_items.py). */
 export const getRuleItems = (document) => request(`/api/workspace/rule-items?document=${encodeURIComponent(document)}`);
+/** The rule drafter (rule_drafter.py): {drafted, covered, dropped, refused, questions, failed, empty, calls, max_calls, model, prompt_version}. At most 3 model calls;
+ * every draft checked by the service, kept in this person's name. `vocabulary` and `states` may be left out when the document's items already name them. */
+export const draftRuleItems = (document, clauses, vocabulary, states) =>
+  send("/api/workspace/rule-items/draft", { document, clauses, ...(vocabulary ? { vocabulary } : {}), ...(states ? { states } : {}) });
 /** One rule item put forward (rule_items.propose): {document, passage, quote, suffix, vocabulary, states?, kind, start?, when?, then, links?} or no_form. */
 export const proposeRuleItem = (payload) => send("/api/workspace/rule-items", payload);
 export const confirmRuleItem = (payload) => send("/api/workspace/rule-items/confirm", payload);   // {id, version, answered}

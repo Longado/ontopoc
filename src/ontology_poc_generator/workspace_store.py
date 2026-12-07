@@ -826,6 +826,19 @@ def fan_refusal(column: str, pipeline: str | None, fn: str) -> str:
               f'so it is not worked out. Work it out on the type that has one row per thing (for example the one with one row per order)')
 
 
+DRAFTED_BY_MODEL = 'case_drafter:'   # the origin of a dataset version the case drafter wrote: case_drafter:<prompt version>:<model>
+
+
+def drafted_by_model(origin) -> bool:
+    """Whether a dataset version's origin says the case drafter wrote it: its rows are the model's words, labelled so wherever they go out (model_text)."""
+    return isinstance(origin, str) and origin.startswith(DRAFTED_BY_MODEL)
+
+
+def dataset_origin(conn, name: str, version: int):
+    found = conn.execute('SELECT origin FROM dataset WHERE name = ? AND version = ?', (name, version)).fetchone()
+    return found[0] if found else None
+
+
 def current_dataset(conn, name: str) -> dict | None:
     """The version the person last uploaded under this name: not necessarily the highest number, because uploading
     older content again makes that older version current."""

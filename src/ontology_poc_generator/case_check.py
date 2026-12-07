@@ -79,7 +79,7 @@ from ontology_poc_generator import document_answers, rule_items, rule_levels
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, now_text
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_origin, dataset_records, drafted_by_model, now_text
 
 CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'positives_fail', 'effects_asserted', 'order_checked', 'agrees', 'purpose_terms',
           'no_default')
@@ -1327,7 +1327,9 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     stored = json.dumps(result, ensure_ascii=False, sort_keys=True)
     if not _table(conn):
         conn.execute(_TABLE)
-    conn.execute('BEGIN IMMEDIATE')
+    outer = conn.in_transaction   # a caller that writes more with the run (the case drafter's set) holds the transaction: the run is kept or taken back with it
+    if not outer:
+        conn.execute('BEGIN IMMEDIATE')
     try:
         made = conn.execute('INSERT INTO case_check_run(document, cases, cases_version, records, records_version, grammar, run_by, run_by_user_id, run_at, result_json) '
                             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (doc['element_id'], cases_set['name'], cases_set['version'], records_set['name'], records_set['version'],
@@ -1336,9 +1338,11 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         if back is None or back[0] != stored or json.loads(back[0]) != json.loads(stored):
             raise CaseCheckRefused(tr('核对结果读回来和写进去的不一样，没有保存', 'The check did not read back as written, so it was not kept'), 500)
         conn.execute('DELETE FROM case_check_run WHERE id NOT IN (SELECT id FROM case_check_run ORDER BY id DESC LIMIT ?)', (MAX_RUNS,))
-        conn.execute('COMMIT')
+        if not outer:
+            conn.execute('COMMIT')
     except BaseException:
-        conn.execute('ROLLBACK')
+        if not outer:
+            conn.execute('ROLLBACK')
         raise
     return latest(conn, user, doc['element_id'])
 
@@ -1423,6 +1427,8 @@ def latest(conn, user: dict | None, document=None) -> dict:
             m['says'] = tr(f'{m["clause"]} 各结果的先后顺序：普通的列写不出顺序，要用能给每个输出写时间或先后的用例格式',
                            f'the order of {m["clause"]}\'s results: the plain columns cannot state an order; it needs a grammar with per-output timing or sequence')
     head = {'defaults': result.pop('defaults')}   # the number of defaults comes first
+    if drafted_by_model(dataset_origin(conn, cases_name, cases_version)):
+        head['drafted_by_model'] = True   # the cases are the case drafter's: each purpose is the model's words (model_text.LABELS)
     return {'run': {**head, **result, 'id': run_id, 'document': doc_id, 'document_name': _content(doc)['name'] if doc else None, 'cases_dataset': cases_name,
                     'cases_version': cases_version, 'records_dataset': records_name, 'records_version': records_version, 'grammar': grammar, 'run_by': run_by,
                     'run_at': run_at, 'moved': bool(any_moved or sets_moved), 'verdicts': verdicts},

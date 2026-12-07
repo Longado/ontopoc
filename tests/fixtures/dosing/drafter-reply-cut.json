@@ -1,0 +1,23 @@
+{
+ "_about": "An invented provider reply (OpenAI-compatible chat completion body) cut off at the output-token limit in the middle of the third item: the items for R1.1 and R1.2 are complete, R1.3 is not.",
+ "body": {
+  "id": "gen-invented-0001",
+  "model": "invented/cut-model-1",
+  "object": "chat.completion",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "length",
+    "message": {
+     "role": "assistant",
+     "content": "{\n  \"items\": [\n    {\n      \"clause\": \"R1.1\",\n      \"quote\": \"When start_cmd changes from 0 to 1 while the pump is in Standby, the controller shall enter Priming\",\n      \"kind\": \"event\",\n      \"start\": \"Standby\",\n      \"when\": {\n        \"all\": [\n          {\n            \"form\": \"edge\",\n            \"term\": \"start_cmd\",\n            \"from\": \"0\",\n            \"to\": \"1\"\n          }\n        ]\n      },\n      \"then\": [\n        {\n          \"form\": \"reach\",\n          \"state\": \"Priming\"\n        }\n      ]\n    },\n    {\n      \"clause\": \"R1.2\",\n      \"quote\": \"When the flow rate has stayed above 5 L/h for at least 3 s during Priming\",\n      \"kind\": \"state\",\n      \"start\": \"Priming\",\n      \"when\": {\n        \"all\": [\n          {\n            \"form\": \"duration\",\n            \"of\": {\n              \"form\": \"threshold\",\n              \"term\": \"flow_rate\",\n              \"op\": \"gt\",\n              \"value\": 5,\n              \"unit\": \"L/h\"\n            },\n            \"at_least\": {\n              \"value\": 3,\n              \"unit\": \"s\"\n            }\n          }\n        ]\n      },\n      \"then\": [\n        {\n          \"form\": \"reach\",\n          \"state\": \"Dosing\"\n        }\n      ]\n    },\n    {\n      \"clause\": \"R1.3\",\n      \"quote\": \"If the flow rate is still"
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 4120,
+   "completion_tokens": 512,
+   "total_tokens": 4632
+  }
+ }
+}
