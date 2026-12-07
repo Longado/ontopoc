@@ -22,7 +22,7 @@ import re
 import socket
 import ssl
 import time
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from ontology_poc_generator.source_connect import MAX_PULL_BYTES, Connection, SourceError, _check_address, _embedded, text_of
 
@@ -136,7 +136,7 @@ def _split(url: str) -> tuple[str, str, int, str]:
     if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password or any(c.isspace() for c in str(url)):
         raise RestError('bad_url')
     host = parts.hostname.lower().rstrip('.')
-    target = (parts.path or '/') + (f'?{parts.query}' if parts.query else '')
+    target = quote((parts.path or '/') + (f'?{parts.query}' if parts.query else ''), safe="/?&=%:@!$'()*+,;~-._[]")   # a path in Chinese is sent percent-encoded
     return parts.scheme, host, port or (443 if parts.scheme == 'https' else 80), target
 
 
@@ -247,8 +247,8 @@ def clean_config(payload: dict, current: dict | None = None) -> dict:
 
 
 def check_secret(secret) -> None:
-    if not isinstance(secret, str) or len(secret) < SECRET_MIN or len(secret) > 4096 or any(c in secret for c in '\r\n\0'):
-        raise ValueError(tr(f'令牌或密钥要写成至少 {SECRET_MIN} 个字符的一行文字', f'The token or key must be one line of text, at least {SECRET_MIN} characters'))
+    if not isinstance(secret, str) or len(secret) < SECRET_MIN or len(secret) > 4096 or not secret.isascii() or not secret.isprintable():
+        raise ValueError(tr(f'令牌或密钥要写成至少 {SECRET_MIN} 个字符的一行英文字符（不含空白以外的控制字符）', f'The token or key must be one line of plain ASCII characters, at least {SECRET_MIN} long'))
 
 
 def origin(url: str) -> tuple:
