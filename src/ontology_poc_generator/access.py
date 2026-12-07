@@ -35,6 +35,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/dashboards(/.+)?', 'viewer'),   # which boards a person may open follows the board's scope (dashboards._may_open)
     ('POST', r'/api/workspace/dashboards/data', 'viewer'),   # a board worked out for whoever opens it, over what they may see
     ('POST', r'/api/workspace/dashboards(/(update|delete|preview))?', 'builder'),
+    ('POST', r'/api/workspace/dashboards/draft', 'builder'),   # a board drafted from one sentence: at most 3 model calls, nothing saved; a person at the page only (board_drafter; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/agent/(definitions|unconfirmed)', 'viewer'),   # what an outside agent reads, as the token's person (agent_access)
     ('GET', r'/api/workspace/agent/standing', 'viewer'),   # whether each definition the person may see is confirmed, by whom, on which data; ?id= one, ?format=csv the confirmed ones (agent_access.standing)
     ('GET', r'/api/workspace/agent/schema', 'viewer'),   # the same confirmed definitions as OWL and SHACL files, schema only; ?file=ontology or shapes for one (owl_export)
@@ -145,7 +146,9 @@ PERSON_ONLY_POSTS = (
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
 # confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page).
-SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run')
+# Drafting a board from a sentence is the same kind of act: it spends model calls, and its draft is read and applied by the person who asked (board_drafter).
+# A token of scope all may still save a board it wrote itself (POST /api/workspace/dashboards), as before.
+SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run', '/api/workspace/dashboards/draft')
 
 
 def token_allows(method: str, path: str) -> bool:

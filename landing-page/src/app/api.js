@@ -265,6 +265,8 @@ export const getBoard = (id) => request(`/api/workspace/dashboards/${id}`);
 /** The board worked out for this person; `bar` is the filter bar's picks {field: value}; `params` the values typed for its parameters {name: value}. */
 export const getBoardData = (id, bar = {}, params = {}) => readPost("/api/workspace/dashboards/data", { id, bar, params });
 export const previewBoard = (spec, bar = {}, params = {}) => readPost("/api/workspace/dashboards/preview", { spec, bar, params });
+/** A board drafted by the model from one sentence and checked by code: {title, spec, components, dropped, preview, refused, calls, max_calls, model}. Nothing is saved. */
+export const draftBoard = (sentence) => readPost("/api/workspace/dashboards/draft", { sentence });
 export const createBoard = (payload) => send("/api/workspace/dashboards", payload);
 export const updateBoard = (payload) => send("/api/workspace/dashboards/update", payload);
 export const deleteBoard = (id) => send("/api/workspace/dashboards/delete", { id });
