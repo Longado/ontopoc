@@ -73,6 +73,8 @@ test("a choice between written readings is sent as the page shows it, and the it
   assert.equal(after.picked, "Reading 2 picked by Bob");
   assert.deepEqual(after.readings.map((r) => r.chosen), [false, true]);
   assert.equal(itemCard(service.choose.before, VIEWER).mayPick, false);
+  assert.equal(after.pickLabel, "Pick this reading");
+  assert.equal(itemCard({ ...service.choose.after, state: "confirmed" }, service.users.bob).pickLabel, "Pick this reading (sends it back for review)");   // a change like any other
 });
 
 test("a sentence that fits no form raises a question instead: drafted, its use check skipped", () => {

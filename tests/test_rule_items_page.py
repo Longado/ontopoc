@@ -9,6 +9,7 @@ routes, and fails when the service answers anything but what the file holds. So 
 - The proposer and a token cannot confirm it (403 both); Bob signed in can. A reading picked is put forward in the picker's name.
 - Each refusal the page shows at a field is the service's own sentence, in English and in Chinese.
 - POST /api/workspace/change-walk with spec-v2.md: the walk the page counts.
+- rule_items.FIELDS: the page's copy of each form's fields is compared with it.
 
 Times are blanked. After a deliberate change of what the service answers, write the file again with ONTOPOC_WRITE_PAGE_FIXTURE=1 and look at the diff. No model
 is called. The fixture is invented and proves mechanics only."""
@@ -16,6 +17,7 @@ import json
 import os
 import unittest
 
+from ontology_poc_generator import rule_items
 from tests.test_access import Client
 from tests.test_change_walk import CONFIRMABLE, SPEC_V2, blank
 from tests.test_rule_items import EN, FIXTURE, ITEMS_URL, SPEC_NAME, STATES, DosingCase, part
@@ -82,6 +84,8 @@ class PageFixtureTests(DosingCase):
             if self.read(self.ids[clause])['state'] != 'confirmed':
                 self.confirm(clause)
         out['walk'] = timeless(self.ok(self.bob.post('/api/workspace/change-walk', part(SPEC_NAME, SPEC_V2), headers=EN)))
+        # the catalogue's fields, so the page tests can tell when the page's copy of them drifts
+        out['fields'] = {form: {'required': sorted(required), 'optional': sorted(optional)} for form, (required, optional) in rule_items.FIELDS.items()}
         self.assertEqual(self.model.calls, 0)
         return out
 

@@ -2995,6 +2995,154 @@
     }
    ],
    "preview": true
+  },
+  "fields": {
+   "value": {
+    "required": [
+     "equals",
+     "term"
+    ],
+    "optional": []
+   },
+   "value_set": {
+    "required": [
+     "one_of",
+     "term"
+    ],
+    "optional": []
+   },
+   "edge": {
+    "required": [
+     "term",
+     "to"
+    ],
+    "optional": [
+     "from"
+    ]
+   },
+   "duration": {
+    "required": [
+     "of"
+    ],
+    "optional": [
+     "at_least",
+     "at_most"
+    ]
+   },
+   "scope": {
+    "required": [
+     "one_of",
+     "term"
+    ],
+    "optional": []
+   },
+   "threshold": {
+    "required": [
+     "op",
+     "term",
+     "value"
+    ],
+    "optional": [
+     "unit"
+    ]
+   },
+   "relation": {
+    "required": [
+     "left",
+     "op",
+     "right"
+    ],
+    "optional": [
+     "offset"
+    ]
+   },
+   "derived": {
+    "required": [
+     "after",
+     "at_least"
+    ],
+    "optional": []
+   },
+   "not": {
+    "required": [
+     "of"
+    ],
+    "optional": []
+   },
+   "refers_to": {
+    "required": [
+     "item"
+    ],
+    "optional": [
+     "said"
+    ]
+   },
+   "timer": {
+    "required": [
+     "after",
+     "at_least"
+    ],
+    "optional": []
+   },
+   "released": {
+    "required": [
+     "item"
+    ],
+    "optional": [
+     "said"
+    ]
+   },
+   "set": {
+    "required": [
+     "term",
+     "to"
+    ],
+    "optional": [
+     "within"
+    ]
+   },
+   "reach": {
+    "required": [
+     "state"
+    ],
+    "optional": [
+     "within"
+    ]
+   },
+   "set_when": {
+    "required": [
+     "term",
+     "to",
+     "when"
+    ],
+    "optional": [
+     "within"
+    ]
+   },
+   "first_cause": {
+    "required": [
+     "of",
+     "term"
+    ],
+    "optional": [
+     "until"
+    ]
+   },
+   "forbidden": {
+    "required": [
+     "from",
+     "to"
+    ],
+    "optional": []
+   },
+   "hold_until": {
+    "required": [
+     "term",
+     "to",
+     "until"
+    ],
+    "optional": []
+   }
   }
  }
 }
