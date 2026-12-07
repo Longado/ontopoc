@@ -257,14 +257,14 @@ def score(gateway, out: Path | None = None, reasoning: dict | None = None) -> di
         try:
             base = f'http://127.0.0.1:{server.server_port}'
             ann, doc = _setup(base)
+            reference = {name: _numbers(ann.ok('POST', '/api/workspace/case-check/run', {'document': doc['id'], 'cases': name, 'records': 'executed-records'})['run'])
+                         for name in REFERENCE}   # before the draft: what the model will write cannot be in what was held before it was asked
             status, body = ann.call('POST', DRAFT_URL, {'document': doc['id'], 'records': 'executed-records'})
             if out is not None:   # the raw replies first, so a run that fails can still be read
                 _save_replies(out, kept.replies)
             if status != 200:
                 raise RuntimeError(f'the draft action answered {status}: {body}')
             made, run = body['set'], body['run']
-            reference = {name: _numbers(ann.ok('POST', '/api/workspace/case-check/run', {'document': doc['id'], 'cases': name, 'records': 'executed-records'})['run'])
-                         for name in REFERENCE}
             logged = [json.loads(line) for line in (data / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()] if (data / 'model_calls.jsonl').exists() else []
         finally:
             server.shutdown()

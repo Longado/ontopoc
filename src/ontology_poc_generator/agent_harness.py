@@ -69,9 +69,11 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
                 'settings': _settings(getattr(completion, 'sent', None), asked)}
         try:
             reply = json.loads(completion.content)
+            if _depth(reply) > MAX_JSON_DEPTH:
+                raise ValueError('model response nests too deep')
             json.dumps(reply, ensure_ascii=False).encode('utf-8')   # a lone surrogate ("\\ud800") parses, but no answer that echoes it can be sent
             judgement = Judgement(reply, completion.model, None, **said)
-        except (ValueError, UnicodeError):   # UnicodeEncodeError is a ValueError; named for the reader
+        except (ValueError, UnicodeError, RecursionError):   # UnicodeEncodeError is a ValueError; RecursionError: nested past what the parser can walk
             judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON', content=completion.content, **said)
         if model_text.ENABLED:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
             model_text.note(judgement.reply, system_prompt, request)
@@ -82,6 +84,24 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
              'outcome': judgement.failure or 'ok', 'error': judgement.message[:200],
              **{k: v for k, v in (('settings', judgement.settings), ('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}})
     return judgement   # the log line never holds the body itself
+
+
+MAX_JSON_DEPTH = 64   # a reply nested deeper is read as not JSON: no agent's answer needs more, and every later walk of it (the checks, the D-1 marks) recurses
+
+
+def _depth(value) -> int:
+    """How deep a parsed reply nests (a scalar 0, [] or {} 1), walked without recursion; stops counting once past MAX_JSON_DEPTH."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else None
+        if children is None:
+            continue
+        deepest = max(deepest, depth)
+        if deepest > MAX_JSON_DEPTH:
+            return deepest
+        stack.extend((child, depth + 1) for child in children)
+    return deepest
 
 
 def _settings(sent: dict | None, asked: dict) -> dict | None:

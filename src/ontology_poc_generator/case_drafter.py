@@ -31,14 +31,14 @@ import re
 from contextlib import nullcontext
 
 from ontology_poc_generator import case_check, change_walk, document_answers, rule_items
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row, enum_id, type_id
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import hidden_values
-from ontology_poc_generator.workspace_store import current_dataset, dataset_records, element_ids, import_records, now_text, records_sha256
+from ontology_poc_generator.workspace_store import current_dataset, dataset_records, drafted_by_model, element_ids, import_records, now_text, records_sha256
 
 AGENT = 'case_drafter'
 PROMPT_VERSION = 'case_drafter.v1'
@@ -191,19 +191,26 @@ def states_sent(meanings: list[dict] | None) -> list[dict]:
     return [{'name': m['label'], **({'other_names': list(m['other_names'])} if m.get('other_names') else {})} for m in meanings or []]
 
 
-def observed_sent(records: list[dict], vocabulary: dict) -> list[dict]:
-    """Per vocabulary term, the distinct values passed records observed it at, and the distinct times they saw it within (ms): values, never a record."""
+def observed_sent(records: list[dict], terms) -> list[dict]:
+    """Per vocabulary term, the distinct values passed records observed it at, and the distinct times they saw it within (ms): values, never a record. Only
+    values the vocabulary takes (`terms`, case_check._Terms): one of a term's listed values, a number in its range, a state of the map, as the vocabulary
+    spells it. A term with neither listed values nor a range is free text, and none of its values goes."""
     values: dict[str, set] = {}
     times: dict[str, set] = {}
     for r in records:
         if r['outcome'] != 'passed':
             continue
         for cell in r['observed']:
-            if cell['term'] not in vocabulary:
+            term = cell['term']
+            info = terms.vocabulary.get(term)
+            if info is None or (info['values'] is None and info['range'] is None and not terms.is_state(term)):
                 continue
-            values.setdefault(cell['term'], set()).add(cell['value'])
+            value = terms.value(term, cell['value'])
+            if not terms.valid(term, value):
+                continue
+            values.setdefault(term, set()).add(terms.states['labels'][value] if terms.is_state(term) else value)   # a state by its name, as the cases write it
             if 'within_ms' in cell:
-                times.setdefault(cell['term'], set()).add(cell['within_ms'])
+                times.setdefault(term, set()).add(cell['within_ms'])
     out = []
     for term in sorted(values):
         entry = {'term': term, 'values': sorted(values[term])[:MAX_OBSERVED]}
@@ -473,33 +480,42 @@ class _Reader:
             _no('这个用例写不进用例的列', 'This case cannot be written in the plain columns')
         return {'purpose': purpose, 'clauses': clauses, 'method': given['method'], 'steps': steps, 'expected': cells, 'cited': cited, 'to_be_confirmed': tbc}
 
-    def citations(self, read: dict) -> tuple[list[dict], list[dict]]:
-        """The citation errors and notes of a case read. Errors: a source that is neither a clause of the document nor a term of the vocabulary; a cited
-        clause that names terms of the vocabulary but none of the case's (D25: by exact name); a step or an expected value that cites nothing; a clause it
-        verifies that the document does not have. Notes: a cited clause that names no term of the vocabulary at all, so citing it cannot be checked by name
-        (D26: a flag must not be wrong, and nothing here can say it is)."""
+    def citations(self, read: dict, sent: set) -> tuple[list[dict], list[dict]]:
+        """The citation errors and notes of a case read; `sent`: the clauses the call that wrote it was sent. An error only for what is certainly wrong
+        (D26: a flag must not be wrong): a clause id the document does not have, a source that is neither a clause nor a term of the vocabulary, a clause the
+        model was not sent. Notes for what names alone cannot settle (D25): a cited clause that does not name the case's terms exactly may still support
+        it (R2.2 names only the state Dosing), a clause that names no term at all cannot be checked by name, and a step or an expected value that cites
+        nothing."""
         out: list[dict] = []
         notes: list[dict] = []
         uses = sorted({c['term'] for c in read['expected']} | {s.split('=', 1)[0] for s in read['steps'] if '=' in s})
-        seen = set()
         for clause in read['clauses']:
             if clause not in self.clauses:
                 out.append({'kind': 'no_such_clause', 'source': clause, 'says': _both(lambda clause=clause: tr(
                     f'验证的条款 {clause} 不在文档里', f'verifies {clause}, which the document does not have'))})
+            elif clause not in sent:
+                out.append({'kind': 'not_sent', 'source': clause, 'says': _both(lambda clause=clause: tr(
+                    f'验证的条款 {clause} 没有发给 AI', f'verifies {clause}, which was not sent to the AI'))})
+        seen = set()
         for where, sources in read['cited']:
             if not sources:
-                out.append({'kind': 'no_source', 'source': None, 'says': _both(lambda where=where: tr(f'{where[0]}没有引用任何来源', f'{where[1]} cites no source'))})
+                notes.append({'kind': 'no_source', 'source': None, 'says': _both(lambda where=where: tr(f'{where[0]}没有引用任何来源', f'{where[1]} cites no source'))})
             for s in sources:
                 if s in seen:
                     continue
                 seen.add(s)
                 if s in self.clauses:
                     named = {n['term'] for n in case_check.purpose_names(self.clauses[s]['text'], self.terms)}
-                    if not named:
+                    if s not in sent:
+                        if s in read['clauses']:
+                            continue   # said above, as a clause it verifies
+                        out.append({'kind': 'not_sent', 'source': s, 'says': _both(lambda s=s: tr(
+                            f'引用的来源 {s} 没有发给 AI', f'cited source {s} was not sent to the AI'))})
+                    elif not named:
                         notes.append({'kind': 'not_checkable', 'source': s, 'says': _both(lambda s=s: tr(
                             f'无法按名字核对这个引用：{s} 没有写出词表里的任何一个词', f"can't check this citation by name: {s} names no term of the vocabulary"))})
                     elif not named & set(uses):
-                        out.append({'kind': 'not_mentioned', 'source': s, 'says': _both(lambda s=s: tr(
+                        notes.append({'kind': 'not_mentioned', 'source': s, 'says': _both(lambda s=s: tr(
                             f'引用的来源 {s} 没有提到 {"、".join(uses)}', f'cited source {s} doesn\'t mention {", ".join(uses)}'))})
                 elif s not in self.vocabulary:
                     out.append({'kind': 'no_such_source', 'source': s, 'says': _both(lambda s=s: tr(
@@ -525,8 +541,10 @@ def _cut(text: str | None) -> dict | None:
     head = _OPEN['covering'].match(text)
     if head and head.end() < opened.start():
         try:
-            out['covering'] = decoder.raw_decode(text, head.end())[0]
-        except ValueError:
+            covering = decoder.raw_decode(text, head.end())[0]
+            if _depth(covering) <= MAX_JSON_DEPTH:
+                out['covering'] = covering
+        except (ValueError, RecursionError):
             pass
     at = opened.end()
     while True:
@@ -534,8 +552,10 @@ def _cut(text: str | None) -> dict | None:
             at += 1
         try:
             one, at = decoder.raw_decode(text, at)
+            if _depth(one) > MAX_JSON_DEPTH:
+                return out
             json.dumps(one, ensure_ascii=False).encode('utf-8')   # a lone surrogate: the cut is taken before this case
-        except ValueError:
+        except (ValueError, RecursionError):
             return out
         out['cases'].append(one)
 
@@ -664,8 +684,23 @@ def drafted(conn, dataset: str, version: int) -> dict | None:
 
 
 def _dataset_name(doc: dict) -> str:
-    slug = re.sub(r'[^a-z0-9]+', '-', str(_content(doc).get('name') or doc['element_id']).lower()).strip('-')[:40] or 'document'
-    return f'drafted-cases-{slug}'
+    """The name the drafted set of a document is kept under: from the document's id, which no other document shares."""
+    return 'drafted-cases-' + re.sub(r'[^a-z0-9]+', '-', str(doc['element_id']).split(':', 1)[-1].lower()).strip('-')
+
+
+def _name_free(conn, name: str, doc: dict) -> None:
+    """Refuse (409) when the current version under `name` is not one the case drafter drafted for this document: a draft never writes over a set a person
+    or another document keeps there."""
+    now = current_dataset(conn, name)
+    if now is None:
+        return
+    mine = drafted_by_model(now.get('origin'))
+    if mine and _table(conn):
+        row = conn.execute('SELECT document FROM case_draft_set WHERE dataset = ? AND dataset_version = ? ORDER BY id DESC LIMIT 1', (name, now['version'])).fetchone()
+        mine = row is None or row[0] == doc['element_id']
+    if not mine:
+        _refuse(f'数据集“{name}”现在的版本不是用例起草员为这份文档起草的：不会盖掉它，先给它改名或删掉',
+                f'The current version of the dataset "{name}" was not drafted by the case drafter for this document: it is not written over; rename or delete it first', 409)
 
 
 def _speak(node):
@@ -754,13 +789,14 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     unsent = hidden_values(conn, type_id(vocabulary_name))
     if 'term' in unsent:
         _refuse(f'词表“{vocabulary_name}”的 term 一列标了不发送给模型：不能起草', f'The term column of the vocabulary "{vocabulary_name}" is marked not to be sent to the model, so nothing can be drafted', 409)
+    _name_free(conn, _dataset_name(doc), doc)   # before any model call
     records_set, record_columns, records, records_unsent = _records(conn, payload)
     withheld = bool({record_columns['observed'], record_columns['outcome']} & records_unsent)
     version = document_answers.version_number(conn, doc['element_id'], _content(doc).get('sha256'))
     base = {'document': {'name': _content(doc)['name'], 'version': version},
             'vocabulary': vocabulary_sent(dataset_records(conn, vocab_dataset) if vocab_dataset else [], unsent),
             'states': states_sent(_content(states_row)['values'] if states_row else None),
-            'observed': [] if withheld else observed_sent(records, vocabulary), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
+            'observed': [] if withheld else observed_sent(records, case_check._Terms(vocabulary, states)), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
             'comes_from': list(COMES_FROM)}
     calls, replies, failed, model, settings, not_returned, limits = Calls(), [], [], None, None, [], limits_for(gateway)
     for batch in batches:
@@ -771,16 +807,17 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         named = {m for c in batch for m in re.findall(r'(?<![\w.])([A-Z]{1,3}\d+(?:\.\d+)+)', clauses[c]['text'][len(c):])} - set(batch)
         request = {**base, 'clauses': [{'id': c, 'text': clauses[c]['text']} for c in batch],
                    'context': [{'id': c, 'text': clauses[c]['text']} for c in clauses if c in named]}
+        sent = set(batch) | {c for c in clauses if c in named}
         judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'))
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
         cut = _cut(judgement.content) if judgement.failure == 'not_json' and judgement.finish_reason == 'length' else None
         if judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
-            replies.append((batch, {'cases': []}, judgement.model))
+            replies.append((sent, {'cases': []}, judgement.model))
             not_returned += batch
         elif cut is not None:
-            replies.append((batch, cut, judgement.model))
+            replies.append((sent, cut, judgement.model))
             reached = _reached(cut['cases'])
             not_returned += [c for c in batch if c not in reached]
         elif judgement.failure == 'request':
@@ -789,14 +826,14 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('cases'), list):
             failed.append({'clauses': batch, 'reason': _both(lambda: tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'))})
         else:
-            replies.append((batch, reply, judgement.model))
+            replies.append((sent, reply, judgement.model))
     if not replies:
         first = failed[0]['reason'] if failed else _both(lambda: tr('没有起草任何条款', 'No clause was drafted'))
         raise DraftRefused(first['en' if english() else 'zh'], 502)
     reader = _Reader(vocabulary, states, clauses, case_check._Terms(vocabulary, states))
     report = _Report()
     kept, refused = [], []
-    for call, (batch, reply, _served) in enumerate(replies, 1):
+    for call, (sent, reply, _served) in enumerate(replies, 1):
         report.add(reply)
         given = reply['cases']
         for n, one in enumerate(given[:MAX_CASES_PER_REPLY], 1):
@@ -809,7 +846,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                 refused.append({'call': call, 'case': n, 'reason': _both(lambda: tr('这个用例有字段的类型不对', 'A field of this case is of the wrong type')),
                                 'near': [], 'quotes_model': True})
                 continue
-            read['errors'], read['notes'] = reader.citations(read)
+            read['errors'], read['notes'] = reader.citations(read, sent)
             kept.append(read)
         if len(given) > MAX_CASES_PER_REPLY:
             refused.append({'call': call, 'case': None, 'near': [], 'quotes_model': False, 'reason': _both(lambda: tr(
@@ -830,6 +867,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             if cases:
                 rows = [{'id': c['id'], 'purpose': c['purpose'], 'requirements': '; '.join(c['clauses']), 'version': '' if version is None else str(version),
                          'steps': '; '.join(c['steps']), 'expected': '; '.join(x['cell'] for x in c['expected'])} for c in cases]
+                _name_free(conn, _dataset_name(doc), doc)   # again under the write lock: someone may have uploaded one while the model answered
                 dataset = import_records(conn, _dataset_name(doc), rows, origin, records_sha256(rows), who=who or 'system', reuse=False)
                 check_payload = {'document': doc['element_id'], 'cases': dataset['name'], 'records': records_set['name'],
                                  **({'record_columns': payload['record_columns']} if payload.get('record_columns') is not None else {})}

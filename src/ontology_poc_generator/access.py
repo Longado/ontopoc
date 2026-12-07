@@ -54,9 +54,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/change-walk', 'builder'),   # the walk a new version would make, worked out on a copy of the workspace: nothing is written (change_walk.preview)
     ('GET', r'/api/workspace/case-check', 'builder'),   # the last case check: verdicts on a case set made elsewhere; refused to a builder a rule limits, and a run resting on a rule item the reader cannot see is not shown (case_check)
     ('GET', r'/api/workspace/case-check/change-reach', 'builder'),   # which cases of a set a document's new version affects, and why: as the case check, for a builder no rule limits; nothing is written (case_reach)
-    ('POST', r'/api/workspace/case-check/run', 'builder'),
+    ('POST', r'/api/workspace/case-check/run', 'builder'),   # run a case check and keep it: no model call (case_check.run)
     ('GET', r'/api/workspace/case-sets', 'builder'),   # the last case set the model drafted: as the case check, for a builder no rule limits (case_drafter)
-    ('POST', r'/api/workspace/case-sets/draft', 'builder'),   # the case drafter: at most 3 model calls, the set kept in the presser's name and checked at once (case_drafter; PERSON_ONLY_POSTS)   # run a case check and keep it: no model call (case_check.run)
+    ('POST', r'/api/workspace/case-sets/draft', 'builder'),   # the case drafter: at most 3 model calls, the set kept in the presser's name and checked at once (case_drafter; PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/questions-queue', 'viewer'),   # the judgement calls to rule on: only on documents the reader may read and rule items they may see; case check questions only to a builder no rule limits (question_queue)
     ('POST', r'/api/workspace/questions-queue/rule', 'builder'),   # a ruling (who, when, option, reason), or an owner named; a two-reading question through choose (question_queue.rule)
     ('GET', r'/api/workspace/assistant/turns(/[0-9]+)?', 'builder'),   # a builder's own assistant turns (assistant_history): nobody else's

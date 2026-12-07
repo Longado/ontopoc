@@ -36,6 +36,8 @@ LABELS = {
     'reason_from_model': r'reason|steps\[\d+\]\.text',
     'from_model': r'reason|text|ask|facts\[\d+\]|steps\[\d+\]\.text',
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
+    # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
+    'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*',
 }
 
 # The free-text fields a person types, at the top of an HTTP request body or MCP tool arguments: words there are theirs from then on. The same key nested deeper (a card, a
@@ -99,13 +101,6 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
      "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
      "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
-    ('http', r'GET /api/workspace/datasets/drafted-cases-[^/]+', r'preview\.rows\[\d+\]\[\d+\]',
-     "the rows of a case set the model drafted (case_drafter names it drafted-cases-<document>): the dataset page shows its origin as cases drafted by AI, "
-     "with the model and the prompt version, at level drafted"),
-    ('http', r'POST /api/workspace/case-sets/draft|(GET|POST) /api/workspace/case-check(/run|/change-reach)?',
-     r'(run\.)?(verdicts|affected|unsure)\[\d+\]\.purpose',
-     "a case's purpose in a case check, as the case set says it: in a set the model drafted (case_drafter) it is the model's, and the Case check page shows "
-     "the set as drafted by AI above the run"),
 ]
 
 
