@@ -105,6 +105,7 @@ test("a REST source form says what is missing, keeps a saved token only while th
     max_total_bytes: 52428800 });
   assert.equal(restProblem({ ...form, url: "https://api.example.com/v1/orders?Access_Token=x&page=1" }, false), "地址里有像密钥的参数（Access_Token）：把它从地址里拿掉，认证选“查询参数里的密钥”，密钥会加密保存");
   assert.equal(restProblem({ ...form, url: "https://api.example.com/v1/orders?sort=id" }, false), "");
+  for (const name of ["appkey", "App_Key", "sessionid", "jwt", "auth", "signature", "clientSecret"]) assert.notEqual(restProblem({ ...form, url: `https://api.example.com/x?${name}=1` }, false), "", name);
   assert.deepEqual(restBody({ ...form, auth: "query", query_param: "api_key" }).query_param, "api_key");
   assert.equal(restProblem({ ...form, secret: "", auth: "query", query_param: "k2" }, true, saved), "改了主机或认证方式，要重新填令牌：保存的令牌不会自己送到新的地方去");
   assert.equal("secret" in restBody({ ...form, secret: "" }), false);

@@ -63,9 +63,10 @@ export const REST_AUTH = ["none", "bearer", "header", "query"].map((key) => ({ k
 export const REST_PAGING = ["none", "page", "offset", "next"].map((key) => ({ key, get label() { return t(`sources.rest.paging.${key}`); } }));
 export const REST_CAP = ["error", "report"].map((key) => ({ key, get label() { return t(`sources.rest.cap.${key}`); } }));
 export const REST_LIMITS = { timeout_seconds: [1, 60], deadline_seconds: [1, 600], max_bytes: [1024, 50 * 1024 * 1024], max_pages: [1, 1000], max_total_bytes: [1024, 200 * 1024 * 1024] };
-const KEY_WORDS = new Set(["key", "token", "secret", "password", "passwd", "pwd", "sig", "signature", "apikey", "api_key", "access_token", "auth", "credential", "credentials"]);
+const KEY_WORDS = new Set(["password", "passwd", "pwd", "sig", "signature", "auth", "credential", "credentials", "session", "sessionid", "session_id", "jwt", "sid"]);
+const KEY_PARTS = ["key", "token", "secret", "passw", "jwt", "session", "signature", "credential"];
 /** A query parameter whose name looks like a key: the service refuses an address that carries one (it would be kept in plain text). */
-export const keyLike = (name) => { const low = String(name).toLowerCase(); return KEY_WORDS.has(low) || low.split(/[^a-z0-9]+/).some((p) => KEY_WORDS.has(p)); };
+export const keyLike = (name) => { const low = String(name).toLowerCase(); return KEY_WORDS.has(low) || KEY_PARTS.some((p) => low.includes(p)) || low.split(/[^a-z0-9]+/).some((p) => KEY_WORDS.has(p)); };
 
 /** The form of a REST source, empty or filled from the saved one (the admin's view of it; the token is never sent back, so it starts blank). */
 export function newRestForm(saved) {

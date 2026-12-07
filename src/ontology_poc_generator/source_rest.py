@@ -40,7 +40,8 @@ LIMITS = {   # field -> (default, lowest, highest)
     'max_pages': (100, 1, 1000),
     'max_total_bytes': (50 * 1024 * 1024, 1024, MAX_PULL_BYTES),   # every page of one pull together: past it, the size cap is reached (stop or report, like the page cap)
 }
-_KEY_WORDS = {'key', 'token', 'secret', 'password', 'passwd', 'pwd', 'sig', 'signature', 'apikey', 'api_key', 'access_token', 'auth', 'credential', 'credentials'}
+_KEY_WORDS = {'password', 'passwd', 'pwd', 'sig', 'signature', 'auth', 'credential', 'credentials', 'session', 'sessionid', 'session_id', 'jwt', 'sid'}
+_KEY_PARTS = ('key', 'token', 'secret', 'passw', 'jwt', 'session', 'signature', 'credential')   # anywhere in the name: appkey, clientSecret, mytoken
 MAX_REDIRECTS = 5
 MAX_FIELDS = 500
 SECRET_MIN = 8
@@ -280,7 +281,7 @@ def clean_config(payload: dict, current: dict | None = None) -> dict:
 
 def _key_like(name: str) -> bool:
     low = name.lower()
-    return low in _KEY_WORDS or any(part in _KEY_WORDS for part in re.split(r'[^a-z0-9]+', low))
+    return low in _KEY_WORDS or any(part in low for part in _KEY_PARTS) or any(part in _KEY_WORDS for part in re.split(r'[^a-z0-9]+', low))
 
 
 def check_secret(secret) -> None:
