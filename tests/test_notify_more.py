@@ -13,6 +13,7 @@ import json
 import socketserver
 import socket
 import sqlite3
+import struct
 import threading
 import time
 from unittest import mock
@@ -458,6 +459,60 @@ class EchoSink(Sink):
         self.server.RequestHandlerClass = Handler
 
 
+class Breaker:
+    """A mail server that drops the connection in the middle of the TLS handshake, as a Linux runner showed: `starttls` agrees to STARTTLS first (else the
+    connection is TLS from the start); `reset` ends it with a reset (ConnectionResetError on the client), otherwise with a plain close (an EOF)."""
+
+    def __init__(self, starttls=False, reset=True):
+        self.sock = socket.socket()
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(20)
+        self.port, self.starttls, self.reset, self.stop = self.sock.getsockname()[1], starttls, reset, threading.Event()
+
+    def __enter__(self):
+        def serve(c):
+            try:
+                c.settimeout(5)
+                if self.starttls:
+                    f = c.makefile('rb')
+                    c.sendall(b'220 breaker ready\r\n')
+                    while True:
+                        word = f.readline().split(b' ', 1)[0].strip().upper()
+                        if not word:
+                            return
+                        if word == b'EHLO':
+                            c.sendall(b'250-breaker\r\n250-STARTTLS\r\n250 OK\r\n')
+                        elif word == b'STARTTLS':
+                            c.sendall(b'220 go ahead\r\n')
+                            break
+                        else:
+                            c.sendall(b'250 OK\r\n')
+                c.recv(512)   # the client's first handshake message
+                if self.reset:
+                    c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+            except OSError:
+                pass
+            finally:
+                c.close()
+
+        def loop():
+            self.sock.settimeout(0.1)
+            while not self.stop.is_set():
+                try:
+                    c, _ = self.sock.accept()
+                except OSError:
+                    continue
+                threading.Thread(target=serve, args=(c,), daemon=True).start()
+        self.thread = threading.Thread(target=loop, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join()
+        self.sock.close()
+
+
 class SendingTests(NotifyCase):
     def smtp_at(self, admin, port, password=SECRET, tls='none'):
         status, body = admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': port, 'from_address': 'ontopoc@example.test', 'tls': tls,
@@ -564,6 +619,23 @@ class SendingTests(NotifyCase):
                 self.drained(out)
                 conn = self.db(out)
                 self.assertEqual(conn.execute("SELECT outcome, reason FROM notify_delivery WHERE channel = 'email' ORDER BY id DESC LIMIT 1").fetchone(), ('failed', want), (days, tls))
+
+    def test_a_connection_dropped_during_the_tls_handshake_is_a_tls_failure_whatever_the_error(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.addressed(admin, ids, 'vera')
+            self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')
+            for days, starttls, reset in (('51', False, True), ('52', False, False), ('53', True, True), ('54', True, False)):
+                with Breaker(starttls=starttls, reset=reset) as breaker:
+                    self.smtp_at(admin, breaker.port, tls='starttls' if starttls else 'ssl')
+                    self.change(bob, ann, days=days)
+                    self.drained(out)
+                conn = self.db(out)
+                self.assertEqual(conn.execute("SELECT outcome, reason FROM notify_delivery WHERE channel = 'email' ORDER BY id DESC LIMIT 1").fetchone(), ('failed', 'tls_failed'),
+                                 ('starttls' if starttls else 'ssl', 'reset' if reset else 'closed'))
 
 
 # --- what a person who may not read a condition is shown ----------------------------------------------------------------------------------------------
