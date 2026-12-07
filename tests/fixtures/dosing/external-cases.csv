@@ -1,0 +1,25 @@
+id,purpose,requirements,version,steps,expected
+C01,"From Standby, start_cmd going from 0 to 1 enters Priming",R1.1,1,pump_state=Standby; start_cmd=0->1,pump_state=Priming; inlet_valve_cmd=1
+C02,"From Off, start_cmd going from 0 to 1 stays in Off",R1.1,1,pump_state=Off; start_cmd=0->1,pump_state=Off; inlet_valve_cmd=1
+C03,"With dose_mode = 5, pump_run_cmd is 0",R2.1,1,dose_mode=5,pump_run_cmd=0
+C04,With dose_mode = 2 the pump is not stopped: pump_run_cmd stays at 1,R2.1,1,dose_mode=2,pump_run_cmd=1
+C05,line_pressure at 8.5 held for 3 s enters Fault,R4.1,1,line_pressure=8.5 for 3 s,pump_state=Fault
+C06,line_pressure at 8.5 for only 1 s keeps the pump in Dosing,R4.1,1,pump_state=Dosing; line_pressure=8.5 for 1 s,pump_state=Dosing; inlet_valve_cmd=1
+C07,"leak_sensor going from 0 to 1 sets leak_alarm to 1, stops the pump and enters Fault",R5.1,1,leak_sensor=0->1,leak_alarm=1 within 100 ms; pump_run_cmd=0; inlet_valve_cmd=0; pump_state=Fault
+C08,stop_cmd going from 0 to 1 with tank_level at 18 sets pump_run_cmd to 0 within 200 ms and inlet_valve_cmd to 1,R10.1; R12.1,1,tank_level=18; stop_cmd=0->1,pump_run_cmd=0 within 200 ms; inlet_valve_cmd=1
+C09,In dose_mode 3 with flow_sensor_ok = 1 the pump keeps running: pump_run_cmd is 1,R11.2,1,dose_mode=3; flow_sensor_ok=1,pump_run_cmd=1
+C10,"From Fault, fault_reset going from 0 to 1 with leak_alarm at 0 enters Standby",R8.2,1,pump_state=Fault; leak_alarm=0; fault_reset=0->1,pump_state=Standby; inlet_valve_cmd=1
+D01,dose_mode = 6 enters Maintenance and pump_run_cmd is 0,R2.3,2,dose_mode=6,pump_state=Maintenance; pump_run_cmd=0
+D02,"From Flushing, leak_sensor at 1 enters Fault",R6.3,2,pump_state=Flushing; leak_sensor=1,pump_state=Fault; inlet_valve_cmd=1
+D03,tank_level at 12 sets inlet_valve_cmd to 1,R3.2,2,tank_level=12,inlet_valve_cmd=1
+D04,line_pressure at 9.5 enters Fault,R11.1,1,line_pressure=9.5,pump_state=Fault
+D05,"In Dosing with dose_mode = 4, pump_run_cmd is 1",R2.2,1,pump_state=Dosing; dose_mode=4,pump_run_cmd=1; inlet_valve_cmd=1
+D06,dose_mode = 2 with flow_sensor_ok = 1 keeps pump_run_cmd at 1,R11.2,1,dose_mode=2; flow_sensor_ok=1,pump_run_cmd=1
+D07,"In Dosing, start_cmd at 0 keeps the pump in Dosing",R1.1,1,pump_state=Dosing; start_cmd=0,pump_state=Dosing; inlet_valve_cmd=1
+D08,In Fault with leak_alarm at 1 and fault_reset at 0 the pump stays in Fault,R8.2,1,pump_state=Fault; leak_alarm=1; fault_reset=0,pump_state=Fault; inlet_valve_cmd=1
+D09,leak_sensor going from 0 to 1 sets leak_alarm to 1 and stops the pump,R5.1,1,leak_sensor=0->1,leak_alarm=1; pump_run_cmd=0; inlet_valve_cmd=0
+D10,dose_mode = 6 enters Maintenance,R2.3,1,dose_mode=6,pump_state=Maintenance
+D11,"From Flushing, pump_run_cmd at 0 for 30 s enters Fault",R6.2,1,pump_state=Flushing; pump_run_cmd=0 for 30 s,pump_state=Standby; inlet_valve_cmd=1
+D12,tank_level at 13 sets inlet_valve_cmd to 0,R3.2,1,tank_level=13,inlet_valve_cmd=1
+D13,"From Standby, start_cmd going from 0 to 1 enters Priming",R1.1,1,pump_state=Standby; start_cmd=0->1,pump_state=Priming within 500 ms; inlet_valve_cmd=1
+D14,"30 s after pump_run_cmd going from 1 to 0, inlet_valve_cmd is 0",R6.1,1,pump_run_cmd=1->0; wait 30 s,inlet_valve_cmd=0 within 1 s

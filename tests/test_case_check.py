@@ -1,0 +1,288 @@
+"""Case check (B4, P0.6 and P0.7 of Definition A): a case set made elsewhere, held against the confirmed rule items of a requirement document.
+
+Walked on the invented dosing-pump controller (tests/fixtures/dosing): 24 external cases (external-cases.csv), 10 clean and 14 with planted defects (3 written
+for another version, 2 with a value no passed run saw, 3 negatives that cannot fail, 2 that leave another requirement's effect unasserted, 2 whose purpose
+and expectation disagree, 2 resting on a default), and 46 executed records (executed-records.csv: 40 passed, 6 failed). The fixture proves mechanics only:
+it is synthetic, and says nothing about whether anyone's real case sets have these defects or whether anyone wants this check.
+
+- Every case gets a verdict with a reason per check; every expected cell is marked rule, evidence or default, and the number of defaults heads the result.
+- A default is never reported as evidence: a failed record, or a value seen without its time, does not count.
+- What a run scores has denominators: defects by kind over the cases, omissions (required checks of the confirmed items no passing case covers) over the
+  required checks, values without justified support over all values. A small case set cannot look good.
+- Each verdict carries the level of what it rests on; a verdict whose rule item is sent back or changed needs another look.
+- No model is called anywhere here."""
+import base64
+import csv
+import io
+import unittest
+from pathlib import Path
+from urllib.parse import quote as url_quote
+
+from ontology_poc_generator import access, case_check
+from ontology_poc_generator.grammars import plain
+from ontology_poc_generator.lang import speaking
+from tests.test_rule_items import FIXTURE, ITEMS, SPEC, SPEC_NAME, STATE_NAMES, VOCABULARY, DosingCase, part
+from tests.test_rule_levels import IDS, REFERRED, stored
+
+CASES_TEXT = (FIXTURE / 'external-cases.csv').read_text(encoding='utf-8')
+RECORDS_TEXT = (FIXTURE / 'executed-records.csv').read_text(encoding='utf-8')
+CASES = [plain.read_case(r) for r in csv.DictReader(io.StringIO(CASES_TEXT))]
+RECORDS = [plain.read_record(r) for r in csv.DictReader(io.StringIO(RECORDS_TEXT))]
+CLEAN = [f'C{n:02d}' for n in range(1, 11)]
+PLANTED = {'wrong_version': ['D01', 'D02', 'D03'], 'value_never_seen': ['D04', 'D05'], 'negative_cannot_fail': ['D06', 'D07', 'D08'],
+           'effect_not_asserted': ['D09', 'D10'], 'purpose_disagrees': ['D11', 'D12'], 'rests_on_default': ['D13', 'D14']}
+URL = '/api/workspace/case-check'
+NO_FORM = 'R12.2'
+
+
+def items(levels=None, drafted=()) -> dict:
+    """The fixture's rule items as judge() reads them: every one confirmed but the one that fits no form, unless named in `drafted`."""
+    out = {}
+    for e in ITEMS:
+        confirmed = e['clause'] != NO_FORM and e['clause'] not in drafted
+        out[IDS[e['clause']]] = {'content': stored(e), 'clause': e['clause'], 'level': (levels or {}).get(e['clause'], 'confirmed' if confirmed else 'drafted'),
+                                 'confirmed': confirmed, 'referred': REFERRED}
+    return out
+
+
+def judged(cases=None, records=None, **more) -> dict:
+    return case_check.judge(CASES if cases is None else cases, RECORDS if records is None else records, items(**more), VOCABULARY, STATE_NAMES, 1)
+
+
+def verdict(result: dict, case_id: str) -> dict:
+    return next(v for v in result['verdicts'] if v['id'] == case_id)
+
+
+def kinds(v: dict) -> list[str]:
+    return [case_check.KINDS[c['check']] for c in v['checks'] if not c['ok']]
+
+
+class GrammarTests(unittest.TestCase):
+    def test_the_plain_grammar_reads_steps_cells_and_a_column_mapping(self):
+        steps, bad = plain.read_steps('pump_state=Standby; start_cmd=0->1; wait 20 s\nflow_rate=8 for 3 s; nonsense here')
+        self.assertEqual(steps, [{'term': 'pump_state', 'value': 'Standby'}, {'term': 'start_cmd', 'value': '1', 'from': '0'}, {'wait_ms': 20000.0},
+                                 {'term': 'flow_rate', 'value': '8', 'held_ms': 3000.0}])
+        self.assertEqual(bad, ['nonsense here'])   # kept as a problem, never guessed
+        cells, bad = plain.read_cells('pump_run_cmd=0 within 200 ms; leak_alarm=1')
+        self.assertEqual([(c['term'], c['value'], c.get('within_ms')) for c in cells], [('pump_run_cmd', '0', 200.0), ('leak_alarm', '1', None)])
+        row = {'Case': 'X1', 'Goal': 'g', 'Covers': 'R1.1, R2.1', 'Spec': '1', 'Do': 'dose_mode=5', 'Then': 'pump_run_cmd=0'}
+        mapping = plain.columns_of({'id': 'Case', 'purpose': 'Goal', 'requirements': 'Covers', 'version': 'Spec', 'steps': 'Do', 'expected': 'Then'}, plain.COLUMNS)
+        case = plain.read_case(row, mapping)
+        self.assertEqual((case['id'], case['requirements'], case['version'], case['problems']), ('X1', ['R1.1', 'R2.1'], '1', []))
+        with self.assertRaises(ValueError):
+            plain.columns_of({'colour': 'x'}, plain.COLUMNS)
+
+    def test_the_fixture_is_what_the_report_says(self):
+        self.assertEqual(len(CASES), 24)
+        self.assertEqual([c['id'] for c in CASES], CLEAN + sorted(i for ids in PLANTED.values() for i in ids))
+        self.assertEqual(sum(r['outcome'] == 'passed' for r in RECORDS), 40)
+        self.assertEqual(sum(r['outcome'] == 'failed' for r in RECORDS), 6)
+        self.assertEqual([c for c in CASES + RECORDS if c['problems']], [])
+
+
+class JudgeTests(unittest.TestCase):
+    """The pure core, on the fixture's items as the validator stores them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.result = judged()
+
+    def test_the_ten_clean_cases_pass(self):
+        for case_id in CLEAN:
+            v = verdict(self.result, case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
+            self.assertEqual(v['level'], 'confirmed')
+        self.assertEqual((self.result['passes'], self.result['fails'], self.result['cases']), (10, 14, 24))
+
+    def planted(self, kind: str):
+        for case_id in PLANTED[kind]:
+            v = verdict(self.result, case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('fails', [kind]), case_id)   # found, and as that kind alone
+            with speaking('en'):
+                said = case_check.says(next(c for c in v['checks'] if not c['ok']))
+            self.assertTrue(said)
+        self.assertEqual(self.result['defects']['by_kind'][kind], len(PLANTED[kind]))
+
+    def test_a_case_written_for_another_version_is_found(self):
+        self.planted('wrong_version')
+        with speaking('en'):
+            self.assertEqual(case_check.says(verdict(self.result, 'D01')['checks'][0]), 'Written for version 2; the rule items stand on version 1')
+
+    def test_a_value_no_passed_record_saw_is_found(self):
+        self.planted('value_never_seen')   # D04: line_pressure=9.5 was seen only in a failed run, which does not count
+        check = next(c for c in verdict(self.result, 'D04')['checks'] if c['check'] == 'values_seen')
+        self.assertEqual(check['facts']['steps'], ['line_pressure=9.5'])
+
+    def test_a_negative_that_cannot_fail_is_found(self):
+        self.planted('negative_cannot_fail')
+        for case_id in ('C02', 'C04', 'C06', 'C09'):   # the clean negatives each make one condition false alone
+            check = next(c for c in verdict(self.result, case_id)['checks'] if c['check'] == 'negatives_fail')
+            self.assertTrue(check['ok'], case_id)
+
+    def test_an_effect_of_another_requirement_left_unasserted_is_found(self):
+        self.planted('effect_not_asserted')
+        missing = next(c for c in verdict(self.result, 'D09')['checks'] if c['check'] == 'effects_asserted')['facts']['missing']
+        self.assertEqual(missing, [{'item': 'R11.1', 'cited': False, 'value': 'pump_state=Fault'}])   # a leak also enters Fault (R11.1)
+
+    def test_a_purpose_that_disagrees_with_the_expectation_is_found(self):
+        self.planted('purpose_disagrees')
+        apart = next(c for c in verdict(self.result, 'D11')['checks'] if c['check'] == 'purpose_agrees')['facts']['apart']
+        self.assertEqual(apart, ['pump_state=Fault'])
+        names = case_check.purpose_names('From Standby, start_cmd going from 0 to 1 enters Priming', case_check._Terms(VOCABULARY, STATE_NAMES))
+        self.assertEqual(names, [{'term': 'pump_state', 'value': '2'}, {'term': 'start_cmd', 'value': '1'}, {'term': 'pump_state', 'value': '1'}])
+
+    def test_a_case_resting_on_a_default_is_found_and_says_one_value(self):
+        self.planted('rests_on_default')
+        for case_id in PLANTED['rests_on_default']:
+            self.assertEqual(verdict(self.result, case_id)['defaults'], 1)   # "default: 1 value"
+        self.assertEqual([v['id'] for v in self.result['verdicts'] if v['defaults']], PLANTED['rests_on_default'])
+
+    def test_the_number_of_defaults_heads_the_result(self):
+        self.assertEqual(list(self.result)[0], 'defaults')
+        self.assertEqual(self.result['defaults'], {'count': 2, 'of': 41})
+
+    def test_a_default_is_never_reported_as_evidence(self):
+        cell = verdict(self.result, 'D13')['cells'][0]   # Priming was seen in passed runs, but no passed run timed it: a failed one did, within 400 ms
+        self.assertEqual((cell['cell'], cell['source']), ('pump_state=Priming within 500 ms', 'default'))
+        timed = next(c for c in verdict(self.result, 'C07')['cells'] if c['cell'].startswith('leak_alarm'))
+        self.assertEqual(timed['source'], 'evidence')   # a passed run saw leak_alarm=1 within 80 ms: within 100 ms is evidence
+        passed = [{**r, 'outcome': 'passed'} if r['id'] == 'T42' else r for r in RECORDS]   # control: the same record passed makes it evidence
+        self.assertEqual(verdict(judged(records=passed), 'D13')['cells'][0]['source'], 'evidence')
+        none = judged(records=[])   # with no records nothing is evidence: what no rule gives is a default
+        self.assertNotIn('evidence', {c['source'] for v in none['verdicts'] for c in v['cells']})
+        for v in self.result['verdicts']:
+            for c in v['cells']:
+                self.assertIn(c['source'], case_check.SOURCES)
+                self.assertEqual(bool(c['by']), c['source'] == 'rule', c)
+
+    def test_omissions_are_counted_so_a_small_set_cannot_look_good(self):
+        omissions = self.result['omissions']
+        self.assertEqual((omissions['count'], omissions['of']), (55, 66))   # one positive per confirmed item in a form, one negative per condition with one
+        self.assertEqual(len(omissions['missing']), 55)
+        one = judged(cases=[c for c in CASES if c['id'] == 'C01'])
+        self.assertEqual((one['passes'], one['defects']['count']), (1, 0))   # no defect in a set of one ...
+        self.assertEqual((one['omissions']['count'], one['omissions']['of']), (65, 66))   # ... and every required check but one missing
+        self.assertNotIn(IDS[NO_FORM], {m['item'] for m in omissions['missing']})   # a sentence that fits no form implies no check
+        fewer = judged(drafted=('R1.1',))   # only confirmed items imply required checks
+        self.assertEqual(fewer['omissions']['of'], 66 - 3)
+
+    def test_values_without_justified_support_are_counted(self):
+        self.assertEqual(self.result['unsupported'], {'count': 4, 'of': 88})   # two step values never seen, two defaults
+
+    def test_a_verdict_resting_on_a_drafted_item_is_labelled(self):
+        result = judged(levels={'R2.1': 'drafted'}, drafted=('R2.1',))
+        self.assertEqual(verdict(result, 'C03')['level'], 'drafted')   # cites R2.1
+        self.assertEqual(verdict(result, 'D10')['level'], 'drafted')   # R2.1 holds there too (and its result is the one left out)
+        self.assertEqual(verdict(result, 'C05')['level'], 'confirmed')
+        self.assertEqual(result['level'], 'drafted')
+
+    def test_the_modules_ask_no_model(self):
+        for module in (case_check, plain):
+            source = Path(module.__file__).read_text(encoding='utf-8')
+            for door in ('ask_model', 'model_gateway', 'agent_harness', 'workspace_llm', 'complete_json'):
+                self.assertNotIn(door, source)
+
+
+class CaseCheckServiceTests(DosingCase):
+    """Through the service: the rule items proposed by ann and confirmed by bob, the case set and the records uploaded as datasets."""
+
+    def prepare(self, confirm=True, basis=True):
+        self.start(basis=basis)
+        for e in ITEMS:
+            self.propose(e['clause'])
+            if confirm and e['clause'] != NO_FORM:
+                self.confirm(e['clause'])
+        self.upload('external-cases.csv', CASES_TEXT)
+        self.upload('executed-records.csv', RECORDS_TEXT)
+
+    def upload(self, name, text, again=False):
+        more = {'target': name[:-len('.csv')], 'mode': 'overwrite'} if again else {}
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part(name, text, **more)]}))
+
+    def run_check(self, who=None, status=200, headers=None, **more):
+        payload = {'document': self.doc['id'], 'cases': 'external-cases', 'records': 'executed-records', **more}
+        return self.ok((who or self.ann).post(URL + '/run', payload, **({'headers': headers} if headers else {})), status)
+
+    def latest(self, who=None, status=200, **more):
+        return self.ok((who or self.bob).get(f'{URL}?document={url_quote(self.doc["id"], safe="")}', **more), status)
+
+    def test_a_run_gives_every_verdict_and_reads_back(self):
+        self.prepare()
+        made = self.run_check()['run']
+        self.assertEqual(list(made)[0], 'defaults')
+        self.assertEqual((made['defaults'], made['passes'], made['fails'], made['needs_look']), ({'count': 2, 'of': 41}, 10, 14, 0))
+        self.assertEqual(made['defects']['by_kind'], {k: len(PLANTED.get(k, [])) for k in case_check.KINDS.values()})
+        self.assertEqual((made['omissions']['count'], made['omissions']['of']), (55, 66))
+        self.assertEqual(made, self.latest()['run'])   # what was kept is what a read gets
+        for v in made['verdicts']:
+            self.assertEqual(v['level'], 'confirmed')
+            self.assertTrue(all(c['says'] for c in v['checks']))
+        self.assertEqual(self.model.calls, 0)
+
+    def test_who_may_see_it(self):
+        self.prepare()
+        self.run_check()
+        self.latest(who=self.vera, status=403)   # a viewer: refused, like the questions we need
+        self.run_check(who=self.vera, status=403)
+        self.assertEqual(access.route_role('GET', URL), 'builder')
+        self.assertEqual(access.route_role('POST', URL + '/run'), 'builder')
+        self.run_check(status=404, cases='nothing')
+        self.run_check(status=404, document='document:0000000000000000')
+        ids = {u['username']: u['id'] for u in self.ok(self.admin.get('/api/users'))['users']}
+        self.ok(self.admin.post('/api/workspace/permissions', {'type': 'pump_state_map', 'visible_to': [ids['ann'], ids['bob']]}))
+        said = self.latest(who=self.carl, status=403, headers={'Accept-Language': 'en'})   # a builder a type list leaves off: refused, and nothing of the run said
+        self.assertEqual(set(said), {'error'})
+        self.assertEqual(self.latest()['run']['cases'], 24)   # bob, on the list, still reads it
+
+    def test_a_verdict_needs_another_look_when_its_rule_is_sent_back_or_changed(self):
+        self.prepare()
+        before = self.run_check()['run']
+        self.propose('R4.1', when={'all': [{'form': 'duration', 'of': {'form': 'threshold', 'term': 'line_pressure', 'op': 'gt', 'value': 7, 'unit': 'bar'},
+                                            'at_least': {'value': 2, 'unit': 's'}}]})   # R4.1 changed: it goes back to waiting
+        run = self.latest(headers={'Accept-Language': 'en'})['run']
+        moved = {v['id'] for v in run['verdicts'] if v['verdict'] == 'needs_look'}
+        # R4.1 changed, and so did what reads it (R9.1 refers to R4.1, R9.2 to R9.1): exactly the verdicts resting on one of those three need another look
+        resting = {v['id'] for v in before['verdicts'] if {r['clause'] for r in v['rests_on']} & {'R4.1', 'R9.1', 'R9.2'}}
+        self.assertEqual(moved, resting)
+        self.assertIn('C05', moved)
+        self.assertNotIn('C03', moved)   # rests on R2.1 alone
+        c05 = verdict(run, 'C05')
+        self.assertEqual((c05['found_then'], c05['why']), ('passes', ['R4.1 has changed']))
+        self.assertEqual(run['needs_look'], len(resting))
+        doc = self.ok(self.bob.get(f'/api/workspace/documents/{url_quote(self.doc["id"], safe="")}'))
+        self.ok(self.carl.post('/api/workspace/documents/send-back', {'id': self.doc['id'], 'version': doc['version'], 'reason': 'clause R2 is being rewritten'}))
+        run = self.latest(headers={'Accept-Language': 'en'})['run']
+        self.assertEqual(run['needs_look'], 24)   # every confirmed item citing the document went back
+        self.assertIn('R1.1 was sent back for another look', verdict(run, 'C01')['why'])
+        self.assertEqual(run['defects']['count'], 0)   # a verdict that needs another look is not counted as a defect now
+
+    def test_a_new_version_of_the_case_set_needs_another_look(self):
+        self.prepare()
+        self.run_check()
+        self.upload('external-cases.csv', CASES_TEXT.replace('dose_mode = 5', 'dose_mode = 1'), again=True)
+        run = self.latest()['run']
+        self.assertEqual((run['needs_look'], run['moved']), (24, True))
+
+    def test_verdicts_resting_on_drafted_items_are_labelled(self):
+        self.prepare(confirm=False, basis=False)   # the vocabulary and the state map wait for confirmation: every item reads a drafted type
+        run = self.run_check()['run']
+        self.assertEqual(run['level'], 'drafted')
+        self.assertEqual({(v['level'], v['drafted']) for v in run['verdicts']}, {('drafted', True)})
+        self.assertEqual(run['omissions']['of'], 0)   # nothing is confirmed: no required check is implied, and the denominator says so
+
+    def test_verdicts_on_items_validated_by_use_say_so(self):
+        self.prepare(confirm=False)   # proposed, each use check passed, none confirmed
+        run = self.run_check()['run']
+        self.assertEqual({v['level'] for v in run['verdicts']}, {'validated_by_use'})
+        self.assertEqual((run['passes'], run['fails']), (10, 14))   # the verdicts come out, labelled with their level (D22.4)
+
+    def test_case_ids_are_read_as_object_keys_are(self):
+        self.prepare()
+        doubled = CASES_TEXT + 'C01.0,x,R1.1,1,dose_mode=5,pump_run_cmd=0\n'.replace('C01.0', ' C01 ')
+        self.upload('external-cases.csv', doubled, again=True)
+        said = self.run_check(status=409, headers={'Accept-Language': 'en'})
+        self.assertIn('C01', said['error'])
+
+
+if __name__ == '__main__':
+    unittest.main()

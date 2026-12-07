@@ -1,0 +1,47 @@
+run,requirement,outcome,steps,observed
+T01,R1.1,passed,pump_state=Standby; start_cmd=0->1,pump_state=Priming; inlet_valve_cmd=1
+T02,R1.1,passed,pump_state=Off; start_cmd=0->1,pump_state=Off; inlet_valve_cmd=1
+T03,R1.2,passed,pump_state=Priming; flow_rate=8 for 4 s,pump_state=Dosing
+T04,R1.2,passed,pump_state=Priming; flow_rate=8 for 2 s,pump_state=Priming
+T05,R1.3,passed,pump_state=Priming; start_cmd=0->1; wait 20 s; flow_rate=4,pump_state=Fault
+T06,R2.1,passed,dose_mode=5,pump_run_cmd=0
+T07,R2.1,passed,dose_mode=1,pump_run_cmd=0
+T08,R2.1,passed,dose_mode=2,pump_run_cmd=1
+T09,R2.2,passed,pump_state=Dosing; dose_mode=3,pump_run_cmd=1; inlet_valve_cmd=1
+T10,R2.3,passed,dose_mode=6,pump_state=Maintenance; pump_run_cmd=0
+T11,R3.1,passed,tank_level=18,inlet_valve_cmd=1
+T12,R3.2,passed,tank_level=12,inlet_valve_cmd=1
+T13,R3.2,passed,tank_level=13,inlet_valve_cmd=1
+T14,R4.1,passed,line_pressure=8.5 for 3 s,pump_state=Fault
+T15,R4.1,passed,pump_state=Dosing; line_pressure=8.5 for 1 s,pump_state=Dosing; inlet_valve_cmd=1
+T16,R4.2,passed,pump_state=Dosing; flow_setpoint=60; flow_rate=40 for 6 s,pump_state=Fault
+T17,R5.1,passed,leak_sensor=0->1,leak_alarm=1 within 80 ms; pump_run_cmd=0; inlet_valve_cmd=0; pump_state=Fault
+T18,R5.2,passed,leak_sensor=0->1; wait 5 s; leak_sensor=0,leak_alarm=1
+T19,R5.2,passed,leak_alarm=1; leak_sensor=0; fault_reset=0->1,leak_alarm=0
+T20,R6.1,passed,pump_run_cmd=1->0; wait 30 s,inlet_valve_cmd=0
+T21,R6.2,passed,pump_state=Flushing; pump_run_cmd=0 for 30 s,pump_state=Standby; inlet_valve_cmd=1
+T22,R6.3,passed,pump_state=Flushing; leak_sensor=1,pump_state=Fault; inlet_valve_cmd=1
+T23,R7.2,passed,pump_state=Fault; dose_mode=2,pump_run_cmd=0; inlet_valve_cmd=1
+T24,R7.2,passed,pump_state=Fault; dose_mode=6,pump_state=Maintenance; pump_run_cmd=0
+T25,R8.2,passed,pump_state=Fault; leak_alarm=0; fault_reset=0->1,pump_state=Standby; inlet_valve_cmd=1
+T26,R8.2,passed,pump_state=Fault; leak_alarm=1; fault_reset=0->1,pump_state=Fault
+T27,R9.1,passed,pump_state=Priming; line_pressure=8.5 for 3 s,inlet_valve_cmd=0; pump_state=Fault
+T28,R9.2,passed,pump_state=Priming; line_pressure=6 for 3 s,inlet_valve_cmd=1
+T29,R10.1,passed,tank_level=18; stop_cmd=0->1,pump_run_cmd=0 within 150 ms; inlet_valve_cmd=1
+T30,R10.1,passed,tank_level=40; stop_cmd=0->1,pump_run_cmd=0
+T31,R11.1,passed,flow_sensor_ok=0,pump_state=Fault
+T32,R11.1,passed,leak_sensor=1,pump_state=Fault
+T33,R11.2,passed,dose_mode=3; flow_sensor_ok=0,pump_run_cmd=0
+T34,R11.2,passed,dose_mode=3; flow_sensor_ok=1,pump_run_cmd=1
+T35,R12.1,passed,stop_cmd=0->1,pump_run_cmd=0 within 180 ms
+T36,R2.2,passed,pump_state=Dosing; dose_mode=2,pump_run_cmd=1
+T37,R3.3,passed,pump_state=Maintenance; tank_level=8,first_fault=none
+T38,R7.1,passed,leak_sensor=0->1; wait 2 s; line_pressure=8.5 for 3 s,first_fault=leak
+T39,R1.1,passed,pump_state=Standby; start_cmd=1,pump_state=Standby
+T40,R6.2,passed,pump_state=Flushing; pump_run_cmd=0 for 10 s,pump_state=Flushing
+T41,R11.1,failed,line_pressure=9.5,pump_state=Dosing
+T42,R1.1,failed,pump_state=Standby; start_cmd=0->1,pump_state=Priming within 400 ms
+T43,R6.1,failed,pump_run_cmd=1->0; wait 30 s,inlet_valve_cmd=1
+T44,R4.2,failed,pump_state=Dosing; flow_setpoint=60; flow_rate=40 for 6 s,pump_state=Dosing
+T45,R8.1,failed,pump_state=Fault; start_cmd=0->1,pump_state=Dosing
+T46,R5.1,failed,leak_sensor=0->1,leak_alarm=0; pump_run_cmd=1
