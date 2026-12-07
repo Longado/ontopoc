@@ -433,6 +433,13 @@ class ReviewTests(Case):
         self.assertIn('S' * 300 + '…(700 more)', reason)
         self.assertNotIn('S' * 301, reason)
 
+    def test_a_long_dropped_quote_is_cut_with_a_count(self):
+        said = 'Q' * 1000
+        self.begin({'R1.1': [as_drafted('R1.1', quote=said)]})
+        dropped = self.draft('R1.1', headers=EN)['dropped'][0]
+        self.assertEqual(dropped['said'], 'Q' * 300 + '…(700 more)')
+        self.assertNotIn('Q' * 301, json.dumps(dropped))
+
     def test_a_first_cause_with_too_few_values_names_its_own_field(self):
         item = as_drafted('R3.3', then=[{'form': 'first_cause', 'term': 'first_fault', 'of': ['dry_run']}])
         self.begin({'R3.3': [item]})
