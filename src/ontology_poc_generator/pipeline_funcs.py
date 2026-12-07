@@ -222,12 +222,260 @@ def _split_json(value, separator, trim, drop_empty) -> str:
     return json.dumps(split_cell(value, separator, bool(trim), bool(drop_empty))[0], ensure_ascii=False)
 
 
+# --- the expression functions added with the operators of pipeline_ops (ceil ... date_format), and the operators' own helpers ----------------------------
+
+MAX_PAD = 1000          # the longest text lpad makes
+MAX_REGEX_TEXT = 1000   # the longest text regexp_extract reads: a longer one gives no result, and the calculation counts that row
+MAX_JSON_TEXT = 1_000_000
+
+
+def _number(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _whole(value) -> int | float | None:
+    """A float that is a whole number as an int (what SQLite then keeps as an integer); None for what is not a finite number."""
+    if value is None or not math.isfinite(value):
+        return None
+    return int(value) if float(value).is_integer() and abs(value) < 1e15 else value
+
+
+def ceil_of(value):
+    number = _number(value)
+    return None if number is None else math.ceil(number)
+
+
+def floor_of(value):
+    number = _number(value)
+    return None if number is None else math.floor(number)
+
+
+def mod_of(a, b):
+    """a mod b with the sign of a, as SQL's MOD (math.fmod): None for a divisor of 0, which the calculation counts as a row with no result."""
+    x, y = _number(a), _number(b)
+    if x is None or y is None or y == 0:
+        return None
+    return _whole(math.fmod(x, y))
+
+
+def power_of(a, b):
+    """a to the power b; None when there is no real result (a negative number to a fraction, 0 to a negative power) or it is too large."""
+    x, y = _number(a), _number(b)
+    if x is None or y is None:
+        return None
+    try:
+        result = x ** y
+    except (OverflowError, ZeroDivisionError):
+        return None
+    return None if isinstance(result, complex) else _whole(result)
+
+
+def lpad(value, length, pad=' '):
+    """The text padded on the left with `pad` to `length` characters, or cut to them when it is longer (as SQL's LPAD). None for a length that is not a whole number from 0
+    to MAX_PAD or an empty pad."""
+    n = _number(length)
+    if value is None or n is None or not n.is_integer() or not 0 <= n <= MAX_PAD or pad is None or str(pad) == '':
+        return None
+    text, n, pad = (number_text(value) if isinstance(value, (int, float)) else str(value)), int(n), str(pad)
+    if len(text) >= n:
+        return text[:n]
+    fill = n - len(text)
+    return (pad * (fill // len(pad) + 1))[:fill] + text
+
+
+@lru_cache(maxsize=64)
+def _regex(pattern: str) -> re.Pattern:
+    return re.compile(pattern)
+
+
+def regexp_extract(value, pattern, group=0):
+    """The first match of a pattern (checked by pipeline_expr.check_pattern before it may be saved) or one of its groups; None when nothing matches, the group took no part,
+    or the text is longer than MAX_REGEX_TEXT."""
+    if value is None or pattern is None:
+        return None
+    text = number_text(value) if isinstance(value, (int, float)) else str(value)
+    if len(text) > MAX_REGEX_TEXT:
+        return None
+    found = _regex(str(pattern)).search(text)
+    return None if found is None else found.group(int(group or 0))
+
+
+def split_index(value, separator, index):
+    """Part `index` (from 1) of a text split on a separator taken exactly as written; None when there are fewer parts, the index is not a whole number from 1 or the
+    separator is empty. A text without the separator is one part."""
+    n = _number(index)
+    if value is None or separator is None or str(separator) == '' or n is None or not n.is_integer() or n < 1:
+        return None
+    parts = (number_text(value) if isinstance(value, (int, float)) else str(value)).split(str(separator))
+    return parts[int(n) - 1] if n <= len(parts) else None
+
+
+DATE_OUT_TOKENS = (('YYYY', '%Y'), ('YY', '%y'), ('MM', '%m'), ('DD', '%d'), ('HH', '%H'), ('mm', '%M'), ('ss', '%S'), ('M', 'M'), ('D', 'D'), ('H', 'H'))
+
+
+def date_format_parts(fmt: str) -> list[tuple[bool, str]]:
+    """A date format written as YYYY-MM-DD, DD/MM/YYYY, YYYY年M月D日, HH:mm as [(is a token, the token or the literal text)]; ValueError when it names no part of a date."""
+    out, i = [], 0
+    while i < len(fmt):
+        for token, _ in DATE_OUT_TOKENS:
+            if fmt.startswith(token, i):
+                out.append((True, token))
+                i += len(token)
+                break
+        else:
+            out.append((False, fmt[i]))
+            i += 1
+    if not any(token for token, _ in out):
+        raise ValueError(tr('格式里要有日期的部分：YYYY、YY、MM、M、DD、D、HH、H、mm、ss', 'The format needs a part of a date: YYYY, YY, MM, M, DD, D, HH, H, mm, ss'))
+    return out
+
+
+def date_format(value, fmt):
+    """A date or a date and time written in a format (date_format_parts); None for a value that is not a date (the calculation counts the row)."""
+    text = _text(value)
+    moment = _iso(text) if text else None
+    if moment is None or fmt is None:
+        return None
+    try:
+        parts = date_format_parts(str(fmt))
+    except ValueError:
+        return None
+    single = {'M': str(moment.month), 'D': str(moment.day), 'H': str(moment.hour)}
+    return ''.join((single[p] if p in single else moment.strftime(dict(DATE_OUT_TOKENS)[p])) if token else p for token, p in parts)
+
+
+def split_columns(value, separator, widths_json, index):
+    """Part `index` (from 1) of a text for split_columns: split on a separator taken exactly as written, or cut at fixed widths (a JSON list); None past the last part."""
+    parts = column_parts(value, separator, widths_json)
+    return parts[index - 1] if parts is not None and index <= len(parts) else None
+
+
+def column_parts(value, separator, widths_json) -> list | None:
+    """The parts split_columns makes of one cell; None for an empty cell. By widths, a part past the end of the text is not there (fewer parts)."""
+    if value is None:
+        return None
+    text = number_text(value) if isinstance(value, (int, float)) else str(value)
+    if text.strip() == '':
+        return None
+    if separator is not None:
+        return text.split(separator)
+    out, at = [], 0
+    for width in json.loads(widths_json):
+        if at >= len(text):
+            break
+        out.append(text[at:at + width])
+        at += width
+    if at < len(text):
+        out.append(text[at:])   # what is left past the last width: a part too many
+    return out
+
+
+def column_count(value, separator, widths_json):
+    parts = column_parts(value, separator, widths_json)
+    return None if parts is None else len(parts)
+
+
+_PATH_STEP = re.compile(r'\.([^.\[\]"]+)|\[(\d{1,6})\]|\["((?:[^"\\]|\\.)*)"\]')
+
+
+@lru_cache(maxsize=64)
+def json_path(path: str) -> tuple:
+    """A path written as $, $.a.b, $.items[0].name, $["a key"] as (key or index, ...); ValueError when it is not one."""
+    if not isinstance(path, str) or not path.startswith('$') or len(path) > 200:
+        raise ValueError(tr('路径要从 $ 开始，例如 $.a.b 或 $.items[0]，最多 200 个字', 'The path must start with $, like $.a.b or $.items[0], at most 200 characters'))
+    out, i = [], 1
+    while i < len(path):
+        m = _PATH_STEP.match(path, i)
+        if not m:
+            raise ValueError(tr(f'路径「{path}」第 {i + 1} 个字不对：用 .名字、[序号] 或 ["名字"]', f'The path "{path}" is wrong at character {i + 1}: use .name, [index] or ["name"]'))
+        try:
+            out.append(m.group(1) if m.group(1) is not None else int(m.group(2)) if m.group(2) is not None else json.loads(f'"{m.group(3)}"'))
+        except ValueError:
+            raise ValueError(tr(f'路径「{path}」里 ["…"] 的写法不对', f'The path "{path}" has a ["..."] that is not written right')) from None
+        i = m.end()
+    return tuple(out)
+
+
+def _json_value(value, path):
+    """(state, what the path finds): state 'empty' (no text), 'bad' (not JSON), 'missing' (the path finds nothing) or 'ok'."""
+    if value is None or str(value).strip() == '':
+        return 'empty', None
+    text = str(value)
+    if len(text) > MAX_JSON_TEXT:
+        return 'bad', None
+    try:
+        found = json.loads(text)
+    except (ValueError, RecursionError):
+        return 'bad', None
+    for step in json_path(path):
+        if isinstance(step, int) and isinstance(found, list) and step < len(found):
+            found = found[step]
+        elif isinstance(step, str) and isinstance(found, dict) and step in found:
+            found = found[step]
+        else:
+            return 'missing', None
+    return 'ok', found
+
+
+def json_text(found) -> str | None:
+    """A JSON value as the text a column holds: a string as it is, a number as number_text, true/false, an object or a list as JSON; null as empty."""
+    if found is None:
+        return None
+    if isinstance(found, bool):
+        return 'true' if found else 'false'
+    if isinstance(found, (int, float)):
+        return number_text(found)
+    if isinstance(found, str):
+        return found
+    return json.dumps(found, ensure_ascii=False)
+
+
+def json_get(value, path):
+    state, found = _json_value(value, path)
+    return json_text(found) if state == 'ok' else None
+
+
+def json_state(value, path):
+    return _json_value(value, path)[0]
+
+
+def json_items(value, path) -> str:
+    """The values one cell gives for json_explode, as a JSON array for json_each: each item of the array the path finds; one empty value for an empty cell, a cell
+    that is not JSON, a path that finds nothing or an empty array; the value itself when it is not an array. No row is lost (pipeline_ops._json_explode counts each)."""
+    state, found = _json_value(value, path)
+    if state != 'ok' or found == []:
+        items = [None]
+    elif isinstance(found, list):
+        items = [json_text(x) for x in found]
+    else:
+        items = [json_text(found)]
+    return json.dumps(items, ensure_ascii=False)
+
+
+def json_kind(value, path) -> str:
+    """What json_items made of a cell: 'empty', 'bad', 'missing', 'empty_array', 'array' or 'scalar'."""
+    state, found = _json_value(value, path)
+    if state != 'ok':
+        return state
+    return 'empty_array' if found == [] else 'array' if isinstance(found, list) else 'scalar'
+
+
 def register(conn) -> None:
     """Make the functions known to this connection (a read-only one included: they change nothing)."""
     for name, args, fn in (('pl_bool', 1, to_bool), ('pl_text', 1, number_text), ('pl_to_decimal', 2, to_decimal), ('pl_to_integer', 2, to_integer),
                            ('pl_to_boolean', 1, to_bool), ('pl_to_date', 2, to_date), ('pl_to_datetime', 2, to_datetime),
                            ('pl_trim', 1, lambda v: None if v is None else str(v).strip()), ('pl_ws', 1, _clean_whitespace),
                            ('pl_upper', 1, lambda v: None if v is None else str(v).upper()), ('pl_lower', 1, lambda v: None if v is None else str(v).lower()),
-                           ('pl_replace', 3, _replace), ('pl_part', 3, extract_part), ('pl_split', 4, _split_json)):
+                           ('pl_replace', 3, _replace), ('pl_part', 3, extract_part), ('pl_split', 4, _split_json),
+                           ('pl_ceil', 1, ceil_of), ('pl_floor', 1, floor_of), ('pl_mod', 2, mod_of), ('pl_power', 2, power_of), ('pl_lpad', 3, lpad),
+                           ('pl_regexp', 3, regexp_extract), ('pl_split_index', 3, split_index), ('pl_date_format', 2, date_format),
+                           ('pl_cols', 4, split_columns), ('pl_cols_n', 3, column_count), ('pl_json_get', 2, json_get), ('pl_json_state', 2, json_state),
+                           ('pl_json_items', 2, json_items), ('pl_json_kind', 2, json_kind)):
         conn.create_function(name, args, fn, deterministic=True)
     conn.create_aggregate('pl_pct', 2, Percentile)

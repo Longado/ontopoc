@@ -388,7 +388,7 @@ def _column_info(columns: list[dict], ctx: dict) -> list[dict]:
     """The columns a person sees with their types, the badge (new or replaced) a step gave them, and what each may be used for: its confirmed meanings, the
     aggregations it may have."""
     options = aggregation_options(columns, ctx['codes'])
-    return [{**{k: c[k] for k in ('name', 'type', 'badge', 'aggregation', 'origin', 'english_name', 'extracted', 'split') if k in c},
+    return [{**{k: c[k] for k in ('name', 'type', 'badge', 'aggregation', 'origin', 'english_name', 'extracted', 'split', 'cut', 'json', 'constant', 'renamed_from') if k in c},
              'code': c.get('origin') in ctx['codes'], 'meanings': ctx['meanings'].get(c.get('origin')), 'aggregations': options[c['name']]} for c in visible(columns)]
 
 
@@ -665,13 +665,14 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     engine = engine or conn
     row = _pipeline_row(conn, payload.get('id'), user)
     content, element_id = _content(row), row['element_id']
-    started = time.monotonic()
+    started, started_at = time.monotonic(), now_text()
     run_id = conn.execute('INSERT INTO pipeline_run(pipeline_id, definition_version, status, who, who_user_id, started_at) VALUES (?, ?, ?, ?, ?, ?)',
-                          (element_id, content['definition_version'], 'running', who, actor_id_for(who), now_text())).lastrowid
+                          (element_id, content['definition_version'], 'running', who, actor_id_for(who), started_at)).lastrowid
     resolved = None
     try:
         resolved = resolve_inputs(conn, engine, content['spec'], user)
         ctx, _ = build_context(conn)
+        ctx['run'] = {'id': run_id, 'at': started_at}   # what a constant of the run's time writes, on every row: when this run started, and which run it was
         _record(conn, run_id, input_versions_json=resolved['versions'])
         _check_outputs(conn, content['spec'], element_id, user)
         outputs, made_one = {}, {}

@@ -668,7 +668,8 @@ def _output_report(conn, table: str, output: dict) -> dict:
     return report
 
 
-FAILURE_KEYS = (('failures', 'cast_failures'), ('errors', 'calc_errors'), ('unmapped_rows', 'unmapped_rows'), ('dropped_null', 'dropped_by_empty_condition'))
+FAILURE_KEYS = (('failures', 'cast_failures'), ('errors', 'calc_errors'), ('unmapped_rows', 'unmapped_rows'), ('dropped_null', 'dropped_by_empty_condition'),
+                ('bad_json', 'bad_json'), ('too_few', 'too_few_parts'), ('too_many', 'too_many_parts'))
 
 
 def _facts() -> dict:
@@ -809,7 +810,7 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                 for stage in compiled['stages']:
                     made.append(stage['table'])
                     conn.execute(f'DROP TABLE IF EXISTS temp.{stage["table"]}')
-                    if stage.get('before'):   # a split into rows that would make more than row_cap rows is refused before it runs, as a join is
+                    if stage.get('before'):   # a split into rows or a JSON explode that would make more than row_cap rows is refused before it runs, as a join is
                         stage['before'](conn, previous, row_cap)
                     conn.execute(stage['sql'], stage['params'])
                     extra = stage['measure'](conn, previous, stage['table'])

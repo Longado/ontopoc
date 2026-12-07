@@ -228,8 +228,11 @@ class ThroughTheServiceTests(SigningTestCase):
             constant = next(n for n in run['nodes'] if n['id'] == 't')['operators'][2]
             self.assertEqual(constant['run'], run['id'])
             self.assertEqual(constant['run_time'], run['started_at'][:19].replace('T', ' '))
-            english = ann.get(f'{PIPELINES}/{quote("最新读数")}/runs/{run["id"]}', **ENGLISH)[1]
-            self.assertIn(f'run {run["id"]}', next(n for n in english['nodes'] if n['id'] == 't')['operators'][2]['text'])
+            kept = ann.get(f'{PIPELINES}/{quote("最新读数")}/runs/{run["id"]}')[1]   # the record keeps the words of the run, in the language it ran in
+            self.assertIn(f'第 {run["id"]} 次运行', next(n for n in kept['nodes'] if n['id'] == 't')['operators'][2]['text'])
+            trial = next(n for n in ann.post(f'{PIPELINES}/summary', {'id': '最新读数'}, **ENGLISH)[1]['nodes'] if n['id'] == 't')['operators'][2]
+            self.assertIsNone(trial['run'])
+            self.assertIn('this is not a run', trial['text'])
             zh = {o['op']: o['name'] for o in ann.get(f'{PIPELINES}/options')[1]['operators']}
             en = {o['op']: o['name'] for o in ann.get(f'{PIPELINES}/options', **ENGLISH)[1]['operators']}
             for op in ('latest', 'split_columns', 'select_columns', 'json_extract', 'json_explode', 'constant'):

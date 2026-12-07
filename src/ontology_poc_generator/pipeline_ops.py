@@ -16,11 +16,13 @@ side, with min, max or count distinct.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import difflib
+import json
 import re
 
 from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, EXPR_TYPE, NUMBER_TYPES, TYPE_WORD, WordMap, compile_expression, error_condition
-from ontology_poc_generator.pipeline_funcs import format_regex, split_cell
+from ontology_poc_generator.pipeline_funcs import format_regex, json_path, split_cell
 from ontology_poc_generator.lang import tr
 
 MAX_OPERATORS = 30
@@ -43,7 +45,13 @@ _CATALOG = [   # what the operator picker lists: id, name, category, what it doe
     ('dedupe', ('排重', 'Remove duplicates'), ('清洗', 'Clean'), ('按主键去重，保留第一条或最后一条（要指定排序的列）', 'Remove duplicates by key, keeping the first or last row (name the column to order by)')),
     ('label', ('打标签', 'Add labels'), ('常用', 'Common'), ('把代码换成含义（读已确认的含义，或自己写对照表）', 'Replace codes with meanings (read the confirmed meanings, or write your own mapping)')),
     ('extract', ('拆分取段', 'Extract part'), ('文本', 'Text'), ('按原样的分隔符把文本拆开，取其中一段放进新列；没有分隔符的行留空，并数出来', 'Split text on a separator taken literally and put one part into a new column; rows without the separator are left empty and counted')),
-    ('split_rows', ('拆成多行', 'Split into rows'), ('文本', 'Text'), ('一格里有几个值时，按原样的分隔符拆开，每个值一行，别的列照抄；多出的行数和拆开的格数都数出来', 'Split a cell that holds several values on a separator taken literally, one row per value, the other columns copied; the rows added and the cells split are counted'))]
+    ('split_rows', ('拆成多行', 'Split into rows'), ('文本', 'Text'), ('一格里有几个值时，按原样的分隔符拆开，每个值一行，别的列照抄；多出的行数和拆开的格数都数出来', 'Split a cell that holds several values on a separator taken literally, one row per value, the other columns copied; the rows added and the cells split are counted')),
+    ('latest', ('每组最新一行', 'Latest row per group'), ('清洗', 'Clean'), ('按几列分组，每组留排序列最大的一行；并列时留表里后面的一行，并列的组和行都数出来', 'Group by some columns and keep the row with the greatest value of the order column; a tie keeps the row later in the table, and the tied groups and rows are counted')),
+    ('split_columns', ('拆成多列', 'Split into columns'), ('文本', 'Text'), ('按原样的分隔符或固定宽度把文本拆成几列；段数太少或太多的行都数出来并列出', 'Split text into several columns on a separator taken literally or at fixed widths; rows with too few or too many parts are counted and listed')),
+    ('select_columns', ('选列改名', 'Choose and rename columns'), ('常用', 'Common'), ('留下哪些列、按什么顺序、叫什么名字；没留下的列之后的步骤读不到', 'Which columns to keep, in what order and under what names; a column not kept cannot be read by later steps')),
+    ('json_extract', ('取 JSON 字段', 'Extract a JSON field'), ('文本', 'Text'), ('按路径（例如 $.a.b）从 JSON 文本里取一个值放进新列；不是 JSON 的单元格和找不到路径的行都数出来并列出', 'Take one value from JSON text by a path (such as $.a.b) into a new column; cells that are not JSON and rows where the path finds nothing are counted and listed')),
+    ('json_explode', ('JSON 数组拆成多行', 'JSON array into rows'), ('文本', 'Text'), ('把 JSON 数组的每一项拆成一行，别的列照抄；多出的行、不是 JSON 的单元格、空数组都数出来', 'One row per item of a JSON array, the other columns copied; the rows added, the cells that are not JSON and the empty arrays are counted')),
+    ('constant', ('插入常量', 'Insert a constant'), ('常用', 'Common'), ('加一列运行的时间（每次运行都不同，记下是哪次运行）或行号', 'Add a column holding the time of the run (different on every run; which run is recorded) or a row number'))]
 
 
 class _Catalog:
@@ -763,19 +771,11 @@ def _split_rows(op, src, columns, ctx, label, place=''):
         if not isinstance(op.get(flag, False), bool):
             raise OpError(tr(f'{label}：{flag} 要写 true 或 false', f'{label}: {flag} must be true or false'))
     trim, drop = op.get('trim', False), op.get('drop_empty', False)
-    side = f'{SPLIT_SIDE}{place or src}'
     split = {'name': col['name'], 'type': 'text', 'badge': 'replaced', **carry(col), 'split': {'column': col['name'], 'origin': col.get('origin'), 'separator': separator}}
-    out_columns = [split if c is col else c if c.get('hidden') else {**c, 'fan': c.get('fan') or [side], 'rep': [*c.get('rep', []), side]} for c in columns] + \
-                  [{'name': side, 'type': 'integer', 'hidden': True}]
-    selects = [f'j.value AS {_q(c["name"])}' if c is col else f's.{_q(c["name"])}' for c in columns] + [f's.rowid AS {_q(side)}']
     params = [separator, int(trim), int(drop)]
-
-    def before(conn, src, row_cap):
-        rows = conn.execute(f'SELECT COALESCE(SUM(json_array_length(pl_split({_q(col["name"])}, ?, ?, ?))), 0) FROM {src}', params).fetchone()[0]
-        if rows > row_cap:
-            raise OpError(tr(f'{label}：拆成多行会产生 {rows:,} 行，超过一次最多 {row_cap:,} 行，没有运行。通常是分隔符选错了，或一格里的值太多：先换一个分隔符或先过滤',
-                             f'{label}: splitting into rows would produce {rows:,} rows, more than the {row_cap:,} allowed at once, so it did not run. '
-                             f'Usually the separator is wrong or a cell holds too many values: use another separator or filter first'))
+    out_columns, select, before = _copied_rows(col, columns, src, place, 'pl_split(%s, ?, ?, ?)', params, split, label,
+                                               (tr('拆成多行', 'splitting into rows'), tr('通常是分隔符选错了，或一格里的值太多：先换一个分隔符或先过滤',
+                                                                                    'Usually the separator is wrong or a cell holds too many values: use another separator or filter first')))
 
     def measure(conn, src, out):
         rows_in, rows_out = _count(conn, src), _count(conn, out)
@@ -799,16 +799,292 @@ def _split_rows(op, src, columns, ctx, label, place=''):
             text += tr(f'；去掉 {dropped} 个空段', f'; {dropped} empty parts dropped') + (tr(f'，其中 {emptied} 个单元格只剩空段，各留一行空值', f', and {emptied} cells held only empty parts and were kept as one empty row each') if emptied else '')
         return {'rows_added': added, 'cells_split': cells, 'with_separator': with_separator, 'empty_cells': empty, 'parts_dropped': dropped, 'emptied_cells': emptied,
                 'affected': cells, 'text': text}
-    return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src} AS s, json_each(pl_split(s.{_q(col["name"])}, ?, ?, ?)) AS j ORDER BY s.rowid, j.key',
-            'params': params, 'measure': measure, 'before': before}
+    return {'columns': out_columns, 'select': select, 'params': params, 'measure': measure, 'before': before}
+
+
+# --- latest ---------------------------------------------------------------------------------------------------------------------------------------------
+
+def _latest(op, src, columns, ctx, label):
+    """{keys, order_by}: per group of the key columns, the row with the greatest value of the order column: exactly ROW_NUMBER() OVER (PARTITION BY keys ORDER BY order
+    DESC, row order DESC) = 1. Ties are broken by row order: of the rows that share the greatest value, the one later in the table (as the rows reach this operator) is
+    kept, and the report counts the groups with a tie and the rows that tied with the kept one. An empty order value sorts last (it is the latest only in a group where
+    every value is empty), and rows with an empty key make one group of their own, as PARTITION BY makes them; both are counted. The kept rows stay in table order."""
+    keys = _cols(columns, op.get('keys'), label)
+    order = _col(columns, op.get('order_by'), label, tr('排序的列', 'order-by column'))
+    if order['name'] in {c['name'] for c in keys}:
+        raise OpError(tr(f'{label}：排序的列「{order["name"]}」不能也是分组的列', f'{label}: the order-by column "{order["name"]}" cannot also be a key column'))
+    names = ', '.join(_q(c['name']) for c in columns)
+    part = ', '.join(_q(c['name']) for c in keys)
+    ref = _ref(order)
+    select = (f'SELECT {names} FROM (SELECT {names}, rowid AS __latest_at, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {ref} DESC, rowid DESC) AS __latest_rn '
+              f'FROM {src}) WHERE __latest_rn = 1 ORDER BY __latest_at')
+    blank_key = ' OR '.join(_blank(c['name']) for c in keys)
+
+    def measure(conn, src, out):
+        total, kept = _count(conn, src), _count(conn, out)
+        tied = conn.execute(f'SELECT {part}, COUNT(*) AS __n FROM (SELECT {part}, RANK() OVER (PARTITION BY {part} ORDER BY {ref} DESC) AS __r FROM {src}) '
+                            f'WHERE __r = 1 GROUP BY {part} HAVING __n > 1 ORDER BY __n DESC, {part}').fetchall()
+        empty_order = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {_blank(order["name"])}').fetchone()[0]
+        blank_rows = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {blank_key}').fetchone()[0]
+        tie_groups, tied_rows = len(tied), sum(r[-1] - 1 for r in tied)
+        text = tr(f'每组留「{order["name"]}」最大的一行：{total} 行进，{kept} 行出，去掉 {total - kept} 行。并列时留表里后面的一行',
+                  f'Kept the row with the greatest "{order["name"]}" in each group: {total} rows in, {kept} out, {total - kept} removed. A tie keeps the row later in the table')
+        text += tr(f'：{tie_groups} 组有并列，{tied_rows} 行因此被去掉', f': {tie_groups} groups had a tie, and {tied_rows} rows were removed by it') if tie_groups else tr('；没有并列', '; there were no ties')
+        if empty_order:
+            text += tr(f'；{empty_order} 行的「{order["name"]}」是空的，排在最后', f'; {empty_order} rows have an empty "{order["name"]}", which sorts last')
+        if blank_rows:
+            text += tr(f'；{blank_rows} 行的分组列是空的，算作一组', f'; {blank_rows} rows have an empty key and count as one group')
+        return {'dropped': total - kept, 'affected': total - kept, 'tie_groups': tie_groups, 'tied_rows': tied_rows, 'empty_order_rows': empty_order, 'blank_key_rows': blank_rows,
+                'tie_examples': [{'key': dict(zip([c['name'] for c in keys], r[:-1])), 'rows': r[-1]} for r in tied[:EXAMPLES]], 'text': text}
+    return {'columns': columns, 'select': select, 'params': [], 'measure': measure}
+
+
+# --- split_columns ------------------------------------------------------------------------------------------------------------------------------------
+
+MAX_INTO, MAX_WIDTH = 20, 1000
+
+
+def _split_columns(op, src, columns, ctx, label):
+    """{column, separator | widths, into}: a text column cut into the new text columns `into`, on a separator taken exactly as written (as extract) or at fixed widths
+    (one per new column). A row with fewer parts than columns leaves the last ones empty, a row with more parts drops what is past the last column: both are counted
+    and listed, never passed over. An empty cell leaves them all empty and is counted apart. The new columns carry the marks of their source (carry) and say where
+    they came from (`cut`); they have no `origin`."""
+    col = _col(columns, op.get('column'), label)
+    if col['type'] != 'text':
+        raise OpError(tr(f'{label}：「{col["name"]}」是{TYPE_WORD[EXPR_TYPE[col["type"]]]}列，拆成多列只用在文本列上', f'{label}: "{col["name"]}" is a {TYPE_WORD[EXPR_TYPE[col["type"]]]} column, and splitting into columns only works on text columns'))
+    if op.get('regex'):
+        raise OpError(tr(f'{label}：分隔符只按原样的文字找，不支持正则', f'{label}: the separator is found exactly as written and regular expressions are not supported'))
+    into = op.get('into')
+    if not isinstance(into, list) or not 2 <= len(into) <= MAX_INTO or len({str(n) for n in into}) != len(into):
+        raise OpError(tr(f'{label}：要写 2 到 {MAX_INTO} 个不重复的新列名（into）', f'{label}: write 2 to {MAX_INTO} distinct new column names (into)'))
+    names = [_new_name(columns, n, label) for n in into]
+    separator, widths = op.get('separator'), op.get('widths')
+    if (separator is None) == (widths is None):
+        raise OpError(tr(f'{label}：按分隔符（separator）还是按固定宽度（widths）拆，二选一', f'{label}: split on a separator (separator) or at fixed widths (widths), one of the two'))
+    if separator is not None and (not isinstance(separator, str) or not 1 <= len(separator) <= MAX_SEPARATOR):
+        raise OpError(tr(f'{label}：分隔符要写 1 到 {MAX_SEPARATOR} 个字，按原样的文字拆', f'{label}: the separator must be 1 to {MAX_SEPARATOR} characters, taken exactly as written'))
+    if widths is not None and (not isinstance(widths, list) or len(widths) != len(names)
+                               or not all(isinstance(w, int) and not isinstance(w, bool) and 1 <= w <= MAX_WIDTH for w in widths)):
+        raise OpError(tr(f'{label}：宽度（widths）要写成和新列一样多的整数，每个 1 到 {MAX_WIDTH}', f'{label}: the widths must be as many whole numbers as new columns, each from 1 to {MAX_WIDTH}'))
+    how = json.dumps(widths) if widths is not None else None
+    ref = _q(col['name'])
+    by = {'separator': separator} if separator is not None else {'widths': widths}
+    new = [{'name': n, 'type': 'text', 'badge': 'new', **carry(col), 'cut': {'column': col['name'], 'origin': col.get('origin'), **by, 'part': i}} for i, n in enumerate(names, 1)]
+    selects = [_q(c['name']) for c in columns] + [f'pl_cols({ref}, ?, ?, {i}) AS {_q(n)}' for i, n in enumerate(names, 1)]
+    params = [x for _ in names for x in (separator, how)]
+    count = f'pl_cols_n({ref}, ?, ?)'
+    wanted = len(names)
+
+    def measure(conn, src, out):
+        total, few, many, empty = conn.execute(f'SELECT COUNT(*), COALESCE(SUM(n < {wanted}), 0), COALESCE(SUM(n > {wanted}), 0), COALESCE(SUM(n IS NULL), 0) '
+                                               f'FROM (SELECT {count} AS n FROM {src})', [separator, how]).fetchone()
+        listed = lambda cmp: [{'row': r, 'value': v, 'parts': n} for r, v, n in conn.execute(f'SELECT rowid, {ref}, {count} FROM {src} WHERE {count} {cmp} {wanted} ORDER BY rowid LIMIT {EXAMPLES}', [separator, how] * 2)]
+        cut = tr(f'按“{separator}”', f'on "{separator}"') if separator is not None else tr(f'按宽度 {"、".join(map(str, widths))}', f'at widths {", ".join(map(str, widths))}')
+        text = tr(f'「{col["name"]}」{cut}拆成 {wanted} 列：{total - few - many - empty} 行正好 {wanted} 段', f'"{col["name"]}" split {cut} into {wanted} columns: {total - few - many - empty} rows had exactly {wanted} parts')
+        if few:
+            text += tr(f'；{few} 行段数不够，后面的列是空的', f'; {few} rows had too few parts, so the last columns are empty')
+        if many:
+            text += tr(f'；{many} 行段数太多，多出来的没有放进任何一列', f'; {many} rows had too many parts, and what was past the last column went into none')
+        if empty:
+            text += tr(f'；{empty} 行原来就是空的', f'; {empty} rows were empty already')
+        return {'too_few': few, 'too_many': many, 'empty_source': empty, 'too_few_examples': listed('<'), 'too_many_examples': listed('>'), 'affected': total - empty, 'text': text}
+    return {'columns': [*columns, *new], 'select': f'SELECT {", ".join(selects)} FROM {src}', 'params': params, 'measure': measure}
+
+
+# --- select_columns -----------------------------------------------------------------------------------------------------------------------------------
+
+def _select_columns(op, src, columns, ctx, label):
+    """{columns: [{column, as?}]}: the columns the step goes on with, in this order, each under its new name when `as` is given; the others are dropped, so a later
+    operator or step that reads one is refused when it is saved. A renamed column keeps everything it carried (its origin, so confirmed meanings still apply, and its
+    marks); the hidden columns a join or a split added go along unseen. The report names the columns dropped and renamed; the rows are not changed."""
+    wanted = op.get('columns')
+    shown = visible(columns)
+    if not isinstance(wanted, list) or not wanted or len(wanted) > len(shown) or not all(isinstance(w, dict) for w in wanted):
+        raise OpError(tr(f'{label}：要写留下的列：[{{"column": 列名, "as": 新名字（可以不写）}}]，至少一列', f'{label}: write the columns to keep: [{{"column": name, "as": new name (optional)}}], at least one'))
+    picked, targets, renamed = [], [], {}
+    for w in wanted:
+        col = _col(columns, w.get('column'), label)
+        if col['name'] in {c['name'] for c in picked}:
+            raise OpError(tr(f'{label}：「{col["name"]}」写了两次', f'{label}: "{col["name"]}" is listed twice'))
+        target = w.get('as') if w.get('as') not in (None, '') else col['name']
+        if not isinstance(target, str) or not target.strip() or len(target) > NAME_LIMIT or '\n' in target or target.startswith('__'):
+            raise OpError(tr(f'{label}：新名字要写 1 到 {NAME_LIMIT} 个字，不能换行，不能用 __ 开头', f'{label}: a new name must be 1 to {NAME_LIMIT} characters, with no line break and not starting with __'))
+        if target in targets:
+            raise OpError(tr(f'{label}：两列都叫「{target}」', f'{label}: two columns are called "{target}"'))
+        picked.append(col)
+        targets.append(target)
+        if target != col['name']:
+            renamed[col['name']] = target
+    hidden = [c for c in columns if c.get('hidden')]
+    out_columns = [{**c, 'name': t, 'renamed_from': c['name']} if t != c['name'] else c for c, t in zip(picked, targets)] + hidden
+    selects = [f'{_q(c["name"])} AS {_q(t)}' if t != c['name'] else _q(c['name']) for c, t in zip(picked, targets)] + [_q(c['name']) for c in hidden]
+    dropped = [c['name'] for c in shown if c['name'] not in {p['name'] for p in picked}]
+    kept_order = [c['name'] for c in shown if c['name'] not in dropped]
+    moved = kept_order != [c['name'] for c in picked]
+
+    def measure(conn, src, out):
+        text = tr(f'留下 {len(picked)} 列', f'Kept {len(picked)} columns')
+        if dropped:
+            text += tr(f'，去掉 {len(dropped)} 列：{"、".join(dropped)}（之后的步骤读不到）', f', dropped {len(dropped)}: {", ".join(dropped)} (later steps cannot read them)')
+        if renamed:
+            text += tr(f'；改名：{"、".join(f"{a} → {b}" for a, b in renamed.items())}', f'; renamed: {", ".join(f"{a} → {b}" for a, b in renamed.items())}')
+        if moved:
+            text += tr('；换了顺序', '; order changed')
+        text += tr('；行没有变', '; the rows are unchanged')
+        return {'kept_columns': targets, 'dropped_columns': dropped, 'renamed': renamed, 'reordered': moved, 'affected': 0, 'text': text}
+    return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src}', 'params': [], 'measure': measure}
+
+
+# --- json_extract, json_explode -----------------------------------------------------------------------------------------------------------------------
+
+def _json_path(op, label, default=None) -> str:
+    path = op.get('path', default)
+    try:
+        json_path(path)
+    except ValueError as exc:
+        raise OpError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
+    return path
+
+
+def _json_column(columns, op, label, what) -> dict:
+    col = _col(columns, op.get('column'), label)
+    if col['type'] != 'text':
+        raise OpError(tr(f'{label}：「{col["name"]}」是{TYPE_WORD[EXPR_TYPE[col["type"]]]}列，{what}只用在文本列上', f'{label}: "{col["name"]}" is a {TYPE_WORD[EXPR_TYPE[col["type"]]]} column, and {what} only works on text columns'))
+    return col
+
+
+def _bad_json(conn, src, ref, path) -> tuple[int, list[dict]]:
+    count = conn.execute(f"SELECT COUNT(*) FROM {src} WHERE pl_json_state({ref}, ?) = 'bad'", [path]).fetchone()[0]
+    listed = [{'row': r, 'value': v} for r, v in conn.execute(f"SELECT rowid, {ref} FROM {src} WHERE pl_json_state({ref}, ?) = 'bad' ORDER BY rowid LIMIT {EXAMPLES}", [path])]
+    return count, listed
+
+
+def _json_extract(op, src, columns, ctx, label):
+    """{column, path, as, on_failure?}: the value a path ($, $.a.b, $.items[0], $["a key"]) finds in the JSON text of a column, as text in the new column `as` (a string
+    as it is, a number as written, an object or a list as JSON). A cell that is not JSON is counted and listed, as a value cast cannot convert is; a row where the path finds
+    nothing is counted apart; with "on_failure": "stop" a cell that is not JSON stops the run. The source column is kept as it was."""
+    col = _json_column(columns, op, label, tr('取 JSON 字段', 'extracting a JSON field'))
+    path = _json_path(op, label)
+    target = _new_name(columns, op.get('as'), label)
+    if op.get('on_failure') not in (None, 'stop', 'empty'):
+        raise OpError(tr(f'{label}：on_failure 只能是 stop（停下）或 empty（留空并数出来，默认）', f'{label}: on_failure must be stop or empty (leave empty and count, the default)'))
+    ref = _q(col['name'])
+    new = {'name': target, 'type': 'text', 'badge': 'new', **carry(col), 'json': {'column': col['name'], 'origin': col.get('origin'), 'path': path}}
+    stop = op.get('on_failure') == 'stop'
+
+    def measure(conn, src, out):
+        bad, listed = _bad_json(conn, src, ref, path)
+        total, missing, empty = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(k = 'missing'), 0), COALESCE(SUM(k = 'empty'), 0) FROM (SELECT pl_json_state({ref}, ?) AS k FROM {src})", [path]).fetchone()
+        found = total - bad - missing - empty
+        text = tr(f'{found} 行按 {path} 取到了值', f'{found} rows had a value at {path}')
+        if bad:
+            text += tr(f'；{bad} 个单元格不是有效的 JSON，这些行的「{target}」是空的（见清单）', f'; {bad} cells are not valid JSON, and "{target}" is empty in those rows (see the list)')
+        if missing:
+            text += tr(f'；{missing} 行按 {path} 找不到值', f'; in {missing} rows {path} finds nothing')
+        if empty:
+            text += tr(f'；{empty} 行原来就是空的', f'; {empty} rows were empty already')
+        return {'bad_json': bad, 'bad_json_examples': listed, 'path_missing': missing, 'empty_source': empty, 'affected': found, 'text': text,
+                **({'halt': tr(f'{label}：{bad} 个单元格不是有效的 JSON，按要求停下来了', f'{label}: {bad} cells are not valid JSON, so it stopped as asked')} if stop and bad else {})}
+    return {'columns': [*columns, new], 'select': f'SELECT {", ".join(_q(c["name"]) for c in columns)}, pl_json_get({ref}, ?) AS {_q(target)} FROM {src}', 'params': [path], 'measure': measure}
+
+
+def _copied_rows(col: dict, columns: list[dict], src: str, place: str, items: str, params: list, made: dict, label: str, what: tuple[str, str]):
+    """(columns, select, before) of an operator that turns one row into one row per value of `items` (SQL giving a JSON array, with `params`, for the column `col`):
+    the copies are marked as split_rows marks them (see there), `made` is the new column in place of `col`, and `before` refuses, before it runs, one that would make
+    more rows than the run's cap."""
+    side = f'{SPLIT_SIDE}{place or src}'
+    out_columns = [made if c is col else c if c.get('hidden') else {**c, 'fan': c.get('fan') or [side], 'rep': [*c.get('rep', []), side]} for c in columns] + \
+                  [{'name': side, 'type': 'integer', 'hidden': True}]
+    selects = [f'j.value AS {_q(c["name"])}' if c is col else f's.{_q(c["name"])}' for c in columns] + [f's.rowid AS {_q(side)}']
+
+    def before(conn, src, row_cap):
+        rows = conn.execute(f'SELECT COALESCE(SUM(json_array_length({items % _q(col["name"])})), 0) FROM {src}', params).fetchone()[0]
+        if rows > row_cap:
+            raise OpError(tr(f'{label}：{what[0]}会产生 {rows:,} 行，超过一次最多 {row_cap:,} 行，没有运行。{what[1]}', f'{label}: {what[0]} would produce {rows:,} rows, more than the {row_cap:,} allowed at once, so it did not run. {what[1]}'))
+    select = f'SELECT {", ".join(selects)} FROM {src} AS s, json_each({items % ("s." + _q(col["name"]))}) AS j ORDER BY s.rowid, j.key'
+    return out_columns, select, before
+
+
+def _json_explode(op, src, columns, ctx, label, place=''):
+    """{column, path?}: one row per item of the JSON array the path (default $, the whole cell) finds, in place of the cell, the other columns copied and marked as
+    split_rows marks them. No row is lost: an empty cell, a cell that is not JSON, a path that finds nothing and an empty array each keep one row with an empty value,
+    and a value that is not an array keeps one row holding it; each kind is counted, and the cells that are not JSON are listed. An explode that would make more rows
+    than the run's cap (ROW_CAP, as a join and a split into rows) is refused before it runs."""
+    col = _json_column(columns, op, label, tr('JSON 数组拆成多行', 'a JSON array into rows'))
+    path = _json_path(op, label, '$')
+    made = {'name': col['name'], 'type': 'text', 'badge': 'replaced', **carry(col), 'json': {'column': col['name'], 'origin': col.get('origin'), 'path': path, 'each': True}}
+    out_columns, select, before = _copied_rows(col, columns, src, place, 'pl_json_items(%s, ?)', [path], made, label,
+                                               (tr('拆成多行', 'exploding the array'), tr('通常是路径选错了，或数组太长：先换一个路径或先过滤', 'Usually the path is wrong or the arrays are too long: use another path or filter first')))
+    ref = _q(col['name'])
+
+    def measure(conn, src, out):
+        rows_in, rows_out = _count(conn, src), _count(conn, out)
+        kinds = dict(conn.execute(f'SELECT pl_json_kind({ref}, ?), COUNT(*) FROM {src} GROUP BY 1', [path]).fetchall())
+        bad, listed = _bad_json(conn, src, ref, path)
+        arrays, empty_arrays, scalar, missing, empty = (kinds.get(k, 0) for k in ('array', 'empty_array', 'scalar', 'missing', 'empty'))
+        added = rows_out - rows_in
+        text = tr(f'{rows_in} 行进，{rows_out} 行出（{"+" if added >= 0 else ""}{added}）；{arrays} 个数组拆开（按 {path}）', f'{rows_in} rows in, {rows_out} out ({"+" if added >= 0 else ""}{added}); {arrays} arrays exploded (at {path})')
+        for n, zh, en in ((bad, '个单元格不是有效的 JSON，各留一行空值（见清单）', 'cells are not valid JSON and were kept as one empty row each (see the list)'),
+                          (empty_arrays, '个空数组各留一行空值', 'empty arrays kept as one empty row each'), (scalar, '个值不是数组，各留一行原值', 'values are not arrays and were kept as one row each'),
+                          (missing, f'行按 {path} 找不到值，各留一行空值', f'rows where {path} finds nothing kept as one empty row each'), (empty, '个空单元格各留一行', 'empty cells kept as one row each')):
+            if n:
+                text += tr(f'；{n} {zh}', f'; {n} {en}')
+        return {'rows_added': added, 'arrays': arrays, 'empty_arrays': empty_arrays, 'not_array': scalar, 'path_missing': missing, 'empty_cells': empty, 'bad_json': bad,
+                'bad_json_examples': listed, 'affected': arrays, 'text': text}
+    return {'columns': out_columns, 'select': select, 'params': [path], 'measure': measure, 'before': before}
+
+
+# --- constant -----------------------------------------------------------------------------------------------------------------------------------------
+
+CONSTANTS = ('run_time', 'row_number')
+
+
+def run_moment(ctx: dict) -> dict:
+    """The run the operators of this compile belong to: {'id' (the run's id, None for a preview or a trial), 'at' (when it started, ISO, UTC)}. Set once per context,
+    so every row and every constant of one run holds the same time."""
+    return ctx.setdefault('run', {'id': None, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
+
+
+def _constant(op, src, columns, ctx, label):
+    """{value: run_time | row_number, as}: a new column holding, on every row, the time of the run (date and time, UTC, the moment the run started; the same on every
+    row and in every constant of one run, and the run is recorded beside it), or the row's number from 1 in the order the rows reach this operator. The time makes the
+    output of a run differ from the last one even when the input has not changed, and the report says so."""
+    value = op.get('value')
+    if value not in CONSTANTS:
+        raise OpError(tr(f'{label}：常量（value）只能是 run_time（运行的时间）或 row_number（行号）', f'{label}: the constant (value) must be run_time (the time of the run) or row_number'))
+    target = _new_name(columns, op.get('as'), label)
+    names = ', '.join(_q(c['name']) for c in columns)
+    if value == 'row_number':
+        new = {'name': target, 'type': 'integer', 'badge': 'new', 'constant': 'row_number'}
+
+        def numbered(conn, src, out):
+            total = _count(conn, src)
+            return {'affected': total, 'text': tr(f'「{target}」按行到这一步的顺序从 1 编到 {total}；输入的顺序变了，编号也会变', f'"{target}" numbers the rows from 1 to {total} in the order they reach this step; if the input order changes, so do the numbers')}
+        return {'columns': [*columns, new], 'select': f'SELECT {names}, ROW_NUMBER() OVER (ORDER BY rowid) AS {_q(target)} FROM {src} ORDER BY rowid', 'params': [], 'measure': numbered}
+    run = run_moment(ctx)
+    at = run['at'][:19].replace('T', ' ')
+    new = {'name': target, 'type': 'datetime', 'badge': 'new', 'constant': 'run_time'}
+
+    def measure(conn, src, out):
+        total = _count(conn, src)
+        if run['id'] is None:
+            text = tr(f'{total} 行的「{target}」都是这次试算的时间 {at}（UTC），不是一次运行；正式运行写的是那次运行开始的时间，每次都不同',
+                      f'"{target}" holds the time of this trial, {at} (UTC), on all {total} rows; this is not a run. A run writes the time it started, which differs on every run')
+        else:
+            text = tr(f'{total} 行的「{target}」都是第 {run["id"]} 次运行开始的时间 {at}（UTC）；输入不变再运行一次，这一列也会变，输出就和这次不同',
+                      f'"{target}" holds the time run {run["id"]} started, {at} (UTC), on all {total} rows; run again on unchanged input and this column changes, so the output differs from this run')
+        return {'run': run['id'], 'run_time': at, 'affected': total, 'text': text}
+    return {'columns': [*columns, new], 'select': f'SELECT {names}, ? AS {_q(target)} FROM {src}', 'params': [at], 'measure': measure}
 
 
 OPERATORS = {'filter': _filter, 'fill_null': _fill_null, 'text_clean': _text_clean, 'cast': _cast, 'calc': _calc, 'aggregate': _aggregate, 'dedupe': _dedupe, 'label': _label, 'extract': _extract,
-             'split_rows': _split_rows}
+             'split_rows': _split_rows, 'latest': _latest, 'split_columns': _split_columns, 'select_columns': _select_columns, 'json_extract': _json_extract,
+             'json_explode': _json_explode, 'constant': _constant}
+PLACED = ('split_rows', 'json_explode')   # the operators that add a hidden column named from their place
 
 
 def compile_op(op, src: str, columns: list[dict], ctx: dict, label: str, place: str = '') -> dict:
     """{'columns', 'select', 'params', 'measure'} for one operator reading the table `src` of `columns`; OpError says what is wrong."""
     if not isinstance(op, dict) or not isinstance(op.get('op'), str) or op['op'] not in OPERATORS:
         raise OpError(tr(f'{label}：操作类型要是 {"、".join(OPERATORS)} 之一', f'{label}: the operator must be one of {", ".join(OPERATORS)}'))
-    return OPERATORS[op['op']](op, src, columns, ctx, label, **({'place': place} if op['op'] == 'split_rows' else {}))
+    return OPERATORS[op['op']](op, src, columns, ctx, label, **({'place': place} if op['op'] in PLACED else {}))
