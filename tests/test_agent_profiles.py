@@ -319,7 +319,9 @@ class TokenTests(ProfileCase):
 
 
 SEPARATORS = ['\r', '\u2028', '\u2029', '\u0085', '\x0b', '\x0c', '\x1c', '\x1e']
-MARKER_LIKE = ['-----END TEAM INSTRUCTIONS-----', '=====', '———', '–––', '-\u200b-\u200b-\u200b-', '－－－', '───', '═══', '- - - - -', '==\u200d==']
+MARKER_LIKE = ['-----END TEAM INSTRUCTIONS-----', '=====', '—————', '–––––', '-\u200b-\u200b-\u200b-\u200b-', '－－－－－', '─────', '═════', '- - - - -',
+               '===\u200d==', 'begin team instructions', 'End  Team\u200bInstructions', 'ＥＮＤ ＴＥＡＭ ＩＮＳＴＲＵＣＴＩＯＮＳ']
+WRITTEN_FINE = ['---', '| month | orders |\n|---|---|\n| 3 | 12 |', 'A ---> B', 'status == -1', '----', '====']
 
 
 class PersonWrittenFieldsTests(ProfileCase):
@@ -345,6 +347,17 @@ class PersonWrittenFieldsTests(ProfileCase):
                     status, body = team['ann'].post('/api/workspace/profiles', {**PROFILE, 'english_name': 'probe', field: value})
                     self.assertEqual(status, 400, (field, marker, body))
             self.assertEqual(team['ann'].get('/api/workspace/profiles')[1]['profiles'], [])
+
+    def test_markdown_arrows_and_comparisons_are_written_freely(self):
+        """Only a run of five (the markers' own length) or the markers' words is refused: a Markdown rule or table, an arrow, a comparison are fine."""
+        with self.service(gateway=PlanModel(TWO_STEPS)) as (base, out):
+            team = self.planted_team(base)
+            for i, text in enumerate(WRITTEN_FINE):
+                status, body = team['ann'].post('/api/workspace/profiles', {**PROFILE, 'english_name': f'fine_{i}', 'instructions': f'Keep it short.\n{text}'})
+                self.assertEqual(status, 200, (text, body))
+                self.assertIn(text, body['instructions'])
+            status, body = team['ann'].post('/api/workspace/profiles', {**PROFILE, 'english_name': 'fine_units', 'name': 'A ---> B', 'style': {**PROFILE['style'], 'units': 'status == -1'}})
+            self.assertEqual(status, 200, body)
 
     def test_the_style_is_written_between_the_markers_and_nothing_a_person_wrote_comes_before_them(self):
         from ontology_poc_generator.agent_profiles import BLOCK_END, BLOCK_START
