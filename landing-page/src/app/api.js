@@ -146,6 +146,14 @@ export const submitAction = (action, key, params, reason) => send("/api/workspac
 export const decideRecord = (id, decision, note = "") => send("/api/workspace/actions/decide", { id, decision, note });
 export const withdrawRecord = (id) => send("/api/workspace/actions/withdraw", { id });
 export const undoRecord = (id) => send("/api/workspace/actions/undo", { id });
+// write-back: an action's settings and sends; save (confirmed again by another builder), show a test send, send it, resend. A person signed in only, never a token.
+export const getWriteback = (action) => request(`/api/workspace/writeback?action=${encodeURIComponent(action)}`);
+export const saveWriteback = (action, version, writeback) => send("/api/workspace/writeback", { action, version, writeback });
+/** What a test send from the row with this key would send ({method, url, headers, body, digest}): shown first, nothing is sent or written. */
+export const previewWriteback = (action, key) => tryOut("/api/workspace/writeback/preview", { action, key });
+/** Send what was shown, once, marked test: `digest` is the preview's, so a body that changed since is refused. */
+export const testWriteback = (action, key, digest) => send("/api/workspace/writeback/test", { action, key, digest });
+export const resendWriteback = (id) => send("/api/workspace/writeback/resend", { id });
 
 // pipelines. A try (preview, summary, expression trial) writes nothing, so it does not tell the navigation to count again.
 const pipelinePath = (name, tail = "") => `/api/workspace/pipelines/${encodeURIComponent(name)}${tail}`;
@@ -290,6 +298,8 @@ export const getBoard = (id) => request(`/api/workspace/dashboards/${id}`);
 /** The board worked out for this person; `bar` is the filter bar's picks {field: value}; `params` the values typed for its parameters {name: value}. */
 export const getBoardData = (id, bar = {}, params = {}) => readPost("/api/workspace/dashboards/data", { id, bar, params });
 export const previewBoard = (spec, bar = {}, params = {}) => readPost("/api/workspace/dashboards/preview", { spec, bar, params });
+/** A board drafted by the model from one sentence and checked by code: {title, spec, components, dropped, preview, refused, calls, max_calls, model}. Nothing is saved. */
+export const draftBoard = (sentence) => readPost("/api/workspace/dashboards/draft", { sentence });
 export const createBoard = (payload) => send("/api/workspace/dashboards", payload);
 export const updateBoard = (payload) => send("/api/workspace/dashboards/update", payload);
 export const deleteBoard = (id) => send("/api/workspace/dashboards/delete", { id });

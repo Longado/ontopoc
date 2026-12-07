@@ -1,0 +1,33 @@
+{
+ "about": "Labelled samples for the board drafter (board_drafter.v1): invented requests over the planted workspace (scripts/real_model_check.build_workspace: 订单 with its 状态码 meanings, 客户 keyed on 客户编号, 产品, 库存快照, 订单承诺, 售后工单, their confirmed relations, the confirmed view 有效订单 and the confirmed statistic 已取消订单数 on 客户). Each request lists the components a person would write; scripts/score_board_drafter.py works both sides out through board_drafter.check_components and matches them by the numbers they give.",
+ "version": 1,
+ "requests": [
+  {"id": "r1", "sentence": "订单一共有多少张，其中有效订单多少张",
+   "expected": [
+    {"kind": "number", "query": "SELECT count(o) FROM (o:订单)", "caption": "订单数"},
+    {"kind": "number", "query": "SELECT count(o) FROM (o:订单)", "view": "有效订单", "caption": "有效订单数"}]},
+  {"id": "r2", "sentence": "按状态看订单数量的分布",
+   "expected": [
+    {"kind": "bar", "query": "SELECT o.状态码, count(o) FROM (o:订单) GROUP BY o.状态码", "caption": "按状态的订单数"}]},
+  {"id": "r3", "sentence": "订单金额合计最高的五个客户",
+   "expected": [
+    {"kind": "bar", "query": "SELECT c.客户名称, sum(o.金额) AS 合计 FROM (o:订单)-[:订单属于客户]->(c:客户) GROUP BY c.客户名称 ORDER BY 合计 DESC LIMIT 5", "caption": "金额前五的客户"}]},
+  {"id": "r4", "sentence": "各产品品类的订单数各占多少份额",
+   "expected": [
+    {"kind": "pie", "query": "SELECT p.品类, count(o) FROM (o:订单)-[:订单买的产品]->(p:产品) GROUP BY p.品类", "caption": "按品类的订单份额"}]},
+  {"id": "r5", "sentence": "不同客户等级的订单金额统计：合计、平均、最大最小",
+   "expected": [
+    {"kind": "table", "query": "SELECT c.客户等级, sum(o.金额) FROM (o:订单)-[:订单属于客户]->(c:客户) GROUP BY c.客户等级", "caption": "按客户等级的金额统计"}]},
+  {"id": "r6", "sentence": "售后工单一共多少张，按问题类型怎么分布",
+   "expected": [
+    {"kind": "number", "query": "SELECT count(t) FROM (t:售后工单)", "caption": "售后工单数"},
+    {"kind": "bar", "query": "SELECT t.问题类型, count(t) FROM (t:售后工单) GROUP BY t.问题类型", "caption": "按问题类型"}]},
+  {"id": "r7", "sentence": "已取消订单最多的三个客户",
+   "expected": [
+    {"kind": "bar", "query": "SELECT c.客户名称, sum(c.已取消订单数) AS 合计 FROM (c:客户) GROUP BY c.客户名称 ORDER BY 合计 DESC LIMIT 3", "caption": "已取消订单最多的客户"}]},
+  {"id": "r8", "sentence": "金额超过五万的订单有多少张，订单平均交付天数是多少",
+   "expected": [
+    {"kind": "number", "query": "SELECT count(o) FROM (o:订单) WHERE o.金额 > 50000", "caption": "金额超过五万的订单"},
+    {"kind": "number", "query": "SELECT avg(o.交付天数) FROM (o:订单)", "caption": "平均交付天数"}]}
+ ]
+}

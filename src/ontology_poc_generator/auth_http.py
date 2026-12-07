@@ -51,6 +51,9 @@ def person_only(path: str) -> str:
     if path.startswith('/api/workspace/types/derived/ai'):
         return tr('AI 生成的派生属性由本人登录页面来定义、审核样本和计算，令牌不能做（不论令牌的范围）。请登录团队应用，在对象类型的“派生属性”页上做。',
                   'An AI-generated derived property is defined, sample-reviewed and computed by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and use the Derived tab of the object type.')
+    if path == '/api/workspace/dashboards/draft':
+        return tr('用一句话起草看板要由本人登录页面来做，令牌不能做（不论令牌的范围）：它会调用模型，草稿由提问的人看过再应用。请登录团队应用，在“看板”页上描述想要的看板。',
+                  'Drafting a board from a sentence is done by a person signed in to the page, not with a token (whatever its scope): it calls the model, and the person who asked reads the draft before applying it. Sign in to the team app and describe the board on the Boards page.')
     if path.startswith('/api/workspace/sources'):
         return tr('数据源由本人登录页面来设置、测试和拉取，令牌不能做（不论令牌的范围）：它要用保存的密码或令牌向外连接，拉取会写新的数据版本。请登录团队应用，打开“数据源”。',
                   'Data sources are set up, tested and pulled by a person signed in to the page, not with a token (whatever its scope): each uses the saved password or token to connect out, and a pull writes a new data version. Sign in to the team app and open Sources.')
@@ -72,6 +75,9 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/checked':
         return tr('核对过的数要由本人登录页面来记，令牌不能记（不论令牌的范围）。请登录团队应用，在看板卡片上或自己存下的回答上点“核对过”。',
                   'A checked number is recorded by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and choose Mark as checked on the board card or on your saved answer.')
+    if path.startswith('/api/workspace/writeback'):
+        return tr('写回由本人登录页面来设置、试发和重发，令牌不能做（不论令牌的范围）：它会用保存的密钥把团队的数据发到外部系统。请登录团队应用，在行为页的“写回”里做。',
+                  'Write-back is set up, test-sent and resent by a person signed in to the page, not with a token (whatever its scope): it sends the team\'s data to an outside system with the saved secret. Sign in to the team app and use Write-back on the action\'s page.')
     return tr('确认和批准要由本人登录页面来做，令牌不能做（不论令牌的范围）。请登录团队应用，在“待确认”里或这一项自己的页面上确认。',
               'Confirming and approving are done by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and confirm it in the Review queue or on the item\'s own page.')
 

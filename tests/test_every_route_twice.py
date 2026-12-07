@@ -139,6 +139,8 @@ CALLS = [
     ('GET', '/api/workspace/actions/nothing', None),
     ('GET', '/api/workspace/actions/expedite', None),
     ('GET', '/api/workspace/actions?type=customer', None),
+    ('GET', '/api/workspace/writeback?action=expedite', None),   # an action's write-back settings and the sends the reader may read
+    ('GET', '/api/workspace/writeback?action=nothing', None),
     ('GET', '/api/workspace/pipelines', None),
     ('GET', '/api/workspace/pipelines/options', None),
     ('GET', '/api/workspace/pipelines/customer_copy', None),
@@ -266,6 +268,7 @@ POST_CLASSES = {
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE,
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
+    '/api/workspace/dashboards/draft': 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
     '/api/workspace/rule-items(/(confirm|choose))?': WRITES,
@@ -283,6 +286,7 @@ POST_CLASSES = {
     '/api/workspace/relations(/(update|confirm|preview))?': WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': WRITES,
+    '/api/workspace/writeback(/(preview|test|resend))?': WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
     '/api/workspace/notices/read': WRITES,
     '/api/workspace/watches(/(update|delete|run))?': WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': WRITES,
     '/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?':

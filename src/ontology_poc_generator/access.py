@@ -26,6 +26,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/graph/(relations|lineage)', 'viewer'),   # the drawings leave out what this person may not see, like the pages they are made of (ontology_graph)
     ('GET', r'/api/workspace/(tasks|relation-form|queue(/group)?)', 'builder'),   # the task list quotes keys and the reasons the model's suggestions were dropped, which carry values
     ('GET', r'/api/workspace/actions(/.+)?', 'builder'),   # actions are for builders: a viewer runs and reads none (object_actions.action_visible)
+    ('GET', r'/api/workspace/writeback', 'builder'),   # ?action=: its write-back settings (a secret header only says it is set) and the sends the reader may read (writeback.detail)
+    ('POST', r'/api/workspace/writeback(/(preview|test|resend))?', 'builder'),   # set up, show and test-send, resend: a person signed in only (WRITEBACK_POSTS)
     ('GET', r'/api/workspace/pipelines(/.+)?', 'builder'),   # pipelines are for builders: their steps and previews quote the data (workspace_pipelines.pipeline_visible)
     ('GET', r'/api/workspace/(sources|schedules)(/.+)?', 'builder'),   # a builder picks a source's tables and sets schedules; the connection details are shown to an admin only (workspace_sources.public_source)
     ('GET', r'/api/workspace/ask/+tally/?', 'builder'),   # the team's questions counted by outcome: no question, no asker (workspace_questions.tally)
@@ -35,6 +37,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/dashboards(/.+)?', 'viewer'),   # which boards a person may open follows the board's scope (dashboards._may_open)
     ('POST', r'/api/workspace/dashboards/data', 'viewer'),   # a board worked out for whoever opens it, over what they may see
     ('POST', r'/api/workspace/dashboards(/(update|delete|preview))?', 'builder'),
+    ('POST', r'/api/workspace/dashboards/draft', 'builder'),   # a board drafted from one sentence: at most 3 model calls, nothing saved; a person at the page only (board_drafter; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/agent/(definitions|unconfirmed)', 'viewer'),   # what an outside agent reads, as the token's person (agent_access)
     ('GET', r'/api/workspace/agent/standing', 'viewer'),   # whether each definition the person may see is confirmed, by whom, on which data; ?id= one, ?format=csv the confirmed ones (agent_access.standing)
     ('GET', r'/api/workspace/agent/schema', 'viewer'),   # the same confirmed definitions as OWL and SHACL files, schema only; ?file=ontology or shapes for one (owl_export)
@@ -152,8 +155,14 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
 )
 
+# Write-back (writeback.py) is a person's at the page too, whatever the token's scope: setting it up, showing and test-sending it, and resending send a team's rows
+# to an outside system with a sealed secret. Reading the settings and the sends stays open; an action a token submits still waits for a person's approval.
+WRITEBACK_POSTS = ('/api/workspace/writeback', '/api/workspace/writeback/preview', '/api/workspace/writeback/test', '/api/workspace/writeback/resend')
+
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
 # confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page).
+# Drafting a board from a sentence is the same kind of act: it spends model calls, and its draft is read and applied by the person who asked (board_drafter).
+# A token of scope all may still save a board it wrote itself (POST /api/workspace/dashboards), as before.
 # Setting up, testing, deleting and pulling a data source (a database or a REST API) are a person's at the page too: each opens an outbound connection with a sealed
 # password or token, and a pull writes a new dataset version that sends confirmed definitions back (tests/test_source_rest.py). Reading the sources stays open.
 # A source's schedule (a pull later) is refused to a token in workspace_schedules (NeedsPerson), on the row the request loads.
@@ -165,12 +174,13 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/types/derived/ai/review', '/api/workspace/types/derived/ai/recompute',
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
-                   '/api/workspace/watches/subscribe') + SOURCE_POSTS
+                   '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft') + SOURCE_POSTS
 
 
 def token_allows(method: str, path: str) -> bool:
-    """Whether a request that carries a token (of any scope) may call this route at all: everything but the acts in PERSON_ONLY_POSTS and SIGNED_IN_POSTS."""
-    return not (method == 'POST' and (path in PERSON_ONLY_POSTS or path in SIGNED_IN_POSTS))
+    """Whether a request that carries a token (of any scope) may call this route at all: everything but the acts in PERSON_ONLY_POSTS, SIGNED_IN_POSTS and
+    WRITEBACK_POSTS."""
+    return not (method == 'POST' and (path in PERSON_ONLY_POSTS or path in SIGNED_IN_POSTS or path in WRITEBACK_POSTS))
 
 
 def required_role(method: str, path: str) -> str:

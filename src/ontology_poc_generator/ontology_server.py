@@ -92,6 +92,7 @@ from ontology_poc_generator.workspace_pipelines import (
     preview as pipeline_preview, review as pipeline_review, run_detail, run_list, fill_answers as fill_pipeline_answers, run_now as run_pipeline_now, trial_expression, update_pipeline)
 from ontology_poc_generator.object_actions import (
     action_detail, action_form, confirm_action, create_action, decide as decide_record, list_actions, submit as submit_action, undo as undo_record, update_action, withdraw as withdraw_record)
+from ontology_poc_generator import writeback
 from ontology_poc_generator.derived_properties import time_limit as derived_time_limit, check_expression as check_derived_expression, confirm_derived, create_derived, derived_form, derived_log, derived_shape, list_derived, trial_payload, update_derived
 from ontology_poc_generator.object_views import confirm_view, create_view, list_views, update_view, view_form
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
@@ -101,7 +102,7 @@ from ontology_poc_generator.object_relations import (
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
-from ontology_poc_generator import ask_budget, lang, needed_questions, use_layer, workspace_questions
+from ontology_poc_generator import ask_budget, board_drafter, lang, needed_questions, use_layer, workspace_questions
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.type_access import AccessRefused, access_table, dataset_hidden, hidden_columns, set_access, set_column_access, set_values_hidden
 
@@ -1517,6 +1518,49 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
+            if route == '/decide' and body.get('state') == 'approved':
+                writeback.wake(output_dir / 'workspace.sqlite')   # an approved write may have queued a write-back: the sender sends it, not this request
+            self.reply(200, body)
+
+        def writeback_route(self, method: str):
+            """GET /api/workspace/writeback?action=<name> (the settings and the sends); POST /api/workspace/writeback (save the settings), /writeback/preview (what a
+            test send from a row would send), /writeback/test (send it, once), /writeback/resend: see writeback.py. Saving takes the lock action edits take; nothing
+            here sends: the service's sender does, after the request."""
+            url = urlsplit(self.path)
+            try:
+                if method == 'GET':
+                    payload, who = None, None
+                else:
+                    payload = self.read_json()
+                    if payload is None:
+                        return
+                    who = self.signer(payload, 'who')
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET':
+                        body = writeback.detail(conn, (parse_qs(url.query).get('action') or [''])[0], self.user)
+                    elif url.path == '/api/workspace/writeback':
+                        with runs_lock:
+                            body = writeback.save(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/preview':
+                        body = writeback.preview(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/test':
+                        body = writeback.test_send(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/resend':
+                        body = writeback.resend(conn, payload, who, self.user)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except TypeRefused as exc:
+                self.reply(exc.status, {'error': str(exc), **(exc.detail or {})})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if method == 'POST' and url.path in ('/api/workspace/writeback/test', '/api/workspace/writeback/resend'):
+                writeback.wake(output_dir / 'workspace.sqlite')
             self.reply(200, body)
 
         def pipelines_get(self):
@@ -1945,6 +1989,34 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def board_draft_post(self):
+            """POST /api/workspace/dashboards/draft {sentence}: a board drafted by the model and checked by code, nothing saved (board_drafter). The model is asked
+            without the lock: the draft only reads."""
+            try:
+                payload = self.read_json(USE_BODY)
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if payload is None:
+                return
+            if gateway is None:
+                self.reply(503, {'error': no_key()})
+                return
+            try:
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    ask_budget.take(conn, self.user)   # one draft is one ask of the person's hourly allowance, however many calls it makes
+                    body = board_drafter.draft(conn, gateway, self.user, payload)
+                finally:
+                    conn.close()
+            except ask_budget.AskBudgetSpent as exc:
+                self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                return
+            except board_drafter.BoardDraftRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def needed_route(self, method: str):
             """GET /api/workspace/needed: the team's questions we need, their expectations and the last run's results. POST /needed {question, expect?, note?},
             /needed/update, /needed/delete, /needed/confirm {id, version}, /needed/run {repeats?} (see needed_questions.py). A run is answered as it starts and asks
@@ -2177,6 +2249,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == '/api/workspace/needed':
                 self.needed_route('GET')
+                return
+            if urlsplit(self.path).path == '/api/workspace/writeback':
+                self.writeback_route('GET')
                 return
             if self.path.split('?')[0] == '/api/workspace/actions' or self.path.startswith('/api/workspace/actions/'):
                 self.actions_get()
@@ -2416,6 +2491,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def post_route(self):
             if not gate.admit(self, 'POST') or gate.handle(self, 'POST'):
                 return
+            if self.path == '/api/workspace/dashboards/draft':   # under the use layer's prefix, but it asks the model
+                self.board_draft_post()
+                return
             if use_layer.owns(self.path):
                 self.use_route('POST')
                 return
@@ -2458,6 +2536,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/pipelines' or self.path.startswith('/api/workspace/pipelines/'):
                 self.pipelines_post()
+                return
+            if urlsplit(self.path).path in ('/api/workspace/writeback', '/api/workspace/writeback/preview', '/api/workspace/writeback/test', '/api/workspace/writeback/resend'):
+                self.writeback_route('POST')
                 return
             if self.path == '/api/workspace/actions' or self.path.startswith('/api/workspace/actions/'):
                 self.actions_post()
@@ -3621,6 +3702,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             startup.close()
     server = _WorkspaceHTTPServer(('127.0.0.1', port), Handler)
     server.settled = threading.Event()   # set once the start-up judgement of value rules is done
+    server.writeback = writeback.Sender(output_dir / 'workspace.sqlite').start()   # sends approved write-backs, outside every request and lock
+    close_server = server.server_close
+
+    def server_close():
+        close_server()
+        server.writeback.stop()
+    server.server_close = server_close
 
     def settle_at_start():
         """A confirmed type whose value rules are not known to hold on its data (an older version confirmed it, or took an upload) is judged once the port is

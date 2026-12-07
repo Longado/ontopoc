@@ -6,6 +6,7 @@ import { Select } from "./Select.jsx";
 import { State } from "./TypesPage.jsx";
 import { confirmersText, joinList, logText, stateLine } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
+import { WritebackPanel } from "./WritebackPanel.jsx";
 import { Drawer } from "./ui/Drawer.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { Icon } from "./ui/Icon.jsx";
@@ -290,6 +291,7 @@ function ActionDrawer({ action, detail, type, options, mayBuild, onChanged, onRu
       {action.state === "rejected" && <div className="reason sent-back"><strong>{sentBackLine(action)}</strong></div>}
       {action.state === "needs_look" && action.reason && <div className="reason"><strong>{t("types.page.whyLook")}</strong><p>{action.reason}</p></div>}
       {action.submitters?.length > 0 && <p className="muted small">{t("actions.drawer.submitters", { names: joinList(action.submitters.map((p) => p.name)) })}</p>}
+      <WritebackPanel action={action} type={type} mayBuild={mayBuild} onChanged={onChanged} />
       {error && <p className="error">{error}</p>}
       {detail ? <Records name={action.id} type={type} options={options} mayBuild={mayBuild} detail={detail} onChanged={onChanged} /> : <p className="muted">{t("common.loading")}</p>}
     </Drawer>
