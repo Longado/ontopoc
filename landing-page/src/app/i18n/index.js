@@ -69,6 +69,8 @@ import zhObjects from "./zh/objects.js"; // areas
 import zhRelations from "./zh/relations.js"; // areas
 import zhReview from "./zh/review.js"; // areas
 import zhTypes from "./zh/types.js"; // areas
+import enProfiles from "./en/profiles.js"; // areas
+import zhProfiles from "./zh/profiles.js"; // areas
 
 /** The dictionaries: AREAS[locale][area] is a flat { key: text } object. */
 export const AREAS = {
@@ -76,8 +78,8 @@ export const AREAS = {
   zh: { account: zhAccount, actions: zhActions, auth: zhAuth, common: zhCommon, data: zhData, home: zhHome, lineage: zhLineage, nav: zhNav, objects: zhObjects, pipeline: zhPipeline, relations: zhRelations, review: zhReview, settings: zhSettings, shell: zhShell, sources: zhSources, status: zhStatus, steps: zhSteps, types: zhTypes, ui: zhUi, users: zhUsers }, // areas
 };
 
-Object.assign(AREAS.en, { agents: enAgents, ask: enAsk, boards: enBoards, cases: enCases, questions: enQuestions, documents: enDocuments, needed: enNeeded, notices: enNotices }); // areas (T3)
-Object.assign(AREAS.zh, { agents: zhAgents, ask: zhAsk, boards: zhBoards, cases: zhCases, questions: zhQuestions, documents: zhDocuments, needed: zhNeeded, notices: zhNotices }); // areas (T3)
+Object.assign(AREAS.en, { agents: enAgents, ask: enAsk, boards: enBoards, cases: enCases, questions: enQuestions, documents: enDocuments, needed: enNeeded, notices: enNotices, profiles: enProfiles }); // areas (T3)
+Object.assign(AREAS.zh, { agents: zhAgents, ask: zhAsk, boards: zhBoards, cases: zhCases, questions: zhQuestions, documents: zhDocuments, needed: zhNeeded, notices: zhNotices, profiles: zhProfiles }); // areas (T3)
 
 export const LOCALES = ["en", "zh"];
 const STORAGE_KEY = "ontopoc.locale";

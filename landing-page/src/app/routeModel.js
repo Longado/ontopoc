@@ -68,6 +68,7 @@ export function parseRoute(hash) {
     return { page: "notfound" };
   }
   if (parts[0] === "agents" && parts.length === 1) return { page: "agents" };
+  if (parts[0] === "profiles" && parts.length === 1) return { page: "profiles" };   // the team's agents (agent_profiles.py)
   if (parts[0] === "boards") {
     if (parts.length === 1) return { page: "boards" };
     if (parts.length === 2 && parts[1] === "new") return { page: "boardnew" };   // a board's address is its number, so this one is never a board
@@ -105,7 +106,7 @@ export const afterSignIn = (hash, ended) => (ended && hash && hash !== "#/" ? ha
 export function hrefFor(route) {
   if (route.page === "home") return "#/home";
   if (route.page === "qa") return route.id ? `#/qa/${route.id}` : route.ask ? `#/qa?ask=${encodeURIComponent(route.ask)}` : "#/qa";
-  if (route.page === "tasks" || route.page === "notices" || route.page === "needed" || route.page === "cases" || route.page === "questions" || route.page === "account" || route.page === "users" || route.page === "settings" || route.page === "sources" || route.page === "schedules") return `#/${route.page}`;
+  if (route.page === "tasks" || route.page === "notices" || route.page === "needed" || route.page === "profiles" || route.page === "cases" || route.page === "questions" || route.page === "account" || route.page === "users" || route.page === "settings" || route.page === "sources" || route.page === "schedules") return `#/${route.page}`;
   if (route.page === "source") return `#/sources/${encodeURIComponent(route.name)}`;
   if (route.page === "documents") return "#/documents";
   if (route.page === "document") return `#/documents/${encodeURIComponent(route.id)}`;
@@ -146,8 +147,8 @@ export function hrefFor(route) {
 export const PLANNED = {
 };
 
-const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", boards: "#/boards", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
-const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
+const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", boards: "#/boards", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
+const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents", "profiles"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
 const ONLY_WITH = { notices: "notices" };
 const UNLIMITED = ["needed", "cases"];   // worked out over every row and every type: not offered to a builder a type list, column rule or row rule limits (the service refuses them and says why)   // shown only when the person has one: 消息 once a notice has arrived (the top bar's bell and the address always reach it)
 // label (and a group's label and hint) are getters: the words are read when drawn, in the language chosen then
@@ -162,7 +163,7 @@ export const NAV = [
   { key: "main", items: [item("home", "home"), item("qa", "chat"), item("boards", "board"), item("notices", "bell")] },
   group("objects", "cube", { items: [item("confirm", "check"), item("needed", "check-circle"), item("cases", "check"), item("questions", "check-circle"), item("types", "cube"), item("relations", "link"), item("lineage", "lineage")] }),
   group("data", "database", { items: [item("datasets", "table"), item("documents", "tasks"), item("sources", "plug"), item("pipelines", "pipeline"), item("schedules", "clock")] }),
-  group("apps", "apps", { items: [item("agents", "bot")] }),
+  group("apps", "apps", { items: [item("profiles", "bot"), item("agents", "plug")] }),
 ];
 
 /** What only an admin sees. */
@@ -198,6 +199,7 @@ export const PAGES = {
   cases: { nav: "cases", role: "builder" },
   questions: { nav: "questions", role: "builder" },   // ruling is a builder's; the service shows each only the questions on items they may see   // the case check reads every type and every row: the service refuses viewers and builders a rule limits
   agents: { nav: "agents", role: "builder" },
+  profiles: { nav: "profiles", role: "builder" },   // proposing, confirming and the test chat are a builder's; a viewer picks a confirmed agent in the assistant
   boards: { nav: "boards" }, board: { nav: "boards" }, boardnew: { nav: "boards", role: "builder" }, boardedit: { nav: "boards", role: "builder" },
   lineage: { nav: "lineage" },
   settings: { nav: "settings", role: "admin" }, users: { nav: "users", role: "admin" }, permissions: { nav: "permissions", role: "admin" },

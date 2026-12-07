@@ -1,0 +1,86 @@
+// Agent profiles (agent_profiles.py): a team's configured agent, as the Agents page edits it and the assistant picks it. The service checks every field, the
+// scope against what the person may see, and who may confirm or try one; this only shapes the form and says what the service said.
+import { t } from "./i18n/index.js";
+
+export const SCOPE_KEYS = ["types", "relations", "views", "measures"];
+export const SKILLS = ["ask_steps", "documents"];
+
+/** A new profile's form: one skill (ask in steps), the asker's language, normal length. */
+export const emptyForm = () => ({
+  english_name: "", name: "", instructions: "",
+  scope: { types: [], relations: [], views: [], measures: [] },
+  style: { language: "", brevity: "normal", units: "" },
+  skills: ["ask_steps"],
+});
+
+/** The form of a profile as the service showed it (its scope as this person may see it). */
+export const formOf = (profile) => ({
+  english_name: profile.id, name: profile.name, instructions: profile.instructions,
+  scope: Object.fromEntries(SCOPE_KEYS.map((k) => [k, (profile.scope?.[k] ?? []).map((i) => i.id)])),
+  style: { language: profile.style?.language ?? "", brevity: profile.style?.brevity ?? "normal", units: profile.style?.units ?? "" },
+  skills: [...(profile.skills ?? [])],
+});
+
+/** A list with `id` added, or taken out when it is there. */
+export const toggled = (list, id) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+
+/** What the scope can offer now: relations whose two ends are ticked, views of a ticked type, measures whose types and relations are all ticked. */
+export function offered(choices, scope) {
+  const types = new Set(scope.types);
+  const relations = (choices?.relations ?? []).filter((r) => types.has(r.from) && types.has(r.to));
+  const walked = new Set(scope.relations.filter((r) => relations.some((x) => x.id === r)));
+  return {
+    types: choices?.types ?? [],
+    relations,
+    views: (choices?.views ?? []).filter((v) => types.has(v.type)),
+    measures: (choices?.measures ?? []).filter((m) => (m.types ?? [m.type]).every((x) => types.has(x)) && (m.path ?? []).every((r) => walked.has(r))),
+  };
+}
+
+/** The scope with what can no longer be offered taken out (a relation whose end was unticked, the views and measures that stood on it). */
+export function pruned(choices, scope) {
+  let now = scope;
+  for (let i = 0; i < 2; i += 1) {   // a relation taken out can take a measure with it
+    const can = offered(choices, now);
+    now = { ...now, ...Object.fromEntries(["relations", "views", "measures"].map((k) => [k, now[k].filter((id) => can[k].some((x) => x.id === id))])) };
+  }
+  return now;
+}
+
+/** The body of a new profile. */
+export const profilePayload = (form) => ({
+  english_name: form.english_name.trim(), name: form.name.trim(), instructions: form.instructions,
+  scope: form.scope, style: { ...form.style, units: form.style.units.trim() }, skills: SKILLS.filter((s) => form.skills.includes(s)),
+});
+
+/** The body of an edit: what the form says now, against the version that was read. The English name does not change. */
+export const editPayload = (profile, form) => {
+  const { english_name: _, ...rest } = profilePayload(form);
+  return { id: profile.id, version: profile.version, ...rest };
+};
+
+/** Characters left of the instructions (the service refuses more). */
+export const charsLeft = (text, most) => most - String(text ?? "").replace(/\r\n/g, "\n").trim().length;
+
+/** A profile's state, in words. */
+export const stateText = (profile) => t(`profiles.state.${profile.state === "confirmed" ? "confirmed" : "waiting"}`);
+
+/** Who put it forward, and who confirmed it when it is confirmed. */
+export const byLine = (profile) => [profile.proposed_by && t("profiles.proposedBy", { name: profile.proposed_by }), profile.confirmed_by && t("profiles.confirmedBy", { name: profile.confirmed_by })]
+  .filter(Boolean).join(" · ");
+
+/** The profiles the assistant's picker offers: the confirmed ones. */
+export const pickable = (listing) => (listing?.profiles ?? []).filter((p) => p.state === "confirmed");
+
+/** The body of a question in a profile's test chat. */
+export const testPayload = (question, profile) => ({ question, profile: profile.id, test: true });
+
+/** The line an answer through a profile carries in its trace: which agent, which version, and whether it was a test of one not confirmed. "" without one. */
+export function profileLine(said) {
+  if (!said?.id) return "";
+  const line = t("profiles.answer.line", { name: said.name || said.id, version: said.version });
+  return said.test ? `${line} · ${t("profiles.answer.test")}` : line;
+}
+
+/** A skill, in words. */
+export const skillText = (skill) => t(`profiles.skill.${skill}`);

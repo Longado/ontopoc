@@ -265,7 +265,11 @@ export function conversationId(storage, user) {
   return newConversation(storage, user);
 }
 /** What an Ask sends: one query as before, or a plan in steps with the conversation it belongs to. */
-export const askPayload = (question, { steps = false, conversation } = {}) => (steps ? { question, writes: "steps", conversation } : { question });
+export const askPayload = (question, { steps = false, conversation, profile } = {}) => ({
+  question,
+  ...(profile ? { profile } : {}),   // a confirmed agent (agent_profiles.py): with steps off, its own skills say how it answers
+  ...(steps ? { writes: "steps", conversation } : {}),
+});
 
 /** The steps of an answer in steps, as the page lists them: each step's query and count, failed and unrun ones too, who confirmed what it stood on, and
  * `source` on the step a number of the answer comes from. [] for an answer of one query. */

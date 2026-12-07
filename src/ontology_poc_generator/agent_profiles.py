@@ -317,12 +317,24 @@ def view(conn, user: dict | None, row: dict) -> dict:
     return out
 
 
+def choices(conn, user: dict | None) -> dict:
+    """What a builder may put in a profile's scope: the confirmed types, relations, views and measures of their own scope (workspace_questions.scope)."""
+    sc = scope(conn, user)
+    return {'types': [{'id': k, 'name': v['content']['name']} for k, v in sc['types'].items()],
+            'relations': [{'id': k, 'name': v['content']['name'], 'from': v['content']['from'], 'to': v['content']['to']} for k, v in sc['relations'].items()],
+            'views': [{'id': k, 'name': k, 'type': v['content']['type']} for k, v in sc['views'].items()],
+            'measures': [{'id': f'{v["content"]["type"]}:{v["content"]["english_name"]}', 'name': v['content']['name'], 'type': v['content']['type'],
+                          'types': v['content']['types'], 'path': v['content']['path']} for v in sc['derived'].values()]}
+
+
 def listing(conn, user: dict | None) -> dict:
-    """GET /api/workspace/profiles: the profiles this person may see, by English name, with the limits a profile is written within."""
+    """GET /api/workspace/profiles: the profiles this person may see, by English name, with the limits a profile is written within; for a builder also what
+    they may put in a scope (choices)."""
     rows = [element_row(conn, e) for (e,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ? ORDER BY element_id',
                                                            (len(PROFILE_PREFIX), PROFILE_PREFIX)).fetchall()]
     return {'profiles': [view(conn, user, r) for r in rows if visible(r, user)],
-            'limits': {'instructions': MAX_INSTRUCTIONS, 'name': MAX_NAME, 'units': MAX_UNITS, 'skills': list(SKILLS), 'languages': list(LANGUAGES), 'brevity': list(BREVITY)}}
+            'limits': {'instructions': MAX_INSTRUCTIONS, 'name': MAX_NAME, 'units': MAX_UNITS, 'skills': list(SKILLS), 'languages': list(LANGUAGES), 'brevity': list(BREVITY)},
+            **({'choices': choices(conn, user)} if _builder(user) else {})}
 
 
 def read(conn, user: dict | None, given) -> dict:

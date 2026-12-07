@@ -24,6 +24,7 @@ export default {
   "group.apps": "Agents",
   "group.apps.hint": "AI tools answer only from confirmed definitions and refuse the rest",
   "agents": "AI tool access",
+  "profiles": "Team agents",
   "group.settings": "Settings",
   "group.settings.hint": "Who can sign in and what they can see",
   "settings": "Workspace",

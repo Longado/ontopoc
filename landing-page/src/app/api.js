@@ -281,6 +281,12 @@ export const updateNeeded = (item, fields) => send("/api/workspace/needed/update
 export const deleteNeeded = (item) => send("/api/workspace/needed/delete", { id: item.id, version: item.version });
 export const confirmNeeded = (item) => send("/api/workspace/needed/confirm", { id: item.id, version: item.version });
 export const runNeeded = (repeats) => send("/api/workspace/needed/run", { repeats });
+
+// agent profiles (agent_profiles.py): the team's agents, put forward by one person and confirmed by another; asked through with askQuestion({profile, test})
+export const getProfiles = () => request("/api/workspace/profiles");
+export const proposeProfile = (fields) => send("/api/workspace/profiles", fields);   // profileModel.profilePayload
+export const updateProfile = (fields) => send("/api/workspace/profiles/update", fields);   // profileModel.editPayload
+export const confirmProfile = (profile) => send("/api/workspace/profiles/confirm", { id: profile.id, version: profile.version });
 // case check (case_check.py): the last run, and a new run of a case set against a document's rule items
 export const getCaseCheck = (document) => request(`/api/workspace/case-check${document ? `?document=${encodeURIComponent(document)}` : ""}`);
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
