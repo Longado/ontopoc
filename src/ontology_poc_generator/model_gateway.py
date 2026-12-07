@@ -43,9 +43,14 @@ class OpenAICompatibleGateway:
         return self._model
 
     @property
+    def provider(self) -> str | None:
+        """Who serves the endpoint, where a caller's limits differ by it ("openrouter", "deepseek"); None for any other."""
+        return PROVIDER_HOSTS.get(urlsplit(self._api_base).hostname or "")
+
+    @property
     def takes_reasoning(self) -> bool:
         """Whether this endpoint is told how much the model may think: OpenRouter's `reasoning` field."""
-        return urlsplit(self._api_base).hostname in OPENROUTER_HOSTS
+        return self.provider == "openrouter"
 
     def complete_json(
         self,
@@ -122,7 +127,7 @@ class OpenAICompatibleGateway:
 
 
 RAW_KEPT = 20000   # characters of a failed reply's body kept with the failure
-OPENROUTER_HOSTS = ("openrouter.ai",)
+PROVIDER_HOSTS = {"openrouter.ai": "openrouter", "api.deepseek.com": "deepseek"}
 
 
 def _invalid(payload: object, finish_reason: str | None) -> str:

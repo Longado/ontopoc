@@ -41,9 +41,11 @@ PROMPT_VERSION = 'rule_drafter.v1'
 MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action)
 CLAUSES_PER_CALL = 10   # at most; the clauses of one action are spread evenly over the calls they need, so no reply is larger than it must be
 MODEL_SECONDS = 180
-MAX_OUTPUT_TOKENS = 16000   # each call's limit on the reply's length, the model's thinking included: room for REASONING and the answer. A reply cut
-                            # off keeps its complete items and names the clauses it did not reach (not_returned)
-REASONING = {'max_tokens': 3000}   # a cap on the thinking (OpenRouter's reasoning field): in the second real-model run one call thought for all 8192 tokens
+OUTPUT_LIMITS = {   # each call's limits by the provider the gateway names (model_gateway.PROVIDER_HOSTS): max_tokens counts the thinking too
+    'openrouter': {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}},   # the thinking capped (in the second real-model run one call thought for all 8192)
+    'deepseek': {'max_tokens': 8192},   # DeepSeek's own API: its older models refuse more than 8192, and it takes no thinking cap
+}
+DEFAULT_LIMITS = {'max_tokens': 8192}   # any other endpoint. A reply cut off at its limit keeps its complete items and names the clauses it did not reach
 MAX_TERMS = 500   # vocabulary terms sent in one call
 ITEM_FIELDS = ('clause', 'quote', 'kind', 'start', 'when', 'then', 'links', 'no_form')
 IGNORED_FIELDS = ('basis',)   # a model's note on why: not kept, not shown
@@ -298,7 +300,7 @@ class _Action:
             return
         extra = sorted(set(given) - set(ITEM_FIELDS) - set(IGNORED_FIELDS))
         if extra:
-            self.refused(label, tr(f'规则条目没有这些字段：{"、".join(map(str, extra))}', f'A rule item has no field {", ".join(map(str, extra))}'))
+            self.refused(label, tr(f'规则条目没有这些字段：{rule_items.shown("、".join(map(str, extra)))}', f'A rule item has no field {rule_items.shown(", ".join(map(str, extra)))}'))
             return
         quote = given.get('quote')
         passage = _passage_of(clause, self.passages, quote) if isinstance(quote, str) and quote.strip() else None
@@ -309,7 +311,7 @@ class _Action:
         item = _resolved(given, clause['text'], self.ids)
         free = _free_value_unquoted(item, self.vocabulary, clause['text'])
         if free is not None:
-            self.refused(label, tr(f'“{free}”不在词表列出的取值里，也不是 {label} 原文里的字', f'"{free}" is not a value the vocabulary lists, nor words of {label}'))
+            self.refused(label, tr(f'“{rule_items.shown(free)}”不在词表列出的取值里，也不是 {label} 原文里的字', f'"{rule_items.shown(free)}" is not a value the vocabulary lists, nor words of {label}'))
             return
         payload = {'document': self.doc['element_id'], 'passage': passage, 'quote': quote, 'vocabulary': self.vocabulary_name, 'states': self.states_ref}
         if item.get('no_form'):
@@ -370,6 +372,11 @@ class _Action:
 
 # --- the action ------------------------------------------------------------------------------------------------------------------------------------------
 
+def limits_for(gateway) -> dict:
+    """The limits of each call (max_tokens, and reasoning where the provider takes it) for the provider `gateway` names; DEFAULT_LIMITS when it names none."""
+    return OUTPUT_LIMITS.get(getattr(gateway, 'provider', None), DEFAULT_LIMITS)
+
+
 def _spread(clauses: list) -> list[list]:
     """The clauses in as few calls as CLAUSES_PER_CALL allows, spread evenly: 27 clauses go as 9, 9 and 9, not 10, 10 and 7."""
     calls = max(1, -(-len(clauses) // CLAUSES_PER_CALL))
@@ -397,6 +404,7 @@ def _items_before_cut(text: str | None) -> list | None:
             at += 1
         try:
             item, at = decoder.raw_decode(text, at)
+            json.dumps(item, ensure_ascii=False).encode('utf-8')   # a lone surrogate: the cut is taken before this item
         except ValueError:
             return items
         items.append(item)
@@ -433,19 +441,22 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         raise DraftRefused(str(exc), exc.status)
     if states_ref:
         _type_checked(conn, user, states_ref['type'], ('状态表', 'state map'))
+        if states_ref['column'] in hidden_values(conn, type_id(states_ref['type'])):   # the state names are that column's meanings
+            _refuse(f'状态表“{states_ref["type"]}”的 {states_ref["column"]} 一列标了不发送给模型：状态名不能发出去，不能起草',
+                    f'The column {states_ref["column"]} of the state map "{states_ref["type"]}" is marked not to be sent to the model: its state names cannot go out, so nothing can be drafted', 409)
     unsent = hidden_values(conn, type_id(vocabulary_name))
     if 'term' in unsent:
         _refuse(f'词表“{vocabulary_name}”的 term 一列标了不发送给模型：不能起草', f'The term column of the vocabulary "{vocabulary_name}" is marked not to be sent to the model, so nothing can be drafted', 409)
     dataset = current_dataset(conn, _content(vocab_row)['dataset'])
     base = {'catalogue': catalogue(), 'vocabulary': vocabulary_sent(dataset_records(conn, dataset) if dataset else [], unsent), 'states': states_sent(_content(states_row)['values'] if states_row else None)}
-    calls, replies, failed, model, settings = Calls(), [], [], None, None
+    calls, replies, failed, model, settings, limits = Calls(), [], [], None, None, limits_for(gateway)
     for n, batch in enumerate(batches):
         if failed and failed[-1].get('stop'):
             failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('没有问：模型账户余额不足', 'Not asked: the model account is empty')})
             continue
         calls.spend()
         judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, {**base, 'clauses': [{'id': c['label'], 'text': c['text']} for c in batch]},
-                              MODEL_SECONDS, MAX_OUTPUT_TOKENS, REASONING)
+                              MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'))
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
@@ -463,23 +474,29 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     if not replies:
         raise DraftRefused(failed[0]['reason'] if failed else tr('没有起草任何条款', 'No clause was drafted'), 502)
     with lock or nullcontext():
-        action = _Action(conn, user, who, element_row(conn, doc['element_id']), vocabulary_name, states_ref, model)
-        empty, not_returned = [], []
-        for batch, items, served, was_cut, went_with in replies:
-            action.mark['model'] = served or model
-            action.mark['settings'] = went_with
-            by_label = {c['label']: c for c in batch}
-            wrote = set()
-            for c in batch:   # in the order of the clauses: a later clause may refer to an earlier one
+        conn.execute('BEGIN IMMEDIATE')   # the action's writes are kept or taken back together: a failure part-way leaves no half to make twins of on a re-press
+        try:
+            action = _Action(conn, user, who, element_row(conn, doc['element_id']), vocabulary_name, states_ref, model)
+            empty, not_returned = [], []
+            for batch, items, served, was_cut, went_with in replies:
+                action.mark['model'] = served or model
+                action.mark['settings'] = went_with
+                by_label = {c['label']: c for c in batch}
+                wrote = set()
+                for c in batch:   # in the order of the clauses: a later clause may refer to an earlier one
+                    for given in items:
+                        if isinstance(given, dict) and isinstance(given.get('clause'), str) and given['clause'] == c['label']:
+                            action.one(c, given)
+                            wrote.add(c['label'])
                 for given in items:
-                    if isinstance(given, dict) and isinstance(given.get('clause'), str) and given['clause'] == c['label']:
-                        action.one(c, given)
-                        wrote.add(c['label'])
-            for given in items:
-                if not (isinstance(given, dict) and isinstance(given.get('clause'), str) and given['clause'] in by_label):
-                    named = given.get('clause') if isinstance(given, dict) else None
-                    action.refused(named if isinstance(named, str) and _LABEL.fullmatch(named) else '?', tr('这一项没有写明问到的条款', 'This item does not name a clause that was asked about'))
-            (not_returned if was_cut else empty).extend(c['label'] for c in batch if c['label'] not in wrote)   # cut off: not "nothing to write"
+                    if not (isinstance(given, dict) and isinstance(given.get('clause'), str) and given['clause'] in by_label):
+                        named = given.get('clause') if isinstance(given, dict) else None
+                        action.refused(named if isinstance(named, str) and _LABEL.fullmatch(named) else '?', tr('这一项没有写明问到的条款', 'This item does not name a clause that was asked about'))
+                (not_returned if was_cut else empty).extend(c['label'] for c in batch if c['label'] not in wrote)   # cut off: not "nothing to write"
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
     out = action.out
     return {'document': doc['element_id'], 'model': model, 'prompt_version': PROMPT_VERSION, 'calls': calls.made, 'max_calls': MAX_CALLS,
             'drafted': [{k: v for k, v in d.items() if k != 'clause_asked'} for d in out['drafted']], 'covered': out['covered'], 'dropped': out['dropped'],

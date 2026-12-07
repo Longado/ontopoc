@@ -95,6 +95,17 @@ def _refuse(zh: str, en: str, status: int = 400):
     raise RuleItemRefused(tr(zh, en), status)
 
 
+ECHO_KEPT = 300   # characters of a given value a refusal repeats
+
+
+def shown(value) -> str:
+    """A given value as a refusal repeats it: at most ECHO_KEPT characters, then how many more there were."""
+    text = str(value)
+    if len(text) <= ECHO_KEPT:
+        return text
+    return text[:ECHO_KEPT] + tr(f'…（另有 {len(text) - ECHO_KEPT} 字）', f'…({len(text) - ECHO_KEPT} more)')
+
+
 def _fold(text: str) -> str:
     return unicodedata.normalize('NFKC', text).casefold().strip()
 
@@ -218,9 +229,9 @@ class _Check:
         given = set(node) - {'form'}
         missing, extra = sorted(required - given), sorted(given - required - optional)
         if missing:
-            _refuse(f'{where}（{form}）少了 {"、".join(missing)}', f'{where} ({form}) is missing {", ".join(missing)}')
+            _refuse(f'{where}（{form}）少了 {"、".join(missing)}', f'{where} ({form}) is missing {", ".join(missing)}')   # the catalogue's own names
         if extra:
-            _refuse(f'{where}（{form}）没有 {"、".join(extra)} 这些字段', f'{where} ({form}) has no field {", ".join(extra)}')
+            _refuse(f'{where}（{form}）没有 {shown("、".join(map(str, extra)))} 这些字段', f'{where} ({form}) has no field {shown(", ".join(map(str, extra)))}')
 
     def term(self, name, where: str) -> str:
         if not isinstance(name, str) or not name.strip() or len(name) > MAX_TERM:
@@ -253,12 +264,13 @@ class _Check:
             _refuse(f'{where}：“{given}”不在“{term}”的范围 {info["range"][0]:g}..{info["range"][1]:g} 里', f'{where}: "{given}" is outside the range of "{term}" ({info["range"][0]:g}..{info["range"][1]:g})')
         return given
 
-    def values(self, term: str, given, where: str, least: int) -> list[str]:
+    def values(self, term: str, given, where: str, least: int, field: str = 'one_of') -> list[str]:
+        """The values of the list field `field` (one_of of a value set or a scope, of of a first cause)."""
         if not isinstance(given, list) or not least <= len(given) <= MAX_VALUES:
-            _refuse(f'{where}：one_of 要写 {least} 到 {MAX_VALUES} 个取值', f'{where}: one_of needs {least} to {MAX_VALUES} values')
+            _refuse(f'{where}：{field} 要写 {least} 到 {MAX_VALUES} 个取值', f'{where}: {field} needs {least} to {MAX_VALUES} values')
         out = [self.value(term, v, where) for v in given]
         if len(set(out)) != len(out):
-            _refuse(f'{where}：one_of 里有重复的取值', f'{where}: one_of repeats a value')
+            _refuse(f'{where}：{field} 里有重复的取值', f'{where}: {field} repeats a value')
         return out
 
     def state(self, name, where: str) -> str:
@@ -267,14 +279,14 @@ class _Check:
         if not isinstance(name, str) or _fold(name) not in self.states['names']:
             close = difflib.get_close_matches(name if isinstance(name, str) else '', sorted(self.states['codes']), n=3, cutoff=0.6)
             hint = tr(f'；最接近的是 {"、".join(close)}', f'; the closest are {", ".join(close)}') if close else ''
-            _refuse(f'{where}：“{name}”不是状态表里的状态{hint}', f'{where}: "{name}" is not a state of the state map{hint}')
+            _refuse(f'{where}：“{shown(name)}”不是状态表里的状态{hint}', f'{where}: "{shown(name)}" is not a state of the state map{hint}')
         return self.states['names'][_fold(name)]
 
     def time(self, given, where: str) -> dict:
         if not (isinstance(given, dict) and set(given) == {'value', 'unit'} and _number(given['value']) and given['value'] > 0):
             _refuse(f'{where}：时间写成 {{value, unit}}，value 大于 0', f'{where}: a time is written as {{value, unit}}, value above 0')
         if not isinstance(given['unit'], str) or given['unit'] not in TIME_UNITS:
-            _refuse(f'{where}：时间单位“{given["unit"]}”不认识（{"、".join(TIME_UNITS)}）', f'{where}: the time unit "{given["unit"]}" is not known ({", ".join(TIME_UNITS)})')
+            _refuse(f'{where}：时间单位“{shown(given["unit"])}”不认识（{"、".join(TIME_UNITS)}）', f'{where}: the time unit "{shown(given["unit"])}" is not known ({", ".join(TIME_UNITS)})')
         return {'value': given['value'], 'unit': given['unit']}
 
     def ranged(self, name, where: str) -> str:
@@ -286,7 +298,7 @@ class _Check:
     def item(self, given) -> str:
         found = resolve_id(given)
         if found is None or found not in self.targets:
-            _refuse(f'没有“{given}”这条规则条目', f'There is no rule item "{given}"')
+            _refuse(f'没有“{shown(given)}”这条规则条目', f'There is no rule item "{shown(given)}"')
         if found == self.self_id:
             _refuse('一条规则条目不能指向自己', 'A rule item cannot point to itself')
         return found
@@ -320,7 +332,7 @@ class _Check:
             _refuse(f'{where}：每个条件要写明形式（form）', f'{where}: each condition names its form')
         form = node['form']
         if form in RESULT_FORMS:
-            _refuse(f'{where}：“{form}”是结果的形式，不是条件', f'{where}: "{form}" is a form of result, not of condition')
+            _refuse(f'{where}：“{shown(form)}”是结果的形式，不是条件', f'{where}: "{shown(form)}" is a form of result, not of condition')
         self.fields(node, form, where)
         out = {'form': form}
         if form == 'value':
@@ -349,11 +361,11 @@ class _Check:
                 _refuse(f'{where}：op 只能是 {"、".join(OPS)}', f'{where}: op is one of {", ".join(OPS)}')
             low, high = self.vocabulary[term]['range']
             if not _number(node['value']) or not low <= node['value'] <= high:
-                _refuse(f'{where}：阈值 {node["value"]} 不在“{term}”的范围 {low:g}..{high:g} 里，或不是数', f'{where}: the threshold {node["value"]} is not a number in the range of "{term}" ({low:g}..{high:g})')
+                _refuse(f'{where}：阈值 {shown(node["value"])} 不在“{term}”的范围 {low:g}..{high:g} 里，或不是数', f'{where}: the threshold {shown(node["value"])} is not a number in the range of "{term}" ({low:g}..{high:g})')
             out.update(term=term, op=node['op'], value=node['value'])
             if 'unit' in node:
                 if node['unit'] != self.vocabulary[term]['unit']:
-                    _refuse(f'{where}：单位“{node["unit"]}”不是“{term}”的单位', f'{where}: the unit "{node["unit"]}" is not the unit of "{term}"')
+                    _refuse(f'{where}：单位“{shown(node["unit"])}”不是“{term}”的单位', f'{where}: the unit "{shown(node["unit"])}" is not the unit of "{term}"')
                 out['unit'] = node['unit']
         elif form == 'relation':
             left, right = self.ranged(node['left'], where), self.ranged(node['right'], where)
@@ -418,7 +430,7 @@ class _Check:
             _refuse(f'{where}：每个结果要写明形式（form）', f'{where}: each result names its form')
         form = node['form']
         if form in CONDITION_FORMS:
-            _refuse(f'{where}：“{form}”是条件的形式，不是结果', f'{where}: "{form}" is a form of condition, not of result')
+            _refuse(f'{where}：“{shown(form)}”是条件的形式，不是结果', f'{where}: "{shown(form)}" is a form of condition, not of result')
         self.fields(node, form, where)
         out = {'form': form}
         if form in ('set', 'set_when', 'hold_until'):
@@ -432,7 +444,7 @@ class _Check:
             out['state'] = self.state(node['state'], where)
         elif form == 'first_cause':
             term = self.output(node['term'], where)
-            out.update(term=term, of=self.values(term, node['of'], where, 2))
+            out.update(term=term, of=self.values(term, node['of'], where, 2, 'of'))
             if 'until' in node:
                 out['until'] = self.guard(node['until'], where)
         elif form == 'forbidden':
@@ -447,8 +459,8 @@ class _Check:
 
     def link(self, node, where: str) -> dict:
         if not isinstance(node, dict) or node.get('kind') not in LINK_KINDS:
-            _refuse(f'{where}：链接的种类只能是 {"、".join(LINK_KINDS)}（写的是“{node.get("kind") if isinstance(node, dict) else node}”）',
-                    f'{where}: a link is of kind {", ".join(LINK_KINDS)} (given "{node.get("kind") if isinstance(node, dict) else node}")')
+            _refuse(f'{where}：链接的种类只能是 {"、".join(LINK_KINDS)}（写的是“{shown(node.get("kind") if isinstance(node, dict) else node)}”）',
+                    f'{where}: a link is of kind {", ".join(LINK_KINDS)} (given "{shown(node.get("kind") if isinstance(node, dict) else node)}")')
         allowed = {'kind', 'to', 'state'} if node['kind'] == 'uses' else {'kind', 'to'}
         if set(node) != allowed:
             _refuse(f'{where}：“uses”链接写 to 和它用来到达的状态（state）；“verifies”链接只写 to',

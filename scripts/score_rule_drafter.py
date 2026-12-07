@@ -15,7 +15,8 @@ For a missing item, `close` says whether an extra one on the clause at least has
 The sample is invented and small (27 clauses, written by the team): a score here says how the drafter does on this one fixture, nothing about real documents.
 
 Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; --model or EIP_MODEL_NAME names another
-on the same endpoint; temperature 0; each call at most 16000 tokens, its thinking capped at 3000 where the endpoint is OpenRouter):
+on the same endpoint; temperature 0; each call's limits by provider, rule_drafter.OUTPUT_LIMITS: OpenRouter 16000 with the thinking capped at
+3000, DeepSeek direct 8192):
 
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --out /tmp/rule-drafter-score'
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --model anthropic/claude-sonnet-5.5 --out /tmp/rule-drafter-sonnet'
@@ -82,6 +83,10 @@ class Kept:
     @property
     def model(self):
         return getattr(self._gateway, 'model', None)
+
+    @property
+    def provider(self):
+        return getattr(self._gateway, 'provider', None)
 
     def complete_json(self, *, system_prompt, user_prompt, **limits):
         try:
