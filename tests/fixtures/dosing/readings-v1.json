@@ -1,0 +1,29 @@
+{
+  "about": "Three sentences of spec-v1.md that can be read two ways, each written both ways as rule items. Invented; proves mechanics only. A person picks one reading (rule_items.choose); nothing here says which reading the text means.",
+  "sentences": [
+    {
+      "clause": "R1.3",
+      "quote": "If the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1",
+      "readings": [
+        {"kind": "event", "start": "Priming", "when": {"all": [{"form": "derived", "after": {"form": "edge", "term": "start_cmd", "from": "0", "to": "1"}, "at_least": {"value": 20, "unit": "s"}}, {"form": "threshold", "term": "flow_rate", "op": "le", "value": 5, "unit": "L/h"}]}, "then": [{"form": "reach", "state": "Fault"}]},
+        {"kind": "state", "start": "Priming", "when": {"all": [{"form": "duration", "of": {"form": "threshold", "term": "flow_rate", "op": "le", "value": 5, "unit": "L/h"}, "at_least": {"value": 20, "unit": "s"}}]}, "then": [{"form": "reach", "state": "Fault"}]}
+      ]
+    },
+    {
+      "clause": "R7.2",
+      "quote": "In Fault the pump run command shall be 0, unless dose_mode is 6",
+      "readings": [
+        {"kind": "state", "start": "Fault", "when": {"all": [{"form": "not", "of": {"form": "value", "term": "dose_mode", "equals": "6"}}]}, "then": [{"form": "set", "term": "pump_run_cmd", "to": "0"}]},
+        {"kind": "state", "when": {"all": [{"form": "value", "term": "pump_state", "equals": "Fault"}, {"form": "not", "of": {"form": "value", "term": "dose_mode", "equals": "6"}}]}, "then": [{"form": "set", "term": "pump_run_cmd", "to": "0"}]}
+      ]
+    },
+    {
+      "clause": "R10.1",
+      "quote": "When stop_cmd changes from 0 to 1, the controller shall set the pump run command to 0 and, if the tank level is below 20 %, also set the inlet valve command to 1",
+      "readings": [
+        {"kind": "event", "when": {"all": [{"form": "edge", "term": "stop_cmd", "from": "0", "to": "1"}]}, "then": [{"form": "set", "term": "pump_run_cmd", "to": "0"}, {"form": "set_when", "term": "inlet_valve_cmd", "to": "1", "when": {"form": "threshold", "term": "tank_level", "op": "lt", "value": 20, "unit": "%"}}]},
+        {"kind": "event", "when": {"all": [{"form": "edge", "term": "stop_cmd", "from": "0", "to": "1"}, {"form": "threshold", "term": "tank_level", "op": "lt", "value": 20, "unit": "%"}]}, "then": [{"form": "set", "term": "pump_run_cmd", "to": "0"}, {"form": "set", "term": "inlet_valve_cmd", "to": "1"}]}
+      ]
+    }
+  ]
+}
