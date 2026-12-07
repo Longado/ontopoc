@@ -39,7 +39,7 @@ function EdgeDrawer({ group, onClose }) {
           <p className="muted">{t("relations.graph.edgeEnds", { from: e.from_name, to: e.to_name, cardinality: CARDINALITY_LABEL[e.cardinality] ?? e.cardinality_label })}</p>
           <p className="muted small">{keyPairText(e)}</p>
           <p><strong>{matchRateText(e)}</strong></p>
-          <p className="muted small">{connectedMeaning(e)}</p>
+          <p className="muted small">{e.cardinality === "many_to_many" ? t(e.link ? "relations.health.manyLink" : "relations.health.manyShared", { matched: e.connected ?? 0, rows: e.of ?? 0 }) : connectedMeaning(e)}</p>
           {verdictText(e) && <p className={e.cardinality_ok === false ? "warn" : "muted small"}>{verdictText(e)}</p>}
           {sentBackLine(e) && <p className="warn">{sentBackLine(e)}</p>}
           {e.stale && <div className="reason"><strong>{e.stale.label}{e.stale.root ? `${t("types.colon")} ${e.stale.root}` : ""}</strong><p>{e.stale.text ?? e.stale.text_hidden}</p></div>}
