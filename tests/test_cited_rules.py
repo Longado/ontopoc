@@ -583,7 +583,7 @@ class RoundSixTests(CitedCase):
         self.start()
         self.assertEqual(self.ann.post('/api/workspace/types', case_type([when('1', cite=self.cite('1'), report_only=True)]))[0], 200)
         self.assertEqual(self.confirm_type()[0], 200)
-        newer = self.put_doc(SPEC.replace('DS-3', 'DS-4'), confirm=False)
+        newer = self.put_doc(SPEC.replace('DS-3', 'DS-4').replace('门保持上锁', '门保持关闭'), confirm=False)   # the cited clause DS-1 changed (D22.6: only that sends it back)
         self.assertEqual(self.bob.post('/api/workspace/documents/confirm', {'id': newer['id'], 'version': newer['version']})[0], 200)
         page = self.page()
         status, body = self.bob.post('/api/workspace/types/confirm', {'id': 'door_event', 'version': page['version'], 'seen': page['seen']})
