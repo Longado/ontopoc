@@ -612,8 +612,11 @@ def _stands_as_confirmed(conn, element_id: str, was: dict) -> bool:
     """Whether it would still be confirmed today had the edit never happened: the datasets it was last confirmed on are still at those versions, and everything it
     reads, directly or through what those read, is exactly as it was when the edit set it aside (no change, no move to needs another look, no new confirmation, no
     new data version) and confirmed. Anything else, or anything not known, is no: then a person looks again."""
-    found = conn.execute('SELECT dataset_versions_json, content_json, confirmed_by, confirmed_by_user_id, confirmed_at, evidence_ref, proposed_by FROM confirmation '
+    found = conn.execute('SELECT dataset_versions_json, content_json, confirmed_by, confirmed_by_user_id, confirmed_at, evidence_ref, proposed_by, snapshot_json FROM confirmation '
                          'WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
+    if found is not None and not _review_stands(conn, element_id, found[1], found[7]):
+        return False   # an AI-generated property: the sample review it was confirmed with changed, or no longer passes
+    found = found[:7] if found is not None else None
     if found is None or list(found[1:]) != [was[k] for k in ('content_json', 'confirmed_by', 'confirmed_by_user_id', 'confirmed_at', 'evidence_ref', 'proposed_by')]:
         return False   # what would be put back is not the confirmation on file
     try:
@@ -628,6 +631,23 @@ def _stands_as_confirmed(conn, element_id: str, was: dict) -> bool:
     if not isinstance(then, dict) or reads_now(conn, was.get('deps') or []) != then:
         return False
     return all(mark[0] in ('confirmed', 'dataset') and mark[1] is not None for mark in then.values())
+
+
+def _review_stands(conn, element_id: str, content_json: str | None, snapshot_json: str | None) -> bool:
+    """For an AI-generated derived property, whether its sample review is still the one it was confirmed with and still passes (ai_properties.review_stands); for
+    anything else, yes."""
+    try:
+        content = json.loads(content_json) if content_json else None
+    except ValueError:
+        return False
+    if not element_id.startswith('derived:') or not isinstance(content, dict) or content.get('kind') != 'ai':
+        return True
+    from ontology_poc_generator.ai_properties import review_stands   # it reads this module: imported where it is used
+    try:
+        snapshot = json.loads(snapshot_json) if snapshot_json else {}
+    except ValueError:
+        return False
+    return review_stands(conn, content, snapshot.get('ai_review') if isinstance(snapshot, dict) else None)
 
 
 def restore_if_back(conn, element_id: str, was: dict) -> bool:

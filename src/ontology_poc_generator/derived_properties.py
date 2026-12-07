@@ -865,6 +865,17 @@ def update_derived(conn, payload: dict, who: str | None, user: dict | None, mode
     return {'id': old['english_name'], 'type': old['type'], 'state': element_row(conn, row['element_id'])['state'], 'reset': reset}
 
 
+def send_back(conn, row: dict, who: str | None, why: str) -> None:
+    """A confirmed property is put forward again as this person's, as an edit of what it computes does (update_derived), though its definition did not change: what
+    it was confirmed on did (an AI property's sample review: ai_properties). A view that uses it stops being confirmed with it."""
+    content = _content(row)
+    chain, result = _chain(conn, content, None), evaluate(conn, content, None)
+    from ontology_poc_generator.object_types import _flag_readers
+    said = tr(f'它用的派生属性“{content["name"]}”{why}，要重新确认', f'The derived property "{content["name"]}" it uses needs confirming again: {why}')
+    write_elements(conn, [_change(content, result, who)], {row['element_id']: _reads(content, chain)}, {row['element_id']: row['version']},
+                   after=lambda c: _flag_readers(c, row['element_id'], said, []))   # the write logs it as put forward again; the label or review line before it says why
+
+
 def waiting_on(conn, content: dict) -> list[dict]:
     """What a property stands on that is not confirmed: the types and relations on its path, and the meanings its conditions use, as [{'id', 'name', 'state'}]."""
     out = []
@@ -923,6 +934,7 @@ def confirm_derived(conn, payload: dict, who: str | None, user: dict | None) -> 
     shown = trial(conn, content, user)
     write_confirmation(conn, row['element_id'], content, _evidence(result), who, _anchors(result), result['datasets'], row['version'], _reads(content, chain),
                        snapshot={'trial': {'numbers': shown['numbers'], 'examples': shown['examples'], 'sample': shown['sample'], 'lines': shown['lines']},
+                                 **({'ai_review': ai_properties.review_fingerprint(conn, content)} if ai_properties.is_ai(content) else {}),   # the review it was confirmed with
                                  **({'new_values': [{**o, 'choice': 'in'} for o in open_]} if open_ else {})})
     return {'state': 'confirmed'}
 

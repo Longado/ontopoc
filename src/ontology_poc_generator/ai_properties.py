@@ -20,6 +20,7 @@ columns kept from them, and the count of those they may not, a number only. A sh
 """
 from __future__ import annotations
 
+import hashlib
 import json
 
 from ontology_poc_generator import pipeline_llm
@@ -247,10 +248,40 @@ def draw_rows(conn, content: dict, payload: dict) -> dict:
             'dataset': {dataset['name']: dataset['version']}}
 
 
+# --- the review a confirmation stands on -------------------------------------------------------------------------------------------------------------
+
+def review_fingerprint(conn, content: dict) -> str:
+    """What the sample review is, as one value kept with a confirmation (confirm_derived): the labelled rows (by row hash), what was expected of each, what the model
+    answered at the last count, the contract that count was made with and the prompt version."""
+    element = element_of(content)
+    last = conn.execute('SELECT contract, detail_json FROM llm_review WHERE pipeline_id = ? AND step_id = ?', (element, STEP)).fetchone()
+    detail = {d['row_hash']: d.get('values') for d in json.loads(last[1])} if last and last[1] else {}
+    rows = sorted([l['row_hash'], l['expected'], detail.get(l['row_hash'])] for l in labels_of(conn, element, STEP))
+    said = json.dumps({'contract': last[0] if last else None, 'prompt_version': content['prompt_version'], 'rows': rows}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(said.encode()).hexdigest()
+
+
+def review_stands(conn, content: dict, confirmed: str | None) -> bool:
+    """Whether the review is the one the property was confirmed with (`confirmed`, its fingerprint then) and still passes: only then does putting an edit back
+    confirm it again as it was (workspace_store.restore_if_back)."""
+    return confirmed is not None and review_state(conn, element_of(content), step_of(content), content['model'])['passed'] and review_fingerprint(conn, content) == confirmed
+
+
+def _hold(conn, content: dict, who: str | None, why: str) -> None:
+    """A confirmed property whose review changed under it goes back to waiting for confirmation, as an edit of what it computes sends it back."""
+    from ontology_poc_generator.derived_properties import send_back
+    from ontology_poc_generator.object_types import element_row
+    row = element_row(conn, element_of(content))
+    if row is not None and row['state'] == 'confirmed':
+        send_back(conn, row, who, why)
+
+
 def label_rows(conn, content: dict, payload: dict, who: str | None, user: dict | None) -> dict:
-    """{labels: [{fields, expected}], remove?: [row hash]}: the answers a person expects for rows, kept with the property (pipeline_llm_review.save_labels)."""
+    """{labels: [{fields, expected}], remove?: [row hash]}: the answers a person expects for rows, kept with the property (pipeline_llm_review.save_labels). A change of
+    the labels makes the last count count nothing (it was made on other labels) and sends a confirmed property back."""
     _, names, _ = _ready(conn, content, None, calls=False)
     element, step = element_of(content), step_of(content)
+    labels_before = sorted([l['row_hash'], l['expected']] for l in labels_of(conn, element, STEP))
     try:
         for gone in payload.get('remove') or []:
             remove_label(conn, element, STEP, gone)
@@ -258,10 +289,13 @@ def label_rows(conn, content: dict, payload: dict, who: str | None, user: dict |
     except LlmError as exc:
         raise TypeRefused(str(exc)) from None
     log_line(conn, who or '未署名', element, 'llm_labels', after={'saved': saved})
+    if sorted([l['row_hash'], l['expected']] for l in labels_of(conn, element, STEP)) != labels_before:
+        conn.execute('DELETE FROM llm_review WHERE pipeline_id = ? AND step_id = ?', (element, STEP))   # the count was of the labels before
+        _hold(conn, content, who, tr('样本审核的标注改了', 'the labels of the sample review changed'))
     return {'saved': saved, 'review': review_state(conn, element, step, content['model']), 'labels': labels_of(conn, element, STEP)}
 
 
-def review(conn, content: dict, service: LlmService | None, who: str | None, user: dict | None) -> dict:
+def review(conn, content: dict, service: LlmService | None, who: str | None, user: dict | None, lock=None) -> dict:
     """The labelled rows run through the property as it is now and counted against what was expected (pipeline_llm_review.run_review). This calls the model for the
     labelled rows it has no kept answer for, at most MAX_TRIAL_CALLS."""
     dataset, names, fields = _ready(conn, content, service, calls=True)
@@ -272,6 +306,9 @@ def review(conn, content: dict, service: LlmService | None, who: str | None, use
     except LlmError as exc:
         raise TypeRefused(str(exc), 409) from None
     log_line(conn, who or '未署名', element, 'llm_review', after={'matched': result['matched'], 'total': result['total'], 'passed': result['passed']})
+    if not result['passed']:   # a confirmed property whose review no longer passes is not confirmed
+        with lock if lock is not None else _no_lock():
+            _hold(conn, content, who, tr('样本审核不再通过', 'the sample review no longer passes'))
     return {**result, 'review': review_state(conn, element, step, content['model'])}
 
 
@@ -352,6 +389,14 @@ def recompute(conn, content: dict, service: LlmService | None, who: str | None, 
     return {'counts': {**counts, 'called': len(todo), 'from_kept': len(plan['kept']), 'reached': len(written)}, 'refused_answers': refused,
             'computed_on': {dataset['name']: dataset['version']}, 'model': content['model'], 'prompt_version': content['prompt_version'], 'agent': AGENTS[AGENT],
             'cap': pipeline_llm.MAX_RUN_CALLS}
+
+
+class _no_lock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
 def _readable_rows(conn, content: dict, user: dict | None) -> set[str] | None:
@@ -440,5 +485,5 @@ def act(conn, route: str, payload: dict, who: str | None, user: dict | None, ser
         with lock:
             return label_rows(conn, content, payload, who, user)
     if route == '/derived/ai/review':
-        return review(conn, content, service, who, user)
+        return review(conn, content, service, who, user, lock)
     return recompute(conn, content, service, who, payload.get('retry_failed') is True)
