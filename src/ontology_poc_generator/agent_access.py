@@ -19,11 +19,12 @@ import json
 from pathlib import Path
 import zipfile
 
-from ontology_poc_generator import other_names
+from ontology_poc_generator import other_names, rule_items, rule_levels
 from ontology_poc_generator.caliber import confirmed_words, line_of
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate
 from ontology_poc_generator.explorer import _load, _object_key, whole_page
-from ontology_poc_generator.object_types import OBJECT_PAGE, TypeRefused, _content, element_row, presented_row, type_id
+from ontology_poc_generator.object_types import (
+    CAUSE_WORDS, OBJECT_PAGE, TypeRefused, _confirmers, _content, element_row, presented_row, reason_for, stale_word, type_id)
 from ontology_poc_generator.object_views import describe as describe_view
 from ontology_poc_generator.type_access import hidden_values
 from ontology_poc_generator.value_rules import columns_of, must_hold, says as rule_says
@@ -120,7 +121,7 @@ def unconfirmed(conn, user: dict | None) -> dict:
 
 STANDING_PATH = '/api/workspace/agent/standing'
 STANDING_TOOL = 'definition_standing'
-KINDS = ('type', 'meaning', 'relation', 'view', 'derived')
+KINDS = ('type', 'meaning', 'relation', 'view', 'derived', 'rule')   # rule: a requirement rule item (rule_items), the only kind whose entry carries its level
 SHEET_COLUMNS = ('id', 'kind', 'name', 'definition', 'confirmed_by', 'confirmed_at', 'data_versions', 'other_names')
 
 
@@ -170,7 +171,30 @@ def _standing(conn, user: dict | None) -> tuple[list[dict], dict]:
         entries.append({'id': line['id'], 'kind': line['kind'], 'name': line['name'], **_standing_called(conn, element_row(conn, line['id']), line['kind']), 'state': line['state'], 'confirmed': False, **_last_confirmation_of_words(conn, element_row(conn, line['id'])),
                         **{k: line[k] for k in ('reason_hidden', 'cause_word', 'stale_word', 'who_can_confirm', 'proposed_by')}, 'proposed_with_token': _proposed_with_token(conn, line['id']),
                         'reason': line['reason'] or (None if line['reason_hidden'] else _state_words(line['state']))})   # one that only waits: its state is the cause
+    entries += _rule_entries(conn, user)
     return sorted(entries, key=lambda e: (KINDS.index(e['kind']), e['id'])), says
+
+
+def _rule_entries(conn, user: dict | None) -> list[dict]:
+    """The rule items this person may see (rule_items.visible: a viewer only confirmed ones citing a document they may read), as standing entries with their
+    level (rule_levels.level: the lowest over what each reads, naming only what this person may see). Not in the sheet: it lists the definitions above."""
+    out, cache = [], {}
+    for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'reqrule:%' ORDER BY element_id").fetchall():
+        row = element_row(conn, element_id)
+        if not rule_items.visible(conn, row, user):
+            continue
+        entry = {'id': element_id, 'kind': 'rule', 'name': _content(row).get('clause') or element_id, 'state': row['state'], 'confirmed': row['state'] == 'confirmed'}
+        if entry['confirmed']:
+            entry.update(_last_confirmation(conn, element_id))
+        else:
+            reason, hidden = reason_for(conn, row, user)
+            entry.update({**_last_confirmation_of_words(conn, row), 'reason_hidden': hidden, 'cause_word': CAUSE_WORDS.get(row['cause']) if row['state'] == 'needs_look' else None,
+                          'stale_word': stale_word(row['cause'], row['via']) if row['state'] == 'needs_look' else None, 'who_can_confirm': _confirmers(conn, row, user)[1],
+                          'proposed_by': row['proposed_by'], 'proposed_with_token': _proposed_with_token(conn, element_id),
+                          'reason': reason or (None if hidden else _state_words(row['state']))})
+        entry['level'] = rule_levels.level(conn, element_id, user, cache)
+        out.append(entry)
+    return out
 
 
 def _standing_called(conn, row: dict, kind: str) -> dict:
@@ -225,7 +249,7 @@ def standing_sheet(conn, user: dict | None) -> tuple[str, str, bytes]:
     writer = csv.writer(out)
     writer.writerow(SHEET_COLUMNS)
     for e in entries:
-        if e['confirmed']:
+        if e['confirmed'] and e['kind'] != 'rule':
             versions = ' '.join(f'{n} v{v}' for n, v in (e['data_versions'] or {}).items())
             writer.writerow(_csv_cell(v) for v in (e['id'], e['kind'], e['name'], says[e['id']] or '', e['confirmed_by'], e['confirmed_at'], versions, _called_text(e)))
     return 'text/csv; charset=utf-8', 'ontopoc-confirmed-definitions.csv', out.getvalue().encode('utf-8-sig')

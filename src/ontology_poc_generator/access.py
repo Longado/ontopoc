@@ -48,8 +48,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/ask', 'viewer'),
     ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
     ('POST', r'/api/workspace/documents/(upload|confirm|send-back|remove)', 'builder'),   # send back or remove one that turned out wrong (with a reason, logged)   # a document is put forward by one builder and confirmed by another (document_answers)
-    ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible)
-    ('POST', r'/api/workspace/rule-items(/confirm)?', 'builder'),   # put forward by one builder, confirmed by another (rule_items)
+    ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible); each with its level (rule_levels)
+    ('POST', r'/api/workspace/rule-items(/(confirm|choose))?', 'builder'),   # put forward by one builder, confirmed by another; choose: one of its written readings, in the picker's name (rule_items)
     ('GET', r'/api/workspace/assistant/turns(/[0-9]+)?', 'builder'),   # a builder's own assistant turns (assistant_history): nobody else's
     ('POST', r'/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?', 'builder'),
     ('POST', r'/api/workspace/query(/text)?', 'viewer'),   # OntoPoc Query: run a text, or read a structured query back as text, within what the person may see (no model)

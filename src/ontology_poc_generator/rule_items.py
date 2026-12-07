@@ -13,6 +13,10 @@ caller proposes items, code checks them, a second person confirms them.
   with no structure at all, only the question; it cannot be confirmed. A term one character away from another term of the vocabulary carries a question
   too, which whoever confirms the item answers (`answered`).
 - Typed links to other items: "verifies", and "uses" to reach a named state.
+- A sentence that can be read more than one way may be proposed as 2-4 written readings; it says nothing until a person picks one (choose), and that
+  person is recorded as the picked reading's proposer, so while two-person confirmation is on they do not also confirm it (D22.5). API only.
+- Every item carries its level (rule_levels): drafted, validated by use (its use check, run when it is put forward, passed) or confirmed (by whom, when,
+  two-person or a labelled self-confirmation, and who started it: own or system, when the confirmer said); the lowest over what it reads.
 
 An item is a tracked definition (workspace_store.TRACKED): reqrule:<anchor>-<suffix>, where the anchor is a hash of the document's id and the cited clause
 with its number and spacing taken out, never an index. It cites its clause through document_answers.check_quote and reads (element_dep) its document, the
@@ -30,7 +34,7 @@ import math
 import re
 import unicodedata
 
-from ontology_poc_generator import document_answers
+from ontology_poc_generator import document_answers, rule_levels
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import (
     TypeRefused, _confirmers, _content, _flag, _flag_readers, _visible, element_row, enum_id, held_note, limited_on, one_telling, type_id, write_confirmation)
@@ -46,8 +50,11 @@ KINDS = ('event', 'state')
 OPS = {'gt': '>', 'ge': '>=', 'lt': '<', 'le': '<='}
 TIME_UNITS = {'ms': ('毫秒', 'ms'), 's': ('秒', 's'), 'min': ('分钟', 'min')}
 RULE_FIELDS = ('kind', 'start', 'when', 'then', 'links', 'no_form')
-PAYLOAD_FIELDS = ('document', 'passage', 'quote', 'suffix', 'vocabulary', 'states', *RULE_FIELDS, 'who')
+PAYLOAD_FIELDS = ('document', 'passage', 'quote', 'suffix', 'vocabulary', 'states', *RULE_FIELDS, 'readings', 'who')
+READING_FIELDS = ('kind', 'start', 'when', 'then', 'links')
 MAX_MEMBERS, MAX_RESULTS, MAX_LINKS, MAX_VALUES, MAX_TEXT, MAX_TERM, MAX_ITEMS = 20, 10, 10, 50, 200, 80, 5000
+MIN_READINGS, MAX_READINGS = 2, 4   # a sentence written more than one way: a person picks one (choose)
+STARTED = ('own', 'system')   # who started a confirmation: the person on their own, or a prompt or notice from the system
 MIN_QUOTE = 10   # letters or digits: a rule item's quote anchors one clause, so it is longer than an answer's (document_answers.MIN_QUOTE)
 DEPTH = 2   # a group may hold groups, which hold conditions only
 
@@ -519,6 +526,7 @@ def targets_of(item: dict) -> list[str]:
             for value in node:
                 walk(value)
     walk([item.get('when'), item.get('then')])
+    found += [t for reading in item.get('readings') or [] for t in targets_of(reading)]   # written readings, chosen or not: the item shows them all
     return sorted(set(found) | {link['to'] for link in item.get('links') or []})
 
 
@@ -608,6 +616,8 @@ def _says_result(r: dict, states: dict | None) -> str:
 
 
 def question_says(q: dict) -> str:
+    if q['kind'] == 'reading':
+        return tr('这句话写成了几种读法：由一个人选一种（被选的读法记在选的人名下）。', 'This sentence is written in more than one reading: a person picks one (the reading picked is put forward in their name).')
     if q['kind'] == 'no_form':
         forms = tr(f'（{"、".join(q["forms"])}）', f' ({", ".join(q["forms"])})') if q.get('forms') else ''
         return tr(f'这句话写不进目录里的任何形式{forms}：要由人决定怎么读，不新造形式。', f'This sentence fits no form of the catalogue{forms}: a person decides how to read it; no form is invented.')
@@ -618,7 +628,7 @@ def question_says(q: dict) -> str:
 def says(item: dict, states: dict | None = None) -> str:
     """The item in one sentence, in the asker's language. A value of a term of kind state is followed by its state's name when the state map is given."""
     if item.get('then') is None:
-        return ' '.join(question_says(q) for q in item.get('questions') or [] if q['kind'] == 'no_form')
+        return ' '.join(question_says(q) for q in item.get('questions') or [] if q['kind'] in ('no_form', 'reading'))
     results = [_says_result(r, states) for r in item['then']['results']]
     done = tr('依次：' + '；然后 '.join(results), 'in this order, ' + '; then '.join(results)) if item['then']['ordered'] else tr('；', '; ').join(results)
     lead = ''
@@ -732,10 +742,44 @@ def _set_reads(conn, element_id: str, depends_on: list[str]) -> None:
     conn.executemany('INSERT OR IGNORE INTO element_dep(element_id, depends_on) VALUES (?, ?)', [(element_id, d) for d in depends_on])
 
 
+def _readings(given, vocabulary: dict, states: dict | None, targets, self_id: str) -> dict:
+    """An item written as 2-4 readings of its sentence ([{kind, start?, when?, then, links?}]), each checked like a proposal and in a form of the catalogue,
+    no two the same: stored with no reading in force and a question, until a person picks one (choose)."""
+    if not isinstance(given, list) or not MIN_READINGS <= len(given) <= MAX_READINGS:
+        _refuse(f'readings 写 {MIN_READINGS} 到 {MAX_READINGS} 种读法', f'readings holds {MIN_READINGS} to {MAX_READINGS} readings')
+    out = []
+    for n, reading in enumerate(given, 1):
+        if not isinstance(reading, dict) or set(reading) - set(READING_FIELDS):
+            _refuse(f'第 {n} 种读法只写 {"、".join(READING_FIELDS)}', f'Reading {n} has only {", ".join(READING_FIELDS)}')
+        read = validate(reading, vocabulary, states, targets, self_id)
+        if read['then'] is None:
+            _refuse(f'第 {n} 种读法要写成目录里的形式（{"、".join(read["questions"][0]["forms"]) or "no_form"}）', f'Reading {n} is written in forms of the catalogue ({", ".join(read["questions"][0]["forms"]) or "no_form"})')
+        out.append(read)
+    if len({json.dumps({k: r[k] for k in READING_FIELDS}, sort_keys=True) for r in out}) != len(out):
+        _refuse('有两种读法是一样的', 'Two of the readings are the same')
+    return {'kind': None, 'start': None, 'when': None, 'then': None, 'links': [], 'questions': [{'key': 'reading', 'kind': 'reading'}], 'readings': out}
+
+
+def _write(conn, row: dict | None, element_id: str, content: dict, who: str | None) -> None:
+    """The item put forward as `content` by `who` (its proposer), from the version read (row), with what it reads and its use check (rule_levels); a confirmed
+    one goes back and what reads it needs another look."""
+    was_confirmed = row is not None and row['state'] == 'confirmed'
+    label = content.get('clause')
+    try:
+        with one_telling(conn), element_state_writes(conn, [(element_id, 'checked', None, who, content, None, who)], {element_id: row['version']} if row else None):
+            _set_reads(conn, element_id, reads(content))
+            rule_levels.record(conn, element_id, content)
+            if was_confirmed:
+                _flag_readers(conn, element_id, tr(f'它读到的规则条目 {label or element_id} 改了', f'The rule item {label or element_id} it reads was changed'), [])
+    except StaleElement:
+        _refuse('它在你看过之后被改了，请刷新后重新看一遍', 'It was changed after you looked at it. Refresh and look again', 409)
+
+
 def propose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
-    """POST /api/workspace/rule-items {document, passage, quote, suffix?, vocabulary, states?, kind, start?, when?, then, links?} (or no_form): the item put
-    forward by `who`, waiting for a second person. The same clause and suffix is the same item: different content is a change (a confirmed one goes back, and
-    what reads it needs another look); the same content changes nothing."""
+    """POST /api/workspace/rule-items {document, passage, quote, suffix?, vocabulary, states?, kind, start?, when?, then, links?} (or no_form, or readings: 2-4
+    ways of reading the sentence, one of which a person picks): the item put forward by `who`, waiting for a second person, with its use check (rule_levels).
+    The same clause and suffix is the same item: different content is a change (a confirmed one goes back, and what reads it needs another look); the same
+    content changes nothing (but a use check made stale by a new vocabulary is run again)."""
     if not _builder(user):
         _refuse('提出规则条目要搭建者', 'Proposing a rule item needs a builder', 403)
     extra = sorted(set(payload) - set(PAYLOAD_FIELDS))
@@ -749,24 +793,55 @@ def propose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     _, states = _states_of(conn, payload.get('states'), vocabulary, user)
     clause, label = clause_of(found['text'], payload['quote'])
     element_id = item_id(doc['element_id'], clause, suffix)
-    rule = validate({k: payload[k] for k in RULE_FIELDS if k in payload}, vocabulary, states, _Visible(conn, user), element_id)
+    if 'readings' in payload:
+        if any(k in payload for k in RULE_FIELDS):
+            _refuse(f'写了 readings 就不写 {"、".join(RULE_FIELDS)}：读法在 readings 里', f'With readings, {", ".join(RULE_FIELDS)} are not given: each reading holds its own')
+        rule = _readings(payload['readings'], vocabulary, states, _Visible(conn, user), element_id)
+    else:
+        rule = validate({k: payload[k] for k in RULE_FIELDS if k in payload}, vocabulary, states, _Visible(conn, user), element_id)
     content = {'document': doc['element_id'], 'passage': payload['passage'], 'quote': payload['quote'], 'sha256': _content(doc)['sha256'],
                'clause': label, 'anchor': anchor(doc['element_id'], clause), 'vocabulary': payload['vocabulary'], 'states': payload.get('states'), **rule}
     row = element_row(conn, element_id)
     if row is not None and not visible(conn, row, user):
         _refuse('这一条款上已经有一条你看不到的规则条目：换一个 suffix', 'There is a rule item on this clause you cannot see: use another suffix', 409)
     if row is not None and _content(row) == content:
-        return view(conn, user, row)
+        rule_levels.refresh(conn, row)
+        return view(conn, user, element_row(conn, element_id))
     if row is None and conn.execute("SELECT COUNT(*) FROM element_state WHERE element_id LIKE 'reqrule:%'").fetchone()[0] >= MAX_ITEMS:
         _refuse(f'一个工作区最多 {MAX_ITEMS} 条规则条目', f'A workspace holds at most {MAX_ITEMS} rule items')
-    was_confirmed = row is not None and row['state'] == 'confirmed'
-    try:
-        with one_telling(conn), element_state_writes(conn, [(element_id, 'checked', None, who, content, None, who)], {element_id: row['version']} if row else None):
-            _set_reads(conn, element_id, reads(content))
-            if was_confirmed:
-                _flag_readers(conn, element_id, tr(f'它读到的规则条目 {label or element_id} 改了', f'The rule item {label or element_id} it reads was changed'), [])
-    except StaleElement:
+    _write(conn, row, element_id, content, who)
+    return view(conn, user, element_row(conn, element_id))
+
+
+def choose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
+    """POST /api/workspace/rule-items/choose {id, version, reading}: `who` picks one of the item's written readings (0-based). The reading picked is checked
+    again against the vocabulary and state map as they are, becomes what the item says, and is put forward in `who`'s name: while two-person confirmation is
+    on, they cannot also confirm it (D22.5). Picking another reading later is a change like any other."""
+    if not _builder(user):
+        _refuse('选读法要搭建者', 'Picking a reading needs a builder', 403)
+    element_id = resolve_id(payload.get('id'))
+    row = element_row(conn, element_id) if element_id else None
+    if not visible(conn, row, user):
+        _refuse('没有这条规则条目', 'There is no such rule item', 404)
+    version = payload.get('version')
+    if isinstance(version, bool) or not isinstance(version, int):
+        _refuse('要写你看到的版本（version）', 'Give the version you read (version)')
+    if version != row['version']:
         _refuse('它在你看过之后被改了，请刷新后重新看一遍', 'It was changed after you looked at it. Refresh and look again', 409)
+    content = _content(row)
+    offered = content.get('readings') or []
+    if not offered:
+        _refuse('这一条没有写成几种读法，没有可选的', 'This item has no written readings to pick from', 409)
+    pick = payload.get('reading')
+    if isinstance(pick, bool) or not isinstance(pick, int) or not 0 <= pick < len(offered):
+        _refuse(f'reading 写 0 到 {len(offered) - 1} 之间的一个数（第几种读法，从 0 数）', f'reading is a number from 0 to {len(offered) - 1} (which reading, counted from 0)')
+    if content.get('chosen') == pick:
+        return view(conn, user, row)
+    vocabulary, states, _ = _basis(conn, content, {})
+    if vocabulary is None:
+        _refuse('它的词表现在读不了', 'Its vocabulary cannot be read now', 409)
+    read = validate({k: offered[pick][k] for k in READING_FIELDS}, vocabulary, states, _Visible(conn, user), element_id)
+    _write(conn, row, element_id, {**content, **{k: read[k] for k in (*READING_FIELDS, 'questions')}, 'chosen': pick}, who)
     return view(conn, user, element_row(conn, element_id))
 
 
@@ -789,7 +864,9 @@ def problems(conn, row: dict, cache: dict | None = None) -> list[str]:
     cache = {} if cache is None else cache
     content = _content(row)
     out = []
-    if content['then'] is None:
+    if content['then'] is None and content.get('readings'):
+        out.append(tr(f'这句话写成了 {len(content["readings"])} 种读法：先选一种（choose）', f'This sentence is written in {len(content["readings"])} readings: pick one first (choose)'))
+    elif content['then'] is None:
         out.append(tr('这句话写不进目录里的任何形式：先按目录里的形式提出一种读法', 'This sentence fits no form: propose a reading in a form of the catalogue first'))
     doc = element_row(conn, content['document'])
     if doc is None:
@@ -839,6 +916,13 @@ def view(conn, user: dict | None, row: dict, cache: dict | None = None) -> dict:
            'forms': forms_used(content), 'says': says(content, states), 'questions': [{**q, 'says': question_says(q)} for q in content['questions']],
            'state': row['state'], 'version': row['version'], 'proposed_by': row['proposed_by'],
            'confirmed_by': row['confirmed_by'] if row['state'] == 'confirmed' else None, 'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None}
+    if 'readings' in content:   # written in more than one reading: each as it reads, and which was picked (None until one is)
+        out['readings'] = [{**{k: r[k] for k in (*READING_FIELDS, 'questions')}, 'forms': forms_used(r), 'says': says(r, states)} for r in content['readings']]
+        out['chosen'] = content.get('chosen')
+    out['use_check'] = rule_levels.check_view(conn, row, cache)
+    out['level'] = rule_levels.level(conn, row['element_id'], user, cache)
+    out['look_here_first'] = rule_levels.twins(conn, row, user)
+    out['confirmation'] = _confirmation(conn, row)
     if row['state'] == 'needs_look':
         out['reason'] = row['reason']
     if _builder(user) and row['state'] != 'confirmed':
@@ -846,6 +930,21 @@ def view(conn, user: dict | None, row: dict, cache: dict | None = None) -> dict:
         held = problems(conn, row, cache)
         out.update(may_confirm=bool(can and not held), who_can_confirm=others, problems=held, held=held_note(conn, row, others))
     return out
+
+
+def _confirmation(conn, row: dict) -> dict | None:
+    """For a confirmed item: who confirmed it, when, how (two_person, or self: a labelled self-confirmation) and who started it (own, system, or None when the
+    confirmer did not say)."""
+    if row['state'] != 'confirmed':
+        return None
+    found = conn.execute('SELECT confirmed_by, confirmed_at, self_confirmed, snapshot_json FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (row['element_id'],)).fetchone()
+    if found is None:
+        return None
+    try:
+        started = (json.loads(found[3]) or {}).get('started') if found[3] else None
+    except (ValueError, AttributeError):
+        started = None
+    return {'by': found[0], 'at': found[1], 'how': 'self' if found[2] else 'two_person', 'started': started if started in STARTED else None}
 
 
 def _order(row: dict) -> tuple:
@@ -880,10 +979,15 @@ def read(conn, user: dict | None, given) -> dict:
 
 
 def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
-    """POST /api/workspace/rule-items/confirm {id, version, answered?}: confirmed by `who`, unless they put it forward or changed it since it was last confirmed
-    (403), it moved since they read it (409), something holds it back (problems: 409), or a question it carries is not among `answered` (409)."""
+    """POST /api/workspace/rule-items/confirm {id, version, answered?, started?}: confirmed by `who`, unless they put it forward or changed it since it was last
+    confirmed (403), it moved since they read it (409), something holds it back (problems: 409), or a question it carries is not among `answered` (409).
+    `started` records what led to it: own (the person on their own) or system (a prompt or notice from the system), kept in the confirmation's snapshot; left
+    out, it is kept as not said."""
     if not _builder(user):
         _refuse('确认规则条目要搭建者', 'Confirming a rule item needs a builder', 403)
+    started = payload.get('started')
+    if started is not None and started not in STARTED:
+        _refuse(f'started 写 {" 或 ".join(STARTED)}：自己想到去确认的是 own，被系统提醒或通知的是 system', f'started is {" or ".join(STARTED)}: own when the person came on their own, system when a prompt or notice from the system led them')
     element_id = resolve_id(payload.get('id'))
     row = element_row(conn, element_id) if element_id else None
     if not visible(conn, row, user):
@@ -911,7 +1015,8 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     versions = {dataset['name']: dataset['version']} if dataset else {}
     anchors = {'document': content['document'], 'document_version': doc['version'], 'anchor': content['anchor'], 'answered': sorted(q['key'] for q in content['questions'])}
     try:
-        write_confirmation(conn, row['element_id'], content, f'{content["document"]}@v{doc["version"]}', who, anchors, versions, version=version, reads=reads(content))
+        write_confirmation(conn, row['element_id'], content, f'{content["document"]}@v{doc["version"]}', who, anchors, versions, version=version, reads=reads(content),
+                           snapshot={'started': started} if started else None)   # kept with the confirmation; nothing else is kept in a rule item's snapshot
     except SelfConfirmation as exc:
         _refuse(str(exc), str(exc), 403)
     except TypeRefused as exc:

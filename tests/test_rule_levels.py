@@ -159,10 +159,11 @@ class LevelTests(LevelCase):
 
     def test_identical_drafts_earn_only_a_flag(self):
         self.start()
-        alone = self.propose('R1.1')['level']
-        twin = self.propose('R1.1', suffix='b')
-        self.ids['R1.1b'] = twin['id']
-        first = self.read(self.ids['R1.1'])
+        lone = self.propose('R1.1')
+        alone = lone['level']
+        twin = self.propose('R1.1', suffix='b')   # propose() keeps the last id under the clause: put the first one back
+        self.ids['R1.1'] = lone['id']
+        first = self.read(lone['id'])
         self.assertEqual(first['level'], alone)   # agreeing with another draft raises nothing
         self.assertEqual(twin['level'], alone)
         self.assertEqual(first['look_here_first'], [twin['id']])
@@ -287,7 +288,7 @@ class ReadingTests(LevelCase):
         self.assertEqual([q['kind'] for q in item['questions']], ['reading'])
         self.assertEqual((item['use_check']['status'], item['level']['level']), ('skipped', 'drafted'))
         self.assertTrue(all(r['says'] for r in item['readings']))
-        self.assertEqual(self.confirm(item['id'], status=409)['error'] != '', True)   # nothing chosen: nothing to confirm
+        self.assertTrue(self.confirm(item['id'], status=409)['error'])   # nothing chosen: nothing to confirm
         chosen = self.choose(item['id'], 1)
         expected = rule_items.validate(sentence('R10.1')['readings'][1], VOCABULARY, STATE_NAMES)
         self.assertEqual({k: chosen[k] for k in FIELDS}, {k: expected[k] for k in FIELDS})
@@ -310,7 +311,7 @@ class ReadingTests(LevelCase):
         self.start()
         one = sentence('R1.3')['readings']
         self.ok(self.ann.post(ITEMS_URL, self.readings_payload('R1.3', readings=one[:1])), 400)   # one reading is no choice
-        self.ok(self.ann.post(ITEMS_URL, self.readings_payload('R1.3', readings=one * 3)), 400)   # five, and repeated
+        self.ok(self.ann.post(ITEMS_URL, self.readings_payload('R1.3', readings=one * 3)), 400)   # six, and repeated
         self.ok(self.ann.post(ITEMS_URL, self.readings_payload('R1.3', readings=[one[0], one[0]])), 400)   # the same reading twice
         self.ok(self.ann.post(ITEMS_URL, self.readings_payload('R1.3', readings=[one[0], {**one[1], 'when': {'all': [{'form': 'hysteresis', 'term': 'flow_rate'}]}}])), 400)   # outside the catalogue
         self.ok(self.ann.post(ITEMS_URL, self.readings_payload('R1.3', readings=[one[0], {**one[1], 'when': {'all': [{'form': 'value', 'term': 'flow_rat', 'equals': '1'}]}}])), 400)
