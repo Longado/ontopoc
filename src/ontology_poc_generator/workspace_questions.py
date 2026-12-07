@@ -436,7 +436,8 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
         relations.append({'key': k, 'from': c['from'], 'to': c['to'], 'label': c['name'], 'meaning': c.get('description') or '',
                           'source': alias[sc['types'][c[many]]['dataset']['name']], f'{one}_identity': {one_key[0]: c[f'{many}_column']}})
     sources = {source: {'records': [r for _, r in kept], 'requests': []} for source, kept in rows.items()}
-    meanings = {f'{alias[sc["types"][k]["dataset"]["name"]]}.{column}': {'labels': m['labels']} for k, cols in sc['meanings'].items() for column, m in cols.items()}
+    # 'exact_codes': a confirmed code is matched as a key is (public_ontology.workspace_key: A and a are two codes), not folded as a run's draft is
+    meanings = {f'{alias[sc["types"][k]["dataset"]["name"]]}.{column}': {'labels': m['labels'], 'exact_codes': True} for k, cols in sc['meanings'].items() for column, m in cols.items()}
     fan, unmeasured = _fanned(conn, sc, alias), _unmeasured(conn, sc, alias)
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
             'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {})},

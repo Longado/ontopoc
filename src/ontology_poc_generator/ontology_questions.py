@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import json
 import re
 
-from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, key_matcher, linked, normalize_proposal, normalize_value, resolve
+from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, key_matcher, linked, normalize_proposal, normalize_value, resolve, workspace_key
 from ontology_poc_generator.repeated_keys import data_error_uses
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.code_meanings import codes_for_label, exclusion_text, shown, shown_codes
@@ -370,11 +370,14 @@ def _matcher(types: dict, bundle: dict, graph: dict):
         return any(all(tests[k](x, b) for k, b in bound.items()) for x in read)
 
     key_value = key_matcher(bundle)
+    exact_codes = {field for field, meaning in (bundle.get('meanings') or {}).items() if meaning.get('exact_codes')}
+    code_value = workspace_key()   # a confirmed workspace code: matched as a key is, so codes differing only in case stay apart
 
     def has(inst, cond):
         if 'range' in cond:
             return in_range(inst, cond)
-        normalize = key_value if (inst[0], cond['field']) in identity else normalize_value   # a key as the graph matched it; other values as before
+        # a key as the graph matched it; a confirmed workspace code as a key is; other values as before
+        normalize = key_value if (inst[0], cond['field']) in identity else code_value if cond['field'] in exact_codes else normalize_value
         return bool({normalize(c) for c in cond.get('codes', [cond['equals']])} & {normalize(v) for v in values(inst, cond['field'])})
     return values, has, unreadable
 

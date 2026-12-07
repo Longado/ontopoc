@@ -32,7 +32,7 @@ from ontology_poc_generator.object_types import (
     keep_unsaid,
     limited_note, MAX_DESCRIPTION, MAX_NAME, TYPE_PREFIX, VIEW_PREFIX, TypeRefused, _content, _edit_names, _label, _state_view, _text, _type_row, _visible,
     dataset_columns, element_row, enum_id, log_entries, refuse_if_limited, type_id, waiting_for_viewer, was_confirmed, whole_type_row, write_confirmation, write_elements)
-from ontology_poc_generator.public_ontology import normalize_value
+from ontology_poc_generator.public_ontology import normalize_value, workspace_key
 from ontology_poc_generator.row_rules import positions as row_positions, restriction
 from ontology_poc_generator.type_access import reads_hidden
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records
@@ -106,9 +106,10 @@ def kept_positions(records: list[dict], kinds: dict[str, str], labels: dict[str,
             if key not in best or rank > best[key][0]:
                 best[key] = (rank, i)
         positions = sorted([p for _, p in best.values()] + loose)
+    code = workspace_key()   # a confirmed code as a key is matched: A and a are two codes
     for f in content['filters']:
-        wanted = {normalize_value(code) for code, label in labels[f['column']].items() if label == f['label']}
-        positions = [p for p in positions if (normalize_value(records[p - 1].get(f['column'])) in wanted) == (f['op'] == 'is')]
+        wanted = {code(c) for c, label in labels[f['column']].items() if label == f['label']}
+        positions = [p for p in positions if (code(records[p - 1].get(f['column'])) in wanted) == (f['op'] == 'is')]
     for d in content.get('derived') or []:   # a row with no value for the formula is not kept
         column = (formulas or {})[d['property']]
         positions = [p for p in positions if _formula_holds(records[p - 1].get(column), d['op'], d['value'])]
