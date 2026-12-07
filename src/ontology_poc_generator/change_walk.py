@@ -2,25 +2,21 @@
 
 No model is asked anywhere here: clauses are found, matched and classed by code, from the document's own text.
 
-- A numbered clause runs from its own number to the next number the walk can read ("R4.1", "4.1.2", "DS-1", "REQ-001", "1.", "1)", "(a)", "§4.2", with an
-  optional ":"; _LABEL): every sentence, paragraph, list line and heading after it is part of it, since nothing else ends it (clauses). What a citation stands
-  on is the whole clause, up to the next number of its own form at its depth or above, so numbered sub-clauses are inside it; text before the first number is
-  one clause. A number is read only at the start of a paragraph. Unread or ambiguous forms fail toward another look: a wider clause changes more often, and a
-  citation also needs its clause still followed by the same next clause (by number or words; followed_alike), so a new number right after it sends it back. A rule item still points at the sentence it quotes (its
-  anchor, rule_items.anchor), and that sentence, found in the version it was cited from, says which clause it belongs to.
-- A citation stands while its clause is unchanged (D22.6): the whole clause, without its number, is word for word once in the document's current text, and in
-  the text last confirmed, under the same number while that number exists (a move is followed only when the old number is gone: if the number is still there
-  with other words, the item goes back even when its old words appear under another number). So a new version that waits for confirmation keeps the citations
-  of the clauses it did not change. A document sent back, waiting for its first confirmation or removed holds no citation. When the clause cannot be told (the
-  version it was cited from is not kept) a citation stands only on that same file, confirmed, as before; when it cannot be found or matched (gone, changed, or
-  there twice), it does not stand, and what cites it goes back. Every version's text is kept for this (document_answers.version_passages); only the current
-  one is indexed for answers.
+- Every new version of a cited document sends back every rule item and cited rule that cites it (D24, which replaces D22.6: whether a citation still stands
+  is not decided from the text, since a clause's meaning depends on context with no clear boundary). Re-confirming stays a person's act, through the confirm
+  path. The walk does not decide; it says where to look first.
+- A numbered clause runs from its own number to the next number read at the start of a paragraph ("R4.1", "4.1.2", "DS-1", "REQ-001", "1.", "1)", "(a)",
+  "§4.2", with an optional ":"; _LABEL): every sentence, paragraph, list line and heading after it is part of it (clauses). A rule item points at the sentence
+  it quotes (its anchor, rule_items.anchor); found in the old version, that sentence gives the clause it belongs to. Each sent-back item is labelled "clause
+  changed" (its clause's words changed, or it is gone or cannot be found) or "clause unchanged" (the same words, renumbered or not: the document changed around
+  it), with also_at when its old words are now also under another number (_label). Every version's text is kept for this (document_answers.version_passages);
+  only the current one is indexed for answers.
 - The diff of two versions pairs their clauses: the same number (when it is once in each: value only when nothing but numbers differ, structural otherwise),
-  then the same words (renumbered), then the same words but for numbers; what is left was removed or added. A changed clause whose old words are now also under
-  another number says so (also_at). Text outside numbered clauses (a title, an introduction) is reported apart.
-- The walk lists, for the reader: the changed clauses; the touched rule items (those citing the document whose citation does not stand now); the siblings of
-  each touched condition in its all/any group, all of them for a structural change, each flagged "its negative may flip" (an any-group: a negative that held
-  every branch false may now meet the new or changed one; an all-group: a negative's positive may no longer hold); the items that refer or link to a touched one,
+  then the same words (renumbered), then the same words but for numbers; what is left was removed or added. Text outside numbered clauses (a title, an
+  introduction) is reported apart.
+- The walk lists, for the reader: the changed clauses; the sent-back rule items (all those citing an earlier version of the document), clause changed first;
+  the siblings of each condition of a clause-changed item in its all/any group, all of them for a structural change, each flagged "its negative may flip" (an any-group: a negative that held
+  every branch false may now meet the new or changed one; an all-group: a negative's positive may no longer hold); the items that refer or link to a clause-changed one,
   and to those, with their depth; the conflict pairs added and removed among state rules (two rules that set one output to two values when their conditions can
   hold together), the touched ones read as if only the number changed where that is certain (a value change whose old number is in exactly one field), left out
   otherwise. It ends with one packet per confirmer (notices.packets): the part of the walk on the items that person may confirm, or confirmed last.
@@ -103,16 +99,7 @@ def _marks(passages: list[dict]) -> list[tuple[int, int, str]]:
     return out
 
 
-def _family(label: str) -> tuple[str, int]:
-    """(the form of a number, its depth): "R1.1" is ("A9", 2), "R1" ("A9", 1), "R1.1a" ("A9", 3), "(b)" ("(a)", 0), "REQ-002" ("A-9", 1)."""
-    core = re.sub(r'\s+', '', label)
-    letter = re.search(r'\d[a-z]$', core) is not None
-    depth = len(re.findall(r'\d+', core)) + letter
-    shape = re.sub(r'\d+(?:\.\d+)*', '9', core[:-1] if letter else core)
-    return re.sub(r'[a-z]+', 'a', re.sub(r'[A-Z]+', 'A', shape)), depth
-
-
-def _cut(passages: list[dict], start: tuple[int, int], end: tuple[int, int] | None, label: str | None, after: dict | None = None) -> dict | None:
+def _cut(passages: list[dict], start: tuple[int, int], end: tuple[int, int] | None, label: str | None) -> dict | None:
     """The text from `start` to `end` (passage index, offset; None: the end of the document) as one clause."""
     pieces, texts = [], []
     last = end[0] if end is not None else len(passages) - 1
@@ -130,42 +117,30 @@ def _cut(passages: list[dict], start: tuple[int, int], end: tuple[int, int] | No
     if not any(ch.isalnum() for ch in joined):
         return None
     where = next(p['where'] for p in passages if p['id'] == pieces[0][0])
-    return {'passage': pieces[0][0], 'where': where, 'label': label, 'start': start, 'end': end, 'text': joined, 'body': _parts(joined)[1], 'pieces': pieces,
-            'next': after}
+    return {'passage': pieces[0][0], 'where': where, 'label': label, 'start': start, 'text': joined, 'body': _parts(joined)[1], 'pieces': pieces}
 
 
-def clauses(passages: list[dict], whole: bool = False) -> list[dict]:
+def clauses(passages: list[dict]) -> list[dict]:
     """The clauses of these passages, in order. A numbered clause runs from its number to the next number the walk can read (_marks), taking in every sentence,
-    paragraph, list line and heading after it; the text before the first number is one clause without a number. `whole`: each numbered clause runs instead to
-    the next number of its own form at its depth or above ("R1.2" or "R2" after "R1.1", "(b)" after "(a)"), or to the end of the document, so it takes in the
-    numbered sub-clauses inside it: what a citation stands on. Each: {'passage' (where it starts), 'where', 'label', 'start', 'text' (a paragraph break between
-    paragraphs), 'body' (_parts), 'pieces': [(passage, start, end)]}."""
+    paragraph, list line and heading after it; the text before the first number is one clause without a number. Each: {'passage' (where it starts), 'where',
+    'label', 'start', 'text' (a paragraph break between paragraphs), 'body' (_parts), 'pieces': [(passage, start, end)]}."""
     marks = _marks(passages)
     out = []
-    plain = None
-    if whole:   # what follows each whole clause: the next clause by number and words (None at the end of the document)
-        plain = {c['start']: {'label': c['label'], 'body': c['body']} for c in clauses(passages)}
     if passages and (not marks or marks[0][:2] != (0, 0)):
-        lead = _cut(passages, (0, 0), marks[0][:2] if marks else None, None, plain.get(marks[0][:2]) if plain and marks else None)
+        lead = _cut(passages, (0, 0), marks[0][:2] if marks else None, None)
         if lead is not None:
             out.append(lead)
     for k, (n, at, label) in enumerate(marks):
-        if whole:
-            form, depth = _family(label)
-            end = next((m[:2] for m in marks[k + 1:] if _family(m[2])[0] == form and _family(m[2])[1] <= depth), None)
-        else:
-            end = marks[k + 1][:2] if k + 1 < len(marks) else None
-        found = _cut(passages, (n, at), end, label, plain.get(end) if plain and end is not None else None)
+        found = _cut(passages, (n, at), marks[k + 1][:2] if k + 1 < len(marks) else None, label)
         if found is not None:
             out.append(found)
     return out
 
 
-def span_of(passages: list[dict], document: str, anchor: str, quote, whole: bool = True) -> dict | None:
-    """The clause (clauses(), `whole` or not) that holds the cited sentence: the sentence with this anchor with the quote word for word in it, when exactly
-    one place has it; None when none does or more than one (then which one is meant cannot be told). A sentence before the first number belongs to the
-    clause without a number."""
-    if not isinstance(quote, str) or not quote:
+def span_of(passages: list[dict], document: str, anchor: str, quote) -> dict | None:
+    """The clause (clauses()) that holds the cited sentence: the sentence with this anchor with the quote word for word in it, when exactly one place has it;
+    None when none does or more than one (then which one is meant cannot be told)."""
+    if not isinstance(quote, str) or not quote or not anchor:
         return None
     hits = []
     for n, p in enumerate(passages):
@@ -177,38 +152,26 @@ def span_of(passages: list[dict], document: str, anchor: str, quote, whole: bool
     if len(hits) != 1:
         return None
     owner = max((m[:2] for m in _marks(passages) if m[:2] <= hits[0]), default=(0, 0))
-    return next((c for c in clauses(passages, whole) if c['start'] == owner), None)
+    return next((c for c in clauses(passages) if c['start'] == owner), None)
 
 
-def find(spans: list[dict], label: str | None, body: str) -> dict | None:
-    """The clause of `spans` that a clause with this number and these words still is: the one clause with the same words, under the same number while that
-    number exists (a move is followed only when the old number is gone: if the number is still there with other words, or there twice, it is not). None when
-    the words are not there, or there more than once."""
-    same = [c for c in spans if c['body'] == body]
-    if len(same) != 1:
-        return None
-    numbered = [c for c in spans if label is not None and c['label'] == label]
-    if numbered and (len(numbered) != 1 or numbered[0] is not same[0]):
-        return None
-    return same[0]
+def _label(changed: list[dict], old: list[dict] | None, document: str, anchor, quote) -> dict:
+    """How the walk labels a sent-back item (D24: every item citing a new version goes back; this only says why to look):
+    {'label': 'clause_changed' (its own clause's words changed, or it is gone, or it cannot be found in the old text) or 'clause_unchanged' (its words are the
+    same, renumbered or not: the document changed around it), 'change': the kind of its clause's change (renumber, value, structural, removed, unmatched,
+    unanchored) or None, and 'also_at' when its old words are now also under another number}."""
+    own = span_of(old, document, anchor, quote) if old is not None else None
+    if own is None:
+        return {'label': 'clause_changed', 'change': 'unmatched' if old is not None else 'unanchored'}
+    change = next((d for d in changed if d['old'] is not None and d['old']['pieces'] == own['pieces']), None)
+    if change is None or change['kind'] == 'renumber':
+        return {'label': 'clause_unchanged', 'change': change and change['kind']}
+    return {'label': 'clause_changed', 'change': change['kind'], **({'also_at': change['also_at']} if change.get('also_at') else {})}
 
 
-def followed_alike(origin: dict, held: dict | None) -> bool:
-    """Whether a whole clause is still followed by the same next clause: the same number or the same words (a renumbered or changed next clause is still
-    it), or the end of the document both times. A new number right after it is a change: what was added may bear on it."""
-    if held is None:
-        return False
-    a, b = origin.get('next'), held.get('next')
-    if a is None or b is None:
-        return a is None and b is None
-    return (a['label'] is not None and a['label'] == b['label']) or a['body'] == b['body']
-
-
-def clause_held(cited: list[dict], now: list[dict], document: str, anchor: str, quote) -> dict | None:
-    """The clause of `now` that still is the whole clause cited from `cited` (span_of, find, followed_alike), or None: then the citation does not stand."""
-    origin = span_of(cited, document, anchor, quote)
-    held = find(clauses(now, whole=True), origin['label'], origin['body']) if origin is not None else None
-    return held if origin is not None and followed_alike(origin, held) else None
+def clause_label(old: list[dict], new: list[dict], document: str, anchor, quote) -> dict:
+    """_label for one item between two versions' passages (the walk works out the diff once for all items)."""
+    return _label(diff(clauses(old), clauses(new)), old, document, anchor, quote)
 
 
 def kind_of(old: str | None, new: str | None) -> str:
@@ -274,7 +237,7 @@ def _shown_change(c: dict) -> dict:
     return {'kind': c['kind'], 'old': _side(c['old']), 'new': _side(c['new']), **({'also_at': c['also_at']} if c.get('also_at') else {})}
 
 
-# --- versions and standing ---------------------------------------------------------------------------------------------------------------------------
+# --- versions ---------------------------------------------------------------------------------------------------------------------------------------
 
 def _sha(content_json: str | None) -> str | None:
     try:
@@ -287,20 +250,6 @@ def confirmed_sha(conn, document: str) -> str | None:
     """The file fingerprint of the document as it was last confirmed (None when it never was)."""
     found = conn.execute('SELECT content_json FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (document,)).fetchone()
     return _sha(found[0]) if found else None
-
-
-def _basis(row: dict) -> str | None:
-    """The fingerprint of the text a citation stands on now: the document's own while it is confirmed; while a new version over a confirmed one waits (and it was
-    not sent back since: workspace_store keeps the confirmed row as "was" only then), the confirmed one; otherwise none."""
-    if row['state'] == 'confirmed':
-        return _content(row).get('sha256')
-    if row['state'] in ('checked', 'proposed'):
-        try:
-            was = (json.loads(row.get('changed_json') or '{}') or {}).get('was') or {}
-        except ValueError:
-            return None
-        return _sha(was.get('content_json'))
-    return None
 
 
 def _text(conn, document: str, sha256, cache: dict | None = None) -> list[dict] | None:
@@ -317,84 +266,6 @@ def _text(conn, document: str, sha256, cache: dict | None = None) -> list[dict] 
     if cache is not None:
         cache[key] = found
     return found
-
-
-def stands(conn, document: str, anchor: str | None, quote, passage=None, sha256=None, cache: dict | None = None) -> tuple[dict | None, dict | None, str | None]:
-    """(the document's row, the passage that holds the cited clause now, why the citation does not stand: None when it stands, else 'removed', 'waiting' or
-    'changed'). `anchor` None: the clause cannot be told, and it stands only on the same file (`sha256`), confirmed, with the quote in `passage`."""
-    row = element_row(conn, document)
-    if row is None:
-        return None, None, 'removed'
-    basis = _basis(row)
-    if basis is None:
-        return row, None, 'waiting'
-    current = _content(row).get('sha256')
-    now = _text(conn, document, current, cache) or []
-    cited = _text(conn, document, sha256, cache) if anchor is not None else None
-    if cited is None:   # the clause cannot be told: the same file only, as before
-        found = next((p for p in now if p['id'] == passage), None)
-        same = row['state'] == 'confirmed' and current == sha256 and found is not None and document_answers.check_quote(quote, found['text'])[0] is None
-        return (row, found, None) if same else (row, None, 'changed' if row['state'] == 'confirmed' else 'waiting')
-    origin = span_of(cited, document, anchor, quote)
-    if origin is None:
-        return row, None, 'changed'
-    held = find(_spans(conn, document, current, cache), origin['label'], origin['body'])
-    if not followed_alike(origin, held):
-        return row, None, 'changed'
-    if basis != current and not followed_alike(origin, find(_spans(conn, document, basis, cache) or [], origin['label'], origin['body'])):
-        return row, None, 'changed'
-    ids = [p for p, _, _ in held['pieces']]
-    found = next((p for p in now if p['id'] in ids and quote in p['text']), None)
-    return (row, found, None) if found is not None else (row, None, 'changed')
-
-
-def _spans(conn, document: str, sha256, cache: dict | None = None) -> list[dict] | None:
-    """clauses(whole=True) of the version with this fingerprint (None when it is not kept), once per request."""
-    key = ('clauses', document, sha256)
-    if cache is not None and key in cache:
-        return cache[key]
-    passages = _text(conn, document, sha256, cache)
-    found = clauses(passages, whole=True) if passages is not None else None
-    if cache is not None:
-        cache[key] = found
-    return found
-
-
-def cite_anchor(conn, cite: dict, cache: dict | None = None) -> str | None:
-    """A value rule's citation ({document, passage, quote, sha256}) keeps no anchor: it is read from the version it was cited from, when that is kept."""
-    passages = _text(conn, cite['document'], cite.get('sha256'), cache)
-    found = next((p for p in passages or [] if p['id'] == cite.get('passage')), None)
-    quote = cite.get('quote')
-    if found is None or not isinstance(quote, str) or quote not in found['text']:
-        return None
-    return rule_items.anchor(cite['document'], rule_items.clause_of(found['text'], quote)[0])
-
-
-def cite_stands(conn, cite: dict, cache: dict | None = None) -> tuple[dict | None, dict | None, str | None]:
-    return stands(conn, cite['document'], cite_anchor(conn, cite, cache), cite.get('quote'), cite.get('passage'), cite.get('sha256'), cache)
-
-
-def item_stands(conn, content: dict, cache: dict | None = None) -> tuple[dict | None, dict | None, str | None]:
-    return stands(conn, content['document'], content.get('anchor'), content.get('quote'), content.get('passage'), content.get('sha256'), cache)
-
-
-def not_standing(conn, document: str) -> set[str]:
-    """The confirmed types and rule items citing this document whose citation does not stand now: what a new version sends back."""
-    from ontology_poc_generator.cited_rules import documents_of
-    out, cache = set(), {}
-    for (element_id,) in conn.execute("SELECT element_id FROM element_dep WHERE depends_on = ? AND (element_id LIKE 'objtype:%' OR element_id LIKE 'reqrule:%') ORDER BY element_id",
-                                      (document,)).fetchall():
-        row = element_row(conn, element_id)
-        if row is None or row['state'] != 'confirmed' or not row['content_json']:
-            continue
-        content = _content(row)
-        if element_id.startswith('reqrule:'):
-            if content['document'] == document and item_stands(conn, content, cache)[2]:
-                out.add(element_id)
-        elif document in documents_of(content) and any(cite_stands(conn, r['cite'], cache)[2] for r in content.get('rules') or []
-                                                       if isinstance(r.get('cite'), dict) and r['cite']['document'] == document):
-            out.add(element_id)
-    return out
 
 
 # --- what a change reaches ------------------------------------------------------------------------------------------------------------------------------
@@ -621,27 +492,6 @@ def _previous(conn, row: dict) -> str | None:
     return next((s for s in reversed(shas) if s is not None and s != now), None)
 
 
-def _inside(part: dict, whole: dict) -> bool:
-    return all(any(p == q and a >= x and b <= y for q, x, y in whole['pieces']) for p, a, b in part['pieces'])
-
-
-def _change_of(changed: list[dict], old: list[dict], now: list[dict], document: str, content: dict) -> dict | None:
-    """The change that touched an item: the one to its own clause, else the first inside the whole clause it stands on (a numbered sub-clause changed,
-    removed or added). None when no change can be told."""
-    own = span_of(old, document, content['anchor'], content.get('quote'), whole=False)
-    if own is None:
-        return None
-    hit = next((d for d in changed if d['old'] is not None and d['old']['pieces'] == own['pieces']), None)
-    if hit is not None:
-        return hit
-    whole = span_of(old, document, content['anchor'], content.get('quote'))
-    later = find(clauses(now, whole=True), whole['label'], whole['body']) if whole is not None and whole['label'] is not None else None
-    if later is None and whole is not None and whole['label'] is not None:
-        later = next((c for c in clauses(now, whole=True) if c['label'] == whole['label']), None)
-    return next((d for d in changed if (d['old'] is not None and whole is not None and _inside(d['old'], whole))
-                 or (d['old'] is None and later is not None and (_inside(d['new'], later) or d['new']['start'] == later['end']))), None)
-
-
 def _order_of(items: dict[str, dict]):
     def order(element_id: str) -> tuple:
         content = items.get(element_id) or {}
@@ -659,7 +509,7 @@ def _document_of(conn, user: dict | None, document) -> dict:
 
 def _empty(head: dict) -> dict:
     return {**head, 'anchored': True, 'changes': [], 'other_text': [], 'touched': [], 'siblings': [], 'referrers': [], 'conflicts': {'added': [], 'removed': []},
-            'counts': {'changes': 0, 'other_text': 0, 'touched': 0, 'siblings': 0, 'referrers': 0, 'conflicts_added': 0, 'conflicts_removed': 0}, 'packets': []}
+            'counts': {'changes': 0, 'other_text': 0, 'touched': 0, 'clause_changed': 0, 'siblings': 0, 'referrers': 0, 'conflicts_added': 0, 'conflicts_removed': 0}, 'packets': []}
 
 
 def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = False) -> dict:
@@ -684,19 +534,18 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
     items = {e: _content(r) for e, r in rows.items()}
     order = _order_of(items)
     cache: dict = {}
-    texts: dict = {}
     touched, flagged, after = [], [], dict(items)
     projected_ids = set()
-    for element_id in sorted((e for e, c in items.items() if c['document'] == row['element_id']), key=order):
+    citing = [e for e, c in items.items() if c['document'] == row['element_id'] and c.get('sha256') != now_sha]   # cited from an earlier version: all sent back (D24)
+    for element_id in sorted(citing, key=order):
         c = items[element_id]
-        why = item_stands(conn, c, texts)[2]
-        if not why:
+        said = _label(changed, old, row['element_id'], c.get('anchor'), c.get('quote'))
+        touched.append({'id': element_id, 'clause': c.get('clause'), **said, 'state': rows[element_id]['state']})
+        if said['label'] != 'clause_changed':
             continue
-        change = _change_of(changed, old, now_passages, row['element_id'], c) if anchored and c.get('anchor') else None
-        kind = change['kind'] if change else ('unmatched' if anchored else 'unanchored')
-        touched.append({'id': element_id, 'clause': c.get('clause'), 'change': kind, 'state': rows[element_id]['state'],
-                        **({'also_at': change['also_at']} if change and change.get('also_at') else {})})
-        reading, paths = projected(c, change['old']['text'], change['new']['text']) if kind == 'value' and c.get('then') else (None, [])
+        kind = said['change']
+        change = next((d for d in changed if kind == 'value' and d['old'] is not None and d['old']['pieces'] == span_of(old, row['element_id'], c['anchor'], c['quote'])['pieces']), None)
+        reading, paths = projected(c, change['old']['text'], change['new']['text']) if change is not None and c.get('then') else (None, [])
         if reading is not None:
             after[element_id] = reading
             projected_ids.add(element_id)
@@ -704,7 +553,8 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
             after.pop(element_id, None)
         _, states, _ = rule_items._basis(conn, c, cache)
         flagged += siblings(element_id, c, kind, paths if reading is not None else None, states)
-    reached = referrers([t['id'] for t in touched], items, order)
+    touched.sort(key=lambda t: t['label'] != 'clause_changed')   # clause changed first (a stable sort keeps the document's order within each)
+    reached = referrers([t['id'] for t in touched if t['label'] == 'clause_changed'], items, order)
     for r in reached:
         r['state'] = rows[r['id']]['state']
     before_pairs, after_pairs = conflicts(items, order), conflicts(after, order)
@@ -719,7 +569,8 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
     out = {**head, 'anchored': anchored,
            'changes': [_shown_change(c) for c in numbered], 'other_text': [_shown_change(c) for c in other],
            'touched': touched, 'siblings': flagged, 'referrers': reached, 'conflicts': {'added': added, 'removed': removed}}
-    out['counts'] = {'changes': len(numbered), 'other_text': len(other), 'touched': len(touched), 'siblings': len(flagged), 'referrers': len(reached),
+    out['counts'] = {'changes': len(numbered), 'other_text': len(other), 'touched': len(touched),
+                     'clause_changed': sum(t['label'] == 'clause_changed' for t in touched), 'siblings': len(flagged), 'referrers': len(reached),
                      'conflicts_added': len(added), 'conflicts_removed': len(removed)}
     out['packets'] = notices.packets(conn, out, rows, ids) if packets and rule_items._builder(user) else []   # `ids`: with each person's account, to tell them
     return out

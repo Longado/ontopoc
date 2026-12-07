@@ -13,8 +13,9 @@ type, a column the action reads kept from them, a row rule): a notice quotes the
 When new data (or an edit) sends a confirmed definition back to needs another look, the people who can confirm what moved and the person who confirmed it last are
 told which definition and why (tell_moved). Such a notice has no record: it names the definition instead, and is shown only while the person may still see it.
 
-When a requirement document gets a new version, each person who may confirm a rule item the change reaches, or confirmed it last, gets one packet: the part of
-the change walk (change_walk) on those items (packets), told as one notice that names the document (deliver_packets).
+When a requirement document gets a new version, everything citing it goes back (D24), and each person who may confirm a sent-back rule item, or confirmed it
+last, gets one packet: the part of the change walk (change_walk) on those items, the ones whose clause changed first (packets), told as one notice that names
+the document (deliver_packets).
 """
 from __future__ import annotations
 
@@ -390,10 +391,13 @@ def packets(conn, walk: dict, rows: dict[str, dict], ids: bool = False) -> list[
 
 def _packet_text(name: str, changes: int, packet: dict) -> str:
     t, s, r = len(packet['touched']), len(packet['siblings']), len(packet['referrers'])
+    c = sum(item.get('label') == 'clause_changed' for item in packet['touched'])
     a, d = len(packet['conflicts']['added']), len(packet['conflicts']['removed'])
-    return tr(f'《{name}》有了新版本：{changes} 条编号条款改了。和你有关的：{t} 条规则条目要再看，{s} 个条件的反例可能翻转，{r} 条条目引用或链接到它们，冲突对新增 {a}、消失 {d}。',
-              f'"{name}" has a new version: {changes} numbered clauses changed. For you: {t} rule items need another look, {s} conditions whose negative may flip, '
-              f'{r} items refer or link to them, conflict pairs +{a} / -{d}.')
+    return tr(f'《{name}》有了新版本：{changes} 条编号条款改了。和你有关的：{t} 条规则条目退回再看，其中 {c} 条引用的条款改了（先看这些），其余条款原文没变、文档在它周围变了；'
+              f'{s} 个条件的反例可能翻转，{r} 条条目引用或链接到改了的条目，冲突对新增 {a}、消失 {d}。',
+              f'"{name}" has a new version: {changes} numbered clauses changed. For you: {t} rule items were sent back for another look, {c} of them with their '
+              f'clause changed (look at these first), the rest with their clause unchanged and the document changed around it; {s} conditions whose negative may '
+              f'flip, {r} items refer or link to a changed one, conflict pairs +{a} / -{d}.')
 
 
 def deliver_packets(conn, document_row: dict, walk: dict) -> int:

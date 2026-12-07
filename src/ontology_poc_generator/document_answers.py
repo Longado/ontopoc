@@ -297,9 +297,9 @@ def upload(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         for position, (paragraph, part, text) in enumerate(pieces, start=1):
             conn.execute('INSERT INTO doc_passage(element_id, position, paragraph, part, text) VALUES (?, ?, ?, ?, ?)', (element_id, position, paragraph, part, text))
         _keep(conn, element_id, content['sha256'])
-        if row is not None:   # a new version: what cites a clause it no longer holds needs another look (D22.6), and each confirmer is told once (change_walk)
+        if row is not None:   # a new version: everything that cites it needs another look (D24), and each confirmer is told once, with the walk (change_walk)
             from ontology_poc_generator import change_walk   # it reads this module
-            _moved(conn, element_id, ('有了新版本', 'has a new version'), name, only=change_walk.not_standing(conn, element_id))
+            _moved(conn, element_id, ('有了新版本', 'has a new version'), name)
             change_walk.tell(conn, element_id)
         _index(conn, element_id)   # in the index its state now calls for (putting back what was last confirmed confirms it again: restore_if_back)
     return _shown(conn, user, element_row(conn, element_id))
@@ -721,12 +721,11 @@ def remove(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     return {'id': row['element_id'], 'name': name, 'removed': True, 'reason': reason}
 
 
-def _moved(conn, element_id: str, how: tuple[str, str], name: str, only: set | None = None) -> None:
-    """What cites the document needs another look: all of it, or with `only` (a new version), what is in it: what cites a clause the new version does not hold."""
+def _moved(conn, element_id: str, how: tuple[str, str], name: str) -> None:
     from ontology_poc_generator import rule_items   # both read this module
     from ontology_poc_generator.cited_rules import document_moved
-    document_moved(conn, element_id, how, name, only)
-    rule_items.document_moved(conn, element_id, how, name, only)   # the rule items that cite it
+    document_moved(conn, element_id, how, name)
+    rule_items.document_moved(conn, element_id, how, name)   # the rule items that cite it
 
 
 def _remove(conn, row: dict, reason: str, name: str, who: str | None) -> None:
