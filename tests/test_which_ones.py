@@ -133,6 +133,69 @@ class Sample(SigningTestCase):
         return next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == username)
 
 
+class WorkspaceKeys(Sample):
+    def test_confirmed_text_keys_keep_their_spelling_in_counts_lists_filters_and_links(self):
+        # 1.00 and 1 are one key under the one key rule (D-4), so a type keyed on both is refused (test_one_key_resolver); 1.00 stands alone here
+        sensor_keys = ['RX-A', 'rx-a', 'R  7', 'R 7', '007', '7', '1.00']
+        sensors = [{'id': key} for key in sensor_keys]
+        readings = [{'id': f'r{i}', 'sensor': key} for i, key in enumerate([*sensor_keys, 'Rx-A', ''], 1)]
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            files = [csv_part('sensors.csv', sensors), csv_part('readings.csv', readings)]
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': files})[0], 200)
+            for name, props in [('sensors', ['id']), ('readings', ['id', 'sensor'])]:
+                status, body = ann.post('/api/workspace/types', {'english_name': name, 'name': name, 'dataset': name,
+                                                                 'key': ['id'], 'properties': [{'column': c} for c in props]})
+                self.assertEqual(status, 200, body)
+                self.confirm(bob, name)
+            relation = {'english_name': 'measures', 'name': 'measures', 'from': 'readings', 'to': 'sensors',
+                        'cardinality': 'many_to_one', 'from_column': 'sensor', 'to_column': 'id'}
+            self.assertEqual(ann.post('/api/workspace/relations', relation)[0], 200)
+            detail = bob.get('/api/workspace/relations/measures')[1]
+            status, body = bob.post('/api/workspace/queue/confirm', {'element': 'relation:measures', 'version': detail['version'],
+                                                                     'seen': detail['check']['signature']})
+            self.assertEqual(status, 200, body)
+            status, explorer = vera.post('/api/workspace/explore/table', {'query': {'type': 'sensors'}})
+            self.assertEqual((status, explorer['total']), (200, len(sensor_keys)))
+            for query in ('SELECT count(s) FROM (s:sensors)', 'SELECT LIST s FROM (s:sensors)'):
+                with self.subTest(query=query):
+                    status, body = self.query(vera, query)
+                    self.assertEqual((status, body['answer']['total']), (200, len(sensor_keys)))
+                    if 'LIST' in query:
+                        self.assertCountEqual(keys(body), sensor_keys)
+            for value in sensor_keys:
+                with self.subTest(value=value):
+                    where = " FROM (s:sensors) WHERE s.id = $key"
+                    status, body = self.query(vera, 'SELECT LIST s' + where, params={'key': value})
+                    self.assertEqual((status, keys(body)), (200, [value]))
+                    status, one = self.query(vera, 'SELECT ONE s' + where, params={'key': value})
+                    self.assertEqual((status, keys(one)), (200, [value]))
+            for q in ('SELECT ONE s', 'SELECT LIST s'):
+                with self.subTest(missing=q):
+                    self.assertEqual(self.query(vera, q + " FROM (s:sensors) WHERE s.id = 'Rx-A'")[1]['status'], 'no_data')
+            status, body = self.query(ann, 'SELECT GRAPH FROM (r:readings)-[:measures]->(s:sensors)')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            graph = body['answer']['graph']
+            nodes = {n['id']: n['key'] for n in graph['nodes']}
+            self.assertCountEqual([(nodes[e['from']], nodes[e['to']]) for e in graph['edges']],
+                                  [(r['id'], r['sensor']) for r in readings if r['sensor'] in sensor_keys])
+
+    def test_case_distinct_parts_of_composite_keys_select_their_own_rows(self):
+        rows = [{'part': 'A', 'lot': '01'}, {'part': 'a', 'lot': '01'}, {'part': 'A', 'lot': '02'}]
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': [csv_part('lots.csv', rows)]})[0], 200)
+            payload = {'english_name': 'lots', 'name': 'lots', 'dataset': 'lots', 'key': ['part', 'lot'],
+                       'properties': [{'column': 'part'}, {'column': 'lot'}]}
+            self.assertEqual(team['ann'].post('/api/workspace/types', payload)[0], 200)
+            self.confirm(team['bob'], 'lots')
+            for select in ('SELECT LIST s', 'SELECT ONE s'):
+                with self.subTest(select=select):
+                    status, body = self.query(team['vera'], select + " FROM (s:lots) WHERE s.part = 'a' AND s.lot = '01'")
+                    self.assertEqual((status, body['answer']['objects']['rows']), (200, [['a', '01']]))
+
+
 class WhichOnes(Sample):
     def test_which_urgent_orders_are_high_risk_lists_the_orders_of_the_confirmed_view(self):
         model = Scripted(item(LIST_VIEW, VIEW_USED))
