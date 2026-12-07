@@ -4,13 +4,16 @@ columns inside a step (select_columns), a JSON path into a column (json_extract)
 time or a row number). Expected values are worked out here, by hand or with plain Python and a hand-written SQL statement, not by the code under test.
 Invented fixtures only."""
 import json
+import multiprocessing
 import time
 import unittest
 from urllib.parse import quote
 
 from ontology_poc_generator.pipeline_expr import check_pattern, compile_expression
 from ontology_poc_generator.pipeline_funcs import regexp_extract
-from ontology_poc_generator.pipelines import check_pipeline, run_pipeline
+from ontology_poc_generator import pipeline_regex
+from ontology_poc_generator.pipeline_regex import PatternTooSlow, pattern_scope
+from ontology_poc_generator.pipelines import PipelineRunError, check_pipeline, run_pipeline
 from ontology_poc_generator.pipeline_ops import new_context
 from tests.test_object_relations import table_csv
 from tests.test_pipeline_ops import Workspace, store
@@ -243,41 +246,98 @@ class ThroughTheServiceTests(SigningTestCase):
                 self.assertIn(op, en)
 
 
+    def test_a_run_whose_pattern_is_too_slow_fails_and_writes_nothing(self):
+        from unittest import mock
+        spec = {'steps': [{'id': 'in', 'type': 'input', 'dataset': 'cells'}, {'id': 't', 'type': 'transform', 'from': 'in', 'operators': [
+            {'op': 'calc', 'name': 'v', 'expression': "regexp_extract(s, '.*.*.*x')"}]}, {'id': 'out', 'type': 'output', 'from': 't', 'name': 'slow_cells'}]}
+        with self.service() as (base, out):
+            ann = self.people(base, 'ann', 'bob')['ann']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table_csv('cells.csv', [{'s': 'ab'}, {'s': 'y' * 999}])]})[0], 200)
+            self.assertEqual(ann.post(PIPELINES, {'name': '慢规则', 'description': '一条在数据上很慢的规则', 'spec': spec})[0], 200)
+            preview = ann.post(f'{PIPELINES}/preview', {'id': '慢规则', 'node': 't'})
+            self.assertEqual(preview[0], 409, preview)   # the preview budget, 2 s
+            self.assertIn('每步限 2 秒', preview[1]['error'])
+            with mock.patch.object(pipeline_regex, 'BUDGET_RUN', 1.0):
+                status, run = ann.post(f'{PIPELINES}/run', {'id': '慢规则'})
+            self.assertEqual((status, run['status']), (200, 'failed'), run)
+            self.assertIn('每步限 1 秒', run['error'])
+            self.assertIn('第 2 行', run['error'])
+            self.assertEqual(ann.get(f'/api/workspace/datasets/{quote("slow_cells")}')[0], 404)
+            self.assertEqual(workers(), [])
+
+
 # --- the review of 2a98c2bd -------------------------------------------------------------------------------------------------------------------------------
 
-COMMON_PATTERNS = [r'[A-Z]+-[0-9]+', r'\w+@\w+', r'(\d+)\.(\d+)', r'\s*(\w+)\s*', r'^[^-]+-(.*)$']
-ACCEPTED_PATTERNS = COMMON_PATTERNS + [r'[0-9]+', r'\d{4}-\d{2}', r'(\w+)@(\w+)\.com', r'[A-Z]{2}\d+', r'\d+\.?\d*', r'(.*)=(.*)', r'a{1,30}a{1,30}b',
-                                       r'.{0,30}.{0,30}x', r'\w{1,30}\w{1,30}@', r'[a-z]+[0-9]*[a-z]+', r'\d+\s+\d+', r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}', r'^(\d+)$', r'(?i)abc', r'.*-(\d+)']
-SLOW_PATTERNS = [r'a{0,99}a{0,99}a+$', r'.*.*x', r'(.*)=(.*)x', r'.*x.*y', r'\w{1,100}\w+@', r'.{1,100}.{1,100}.*x', r'(a+)+$', r'(a|ab)*', r'(a)\1', r'(?=a)b',
-                 r'(\w+\s?)+$', r'\w{1,100}\w{1,100}@', r'.{0,100}.{0,100}x']
-HOSTILE = ['a' * 999 + 'b', 'a' * 1000, '1' * 999 + 'x', ' ' * 999 + '!', '-' * 999 + 'x', '=' * 999 + 'x', 'A' * 999 + '-', '1.' * 500, 'ab' * 500, 'x' * 1000,
-           'a\n' * 500, '@' * 1000, 'aaaa@' * 200]
+COMMON_PATTERNS = {r'[A-Z]+-[0-9]+': ('id AB-12 x', 'AB-12'), r'\w+@\w+': ('mail ann@example', 'ann@example'), r'(\d+)\.(\d+)': ('v 3.14', '3.14'),
+                   r'\s*(\w+)\s*': ('  word  ', '  word  '), r'^[^-]+-(.*)$': ('left-right-end', 'left-right-end'), r'.*-(\d+)$': ('a-b-42', 'a-b-42')}
+REFUSED_AT_SAVE = [r'(a+)+$', r'(a|ab)*', r'(a)\1', r'(?=a)b', r'(?<=a)b', r'(\w+\s?)+$', r'(?i)abc', r'(?i:a)+A+(?i:a)+A+!', 'a' * 201, r'a{0,101}']
+# the patterns the recheck of e8892bba found slow (each over 10 s on its cell), with a 1000-character cell that makes them slow
+REVIEWER_SLOW = [(r'\w+α+\w+!', 'α' * 999), (r'α+α+α+α+!', 'α' * 999), (r'[α-ω]+[α-ω]+[α-ω]+[α-ω]+!', 'α' * 999), (r'.*α.*α.*α.*x', 'α' * 999),
+                 (r'[中伀-俿]+[文伀-俿]+[中伀-俿]+!', '伀' * 999), (r'(?i:a)+A+(?i:a)+A+!', 'A' * 999)]
+
+
+def workers() -> list:
+    return [p for p in multiprocessing.active_children() if p.name == 'ontopoc-pattern-worker']
 
 
 class RegexCheckTests(unittest.TestCase):
-    def test_the_common_patterns_are_accepted(self):
+    def test_the_common_patterns_are_accepted_and_the_cheap_bans_refuse_at_save(self):
         for pattern in COMMON_PATTERNS:
             with self.subTest(pattern=pattern):
                 check_pattern(pattern)
-
-    def test_a_slow_pattern_is_refused(self):
-        for pattern in SLOW_PATTERNS:
+        for pattern in REFUSED_AT_SAVE:
             with self.subTest(pattern=pattern):
                 with self.assertRaises(ValueError):
                     check_pattern(pattern)
 
-    def test_every_accepted_pattern_takes_under_50_ms_on_hostile_cells(self):
-        for pattern in ACCEPTED_PATTERNS:
-            check_pattern(pattern)
-            for text in HOSTILE:
-                with self.subTest(pattern=pattern, text=text[:6]):
-                    started = time.perf_counter()
-                    regexp_extract(text, pattern)
-                    self.assertLess(time.perf_counter() - started, 0.05)
+    def test_the_worker_is_started_with_spawn(self):
+        self.assertEqual(pipeline_regex._SPAWN.get_start_method(), 'spawn')
+
+    def test_each_slow_pattern_the_recheck_found_is_stopped_within_its_budget_plus_1_s(self):
+        with pattern_scope(1.0) as scope:
+            for pattern, cell in REVIEWER_SLOW:
+                with self.subTest(pattern=pattern):
+                    scope.begin_step()
+                    scope.run([('x', 0, ['x'])])   # the worker started: its start is not the pattern's time
+                    started = time.monotonic()
+                    with self.assertRaises(PatternTooSlow) as caught:
+                        scope.run([('[0-9]+', 0, ['12', '7']), (pattern, 0, ['short', cell])], [1, 2, 3, 4])
+                    self.assertLess(time.monotonic() - started, 2.0)
+                    self.assertEqual(caught.exception.row, 4)
+                    self.assertEqual(workers(), [])   # killed, not left running
+        self.assertEqual(workers(), [])
 
     def test_a_cell_longer_than_the_cap_is_counted_not_cut(self):
         self.assertIsNone(regexp_extract('7' * 1001, '[0-9]+'))
         self.assertEqual(regexp_extract('7' * 1000, '[0-9]+'), '7' * 1000)
+
+
+class PatternWorkerTests(Workspace):
+    def test_the_common_patterns_give_their_results_through_a_run_and_leave_no_worker(self):
+        cells = [cell for cell, _ in COMMON_PATTERNS.values()]
+        tables = store(self.conn, {'cells': [{'s': c} for c in cells]})
+        for pattern, (cell, wanted) in COMMON_PATTERNS.items():
+            with self.subTest(pattern=pattern):
+                values = [r[-1] for r in self.rows([{'op': 'calc', 'name': 'v', 'expression': f"regexp_extract(s, '{pattern}')"}], 'cells', tables)]
+                self.assertEqual(values, [regexp_extract(c, pattern) for c in cells])   # the worker gives what re gives here
+                self.assertEqual(values[cells.index(cell)], wanted)
+        group = [r[-1] for r in self.rows([{'op': 'calc', 'name': 'v', 'expression': r"regexp_extract(regexp_extract(s, '(\d+)\.(\d+)', 2), '[0-9]')"}], 'cells', tables)]
+        self.assertEqual(group, [None, None, '1', None, None, None])
+        self.assertEqual(workers(), [])
+
+    def test_a_slow_pattern_fails_the_step_naming_its_budget_and_row_and_leaves_no_worker(self):
+        tables = store(self.conn, {'hostile': [{'s': 'a-1'}, {'s': 'α' * 999}, {'s': 'b-2'}]})
+        started = time.monotonic()
+        with self.assertRaises(PipelineRunError) as caught:
+            self.run_ops([{'op': 'calc', 'name': 'v', 'expression': r"regexp_extract(s, '\w+α+\w+!')"}], 'hostile', tables=tables, ctx={**new_context(), 'pattern_budget': 1.0})
+        self.assertLess(time.monotonic() - started, 1.0 + 1.0 + 3.0)   # the budget, a second, and the worker's start
+        self.assertIn('步骤 t', str(caught.exception))
+        self.assertIn('每步限 1 秒', str(caught.exception))
+        self.assertIn('第 2 行', str(caught.exception))
+        self.assertEqual(workers(), [])
+        report = self.run_ops([{'op': 'calc', 'name': 'v', 'expression': r"regexp_extract(s, '[a-z]-(\d)')"}], 'hostile', tables=tables)['t']['operators'][0]
+        self.assertEqual((report['errors'], report['error_rows']), (1, [2]))   # the same data with a quick pattern: row 2 has no match, counted
+        self.assertEqual(workers(), [])
 
 
 class ReviewFixTests(Workspace):
