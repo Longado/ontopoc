@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { headLines, levelWord, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
+import { headLines, levelWord, mappingLines, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const RUN = {
@@ -45,4 +45,14 @@ test("the words are honest: a value a passed run showed is \"seen in a passed ru
   assert.equal(sourceWord("evidence"), "在通过的执行记录里见过");
   assert.equal(levelWord("none"), "没有依据任何已确认的条目");
   setLocale("en");
+});
+
+test("the column mappings a run read with are shown, one line each", () => {
+  const run = { columns: { id: "id", steps: "Do", expected: "Then" }, record_columns: { id: "run", steps: "steps", observed: "observed" } };
+  setLocale("en");
+  assert.deepEqual(mappingLines(run), ["Case columns: id ← id, steps ← Do, expected ← Then", "Record columns: id ← run, steps ← steps, observed ← observed"]);
+  setLocale("zh");
+  assert.deepEqual(mappingLines(run), ["用例的列：id ← id，steps ← Do，expected ← Then", "执行记录的列：id ← run，steps ← steps，observed ← observed"]);
+  setLocale("en");
+  assert.deepEqual(mappingLines({}), []);   // a run kept before mappings were stored
 });

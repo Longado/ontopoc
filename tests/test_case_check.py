@@ -75,6 +75,9 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual((case['id'], case['requirements'], case['version'], case['problems']), ('X1', ['R1.1', 'R2.1'], '1', []))
         with self.assertRaises(ValueError):
             plain.columns_of({'colour': 'x'}, plain.COLUMNS)
+        with self.assertRaises(plain.SharedColumn) as caught:   # two fields read from one column: refused, naming both
+            plain.columns_of({'observed': 'steps'}, plain.RECORD_COLUMNS)
+        self.assertEqual((caught.exception.fields, caught.exception.column), (['steps', 'observed'], 'steps'))
 
     def test_the_fixture_is_what_the_report_says(self):
         self.assertEqual(len(CASES), 24)
@@ -242,6 +245,24 @@ class CaseCheckServiceTests(DosingCase):
 
     def latest(self, who=None, status=200, **more):
         return self.ok((who or self.bob).get(f'{URL}?document={url_quote(self.doc["id"], safe="")}', **more), status)
+
+    def test_a_record_mapping_that_reads_stimuli_as_observations_is_refused(self):
+        """Review hole (P0.7): observed read from the steps column turns every stimulus into "seen in a passed run"."""
+        self.prepare()
+        for mapping in ({'observed': 'steps'}, {'steps': 'observed'}, {'steps': 'both', 'observed': 'both'}):
+            said = self.run_check(status=400, headers={'Accept-Language': 'en'}, record_columns=mapping)['error']
+            self.assertIn('observed', said)
+            self.assertIn('steps', said)
+            self.assertIn('the same column', said)
+        said = self.run_check(status=400, cases='external-cases', columns={'expected': 'steps'})['error']   # nor may a case read its expectations from its steps
+        self.assertIn('expected', said)
+        self.assertIsNone(self.latest()['run'])   # nothing was stored
+
+    def test_a_run_keeps_the_column_mappings_it_read_with(self):
+        self.prepare()
+        made = self.run_check(record_columns={'id': 'run'})['run']
+        self.assertEqual((made['columns'], made['record_columns']), (plain.COLUMNS, plain.RECORD_COLUMNS))
+        self.assertEqual(made, self.latest()['run'])
 
     def test_a_run_gives_every_verdict_and_reads_back(self):
         self.prepare()
