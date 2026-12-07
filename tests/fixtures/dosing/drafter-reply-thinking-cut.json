@@ -1,0 +1,31 @@
+{
+ "_about": "An invented OpenRouter-style reply cut off at the output-token limit while the model was still thinking: every completion token went to reasoning, content is null. Shaped after the second real-model run of the rule drafter (the words are invented).",
+ "lead": " \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n \n",
+ "body": {
+  "id": "gen-invented-0002",
+  "object": "chat.completion",
+  "model": "invented/thinking-model-1",
+  "provider": "Invented",
+  "choices": [
+   {
+    "index": 0,
+    "finish_reason": "length",
+    "native_finish_reason": "length",
+    "message": {
+     "role": "assistant",
+     "content": null,
+     "refusal": null,
+     "reasoning": "Let me read each clause against the catalogue. Clause R1.3 says the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1. Is that a timer or a duration? A timer starts from an edge, a duration from a condition that holds. Hmm, but the edge is on start_cmd, which is an input. Let me reconsider the kinds: an event rule has an edge, derived, timer or released condition... Let me read each clause against the catalogue. Clause R1.3 says the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1. Is that a timer or a duration? A timer starts from an edge, a duration from a condition that holds. Hmm, but the edge is on start_cmd, which is an input. Let me reconsider the kinds: an event rule has an edge, derived, timer or released condition... Let me read each clause against the catalogue. Clause R1.3 says the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1. Is that a timer or a duration? A timer starts from an edge, a duration from a condition that holds. Hmm, but the edge is on start_cmd, which is an input. Let me reconsider the kinds: an event rule has an edge, derived, timer or released condition... Let me read each clause against the catalogue. Clause R1.3 says the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1. Is that a timer or a duration? A timer starts from an edge, a duration from a condition that holds. Hmm, but the edge is on start_cmd, which is an input. Let me reconsider the kinds: an event rule has an edge, derived, timer or released condition... Let me read each clause against the catalogue. Clause R1.3 says the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1. Is that a timer or a duration? A timer starts from an edge, a duration from a condition that holds. Hmm, but the edge is on start_cmd, which is an input. Let me reconsider the kinds: an event rule has an edge, derived, timer or released condition... Let me read each clause against the catalogue. Clause R1.3 says the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1. Is that a timer or a duration? A timer starts from an edge, a duration from a condition that holds. Hmm, but the edge is on start_cmd, which is an input. Let me reconsider the kinds: an event rule has an edge, derived, timer or released condition... "
+    }
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 2261,
+   "completion_tokens": 8192,
+   "total_tokens": 10453,
+   "completion_tokens_details": {
+    "reasoning_tokens": 8192
+   }
+  }
+ }
+}
