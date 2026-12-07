@@ -181,6 +181,38 @@ class ListContinuationTests(ChangeWalkCase):
         self.sent_back_with_r1_1(LIST_DASH, 'structural')
 
 
+
+NUMBER_LIKE = ['IP67 pumps are exempt from this.', 'CO2 above 5 % blocks this.', 'R1.3 overrides this when leak_alarm is 1.', 'R2 does not apply then.']
+
+
+class NextLabelTests(ChangeWalkCase):
+    """Added text that starts with something read as a clause number must not end the cited clause early (third check of 30f9b6e6). A number is read only at
+    the start of a paragraph, and a citation stands only while its clause is still followed by the same next clause (by number or words) as before."""
+
+    def goes_back(self, text, kind, also=()):
+        self.start()
+        self.confirmed_items()
+        before = self.states()
+        self.new_version(text)
+        after = self.states()
+        self.assertEqual(sorted(c for c in CLAUSES if after[c] != before[c]), sorted(['R1.1', 'R9.1', 'R9.2', *also]))
+        walk = self.walk()
+        self.assertEqual([(self.clause_of(t['id']), t['change']) for t in walk['touched'] if self.clause_of(t['id']) == 'R1.1'], [('R1.1', kind)])
+        told = [n for n in self.ok(self.bob.get('/api/workspace/notices'))['notices'] if (n.get('definition') or {}).get('kind') == 'document']
+        self.assertEqual(len(told), 1)
+        self.confirm('R1.1', status=409)
+
+    def test_number_like_text_in_the_same_paragraph(self):
+        for added in NUMBER_LIKE:
+            with self.subTest(added=added):
+                self.goes_back(SPEC.replace(R1_1, R1_1 + ' ' + added), 'structural')
+
+    def test_number_like_text_as_the_next_paragraph(self):
+        for added in NUMBER_LIKE:
+            with self.subTest(added=added):
+                twice = ['R1.3'] if added.startswith('R1.3 ') else []   # the number R1.3 is then there twice: which is meant cannot be told, so it goes back too
+                self.goes_back(SPEC.replace(R1_1 + '\n', R1_1 + '\n\n' + added + '\n'), 'added', twice)
+
 def passages_of(markdown: str) -> list[dict]:
     """Passages as a document is read (paragraphs, a Markdown "#" taken off), for the clause functions alone."""
     import re
