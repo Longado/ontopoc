@@ -674,8 +674,10 @@ def remove(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 
 
 def _moved(conn, element_id: str, how: tuple[str, str], name: str) -> None:
-    from ontology_poc_generator.cited_rules import document_moved   # cited_rules reads this module
+    from ontology_poc_generator import rule_items   # both read this module
+    from ontology_poc_generator.cited_rules import document_moved
     document_moved(conn, element_id, how, name)
+    rule_items.document_moved(conn, element_id, how, name)   # the rule items that cite it
 
 
 def _remove(conn, row: dict, reason: str, name: str, who: str | None) -> None:

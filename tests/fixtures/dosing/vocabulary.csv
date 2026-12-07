@@ -1,0 +1,19 @@
+term,kind,values,unit,description
+pump_state,state,0|1|2|3|4|5|6,,The controller's state (the state map names each code)
+dose_mode,input,1|2|3|4|5|6,,The dose mode selected by the operator
+dose-mode,input,1|2|3|4|5|6,,The dose mode as the old panel wrote it
+start_cmd,input,0|1,,Start command
+stop_cmd,input,0|1,,Stop command
+fault_reset,input,0|1,,Fault reset command
+flow_rate,input,0..120,L/h,Measured flow
+flow_setpoint,input,0..120,L/h,Requested flow
+tank_level,input,0..100,%,Tank level
+line_pressure,input,0..10,bar,Line pressure
+flow_sensor_ok,input,0|1,,The flow sensor reports itself healthy
+flow_sensor_0k,input,0|1,,Spare flow sensor health input
+leak_sensor,input,0|1,,Leak sensor on the line
+pump_run_cmd,output,0|1,,Pump run command
+inlet_valve_cmd,output,0|1,,Inlet valve command
+leak_alarm,output,0|1,,Leak alarm
+leak_alarms,output,0|1,,Leak alarm count on the panel
+first_fault,output,none|leak|dry_run|overpressure|no_flow,,The first fault since the last reset

@@ -1,0 +1,744 @@
+{
+ "about": "Rule items a person proposes for spec-v1.md, one per clause (suffix a). Invented; proves mechanics only. \"@R4.1\" stands for the id of the item on clause R4.1 (the id is made from the clause, so the test fills it in). The vocabulary is the type over vocabulary.csv; the state map is the code meanings of pump_state over pump-states.csv (state-map.json). R12.2 fits no form: it must come back as a question.",
+ "items": [
+  {
+   "clause": "R1.1",
+   "quote": "When start_cmd changes from 0 to 1 while the pump is in Standby, the controller shall enter Priming",
+   "kind": "event",
+   "start": "Standby",
+   "when": {
+    "all": [
+     {
+      "form": "edge",
+      "term": "start_cmd",
+      "from": "0",
+      "to": "1"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Priming"
+    }
+   ]
+  },
+  {
+   "clause": "R1.2",
+   "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+   "kind": "state",
+   "start": "Priming",
+   "when": {
+    "all": [
+     {
+      "form": "duration",
+      "of": {
+       "form": "threshold",
+       "term": "flow_rate",
+       "op": "gt",
+       "value": 5,
+       "unit": "L/h"
+      },
+      "at_least": {
+       "value": 3,
+       "unit": "s"
+      }
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Dosing"
+    }
+   ]
+  },
+  {
+   "clause": "R1.3",
+   "quote": "If the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1",
+   "kind": "event",
+   "start": "Priming",
+   "when": {
+    "all": [
+     {
+      "form": "derived",
+      "after": {
+       "form": "edge",
+       "term": "start_cmd",
+       "from": "0",
+       "to": "1"
+      },
+      "at_least": {
+       "value": 20,
+       "unit": "s"
+      }
+     },
+     {
+      "form": "threshold",
+      "term": "flow_rate",
+      "op": "le",
+      "value": 5,
+      "unit": "L/h"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Fault"
+    }
+   ]
+  },
+  {
+   "clause": "R2.1",
+   "quote": "In dose modes 1, 5 and 6 the pump run command shall be 0",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "value_set",
+      "term": "dose_mode",
+      "one_of": [
+       "1",
+       "5",
+       "6"
+      ]
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "0"
+    }
+   ]
+  },
+  {
+   "clause": "R2.2",
+   "quote": "In dose modes 2 to 4, while the pump is Dosing, the pump run command shall be 1",
+   "kind": "state",
+   "start": "Dosing",
+   "when": {
+    "all": [
+     {
+      "form": "scope",
+      "term": "dose_mode",
+      "one_of": [
+       "2",
+       "3",
+       "4"
+      ]
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "1"
+    }
+   ]
+  },
+  {
+   "clause": "R2.3",
+   "quote": "When dose_mode is 6, the controller shall enter Maintenance",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "value",
+      "term": "dose_mode",
+      "equals": "6"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Maintenance"
+    }
+   ]
+  },
+  {
+   "clause": "R3.1",
+   "quote": "When the tank level falls below 10 %, the controller shall set the inlet valve command to 0 and the pump run command to 0",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "threshold",
+      "term": "tank_level",
+      "op": "lt",
+      "value": 10,
+      "unit": "%"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "inlet_valve_cmd",
+     "to": "0"
+    },
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "0"
+    }
+   ]
+  },
+  {
+   "clause": "R3.2",
+   "quote": "The refill request (tank level below 15 %) shall set the inlet valve command to 1",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "threshold",
+      "term": "tank_level",
+      "op": "lt",
+      "value": 15,
+      "unit": "%"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "inlet_valve_cmd",
+     "to": "1"
+    }
+   ]
+  },
+  {
+   "clause": "R3.3",
+   "quote": "Unless the pump is in Maintenance, a tank level below 10 % shall be latched as dry_run in first_fault",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "not",
+      "of": {
+       "form": "value",
+       "term": "pump_state",
+       "equals": "6"
+      }
+     },
+     {
+      "form": "threshold",
+      "term": "tank_level",
+      "op": "lt",
+      "value": 10,
+      "unit": "%"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "first_fault",
+     "to": "dry_run"
+    }
+   ]
+  },
+  {
+   "clause": "R4.1",
+   "quote": "When the line pressure has stayed above 8 bar for at least 2 s, the controller shall enter Fault",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "duration",
+      "of": {
+       "form": "threshold",
+       "term": "line_pressure",
+       "op": "gt",
+       "value": 8,
+       "unit": "bar"
+      },
+      "at_least": {
+       "value": 2,
+       "unit": "s"
+      }
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Fault"
+    }
+   ]
+  },
+  {
+   "clause": "R4.2",
+   "quote": "when the flow rate has been more than 10 L/h below the flow setpoint for at least 5 s, the controller shall enter Fault",
+   "kind": "state",
+   "start": "Dosing",
+   "when": {
+    "all": [
+     {
+      "form": "duration",
+      "of": {
+       "form": "relation",
+       "left": "flow_rate",
+       "op": "lt",
+       "right": "flow_setpoint",
+       "offset": -10
+      },
+      "at_least": {
+       "value": 5,
+       "unit": "s"
+      }
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Fault"
+    }
+   ]
+  },
+  {
+   "clause": "R5.1",
+   "quote": "When leak_sensor changes from 0 to 1, the controller shall set leak_alarm to 1, then set the pump run command to 0, then set the inlet valve command to 0, in that order",
+   "kind": "event",
+   "when": {
+    "all": [
+     {
+      "form": "edge",
+      "term": "leak_sensor",
+      "from": "0",
+      "to": "1"
+     }
+    ]
+   },
+   "then": {
+    "ordered": true,
+    "results": [
+     {
+      "form": "set",
+      "term": "leak_alarm",
+      "to": "1"
+     },
+     {
+      "form": "set",
+      "term": "pump_run_cmd",
+      "to": "0"
+     },
+     {
+      "form": "set",
+      "term": "inlet_valve_cmd",
+      "to": "0"
+     }
+    ]
+   }
+  },
+  {
+   "clause": "R5.2",
+   "quote": "leak_alarm shall stay at 1 until fault_reset changes from 0 to 1 while leak_sensor is 0",
+   "kind": "event",
+   "when": {
+    "all": [
+     {
+      "form": "edge",
+      "term": "leak_sensor",
+      "from": "0",
+      "to": "1"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "hold_until",
+     "term": "leak_alarm",
+     "to": "1",
+     "until": {
+      "all": [
+       {
+        "form": "edge",
+        "term": "fault_reset",
+        "from": "0",
+        "to": "1"
+       },
+       {
+        "form": "value",
+        "term": "leak_sensor",
+        "equals": "0"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "clause": "R6.1",
+   "quote": "When the pump run command has changed from 1 to 0 and 30 s have passed since, the inlet valve command shall be set to 0",
+   "kind": "event",
+   "when": {
+    "all": [
+     {
+      "form": "timer",
+      "after": {
+       "form": "edge",
+       "term": "pump_run_cmd",
+       "from": "1",
+       "to": "0"
+      },
+      "at_least": {
+       "value": 30,
+       "unit": "s"
+      }
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "inlet_valve_cmd",
+     "to": "0"
+    }
+   ]
+  },
+  {
+   "clause": "R6.2",
+   "quote": "From Flushing, the controller shall go to Standby once the pump run command has been 0 for 30 s",
+   "kind": "state",
+   "start": "Flushing",
+   "when": {
+    "all": [
+     {
+      "form": "duration",
+      "of": {
+       "form": "value",
+       "term": "pump_run_cmd",
+       "equals": "0"
+      },
+      "at_least": {
+       "value": 30,
+       "unit": "s"
+      }
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Standby"
+    }
+   ]
+  },
+  {
+   "clause": "R6.3",
+   "quote": "From Flushing, the controller shall go to Fault if leak_sensor is 1",
+   "kind": "state",
+   "start": "Flushing",
+   "when": {
+    "all": [
+     {
+      "form": "value",
+      "term": "leak_sensor",
+      "equals": "1"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Fault"
+    }
+   ]
+  },
+  {
+   "clause": "R7.1",
+   "quote": "The first of leak, dry_run, overpressure and no_flow to occur shall be latched in first_fault until fault_reset changes from 0 to 1",
+   "kind": "state",
+   "then": [
+    {
+     "form": "first_cause",
+     "term": "first_fault",
+     "of": [
+      "leak",
+      "dry_run",
+      "overpressure",
+      "no_flow"
+     ],
+     "until": {
+      "form": "edge",
+      "term": "fault_reset",
+      "from": "0",
+      "to": "1"
+     }
+    }
+   ]
+  },
+  {
+   "clause": "R7.2",
+   "quote": "In Fault the pump run command shall be 0, unless dose_mode is 6",
+   "kind": "state",
+   "start": "Fault",
+   "when": {
+    "all": [
+     {
+      "form": "not",
+      "of": {
+       "form": "value",
+       "term": "dose_mode",
+       "equals": "6"
+      }
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "0"
+    }
+   ]
+  },
+  {
+   "clause": "R8.1",
+   "quote": "The controller shall never go directly from Fault to Dosing",
+   "kind": "state",
+   "then": [
+    {
+     "form": "forbidden",
+     "from": "Fault",
+     "to": "Dosing"
+    }
+   ]
+  },
+  {
+   "clause": "R8.2",
+   "quote": "From Fault, when fault_reset changes from 0 to 1 and leak_alarm is 0, the controller shall enter Standby",
+   "kind": "event",
+   "start": "Fault",
+   "when": {
+    "all": [
+     {
+      "form": "edge",
+      "term": "fault_reset",
+      "from": "0",
+      "to": "1"
+     },
+     {
+      "form": "value",
+      "term": "leak_alarm",
+      "equals": "0"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Standby"
+    }
+   ]
+  },
+  {
+   "clause": "R9.1",
+   "quote": "When the conditions of R4.1 hold during Priming, the controller shall also set the inlet valve command to 0",
+   "kind": "state",
+   "start": "Priming",
+   "when": {
+    "all": [
+     {
+      "form": "refers_to",
+      "item": "@R4.1",
+      "said": "R4.1"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "inlet_valve_cmd",
+     "to": "0"
+    }
+   ],
+   "links": [
+    {
+     "kind": "uses",
+     "to": "@R1.1",
+     "state": "Priming"
+    }
+   ]
+  },
+  {
+   "clause": "R9.2",
+   "quote": "When the conditions above no longer hold, the inlet valve command shall return to 1",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "not",
+      "of": {
+       "form": "refers_to",
+       "item": "@R9.1",
+       "said": "the conditions above"
+      }
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "inlet_valve_cmd",
+     "to": "1"
+    }
+   ]
+  },
+  {
+   "clause": "R10.1",
+   "quote": "When stop_cmd changes from 0 to 1, the controller shall set the pump run command to 0 and, if the tank level is below 20 %, also set the inlet valve command to 1",
+   "kind": "event",
+   "when": {
+    "all": [
+     {
+      "form": "edge",
+      "term": "stop_cmd",
+      "from": "0",
+      "to": "1"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "0"
+    },
+    {
+     "form": "set_when",
+     "term": "inlet_valve_cmd",
+     "to": "1",
+     "when": {
+      "form": "threshold",
+      "term": "tank_level",
+      "op": "lt",
+      "value": 20,
+      "unit": "%"
+     }
+    }
+   ]
+  },
+  {
+   "clause": "R11.1",
+   "quote": "The controller shall enter Fault when flow_sensor_ok is 0, when leak_sensor is 1, or when the line pressure is above 9 bar",
+   "kind": "state",
+   "when": {
+    "any": [
+     {
+      "form": "value",
+      "term": "flow_sensor_ok",
+      "equals": "0"
+     },
+     {
+      "form": "value",
+      "term": "leak_sensor",
+      "equals": "1"
+     },
+     {
+      "form": "threshold",
+      "term": "line_pressure",
+      "op": "gt",
+      "value": 9,
+      "unit": "bar"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "reach",
+     "state": "Fault"
+    }
+   ]
+  },
+  {
+   "clause": "R11.2",
+   "quote": "In dose mode 3 or 5, the pump run command shall be 0 while flow_sensor_ok is 0",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "value_set",
+      "term": "dose_mode",
+      "one_of": [
+       "3",
+       "5"
+      ]
+     },
+     {
+      "form": "value",
+      "term": "flow_sensor_ok",
+      "equals": "0"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "0"
+    }
+   ]
+  },
+  {
+   "clause": "R12.1",
+   "quote": "The pump run command shall go to 0 within 200 ms of stop_cmd changing from 0 to 1",
+   "kind": "event",
+   "when": {
+    "all": [
+     {
+      "form": "edge",
+      "term": "stop_cmd",
+      "from": "0",
+      "to": "1"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "0",
+     "within": {
+      "value": 200,
+      "unit": "ms"
+     }
+    }
+   ],
+   "links": [
+    {
+     "kind": "verifies",
+     "to": "@R10.1"
+    }
+   ]
+  },
+  {
+   "clause": "R12.2",
+   "quote": "Dosing accuracy shall be kept with a hysteresis band that adapts to the viscosity of the fluid",
+   "kind": "state",
+   "when": {
+    "all": [
+     {
+      "form": "hysteresis",
+      "term": "flow_rate",
+      "band": "adapts to viscosity"
+     }
+    ]
+   },
+   "then": [
+    {
+     "form": "set",
+     "term": "pump_run_cmd",
+     "to": "1"
+    }
+   ],
+   "expect_question": "no_form"
+  }
+ ]
+}

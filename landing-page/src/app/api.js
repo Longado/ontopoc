@@ -298,6 +298,8 @@ export const uploadDocument = (filename, contentBase64, buildersOnly) => send("/
 export const confirmDocument = (id, version) => send("/api/workspace/documents/confirm", { id, version });
 export const sendBackDocument = (id, version, reason) => send("/api/workspace/documents/send-back", { id, version, reason });
 export const removeDocument = (id, version, reason) => send("/api/workspace/documents/remove", { id, version, reason });
+/** {items, questions, catalogue}: the rule items of one document this person may see (rule_items.py). */
+export const getRuleItems = (document) => request(`/api/workspace/rule-items?document=${encodeURIComponent(document)}`);
 
 /** A file's bytes as base64, which is how the service takes them. */
 export async function fileToBase64(file) {

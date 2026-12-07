@@ -62,7 +62,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, cited_rules, document_answers
+from ontology_poc_generator import assistant_history, cited_rules, document_answers, rule_items
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -107,6 +107,7 @@ KEPT_VIEW_CONTEXTS = 6   # runs whose views, row counts and graphs built from th
 KEPT_RUNS_IN_MEMORY = 8   # runs whose rows and graph stay in memory; the least recently used is dropped and read again when asked for
 MAX_BODY = MAX_BYTES * 4 // 3 + 4096  # base64 grows the file by a third, plus the JSON around it
 USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query or a board is a few kilobytes
+RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
 SECURITY_HEADERS = (('X-Content-Type-Options', 'nosniff'), ('Referrer-Policy', 'no-referrer'),
@@ -1713,6 +1714,42 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def rule_items_route(self, method: str):
+            """GET /api/workspace/rule-items[?document=<id>] (the rule items this person may see), GET /api/workspace/rule-items/<id> (one); POST
+            /api/workspace/rule-items (propose one) and /confirm {id, version, answered?} (see rule_items.py). No model is asked. Writes hold runs_lock."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(RULE_ITEMS):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = rule_items.listing(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'GET' and len(parts) == 1:
+                        body = rule_items.read(conn, self.user, parts[0])
+                    elif method == 'POST' and url.path == RULE_ITEMS:
+                        with runs_lock:
+                            body = rule_items.propose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == RULE_ITEMS + '/confirm':
+                        with runs_lock:
+                            body = rule_items.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except rule_items.RuleItemRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def ask_post(self):
             """POST /api/workspace/ask {question}: answered from the confirmed definitions this person may see, or refused with the reason (see workspace_questions.py).
             The model is asked without the lock; the answer is kept under it."""
@@ -1953,6 +1990,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == '/api/workspace/documents' or self.path.startswith('/api/workspace/documents/'):
                 self.documents_route('GET')
+                return
+            if urlsplit(self.path).path == RULE_ITEMS or self.path.startswith(RULE_ITEMS + '/'):
+                self.rule_items_route('GET')
                 return
             if self.path.split('?')[0].startswith('/api/workspace/assistant/turns'):
                 self.assistant_get()
@@ -2209,6 +2249,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
+                return
+            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm'):
+                self.rule_items_route('POST')
                 return
             if self.path.split('?')[0].startswith('/api/workspace/assistant/turns'):
                 self.assistant_post()
