@@ -53,11 +53,14 @@ export const rerunLines = (data) => (data.reruns ?? []).map((r) => said(r.says))
 export function reachLines(reach) {
   const c = reach.counts;
   return [
-    t("questions.reach.head", { from: reach.from.n, to: reach.to.n, affected: c.affected, of: c.of, unaffected: c.unaffected }),
+    t("questions.reach.head", { from: reach.from.n, to: reach.to.n, affected: c.affected, of: c.of, cannot: c.cannot_tell ?? 0, unaffected: c.unaffected }),
     REACH_LABELS.map((label) => `${reachWord(label)} ${c[label]}`).join(" · "),
     ...reach.unread.map((u) => t(u.held_in.length ? "questions.reach.unreadHeld" : "questions.reach.unread", { clause: u.clause, cases: u.held_in.join(", ") })),
   ];
 }
+
+/** Each case the reach cannot tell about (a clause changed in a way that cannot be read), with what to check by hand: listed before the unaffected ones. */
+export const cannotTellLines = (reach) => (reach.cannot_tell ?? []).map((c) => `${c.id} · ${said(c.says)}`);
 
 /** Why one affected case is listed, in words: each reason the service found. */
 export function reachWhy(affected) {

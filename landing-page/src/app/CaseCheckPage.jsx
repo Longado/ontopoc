@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { getCaseCheck, getChangeReach, getDatasets, getDocuments, runCaseCheck } from "./api.js";
 import { useT } from "./i18n/index.js";
 import { headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, sourceWord, verdictWord } from "./caseCheckModel.js";
-import { reachLines, reachWhy, reachWord } from "./questionModel.js";
+import { cannotTellLines, reachLines, reachWhy, reachWord } from "./questionModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -138,6 +138,7 @@ function Reach({ run }) {
           {reach.affected.map((a) => (
             <li key={a.id} className="nq-line">{a.id} · {reachWord(a.label)}: {reachWhy(a).join("; ")}</li>
           ))}
+          {cannotTellLines(reach).map((line) => <li key={line} className="nq-line nq-warn">{line}</li>)}
         </ul>
       )}
     </section>

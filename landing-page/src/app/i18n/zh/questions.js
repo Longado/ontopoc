@@ -28,7 +28,7 @@ export default {
   "reach.title": "改版影响",
   "reach.plan": "文档的新版本影响哪些用例、为什么。这里只列出和排序：引用这份文档的每条规则条目照样退回再看。",
   "reach.button": "看影响",
-  "reach.head": "第 {from} 版到第 {to} 版：{of} 个用例中 {affected} 个受影响，{unaffected} 个不受影响",
+  "reach.head": "第 {from} 版到第 {to} 版：{of} 个用例中 {affected} 个受影响，{cannot} 个说不准，{unaffected} 个不受影响",
   "reach.unread": "还没有规则条目读 {clause} 的新原文：没有拿它核对。",
   "reach.unreadHeld": "还没有规则条目读 {clause} 的新原文：没有拿它核对。它旧的读法在这些用例里成立：{cases}",
   "reach.silent_flip": "悄悄翻转",

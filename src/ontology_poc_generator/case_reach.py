@@ -20,7 +20,9 @@ unaffected. Affected cases are ordered silent flips first (no citation shows the
 The rule items of each side: the old side is the items citing the old version, and items citing the new one on a clause that did not change (renumbered or
 not); the new side is the items citing the new version, the old items on unchanged clauses carried over (relabelled when renumbered), and an old item on a
 clause whose numbers alone changed read as if only the number changed (change_walk.projected), when that is certain. A changed or added clause with no item on
-the new side is "unread": no case is held against its new words, and the cases where the old reading held are named, so a person knows where the walk is blind.
+the new side is "unread": no case is held against its new words. A case citing it may change; a case that does not cite it, where the old reading held, is
+"cannot tell" (its own list and count, never unaffected: D24 fails toward the reader looking again), and the clause names those cases, so a person knows where
+the walk is blind.
 
 This reports and orders, nothing else (D24): it writes nothing, and every rule item citing the document went back for another look all the same."""
 from __future__ import annotations
@@ -148,7 +150,7 @@ def reach(cases: list[dict], old_passages: list[dict], new_passages: list[dict],
     clause_of = {i: v['clause'] for i, v in {**new_side, **old_side}.items()}
     flips = [(c, (c['old'] or {}).get('label'), (c['new'] or {}).get('label')) for c in numbered if c['kind'] in (*CHANGED, 'removed', 'added')]
     terms = case_check._Terms(vocabulary, states)
-    affected, unaffected, blind = [], [], {}
+    affected, unaffected, unsure, blind = [], [], [], {}
     for case in cases:
         old_trace, old_models = _walk(case['steps'], terms, old_side)
         new_trace, new_models = _walk(case['steps'], terms, new_side)
@@ -192,8 +194,9 @@ def reach(cases: list[dict], old_passages: list[dict], new_passages: list[dict],
                 continue
             was = _status(old_trace, on(old_side, was_label)) if was_label is not None else False
             if now_label in unread:
-                if was is True:
+                if was is True:   # the old reading held here, and nothing reads the new words: what the case rests on cannot be told
                     blind.setdefault(now_label, []).append(case['id'])
+                    why.append({'kind': 'unread', 'clause': now_label, 'change': change['kind']})
                 continue
             now = _status(new_trace, on(new_side, now_label)) if now_label is not None else False
             sets = was is True and now is True and _sets(old_side, on(old_side, was_label)) != _sets(new_side, on(new_side, now_label))
@@ -208,6 +211,12 @@ def reach(cases: list[dict], old_passages: list[dict], new_passages: list[dict],
             label = 'silent_flip'
         elif 'renumbered' in kinds:
             label = 'renumber_only'
+        elif 'unread' in kinds:   # D24: fail toward the reader looking again, never "unaffected" on what the code cannot read
+            clauses = [w['clause'] for w in why if w['kind'] == 'unread']
+            unsure.append({'id': case['id'], 'purpose': case['purpose'], 'requirements': case['requirements'], 'why': [w for w in why if w['kind'] == 'unread'],
+                           'says': {'en': f"Can't tell: clause {', '.join(clauses)} changed in a way OntoPoc can't read; check by hand",
+                                    'zh': f"说不准：条款 {'、'.join(clauses)} 的改动 OntoPoc 读不出来；请人工核对"}})
+            continue
         else:
             unaffected.append(case['id'])
             continue
@@ -216,8 +225,8 @@ def reach(cases: list[dict], old_passages: list[dict], new_passages: list[dict],
     affected.sort(key=lambda a: rank[a['label']])   # a stable sort keeps the set's own order within each label
     counts = {label: sum(a['label'] == label for a in affected) for label in LABELS}
     return {'changes': [change_walk._shown_change(c) for c in numbered], 'cases': len(cases),
-            'counts': {'affected': len(affected), 'unaffected': len(unaffected), 'of': len(cases), **counts},
-            'affected': affected, 'unaffected': unaffected,
+            'counts': {'affected': len(affected), 'cannot_tell': len(unsure), 'unaffected': len(unaffected), 'of': len(cases), **counts},
+            'affected': affected, 'cannot_tell': unsure, 'unaffected': unaffected,
             'unread': [{'clause': label, 'held_in': blind.get(label, [])} for label in unread]}
 
 

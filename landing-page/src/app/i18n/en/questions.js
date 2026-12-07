@@ -28,7 +28,7 @@ export default {
   "reach.title": "Change reach",
   "reach.plan": "Which cases a new version of the document affects, and why. It lists and orders only: every rule item citing the document still goes back for another look.",
   "reach.button": "Show the reach",
-  "reach.head": "Version {from} to {to}: {affected} of {of} cases affected, {unaffected} unaffected",
+  "reach.head": "Version {from} to {to}: {affected} of {of} cases affected, {cannot} can't tell, {unaffected} unaffected",
   "reach.unread": "No rule item reads the new words of {clause} yet: not held against it.",
   "reach.unreadHeld": "No rule item reads the new words of {clause} yet: not held against it. Its old reading held in {cases}",
   "reach.silent_flip": "Silent flip",
