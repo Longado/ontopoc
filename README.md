@@ -152,23 +152,26 @@ The language model sees table structure, confirmed meanings and the values of co
 
 ## What it does not do
 
-- Handle heavy orchestration or large data.
+- Handle large data.
 - Run live queries against your database; it works on its own copy.
-- Offer a wide choice of charts.
-- Act as a knowledge-graph platform or store instances.
+- Act as a knowledge-graph platform: instances stay rows in its copied datasets.
 - Export to a specific semantic layer.
 
 Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 
 ## Where it is going
 
-The next layers build on the same items and confirmations. None of them is built yet:
+OntoPoc is growing into a full ontology platform: everything a team gets from a commercial ontology platform, plus its trust layer. The trust layer has five parts: every rule tied to its source sentence and a named confirmer; conflicts, gaps and change reach computed from the model; refusal before the model on anything unconfirmed; every AI draft checked by code (citations, vocabulary, defaults counted); and rulings recorded with their owner (in full: [docs/PRODUCT.md](docs/PRODUCT.md) §1, in Chinese). The platform means data from files and connected sources (copied in, never queried live), pipelines, an ontology of types, properties and relations (many-to-many included), questions answered by an agent (multi-step included), AI drafts of rule items and test cases, agents and skills, dashboards, low-code pages, notifications, and actions that write back. Each part grows within a boundary that keeps the trust layer ([docs/PRODUCT.md](docs/PRODUCT.md) §2, in Chinese):
 
-- Generated artefacts, such as test cases written from confirmed rules. Each would carry the rules it rests on and take the lowest confirmation level among them.
-- Drawing rules from a document's text, and rules with no table column to hold them.
-- Clause-level diffs between two versions of a requirement document.
-- A change-impact walk from a changed source to every item, artefact and confirmation it touches, including artefacts OntoPoc did not generate.
-- A case checker that holds an existing case, such as a hand-written test case, against the confirmed rules and records what no rule covers.
+- A new source pulls read-only; each pull is a new version, and what reads it is sent back when it changes.
+- Pipeline operators report their counts; none drops or changes rows silently. A sandboxed Python step comes only after a security review.
+- An action writes back only to hosts an admin allows, after approval and after the data is written; the body sent is recorded.
+- An agent plans at most 3 read-only queries per user action; code runs them and keeps a trace of each step. It never writes or confirms.
+- A dashboard or low-code page component keeps its definitions' status; one that rests on an unconfirmed definition is drawn grey.
+
+Built: rule items in a closed catalogue of condition forms, each citing one clause of a confirmed document; clause-level diffs between two versions of a requirement document, with what the change reaches; a case check that holds an existing case set against the rule items; a question queue of the judgement calls left open, each ruled on by a named person; which cases a new document version affects; splitting rows in a pipeline (`split_rows`); page forms for rule items; and Excel import fidelity.
+
+In progress: many-to-many relations, a pipeline canvas, a rule drafter and a case drafter. Every AI draft is checked by code (citations, vocabulary, defaults counted) and waits for a named person.
 
 ## FAQ
 
