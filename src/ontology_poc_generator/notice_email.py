@@ -185,13 +185,20 @@ class _Clock:
 
 
 class _Timed:
-    """smtplib's connection, made so the clock can shut it."""
+    """smtplib's connection, made so the clock can shut it, and that says which step it is in (`phase`): a failure is named by the step it broke, whatever error
+    the platform raises for it (a TLS handshake cut off surfaces as an SSL error on one system and a reset or an EOF on another)."""
     clock: _Clock
+    phase = 'connect'
 
     def _get_socket(self, host, port, timeout):
         sock = socket.create_connection((host, port), min(timeout, self.clock.left()), self.source_address)
         self.clock.hold(sock)
-        return self.context.wrap_socket(sock, server_hostname=self._host) if isinstance(self, smtplib.SMTP_SSL) else sock
+        if not isinstance(self, smtplib.SMTP_SSL):
+            return sock
+        self.phase = 'tls'   # TCP is up: from here until the handshake is done, any failure is the TLS one
+        wrapped = self.context.wrap_socket(sock, server_hostname=self._host)
+        self.phase = 'connect'   # the greeting that follows is the connection's
+        return wrapped
 
 
 class _SMTP(_Timed, smtplib.SMTP):
@@ -219,7 +226,10 @@ def send_one(conn, to: str, subject: str, body: str, clock: _Clock | None = None
         return False, 'no_mail_server', None
     own = clock is None
     clock = clock or _Clock(DEADLINE)
-    phase, server = 'connect', None
+    server = None
+
+    def phase() -> str:   # the step the connection is in when it failed
+        return server.phase if server is not None else 'connect'
     try:
         secret = _password(conn, s)
         timeout = min(TIMEOUT, clock.left())
@@ -230,13 +240,13 @@ def send_one(conn, to: str, subject: str, body: str, clock: _Clock | None = None
         server.connect(s['host'], s['port'])
         server.ehlo()
         if s['tls'] == 'starttls':
-            phase = 'tls'
+            server.phase = 'tls'
             server.starttls(context=ssl.create_default_context())
             server.ehlo()
         if s.get('username') and secret:
-            phase = 'auth'
+            server.phase = 'auth'
             server.login(s['username'], secret)
-        phase = 'send'
+        server.phase = 'send'
         refused = server.send_message(_message(s, to, subject, body))
         if refused:
             return False, 'rejected_recipient', _code(next(iter(refused.values()))[0])
@@ -254,12 +264,12 @@ def send_one(conn, to: str, subject: str, body: str, clock: _Clock | None = None
     except smtplib.SMTPAuthenticationError as exc:
         return False, 'auth_failed', _code(exc.smtp_code)
     except smtplib.SMTPResponseException as exc:
-        return False, _PHASE_REASON[phase], _code(exc.smtp_code)
+        return False, _PHASE_REASON[phase()], _code(exc.smtp_code)
     except (ssl.SSLError, ssl.CertificateError):
         return False, 'timeout' if clock.over() else 'tls_failed', None
     except (smtplib.SMTPException, OSError, ValueError) as exc:   # smtplib reports a wait that timed out as a closed connection
         timed_out = clock.over() or isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError)
-        return False, 'timeout' if timed_out else _PHASE_REASON[phase], None
+        return False, 'timeout' if timed_out else _PHASE_REASON[phase()], None
     finally:
         if server is not None:
             server.close()
