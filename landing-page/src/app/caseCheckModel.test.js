@@ -112,7 +112,8 @@ test("steps and observed swapped: the mapping line warns and says which fields e
 
 const DRAFTED = {
   defaults: { count: 70, of: 120, by_value: [{ value: "within 500 ms", count: 68 }, { value: "pump_state=Fault", count: 2 }], basis: "checked" },
-  level: "drafted", model: "deepseek-v4.1-flash", prompt_version: "case_drafter.v1", by: "Ann", calls: 3, max_calls: 3, citation_failures: 4,
+  level: "drafted", model: "deepseek-v4.1-flash", prompt_version: "case_drafter.v1", by: "Ann", calls: 3, max_calls: 3, citation_failures: 4, citation_notes: 2,
+  not_returned: ["R9.1", "R9.2"], settings: { max_tokens: 16000, reasoning: { max_tokens: 3000 } },
   cases: [{ id: "AI-001" }, { id: "AI-002" }], refused: [{ reason: "x" }], failed: [],
   coverage: { asked: ["R1.1", "R1.2", "R2.1"], covered: ["R1.1"], uncovered: ["R1.2", "R2.1"], claimed: { uncovered: [], covered: ["R1.1", "R1.2", "R2.1"], cannot_read: [] },
               differs: true, contradictions: ["R1.3 and R4.1 both reach Fault"], decisions: [], not_automatable: ["a leak on the bench"], required: { covered: 20, of: 66 } },
@@ -127,6 +128,9 @@ test("a drafted set is headed by its defaults, grouped by value, then says who d
   assert.equal(lines[0].warn, true);
   assert.ok(lines.some((l) => l.text === "Drafted by AI (deepseek-v4.1-flash, case_drafter.v1) for Ann: 2 cases kept, 1 refused, 3 of 3 model calls. Level: drafted; a person rules on each."));
   assert.ok(lines.some((l) => l.text === "Citations that fail: 4" && l.warn));
+  assert.ok(lines.some((l) => l.text === "Citations that can't be checked by name (the clause names no term): 2" && !l.warn));
+  assert.ok(lines.some((l) => l.text === "Cut off at the output limit before these clauses: R9.1, R9.2" && l.warn));
+  assert.ok(!setHeadLines({ ...DRAFTED, citation_notes: 0, not_returned: [] }).some((l) => l.key === "citationNotes" || l.key === "notReturned"));
   setLocale("zh");
   assert.equal(setHeadLines(DRAFTED)[0].text, "默认值：120 个中的 70 个预期值靠默认值（within 500 ms × 68、pump_state=Fault × 2）");
   setLocale("en");

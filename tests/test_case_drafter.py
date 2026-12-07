@@ -7,16 +7,20 @@ only, not how well a real model drafts).
 - A term or a state outside the vocabulary is refused with up to 3 near matches; a reply of the wrong shape or the wrong types is refused with a reason, never
   a crash.
 - Every cited source must exist (a clause of the document, a term of the vocabulary), and a cited clause must name one of the case's terms exactly (D25): a
-  citation that fails is an error on the case.
+  citation that fails is an error on the case. A clause that names no term of the vocabulary cannot be checked by name: citing it is a note, never an
+  error (D26: a flag must not be wrong).
 - Every expected value is labelled rule, evidence or default by the case check, beside the model's own claim; the default count heads the set, grouped by
   value ("within 500 ms x 3").
 - The set is stored as a model-drafted dataset version in the plain grammar, the case check runs on it at once, and its errors and omissions go to the
   question queue (source case_check). Nothing drafted is confirmed; the model and the prompt version are recorded.
-- At most 3 model calls in one action; what the model is sent holds no data row and no column marked not to be sent.
+- At most 3 model calls in one action, 9 clauses each (27 an action); each call at most 16000 tokens with the thinking capped at 3000, the settings on the
+  call log and on the set; a reply cut off keeps its complete cases and lists the clauses it did not reach as not_returned. What the model is sent holds
+  no data row and no column marked not to be sent.
 - Uncovered clauses are worked out by code from the clause list; when the model claims otherwise, both are shown."""
 import importlib
 import importlib.util
 import json
+import os
 import re
 import unittest
 from pathlib import Path
@@ -25,7 +29,7 @@ from urllib.parse import quote as url_quote
 
 from ontology_poc_generator import access
 from ontology_poc_generator.agent_harness import AGENTS
-from ontology_poc_generator.recognition import ModelCompletion
+from ontology_poc_generator.recognition import ModelCompletion, RecognitionError
 from tests.test_case_check import NO_FORM, RECORDS_TEXT
 from tests.test_question_queue import URL as QUEUE_URL
 from tests.test_rule_items import FIXTURE, ITEMS, STATES, DosingCase, part
@@ -78,24 +82,33 @@ class CaseModel:
     claims everything asked is covered unless `report` says otherwise. Every request is kept, as sent. `raw`: answer these words, whatever is asked."""
     model = 'fake-case-drafter'
 
-    def __init__(self, by_clause=None, report=None, raw=None):
+    def __init__(self, by_clause=None, report=None, raw=None, cut=None):
         self.by_clause, self.report, self.raw = by_clause or {}, report, raw
-        self.requests, self.systems = [], []
+        self.cut = cut or {}   # call number -> a whole reply cut at this many characters (finish_reason length), or 0: thinking only, nothing written
+        self.requests, self.systems, self.limits = [], [], []
 
     @property
     def calls(self) -> int:
         return len(self.requests)
 
-    def complete_json(self, *, system_prompt, user_prompt, **_):
+    def complete_json(self, *, system_prompt, user_prompt, **limits):
         request = json.loads(user_prompt)
         self.requests.append(request)
         self.systems.append(system_prompt)
+        self.limits.append(limits)
+        if self.cut.get(len(self.requests)) == 0:
+            exc = RecognitionError('invalid model response (finish_reason: length)')
+            exc.raw, exc.finish_reason, exc.usage = None, 'length', {'completion_tokens': 16000, 'completion_tokens_details': {'reasoning_tokens': 16000}}
+            raise exc
         if self.raw is not None:
             return ModelCompletion(provider='fake', model=self.model, content=self.raw)
         asked = [c['id'] for c in request.get('clauses', [])]
         cases = [c for a in asked for c in self.by_clause.get(a, [])]
         report = self.report if self.report is not None else {'covered': asked, 'uncovered': [], 'contradictions': [], 'decisions': [], 'not_automatable': []}
         content = json.dumps({'covering': {'clauses': asked, 'cannot_read': []}, 'cases': cases, 'report': report})
+        at = self.cut.get(len(self.requests))
+        if at:
+            return ModelCompletion(provider='fake', model=self.model, content=content[:at], finish_reason='length')
         return ModelCompletion(provider='fake', model=self.model, content=content)
 
 
@@ -103,8 +116,8 @@ class Case(DosingCase):
     """The dosing workspace on a service whose model is a fake case drafter: every rule item proposed by ann and confirmed by bob (R12.2, which fits no
     form, stays a question), and the executed records uploaded as a dataset."""
 
-    def begin(self, by_clause=None, report=None, raw=None, items=True) -> CaseModel:
-        self.model_ = CaseModel(by_clause, report, raw)
+    def begin(self, by_clause=None, report=None, raw=None, items=True, cut=None) -> CaseModel:
+        self.model_ = CaseModel(by_clause, report, raw, cut)
         with mock.patch('tests.test_rule_items.NoModel', lambda: self.model_):
             DosingCase.start(self)
         if items:
@@ -147,22 +160,36 @@ class VocabularyTests(Case):
 
 
 class CitationTests(Case):
-    def test_a_citation_to_a_clause_that_does_not_name_the_cases_terms_is_an_error(self):
-        """R2.1 says "dose modes" and "the pump run command", never dose_mode or pump_run_cmd: by exact name (D25) it names none of the case's terms."""
-        r21 = case('Dose mode 5 stops the pump', ['R2.1'], 'equivalence_class', [step('dose_mode', '5', ['R2.1', 'dose_mode'])],
-                   [expect('pump_run_cmd', '0', 'clause', ['R2.1'])])
+    def test_a_citation_to_a_clause_that_names_other_terms_is_an_error(self):
+        """R1.1 names start_cmd and Standby (pump_state) by exact name, never dose_mode or pump_run_cmd: cited for those, it names none of the case's terms."""
+        wrong = case('Dose mode 5 stops the pump', ['R2.1'], 'equivalence_class', [step('dose_mode', '5', ['R1.1', 'dose_mode'])],
+                     [expect('pump_run_cmd', '0', 'clause', ['R1.1'])])
         nowhere = case('A start edge cited to a clause that does not exist', ['R1.1'], 'state_transition',
                        [step('pump_state', 'Standby', ['R99.9']), edge('start_cmd', '0', '1', ['R1.1', 'start_cmd'])], [expect('pump_state', 'Priming', 'clause', ['R1.1'])])
-        self.begin({'R1.1': [R11_POSITIVE, nowhere], 'R2.1': [r21]})
+        self.begin({'R1.1': [R11_POSITIVE, nowhere], 'R2.1': [wrong]})
         made = self.draft(['R1.1', 'R2.1'], headers=EN)['set']
         self.assertEqual(by_purpose(made, R11_POSITIVE['purpose'])['errors'], [])   # R1.1 names start_cmd and Standby (pump_state): it stands
-        said = [e['says'] for e in by_purpose(made, r21['purpose'])['errors']]
-        self.assertEqual(said, ['cited source R2.1 doesn\'t mention dose_mode, pump_run_cmd'])
+        said = [e['says'] for e in by_purpose(made, wrong['purpose'])['errors']]
+        self.assertEqual(said, ['cited source R1.1 doesn\'t mention dose_mode, pump_run_cmd'])
         said = [e['says'] for e in by_purpose(made, nowhere['purpose'])['errors']]
         self.assertEqual(len(said), 1, said)
         self.assertIn('R99.9', said[0])
-        self.assertEqual(made['citation_failures'], 2)
+        self.assertEqual((made['citation_failures'], made['citation_notes']), (2, 0))
         self.assertEqual(made, self.latest_set(headers=EN)['set'])   # stored as returned
+
+    def test_a_clause_that_names_no_term_cannot_be_checked_by_name_so_citing_it_is_a_note(self):
+        """R2.1 says "dose modes" and "the pump run command", never a term of the vocabulary by its name: whether it supports the case cannot be checked by
+        name (D25), and a flag must not be wrong (D26), so it is a note, never an error."""
+        r21 = case('Dose mode 5 stops the pump', ['R2.1'], 'equivalence_class', [step('dose_mode', '5', ['R2.1', 'dose_mode'])],
+                   [expect('pump_run_cmd', '0', 'clause', ['R2.1'])])
+        self.begin({'R2.1': [r21]})
+        made = self.draft(['R2.1'], headers=EN)['set']
+        drafted = by_purpose(made, r21['purpose'])
+        self.assertEqual(drafted['errors'], [])
+        self.assertEqual([n['says'] for n in drafted['notes']], ["can't check this citation by name: R2.1 names no term of the vocabulary"])
+        self.assertEqual((made['citation_failures'], made['citation_notes']), (0, 1))
+        zh = self.latest_set()['set']
+        self.assertEqual(len(by_purpose(zh, r21['purpose'])['notes']), 1)
 
 
 class DefaultTests(Case):
@@ -211,6 +238,14 @@ class LimitsTests(Case):
         with self.assertRaises(module.DraftRefused):
             calls.spend()
 
+    def test_up_to_27_clauses_go_in_one_action_9_a_call(self):
+        """A case reply is longer than a rule-item reply: 9 clauses of about 5 cases each, about 200 tokens a case written compactly, leave room under the
+        13000 tokens the answer has after the thinking."""
+        module = drafter()
+        self.assertEqual((module.MAX_CLAUSES_PER_CALL, module.MAX_CALLS * module.MAX_CLAUSES_PER_CALL), (9, 27))
+        self.assertEqual([len(b) for b in module._batches([f'R{n}.1' for n in range(1, 28)])], [9, 9, 9])
+        self.assertEqual([len(b) for b in module._batches([f'R{n}.1' for n in range(1, 11)])], [5, 5])   # spread evenly over the fewest calls
+
     def test_dont_send_columns_and_data_rows_are_absent_from_the_request(self):
         model = self.begin({'R1.1': [R11_POSITIVE]})
         self.draft(['R1.1'])
@@ -233,6 +268,50 @@ class LimitsTests(Case):
         for row in ('T01', 'T17', 'pump_state=Standby; start_cmd=0->1', 'leak_alarm=1 within 80 ms', 'state_id'):
             self.assertNotIn(row, sent)   # no data row of the records nor of the state map
         self.assertEqual([c['id'] for c in request['clauses']], ['R1.1'])
+
+
+SETTINGS = {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}
+
+
+class BudgetTests(Case):
+    """The sibling rule drafter's real runs: one call spent all 8192 of its output tokens thinking (finish_reason length). Each call now asks for at most
+    16000 tokens with the thinking capped at 3000 (OpenRouter's reasoning field); what a cut-off reply did write is kept."""
+
+    def test_every_call_asks_for_16000_tokens_with_the_thinking_capped_and_the_settings_are_kept(self):
+        module = drafter()
+        model = self.begin({'R1.1': [R11_POSITIVE]})
+        made = self.draft(['R1.1'])['set']
+        self.assertEqual((module.MAX_OUTPUT_TOKENS, module.REASONING), (16000, {'max_tokens': 3000}))
+        self.assertEqual(model.limits[0], {'timeout_seconds': module.MODEL_SECONDS, **SETTINGS})
+        self.assertEqual(made['settings'], SETTINGS)   # a fake that does not say what it sent: what was asked
+        logged = [json.loads(line) for line in (self.out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([r['settings'] for r in logged], [SETTINGS])
+
+    def test_a_reply_cut_off_keeps_its_complete_cases_and_lists_the_clauses_not_reached(self):
+        r12 = case('Leak alarm in Dosing stops the pump', ['R1.2'], 'fault_injection', [step('pump_state', 'Dosing', ['R1.2', 'pump_state'])],
+                   [expect('pump_state', 'Fault', 'clause', ['R1.2'])])
+        whole = json.dumps({'covering': {'clauses': ['R1.1', 'R1.2'], 'cannot_read': []}, 'cases': [R11_POSITIVE, R11_NEGATIVE, r12]})
+        at = whole.index('Leak alarm in Dosing')   # mid-way through the third case
+        self.begin({'R1.1': [R11_POSITIVE, R11_NEGATIVE], 'R1.2': [r12]}, cut={1: at})
+        made = self.draft(['R1.1', 'R1.2'], headers=EN)['set']
+        self.assertEqual([c['purpose'] for c in made['cases']], [R11_POSITIVE['purpose'], R11_NEGATIVE['purpose']])
+        self.assertEqual((made['not_returned'], made['failed']), (['R1.2'], []))
+        self.assertEqual(made['coverage']['uncovered'], ['R1.2'])
+        self.assertTrue(made['coverage']['report_problem'])   # the report came after the cut
+
+    def test_a_call_that_only_thought_lists_all_its_clauses_as_not_returned(self):
+        module = drafter()
+        self.begin({'R1.1': [R11_POSITIVE]}, cut={2: 0})
+        with mock.patch.object(module, 'MAX_CLAUSES_PER_CALL', 1):
+            made = self.draft(['R1.1', 'R1.2'], headers=EN)['set']
+        self.assertEqual([c['purpose'] for c in made['cases']], [R11_POSITIVE['purpose']])
+        self.assertEqual((made['not_returned'], made['failed']), (['R1.2'], []))
+
+    def test_a_single_call_that_only_thought_keeps_an_empty_set_that_says_so(self):
+        self.begin({'R1.1': [R11_POSITIVE]}, cut={1: 0})
+        made = self.draft(['R1.1'], headers=EN)['set']
+        self.assertEqual((made['cases'], made['not_returned'], made['failed']), ([], ['R1.1'], []))
+        self.assertTrue(made['check']['refused'])
 
 
 class MalformedReplyTests(Case):
@@ -351,10 +430,30 @@ class ScorerTests(unittest.TestCase):
             self.assertIn(key, report)
         self.assertGreaterEqual(report['refused'], 1)   # the recording holds a term outside the vocabulary
         self.assertEqual(report['model'], 'recorded')
+        self.assertEqual(report['settings'], SETTINGS)
+        self.assertIn('citation_notes', report)
+        for r in replies:
+            self.assertIn('finish_reason', r)
+            self.assertIn('usage', r)
         self.assertEqual(sorted(report['reference']), ['direct-ai-cases-v1', 'direct-ai-compact-v1'])   # the independent sets on version 1, held the same way
         reference = report['reference']['direct-ai-cases-v1']['required']
         self.assertEqual(reference['of'], 66)
         self.assertGreaterEqual(reference['covered'], 66 - 8)   # at most 8 omitted: what tests/test_check_precision.py holds
+
+    def test_the_model_flag_names_another_model_through_the_same_gateway(self):
+        module = scorer()
+        used = []
+        done = {'model': 'm', 'prompt_version': 'v', 'calls': 0, 'cases': 0, 'refused': 0, 'required': {'covered': 0, 'of': 66}, 'errors': {'count': 0},
+                'notes': {'count': 0}, 'citation_failures': 0, 'citation_notes': 0, 'defaults': {'count': 0, 'of': 0}, 'reference': {}}
+        with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': 'sk-or-not-a-real-key'}, clear=False), \
+                mock.patch.object(module, 'score', lambda gateway, out=None: used.append(gateway) or done):
+            for name in ('DEEPSEEK_API_KEY', 'EIP_MODEL_API_KEY', 'EIP_MODEL_NAME', 'EIP_MODEL_API_BASE'):
+                os.environ.pop(name, None)
+            self.assertEqual(module.main(['--model', 'anthropic/claude-sonnet-5.5']), 0)
+            self.assertEqual(module.main([]), 0)
+            with self.assertRaises(SystemExit):
+                module.main(['--model', 'x', '--recorded', str(RECORDED)])
+        self.assertEqual([g.model for g in used], ['anthropic/claude-sonnet-5.5', 'deepseek/deepseek-v4.1-flash'])
 
 
 if __name__ == '__main__':
