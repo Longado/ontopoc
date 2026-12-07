@@ -199,7 +199,9 @@ class WorkspaceKeys(Sample):
 class SignedCodeQueries(Sample):
     def test_signed_codes_belong_to_the_type_that_signed_them_on_a_shared_dataset(self):
         rows = [{'id': 'R1', 'state': 'A'}, {'id': 'R2', 'state': 'a'}, {'id': 'R3', 'state': 'A'}]
-        with self.service(gateway=None) as (base, out):
+        model = Scripted(item({'start': 'coded', 'where': [{'field': 'state', 'not_equals': ['Ready']}], 'list': {}},
+                              [{'id': 'devices.state=Paused', 'direction': 'include', 'basis': 'Paused'}]))
+        with self.service(gateway=model) as (base, out):
             team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
             ann, bob, vera = team['ann'], team['bob'], team['vera']
             self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('devices.csv', rows)]})[0], 200)
@@ -228,6 +230,13 @@ class SignedCodeQueries(Sample):
                                                ('reversed', "= 'Ready'", ['R2']), ('reversed', "<> 'Ready'", ['R1', 'R3'])]:
                 with self.subTest(name=name, condition=condition):
                     self.assertEqual(select(name, condition), expected)
+            status, body = vera.post('/api/workspace/ask', {'question': 'Which coded devices are Paused?'})
+            self.assertEqual((status, body['status'], keys(body)), (200, 'answered', ['R2']))
+            attributes = {t['key']: next(a for a in t['attributes'] if a['path'] == 'state')
+                          for t in model.requests[-1]['ontology']['object_types']}
+            self.assertNotIn('meanings', attributes['plain'])
+            self.assertEqual(attributes['coded']['meanings'], {'A': 'Ready', 'a': 'Paused'})
+            self.assertEqual(attributes['reversed']['meanings'], {'A': 'Paused', 'a': 'Ready'})
 
     def test_public_bundle_keeps_its_existing_case_insensitive_filter(self):
         from ontology_poc_generator.ontology_questions import run_query
