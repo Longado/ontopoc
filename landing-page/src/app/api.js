@@ -298,6 +298,9 @@ export const runNeeded = (repeats) => send("/api/workspace/needed/run", { repeat
 // case check (case_check.py): the last run, and a new run of a case set against a document's rule items
 export const getCaseCheck = (document) => request(`/api/workspace/case-check${document ? `?document=${encodeURIComponent(document)}` : ""}`);
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
+// the case drafter (case_drafter.py): the last set the AI drafted, and a new draft (at most 3 model calls; the case check runs on it at once)
+export const getCaseSet = (document) => request(`/api/workspace/case-sets${document ? `?document=${encodeURIComponent(document)}` : ""}`);
+export const draftCaseSet = (payload) => send("/api/workspace/case-sets/draft", payload);   // {document, records}
 export const getChangeReach = (document, cases) => request(`/api/workspace/case-check/change-reach?document=${encodeURIComponent(document)}&cases=${encodeURIComponent(cases)}`);
 // the question queue (question_queue.py): the judgement calls to rule on, and a ruling
 export const getQuestions = () => request("/api/workspace/questions-queue");
