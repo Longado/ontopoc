@@ -11,8 +11,10 @@ import email.policy
 import io
 import json
 import socketserver
+import socket
 import sqlite3
 import threading
+import time
 from unittest import mock
 from urllib.parse import quote
 
@@ -146,6 +148,22 @@ class NotifyCase(DerivedTestCase):
 
     def db(self, out):
         return sqlite3.connect(out / 'workspace.sqlite')
+
+    def drained(self, out, within=15.0):
+        """Wait until the service's mail sender has dealt with every queued e-mail (it sends them after the request, from its own thread)."""
+        end = time.monotonic() + within
+        while time.monotonic() < end:
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            try:
+                left = conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE outcome IN ('queued', 'sending')").fetchone()[0]
+            except sqlite3.OperationalError:   # no notice run yet
+                left = 0
+            finally:
+                conn.close()
+            if not left:
+                return
+            time.sleep(0.05)
+        self.fail('queued e-mails were not dealt with in time')
 
 
 class ConditionTests(NotifyCase):
@@ -297,6 +315,7 @@ class EmailTests(NotifyCase):
             self.assertEqual(shown['smtp']['configured'], True)
             self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera'], ids['root']]}], channel='both')
             self.change(bob, ann)
+            self.drained(out)
             self.assertEqual([m['to'] for m in sink.messages], [['root@example.test']])
             mail = email.message_from_string(sink.messages[0]['data'], policy=email.policy.default)
             self.assertIn(THE_ORDER['订单号'], mail.get_content())
@@ -320,11 +339,11 @@ class EmailTests(NotifyCase):
             self.smtp(admin, sink)
             self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')
             self.change(bob, ann)
+            self.drained(out)
             self.assertEqual(sink.messages, [])
             conn = self.db(out)
-            (outcome, reason), = conn.execute("SELECT outcome, reason FROM notify_delivery WHERE channel = 'email'").fetchall()
-            self.assertEqual(outcome, 'failed')
-            self.assertIn('550', reason)
+            (outcome, reason, status), = conn.execute("SELECT outcome, reason, smtp_status FROM notify_delivery WHERE channel = 'email'").fetchall()
+            self.assertEqual((outcome, reason, status), ('failed', 'rejected_recipient', 550))   # a fixed reason and the server's number, never its words
             self.assertEqual(self.runs(ann)[0]['counts']['email_failed'], 1)
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM notice').fetchone()[0], 0)   # e-mail only: nothing in-app
 
@@ -350,6 +369,7 @@ class EmailTests(NotifyCase):
             self.assertEqual(bob.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': 25, 'from_address': 'a@example.test', 'tls': 'none'}})[0], 403)
             self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='both')
             self.change(bob, ann)   # the mail server refuses: the failure is recorded with its reason
+            self.drained(out)
             for client in (ann, bob, vera, admin):
                 for path in ('/api/workspace/notices', ACTION_URL, '/api/settings', '/api/auth/me', '/api/workspace/watches'):
                     answers.append(client.get(path))
@@ -362,6 +382,275 @@ class EmailTests(NotifyCase):
             self.assertNotIn(SECRET, err.getvalue())
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM log WHERE element_id = 'setting:smtp'").fetchone()[0] >= 2, True)   # the changes are logged, without it
             self.assertEqual(sink.logins[0], ['mailer', SECRET])
+
+
+# --- sending, outside every lock and request ----------------------------------------------------------------------------------------------------------
+
+class Silent:
+    """A mail server that takes the connection and then says nothing (`drip`: one byte of a greeting that never ends, every 0.2 s)."""
+
+    def __init__(self, drip=False):
+        self.sock = socket.socket()
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(50)
+        self.port, self.drip, self.conns, self.stop = self.sock.getsockname()[1], drip, [], threading.Event()
+
+    def __enter__(self):
+        def serve(c):
+            try:
+                c.sendall(b'220-')
+                while not self.stop.wait(0.2):
+                    c.sendall(b'x')
+            except OSError:
+                pass
+
+        def loop():
+            self.sock.settimeout(0.1)
+            while not self.stop.is_set():
+                try:
+                    c, _ = self.sock.accept()
+                except OSError:
+                    continue
+                self.conns.append(c)
+                if self.drip:
+                    threading.Thread(target=serve, args=(c,), daemon=True).start()
+        self.thread = threading.Thread(target=loop, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join()
+        for c in self.conns:
+            c.close()
+        self.sock.close()
+
+
+class EchoSink(Sink):
+    """Refuses the sign-in and says back what it was sent: `form` 'base64' (as sent), 'raw' (decoded, with its NUL bytes) or 'spaced' (decoded, NULs as spaces)."""
+
+    def __init__(self, form):
+        super().__init__()
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                say = lambda text: (self.wfile.write(text.encode('utf-8', 'surrogateescape') + b'\r\n'), self.wfile.flush())
+                say('220 sink ready')
+                while True:
+                    line = self.rfile.readline()
+                    if not line:
+                        return
+                    cmd = line.decode('utf-8', 'replace').rstrip('\r\n')
+                    word = cmd.split(' ', 1)[0].upper()
+                    if word == 'EHLO':
+                        self.wfile.write(b'250-sink\r\n250-AUTH PLAIN\r\n250 OK\r\n')
+                        self.wfile.flush()
+                    elif word == 'AUTH':
+                        raw = cmd.split(' ')[2]
+                        plain = base64.b64decode(raw).decode('utf-8', 'replace')
+                        said = {'base64': raw, 'raw': plain, 'spaced': plain.replace('\0', ' ')}[form]
+                        say(f'535 5.7.8 not you: {said}')
+                    elif word == 'QUIT':
+                        say('221 bye')
+                        return
+                    else:
+                        say('250 OK')
+        self.server.RequestHandlerClass = Handler
+
+
+class SendingTests(NotifyCase):
+    def smtp_at(self, admin, port, password=SECRET, tls='none'):
+        status, body = admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': port, 'from_address': 'ontopoc@example.test', 'tls': tls,
+                                                             'username': 'mailer', 'password': password}})
+        self.assertEqual(status, 200, body)
+
+    def addressed(self, admin, ids, *names):
+        for name in names:
+            self.assertEqual(admin.post('/api/users/update', {'id': ids[name], 'attrs': {'email': f'{name}@example.test'}})[0], 200)
+
+    def test_an_approval_returns_at_once_while_the_mail_server_never_answers_and_other_writes_go_on(self):
+        from ontology_poc_generator import notice_email
+        with Silent() as hole, mock.patch.object(notice_email, 'DEADLINE', 1.0, create=True), self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.addressed(admin, ids, 'vera', 'root')
+            self.smtp_at(admin, hole.port)
+            self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera'], ids['root']]}], channel='email')
+            status, body = bob.post('/api/workspace/actions/submit', {'action': ACTION['name'], 'key': {'订单号': THE_ORDER['订单号']}, 'params': {'交付天数': '45'}, 'reason': 'x'})
+            self.assertEqual(status, 200, body)
+            got = {}
+
+            def approve():
+                started = time.monotonic()
+                got['answer'] = ann.post('/api/workspace/actions/decide', {'id': body['record'], 'decision': 'approve'})
+                got['took'] = time.monotonic() - started
+            approving = threading.Thread(target=approve)
+            approving.start()
+            time.sleep(0.3)
+            started = time.monotonic()
+            other = admin.post('/api/workspace/actions/notify', {'action': ACTION['name'], 'recipients': [{'kind': 'people', 'user_ids': [ids['vera'], ids['root']]}], 'channel': 'email'})
+            other_took = time.monotonic() - started
+            approving.join()
+            self.assertEqual(other[0], 200, other)
+            self.assertLess(other_took, 0.9)   # a write is never held up by the mail server
+            status, answer = got['answer']
+            self.assertEqual((status, answer.get('state')), (200, 'approved'), answer)
+            self.assertLess(got['took'], 0.9)
+            self.assertEqual(answer.get('email_queued'), 2)   # "e-mail queued (2)"
+            self.drained(out, within=8)   # each one given up at the deadline, one after the other
+            conn = self.db(out)
+            self.assertEqual(conn.execute("SELECT outcome, reason FROM notify_delivery WHERE channel = 'email'").fetchall(), [('failed', 'timeout')] * 2)
+
+    def test_a_server_that_drips_is_cut_off_at_the_total_deadline_not_per_answer(self):
+        from ontology_poc_generator import notice_email
+        with Silent(drip=True) as drip, mock.patch.object(notice_email, 'DEADLINE', 1.5, create=True), self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.addressed(admin, ids, 'vera')
+            self.smtp_at(admin, drip.port)
+            self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')
+            started = time.monotonic()
+            self.change(bob, ann)
+            self.drained(out, within=6)
+            self.assertLess(time.monotonic() - started, 5)   # a byte every 0.2 s never trips a 10 s wait for an answer: only the whole deadline does
+            conn = self.db(out)
+            self.assertEqual(conn.execute("SELECT outcome, reason FROM notify_delivery WHERE channel = 'email'").fetchall(), [('failed', 'timeout')])
+
+    def test_a_refused_sign_in_keeps_a_reason_code_and_never_the_password_in_any_form(self):
+        spaced = 'pw  Kestrel  9431  spaced'
+        for form, password in (('base64', SECRET), ('raw', SECRET), ('spaced', spaced), ('spaced', SECRET)):
+            err = io.StringIO()
+            with self.subTest(form=form, password=password), EchoSink(form) as sink, self.service() as (base, out), contextlib.redirect_stderr(err):
+                team = self.team(base)
+                ann, bob, admin = team['ann'], team['bob'], team['admin']
+                self.ready(team)
+                ids = self.ids(admin)
+                self.addressed(admin, ids, 'vera')
+                self.smtp_at(admin, sink.port, password=password)
+                self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')
+                self.change(bob, ann)
+                self.drained(out)
+                conn = self.db(out)
+                self.assertEqual(conn.execute("SELECT outcome, reason, smtp_status FROM notify_delivery WHERE channel = 'email'").fetchall(), [('failed', 'auth_failed', 535)])
+                forms = {password, ' '.join(password.split()), f'\0mailer\0{password}', f' mailer {password}',
+                         base64.b64encode(f'\0mailer\0{password}'.encode()).decode(), base64.b64encode(password.encode()).decode()}
+                seen = [json.dumps(ann.get(ACTION_URL), ensure_ascii=False), json.dumps(admin.get(ACTION_URL), ensure_ascii=False), err.getvalue()]
+                for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                    seen.extend(json.dumps(row, ensure_ascii=False, default=str) for row in conn.execute(f'SELECT * FROM "{table}"'))
+                for text in seen:
+                    for leaked in forms:
+                        self.assertNotIn(leaked, text)
+                    self.assertNotIn('Kestrel', text)
+
+    def test_each_failure_has_its_own_reason_code(self):
+        closed = socket.socket()
+        closed.bind(('127.0.0.1', 0))
+        port = closed.getsockname()[1]
+        closed.close()   # nothing listens there
+        with Sink() as plain, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.addressed(admin, ids, 'vera')
+            self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')
+            for days, (at, tls), want in (('41', (port, 'none'), 'connect_failed'), ('42', (plain.port, 'starttls'), 'tls_failed'), ('43', (plain.port, 'ssl'), 'tls_failed')):
+                self.smtp_at(admin, at, tls=tls)
+                self.change(bob, ann, days=days)
+                self.drained(out)
+                conn = self.db(out)
+                self.assertEqual(conn.execute("SELECT outcome, reason FROM notify_delivery WHERE channel = 'email' ORDER BY id DESC LIMIT 1").fetchone(), ('failed', want), (days, tls))
+
+
+# --- what a person who may not read a condition is shown ----------------------------------------------------------------------------------------------
+
+HIDDEN_LINE_MARKS = ('金额', 'sent', '已通知', 'condition', '条件', 'in-app', '站内')
+
+
+class HiddenConditionTests(NotifyCase):
+    def assert_kept_from(self, client, url, *secrets):
+        status, body = client.get(url)
+        self.assertEqual(status, 200, body)
+        notify = body['notify']
+        self.assertTrue(notify['conditions_hidden'])
+        self.assertEqual(notify['runs'], [])   # no per-run outcome
+        self.assertTrue(all(c == {'hidden': True} for c in notify['conditions']), notify['conditions'])
+        shown = json.dumps(notify, ensure_ascii=False)
+        for secret in secrets:
+            self.assertNotIn(secret, shown)
+        for line in body['log']:
+            if line['change'] == 'notify_changed':
+                for secret in secrets:
+                    self.assertNotIn(secret, line['text'] or '')
+            if line['change'] == 'action_notified':   # the run is logged, its outcome is not
+                for mark in HIDDEN_LINE_MARKS:
+                    self.assertNotIn(mark, line['text'] or '', line)
+        return body
+
+    def test_a_builder_kept_from_the_column_a_condition_reads_sees_neither_it_nor_its_outcomes(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann'], ids['root']]})[0], 200)
+            threshold = '419.25'
+            self.notify(ann, [{'kind': 'people', 'user_ids': [ids['root']]}], conditions=[{'column': '金额', 'op': 'gt', 'value': threshold}])
+            self.change(bob, ann)
+            self.assert_kept_from(bob, ACTION_URL, '金额', threshold)
+            shown = ann.get(ACTION_URL)[1]['notify']   # who may read it all sees it all
+            self.assertFalse(shown['conditions_hidden'])
+            self.assertEqual(shown['conditions'], [{'column': '金额', 'op': 'gt', 'value': threshold}])
+            self.assertEqual(len(shown['runs']), 1)
+            conn = self.db(out)
+            for (after,) in conn.execute("SELECT after_json FROM log WHERE change = 'action_notified'"):
+                self.assertFalse({'outcome', 'counts'} & set(json.loads(after)), after)
+
+    def test_a_builder_a_row_rule_keeps_from_every_row_an_aggregate_reads_sees_neither_it_nor_its_outcomes(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.foundation(team, types=(ORDER, CUSTOMER), relations=[r for r in RELATIONS if r['english_name'] == 'order_customer'])
+            self.action(team, CUSTOMER_ACTION, CUSTOMER_URL)
+            ids = self.ids(admin)
+            rule = [{'column': '客户编号', 'value': 'KH999', 'user_ids': [ids['bob']]}, {'user_ids': [ids['ann']]}]   # Bob reads no order
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rule})[0], 200)
+            condition = {'aggregate': {'relation': 'order_customer', 'fn': 'sum', 'column': '金额'}, 'op': 'gt', 'value': 0}
+            self.notify(ann, [{'kind': 'people', 'user_ids': [ids['root']]}], action=CUSTOMER_ACTION, conditions=[condition])
+            key = {'客户编号': THE_CUSTOMER['客户编号'], '城市': THE_CUSTOMER['城市']}
+            status, body = bob.post('/api/workspace/actions/submit', {'action': CUSTOMER_ACTION['name'], 'key': key, 'params': {'客户等级': OTHER_TIER}, 'reason': 'x'})
+            self.assertEqual(status, 200, body)
+            status, body = ann.post('/api/workspace/actions/decide', {'id': body['record'], 'decision': 'approve'})
+            self.assertEqual(status, 200, body)
+            self.assert_kept_from(bob, CUSTOMER_URL, '金额', 'order_customer')
+            # nor may he replace what he cannot see
+            status, body = bob.post('/api/workspace/actions/notify', {'action': CUSTOMER_ACTION['name'], 'recipients': [], 'channel': 'in_app', 'conditions': []})
+            self.assertEqual(status, 403, body)
+            self.assertEqual(len(ann.get(CUSTOMER_URL)[1]['notify']['conditions']), 1)
+
+    def test_a_row_limited_builder_sees_no_watch_run_outcome(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            status, made = ann.post('/api/workspace/watches', {'name': '订单金额', 'type': 'order', 'measure': '金额', 'fn': 'sum', 'when': {'op': 'gt', 'value': 0},
+                                                              'recipients': [ids['root']]})
+            self.assertEqual(status, 200, made)
+            self.assertEqual(ann.post('/api/workspace/watches/run', {'id': made['id']})[0], 200)
+            rule = [{'column': '客户编号', 'value': 'KH002', 'user_ids': [ids['bob']]}, {'user_ids': [ids['ann']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rule})[0], 200)
+            seen = bob.get(f'/api/workspace/watches/{made["id"]}')[1]
+            self.assertEqual(seen['runs'], [])
+            self.assertNotIn('outcome', seen['last'] or {})
+            self.assertEqual(ann.get(f'/api/workspace/watches/{made["id"]}')[1]['runs'][0]['outcome'], 'sent')
+            conn = self.db(out)
+            for (after,) in conn.execute("SELECT after_json FROM log WHERE change = 'watch_run'"):
+                self.assertFalse({'outcome', 'counts'} & set(json.loads(after)), after)
 
 
 # --- watchers -----------------------------------------------------------------------------------------------------------------------------------------
