@@ -6,6 +6,7 @@ from datetime import date, datetime
 import hashlib
 import io
 from pathlib import PurePath
+import re
 import zipfile
 
 MAX_BYTES = 10 * 1024 * 1024  # ponytail: whole file in memory; stream rows if customers bring bigger exports
@@ -13,6 +14,8 @@ MAX_UNPACKED = 50 * 1024 * 1024    # what an .xlsx may unpack to: a few hundred 
 MAX_CELLS = 1_000_000              # cells read from one file, CSV or Excel: about 10 MB of ordinary rows; each kept cell costs memory
 DEFAULT_PURPOSE = '描述这家公司的业务：有哪些对象（如客户、产品、订单）、它们之间怎样关联，让管理者的业务问题能在数据上回答。'
 TABLE_SUFFIXES = ('.csv', '.xlsx')
+FORMULA_LIST_LIMIT = 50   # formula cells read as their text that a reading names one by one; the count says how many in all
+_FORMULA = re.compile(rb'<(?:\w+:)?f[\s>/]')   # a formula element in a sheet's XML
 
 
 class SourceFileError(ValueError):
@@ -58,12 +61,17 @@ def _width(row) -> int:
     return sum(_cell(c) is not None for c in row)
 
 
-def _records(all_rows: list[list]) -> tuple[list[dict], dict]:
+def _records(all_rows: list[list], formulas: dict | None = None, sheet: str | None = None, places: bool = False) -> tuple[list[dict], dict]:
     """Rows to records. Title lines above the real header (fewer filled cells than half the widest row) are skipped
     so exports that start with a report title still read their real header. The second value says what was read:
     'rows_read' (rows in the file apart from the header), 'dropped_rows' by reason ('blank', 'title') and the
-    text of the 'skipped_rows' title lines; and, when the reading changed what the file wrote (read_changes), 'read_changes'."""
-    rows = [r for r in all_rows if _width(r) > 0]
+    text of the 'skipped_rows' title lines; and, when the reading changed what the file wrote (read_changes), 'read_changes'.
+    formulas: the formula cells of an Excel sheet, {(row index, column index): (formula, whether its last value was there)}; a cell with no value was put in
+    as the formula's text, and read_changes says so ('formula_text', up to FORMULA_LIST_LIMIT, each {'sheet', 'row', 'column', 'cell', 'formula'}, and
+    'formula_text_count'), and how many kept their value ('formula_values'). With places, 'row_numbers': the file's row (1 is the first) of each record, so
+    a refusal can name it; the rest of the info is the same either way."""
+    at = [i for i, r in enumerate(all_rows) if _width(r) > 0]
+    rows = [all_rows[i] for i in at]
     if not rows:
         return [], {}
     widest = max(_width(r) for r in rows[:10])
@@ -78,8 +86,35 @@ def _records(all_rows: list[list]) -> tuple[list[dict], dict]:
     records = [{name: _cell(row[i]) if i < len(row) else None for i, name in zip(keep, header)} for row in data]
     dropped = {'blank': len(all_rows) - len(rows), 'title': len(skipped)}
     changes = read_changes([header_row[i] if i < len(header_row) else None for i in keep], header, [[row[i] if i < len(row) else None for i in keep] for row in data])
+    if formulas:
+        changes.update(_formula_changes(formulas, dict(zip(keep, header)), sheet))
     return records, {'rows_read': len(all_rows) - 1, **({'dropped_rows': {k: n for k, n in dropped.items() if n}} if any(dropped.values()) else {}),
-                     **({'skipped_rows': skipped} if skipped else {}), **({'read_changes': changes} if changes else {})}
+                     **({'skipped_rows': skipped} if skipped else {}), **({'read_changes': changes} if changes else {}),
+                     **({'row_numbers': [i + 1 for i in at[start + 1:]]} if places else {})}
+
+
+def _column_letter(index: int) -> str:
+    """0 -> A, 26 -> AA: the column as Excel names it."""
+    letters = ''
+    index += 1
+    while index:
+        index, rest = divmod(index - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def _formula_changes(formulas: dict, names: dict, sheet: str | None) -> dict:
+    """What read_changes says of an Excel sheet's formula cells (see _records)."""
+    as_text = sorted((r, c, f) for (r, c), (f, had_value) in formulas.items() if not had_value)
+    valued = sum(1 for _, had_value in formulas.values() if had_value)
+    out: dict = {}
+    if as_text:
+        out['formula_text'] = [{'sheet': sheet, 'row': r + 1, 'column': names.get(c, _column_letter(c)), 'cell': f'{_column_letter(c)}{r + 1}', 'formula': f}
+                               for r, c, f in as_text[:FORMULA_LIST_LIMIT]]
+        out['formula_text_count'] = len(as_text)
+    if valued:
+        out['formula_values'] = valued
+    return out
 
 
 def read_changes(labels: list, names: list[str], cells: list[list]) -> dict:
@@ -130,35 +165,61 @@ def _capped(rows) -> list[list]:
     return out
 
 
-def _read_xlsx(data: bytes) -> dict[str, tuple[list[dict], dict]]:
+def _formula_text(value) -> str:
+    text = getattr(value, 'text', None) or str(value)   # an array formula is an object that holds its text
+    return text if text.startswith('=') else '=' + text
+
+
+def _read_xlsx(data: bytes, places: bool = False) -> dict[str, tuple[list[dict], dict]]:
+    """Each sheet's records, as _records reads them. A cell's value is what Excel last worked out (data_only); a formula cell with no such value (a file
+    written by a program that does not calculate) is read as the formula's text, never as an empty cell, and _records reports it. A formula whose saved result is
+    empty text (t="str", which Excel writes only once it has calculated) has a value: it stays empty."""
     import openpyxl
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             unpacked = sum(i.file_size for i in archive.infolist())
+            if unpacked <= MAX_UNPACKED:
+                has_formulas = any(_FORMULA.search(archive.read(i)) for i in archive.infolist()
+                                   if i.filename.startswith('xl/worksheets/') and i.filename.endswith('.xml'))
     except (zipfile.BadZipFile, OSError, ValueError) as exc:
         raise SourceFileError(f'无法作为 Excel（.xlsx）读取：{exc}') from None
     if unpacked > MAX_UNPACKED:
         raise SourceFileError(f'这个 Excel 文件解压后有 {unpacked // 1024 // 1024} MB，上限 {MAX_UNPACKED // 1024 // 1024} MB：请另存为 CSV 或拆成几个文件')
     try:
         book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        written = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=False) if has_formulas else None   # the same cells as written: formulas as formulas
     except (zipfile.BadZipFile, KeyError, OSError, ValueError) as exc:
         raise SourceFileError(f'无法作为 Excel（.xlsx）读取：{exc}') from None
     try:
         cells, sheets = 0, {}
-        for sheet in book.worksheets:
-            rows = []
-            for r in sheet.iter_rows(values_only=True):
+        for at, sheet in enumerate(book.worksheets):
+            rows, formulas = [], {}
+            as_written = written.worksheets[at].iter_rows() if written is not None else None
+            for r in sheet.iter_rows(values_only=as_written is None):   # with formulas, the cells: a saved empty text and no saved value are both None
                 cells += max(len(r), 1)
                 if cells > MAX_CELLS:
                     raise SourceFileError(f'这个 Excel 文件超过 {MAX_CELLS:,} 个单元格，读不完：请拆成几个文件，或只留要用的列')
-                rows.append(list(r))
-            sheets[sheet.title] = _records(rows)
+                if as_written is None:
+                    rows.append(list(r))
+                    continue
+                row = [getattr(c, 'value', None) for c in r]
+                for i, cell in enumerate(next(as_written, ())):
+                    if getattr(cell, 'data_type', None) == 'f' and i < len(row):
+                        formula = _formula_text(cell.value)
+                        saved = row[i] is not None or getattr(r[i], 'data_type', None) in ('s', 'str')   # 'str': a saved text result, empty here
+                        formulas[(len(rows), i)] = (formula, saved)
+                        if not saved:
+                            row[i] = formula
+                rows.append(row)
+            sheets[sheet.title] = _records(rows, formulas, sheet.title, places)
         return sheets
     finally:
         book.close()
+        if written is not None:
+            written.close()
 
 
-def _sheets(filename: str, data: bytes) -> dict:
+def _sheets(filename: str, data: bytes, places: bool = False) -> dict:
     """One uploaded table file to its sheets; a CSV is one sheet named after the file."""
     suffix = PurePath(filename).suffix.lower()
     if suffix not in TABLE_SUFFIXES:
@@ -167,10 +228,10 @@ def _sheets(filename: str, data: bytes) -> dict:
         raise SourceFileError('文件是空的')
     if suffix == '.csv':
         try:
-            return {PurePath(filename).stem: _records(_capped(csv.reader(io.StringIO(_decode(data)))))}
+            return {PurePath(filename).stem: _records(_capped(csv.reader(io.StringIO(_decode(data)))), places=places)}
         except csv.Error as exc:   # a cell longer than the reader allows, a stray quote that runs to the end of the file
             raise SourceFileError(f'无法作为 CSV 读取（可能有单元格超过 {csv.field_size_limit()} 个字符，或引号没有配对）：{exc}') from None
-    return _read_xlsx(data)
+    return _read_xlsx(data, places)
 
 
 def _bundle(sources: dict, file: dict, purpose: str | None) -> dict:
@@ -184,11 +245,12 @@ def _bundle(sources: dict, file: dict, purpose: str | None) -> dict:
     }
 
 
-def load_table_file(filename: str, data: bytes, purpose: str | None = None) -> dict:
+def load_table_file(filename: str, data: bytes, purpose: str | None = None, places: bool = False) -> dict:
+    """One table file as a source bundle; with places each sheet also carries 'row_numbers' (see _records), for the workspace's upload to name a row."""
     if len(data) > MAX_BYTES:
         raise SourceFileError(f'文件太大（{len(data) // 1024 // 1024} MB），上限 {MAX_BYTES // 1024 // 1024} MB')
     sources = {name: {'records': records, 'requests': [], **info}
-               for name, (records, info) in _sheets(filename, data).items() if records}
+               for name, (records, info) in _sheets(filename, data, places).items() if records}
     return _bundle(sources, {'name': PurePath(filename).name, 'kind': 'table', 'sha256': hashlib.sha256(data).hexdigest()}, purpose)
 
 

@@ -2435,6 +2435,39 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .doc-passages li p { margin: 0.15rem 0 0; white-space: pre-wrap; }
 .doc-reason { display: grid; gap: 0.35rem; max-width: 28rem; margin-top: 0.35rem; }
 .doc-removed { padding-left: 1.25rem; }
+/* rule items and the change walk on a document's page (RuleItemsPanel, ChangeWalkPanel) */
+.ri-list { padding-left: 1.25rem; }
+.ri-item { margin-bottom: 0.9rem; }
+.ri-item > p { margin: 0.2rem 0 0; }
+.ri-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.ri-checks { margin: 0.2rem 0 0; padding-left: 1.1rem; }
+.ri-readings ol { padding-left: 1.1rem; margin: 0.3rem 0; }
+.ri-readings li.on { border-left: 3px solid var(--green-solid); padding-left: 6px; }
+.ri-readings li p { margin: 0.1rem 0; }
+.ri-confirm { display: grid; gap: 4px; justify-items: start; margin-top: 0.35rem; }
+.ri-form { display: grid; gap: 0.5rem; max-width: 60rem; margin: 0.75rem 0 1rem; }
+.ri-form textarea { width: 100%; }
+.ri-grid { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: flex-start; }
+.ri-grid > .field { flex: 1 1 12rem; margin-bottom: 4px; }
+.ri-set { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px; display: grid; gap: 6px; justify-items: start; }
+.ri-set > legend { font-weight: 600; padding: 0 4px; }
+.ri-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px 8px; width: 100%; padding: 6px 8px; border-left: 3px solid var(--border); }
+.ri-row.refused { border-left-color: var(--red-solid); }
+.ri-row > .error { flex-basis: 100%; margin: 0; }
+.ri-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 8px; }
+.ri-fields > .field, .ri-time > .field { margin-bottom: 4px; }
+.ri-fields input { width: 9rem; }
+.ri-time { display: flex; gap: 0 6px; align-items: flex-end; }
+.ri-time input { width: 5rem; }
+.ri-inner { display: grid; gap: 4px; padding: 4px 8px; border: 1px dashed var(--border); border-radius: var(--radius-md); }
+.ri-actions, .ri-noform, .ri-try { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.ri-noform { border-top: 1px solid var(--border); padding-top: 8px; }
+.ri-noform > .field { flex: 1 1 20rem; margin-bottom: 0; }
+.ri-counts { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0.5rem 0 1rem; }
+.ri-counts li { padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); font-size: var(--small); }
+.ri-diff p { margin: 0.15rem 0; white-space: pre-wrap; }
+.ri-walk-items { padding-left: 1.1rem; margin: 0.3rem 0; }
+.ri-walk-items > li { margin-bottom: 0.3rem; }
 .reason-text { white-space: pre-line; }   /* a service sentence, then on its own line what follows it (document answers) */
 /* Help one click away (ui/Help.jsx): a "?" after a heading or a short line; its text opens inline under it. Same round "?" as .help, sized for a finger. */
 .help-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
