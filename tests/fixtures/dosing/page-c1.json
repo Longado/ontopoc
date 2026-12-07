@@ -1,0 +1,3000 @@
+{
+ "about": "C1: what the page sends from its rule item forms (page: written by hand, the page tests build the same from each form) and what the service answered (service: written by tests/test_rule_items_page.py from the service itself, times blanked). On the invented dosing fixture; proves mechanics only.",
+ "page": {
+  "propose": {
+   "form": {
+    "document": "document:dddd6fb06fe6ee65",
+    "passage": "p5",
+    "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+    "suffix": "a",
+    "vocabulary": "term",
+    "statesType": "pump_state_map",
+    "statesColumn": "pump_state",
+    "kind": "state",
+    "start": "Priming",
+    "how": "all",
+    "conditions": [
+     {
+      "form": "duration",
+      "of": {
+       "form": "threshold",
+       "term": "flow_rate",
+       "op": "gt",
+       "value": "5",
+       "unit": "L/h"
+      },
+      "bound": "at_least",
+      "time": {
+       "value": "3",
+       "unit": "s"
+      }
+     }
+    ],
+    "ordered": false,
+    "results": [
+     {
+      "form": "reach",
+      "state": "Dosing",
+      "within": {
+       "value": "",
+       "unit": "s"
+      }
+     }
+    ],
+    "links": []
+   },
+   "payload": {
+    "document": "document:dddd6fb06fe6ee65",
+    "passage": "p5",
+    "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+    "suffix": "a",
+    "vocabulary": "term",
+    "states": {
+     "type": "pump_state_map",
+     "column": "pump_state"
+    },
+    "kind": "state",
+    "start": "Priming",
+    "when": {
+     "all": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": 5,
+        "unit": "L/h"
+       },
+       "at_least": {
+        "value": 3,
+        "unit": "s"
+       }
+      }
+     ]
+    },
+    "then": [
+     {
+      "form": "reach",
+      "state": "Dosing"
+     }
+    ]
+   }
+  },
+  "refusals": [
+   {
+    "about": "a term not in the vocabulary",
+    "lang": "en",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "state",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rat",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "state",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rat",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "field": "when.0"
+   },
+   {
+    "about": "a term not in the vocabulary",
+    "lang": "zh",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "state",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rat",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "state",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rat",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "field": "when.0"
+   },
+   {
+    "about": "an event rule without an edge",
+    "lang": "en",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "event",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "event",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rate",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "field": "kind"
+   },
+   {
+    "about": "an event rule without an edge",
+    "lang": "zh",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "event",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "event",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rate",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "field": "kind"
+   },
+   {
+    "about": "a result reaching a state the map does not have",
+    "lang": "en",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "state",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosng",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "state",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rate",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosng"
+      }
+     ]
+    },
+    "field": "then.0"
+   },
+   {
+    "about": "a result reaching a state the map does not have",
+    "lang": "zh",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "state",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosng",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "state",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rate",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosng"
+      }
+     ]
+    },
+    "field": "then.0"
+   },
+   {
+    "about": "a start state the map does not have",
+    "lang": "en",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "state",
+     "start": "Primming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "state",
+     "start": "Primming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rate",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "field": "start"
+   },
+   {
+    "about": "a quote not word for word",
+    "lang": "en",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 4 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "state",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 4 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "state",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rate",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "field": "quote"
+   },
+   {
+    "about": "a quote not word for word",
+    "lang": "zh",
+    "form": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 4 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "statesType": "pump_state_map",
+     "statesColumn": "pump_state",
+     "kind": "state",
+     "start": "Priming",
+     "how": "all",
+     "conditions": [
+      {
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "term": "flow_rate",
+        "op": "gt",
+        "value": "5",
+        "unit": "L/h"
+       },
+       "bound": "at_least",
+       "time": {
+        "value": "3",
+        "unit": "s"
+       }
+      }
+     ],
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing",
+       "within": {
+        "value": "",
+        "unit": "s"
+       }
+      }
+     ],
+     "links": []
+    },
+    "payload": {
+     "document": "document:dddd6fb06fe6ee65",
+     "passage": "p5",
+     "quote": "When the flow rate has stayed above 5 L/h for at least 4 s during Priming",
+     "suffix": "a",
+     "vocabulary": "term",
+     "states": {
+      "type": "pump_state_map",
+      "column": "pump_state"
+     },
+     "kind": "state",
+     "start": "Priming",
+     "when": {
+      "all": [
+       {
+        "form": "duration",
+        "of": {
+         "form": "threshold",
+         "term": "flow_rate",
+         "op": "gt",
+         "value": 5,
+         "unit": "L/h"
+        },
+        "at_least": {
+         "value": 3,
+         "unit": "s"
+        }
+       }
+      ]
+     },
+     "then": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "field": "quote"
+   }
+  ],
+  "no_form": {
+   "form": {
+    "document": "document:dddd6fb06fe6ee65",
+    "passage": "p41",
+    "quote": "Dosing accuracy shall be kept with a hysteresis band that adapts to the viscosity of the fluid",
+    "suffix": "b",
+    "vocabulary": "term",
+    "statesType": "pump_state_map",
+    "statesColumn": "pump_state",
+    "kind": "state",
+    "start": "",
+    "how": "all",
+    "conditions": [],
+    "ordered": false,
+    "results": [],
+    "links": []
+   },
+   "note": "A band that adapts to the fluid is no form of the catalogue",
+   "payload": {
+    "document": "document:dddd6fb06fe6ee65",
+    "passage": "p41",
+    "quote": "Dosing accuracy shall be kept with a hysteresis band that adapts to the viscosity of the fluid",
+    "suffix": "b",
+    "vocabulary": "term",
+    "states": {
+     "type": "pump_state_map",
+     "column": "pump_state"
+    },
+    "no_form": "A band that adapts to the fluid is no form of the catalogue"
+   }
+  },
+  "choose": {
+   "reading": 1
+  }
+ },
+ "service": {
+  "users": {
+   "ann": {
+    "id": 2,
+    "username": "ann",
+    "display_name": "Ann",
+    "role": "builder",
+    "disabled": false,
+    "must_change": false,
+    "created_at": null,
+    "last_login_at": null,
+    "provider": "local",
+    "attrs": {}
+   },
+   "bob": {
+    "id": 3,
+    "username": "bob",
+    "display_name": "Bob",
+    "role": "builder",
+    "disabled": false,
+    "must_change": false,
+    "created_at": null,
+    "last_login_at": null,
+    "provider": "local",
+    "attrs": {}
+   },
+   "bob_token": {
+    "id": 3,
+    "username": "bob",
+    "display_name": "Bob",
+    "role": "builder",
+    "disabled": false,
+    "must_change": false,
+    "created_at": null,
+    "last_login_at": null,
+    "provider": "local",
+    "attrs": {},
+    "token_id": 1,
+    "token_scope": "all",
+    "token_label": "agent"
+   }
+  },
+  "propose": {
+   "answer": {
+    "id": "reqrule:8ff8bc39f3a6-a",
+    "document": "document:dddd6fb06fe6ee65",
+    "document_name": "dosing-spec.md",
+    "passage": "p5",
+    "clause": "R1.2",
+    "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+    "kind": "state",
+    "start": "Priming",
+    "when": {
+     "all": [
+      {
+       "at_least": {
+        "unit": "s",
+        "value": 3
+       },
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "op": "gt",
+        "term": "flow_rate",
+        "unit": "L/h",
+        "value": 5
+       }
+      }
+     ]
+    },
+    "then": {
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "links": [],
+    "forms": [
+     "duration",
+     "reach",
+     "threshold"
+    ],
+    "says": "State rule. From Priming, when flow_rate > 5 L/h for at least 3 s: enter Dosing.",
+    "questions": [],
+    "state": "checked",
+    "version": 1,
+    "proposed_by": "Ann",
+    "confirmed_by": null,
+    "confirmed_at": null,
+    "use_check": {
+     "status": "passed",
+     "conditions": [
+      {
+       "key": "start",
+       "reads": [
+        "pump_state"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "0",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "the start state is Priming"
+      },
+      {
+       "key": "when.0",
+       "reads": [
+        "flow_rate",
+        "held_ms(flow_rate>5)"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "1",
+        "flow_rate": 0,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "flow_rate > 5 L/h for at least 3 s"
+      }
+     ],
+     "checked_at": null
+    },
+    "level": {
+     "level": "drafted",
+     "own": "validated_by_use",
+     "how": null,
+     "held_by": [
+      "enum:pump_state_map:pump_state",
+      "objtype:term"
+     ]
+    },
+    "look_here_first": [],
+    "confirmation": null,
+    "may_confirm": false,
+    "who_can_confirm": [
+     "Bob",
+     "Carl",
+     "管理员"
+    ],
+    "problems": [
+     "The object type \"Term\" is not confirmed",
+     "The object type \"Pump state\" is not confirmed",
+     "The state map (the meanings of \"pump_state\" on \"pump_state_map\") is not confirmed"
+    ],
+    "held": null
+   }
+  },
+  "refusals": [
+   {
+    "status": 400,
+    "error": "\"flow_rat\" is not in the vocabulary; the closest are \"flow_rate\""
+   },
+   {
+    "status": 400,
+    "error": "“flow_rat”不在词表里；最接近的是 “flow_rate”"
+   },
+   {
+    "status": 400,
+    "error": "An event rule has an edge condition (edge, derived, timer or released); one without is a state rule"
+   },
+   {
+    "status": 400,
+    "error": "事件规则（event）要有一个边沿（edge、derived、timer 或 released）条件；没有的是状态规则（state）"
+   },
+   {
+    "status": 400,
+    "error": "A result: \"Dosng\" is not a state of the state map; the closest are Dosing"
+   },
+   {
+    "status": 400,
+    "error": "结果：“Dosng”不是状态表里的状态；最接近的是 Dosing"
+   },
+   {
+    "status": 400,
+    "error": "The start state: \"Primming\" is not a state of the state map; the closest are Priming"
+   },
+   {
+    "status": 400,
+    "error": "The quote is not in \"dosing-spec.md\", paragraph 5: it must be word for word"
+   },
+   {
+    "status": 400,
+    "error": "引用在《dosing-spec.md》第 5 段的原文里找不到：要一字不差"
+   }
+  ],
+  "no_form": {
+   "answer": {
+    "id": "reqrule:dd8f67440795-b",
+    "document": "document:dddd6fb06fe6ee65",
+    "document_name": "dosing-spec.md",
+    "passage": "p41",
+    "clause": "R12.2",
+    "quote": "Dosing accuracy shall be kept with a hysteresis band that adapts to the viscosity of the fluid",
+    "kind": null,
+    "start": null,
+    "when": null,
+    "then": null,
+    "links": [],
+    "forms": [],
+    "says": "This sentence fits no form of the catalogue: a person decides how to read it; no form is invented.",
+    "questions": [
+     {
+      "forms": [],
+      "key": "no_form",
+      "kind": "no_form",
+      "note": "A band that adapts to the fluid is no form of the catalogue",
+      "says": "This sentence fits no form of the catalogue: a person decides how to read it; no form is invented."
+     }
+    ],
+    "state": "checked",
+    "version": 1,
+    "proposed_by": "Ann",
+    "confirmed_by": null,
+    "confirmed_at": null,
+    "use_check": {
+     "status": "skipped",
+     "conditions": [],
+     "checked_at": null
+    },
+    "level": {
+     "level": "drafted",
+     "own": "drafted",
+     "how": null,
+     "held_by": []
+    },
+    "look_here_first": [],
+    "confirmation": null,
+    "may_confirm": false,
+    "who_can_confirm": [
+     "Bob",
+     "Carl",
+     "管理员"
+    ],
+    "problems": [
+     "This sentence fits no form: propose a reading in a form of the catalogue first",
+     "The object type \"Term\" is not confirmed",
+     "The object type \"Pump state\" is not confirmed",
+     "The state map (the meanings of \"pump_state\" on \"pump_state_map\") is not confirmed"
+    ],
+    "held": null
+   }
+  },
+  "confirm": {
+   "ann_view": {
+    "id": "reqrule:8ff8bc39f3a6-a",
+    "document": "document:dddd6fb06fe6ee65",
+    "document_name": "dosing-spec.md",
+    "passage": "p5",
+    "clause": "R1.2",
+    "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+    "kind": "state",
+    "start": "Priming",
+    "when": {
+     "all": [
+      {
+       "at_least": {
+        "unit": "s",
+        "value": 3
+       },
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "op": "gt",
+        "term": "flow_rate",
+        "unit": "L/h",
+        "value": 5
+       }
+      }
+     ]
+    },
+    "then": {
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "links": [],
+    "forms": [
+     "duration",
+     "reach",
+     "threshold"
+    ],
+    "says": "State rule. From Priming, when flow_rate > 5 L/h for at least 3 s: enter Dosing.",
+    "questions": [],
+    "state": "checked",
+    "version": 1,
+    "proposed_by": "Ann",
+    "confirmed_by": null,
+    "confirmed_at": null,
+    "use_check": {
+     "status": "passed",
+     "conditions": [
+      {
+       "key": "start",
+       "reads": [
+        "pump_state"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "0",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "the start state is Priming"
+      },
+      {
+       "key": "when.0",
+       "reads": [
+        "flow_rate",
+        "held_ms(flow_rate>5)"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "1",
+        "flow_rate": 0,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "flow_rate > 5 L/h for at least 3 s"
+      }
+     ],
+     "checked_at": null
+    },
+    "level": {
+     "level": "validated_by_use",
+     "own": "validated_by_use",
+     "how": null,
+     "held_by": []
+    },
+    "look_here_first": [],
+    "confirmation": null,
+    "may_confirm": false,
+    "who_can_confirm": [
+     "Bob",
+     "Carl",
+     "管理员"
+    ],
+    "problems": [],
+    "held": null
+   },
+   "bob_view": {
+    "id": "reqrule:8ff8bc39f3a6-a",
+    "document": "document:dddd6fb06fe6ee65",
+    "document_name": "dosing-spec.md",
+    "passage": "p5",
+    "clause": "R1.2",
+    "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+    "kind": "state",
+    "start": "Priming",
+    "when": {
+     "all": [
+      {
+       "at_least": {
+        "unit": "s",
+        "value": 3
+       },
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "op": "gt",
+        "term": "flow_rate",
+        "unit": "L/h",
+        "value": 5
+       }
+      }
+     ]
+    },
+    "then": {
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "links": [],
+    "forms": [
+     "duration",
+     "reach",
+     "threshold"
+    ],
+    "says": "State rule. From Priming, when flow_rate > 5 L/h for at least 3 s: enter Dosing.",
+    "questions": [],
+    "state": "checked",
+    "version": 1,
+    "proposed_by": "Ann",
+    "confirmed_by": null,
+    "confirmed_at": null,
+    "use_check": {
+     "status": "passed",
+     "conditions": [
+      {
+       "key": "start",
+       "reads": [
+        "pump_state"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "0",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "the start state is Priming"
+      },
+      {
+       "key": "when.0",
+       "reads": [
+        "flow_rate",
+        "held_ms(flow_rate>5)"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "1",
+        "flow_rate": 0,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "flow_rate > 5 L/h for at least 3 s"
+      }
+     ],
+     "checked_at": null
+    },
+    "level": {
+     "level": "validated_by_use",
+     "own": "validated_by_use",
+     "how": null,
+     "held_by": []
+    },
+    "look_here_first": [],
+    "confirmation": null,
+    "may_confirm": true,
+    "who_can_confirm": [
+     "Bob",
+     "Carl",
+     "管理员"
+    ],
+    "problems": [],
+    "held": null
+   },
+   "payload": {
+    "id": "reqrule:8ff8bc39f3a6-a",
+    "version": 1,
+    "answered": []
+   },
+   "proposer": {
+    "status": 403,
+    "error": "You put this forward yourself, so someone else must confirm it"
+   },
+   "token": {
+    "status": 403,
+    "error": "Confirming and approving are done by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and confirm it in the Review queue or on the item's own page."
+   },
+   "answer": {
+    "id": "reqrule:8ff8bc39f3a6-a",
+    "document": "document:dddd6fb06fe6ee65",
+    "document_name": "dosing-spec.md",
+    "passage": "p5",
+    "clause": "R1.2",
+    "quote": "When the flow rate has stayed above 5 L/h for at least 3 s during Priming",
+    "kind": "state",
+    "start": "Priming",
+    "when": {
+     "all": [
+      {
+       "at_least": {
+        "unit": "s",
+        "value": 3
+       },
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "op": "gt",
+        "term": "flow_rate",
+        "unit": "L/h",
+        "value": 5
+       }
+      }
+     ]
+    },
+    "then": {
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Dosing"
+      }
+     ]
+    },
+    "links": [],
+    "forms": [
+     "duration",
+     "reach",
+     "threshold"
+    ],
+    "says": "State rule. From Priming, when flow_rate > 5 L/h for at least 3 s: enter Dosing.",
+    "questions": [],
+    "state": "confirmed",
+    "version": 2,
+    "proposed_by": "Ann",
+    "confirmed_by": "Bob",
+    "confirmed_at": null,
+    "use_check": {
+     "status": "passed",
+     "conditions": [
+      {
+       "key": "start",
+       "reads": [
+        "pump_state"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "0",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "the start state is Priming"
+      },
+      {
+       "key": "when.0",
+       "reads": [
+        "flow_rate",
+        "held_ms(flow_rate>5)"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 5.12,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "negative": {
+        "pump_state": "1",
+        "flow_rate": 0,
+        "held_ms(flow_rate>5)": 3000
+       },
+       "says": "flow_rate > 5 L/h for at least 3 s"
+      }
+     ],
+     "checked_at": null
+    },
+    "level": {
+     "level": "confirmed",
+     "own": "confirmed",
+     "how": "two_person",
+     "held_by": []
+    },
+    "look_here_first": [],
+    "confirmation": {
+     "by": "Bob",
+     "at": null,
+     "how": "two_person",
+     "started": null
+    }
+   }
+  },
+  "choose": {
+   "before": {
+    "id": "reqrule:bc4326a30ad5-b",
+    "document": "document:dddd6fb06fe6ee65",
+    "document_name": "dosing-spec.md",
+    "passage": "p6",
+    "clause": "R1.3",
+    "quote": "If the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1",
+    "kind": null,
+    "start": null,
+    "when": null,
+    "then": null,
+    "links": [],
+    "forms": [],
+    "says": "This sentence is written in more than one reading: a person picks one (the reading picked is put forward in their name).",
+    "questions": [
+     {
+      "key": "reading",
+      "kind": "reading",
+      "says": "This sentence is written in more than one reading: a person picks one (the reading picked is put forward in their name)."
+     }
+    ],
+    "state": "checked",
+    "version": 1,
+    "proposed_by": "Ann",
+    "confirmed_by": null,
+    "confirmed_at": null,
+    "readings": [
+     {
+      "kind": "event",
+      "start": "Priming",
+      "when": {
+       "all": [
+        {
+         "after": {
+          "form": "edge",
+          "from": "0",
+          "term": "start_cmd",
+          "to": "1"
+         },
+         "at_least": {
+          "unit": "s",
+          "value": 20
+         },
+         "form": "derived"
+        },
+        {
+         "form": "threshold",
+         "op": "le",
+         "term": "flow_rate",
+         "unit": "L/h",
+         "value": 5
+        }
+       ]
+      },
+      "then": {
+       "ordered": false,
+       "results": [
+        {
+         "form": "reach",
+         "state": "Fault"
+        }
+       ]
+      },
+      "links": [],
+      "questions": [],
+      "forms": [
+       "derived",
+       "edge",
+       "reach",
+       "threshold"
+      ],
+      "says": "Event rule. From Priming, when at least 20 s after start_cmd changes from 0 to 1 and flow_rate <= 5 L/h: enter Fault."
+     },
+     {
+      "kind": "state",
+      "start": "Priming",
+      "when": {
+       "all": [
+        {
+         "at_least": {
+          "unit": "s",
+          "value": 20
+         },
+         "form": "duration",
+         "of": {
+          "form": "threshold",
+          "op": "le",
+          "term": "flow_rate",
+          "unit": "L/h",
+          "value": 5
+         }
+        }
+       ]
+      },
+      "then": {
+       "ordered": false,
+       "results": [
+        {
+         "form": "reach",
+         "state": "Fault"
+        }
+       ]
+      },
+      "links": [],
+      "questions": [],
+      "forms": [
+       "duration",
+       "reach",
+       "threshold"
+      ],
+      "says": "State rule. From Priming, when flow_rate <= 5 L/h for at least 20 s: enter Fault."
+     }
+    ],
+    "chosen": null,
+    "use_check": {
+     "status": "skipped",
+     "conditions": [],
+     "checked_at": null
+    },
+    "level": {
+     "level": "drafted",
+     "own": "drafted",
+     "how": null,
+     "held_by": []
+    },
+    "look_here_first": [],
+    "confirmation": null,
+    "may_confirm": false,
+    "who_can_confirm": [
+     "Bob",
+     "Carl",
+     "管理员"
+    ],
+    "problems": [
+     "This sentence is written in 2 readings: pick one first (choose)"
+    ],
+    "held": null
+   },
+   "payload": {
+    "id": "reqrule:bc4326a30ad5-b",
+    "version": 1,
+    "reading": 1
+   },
+   "after": {
+    "id": "reqrule:bc4326a30ad5-b",
+    "document": "document:dddd6fb06fe6ee65",
+    "document_name": "dosing-spec.md",
+    "passage": "p6",
+    "clause": "R1.3",
+    "quote": "If the flow rate is still at or below 5 L/h 20 s after start_cmd changed from 0 to 1",
+    "kind": "state",
+    "start": "Priming",
+    "when": {
+     "all": [
+      {
+       "at_least": {
+        "unit": "s",
+        "value": 20
+       },
+       "form": "duration",
+       "of": {
+        "form": "threshold",
+        "op": "le",
+        "term": "flow_rate",
+        "unit": "L/h",
+        "value": 5
+       }
+      }
+     ]
+    },
+    "then": {
+     "ordered": false,
+     "results": [
+      {
+       "form": "reach",
+       "state": "Fault"
+      }
+     ]
+    },
+    "links": [],
+    "forms": [
+     "duration",
+     "reach",
+     "threshold"
+    ],
+    "says": "State rule. From Priming, when flow_rate <= 5 L/h for at least 20 s: enter Fault.",
+    "questions": [],
+    "state": "checked",
+    "version": 2,
+    "proposed_by": "Bob",
+    "confirmed_by": null,
+    "confirmed_at": null,
+    "readings": [
+     {
+      "kind": "event",
+      "start": "Priming",
+      "when": {
+       "all": [
+        {
+         "after": {
+          "form": "edge",
+          "from": "0",
+          "term": "start_cmd",
+          "to": "1"
+         },
+         "at_least": {
+          "unit": "s",
+          "value": 20
+         },
+         "form": "derived"
+        },
+        {
+         "form": "threshold",
+         "op": "le",
+         "term": "flow_rate",
+         "unit": "L/h",
+         "value": 5
+        }
+       ]
+      },
+      "then": {
+       "ordered": false,
+       "results": [
+        {
+         "form": "reach",
+         "state": "Fault"
+        }
+       ]
+      },
+      "links": [],
+      "questions": [],
+      "forms": [
+       "derived",
+       "edge",
+       "reach",
+       "threshold"
+      ],
+      "says": "Event rule. From Priming, when at least 20 s after start_cmd changes from 0 to 1 and flow_rate <= 5 L/h: enter Fault."
+     },
+     {
+      "kind": "state",
+      "start": "Priming",
+      "when": {
+       "all": [
+        {
+         "at_least": {
+          "unit": "s",
+          "value": 20
+         },
+         "form": "duration",
+         "of": {
+          "form": "threshold",
+          "op": "le",
+          "term": "flow_rate",
+          "unit": "L/h",
+          "value": 5
+         }
+        }
+       ]
+      },
+      "then": {
+       "ordered": false,
+       "results": [
+        {
+         "form": "reach",
+         "state": "Fault"
+        }
+       ]
+      },
+      "links": [],
+      "questions": [],
+      "forms": [
+       "duration",
+       "reach",
+       "threshold"
+      ],
+      "says": "State rule. From Priming, when flow_rate <= 5 L/h for at least 20 s: enter Fault."
+     }
+    ],
+    "chosen": 1,
+    "use_check": {
+     "status": "passed",
+     "conditions": [
+      {
+       "key": "start",
+       "reads": [
+        "pump_state"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 0,
+        "held_ms(flow_rate<=5)": 20000
+       },
+       "negative": {
+        "pump_state": "0",
+        "flow_rate": 0,
+        "held_ms(flow_rate<=5)": 20000
+       },
+       "says": "the start state is Priming"
+      },
+      {
+       "key": "when.0",
+       "reads": [
+        "flow_rate",
+        "held_ms(flow_rate<=5)"
+       ],
+       "positive": {
+        "pump_state": "1",
+        "flow_rate": 0,
+        "held_ms(flow_rate<=5)": 20000
+       },
+       "negative": {
+        "pump_state": "1",
+        "flow_rate": 0,
+        "held_ms(flow_rate<=5)": 0
+       },
+       "says": "flow_rate <= 5 L/h for at least 20 s"
+      }
+     ],
+     "checked_at": null
+    },
+    "level": {
+     "level": "validated_by_use",
+     "own": "validated_by_use",
+     "how": null,
+     "held_by": []
+    },
+    "look_here_first": [],
+    "confirmation": null,
+    "may_confirm": false,
+    "who_can_confirm": [
+     "Carl",
+     "管理员"
+    ],
+    "problems": [],
+    "held": "Ann, Bob wrote or changed it and nobody else has confirmed it, so they cannot confirm it. The way out: ask a third person who did not change it to confirm it (who can: Carl, 管理员)."
+   }
+  },
+  "walk": {
+   "document": {
+    "id": "document:dddd6fb06fe6ee65",
+    "name": "dosing-spec.md",
+    "state": "checked",
+    "version": 3
+   },
+   "to": {
+    "n": 2
+   },
+   "from": {
+    "n": 1
+   },
+   "anchored": true,
+   "changes": [
+    {
+     "kind": "value",
+     "old": {
+      "label": "DP-20",
+      "text": "DP-20 dosing-pump controller: specification, version 1\n\nThis specification is invented for tests. The controller runs one dosing pump that draws from a tank through an inlet valve, with a flow sensor and a leak sensor on the line. Every clause is its own paragraph and starts with its number.",
+      "where": "paragraph 1"
+     },
+     "new": {
+      "label": "DP-20",
+      "text": "DP-20 dosing-pump controller: specification, version 2\n\nThis specification is invented for tests. The controller runs one dosing pump that draws from a tank through an inlet valve, with a flow sensor and a leak sensor on the line. Every clause is its own paragraph and starts with its number.",
+      "where": "paragraph 1"
+     }
+    },
+    {
+     "kind": "renumber",
+     "old": {
+      "label": "R2.3",
+      "text": "R2.3 When dose_mode is 6, the controller shall enter Maintenance.",
+      "where": "paragraph 10"
+     },
+     "new": {
+      "label": "R2.4",
+      "text": "R2.4 When dose_mode is 6, the controller shall enter Maintenance.",
+      "where": "paragraph 10"
+     }
+    },
+    {
+     "kind": "removed",
+     "old": {
+      "label": "R4.1",
+      "text": "R4.1 When the line pressure has stayed above 8 bar for at least 2 s, the controller shall enter Fault.",
+      "where": "paragraph 16"
+     },
+     "new": null
+    },
+    {
+     "kind": "structural",
+     "old": {
+      "label": "R11.1",
+      "text": "R11.1 The controller shall enter Fault when flow_sensor_ok is 0, when leak_sensor is 1, or when the line pressure is above 9 bar.",
+      "where": "paragraph 37"
+     },
+     "new": {
+      "label": "R11.1",
+      "text": "R11.1 The controller shall enter Fault when flow_sensor_ok is 0, when leak_sensor is 1, when the tank level is below 5 %, or when the line pressure is above 9 bar.",
+      "where": "paragraph 36"
+     }
+    },
+    {
+     "kind": "value",
+     "old": {
+      "label": "R11.2",
+      "text": "R11.2 In dose mode 3 or 5, the pump run command shall be 0 while flow_sensor_ok is 0.",
+      "where": "paragraph 38"
+     },
+     "new": {
+      "label": "R11.2",
+      "text": "R11.2 In dose mode 1 or 5, the pump run command shall be 0 while flow_sensor_ok is 0.",
+      "where": "paragraph 37"
+     }
+    }
+   ],
+   "other_text": [],
+   "touched": [
+    {
+     "id": "reqrule:d946202638e9-a",
+     "clause": "R4.1",
+     "label": "clause_changed",
+     "change": "removed",
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:58ea38498a25-a",
+     "clause": "R11.1",
+     "label": "clause_changed",
+     "change": "structural",
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:e29d3e5e8f10-a",
+     "clause": "R11.2",
+     "label": "clause_changed",
+     "change": "value",
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:7d94bb5adefc-a",
+     "clause": "R1.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:8ff8bc39f3a6-a",
+     "clause": "R1.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:bc4326a30ad5-a",
+     "clause": "R1.3",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:bc4326a30ad5-b",
+     "clause": "R1.3",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "checked"
+    },
+    {
+     "id": "reqrule:2c73381566f9-a",
+     "clause": "R2.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:757e0cd7d981-a",
+     "clause": "R2.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:a0e04f38c1fa-a",
+     "clause": "R2.3",
+     "label": "clause_unchanged",
+     "change": "renumber",
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:a9e590875f1f-a",
+     "clause": "R3.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:8bd752d48306-a",
+     "clause": "R3.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:a5b692aef37a-a",
+     "clause": "R3.3",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:56e8c10bebfb-a",
+     "clause": "R4.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:59e7b06b23ed-a",
+     "clause": "R5.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:bc589ab7fa45-a",
+     "clause": "R5.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:fe1973e58ae1-a",
+     "clause": "R6.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:95f61c8e432f-a",
+     "clause": "R6.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:f7a3830397f4-a",
+     "clause": "R6.3",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:45840f31f350-a",
+     "clause": "R7.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:58214423fff0-a",
+     "clause": "R7.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:8510a7918044-a",
+     "clause": "R8.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:587c744cff0f-a",
+     "clause": "R8.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:491e09f794c8-a",
+     "clause": "R9.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:d516fec2a62b-a",
+     "clause": "R9.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:4b621d9097ce-a",
+     "clause": "R10.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:159b89ebedf2-a",
+     "clause": "R12.1",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:dd8f67440795-a",
+     "clause": "R12.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "checked"
+    },
+    {
+     "id": "reqrule:dd8f67440795-b",
+     "clause": "R12.2",
+     "label": "clause_unchanged",
+     "change": null,
+     "state": "checked"
+    }
+   ],
+   "siblings": [
+    {
+     "item": "reqrule:58ea38498a25-a",
+     "clause": "R11.1",
+     "path": "when.any[0]",
+     "group": "any",
+     "says": "flow_sensor_ok is 0",
+     "may_flip": "negative"
+    },
+    {
+     "item": "reqrule:58ea38498a25-a",
+     "clause": "R11.1",
+     "path": "when.any[1]",
+     "group": "any",
+     "says": "leak_sensor is 1",
+     "may_flip": "negative"
+    },
+    {
+     "item": "reqrule:58ea38498a25-a",
+     "clause": "R11.1",
+     "path": "when.any[2]",
+     "group": "any",
+     "says": "line_pressure > 9 bar",
+     "may_flip": "negative"
+    },
+    {
+     "item": "reqrule:e29d3e5e8f10-a",
+     "clause": "R11.2",
+     "path": "when.all[1]",
+     "group": "all",
+     "says": "flow_sensor_ok is 0",
+     "may_flip": "negative"
+    }
+   ],
+   "referrers": [
+    {
+     "id": "reqrule:491e09f794c8-a",
+     "clause": "R9.1",
+     "via": "refers_to",
+     "of": "reqrule:d946202638e9-a",
+     "depth": 1,
+     "state": "needs_look"
+    },
+    {
+     "id": "reqrule:d516fec2a62b-a",
+     "clause": "R9.2",
+     "via": "released",
+     "of": "reqrule:491e09f794c8-a",
+     "depth": 2,
+     "state": "needs_look"
+    }
+   ],
+   "conflicts": {
+    "added": [],
+    "removed": [
+     {
+      "items": [
+       "reqrule:757e0cd7d981-a",
+       "reqrule:e29d3e5e8f10-a"
+      ],
+      "clauses": [
+       "R2.2",
+       "R11.2"
+      ],
+      "term": "pump_run_cmd",
+      "values": [
+       "1",
+       "0"
+      ],
+      "projected": true
+     }
+    ]
+   },
+   "counts": {
+    "changes": 5,
+    "other_text": 0,
+    "touched": 29,
+    "clause_changed": 3,
+    "siblings": 4,
+    "referrers": 2,
+    "conflicts_added": 0,
+    "conflicts_removed": 1
+   },
+   "packets": [
+    {
+     "person": "Bob",
+     "touched": [
+      {
+       "id": "reqrule:d946202638e9-a",
+       "clause": "R4.1",
+       "label": "clause_changed",
+       "change": "removed",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "label": "clause_changed",
+       "change": "structural",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:e29d3e5e8f10-a",
+       "clause": "R11.2",
+       "label": "clause_changed",
+       "change": "value",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:7d94bb5adefc-a",
+       "clause": "R1.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8ff8bc39f3a6-a",
+       "clause": "R1.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc4326a30ad5-a",
+       "clause": "R1.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:2c73381566f9-a",
+       "clause": "R2.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:757e0cd7d981-a",
+       "clause": "R2.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a0e04f38c1fa-a",
+       "clause": "R2.3",
+       "label": "clause_unchanged",
+       "change": "renumber",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a9e590875f1f-a",
+       "clause": "R3.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8bd752d48306-a",
+       "clause": "R3.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a5b692aef37a-a",
+       "clause": "R3.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:56e8c10bebfb-a",
+       "clause": "R4.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:59e7b06b23ed-a",
+       "clause": "R5.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc589ab7fa45-a",
+       "clause": "R5.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:fe1973e58ae1-a",
+       "clause": "R6.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:95f61c8e432f-a",
+       "clause": "R6.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:f7a3830397f4-a",
+       "clause": "R6.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:45840f31f350-a",
+       "clause": "R7.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:58214423fff0-a",
+       "clause": "R7.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8510a7918044-a",
+       "clause": "R8.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:587c744cff0f-a",
+       "clause": "R8.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:491e09f794c8-a",
+       "clause": "R9.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:d516fec2a62b-a",
+       "clause": "R9.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:4b621d9097ce-a",
+       "clause": "R10.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:159b89ebedf2-a",
+       "clause": "R12.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:dd8f67440795-a",
+       "clause": "R12.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      },
+      {
+       "id": "reqrule:dd8f67440795-b",
+       "clause": "R12.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      }
+     ],
+     "siblings": [
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[0]",
+       "group": "any",
+       "says": "flow_sensor_ok is 0",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[1]",
+       "group": "any",
+       "says": "leak_sensor is 1",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[2]",
+       "group": "any",
+       "says": "line_pressure > 9 bar",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:e29d3e5e8f10-a",
+       "clause": "R11.2",
+       "path": "when.all[1]",
+       "group": "all",
+       "says": "flow_sensor_ok is 0",
+       "may_flip": "negative"
+      }
+     ],
+     "referrers": [
+      {
+       "id": "reqrule:491e09f794c8-a",
+       "clause": "R9.1",
+       "via": "refers_to",
+       "of": "reqrule:d946202638e9-a",
+       "depth": 1,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:d516fec2a62b-a",
+       "clause": "R9.2",
+       "via": "released",
+       "of": "reqrule:491e09f794c8-a",
+       "depth": 2,
+       "state": "needs_look"
+      }
+     ],
+     "conflicts": {
+      "added": [],
+      "removed": [
+       {
+        "items": [
+         "reqrule:757e0cd7d981-a",
+         "reqrule:e29d3e5e8f10-a"
+        ],
+        "clauses": [
+         "R2.2",
+         "R11.2"
+        ],
+        "term": "pump_run_cmd",
+        "values": [
+         "1",
+         "0"
+        ],
+        "projected": true
+       }
+      ]
+     }
+    },
+    {
+     "person": "Carl",
+     "touched": [
+      {
+       "id": "reqrule:d946202638e9-a",
+       "clause": "R4.1",
+       "label": "clause_changed",
+       "change": "removed",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "label": "clause_changed",
+       "change": "structural",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:e29d3e5e8f10-a",
+       "clause": "R11.2",
+       "label": "clause_changed",
+       "change": "value",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:7d94bb5adefc-a",
+       "clause": "R1.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8ff8bc39f3a6-a",
+       "clause": "R1.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc4326a30ad5-a",
+       "clause": "R1.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc4326a30ad5-b",
+       "clause": "R1.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      },
+      {
+       "id": "reqrule:2c73381566f9-a",
+       "clause": "R2.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:757e0cd7d981-a",
+       "clause": "R2.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a0e04f38c1fa-a",
+       "clause": "R2.3",
+       "label": "clause_unchanged",
+       "change": "renumber",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a9e590875f1f-a",
+       "clause": "R3.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8bd752d48306-a",
+       "clause": "R3.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a5b692aef37a-a",
+       "clause": "R3.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:56e8c10bebfb-a",
+       "clause": "R4.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:59e7b06b23ed-a",
+       "clause": "R5.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc589ab7fa45-a",
+       "clause": "R5.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:fe1973e58ae1-a",
+       "clause": "R6.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:95f61c8e432f-a",
+       "clause": "R6.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:f7a3830397f4-a",
+       "clause": "R6.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:45840f31f350-a",
+       "clause": "R7.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:58214423fff0-a",
+       "clause": "R7.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8510a7918044-a",
+       "clause": "R8.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:587c744cff0f-a",
+       "clause": "R8.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:491e09f794c8-a",
+       "clause": "R9.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:d516fec2a62b-a",
+       "clause": "R9.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:4b621d9097ce-a",
+       "clause": "R10.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:159b89ebedf2-a",
+       "clause": "R12.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:dd8f67440795-a",
+       "clause": "R12.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      },
+      {
+       "id": "reqrule:dd8f67440795-b",
+       "clause": "R12.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      }
+     ],
+     "siblings": [
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[0]",
+       "group": "any",
+       "says": "flow_sensor_ok is 0",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[1]",
+       "group": "any",
+       "says": "leak_sensor is 1",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[2]",
+       "group": "any",
+       "says": "line_pressure > 9 bar",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:e29d3e5e8f10-a",
+       "clause": "R11.2",
+       "path": "when.all[1]",
+       "group": "all",
+       "says": "flow_sensor_ok is 0",
+       "may_flip": "negative"
+      }
+     ],
+     "referrers": [
+      {
+       "id": "reqrule:491e09f794c8-a",
+       "clause": "R9.1",
+       "via": "refers_to",
+       "of": "reqrule:d946202638e9-a",
+       "depth": 1,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:d516fec2a62b-a",
+       "clause": "R9.2",
+       "via": "released",
+       "of": "reqrule:491e09f794c8-a",
+       "depth": 2,
+       "state": "needs_look"
+      }
+     ],
+     "conflicts": {
+      "added": [],
+      "removed": [
+       {
+        "items": [
+         "reqrule:757e0cd7d981-a",
+         "reqrule:e29d3e5e8f10-a"
+        ],
+        "clauses": [
+         "R2.2",
+         "R11.2"
+        ],
+        "term": "pump_run_cmd",
+        "values": [
+         "1",
+         "0"
+        ],
+        "projected": true
+       }
+      ]
+     }
+    },
+    {
+     "person": "管理员",
+     "touched": [
+      {
+       "id": "reqrule:d946202638e9-a",
+       "clause": "R4.1",
+       "label": "clause_changed",
+       "change": "removed",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "label": "clause_changed",
+       "change": "structural",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:e29d3e5e8f10-a",
+       "clause": "R11.2",
+       "label": "clause_changed",
+       "change": "value",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:7d94bb5adefc-a",
+       "clause": "R1.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8ff8bc39f3a6-a",
+       "clause": "R1.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc4326a30ad5-a",
+       "clause": "R1.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc4326a30ad5-b",
+       "clause": "R1.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      },
+      {
+       "id": "reqrule:2c73381566f9-a",
+       "clause": "R2.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:757e0cd7d981-a",
+       "clause": "R2.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a0e04f38c1fa-a",
+       "clause": "R2.3",
+       "label": "clause_unchanged",
+       "change": "renumber",
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a9e590875f1f-a",
+       "clause": "R3.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8bd752d48306-a",
+       "clause": "R3.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:a5b692aef37a-a",
+       "clause": "R3.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:56e8c10bebfb-a",
+       "clause": "R4.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:59e7b06b23ed-a",
+       "clause": "R5.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:bc589ab7fa45-a",
+       "clause": "R5.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:fe1973e58ae1-a",
+       "clause": "R6.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:95f61c8e432f-a",
+       "clause": "R6.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:f7a3830397f4-a",
+       "clause": "R6.3",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:45840f31f350-a",
+       "clause": "R7.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:58214423fff0-a",
+       "clause": "R7.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:8510a7918044-a",
+       "clause": "R8.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:587c744cff0f-a",
+       "clause": "R8.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:491e09f794c8-a",
+       "clause": "R9.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:d516fec2a62b-a",
+       "clause": "R9.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:4b621d9097ce-a",
+       "clause": "R10.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:159b89ebedf2-a",
+       "clause": "R12.1",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:dd8f67440795-a",
+       "clause": "R12.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      },
+      {
+       "id": "reqrule:dd8f67440795-b",
+       "clause": "R12.2",
+       "label": "clause_unchanged",
+       "change": null,
+       "state": "checked"
+      }
+     ],
+     "siblings": [
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[0]",
+       "group": "any",
+       "says": "flow_sensor_ok is 0",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[1]",
+       "group": "any",
+       "says": "leak_sensor is 1",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:58ea38498a25-a",
+       "clause": "R11.1",
+       "path": "when.any[2]",
+       "group": "any",
+       "says": "line_pressure > 9 bar",
+       "may_flip": "negative"
+      },
+      {
+       "item": "reqrule:e29d3e5e8f10-a",
+       "clause": "R11.2",
+       "path": "when.all[1]",
+       "group": "all",
+       "says": "flow_sensor_ok is 0",
+       "may_flip": "negative"
+      }
+     ],
+     "referrers": [
+      {
+       "id": "reqrule:491e09f794c8-a",
+       "clause": "R9.1",
+       "via": "refers_to",
+       "of": "reqrule:d946202638e9-a",
+       "depth": 1,
+       "state": "needs_look"
+      },
+      {
+       "id": "reqrule:d516fec2a62b-a",
+       "clause": "R9.2",
+       "via": "released",
+       "of": "reqrule:491e09f794c8-a",
+       "depth": 2,
+       "state": "needs_look"
+      }
+     ],
+     "conflicts": {
+      "added": [],
+      "removed": [
+       {
+        "items": [
+         "reqrule:757e0cd7d981-a",
+         "reqrule:e29d3e5e8f10-a"
+        ],
+        "clauses": [
+         "R2.2",
+         "R11.2"
+        ],
+        "term": "pump_run_cmd",
+        "values": [
+         "1",
+         "0"
+        ],
+        "projected": true
+       }
+      ]
+     }
+    }
+   ],
+   "preview": true
+  }
+ }
+}
