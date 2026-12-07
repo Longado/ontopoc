@@ -93,6 +93,8 @@ Rules:
 - Every node in FROM must be used (counted, measured, filtered, grouped or in IN (STEP k)).
 - Dates: quoted, '2026-01-02'; a month '2026-02' means the whole month. A date range bound may be the bare word today.
 - SELECT LIST: one node, no relation, no GROUP BY; LIMIT at most 50. You never see the objects.
+- A step whose objects a later step uses (IN (STEP k)) is never cut: no LIMIT, and no ORDER BY with LIMIT. LIMIT only sets the page a list
+  shows, so the later step would read every object. When the question wants the top N, ask for it as its own question.
 - `definitions` lists the meanings and views a person confirmed. When a step asks for a view by name, list it in that step's "views".
 - `earlier` (when present) is this conversation's previous turns, oldest first: the question, the plan, and how many objects each step found.
   Read a follow-up ("those customers", "and last month?") against them and write a full plan again: code keeps
@@ -200,6 +202,10 @@ def _plan(conn, user, sc: dict, reply, known_views: set) -> tuple[list[dict], st
                 return [], tr(f'第 {n} 步用了 STEP {k}：只能用前面的步', f'Step {n} uses STEP {k}: only an earlier step can be used')
             if not _gives_objects(out[k - 1]['query']):
                 return [], tr(f'第 {k} 步算的是数，不是对象，第 {n} 步不能用 IN (STEP {k})：要用它的对象，就让第 {k} 步写 SELECT LIST 或 count()', f'Step {k} gives numbers, not objects, so step {n} cannot use IN (STEP {k}): to use its objects, make step {k} a SELECT LIST or a count()')
+            earlier_query = out[k - 1]['query']
+            if (earlier_query.get('list') or {}).get('limit') is not None or earlier_query.get('top') is not None:   # LIMIT sets a list's page, not its objects
+                return [], tr(f'第 {k} 步的列表被第 {n} 步用到，不能截断（LIMIT，或 ORDER BY 加 LIMIT）：要前几名，请单独问一个问题',
+                              f'Step {k}\'s list is used by step {n}, so it cannot be cut (LIMIT, or ORDER BY with LIMIT): ask for the top N as its own question')
             if _object_type(out[k - 1]['query'], catalog) != w['type']:
                 return [], tr(f'第 {k} 步给出的是{catalog["types"][_object_type(out[k - 1]["query"], catalog)]["name"]}，第 {n} 步拿它当{catalog["types"][w["type"]]["name"]}用',
                               f'Step {k} gives {catalog["types"][_object_type(out[k - 1]["query"], catalog)]["name"]}, but step {n} uses it as {catalog["types"][w["type"]]["name"]}')
