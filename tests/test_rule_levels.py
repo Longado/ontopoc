@@ -8,11 +8,13 @@ identical drafts earn no level, only a "look here first" flag. A person picks on
 Walked on the invented dosing-pump controller (tests/fixtures/dosing). The fixture proves mechanics only: it is synthetic, and says nothing about whether the use
 check finds the defects of anyone's real requirements. No model is called anywhere here."""
 import json
+import sqlite3
 import unittest
 from pathlib import Path
 from urllib.parse import quote as url_quote
 
 from ontology_poc_generator import rule_items, rule_levels
+from ontology_poc_generator.lang import speaking
 from tests.test_rule_items import FIXTURE, ITEMS, ITEMS_URL, STATE_NAMES, VOCABULARY, DosingCase, entry
 
 READINGS = json.loads((FIXTURE / 'readings-v1.json').read_text(encoding='utf-8'))['sentences']
@@ -26,15 +28,30 @@ def sentence(clause: str) -> dict:
     return next(s for s in READINGS if s['clause'] == clause)
 
 
+IDS = {x['clause']: f'reqrule:{n:012x}-a' for n, x in enumerate(ITEMS)}   # made-up ids for the fixture's items, to fill its "@R4.1" references
+
+
 def stored(e: dict, targets=frozenset()) -> dict:
     """A fixture item as the validator stores it, references filled with made-up ids."""
-    ids = {x['clause']: f'reqrule:{n:012x}-a' for n, x in enumerate(ITEMS)}
     from tests.test_rule_items import filled
-    return rule_items.validate({k: filled(v, ids) for k, v in e.items() if k in (*FIELDS, 'no_form')}, VOCABULARY, STATE_NAMES, targets=set(ids.values()) | set(targets))
+    return rule_items.validate({k: filled(v, IDS) for k, v in e.items() if k in (*FIELDS, 'no_form')}, VOCABULARY, STATE_NAMES, targets=set(IDS.values()) | set(targets))
 
 
-def check(item: dict) -> dict:
-    return rule_levels.use_check(item, VOCABULARY, STATE_NAMES)
+REFERRED = {IDS[e['clause']]: stored(e) for e in ITEMS}   # what a reference reads through to: the item it names, as stored
+
+
+def check(item: dict, referred=None) -> dict:
+    return rule_levels.use_check(item, VOCABULARY, STATE_NAMES, REFERRED if referred is None else referred)
+
+
+def holds(item: dict, world: dict) -> bool:
+    return rule_levels.holds(item, world, VOCABULARY, STATE_NAMES, REFERRED)
+
+
+X_ID, Y_ID = 'reqrule:00000000000a-x', 'reqrule:00000000000b-y'
+LEAK = {'form': 'value', 'term': 'leak_sensor', 'equals': '1'}
+X = {'kind': 'state', 'when': {'all': [LEAK]}, 'then': [{'form': 'reach', 'state': 'Fault'}]}
+Y = {'kind': 'state', 'when': {'all': [{'form': 'refers_to', 'item': X_ID}, LEAK]}, 'then': [{'form': 'set', 'term': 'pump_run_cmd', 'to': '0'}]}   # leak_sensor=1 twice
 
 
 def conditions(item: dict) -> int:
@@ -63,8 +80,8 @@ class UseCheckTests(unittest.TestCase):
             self.assertEqual(len(got['conditions']), conditions(item), e['clause'])
             for c in got['conditions']:
                 self.assertNotIn('problem', c, (e['clause'], c))
-                self.assertTrue(rule_levels.holds(item, c['positive'], VOCABULARY, STATE_NAMES), (e['clause'], c))   # the positive gives the result
-                self.assertFalse(rule_levels.holds(item, c['negative'], VOCABULARY, STATE_NAMES), (e['clause'], c))   # the negative does not
+                self.assertTrue(holds(item, c['positive']), (e['clause'], c))   # the positive gives the result
+                self.assertFalse(holds(item, c['negative']), (e['clause'], c))   # the negative does not
 
     def test_a_negative_changes_its_own_condition_and_holds_the_others(self):
         item = stored(entry('R11.2'))   # dose mode 3 or 5, and flow_sensor_ok is 0
@@ -77,8 +94,8 @@ class UseCheckTests(unittest.TestCase):
         self.assertEqual([c['key'] for c in got['conditions']], ['when.0', 'when.1'])
         any_group = stored(entry('R11.1'))   # three conditions in an any-group: each is shown deciding alone
         for c in check(any_group)['conditions']:
-            self.assertTrue(rule_levels.holds(any_group, c['positive'], VOCABULARY, STATE_NAMES))
-            self.assertFalse(rule_levels.holds(any_group, c['negative'], VOCABULARY, STATE_NAMES))
+            self.assertTrue(holds(any_group, c['positive']))
+            self.assertFalse(holds(any_group, c['negative']))
 
     def test_a_negative_that_cannot_fail_blocks_validation(self):
         coupled = check(rule_items.validate({'kind': 'state', 'when': COUPLED, 'then': [{'form': 'set', 'term': 'pump_run_cmd', 'to': '0'}]}, VOCABULARY, STATE_NAMES))
@@ -91,6 +108,36 @@ class UseCheckTests(unittest.TestCase):
                                                                               {'form': 'threshold', 'term': 'tank_level', 'op': 'ge', 'value': 0}]},
                                             'then': [{'form': 'set', 'term': 'pump_run_cmd', 'to': '0'}]}, VOCABULARY, STATE_NAMES))
         self.assertEqual([c['problem'] for c in masked['conditions']], ['cannot_fail', 'cannot_fail'])   # tank_level >= 0 always holds, so leak_sensor never decides
+
+    def test_a_reference_is_read_through_to_the_conditions_it_names(self):
+        x, y = (rule_items.validate(i, VOCABULARY, STATE_NAMES, targets={X_ID}) for i in (X, Y))
+        got = check(y, {X_ID: x})
+        self.assertEqual(got['status'], 'failed')   # leak_sensor=1 can never be false while X's conditions hold
+        self.assertEqual([c.get('problem') for c in got['conditions']], ['cannot_fail', 'cannot_fail'])
+        alone = check(rule_items.validate({**Y, 'when': {'all': [{'form': 'refers_to', 'item': X_ID}, {'form': 'value', 'term': 'stop_cmd', 'equals': '1'}]}}, VOCABULARY, STATE_NAMES, targets={X_ID}), {X_ID: x})
+        self.assertEqual(alone['status'], 'passed')   # a reference with a condition of its own beside it
+        self.assertIn('leak_sensor', alone['conditions'][0]['reads'])   # the reference reads what X's conditions read
+        unread = check(y, {})   # X cannot be read: not taken as a free yes or no
+        self.assertEqual((unread['status'], unread['conditions'][0]['problem']), ('failed', 'not_expanded'))
+
+    def test_a_reference_cycle_ends_and_fails_closed(self):
+        x = rule_items.validate({**X, 'when': {'all': [LEAK, {'form': 'refers_to', 'item': Y_ID}]}}, VOCABULARY, STATE_NAMES, targets={Y_ID})
+        y = rule_items.validate({**Y, 'when': {'all': [{'form': 'refers_to', 'item': X_ID}, {'form': 'value', 'term': 'stop_cmd', 'equals': '1'}]}}, VOCABULARY, STATE_NAMES, targets={X_ID})
+        for item in (x, y):
+            got = check(item, {X_ID: x, Y_ID: y})
+            self.assertEqual(got['status'], 'failed')
+            self.assertIn('not_expanded', [c.get('problem') for c in got['conditions']])
+
+    def test_a_condition_that_only_flips_with_another_says_so(self):
+        a, b = LEAK, {'form': 'value', 'term': 'stop_cmd', 'equals': '1'}
+        xor = check(rule_items.validate({'kind': 'state', 'when': {'any': [{'all': [a, {'form': 'not', 'of': b}]}, {'all': [{'form': 'not', 'of': a}, b]}]},
+                                         'then': [{'form': 'set', 'term': 'pump_run_cmd', 'to': '0'}]}, VOCABULARY, STATE_NAMES))
+        self.assertEqual({c['problem'] for c in xor['conditions']}, {'cannot_fail'})
+        with speaking('en'):
+            said = rule_levels.why('cannot_fail')
+        self.assertIn('alone', said)
+        self.assertIn('held', said)
+        self.assertNotIn('always holds', said)   # it need not: changing a and b together would flip it
 
     def test_the_use_check_asks_no_model(self):
         source = Path(rule_levels.__file__).read_text(encoding='utf-8')
@@ -232,7 +279,45 @@ class LevelTests(LevelCase):
         self.assertIsNone(self.confirm('R2.3', answered=['near:dose-mode|dose_mode'])['confirmation']['started'])   # not said: not guessed
 
 
+class ReferenceTests(LevelCase):
+    def test_a_reference_that_repeats_its_condition_is_not_validated(self):
+        self.start()
+        x = self.propose('R6.3')   # from Flushing, leak_sensor is 1
+        y = self.propose('R9.1', suffix='y', start=None, links=[], when={'all': [{'form': 'refers_to', 'item': x['id']}, LEAK]})
+        self.assertEqual(y['use_check']['status'], 'failed')
+        self.assertEqual(y['level']['level'], 'drafted')
+        self.assertEqual(self.propose('R9.1')['level']['level'], 'validated_by_use')   # R9.1 reads through to R4.1, which it does not repeat
+
+    def test_a_reference_cycle_stays_drafted(self):
+        self.start()
+        x = self.propose('R2.3')
+        y = self.propose('R6.3', when={'all': [{'form': 'refers_to', 'item': x['id']}, {'form': 'value', 'term': 'stop_cmd', 'equals': '1'}]})
+        self.assertEqual(y['level']['level'], 'validated_by_use')
+        x = self.propose('R2.3', when={'all': [{'form': 'value', 'term': 'dose_mode', 'equals': '6'}, {'form': 'refers_to', 'item': y['id']}]})   # now each refers to the other
+        self.assertEqual((x['use_check']['status'], x['level']['level']), ('failed', 'drafted'))
+        self.assertEqual(self.read(y['id'])['level']['level'], 'drafted')   # its check read X as it was: stale
+        y = self.propose('R6.3', when={'all': [{'form': 'refers_to', 'item': x['id']}, {'form': 'value', 'term': 'stop_cmd', 'equals': '1'}]})   # the same words: run again
+        self.assertEqual((y['use_check']['status'], y['level']['level']), ('failed', 'drafted'))
+
+
 class StandingLevelTests(LevelCase):
+    def test_an_item_reading_something_the_reader_may_not_see_is_not_theirs_to_see(self):
+        self.start()
+        self.propose('R1.1')
+        self.confirm('R1.1')
+        hidden = self.put_doc('# Service notes\n\nWhen dose_mode is 6, the controller shall enter Maintenance.\n', 'service-notes.md', builders_only=True)
+        self.assertEqual(self.level('R1.1', who=self.vera)['level'], 'confirmed')
+        conn = sqlite3.connect(self.out / 'workspace.sqlite')   # the vocabulary type comes to read a builders-only document (no route makes this today)
+        conn.execute('INSERT INTO element_dep(element_id, depends_on) VALUES (?, ?)', ('objtype:term', hidden['id']))
+        conn.commit()
+        conn.close()
+        nothing = self.read('reqrule:ffffffffffff-a', who=self.vera, status=404)
+        self.assertEqual(self.read(self.ids['R1.1'], who=self.vera, status=404), nothing)   # no level worked out over what she cannot see
+        self.assertNotIn(self.ids['R1.1'], json.dumps(self.standing(self.vera)))
+        self.assertEqual(self.standing(self.vera, self.ids['R1.1'], status=404), self.standing(self.vera, 'reqrule:ffffffffffff-a', status=404))
+        self.assertEqual(self.level('R1.1')['level'], 'confirmed')   # a builder reads every document: still theirs
+
+
     def test_the_standing_carries_the_level_on_rule_items_only(self):
         self.start()
         self.propose('R1.1')
