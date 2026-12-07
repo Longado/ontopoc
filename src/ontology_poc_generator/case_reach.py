@@ -209,14 +209,14 @@ def reach(cases: list[dict], old_passages: list[dict], new_passages: list[dict],
             label = 'expectation_may_change'
         elif 'flip' in kinds:
             label = 'silent_flip'
-        elif 'renumbered' in kinds:
-            label = 'renumber_only'
         elif 'unread' in kinds:   # D24: fail toward the reader looking again, never "unaffected" on what the code cannot read
             clauses = [w['clause'] for w in why if w['kind'] == 'unread']
-            unsure.append({'id': case['id'], 'purpose': case['purpose'], 'requirements': case['requirements'], 'why': [w for w in why if w['kind'] == 'unread'],
+            unsure.append({'id': case['id'], 'purpose': case['purpose'], 'requirements': case['requirements'], 'why': why,
                            'says': {'en': f"Can't tell: clause {', '.join(clauses)} changed in a way OntoPoc can't read; check by hand",
                                     'zh': f"说不准：条款 {'、'.join(clauses)} 的改动 OntoPoc 读不出来；请人工核对"}})
             continue
+        elif 'renumbered' in kinds:
+            label = 'renumber_only'
         else:
             unaffected.append(case['id'])
             continue

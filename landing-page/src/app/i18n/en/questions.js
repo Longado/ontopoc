@@ -39,5 +39,6 @@ export default {
   "why.changed": "{clause} changed where the steps reach it",
   "why.removed": "{clause} was removed",
   "why.reference": "{clause} reads {via}, which changed",
+  "why.unread": "{clause} changed in a way OntoPoc can't read, and its old reading held here",
   "why.flip": "{clause} holds on one version only over these steps",
 };

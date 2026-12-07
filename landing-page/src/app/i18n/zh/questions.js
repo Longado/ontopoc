@@ -39,5 +39,6 @@ export default {
   "why.changed": "{clause} 改了，步骤正好碰到改的地方",
   "why.removed": "{clause} 删除了",
   "why.reference": "{clause} 引用的 {via} 改了",
+  "why.unread": "{clause} 的改动 OntoPoc 读不出来，而它旧的读法在这里成立",
   "why.flip": "按这些步骤，{clause} 只在一个版本里成立",
 };
