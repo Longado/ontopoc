@@ -342,3 +342,64 @@ class ReviewFollowUpTests(ManyCase):
             self.assertEqual((status, body['status']), (200, 'refused'), body)
             self.assertIn('Answer reads as label', body['reason'])
             self.assertIn('3', body['reason'])
+
+
+ORDERS = [{'order': 'o1', 'customer': 'c1'}, {'order': 'o2', 'customer': 'c2'}]
+LINES = [{'line': 'n1', 'order': 'o1', 'amount': '10'}, {'line': 'n2', 'order': 'o2', 'amount': '20'}]
+ORDER = {'english_name': 'order', 'name': 'Order', 'dataset': 'orders', 'key': ['order'], 'properties': [{'column': 'order'}, {'column': 'customer'}]}
+LINE = {'english_name': 'line', 'name': 'Order line', 'dataset': 'lines', 'key': ['line'], 'properties': [{'column': c} for c in ('line', 'order', 'amount')]}
+HAS_LINE = {'english_name': 'order_line', 'name': 'Order has line', 'from': 'order', 'to': 'line', 'cardinality': 'one_to_many', 'from_column': 'order', 'to_column': 'order'}
+
+
+class PairingFingerprintTests(ManyCase):
+    """The review of f1f0266d: a relation is confirmed on the object pairs it joins, not only on how many rows match. Two keys swapped between rows leave every
+    count the same and change every answer that walks the relation, so the relation is sent back; a new version that leaves the pairs as they were (a column
+    outside the keys changed) keeps it confirmed."""
+    SMALL_ANSWERS = [{'aid': 'a1', 'variable': 'Q1', 'value': '1', 'score': '10'}, {'aid': 'a2', 'variable': 'Q2', 'value': '1', 'score': '20'}]
+    SMALL_LABELS = [{'lid': 'l1', 'variable': 'Q1', 'value': '1', 'label': 'low'}, {'lid': 'l2', 'variable': 'Q2', 'value': '1', 'label': 'high'}]
+    SUM = 'SELECT l.label, sum(a.score) AS total FROM (a:answer)-[:answer_label]->(l:label) GROUP BY l.label'
+
+    def small(self, base):
+        team = self.team(base, [table('answers', self.SMALL_ANSWERS), table('labels', self.SMALL_LABELS)], [ANSWER, LABEL])
+        self.propose(team, LABELLED)
+        self.confirm(team, 'answer_label')
+        status, body = team['ann'].post('/api/workspace/query', {'text': self.SUM})
+        self.assertEqual((status, body['status']), (200, 'answered'), body)
+        self.assertEqual({g[0]: g[1] for g in body['answer']['groups']}, {'low': 10, 'high': 20})
+        return team
+
+    def test_shared_keys_swapped_between_two_rows_send_the_relation_back(self):
+        swapped = [{**self.SMALL_LABELS[0], 'variable': 'Q2'}, {**self.SMALL_LABELS[1], 'variable': 'Q1'}]   # l1 is Q2 + 1 now, l2 is Q1 + 1: every count the same
+        with self.service(gateway=None) as (base, out):
+            team = self.small(base)
+            before = self.detail(team['bob'], 'answer_label')['check']['numbers']
+            status, body = team['ann'].post('/api/workspace/datasets/upload', {'files': [table('labels', swapped, target='labels', mode='overwrite')]})
+            self.assertEqual(status, 200, body)
+            after = self.detail(team['bob'], 'answer_label')
+            self.assertEqual(after['check']['numbers'], before)
+            self.assertEqual(after['state'], 'needs_look', after)
+            self.assertIn('2', after['reason'])
+            status, body = team['ann'].post('/api/workspace/query', {'text': self.SUM})
+            self.assertNotEqual({g[0]: g[1] for g in (body.get('answer') or {}).get('groups') or []}, {'low': 20, 'high': 10}, body)
+
+    def test_a_new_version_that_changes_only_a_column_outside_the_keys_keeps_the_relation_confirmed(self):
+        renamed = [{**self.SMALL_LABELS[0], 'label': 'lower'}, self.SMALL_LABELS[1]]
+        with self.service(gateway=None) as (base, out):
+            team = self.small(base)
+            status, body = team['ann'].post('/api/workspace/datasets/upload', {'files': [table('labels', renamed, target='labels', mode='overwrite')]})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(self.db(out).execute("SELECT state FROM element_state WHERE element_id = 'relation:answer_label'").fetchone()[0], 'confirmed')
+
+    def test_foreign_keys_swapped_on_a_single_key_one_to_many_relation_send_it_back(self):
+        swapped = [{**LINES[0], 'order': 'o2'}, {**LINES[1], 'order': 'o1'}]   # n1 belongs to o2 now and n2 to o1: every row still finds one order
+        with self.service(gateway=None) as (base, out):
+            team = self.team(base, [table('orders', ORDERS), table('lines', LINES)], [ORDER, LINE])
+            self.propose(team, HAS_LINE)
+            self.confirm(team, 'order_line')
+            before = self.detail(team['bob'], 'order_line')['check']['numbers']
+            status, body = team['ann'].post('/api/workspace/datasets/upload', {'files': [table('lines', swapped, target='lines', mode='overwrite')]})
+            self.assertEqual(status, 200, body)
+            after = self.detail(team['bob'], 'order_line')
+            self.assertEqual(after['check']['numbers'], before)
+            self.assertEqual(after['state'], 'needs_look', after)
+            self.assertIn('2', after['reason'])
