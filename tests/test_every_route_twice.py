@@ -23,6 +23,8 @@ Limits, so the check is not read for more than it is:
 - The POSTs that preview or try a draft definition (POST_CLASSES, DRAFT) are not run twice; nor is the assistant (no turn is made, so turns/<n> is a 404).
 - The dispatcher check reads the source: a branch written another way (a lookup table, a condition on none of parts/url.path/query/first/asked/area) is not
   counted; get_route's own literal paths are held by the role table instead.
+- The case check (GET /api/workspace/case-check) is for a builder no rule limits, so both readers are refused it in every state: its own fail-closed rule (a
+  run resting on a rule item the reader cannot see is not shown) is not reached here; tests/test_case_check.py holds the refusal.
 - One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied. Documents are hidden only
   from the viewer (a builder reads every document)."""
 import base64
@@ -167,6 +169,8 @@ CALLS = [
     ('GET', '/api/workspace/change-walk?document=' + quote(doc_id(HIDDEN_DOCS[1][0]), safe=''), None),
     ('GET', '/api/workspace/change-walk/history?document={doc}', None),
     ('GET', '/api/workspace/change-walk/history?document=' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
+    ('GET', '/api/workspace/case-check', None),   # case_check: for a builder no rule limits, so both readers are refused it (a limit, see the docstring)
+    ('GET', '/api/workspace/case-check?document={doc}', None),
     ('POST', '/api/workspace/ask', {'question': QUESTION}),
     ('POST', '/api/workspace/ask', {'question': DOC_QUESTION}),
     ('POST', '/api/workspace/ask', {'question': DECLINE_QUESTION}),
@@ -254,6 +258,7 @@ POST_CLASSES = {
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
     '/api/workspace/rule-items(/(confirm|choose))?': WRITES,
     '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
+    '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
@@ -339,11 +344,13 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 17, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2}
+                 'graph_get': 0, 'use_layer.get': 17, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
+                 'case_check_route': 1}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
-                   'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items'}
+                   'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items',
+                   'case_check_route': '/api/workspace/case-check'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")

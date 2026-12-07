@@ -278,6 +278,9 @@ export const updateNeeded = (item, fields) => send("/api/workspace/needed/update
 export const deleteNeeded = (item) => send("/api/workspace/needed/delete", { id: item.id, version: item.version });
 export const confirmNeeded = (item) => send("/api/workspace/needed/confirm", { id: item.id, version: item.version });
 export const runNeeded = (repeats) => send("/api/workspace/needed/run", { repeats });
+// case check (case_check.py): the last run, and a new run of a case set against a document's rule items
+export const getCaseCheck = (document) => request(`/api/workspace/case-check${document ? `?document=${encodeURIComponent(document)}` : ""}`);
+export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
 
 export const getAgentInfo = () => request("/api/workspace/agent");
 /** The address that downloads the skill folder (a zip) as the signed-in person. */

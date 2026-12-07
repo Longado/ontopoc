@@ -41,7 +41,7 @@ If you cannot write the `Decision` in one sentence, stop and go back to the scen
 | A new abstraction or adapter | This round already has a second real caller, and the duplicated code is blocking delivery |
 | Persistence, multi-person collaboration | The user really needs to leave the page and carry on later, to hold someone accountable, or to split the work |
 | Fuzzy matching, an entity resolution engine | Name matching (the model proposes, code verifies) has been shown not to be enough, and labelled data says where it falls short |
-| General roles, an ontology platform for any question | Since the direction set on 2026-09-14, "an ontology from any company's files" is the main line; but still no editor, no multi-person collaboration and no "platform"-style configuration |
+| General roles, an ontology platform for any question | Since the direction set on 2026-09-14, "an ontology from any company's files" is the main line; but still no editor, no multi-person collaboration and no "platform"-style configuration. One exception (D22.2, 2026-12-06): exactly one artefact grammar, `plain` (`grammars/plain.py`, a column mapping: which columns hold a case's id, purpose, requirement ids, version, steps and expected cells, and an executed record's id, outcome, steps and what was observed), read by the case check. A second grammar, or a grammar people configure beyond naming columns, needs its own ruling |
 | A new page or route | No existing page can carry the user through this decision |
 | Deployment, cloud services | Someone needs to open it somewhere other than this machine |
 
@@ -62,7 +62,7 @@ If you cannot write the `Decision` in one sentence, stop and go back to the scen
 - the front end and back end hold two sets of business judgement, or two authoritative states;
 - a general capability is being designed for a future need with no second caller;
 - the tests mainly protect internal structure, not results the user can see;
-- a feature's name has turned from a concrete business action into "platform", "engine", "hub" or "framework";
+- a feature's name has turned from a concrete business action into "platform", "engine", "hub" or "framework" (the one allowed exception, D22.2: `grammars/plain.py`, named for the table format it reads, not a "grammar engine");
 - this round's files go beyond the `Smallest path` written before starting.
 
 ## 6. Definition of done for a round

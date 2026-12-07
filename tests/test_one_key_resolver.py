@@ -487,6 +487,7 @@ RESOLVER_SITES: dict[str, str] = {
     'public_ontology.key_matcher': QUERY,
     'workspace_store.rows_with_key': 'surface: action submit',
     'workspace_store.keys_made_one': 'a pipeline output: are the keys it checked still apart in the text a dataset keeps; no key is supplied to it',
+    'case_check.run': 'the ids of an external case set, read as object keys are (_canonical) so that two spellings of one id are refused as a repeat; no object row is reached',
     'ontology_questions._matcher': QUERY,
     'ontology_questions.run_query': QUERY,
     'public_ontology._kept': QUERY,

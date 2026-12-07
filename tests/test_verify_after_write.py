@@ -14,6 +14,9 @@ column is unique. An exact round trip, not "close".
                     the picker as its proposer; who started a confirmation is read back as sent
   change record     the clauses a new version of a requirement document changed, recorded when the version is approved and read back through GET
                     /api/workspace/change-walk/history: each clause is word for word in its version, and classing the pair again gives the kind stored
+  case check run    a case set and executed records uploaded as datasets (the upload case above covers how a table is stored), checked against rule
+                    items through POST /api/workspace/case-check/run and read back through GET: the read is what the run answered, and the cases read back
+                    from the stored dataset, judged again by the same code on the same items, give the same verdicts
 
 Not done here: the confirmation of a definition (a type, a relation, a view) re-read against its check; Excel uploads; update-by-key uploads.
 A control case (its name says so) must be accepted and published: a control that is refused fails, it does not pass by checking nothing.
@@ -215,6 +218,47 @@ class VerifyAfterWrite(PipelineServerTests):
                 self.assertTrue(r['old'] is None or r['old']['text'] in SPEC, said)
                 self.assertTrue(r['new'] is None or r['new']['text'] in SPEC_V2, said)
                 self.assertEqual(change_walk.kind_of(r['old'] and r['old']['text'], r['new'] and r['new']['text']), r['kind'], said)
+
+    def test_rule_case_check_read_back(self):
+        """A case check run (case_check) is kept and read back: what GET gives is what the run answered, and the cases as the stored dataset holds them, judged
+        again by the pure code on the same items, give the same verdict, case by case."""
+        import csv
+        import io
+        from urllib.parse import quote
+        from ontology_poc_generator import case_check
+        from ontology_poc_generator.grammars import plain
+        from tests.test_case_check import CASES_TEXT, RECORDS, items
+        from tests.test_rule_items import FIXTURE, ITEMS, STATE_NAMES, STATES, VOCABULARY, part, passage_of
+        kept = ('R1.1', 'R2.1', 'R4.1')
+        with self.service(gateway=None) as (base, out):
+            team, doc = self.dosing(base)
+            ann, bob = team['ann'], team['bob']
+            for e in ITEMS:
+                if e['clause'] not in kept:
+                    continue
+                payload = {'document': doc['id'], 'passage': passage_of(ann, doc, e['quote']), 'quote': e['quote'], 'vocabulary': 'term', 'states': STATES,
+                           **{k: v for k, v in e.items() if k in ('kind', 'start', 'when', 'then')}}
+                status, made = ann.post('/api/workspace/rule-items', payload)
+                self.assertEqual(status, 200, made)
+                status, done = bob.post('/api/workspace/rule-items/confirm', {'id': made['id'], 'version': made['version'], 'answered': [q['key'] for q in made['questions']]})
+                self.assertEqual(status, 200, done)
+            for name, text in (('external-cases.csv', CASES_TEXT), ('executed-records.csv', (FIXTURE / 'executed-records.csv').read_text(encoding='utf-8'))):
+                status, body = ann.post('/api/workspace/datasets/upload', {'files': [part(name, text)]})
+                self.assertEqual(status, 200, body)
+            status, ran = ann.post('/api/workspace/case-check/run', {'document': doc['id'], 'cases': 'external-cases', 'records': 'executed-records'})
+            self.assertEqual(status, 200, ran)
+            status, read = bob.get('/api/workspace/case-check?document=' + quote(doc['id'], safe=''))
+            self.assertEqual(status, 200, read)
+            self.assertEqual(read, ran)   # what the write answered is what a read gets
+            columns, rows = self.stored(ann, 'external-cases')
+            self.assertEqual(len(rows), 24)
+            back = [plain.read_case(dict(zip(columns, r))) for r in rows]
+            sent = [plain.read_case(r) for r in csv.DictReader(io.StringIO(CASES_TEXT))]
+            self.assertEqual(back, sent)   # the cases the stored dataset holds are the cases sent
+            fixture = {i: v for i, v in items().items() if v['clause'] in kept}
+            again = case_check.judge(back, RECORDS, fixture, VOCABULARY, STATE_NAMES, 1)
+            self.assertEqual([(v['id'], v['verdict'], [c['ok'] for c in v['checks']], v['cells']) for v in again['verdicts']],
+                             [(v['id'], v['found_then'], [c['ok'] for c in v['checks']], v['cells']) for v in read['run']['verdicts']])
 
     def dosing(self, base):
         """ann and bob (and carl) with the dosing basis confirmed: (team, the specification)."""
