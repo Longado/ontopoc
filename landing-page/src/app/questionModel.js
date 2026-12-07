@@ -46,6 +46,9 @@ export const statusWord = (status) => t(`questions.status.${status}`);
 export const sourceWord = (source) => t(`questions.source.${source}`);
 export const reachWord = (label) => t(`questions.reach.${label}`);
 
+/** Each case check that ran on an older version of its document, said in the page's language: it raises no question until it is run again. */
+export const rerunLines = (data) => (data.reruns ?? []).map((r) => said(r.says));
+
 /** The head of a change reach: the versions and counts, the counts by label (silent flips first), and each changed clause no rule item reads yet. */
 export function reachLines(reach) {
   const c = reach.counts;

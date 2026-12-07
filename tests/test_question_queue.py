@@ -193,9 +193,13 @@ class VersionTwoTests(QueueCase):
         self.assertIn('R9.1 refers to R4.1, which version 2 no longer has', r['statement']['en'])
         self.assertEqual([o['key'] for o in r['options']], ['void', 'keep_old'])
         self.assertIn('line_pressure > 8 bar', r['options'][1]['says']['en'])
-        self.assertEqual(r['cases'], ['TC-085', 'TC-086', 'TC-087', 'TC-088'])   # the cases citing R9.1, or R9.2, which reads it
+        self.assertEqual(r['cases'], [])   # the check ran on version 1: its cases are not this version's (see the rerun test)
+        self.ok(self.ann.post('/api/workspace/case-check/run', {'document': self.doc['id'], 'cases': 'arm2-cases', 'records': 'executed-records'}))
+        r = by_source(self.listed(headers=EN), 'reference')[0]
+        self.assertEqual(r['cases'], ['TC-085', 'TC-086', 'TC-087', 'TC-088'])   # run on version 2: the cases citing R9.1, or R9.2, which reads it
         pairs = sorted(tuple(q['clauses']) for q in by_source(listed, 'conflict'))
         self.assertEqual(pairs, sorted([('R2.2', 'R3.1'), ('R2.4', 'R6.3'), ('R2.4', 'R11.1'), ('R3.1', 'R3.2')]))   # R11.2 left mode 3: no run-command pair with R2.2
+        listed = self.listed(headers=EN)
         tank = conflict(listed, 'R2.4', 'R11.1')
         self.assertIn('tank_level < 5 %', tank['statement']['en'])   # TC-206's conflict: below 5 % in Maintenance
         self.assertEqual(self.model.calls, 0)

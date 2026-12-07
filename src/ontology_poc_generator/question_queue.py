@@ -185,6 +185,8 @@ def _found(conn, user, doc: dict) -> list[dict]:
     head = {'document': {'id': doc['element_id'], 'name': _content(doc)['name'], 'sha': doc_sha,
                          'n': document_answers.version_number(conn, doc['element_id'], doc_sha)}}
     run = _case_run(conn, user, doc)
+    if run is not None and run.get('document_version') != head['document']['n']:
+        run = None   # questions come from the current version only: a run on an older one raises none (_rerun says to run it again)
     verdicts = (run or {}).get('verdicts') or []
     by_clause: dict[str, list[str]] = {}
     for i, c in clause.items():
@@ -408,15 +410,30 @@ def _order(q: dict) -> tuple:
     return STATUSES.index(q['status']), q['owner'] or '￿', SOURCES.index(q['source'])
 
 
+def _rerun(conn, user, doc: dict) -> list[dict]:
+    """The document's latest case check, when it ran on an older version than the current one: it raises no question (none is counted as open) until the
+    check is run again; said so, to whom may see the case check."""
+    run = _case_run(conn, user, doc)
+    now = document_answers.version_number(conn, doc['element_id'], _content(doc).get('sha256'))
+    if run is None or run.get('document_version') == now:
+        return []
+    then, name = run.get('document_version'), _content(doc)['name']
+    return [{'document': doc['element_id'], 'name': name, 'run_version': then, 'current_version': now, 'cases_dataset': run.get('cases_dataset'),
+             'says': _both(lambda: tr(f'《{name}》：用例核对是在第 {then} 版上跑的；在第 {now} 版上再跑一次，才能看到它提出的问题',
+                                      f'"{name}": The case check ran on version {then}; run it again on version {now} to see its questions'))}]
+
+
 def listing(conn, user: dict | None, document=None) -> dict:
     """GET /api/workspace/questions-queue[?document=<id>]: every question this person may see, open first, then by owner; with counts by status and source."""
-    questions = []
+    questions, reruns = [], []
     for doc in _documents(conn, user, document):
         questions += _for(conn, user, doc)[0]
+        reruns += _rerun(conn, user, doc)
     questions.sort(key=_order)   # a stable sort keeps each document's own order within
     counts = {s: sum(q['status'] == s for q in questions) for s in STATUSES}
     by_source = {s: sum(q['source'] == s for q in questions) for s in SOURCES}
-    return {'questions': questions, 'counts': {**counts, 'of': len(questions), 'by_source': by_source}, 'sources': list(SOURCES), 'statuses': list(STATUSES)}
+    return {'questions': questions, 'counts': {**counts, 'of': len(questions), 'by_source': by_source}, 'reruns': reruns, 'sources': list(SOURCES),
+            'statuses': list(STATUSES)}
 
 
 def _write(conn, record: tuple) -> dict:

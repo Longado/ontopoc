@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { getQuestions, ruleQuestion } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { byOwner, optionsOf, reopenedOf, rulePayload, rulingLine, sourceWord, statementOf, statusWord } from "./questionModel.js";
+import { byOwner, optionsOf, reopenedOf, rerunLines, rulePayload, rulingLine, sourceWord, statementOf, statusWord } from "./questionModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -18,6 +18,7 @@ export function QuestionsPage() {
       <PageHeader title={t("questions.title")} sub={t("questions.sub")} />
       {state.status === "error" && <p className="error" role="alert">{state.error}</p>}
       {state.status === "loading" && !data && <p className="muted">{t("questions.loading")}</p>}
+      {data && rerunLines(data).map((line, i) => <p key={i} className="nq-line nq-warn">{line}</p>)}
       {data && !data.questions.length && <EmptyState icon="check-circle" title={t("questions.empty.title")} text={t("questions.empty.text")} />}
       {data && data.questions.length > 0 && (
         <>
