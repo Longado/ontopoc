@@ -168,3 +168,18 @@ test("a notice run reads as its outcome, then whom it reached or skipped", () =>
     setLocale("zh");
   }
 });
+
+import { emailQueuedText } from "./actionModel.js";
+
+test("an approval says how many e-mails it queued, in both languages, and nothing when none or when the service does not say", () => {
+  assert.equal(emailQueuedText({ state: "approved", email_queued: 2 }), "邮件已排队（2）");
+  assert.equal(emailQueuedText({ state: "approved", email_queued: 0 }), "");
+  assert.equal(emailQueuedText({ state: "approved", email_queued: null }), "");   // a condition the approver cannot read: the number would say whether it held
+  assert.equal(emailQueuedText(undefined), "");
+  setLocale("en");
+  try {
+    assert.equal(emailQueuedText({ email_queued: 3 }), "E-mail queued (3)");
+  } finally {
+    setLocale("zh");
+  }
+});
