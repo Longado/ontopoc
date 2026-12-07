@@ -197,6 +197,38 @@ class WorkspaceKeys(Sample):
 
 
 class SignedCodeQueries(Sample):
+    def test_signed_codes_belong_to_the_type_that_signed_them_on_a_shared_dataset(self):
+        rows = [{'id': 'R1', 'state': 'A'}, {'id': 'R2', 'state': 'a'}, {'id': 'R3', 'state': 'A'}]
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('devices.csv', rows)]})[0], 200)
+            def define(name, labels):
+                payload = {'english_name': name, 'name': name, 'dataset': 'devices', 'key': ['id'],
+                           'properties': [{'column': 'id'}, {'column': 'state', 'enum': bool(labels)}]}
+                if labels:
+                    payload['enums'] = {'state': [{'value': code, 'label': label} for code, label in labels.items()]}
+                self.assertEqual(ann.post('/api/workspace/types', payload)[0], 200)
+                if labels:
+                    self.confirm(bob, name, 'state')
+                self.confirm(bob, name)
+
+            def select(name, condition):
+                status, body = self.query(vera, f'SELECT LIST s FROM (s:{name}) WHERE s.state ' + condition)
+                self.assertEqual(status, 200, body)
+                return [] if body['status'] == 'no_data' else keys(body)
+
+            define('plain', {})
+            all_ids = ['R1', 'R2', 'R3']
+            self.assertEqual(select('plain', "= 'a'"), all_ids)
+            define('coded', {'A': 'Ready', 'a': 'Paused'})
+            define('reversed', {'A': 'Paused', 'a': 'Ready'})
+            for name, condition, expected in [('plain', "= 'a'", all_ids), ('plain', "= 'Ready'", []),
+                                               ('coded', "= 'Ready'", ['R1', 'R3']), ('coded', "<> 'Ready'", ['R2']),
+                                               ('reversed', "= 'Ready'", ['R2']), ('reversed', "<> 'Ready'", ['R1', 'R3'])]:
+                with self.subTest(name=name, condition=condition):
+                    self.assertEqual(select(name, condition), expected)
+
     def test_public_bundle_keeps_its_existing_case_insensitive_filter(self):
         from ontology_poc_generator.ontology_questions import run_query
         rows = [{'id': 'R1', 'state': 'A'}, {'id': 'R2', 'state': 'a'}]
