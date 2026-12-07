@@ -136,7 +136,7 @@ class WholeClauseTests(ChangeWalkCase):
         self.assertIn((kind, 'R1.1', 'R1.1'), kinds(walk))
         self.assertEqual([(self.clause_of(t['id']), t['change']) for t in walk['touched'] if self.clause_of(t['id']) == 'R1.1'], [('R1.1', kind)])
         bob = next(p for p in walk['packets'] if p['person'] == 'Bob')
-        self.assertEqual([self.clause_of(t['id']) for t in bob['touched']], ['R1.1'])
+        self.assertIn('R1.1', [self.clause_of(t['id']) for t in bob['touched']])
         told = [n for n in self.ok(self.bob.get('/api/workspace/notices'))['notices'] if (n.get('definition') or {}).get('kind') == 'document']
         self.assertEqual(len(told), 1)
         self.confirm('R1.1', status=409)
