@@ -18,6 +18,7 @@ export default {
   "confirm": "Review queue",
   "needed": "Questions we need",
   "cases": "Case check",
+  "questions": "Questions to rule on",
   "types": "Object types",
   "relations": "Relations",
   "group.apps": "Agents",

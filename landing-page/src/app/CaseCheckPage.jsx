@@ -1,7 +1,8 @@
 import React, { useState } from "react";
-import { getCaseCheck, getDatasets, getDocuments, runCaseCheck } from "./api.js";
+import { getCaseCheck, getChangeReach, getDatasets, getDocuments, runCaseCheck } from "./api.js";
 import { useT } from "./i18n/index.js";
 import { headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, sourceWord, verdictWord } from "./caseCheckModel.js";
+import { reachLines, reachWhy, reachWord } from "./questionModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -22,6 +23,7 @@ export function CaseCheckPage() {
         <>
           <RunBox onDone={reload} />
           {!run && <EmptyState icon="check-circle" title={t("cases.empty.title")} text={t("cases.empty.text")} />}
+          {run && <Reach run={run} />}
           {run && <Run run={run} />}
         </>
       )}
@@ -104,5 +106,40 @@ function Run({ run }) {
         ))}
       </ul>
     </>
+  );
+}
+
+/** Change reach (case_reach.py): which cases of the last run's set the document's current version affects, and why. Asked for, not run on its own. */
+function Reach({ run }) {
+  const t = useT();
+  const [reach, setReach] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ask = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      setReach(await getChangeReach(run.document, run.cases_dataset));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="card nq-run" aria-labelledby="cc-reach">
+      <h2 id="cc-reach">{t("questions.reach.title")}</h2>
+      <p className="nq-plan">{t("questions.reach.plan")}</p>
+      <button type="button" onClick={ask} disabled={busy}>{t("questions.reach.button")}</button>
+      {error && <p className="error" role="alert">{error}</p>}
+      {reach && reachLines(reach).map((line, i) => <p key={i} className="small">{line}</p>)}
+      {reach && (
+        <ul className="nq-list">
+          {reach.affected.map((a) => (
+            <li key={a.id} className="nq-line">{a.id} · {reachWord(a.label)}: {reachWhy(a).join("; ")}</li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

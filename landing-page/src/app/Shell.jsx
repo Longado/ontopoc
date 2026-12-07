@@ -15,6 +15,7 @@ import { ConfirmGroupPage } from "./ConfirmGroupPage.jsx";
 import { ConfirmPage } from "./ConfirmPage.jsx";
 import { NeededPage } from "./NeededPage.jsx";
 import { CaseCheckPage } from "./CaseCheckPage.jsx";
+import { QuestionsPage } from "./QuestionsPage.jsx";
 import { DatasetList } from "./DatasetList.jsx";
 import { DatasetPage } from "./DatasetPage.jsx";
 import { DocumentPage, DocumentsPage } from "./DocumentsPage.jsx";
@@ -275,6 +276,7 @@ const VIEWS = {
   confirm: () => <ConfirmPage />,
   needed: () => <NeededPage />,
   cases: () => <CaseCheckPage />,
+  questions: () => <QuestionsPage />,
   confirmgroup: (route) => <ConfirmGroupPage key={`${route.dataset}@${route.version}`} route={route} />,
   agents: () => <AgentsPage />,
   boards: () => <BoardsPage />,

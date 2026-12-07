@@ -281,6 +281,10 @@ export const runNeeded = (repeats) => send("/api/workspace/needed/run", { repeat
 // case check (case_check.py): the last run, and a new run of a case set against a document's rule items
 export const getCaseCheck = (document) => request(`/api/workspace/case-check${document ? `?document=${encodeURIComponent(document)}` : ""}`);
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
+export const getChangeReach = (document, cases) => request(`/api/workspace/case-check/change-reach?document=${encodeURIComponent(document)}&cases=${encodeURIComponent(cases)}`);
+// the question queue (question_queue.py): the judgement calls to rule on, and a ruling
+export const getQuestions = () => request("/api/workspace/questions-queue");
+export const ruleQuestion = (payload) => send("/api/workspace/questions-queue/rule", payload);   // {id, basis, option, reason}
 
 export const getAgentInfo = () => request("/api/workspace/agent");
 /** The address that downloads the skill folder (a zip) as the signed-in person. */

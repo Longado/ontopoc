@@ -40,6 +40,7 @@ export function parseRoute(hash) {
   if (parts[0] === "notices" && parts.length === 1) return { page: "notices" };
   if (parts[0] === "needed" && parts.length === 1) return { page: "needed" };   // the team's questions we need
   if (parts[0] === "cases" && parts.length === 1) return { page: "cases" };   // a case set made elsewhere, checked against a document's rule items
+  if (parts[0] === "questions" && parts.length === 1) return { page: "questions" };   // the judgement calls to rule on (question_queue)
   if (parts[0] === "schedules" && parts.length === 1) return { page: "schedules" };
   if (parts[0] === "sources" && parts.length <= 2) return parts.length === 1 ? { page: "sources" } : { page: "source", name: parts[1] };
   if ((parts[0] === "account" || parts[0] === "users" || parts[0] === "settings") &&parts.length === 1) return { page: parts[0] };
@@ -104,7 +105,7 @@ export const afterSignIn = (hash, ended) => (ended && hash && hash !== "#/" ? ha
 export function hrefFor(route) {
   if (route.page === "home") return "#/home";
   if (route.page === "qa") return route.id ? `#/qa/${route.id}` : route.ask ? `#/qa?ask=${encodeURIComponent(route.ask)}` : "#/qa";
-  if (route.page === "tasks" || route.page === "notices" || route.page === "needed" || route.page === "cases" || route.page === "account" || route.page === "users" || route.page === "settings" || route.page === "sources" || route.page === "schedules") return `#/${route.page}`;
+  if (route.page === "tasks" || route.page === "notices" || route.page === "needed" || route.page === "cases" || route.page === "questions" || route.page === "account" || route.page === "users" || route.page === "settings" || route.page === "sources" || route.page === "schedules") return `#/${route.page}`;
   if (route.page === "source") return `#/sources/${encodeURIComponent(route.name)}`;
   if (route.page === "documents") return "#/documents";
   if (route.page === "document") return `#/documents/${encodeURIComponent(route.id)}`;
@@ -145,8 +146,8 @@ export function hrefFor(route) {
 export const PLANNED = {
 };
 
-const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", boards: "#/boards", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
-const BUILDERS = ["confirm", "needed", "cases", "pipelines", "sources", "schedules", "agents"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
+const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", boards: "#/boards", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
+const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
 const ONLY_WITH = { notices: "notices" };
 const UNLIMITED = ["needed", "cases"];   // worked out over every row and every type: not offered to a builder a type list, column rule or row rule limits (the service refuses them and says why)   // shown only when the person has one: 消息 once a notice has arrived (the top bar's bell and the address always reach it)
 // label (and a group's label and hint) are getters: the words are read when drawn, in the language chosen then
@@ -159,7 +160,7 @@ const group = (key, icon, rest) => ({ key, get label() { return t(`nav.group.${k
  * in the sidebar; every page stays reachable by its address. */
 export const NAV = [
   { key: "main", items: [item("home", "home"), item("qa", "chat"), item("boards", "board"), item("notices", "bell")] },
-  group("objects", "cube", { items: [item("confirm", "check"), item("needed", "check-circle"), item("cases", "check"), item("types", "cube"), item("relations", "link"), item("lineage", "lineage")] }),
+  group("objects", "cube", { items: [item("confirm", "check"), item("needed", "check-circle"), item("cases", "check"), item("questions", "check-circle"), item("types", "cube"), item("relations", "link"), item("lineage", "lineage")] }),
   group("data", "database", { items: [item("datasets", "table"), item("documents", "tasks"), item("sources", "plug"), item("pipelines", "pipeline"), item("schedules", "clock")] }),
   group("apps", "apps", { items: [item("agents", "bot")] }),
 ];
@@ -194,7 +195,8 @@ export const PAGES = {
   relations: { nav: "relations" }, relation: { nav: "relations" }, relationnew: { nav: "relations", role: "builder" }, relationedit: { nav: "relations", role: "builder" },
   confirm: { nav: "confirm", role: "builder" }, confirmgroup: { nav: "confirm", role: "builder" },
   needed: { nav: "needed", role: "builder" },   // the list and its results are worked out over every row: the service refuses viewers and builders a rule limits
-  cases: { nav: "cases", role: "builder" },   // the case check reads every type and every row: the service refuses viewers and builders a rule limits
+  cases: { nav: "cases", role: "builder" },
+  questions: { nav: "questions", role: "builder" },   // ruling is a builder's; the service shows each only the questions on items they may see   // the case check reads every type and every row: the service refuses viewers and builders a rule limits
   agents: { nav: "agents", role: "builder" },
   boards: { nav: "boards" }, board: { nav: "boards" }, boardnew: { nav: "boards", role: "builder" }, boardedit: { nav: "boards", role: "builder" },
   lineage: { nav: "lineage" },
