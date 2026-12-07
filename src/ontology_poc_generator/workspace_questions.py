@@ -22,7 +22,7 @@ from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
 from ontology_poc_generator.named_views import name_views, query_types
-from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id
+from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _confirmers, _content, _visible, _waiting_line, dataset_columns, element_row, enum_id, reason_for,
     _latest_counts, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
@@ -105,8 +105,11 @@ def scope(conn, user: dict | None) -> dict:
         link = content.get('link')
         through = current_dataset(conn, link['dataset']) if link else None   # a many-to-many relation's link table: read as the two types' datasets are
         if content['from'] in types and content['to'] in types and not reads_hidden(conn, element_id, user, content) \
-                and not (link and (through is None or dataset_hidden(conn, link['dataset'], user))):
-            relations[content['english_name']] = {'row': row, 'content': content, **({'link': through} if through else {})}
+                and not (link and dataset_hidden(conn, link['dataset'], user)):
+            # kept when its link table is gone, or a shared key makes more pairs than a question may read: a walk is then refused saying why (_walk_problem)
+            pairs = shared_pairs(conn, content) if content['cardinality'] == 'many_to_many' and not link else None
+            relations[content['english_name']] = {'row': row, 'content': content, **({'link': through} if through else {}), **({'link_gone': link['dataset']} if link and through is None else {}),
+                                                  **({'pairs': pairs} if pairs is not None else {})}
     for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'derived:%' AND state = 'confirmed' ORDER BY element_id").fetchall():
         row = element_row(conn, element_id)
         content = _content(row)
@@ -388,7 +391,13 @@ def _walk_problem(sc: dict, c: dict) -> str | None:
     and from the one side of the others, the columns must be the whole key of the type they name."""
     if c['from'] == c['to']:
         return tr('两端是同一个对象类型：问答不沿这种关系走', 'Both ends are the same object type: questions do not follow this kind of relation')
+    held = sc['relations'].get(c['english_name'], {})
+    if held.get('link_gone'):
+        return tr(f'它经过的链接表“{held["link_gone"]}”已经不在了', f'The link table "{held["link_gone"]}" it goes through is gone')
     if c['cardinality'] == 'many_to_many' and not c.get('link'):
+        if held.get('pairs', 0) > MAX_SHARED_PAIRS:
+            return tr(f'“{c["name"]}”按“{columns_text(c["from_column"])}”连出 {held["pairs"]} 对，超过一道题能读的 {MAX_SHARED_PAIRS} 对，问答不沿它走',
+                      f'"{c["name"]}" makes {held["pairs"]} pairs on "{columns_text(c["from_column"])}", more than the {MAX_SHARED_PAIRS} a question may read, so questions do not follow it')
         return None
     for one in (('from', 'to') if c['cardinality'] == 'many_to_many' else (_ends(c)[1],)):
         one_type, joined = sc['types'][c[one]]['content'], key_columns(c, one)

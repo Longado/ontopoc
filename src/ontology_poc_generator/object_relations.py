@@ -308,6 +308,17 @@ def _link_both(conn, l_table: str, tables: dict, l_cols: dict, cols: dict, form:
             conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
 
 
+def shared_pairs(conn, content: dict) -> int | None:
+    """How many pairs a many-to-many relation on a shared key makes over all the current rows; None when a dataset is gone."""
+    rows = {e: element_row(conn, type_id(content[e])) for e in ('from', 'to')}
+    if any(r is None for r in rows.values()):
+        return None
+    ds = {e: current_dataset(conn, _content(r)['dataset']) for e, r in rows.items()}
+    if any(d is None for d in ds.values()):
+        return None
+    return _pair_count(conn, {e: _quote(d['table_name']) for e, d in ds.items()}, {e: key_columns(content, e) for e in ('from', 'to')}, key_form(conn))
+
+
 def _pair_count(conn, tables: dict, cols: dict, form: str) -> int:
     """How many pairs of rows a join on the shared key makes: for each key both sides have, the rows of one side times the rows of the other."""
     grouped = lambda end: (f'SELECT {", ".join(f"{form}({_quote(c)}) AS k{i}" for i, c in enumerate(cols[end]))}, COUNT(*) AS n FROM {tables[end]} t '
@@ -432,6 +443,13 @@ def relation_problems(conn, row: dict) -> list[str]:
     if result['problems']:
         return result['problems']
     was = json.loads(row['anchors_json'])
+    if content['cardinality'] == 'many_to_many':   # what it relates can change with every count the same (D24: sending back too often is safe)
+        link = content.get('link')
+        if link and was['datasets'].get(link['dataset']) != result['datasets'].get(link['dataset']):
+            return [tr(f'链接表 {link["dataset"]} 有了第 {result["datasets"].get(link["dataset"])} 版：它的行就是这个关系连起来的对，要重新确认',
+                       f'The link table {link["dataset"]} has version {result["datasets"].get(link["dataset"])}: its rows are the pairs this relation relates, so it needs confirming again')]
+        if not link and result['numbers'].get('pairs') != was['numbers'].get('pairs'):
+            return [tr(f'按共有的键连出的对从 {was["numbers"].get("pairs")} 对变成了 {result["numbers"]["pairs"]} 对', f'The pairs the shared key makes went from {was["numbers"].get("pairs")} to {result["numbers"]["pairs"]}')]
     if result['numbers'] == was['numbers']:   # by name: the anchors are stored with their keys sorted, the signature is in the order the page reads it
         return []
     if _fully_connected(was['numbers']) and _fully_connected(result['numbers']):
