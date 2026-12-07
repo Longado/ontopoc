@@ -40,7 +40,7 @@ LABELS = {
 
 # The free-text fields a person types, at the top of an HTTP request body or MCP tool arguments: words there are theirs from then on. The same key nested deeper (a card, a
 # spec, a list of items) is data the page or an agent forwards, often the model's own, and takes no mark off.
-TYPED = ('question', 'purpose', 'sentence', 'message', 'text', 'asked')
+TYPED = ('question', 'purpose', 'sentence', 'message', 'text', 'asked', 'instructions')   # instructions: an agent profile's, a person's words (agent_profiles)
 
 # Where model text may go out as it is, each with its reason. One entry: (exit, path pattern, JSON key pattern, reason).
 # exit: 'http', 'mcp' or 'record'. path: a regex matched in full against the route (HTTP: 'GET /api/...' with the query

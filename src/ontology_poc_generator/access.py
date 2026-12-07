@@ -45,7 +45,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/ontology/jobs/[^/]+', UNLIMITED),
     ('GET', r'/api/ontology/library(/.+)?', 'viewer'),   # reference ontologies, no company data
     ('POST', r'/api/ontology/ask', UNLIMITED),
-    ('POST', r'/api/workspace/ask', 'viewer'),
+    ('POST', r'/api/workspace/ask', 'viewer'),   # {profile?, test?}: through an agent profile, its scope cut to the asker's (agent_profiles.for_asking)
+    ('GET', r'/api/workspace/profiles(/[^/]+)?', 'viewer'),   # agent profiles: every one for a builder, a confirmed one for a viewer; what each covers cut to what the reader may see (agent_profiles)
+    ('POST', r'/api/workspace/profiles(/(update|confirm))?', 'builder'),   # put forward and edited by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
     ('POST', r'/api/workspace/documents/(upload|confirm|send-back|remove)', 'builder'),   # send back or remove one that turned out wrong (with a reason, logged)   # a document is put forward by one builder and confirmed by another (document_answers)
     ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible); each with its level (rule_levels)
@@ -143,11 +145,14 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/rule-items/confirm',      # a rule item, confirmed by a person
     '/api/workspace/questions-queue/rule',    # a ruling on a question to rule on: a person's judgement, with their name and reason (the Leader's ruling, D30)
     '/api/workspace/rule-items/draft',        # drafting rule items with the model: they are put forward in the name of the person who pressed the button (rule_drafter)
+    '/api/workspace/profiles/confirm',        # an agent profile, confirmed by a person (agent_profiles)
 )
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
-# confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page).
-SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run')
+# confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page);
+# write or edit an agent profile (its instructions go into the question writer's prompt for everyone who asks through it).
+SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
+                   '/api/workspace/profiles', '/api/workspace/profiles/update')   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
 
 
 def token_allows(method: str, path: str) -> bool:
