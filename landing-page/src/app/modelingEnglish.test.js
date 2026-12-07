@@ -78,7 +78,7 @@ test("the review queue speaks English: approve a data change, confirm a definiti
 });
 
 test("relations read in English", () => {
-  assert.deepEqual(Object.values(CARDINALITY_LABEL), ["Many to one", "One to many", "One to one"]);
+  assert.deepEqual(Object.values(CARDINALITY_LABEL), ["Many to one", "One to many", "One to one", "Many to many"]);
   assert.equal(matchRateText({ connected: 157, of: 160 }), "157 / 160 rows connected (98%)");
   assert.equal(matchRateText({ connected: null }), "Can't be checked right now");
   assert.equal(previewText({ rows: 160, matched: 157, unmatched: 3, empty: 0, samples: [{ key: "A1" }] }), "157/160 rows can connect, 3 rows have no match (A1)");

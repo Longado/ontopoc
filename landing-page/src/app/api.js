@@ -64,6 +64,9 @@ export const getDataset = (name, version = null, page = 1) => request(datasetPat
 /** The address that downloads one version as a CSV. */
 export const csvHref = (name, version = null) => datasetPath(name, version, "format=csv");
 
+/** The address that downloads one version as an Excel workbook: text stays text, a value beginning with "=" is not run as a formula. */
+export const xlsxHref = (name, version = null) => datasetPath(name, version, "format=xlsx");
+
 /** Removes a dataset with all its versions; refused (409, with `readers`) while something reads it. */
 export const deleteDataset = (name, who) =>
   request("/api/workspace/datasets/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, who: who.trim() }) });
@@ -180,7 +183,7 @@ export const getRelations = () => request("/api/workspace/relations").then((b) =
 export const getRelation = (id) => request(relationPath(id));
 export const getRelationLog = (id) => request(relationPath(id, "/log")).then((b) => b.log);
 /** The types the person may see with their dataset's columns: what a relation's two ends are picked from. */
-export const getRelationForm = () => request("/api/workspace/relation-form").then((b) => b.types);
+export const getRelationForm = () => request("/api/workspace/relation-form");   // {types, datasets}: the datasets a many-to-many relation can go through
 export const createRelation = (payload) => send("/api/workspace/relations", payload);
 export const updateRelation = (payload) => send("/api/workspace/relations/update", payload);
 /** How many rows a relation not yet saved would connect: {rows, matched, unmatched, empty, samples, many_name, one_name}. Writes nothing. */

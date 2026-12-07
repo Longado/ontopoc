@@ -5,7 +5,8 @@ import { t, useT } from "./i18n/index.js";
 import { ImpactList } from "./ImpactList.jsx";
 import { impactMatters } from "./impactModel.js";
 import { Select } from "./Select.jsx";
-import { ACCEPT, afterUpload, updateWays, waysFor, changesExisting, firstChoice, movedLines, sizeText, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
+import { diffRowLines, diffText, formulaLines } from "./versionText.js";
+import { ACCEPT, afterUpload, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
 
 const WHO_KEY = "ontopoc.who";
 
@@ -87,6 +88,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
   const [review, setReview] = useState(null);   // keep the exact upload together with its impact
   const moved = review?.moved ?? [];
   const boards = review?.boards;
+  const formulaNotes = review?.formulaNotes ?? [];
   const canEdit = phase === "pick" || phase === "checking";
   const [results, setResults] = useState([]);
   const [error, setError] = useState("");
@@ -142,11 +144,12 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     try {
       const payload = reviewedPayload ?? uploadPayload(who, files, await Promise.all(files.map(fileToBase64)), choices);
       if (!isCurrent()) return;
-      if (!reviewedPayload && changesExisting(payload)) {
+      if (!reviewedPayload && (changesExisting(payload) || hasExcel(files))) {   // an Excel file is tried on a copy too: its formula notes come before the write
         const found = await previewUpload(payload);
         if (!isCurrent()) return;
-        if (found.moved.length || impactMatters(found.boards)) {
-          setReview({ payload, moved: found.moved, boards: found.boards });
+        const notes = previewFormulaLines(found.read_changes);
+        if (found.moved.length || impactMatters(found.boards) || notes.length) {
+          setReview({ payload, moved: found.moved, boards: found.boards, formulaNotes: notes });
           setPhase("ask");
           return;
         }
@@ -175,6 +178,12 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       <h2>{presetTarget ? t("data.upl.titleVersion", { name: presetTarget }) : t("data.upl.title")}</h2>
       {phase === "ask" && (
         <>
+          {formulaNotes.length > 0 && (
+            <>
+              <p><strong>{t("data.upl.formulaTitle")}</strong></p>
+              <ul className="results">{formulaNotes.map((line) => <li key={line} className="warn">{line}</li>)}</ul>
+            </>
+          )}
           {boards && <ImpactList impact={boards} upload />}
           {moved.length > 0 && (
             <>
@@ -206,11 +215,14 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
         </>
       )}
       {phase === "done" && <ul className="results">{results.map((r) => <li key={r.name}>{resultLine(r)}{r.recheck_error && <span className="error"> {t("data.upl.recheck", { error: r.recheck_error })}</span>}
+        {r.diff && <span className="block small">{diffText(r.diff)}</span>}
+        {r.diff && diffRowLines(r.diff).map((line) => <span key={line} className="muted small block">{line}</span>)}
+        {formulaLines(r.read_changes).map((line) => <span key={line} className="warn block small">{line}</span>)}
         {r.overwrites_action_rows?.length > 0 && <span className="warn block"> {t("data.upl.overwroteActions", { rows: r.overwrites_action_rows.map((o) => (o.removed ? t("data.upl.rowGone", { key: o.key }) : t("data.upl.rowChanged", { key: o.key, columns: o.columns.join(t("data.listSep")), action: o.action, approver: o.approved_by }))).join(t("data.semi")) })}</span>}</li>)}</ul>}
       </div>
       {phase === "ask" ? (
         <div className="actions">
-          <span className="muted">{t(moved.length ? "data.upl.askFoot" : "data.upl.askFootBoards")}</span>
+          <span className="muted">{t(moved.length ? "data.upl.askFoot" : boards && impactMatters(boards) ? "data.upl.askFootBoards" : "data.upl.askFootFormulas")}</span>
           <button className="plain" onClick={edited}>{t("data.upl.back")}</button>
           <button className="primary" onClick={() => send(review.payload)}>{t("data.upl.continue")}</button>
         </div>

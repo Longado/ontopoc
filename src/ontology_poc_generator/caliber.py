@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from ontology_poc_generator.derived_properties import describe as describe_derived
+from ontology_poc_generator.object_relations import join_text
 from ontology_poc_generator.object_types import DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _content, _settled_since, element_row, presented_row, stale_word
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_views import FORMULA_OPS, in_out_text
@@ -52,7 +53,7 @@ def _text(conn, element_id: str, content: dict) -> str:
     if element_id.startswith(DERIVED_PREFIX):
         return describe_derived(conn, content)
     if element_id.startswith(RELATION_PREFIX):
-        return f'{content["name"]}{tr("：", ": ")}{_type_name(conn, content["from"])} → {_type_name(conn, content["to"])}{tr("（", " (")}{content["from_column"]} = {content["to_column"]}{tr("）", ")")}'
+        return f'{content["name"]}{tr("：", ": ")}{_type_name(conn, content["from"])} → {_type_name(conn, content["to"])}{tr("（", " (")}{join_text(content)}{tr("）", ")")}'
     return content['name']
 
 

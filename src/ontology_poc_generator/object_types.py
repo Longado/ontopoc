@@ -1156,6 +1156,13 @@ def dataset_readers_of(conn, name: str, user: dict | None = None, everyone: bool
         readers += [{'kind': '管道', 'name': json.loads(content)['name']} for content, in conn.execute(
             "SELECT s.content_json FROM element_dep d JOIN element_state s ON s.element_id = d.element_id "
             "WHERE d.depends_on = ? AND d.element_id LIKE 'pipeline:%' ORDER BY d.element_id", (f'dataset:{name}',))]
+    from ontology_poc_generator.object_relations import _relation_visible   # object_relations reads this module
+    for element_id, content in conn.execute("SELECT s.element_id, s.content_json FROM element_dep d JOIN element_state s ON s.element_id = d.element_id "
+                                            "WHERE d.depends_on = ? AND d.element_id LIKE 'relation:%' ORDER BY d.element_id", (f'dataset:{name}',)).fetchall():
+        c = json.loads(content)
+        if (c.get('link') or {}).get('dataset') == name:   # a many-to-many relation's link table: its rows are what the relation relates
+            shown = everyone or _relation_visible(conn, element_row(conn, element_id), user)
+            readers.append({'kind': '关系', 'name': c['name'] if shown else tr('一个你看不到的关系', 'a relation you cannot see')})
     return readers
 
 

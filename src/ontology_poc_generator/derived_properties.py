@@ -38,7 +38,7 @@ import re
 from ontology_poc_generator import other_names
 from ontology_poc_generator.name_checks import STAT_WORDS, claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT, orderable
-from ontology_poc_generator.object_relations import _relation_visible, relation_id
+from ontology_poc_generator.object_relations import _relation_visible, relation_id, walk_limit
 from ontology_poc_generator.object_types import (
     edit_sends_back,
     keep_unsaid,
@@ -119,6 +119,9 @@ def _walk(conn, owner: str, path: list, user: dict | None, confirmed_only: bool)
         c = _content(row)
         if c['from'] == c['to']:
             problems.append(tr(f'关系“{c["name"]}”连着同一个类型，派生属性不走它：看不出是哪个角色', f'The relation "{c["name"]}" joins a type to itself, so a derived property does not follow it: it cannot tell which role is meant'))
+            break
+        if walk_limit(c):   # a hop joins on one column toward one side or the other
+            problems.append(walk_limit(c))
             break
         if here not in (c['from'], c['to']):
             problems.append(tr(f'关系“{c["name"]}”连的是“{c["from"]}”和“{c["to"]}”，从“{here}”走不了', f'The relation "{c["name"]}" joins "{c["from"]}" and "{c["to"]}", so it cannot be followed from "{here}"'))
@@ -1053,7 +1056,7 @@ def derived_form(conn, english_type: str, user: dict | None) -> dict:
     for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'relation:%' AND state = 'confirmed' ORDER BY element_id").fetchall():
         row = element_row(conn, element_id)
         c = _content(row)
-        if _relation_visible(conn, row, user) and c['from'] != c['to']:
+        if _relation_visible(conn, row, user) and c['from'] != c['to'] and not walk_limit(c):
             names = {e: _content(element_row(conn, type_id(c[e])))['name'] for e in ('from', 'to')}
             relations.append({'key': c['english_name'], 'name': c['name'], 'from': c['from'], 'to': c['to'], 'from_name': names['from'], 'to_name': names['to'], 'cardinality': c['cardinality']})
     return {'columns': [{'name': c, 'type': cols[c]['type'], 'sample': sample.get(c)} for c in _own_columns(owner) if c in cols], 'sample_label': tr('样本', 'Sample'),
