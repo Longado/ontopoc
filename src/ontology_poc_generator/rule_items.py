@@ -21,8 +21,7 @@ caller proposes items, code checks them, a second person confirms them.
 An item is a tracked definition (workspace_store.TRACKED): reqrule:<anchor>-<suffix>, where the anchor is a hash of the document's id and the cited clause
 with its number and spacing taken out, never an index. It cites its clause through document_answers.check_quote and reads (element_dep) its document, the
 vocabulary type, the state map and the items it refers or links to; so the two-person rule, the changed-since rule and the send-back chain apply as they do to
-every definition, and a document sent back or removed moves its confirmed items to needs another look (document_moved); a new version moves only the items
-whose clause it does not hold as it was (D22.6, change_walk).
+every definition, and a document sent back, replaced or removed moves its confirmed items to needs another look (document_moved).
 
 Who sees an item: a person who may read its document and see its vocabulary and state-map types and every item it reads, as far as no row or column rule
 limits them there, and everything else it reads however deep (rule_levels.nameable); a viewer only confirmed items. Anyone else is told there is no such item."""
@@ -871,14 +870,15 @@ def problems(conn, row: dict, cache: dict | None = None) -> list[str]:
         out.append(tr(f'这句话写成了 {len(content["readings"])} 种读法：先选一种（choose）', f'This sentence is written in {len(content["readings"])} readings: pick one first (choose)'))
     elif content['then'] is None:
         out.append(tr('这句话写不进目录里的任何形式：先按目录里的形式提出一种读法', 'This sentence fits no form: propose a reading in a form of the catalogue first'))
-    from ontology_poc_generator.change_walk import item_stands   # it reads this module
-    doc, _, why = item_stands(conn, content)   # D22.6: the citation stands while its clause anchor is unchanged
-    if why == 'removed':
+    doc = element_row(conn, content['document'])
+    if doc is None:
         out.append(tr('引用的文档已移除', 'The cited document was removed'))
-    elif why == 'waiting':
+    elif doc['state'] != 'confirmed':
         out.append(tr(f'引用的《{_content(doc)["name"]}》在等确认', f'The cited document "{_content(doc)["name"]}" waits for confirmation'))
-    elif why:
-        out.append(tr(f'《{_content(doc)["name"]}》换了新版本，这一条是按旧的原话写的：重新引用后再提出', f'"{_content(doc)["name"]}" has a new version and this item quotes the old words: cite it again and propose it'))
+    else:
+        found = next((p for p in document_answers._passages(conn, content['document']) if p['id'] == content['passage']), None)
+        if _content(doc).get('sha256') != content['sha256'] or found is None or document_answers.check_quote(content['quote'], found['text'])[0] is not None:
+            out.append(tr(f'《{_content(doc)["name"]}》换了新版本，这一条是按旧的原话写的：重新引用后再提出', f'"{_content(doc)["name"]}" has a new version and this item quotes the old words: cite it again and propose it'))
     for t in _types_of(content):
         found = element_row(conn, t)
         if found is None or found['state'] != 'confirmed':
@@ -1026,13 +1026,12 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     return view(conn, user, element_row(conn, row['element_id']))
 
 
-def document_moved(conn, document: str, how: tuple[str, str], name: str, only: set | None = None) -> None:
+def document_moved(conn, document: str, how: tuple[str, str], name: str) -> None:
     """Inside the caller's transaction: a document was sent back, removed or replaced (`how`, in both languages). Every confirmed rule item citing it goes to
-    needs another look, saying which document and what happened to it (whoever sees the item may read the document), and so does what reads the item.
-    `only` (a new version): just the items in it, those whose clause the new version does not hold (D22.6)."""
+    needs another look, saying which document and what happened to it (whoever sees the item may read the document), and so does what reads the item."""
     for (element_id,) in conn.execute("SELECT element_id FROM element_dep WHERE depends_on = ? AND element_id LIKE 'reqrule:%' ORDER BY element_id", (document,)).fetchall():
         row = element_row(conn, element_id)
-        if row is None or _content(row)['document'] != document or (only is not None and element_id not in only):
+        if row is None or _content(row)['document'] != document:
             continue
         _flag(conn, element_id, tr(f'引用的文档《{name}》{how[0]}：这条规则条目要再看一遍，再由另一位确认', f'The document "{name}" it cites {how[1]}: this rule item needs another look and a second person to confirm it'),
               None, [], 'definition', 'self')

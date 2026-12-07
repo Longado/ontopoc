@@ -5,9 +5,8 @@ document_answers.MIN_QUOTE letters or digits (document_answers.check_quote, the 
 refused, as a repeated quote in an answer is). It is kept in the rule as
 {document, passage, quote, sha256}: the document's id, the passage's number within it ("p3"), the quote and the document's file fingerprint when it was cited.
 It is part of the rule, so of the type's definition: confirming the type confirms it, and the type reads the document (element_dep). When the document is sent
-back or removed, a confirmed type that cites it goes to needs another look (document_moved), its readout stops showing the quote (shown), and it cannot be
-confirmed again until the citation stands again (problems). A new version sends it back only when the clause it cites is not in the new version as it was
-(D22.6: the citation stands while its clause anchor is unchanged, change_walk).
+back, removed or replaced by a new version, a confirmed type that cites it goes to needs another look (document_moved), its readout stops showing the quote
+(shown), and it cannot be confirmed again until the citation stands again (problems): the document confirmed with the words the rule was written against.
 
 Who sees what: a person who may not read the cited document (document_answers.may_read) sees the rule and its broken rows without any citation: no name, no
 hint that a citation exists; the same in conflict findings, and the type's log gives them no reason for a move a citation caused.
@@ -91,17 +90,15 @@ def reader(conn, user: dict | None, kept: list[dict]):
 
 
 def _standing(conn, cite: dict) -> tuple[dict | None, dict | None, str | None]:
-    """(the document's row, the passage, why the citation does not stand now: None when it stands). It stands while its clause anchor is unchanged (D22.6,
-    change_walk.cite_stands): the clause it was cited from, its words without its number, case or spacing, is once in the document's current text with the quote
-    word for word in it, and in the text last confirmed (a new version that waits for confirmation keeps the clauses it did not change). When the clause cannot
-    be told (the version it was cited from is not kept), it stands only on that same file, confirmed, as before."""
-    from ontology_poc_generator.change_walk import cite_stands   # it reads this module
-    row, found, why = cite_stands(conn, cite)
-    if why == 'removed':
+    """(the document's row, the passage, why the citation does not stand now: None when it stands). It stands while the document is confirmed with the words it
+    was cited from (the same file) and the quote is still word for word in that passage."""
+    row = element_row(conn, cite['document'])
+    if row is None:
         return None, None, tr('文档已移除', 'the document was removed')
-    if why == 'waiting':
+    if row['state'] != 'confirmed':
         return row, None, tr('文档被退回或有了新版本，还没有再确认', 'the document was sent back or replaced and is not confirmed again yet')
-    if why:
+    found = _passage(conn, cite['document'], cite['passage'])
+    if _content(row).get('sha256') != cite.get('sha256') or found is None or _docs().check_quote(cite['quote'], found['text'])[0] is not None:
         return row, None, tr('文档换了新版本，规则是按旧的原话写的：重新引用后保存', 'the document has a new version and the rule quotes the old words: cite it again and save')
     return row, found, None
 
@@ -161,14 +158,13 @@ def moved_reason() -> str:
     return CAUSE_WORDS['definition']
 
 
-def document_moved(conn, document: str, how: tuple[str, str], name: str, only: set | None = None) -> None:
+def document_moved(conn, document: str, how: tuple[str, str], name: str) -> None:
     """Inside the caller's transaction: a document was sent back, removed or replaced (`how`, in both languages). Every confirmed type whose rules cite it goes to
-    needs another look (moved_reason); its log line also keeps a reason that names the document, shown to whoever may read it (object_types.log_entries).
-    `only` (a new version): just the types in it, those with a citation whose clause the new version does not hold (D22.6)."""
+    needs another look (moved_reason); its log line also keeps a reason that names the document, shown to whoever may read it (object_types.log_entries)."""
     readers = [e for (e,) in conn.execute("SELECT element_id FROM element_dep WHERE depends_on = ? AND element_id LIKE 'objtype:%' ORDER BY element_id", (document,))]
     for element_id in readers:
         row = element_row(conn, element_id)
-        if row is None or row['state'] != 'confirmed' or document not in documents_of(_content(row)) or (only is not None and element_id not in only):
+        if row is None or row['state'] != 'confirmed' or document not in documents_of(_content(row)):
             continue
         named = tr(f'值规则引用的《{name}》{how[0]}：引用要再看一遍，再由另一位确认', f'"{name}", cited by a value rule, {how[1]}: the citation needs another look and a second person to confirm it')
         _flag(conn, element_id, moved_reason(), None, [], 'definition', 'self', cites=(document, named))

@@ -485,20 +485,12 @@ class RuleItemServiceTests(DosingCase):
         doc = self.ok(self.bob.get(f'/api/workspace/documents/{url_quote(self.doc["id"], safe="")}'))
         self.ok(self.bob.post('/api/workspace/documents/confirm', {'id': self.doc['id'], 'version': doc['version']}))
         self.confirm('R1.1')
-        # a new version of the file (D22.6): an item whose clause is unchanged stands; one whose clause changed needs another look, and is cited again before
-        # it is confirmed
-        self.propose('R1.3')
-        self.confirm('R1.3')
+        # a new version of the file: the items that cite it need another look again, and are cited again before they are confirmed
         self.put_doc(SPEC.replace('20 s after', '25 s after'), SPEC_NAME, confirm=True)
-        self.assertEqual(self.read(self.ids['R1.1'])['state'], 'confirmed')
-        self.assertEqual(self.read(self.ids['R1.3'])['state'], 'needs_look')
-        self.confirm('R1.3', status=409)
-        quote = 'If the flow rate is still at or below 5 L/h 25 s after start_cmd changed from 0 to 1'
-        again = self.ok(self.ann.post(ITEMS_URL, {**self.payload(entry('R1.3') | {'quote': entry('R1.1')['quote']}), 'passage': self.passage(quote), 'quote': quote, 'when': {'all': [
-            {'form': 'derived', 'after': {'form': 'edge', 'term': 'start_cmd', 'from': '0', 'to': '1'}, 'at_least': {'value': 25, 'unit': 's'}},
-            {'form': 'threshold', 'term': 'flow_rate', 'op': 'le', 'value': 5, 'unit': 'L/h'}]}}))   # cited again, on the new version: a new clause, so a new item
-        self.assertNotEqual(again['id'], self.ids['R1.3'])
-        self.confirm(again['id'], who=self.carl)
+        self.assertEqual(self.read(self.ids['R1.1'])['state'], 'needs_look')
+        self.confirm('R1.1', status=409)
+        self.propose('R1.1')   # cited again, on the new version
+        self.confirm('R1.1', who=self.carl)
 
     def test_a_viewer_sees_only_confirmed_items_on_documents_they_may_read(self):
         self.start()
