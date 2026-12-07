@@ -49,4 +49,5 @@ test("a watch in words: what it looks at, whether it is watching, its last value
   assert.equal(lastValueText({ ...watch, last: { at: "x", outcome: "waiting", value: null } }), "No value");
   assert.equal(watchRunText({ outcome: "sent", counts: { in_app_sent: 2, skipped_no_access: 1 } }), "Notified: 2 notified in the app, 1 skipped: no access");
   assert.equal(watchRunText({ outcome: "nothing", counts: {} }), "Did not cross the line");
+  assert.equal(watchRunText({ id: 3, at: "x", trigger: "manual" }), "Checked");   // a builder a row rule limits is not told what came of it
 });
