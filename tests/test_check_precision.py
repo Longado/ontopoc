@@ -196,7 +196,8 @@ class PrecisionTests(unittest.TestCase):
         self.assertIn('pump_run_cmd', [c['term'] for c in agrees['facts']['conflicts']])
 
     def test_durations_and_chained_states_are_read(self):
-        """"for N s" moves the clock (TC-012: 19 s after the start edge), and a state a rule enters is read by the next (R1.1's Priming lets R1.3 hold)."""
+        """"for N s" moves the clock (TC-012: 19 s after the start edge), and a state a rule enters is read by the next (R1.1's Priming lets R1.2 hold, TC-014).
+        R1.3 reads the start edge and the time since it, not Priming (the spec names no state for it): it holds at 20 s whatever the state then."""
         for case_id in ('TC-011', 'TC-013', 'TC-015'):   # R1.3 holds: its Fault is what the case asserts
             v = verdict(self.result, case_id)
             self.assertIn(IDS['R1.3'], v['rests_on'], case_id)

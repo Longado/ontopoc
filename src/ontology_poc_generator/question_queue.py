@@ -15,7 +15,9 @@ Where questions come from (SOURCES), each read from what already finds it:
               conflicts that involve a timer (a condition held for a time), an event rule (a change from one value to another) or a latch; these
               wait for a person (R2.3/R4.1, R3.1/R10.1, R3.2/R5.1 and R3.2/R9.1 on the fixture are of this kind)
   case_check  the latest case check on the document (case_check.latest): every expected value against a rule (contradicts_rule, an error), and every
-              conflict note between rules that no conflict above already holds (a conflict note on a pair above adds its cases to that question)
+              conflict note between rules that no conflict above already holds (a conflict note on a pair above adds its cases to that question), an
+              event that undoes another rule's write among them (R9.2 reopening the valve R5.1's leak shut: the two rules are named, never settled by
+              who wrote last)
 
 Each question has a stable id (its source and what it is about), the clauses, rule items and case ids involved, one plain sentence in English and in
 Chinese, the options where they are known (the readings; the two values; whether the case or the rule item is wrong; what a reference now means), an owner (the
