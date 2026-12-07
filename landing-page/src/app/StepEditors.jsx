@@ -3,7 +3,7 @@ import { operatorColumns } from "./api.js";
 import { LlmEditor } from "./LlmEditor.jsx";
 import { FilterForm, OperatorForm } from "./OperatorForms.jsx";
 import {
-  HOW_LABEL, NULL_KEYS_LABEL, OPERATOR_PARAMS, addOperator, allIssues, catalogView, copyOperator, doubledGroupLines, failureLines, friendlyError, joinVerdictLines, moveOperator, newOperator, suggestJoinKeys,
+  HOW_LABEL, NULL_KEYS_LABEL, OPERATOR_PARAMS, addOperator, allIssues, catalogView, copyOperator, doubledGroupLines, exampleLines, failureLines, friendlyError, joinVerdictLines, moveOperator, newOperator, suggestJoinKeys,
   branchReaders, newBranchId, operatorName, operatorTitle, readPatch, readableSteps, removeOperator, renameBranch, setOperator, splitLines, stepTitle, unionLines, updateStep,
 } from "./pipelineModel.js";
 import { t } from "./i18n/index.js";
@@ -174,6 +174,7 @@ function OperatorReport({ report }) {
       {failed.length > 0 && <ul className="plain-list small warn">{failed.slice(0, 10).map((f) => <li key={f.row}>{t("steps.edit.report.row", { row: f.row, value: f.value })}</li>)}{failed.length > 10 && <li>{t("steps.edit.report.more", { count: failed.length - 10 })}</li>}</ul>}
       {report.without_examples?.length > 0 && <ul className="plain-list small warn">{report.without_examples.slice(0, 10).map((f) => <li key={f.row}>{t("steps.edit.report.withoutRow", { row: f.row, value: f.value ?? "" })}</li>)}{report.without_separator > 10 && <li>{t("steps.edit.report.more", { count: report.without_separator - 10 })}</li>}</ul>}
       {report.error_rows?.length > 0 && <p className="warn small">{t("steps.edit.report.errorRows", { rows: report.error_rows.slice(0, 10).join(", "), more: report.error_rows.length > 10 ? t("steps.edit.report.etc") : "" })}</p>}
+      {exampleLines(report).length > 0 && <ul className="plain-list small warn">{exampleLines(report).map((l, i) => <li key={i}>{l}</li>)}</ul>}
       {(report.notices ?? []).map((n, i) => <p key={i} className="warn small">{n.text}</p>)}
       {doubledGroupLines(report).map((l, i) => <p key={i} className="warn small">{l}</p>)}
     </div>
