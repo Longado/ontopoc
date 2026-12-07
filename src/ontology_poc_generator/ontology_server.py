@@ -62,7 +62,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_items
+from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -1722,7 +1722,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def rule_items_route(self, method: str):
             """GET /api/workspace/rule-items[?document=<id>] (the rule items this person may see), GET /api/workspace/rule-items/<id> (one); POST
             /api/workspace/rule-items (propose one), /confirm {id, version, answered?, started?} and /choose {id, version, reading} (pick one of its written
-            readings) (see rule_items.py; levels: rule_levels.py). No model is asked. Writes hold runs_lock."""
+            readings) (see rule_items.py; levels: rule_levels.py). No model is asked, but by /draft {document, clause | clauses, vocabulary?, states?}: the
+            rule drafter, at most 3 model calls, asked without the lock and written under it (rule_drafter.py). Writes hold runs_lock."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(RULE_ITEMS):].split('/') if p]
             try:
@@ -1746,12 +1747,17 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     elif method == 'POST' and url.path == RULE_ITEMS + '/choose':
                         with runs_lock:
                             body = rule_items.choose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == RULE_ITEMS + '/draft':
+                        if gateway is None:
+                            self.reply(503, {'error': no_key()})
+                            return
+                        body = rule_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
                     else:
                         self.reply(404, {'error': lang.unknown_endpoint()})
                         return
                 finally:
                     conn.close()
-            except rule_items.RuleItemRefused as exc:
+            except (rule_items.RuleItemRefused, rule_drafter.DraftRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             except (ValueError, UnicodeError) as exc:
@@ -2366,7 +2372,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
                 return
-            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose'):
+            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose', RULE_ITEMS + '/draft'):
                 self.rule_items_route('POST')
                 return
             if self.path == CHANGE_WALK:

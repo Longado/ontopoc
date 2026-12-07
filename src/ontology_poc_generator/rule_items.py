@@ -82,11 +82,13 @@ _THRESHOLD_IN_NAME = re.compile(
 
 
 class RuleItemRefused(ValueError):
-    """A rule item request that cannot be served: str() says why, in the asker's language; `status` is the HTTP status."""
+    """A rule item request that cannot be served: str() says why, in the asker's language; `status` is the HTTP status; `near`, for a term not in the
+    vocabulary, its near matches (up to three)."""
 
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+        self.near: list[str] = []
 
 
 def _refuse(zh: str, en: str, status: int = 400):
@@ -232,7 +234,9 @@ class _Check:
             close = close[:3]
             quoted_zh, quoted_en = '、'.join(f'“{c}”' for c in close), ', '.join(f'"{c}"' for c in close)
             hint = tr(f'；最接近的是 {quoted_zh}', f'; the closest are {quoted_en}') if close else ''
-            _refuse(f'“{name}”不在词表里{hint}', f'"{name}" is not in the vocabulary{hint}')
+            refused = RuleItemRefused(tr(f'“{name}”不在词表里{hint}', f'"{name}" is not in the vocabulary{hint}'))
+            refused.near = close   # the same near matches, as a list, for a caller that lists them (rule_drafter)
+            raise refused
         self.terms.add(name)
         return name
 
@@ -787,11 +791,13 @@ def _write(conn, row: dict | None, element_id: str, content: dict, who: str | No
         _refuse('它在你看过之后被改了，请刷新后重新看一遍', 'It was changed after you looked at it. Refresh and look again', 409)
 
 
-def propose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
+def propose(conn, user: dict | None, payload: dict, who: str | None, drafted: dict | None = None) -> dict:
     """POST /api/workspace/rule-items {document, passage, quote, suffix?, vocabulary, states?, kind, start?, when?, then, links?} (or no_form, or readings: 2-4
     ways of reading the sentence, one of which a person picks): the item put forward by `who`, waiting for a second person, with its use check (rule_levels).
     The same clause and suffix is the same item: different content is a change (a confirmed one goes back, and what reads it needs another look); the same
-    content changes nothing (but a use check made stale by a new vocabulary is run again)."""
+    content changes nothing (but a use check made stale by a new vocabulary is run again).
+    `drafted` ({agent, model, prompt_version, by}): a model's draft, through the same checks, kept with that mark (it stays drafted: rule_levels.own_level) and
+    only as a new item: one already on this clause and suffix is never written over (409). A person proposing the item again takes the mark off."""
     if not _builder(user):
         _refuse('提出规则条目要搭建者', 'Proposing a rule item needs a builder', 403)
     extra = sorted(set(payload) - set(PAYLOAD_FIELDS))
@@ -816,6 +822,10 @@ def propose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     row = element_row(conn, element_id)
     if row is not None and not visible(conn, row, user):
         _refuse('这一条款上已经有一条你看不到的规则条目：换一个 suffix', 'There is a rule item on this clause you cannot see: use another suffix', 409)
+    if drafted is not None:
+        if row is not None:
+            _refuse('这一条款上这个 suffix 已经有规则条目：起草不覆盖已有的条目', 'There is already a rule item on this clause with this suffix: a draft never writes over one', 409)
+        content['drafted'] = drafted
     if row is not None and _content(row) == content:
         rule_levels.refresh(conn, row)
         return view(conn, user, element_row(conn, element_id))
@@ -928,6 +938,8 @@ def view(conn, user: dict | None, row: dict, cache: dict | None = None) -> dict:
            'forms': forms_used(content), 'says': says(content, states), 'questions': [{**q, 'says': question_says(q)} for q in content['questions']],
            'state': row['state'], 'version': row['version'], 'proposed_by': row['proposed_by'],
            'confirmed_by': row['confirmed_by'] if row['state'] == 'confirmed' else None, 'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None}
+    if content.get('drafted'):   # a model's draft no person has proposed again: the agent, the model, the prompt version and who pressed the button
+        out['drafted'] = content['drafted']
     if 'readings' in content:   # written in more than one reading: each as it reads, and which was picked (None until one is)
         out['readings'] = [{**{k: r[k] for k in (*READING_FIELDS, 'questions')}, 'forms': forms_used(r), 'says': says(r, states)} for r in content['readings']]
         out['chosen'] = content.get('chosen')

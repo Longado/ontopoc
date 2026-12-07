@@ -307,6 +307,10 @@ export const sendBackDocument = (id, version, reason) => send("/api/workspace/do
 export const removeDocument = (id, version, reason) => send("/api/workspace/documents/remove", { id, version, reason });
 /** {items, questions, catalogue}: the rule items of one document this person may see (rule_items.py). */
 export const getRuleItems = (document) => request(`/api/workspace/rule-items?document=${encodeURIComponent(document)}`);
+/** The rule drafter (rule_drafter.py): {drafted, covered, dropped, refused, questions, failed, empty, calls, max_calls, model, prompt_version}. At most 3 model calls;
+ * every draft checked by the service, kept in this person's name. `vocabulary` and `states` may be left out when the document's items already name them. */
+export const draftRuleItems = (document, clauses, vocabulary, states) =>
+  send("/api/workspace/rule-items/draft", { document, clauses, ...(vocabulary ? { vocabulary } : {}), ...(states ? { states } : {}) });
 
 /** A file's bytes as base64, which is how the service takes them. */
 export async function fileToBase64(file) {
