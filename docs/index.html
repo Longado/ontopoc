@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OntoPoc — Ontology backbone for documents and tables, with MCP / Claude</title>
-  <meta name="description" content="OntoPoc is an open-source ontology backbone. It turns an organisation’s documents and tables into a versioned model of rules and terms, each tied to its source, the person who confirmed it and the data version. Q&A and agents over MCP / Claude answer only from what that model can prove; the rest is refused, with what it waits on.">
+  <meta name="description" content="OntoPoc is an open-source ontology backbone. It holds an organisation’s tables and documents in one versioned model: terms and rules defined on the tables, and the document passages those rules cite, each tied to its source, the person who confirmed it and the data version. Q&A and agents over MCP / Claude answer only from confirmed items; the rest is refused, with what it waits on.">
   <meta name="keywords" content="ontology tool, ontology, ontology engineering, ontology mcp, knowledge graph, semantic layer, OWL, SHACL, Claude, MCP">
   <link rel="canonical" href="https://longado.github.io/ontopoc/">
   <link rel="alternate" hreflang="en" href="https://longado.github.io/ontopoc/">
@@ -16,7 +16,7 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:locale:alternate" content="zh_CN">
   <meta property="og:title" content="OntoPoc — Ontology backbone, with MCP / Claude">
-  <meta property="og:description" content="An open-source ontology backbone: documents and tables become a versioned model of rules and terms, each tied to its source and the person who confirmed it. Answers come only from what that model can prove.">
+  <meta property="og:description" content="An open-source ontology backbone. Tables and documents in one versioned model, each item tied to its source and the person who confirmed it. Answers come only from confirmed items.">
   <meta property="og:url" content="https://longado.github.io/ontopoc/">
   <meta property="og:image" content="https://longado.github.io/ontopoc/media/ontopoc-poster.png">
   <meta property="og:image:width" content="1800">
@@ -24,7 +24,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@linyutai120479">
   <meta name="twitter:title" content="OntoPoc — Ontology backbone, with MCP / Claude">
-  <meta name="twitter:description" content="Ontology backbone: rules and terms tied to their source and the person who confirmed them. Answers come only from what that model can prove.">
+  <meta name="twitter:description" content="Ontology backbone. Tables and documents in one versioned model, each item tied to its source and the person who confirmed it. Answers come only from confirmed items.">
   <meta name="twitter:image" content="https://longado.github.io/ontopoc/media/ontopoc-poster.png">
   <meta name="theme-color" content="#fafaf8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1015" media="(prefers-color-scheme: dark)">
@@ -36,7 +36,7 @@
     "@context": "https://schema.org",
     "@type": ["SoftwareApplication", "SoftwareSourceCode"],
     "name": "OntoPoc",
-    "description": "OntoPoc is an open-source ontology backbone. It turns an organisation’s documents and tables into a versioned model of rules and terms, each tied to its source, the person who confirmed it and the data version. Q&A and agents over MCP / Claude answer only from what that model can prove; the rest is refused, with what it waits on.",
+    "description": "OntoPoc is an open-source ontology backbone. It holds an organisation’s tables and documents in one versioned model: terms and rules defined on the tables, and the document passages those rules cite, each tied to its source, the person who confirmed it and the data version. Q&A and agents over MCP / Claude answer only from confirmed items; the rest is refused, with what it waits on.",
     "url": "https://longado.github.io/ontopoc/",
     "image": "https://longado.github.io/ontopoc/media/ontopoc-poster.png",
     "applicationCategory": "DeveloperApplication",
@@ -73,7 +73,7 @@
       <div>
         <p class="eyebrow">Open-source ontology backbone · team app + MCP / Claude</p>
         <h1 id="h1">Every rule tied to its source and the person who confirmed it.</h1>
-        <p class="lede">OntoPoc turns documents and tables into a versioned model of rules and terms. It lists conflicts and gaps, sends what a changed source touches back for review, and answers only from what the model can prove. Otherwise it <strong>refuses, and says what the answer waits on</strong>. OntoPoc is an open-source <strong>ontology backbone</strong> for teams and for Claude over MCP. It is self-hosted.</p>
+        <p class="lede">OntoPoc holds an organisation’s tables and documents in one versioned model: terms and rules defined on the tables, and the document passages those rules cite. It lists conflicting rules and gaps, checks again what a new data version touches, and answers only from confirmed items. Otherwise it <strong>refuses, and says what the answer waits on</strong>. OntoPoc is an open-source <strong>ontology backbone</strong> for teams and for Claude over MCP. It is self-hosted.</p>
         <div class="cta">
           <!-- DEMO_URL: the only link to the live demo on this page. Temporary host name: when a domain is chosen, change it here, in docs/zh/index.html and in docs/REFUSALS.md and docs/REFUSALS.zh.md. -->
           <a class="btn btn-primary" id="demo" href="https://35-229-236-140.sslip.io/">Try the live demo — no sign-up

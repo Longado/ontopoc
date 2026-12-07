@@ -6,7 +6,7 @@
 </p>
 
 <h1 align="center">OntoPoc</h1>
-<p align="center"><strong>An ontology backbone: documents and tables become a versioned model of rules and terms, each tied to its source and the person who confirmed it. Answers come only from what that model can prove.</strong></p>
+<p align="center"><strong>An ontology backbone: your tables and documents in one versioned model, each item tied to its source and the person who confirmed it. Answers come only from confirmed items.</strong></p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -31,12 +31,12 @@
 
 ## What it is
 
-OntoPoc is an ontology backbone platform. It turns an organisation's documents and tables into a versioned model of rules and terms, where every item is tied to its source, the person who confirmed it and the data version it was confirmed on. It computes conflicts, gaps and the reach of a change from that model, and answers only from what the model can prove, recording what is missing instead of guessing.
+OntoPoc is an ontology backbone platform. It holds an organisation's tables and documents in one versioned model: terms and rules defined on the tables, and the document passages those rules cite. Every item is tied to its source, the person who confirmed it and the data version it was confirmed on. From that model it lists conflicting rules (two conditional rules on one column that no value can meet together), gaps (codes with no meaning, questions it has no definition for) and what a change sends back for review. It answers only from confirmed items and records what is missing instead of guessing.
 
 The model has layers: sources, datasets, pipelines, then object types, relations, rules and actions, and on top of them Q&A and AI agents over MCP. Three properties hold across all of them:
 
-- **Evidence and a named confirmer on every item.** Code checks each definition against every row, and each quote against its document; a second person confirms it. A value rule can cite the sentence of a confirmed document it comes from.
-- **Change reach.** When a dataset gets a new version, or a cited document is sent back or replaced, everything that reads it goes back for another look. Before a change is confirmed, OntoPoc shows which board numbers it would move.
+- **Evidence and a named confirmer on every item.** Code checks each definition against every row, and each quote against its document; a second person confirms it. When only one person can confirm, two-person confirmation turns itself off and each self-confirmation is labelled. A value rule can cite a quote from a confirmed document.
+- **Change reach.** When a dataset gets a new version, each confirmed definition that reads it is checked again; those that fail go back for another look, with what reads them. When a cited document is sent back or replaced, every rule citing it goes back. Before a change is confirmed, OntoPoc shows which board numbers it would move.
 - **No guessing.** A question that rests on an unconfirmed definition is refused, never answered from an old or guessed meaning. The refusal says what it waits on and is kept like an answer.
 
 It is alpha. So far the author is the only user, and it has only been run on macOS.
@@ -165,6 +165,7 @@ Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 The next layers build on the same items and confirmations. None of them is built yet:
 
 - Generated artefacts, such as test cases written from confirmed rules. Each would carry the rules it rests on and take the lowest confirmation level among them.
+- Drawing rules from a document's text, and rules with no table column to hold them.
 - Clause-level diffs between two versions of a requirement document.
 - A change-impact walk from a changed source to every item, artefact and confirmation it touches, including artefacts OntoPoc did not generate.
 - A case checker that holds an existing case, such as a hand-written test case, against the confirmed rules and records what no rule covers.
