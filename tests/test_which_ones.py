@@ -238,6 +238,35 @@ class SignedCodeQueries(Sample):
             self.assertEqual(attributes['coded']['meanings'], {'A': 'Ready', 'a': 'Paused'})
             self.assertEqual(attributes['reversed']['meanings'], {'A': 'Paused', 'a': 'Ready'})
 
+    def test_codes_spelled_as_one_number_keep_their_own_meanings_in_counts_and_views(self):
+        """A code is its exact spelling, trimmed: 1 and 1.0 are two codes (a code column has no twin refusal, so the key form must not fold them)."""
+        rows = [{'id': f'C{i}', 'state': code} for i, code in enumerate(['1', '1', '1.0', '1.0', 'X', 'X', '01', '01'], 1)]
+        cases = [('one_meaned', [{'value': '1', 'label': 'Cancelled'}], {'Cancelled': 2}),
+                 ('both_meaned', [{'value': '1', 'label': 'Cancelled'}, {'value': '1.0', 'label': 'Active'}], {'Cancelled': 2, 'Active': 2})]
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            for name, labels, counts in cases:
+                self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part(f'{name}.csv', rows)]})[0], 200)
+                payload = {'english_name': name, 'name': name, 'dataset': name, 'key': ['id'],
+                           'properties': [{'column': 'id'}, {'column': 'state', 'enum': True}], 'enums': {'state': labels}}
+                status, body = ann.post('/api/workspace/types', payload)
+                self.assertEqual(status, 200, body)
+                self.confirm(bob, name, 'state')
+                self.confirm(bob, name)
+                for label, expected in counts.items():
+                    with self.subTest(type=name, label=label, surface='COUNT'):
+                        status, body = self.query(vera, f"SELECT count(s) FROM (s:{name}) WHERE s.state = '{label}'")
+                        self.assertEqual((status, body['status']), (200, 'answered'), body)
+                        self.assertEqual(body['answer']['total'], expected)
+                    view = {'type': name, 'name': f'{name} {label}', 'filters': [{'column': 'state', 'op': 'is', 'label': label}]}
+                    self.assertEqual(ann.post('/api/workspace/types/views', view)[0], 200)
+                    shown = next(v for v in bob.get(f'/api/workspace/types/{name}/views')[1]['views'] if v['name'] == view['name'])
+                    self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': view['name'], 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+                    with self.subTest(type=name, label=label, surface='view'):
+                        status, table = vera.post('/api/workspace/explore/table', {'query': {'type': name, 'view': view['name']}})
+                        self.assertEqual((status, table['total']), (200, expected))
+
     def test_public_bundle_keeps_its_existing_case_insensitive_filter(self):
         from ontology_poc_generator.ontology_questions import run_query
         rows = [{'id': 'R1', 'state': 'A'}, {'id': 'R2', 'state': 'a'}]
