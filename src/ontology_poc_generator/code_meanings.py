@@ -206,6 +206,13 @@ def shown(meanings: dict | None, field: str, value) -> str:
     return f'{value} = {label}' if label else f'{value}{unconfirmed()}'
 
 
+def code_spelling(value) -> str | None:
+    """A confirmed workspace code as its filters match it: its exact spelling, trimmed, None for a blank. 1 and 1.0, A and a are different codes: a code
+    column, unlike a key, refuses no two spellings of one number, and the meanings and value counts are kept by the spelling."""
+    text = None if value is None else str(value).strip()
+    return text or None
+
+
 def codes_for_label(meanings: dict | None, field: str, value) -> list:
     """The codes a question's value stands for: itself when it is a code, else every code confirmed to mean it ("已交付"
     may be 0 and 1 both); the value as given when nothing matches."""

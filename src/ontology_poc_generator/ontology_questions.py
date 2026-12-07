@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 import json
 import re
 
-from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, key_matcher, linked, normalize_proposal, normalize_value, resolve, workspace_key
+from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, key_matcher, linked, normalize_proposal, normalize_value, resolve
 from ontology_poc_generator.repeated_keys import data_error_uses
 from ontology_poc_generator.agent_harness import ask_model
-from ontology_poc_generator.code_meanings import codes_for_label, exclusion_text, shown, shown_codes
+from ontology_poc_generator.code_meanings import code_spelling, codes_for_label, exclusion_text, shown, shown_codes
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.derived_measures import compute as compute_derived, formula_text, parse_derived, plain_reason, preview as derived_preview, to_number
 from ontology_poc_generator.ontology_card import evidence as card_evidence, is_period_to_date, measure_fields, refusal as card_refusal
@@ -372,14 +372,13 @@ def _matcher(types: dict, bundle: dict, graph: dict):
     key_value = key_matcher(bundle)
     meanings_by_type = bundle.get('meanings_by_type', {})   # the meanings each type confirmed, when types share a table
     meanings = bundle.get('meanings') or {}
-    code_value = workspace_key()   # a confirmed workspace code: matched as a key is, so codes differing only in case stay apart
 
     def has(inst, cond):
         if 'range' in cond:
             return in_range(inst, cond)
         code = meanings_by_type.get(inst[0], meanings).get(cond['field'], {})
-        # a key as the graph matched it; a code this type confirmed in the workspace as a key is; other values as before
-        normalize = key_value if (inst[0], cond['field']) in identity else code_value if code.get('exact_codes') else normalize_value
+        # a key as the graph matched it; a code this type confirmed in the workspace by its spelling; other values as before
+        normalize = key_value if (inst[0], cond['field']) in identity else code_spelling if code.get('exact_codes') else normalize_value
         return bool({normalize(c) for c in cond.get('codes', [cond['equals']])} & {normalize(v) for v in values(inst, cond['field'])})
     return values, has, unreadable
 

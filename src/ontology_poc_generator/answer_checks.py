@@ -51,13 +51,13 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from ontology_poc_generator.code_meanings import codes_for_label
+from ontology_poc_generator.code_meanings import code_spelling, codes_for_label
 from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.other_names import fold
 from ontology_poc_generator.named_views import query_tables, query_types
 from ontology_poc_generator.ontology_questions import RANGES, _conditions, _fields, _matcher, _resolve_field, _shape_limit, _types, clean_used
-from ontology_poc_generator.public_ontology import build_graph, normalize_proposal, normalize_value, workspace_key
+from ontology_poc_generator.public_ontology import build_graph, normalize_proposal, normalize_value
 from ontology_poc_generator.repeated_keys import rule_key
 from ontology_poc_generator.workspace_store import describes_rows
 
@@ -162,9 +162,9 @@ def column_values(bundle: dict, meanings: dict | None, ontology: dict, graph: di
     for key, t in types.items():
         own = bundle.get('meanings_by_type', {}).get(key, meanings or {})   # the meanings this type confirmed, when types share a table
         for field in set(_fields(t)) & own.keys() & (meanings or {}).keys():
-            normalize = workspace_key() if meanings[field].get('exact_codes') else normalize_value   # as ontology_questions._matcher reads a code
+            exact = meanings[field].get('exact_codes')   # a confirmed workspace code by its spelling, as ontology_questions._matcher reads it
             for inst in (i for i in graph['sources_of'] if i[0] == key):
-                got = {normalize(v) or '' for v in values(inst, field)} or {''}
+                got = {(code_spelling(v) if exact else normalize_value(v)) or '' for v in values(inst, field)} or {''}
                 if len(got) > 1:
                     mixed.add(field)
                 out.setdefault(field, set()).update(got)
@@ -178,9 +178,9 @@ def _left_in(uses: list, field: str, meaning: dict, held: set[str] | None) -> se
     given = [v for resolved, equals, kind in uses if resolved == field and kind == 'exclude' for v in (equals if isinstance(equals, list) else [equals])]
     if not given or held is None:
         return None
-    normalize = workspace_key() if meaning.get('exact_codes') else normalize_value   # as column_values read `held`
-    left_out = {normalize(c) for v in given for c in codes_for_label({field: meaning}, field, str(v))}
-    said = {normalize(c): label for c, label in meaning['labels'].items() if label}
+    form = lambda c: code_spelling(c) if meaning.get('exact_codes') else normalize_value(c)   # as column_values read `held`
+    left_out = {form(c) for v in given for c in codes_for_label({field: meaning}, field, str(v))}
+    said = {form(c): label for c, label in meaning['labels'].items() if label}
     through = held - left_out
     return {said[v] for v in through} if through and through <= set(said) else None
 
