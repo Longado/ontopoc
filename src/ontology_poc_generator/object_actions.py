@@ -482,10 +482,8 @@ def action_detail(conn, name: str, user: dict | None) -> dict:
     row = _action_row(conn, name, user)
     expire_old(conn)
     records = [record_view(conn, r, user) for r in _records(conn, 'action_id = ?', (row['element_id'],), limit=50)]
-    from ontology_poc_generator.notices import lines, recipients_of
-    told = recipients_of(conn, row['element_id'])
-    return {**_line(conn, row, user), 'records': [r for r in records if r], 'log': log_entries(conn, [row['element_id']], user),
-            'notify': {'recipients': told, 'lines': lines(conn, told, _content(row)['type'])}}
+    from ontology_poc_generator.notices import notify_view
+    return {**_line(conn, row, user), 'records': [r for r in records if r], 'log': log_entries(conn, [row['element_id']], user), 'notify': notify_view(conn, row, user)}
 
 
 # --- records -------------------------------------------------------------------------------------------------------------------------------------------
@@ -968,8 +966,11 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         version = done['dataset']['version']
         _write_state(conn, rec, 'approved', who, user, note, None, 'action_approved',
                      tr(f'{who} 批准了 #{rec["id"]}（{rec["submitted_by"]} 提交）：{what}；{dataset["name"]} 有了第 {version} 版', f'{who} approved #{rec["id"]} (submitted by {rec["submitted_by"]}): {what}; {dataset["name"]} now has version {version}'), version)
-        from ontology_poc_generator.notices import deliver   # notices reads this module's records
-        deliver(conn, action, rec['id'], row_now, lambda: tr(f'“{content["name"]}”：{what_text()}（{rec["submitted_by"]} 提交，{who} 批准）', f'"{content["name"]}": {what_text()} (submitted by {rec["submitted_by"]}, approved by {who})'), user)
+        from ontology_poc_generator.notices import conditions_readable, deliver, email_queued, spec_of   # notices reads this module's records
+        deliver(conn, action, rec['id'], row_now, lambda: tr(f'“{content["name"]}”：{what_text()}（{rec["submitted_by"]} 提交，{who} 批准）', f'"{content["name"]}": {what_text()} (submitted by {rec["submitted_by"]}, approved by {who})'), user,
+                columns=_named_columns(content, t, row_now if op != 'delete' else found))
+        # how many e-mails went to the sender, told to an approver who may read the notice's conditions (the number says whether they held)
+        queued = email_queued(conn, rec['id']) if conditions_readable(conn, english, spec_of(conn, action['element_id'])['conditions'], user) else None
         conn.execute('COMMIT')
     except TypeRefused:   # the record was decided by someone else in between
         conn.execute('ROLLBACK')
@@ -982,8 +983,11 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     except BaseException:
         conn.execute('ROLLBACK')
         raise
+    from ontology_poc_generator import notice_email
+    if queued:   # sent by the service's sender, never from this request or under its lock: the approval does not wait on a mail server
+        notice_email.wake(conn)
     problem = recheck_after_write(conn, dataset['name'], who or tr('未署名', 'unsigned'))   # as after an upload, once the version stands
-    return {'state': 'approved', 'version': version, 'dataset': dataset['name'], 'recheck_error': problem}
+    return {'state': 'approved', 'version': version, 'dataset': dataset['name'], 'recheck_error': problem, 'email_queued': queued}
 
 
 def _undone_by(conn, record_id: int) -> int | None:

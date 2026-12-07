@@ -36,3 +36,33 @@ test("the build row shows the running build and says when the files changed afte
 test("backup advice names the two files", () => {
   assert.deepEqual(BACKUP_FILES.map((f) => f.file), ["workspace.sqlite", "sources.key"]);
 });
+
+import { smtpForm, smtpPayload, smtpProblem, smtpStatus } from "./settingsModel.js";
+
+test("the e-mail form starts from what is stored, with the password always blank", () => {
+  assert.deepEqual(smtpForm(null), { host: "", port: "587", from_address: "", tls: "starttls", username: "", password: "", clear_password: false });
+  const f = smtpForm({ configured: true, host: "mail.example.test", port: 465, from_address: "notices@example.test", tls: "ssl", username: "bot", has_password: true });
+  assert.equal(f.port, "465");
+  assert.equal(f.password, "");
+});
+
+test("a blank password keeps the stored one; removing it sends clear_password and no password", () => {
+  const f = { host: " mail.example.test ", port: "587", from_address: "notices@example.test", tls: "starttls", username: "bot", password: "", clear_password: false };
+  assert.deepEqual(smtpPayload(f), { host: "mail.example.test", port: 587, from_address: "notices@example.test", tls: "starttls", username: "bot" });
+  assert.equal(smtpPayload({ ...f, password: "s3cret" }).password, "s3cret");
+  assert.deepEqual(smtpPayload({ ...f, password: "s3cret", clear_password: true }), { host: "mail.example.test", port: 587, from_address: "notices@example.test", tls: "starttls", username: "bot", clear_password: true });
+});
+
+test("the e-mail form says what is missing, and the status says off or where mail goes out from", () => {
+  const f = smtpForm(null);
+  assert.ok(smtpProblem(f));
+  assert.ok(smtpProblem({ ...f, host: "mail.example.test", port: "0", from_address: "a@b" }));
+  assert.ok(smtpProblem({ ...f, host: "mail.example.test", from_address: "nobody" }));
+  assert.equal(smtpProblem({ ...f, host: "mail.example.test", from_address: "notices@example.test" }), "");
+  assert.equal(smtpStatus(null).state, "warn");
+  assert.equal(smtpStatus({ configured: false }).state, "warn");
+  const on = smtpStatus({ configured: true, host: "mail.example.test", port: 587, from_address: "notices@example.test", tls: "starttls", has_password: true });
+  assert.equal(on.state, "ok");
+  assert.match(on.text, /mail\.example\.test:587/);
+  assert.match(on.text, /已保存密码/);
+});
