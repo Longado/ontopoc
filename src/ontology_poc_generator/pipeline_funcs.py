@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from functools import lru_cache
+import json
 import math
 import re
 
@@ -198,12 +199,35 @@ def extract_part(value, separator, part):
     return pieces[part - 1] if 1 <= part <= len(pieces) else None
 
 
+def split_cell(value, separator, trim=False, drop_empty=False) -> tuple[list, int]:
+    """(the values one cell gives, the empty parts dropped) for a text split on a separator taken exactly as written (str.split, never a pattern). An empty cell (no
+    value, or only spaces) gives itself, untouched: one row. Otherwise each part, trimmed when asked; with drop_empty the empty parts go, and a cell left with no part
+    gives one empty value, so a row is never lost (pipeline_ops._split_rows counts each of these)."""
+    if value is None:
+        return [None], 0
+    text = number_text(value) if isinstance(value, (int, float)) else str(value)
+    if not text.strip() or not separator:
+        return [text], 0
+    parts = text.split(separator)
+    if trim:
+        parts = [p.strip() for p in parts]
+    if not drop_empty:
+        return parts, 0
+    kept = [p for p in parts if p != '']
+    return kept or [None], len(parts) - len(kept)
+
+
+def _split_json(value, separator, trim, drop_empty) -> str:
+    """split_cell's values as a JSON array, for json_each to make one row of each."""
+    return json.dumps(split_cell(value, separator, bool(trim), bool(drop_empty))[0], ensure_ascii=False)
+
+
 def register(conn) -> None:
     """Make the functions known to this connection (a read-only one included: they change nothing)."""
     for name, args, fn in (('pl_bool', 1, to_bool), ('pl_text', 1, number_text), ('pl_to_decimal', 2, to_decimal), ('pl_to_integer', 2, to_integer),
                            ('pl_to_boolean', 1, to_bool), ('pl_to_date', 2, to_date), ('pl_to_datetime', 2, to_datetime),
                            ('pl_trim', 1, lambda v: None if v is None else str(v).strip()), ('pl_ws', 1, _clean_whitespace),
                            ('pl_upper', 1, lambda v: None if v is None else str(v).upper()), ('pl_lower', 1, lambda v: None if v is None else str(v).lower()),
-                           ('pl_replace', 3, _replace), ('pl_part', 3, extract_part)):
+                           ('pl_replace', 3, _replace), ('pl_part', 3, extract_part), ('pl_split', 4, _split_json)):
         conn.create_function(name, args, fn, deterministic=True)
     conn.create_aggregate('pl_pct', 2, Percentile)

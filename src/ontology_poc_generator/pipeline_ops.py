@@ -20,7 +20,7 @@ import difflib
 import re
 
 from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, EXPR_TYPE, NUMBER_TYPES, TYPE_WORD, WordMap, compile_expression, error_condition
-from ontology_poc_generator.pipeline_funcs import format_regex
+from ontology_poc_generator.pipeline_funcs import format_regex, split_cell
 from ontology_poc_generator.lang import tr
 
 MAX_OPERATORS = 30
@@ -42,7 +42,8 @@ _CATALOG = [   # what the operator picker lists: id, name, category, what it doe
     ('aggregate', ('分组统计', 'Group and calculate'), ('汇总', 'Summarize'), ('按几列分组，求和、计数、平均、中位数等，空值不计入', 'Group by some columns and take sums, counts, averages, medians and so on; empty values are not counted')),
     ('dedupe', ('排重', 'Remove duplicates'), ('清洗', 'Clean'), ('按主键去重，保留第一条或最后一条（要指定排序的列）', 'Remove duplicates by key, keeping the first or last row (name the column to order by)')),
     ('label', ('打标签', 'Add labels'), ('常用', 'Common'), ('把代码换成含义（读已确认的含义，或自己写对照表）', 'Replace codes with meanings (read the confirmed meanings, or write your own mapping)')),
-    ('extract', ('拆分取段', 'Extract part'), ('文本', 'Text'), ('按原样的分隔符把文本拆开，取其中一段放进新列；没有分隔符的行留空，并数出来', 'Split text on a separator taken literally and put one part into a new column; rows without the separator are left empty and counted'))]
+    ('extract', ('拆分取段', 'Extract part'), ('文本', 'Text'), ('按原样的分隔符把文本拆开，取其中一段放进新列；没有分隔符的行留空，并数出来', 'Split text on a separator taken literally and put one part into a new column; rows without the separator are left empty and counted')),
+    ('split_rows', ('拆成多行', 'Split into rows'), ('文本', 'Text'), ('一格里有几个值时，按原样的分隔符拆开，每个值一行，别的列照抄；多出的行数和拆开的格数都数出来', 'Split a cell that holds several values on a separator taken literally, one row per value, the other columns copied; the rows added and the cells split are counted'))]
 
 
 class _Catalog:
@@ -733,7 +734,68 @@ def _extract(op, src, columns, ctx, label):
     return {'columns': [*columns, new], 'select': f'SELECT {", ".join(selects)} FROM {src}', 'params': [separator, at], 'measure': measure}
 
 
-OPERATORS = {'filter': _filter, 'fill_null': _fill_null, 'text_clean': _text_clean, 'cast': _cast, 'calc': _calc, 'aggregate': _aggregate, 'dedupe': _dedupe, 'label': _label, 'extract': _extract}
+# --- split_rows ---------------------------------------------------------------------------------------------------------------------------------------
+
+SPLIT_SIDE = '__split_'   # the hidden column a split_rows adds, `__split_<the table it reads>`: the row each new row came from
+
+
+def _split_rows(op, src, columns, ctx, label):
+    """{column, separator, trim?, drop_empty?}: one row per value of a text cell that holds several ("a、b、c"), split on the separator taken exactly as written (never a
+    pattern, as replace and extract). The other columns are copied onto each row. An empty cell gives one row, untouched; with drop_empty the empty parts go, and a cell
+    left with none gives one empty row: no row is lost. The report says the rows in and out and the rows added, the cells split (0 when the separator never occurs), the
+    empty cells and the parts dropped.
+
+    The copies are marked as a join marks them: a hidden column holds the row each new row came from, and every other column names it in `fan` and `rep`, so a later sum
+    says what it counted twice and an output says which columns hold a copied value. The split column is not a copy (each value is its own) and keeps the marks of its
+    source (carry), says where it came from (`split`) and has no `origin`: the confirmed meanings of the whole cell do not pass to one value of it."""
+    col = _col(columns, op.get('column'), label)
+    if col['type'] != 'text':
+        raise OpError(tr(f'{label}：「{col["name"]}」是{TYPE_WORD[EXPR_TYPE[col["type"]]]}列，拆成多行只用在文本列上', f'{label}: "{col["name"]}" is a {TYPE_WORD[EXPR_TYPE[col["type"]]]} column, and splitting into rows only works on text columns'))
+    if op.get('regex'):
+        raise OpError(tr(f'{label}：分隔符只按原样的文字找，不支持正则', f'{label}: the separator is found exactly as written and regular expressions are not supported'))
+    separator = op.get('separator')
+    if not isinstance(separator, str) or not 1 <= len(separator) <= MAX_SEPARATOR:
+        raise OpError(tr(f'{label}：分隔符要写 1 到 {MAX_SEPARATOR} 个字，按原样的文字拆', f'{label}: the separator must be 1 to {MAX_SEPARATOR} characters, taken exactly as written'))
+    for flag in ('trim', 'drop_empty'):
+        if not isinstance(op.get(flag, False), bool):
+            raise OpError(tr(f'{label}：{flag} 要写 true 或 false', f'{label}: {flag} must be true or false'))
+    trim, drop = op.get('trim', False), op.get('drop_empty', False)
+    side = f'{SPLIT_SIDE}{src}'
+    split = {'name': col['name'], 'type': 'text', 'badge': 'replaced', **carry(col), **({'fan': col['fan']} if col.get('fan') else {}),
+             'split': {'column': col['name'], 'origin': col.get('origin'), 'separator': separator}}
+    out_columns = [split if c is col else c if c.get('hidden') else {**c, 'fan': [*c.get('fan', []), side], 'rep': [*c.get('rep', []), side]} for c in columns] + \
+                  [{'name': side, 'type': 'integer', 'hidden': True}]
+    selects = [f'j.value AS {_q(c["name"])}' if c is col else f's.{_q(c["name"])}' for c in columns] + [f's.rowid AS {_q(side)}']
+    params = [separator, int(trim), int(drop)]
+
+    def measure(conn, src, out):
+        rows_in, rows_out = _count(conn, src), _count(conn, out)
+        cells = with_separator = empty = dropped = emptied = 0
+        for (value,) in conn.execute(f'SELECT {_q(col["name"])} FROM {src}'):
+            if value is None or not str(value).strip():
+                empty += 1
+                continue
+            with_separator += separator in str(value)
+            parts, gone = split_cell(value, separator, trim, drop)
+            cells += len(parts) > 1
+            dropped += gone
+            emptied += parts == [None]
+        added = rows_out - rows_in
+        text = tr(f'{rows_in} 行进，{rows_out} 行出（+{added}）；{cells} 个单元格被拆开（按“{separator}”）', f'{rows_in} rows in, {rows_out} out (+{added}); {cells} cells split on "{separator}"')
+        if not with_separator:
+            text += tr(f'：没有一个单元格有“{separator}”', f': no cell holds "{separator}"')
+        if empty:
+            text += tr(f'；{empty} 个空单元格各留一行', f'; {empty} empty cells kept as one row each')
+        if dropped:
+            text += tr(f'；去掉 {dropped} 个空段', f'; {dropped} empty parts dropped') + (tr(f'，其中 {emptied} 个单元格只剩空段，各留一行空值', f', and {emptied} cells held only empty parts and were kept as one empty row each') if emptied else '')
+        return {'rows_added': added, 'cells_split': cells, 'with_separator': with_separator, 'empty_cells': empty, 'parts_dropped': dropped, 'emptied_cells': emptied,
+                'affected': cells, 'text': text}
+    return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src} AS s, json_each(pl_split(s.{_q(col["name"])}, ?, ?, ?)) AS j ORDER BY s.rowid, j.key',
+            'params': params, 'measure': measure}
+
+
+OPERATORS = {'filter': _filter, 'fill_null': _fill_null, 'text_clean': _text_clean, 'cast': _cast, 'calc': _calc, 'aggregate': _aggregate, 'dedupe': _dedupe, 'label': _label, 'extract': _extract,
+             'split_rows': _split_rows}
 
 
 def compile_op(op, src: str, columns: list[dict], ctx: dict, label: str) -> dict:

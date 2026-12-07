@@ -21,7 +21,7 @@ from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, visibl
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.lang import english, tr
 
-PARSE_VERSION, PLAN_VERSION, EXPLAIN_VERSION = 'pipeline_condition_parser.v1', 'pipeline_planner.v1', 'pipeline_explainer.v1'
+PARSE_VERSION, PLAN_VERSION, EXPLAIN_VERSION = 'pipeline_condition_parser.v1', 'pipeline_planner.v2', 'pipeline_explainer.v1'   # planner v2: split_rows
 FEW_VALUES = 12   # a column with at most this many different values is shown to the model with each value and its rows
 LONGEST_VALUE = 40   # ... and only when none of those values is longer than this many characters: a column with a longer one goes by name and type only
 MAX_DRAFT_STEPS = 6
@@ -50,7 +50,7 @@ PLAN_SYSTEM_PROMPT = f"""你在帮人把一句话写成数据管道里的几个�
 {COLUMNS_NOTE}
 
 只输出 JSON：{{"basis": "一句话说你怎么理解的", "steps": [{{"summary": "这一步做什么，一句话", "step": 步骤}}]}}，最多 {MAX_DRAFT_STEPS} 步。步骤只有三种：
-- 转换：{{"type": "transform", "from": 来源, "operators": [操作…]}}；操作有 filter（{{"op": "filter", "where": 条件}}）、calc（{{"op": "calc", "name": 新列名, "expression": 表达式}}）、aggregate（{{"op": "aggregate", "group_by": [列…], "aggregations": [{{"fn": "{'|'.join(AGGREGATIONS)}", "column": 列, "as": 名字}}]}}）、cast（{{"op": "cast", "column": 列, "to": "{'|'.join(CAST_TYPES)}"}}）、dedupe、fill_null、text_clean。
+- 转换：{{"type": "transform", "from": 来源, "operators": [操作…]}}；操作有 filter（{{"op": "filter", "where": 条件}}）、calc（{{"op": "calc", "name": 新列名, "expression": 表达式}}）、aggregate（{{"op": "aggregate", "group_by": [列…], "aggregations": [{{"fn": "{'|'.join(AGGREGATIONS)}", "column": 列, "as": 名字}}]}}）、cast（{{"op": "cast", "column": 列, "to": "{'|'.join(CAST_TYPES)}"}}）、split_rows（一格里写了几个值，例如“a、b、c”，拆成每个值一行，别的列照抄：{{"op": "split_rows", "column": 文本列, "separator": 分隔符，按原样的文字, "trim": true, "drop_empty": true}}）、dedupe、fill_null、text_clean。
 - 关联：{{"type": "join", "left": 来源, "right": 来源, "how": "inner|left|anti|semi", "on": [{{"left": 列, "right": 列}}]}}。
 - AI 判断：{{"type": "llm", "from": 来源, "name": 新列名, "template": "classify", "column": 要分类的列, "categories": [类别…，最后一个是 其他]}}。
 来源写选中节点的 id，或写 "$1"、"$2" 指你自己写的第 1、2 步。{CONDITION_FORMAT}
