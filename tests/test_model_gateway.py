@@ -230,5 +230,25 @@ class ProviderTest(unittest.TestCase):
                          ["openrouter", "deepseek", "deepseek", None])
 
 
+class ReasoningByModelTest(unittest.TestCase):
+    """Measured on OpenRouter: deepseek/deepseek-v4.1-flash does not honour reasoning.max_tokens (a cap of 1000 used 1846, a cap of 3000 used all 16000);
+    effort "low" cut the thinking by about 40% and enabled false to none. The default thinking setting is chosen by provider and model."""
+
+    def test_the_thinking_setting_follows_the_provider_and_the_model(self) -> None:
+        from ontology_poc_generator.model_gateway import reasoning_for
+        self.assertEqual(reasoning_for("openrouter", "deepseek/deepseek-v4.1-flash"), {"effort": "low"})
+        self.assertEqual(reasoning_for("openrouter", "DeepSeek/deepseek-chat"), {"effort": "low"})
+        self.assertEqual(reasoning_for("openrouter", "anthropic/claude-sonnet-5.5"), {"max_tokens": 3000})
+        self.assertIsNone(reasoning_for("deepseek", "deepseek-flash"))   # DeepSeek's own API takes no thinking control
+        self.assertIsNone(reasoning_for(None, "deepseek/deepseek-v4.1-flash"))
+        self.assertIsNot(reasoning_for("openrouter", "x/y"), reasoning_for("openrouter", "x/y"))   # a copy: a caller may change its own
+
+    def test_a_gateway_says_its_own_default(self) -> None:
+        at = lambda base, model: OpenAICompatibleGateway(api_base=base, api_key="k", model=model).default_reasoning
+        self.assertEqual(at("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash"), {"effort": "low"})
+        self.assertEqual(at("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5.5"), {"max_tokens": 3000})
+        self.assertIsNone(at("https://api.deepseek.com", "deepseek-flash"))
+
+
 if __name__ == "__main__":
     unittest.main()

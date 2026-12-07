@@ -480,6 +480,70 @@ class DeepSeekDirectTests(Case):
         self.assertEqual(body['drafted'][0]['drafted']['settings'], {'max_tokens': 8192})
 
 
+# --- the thinking setting per model (measured: deepseek on OpenRouter ignores reasoning.max_tokens; effort low and enabled false work) -----------------
+
+class ReasoningByModelTests(Case):
+    def begin_at(self, model: str, *bodies) -> list:
+        from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
+        from tests.test_model_gateway import FakeResponse
+        sent = []
+
+        def opener(request, timeout):
+            sent.append(json.loads(request.data.decode('utf-8')))
+            return FakeResponse(bodies[len(sent) - 1])
+
+        gateway = OpenAICompatibleGateway(api_base=OPENROUTER, api_key=KEY, model=model, opener=opener, temperature=0)
+        with mock.patch('tests.test_rule_items.NoModel', lambda: gateway):
+            DosingCase.start(self)
+        return sent
+
+    def test_a_deepseek_model_on_openrouter_is_asked_for_low_effort_and_the_item_says_so(self):
+        sent = self.begin_at('deepseek/deepseek-v4.1-flash', written('R1.1'))
+        body = self.draft('R1.1')
+        self.assertEqual((sent[0]['max_tokens'], sent[0]['reasoning']), (16000, {'effort': 'low'}))
+        self.assertEqual(body['drafted'][0]['drafted']['settings'], {'max_tokens': 16000, 'reasoning': {'effort': 'low'}})
+
+    def test_another_model_on_openrouter_gets_the_token_cap(self):
+        sent = self.begin_at('anthropic/claude-sonnet-5.5', written('R1.1'))
+        self.draft('R1.1')
+        self.assertEqual(sent[0]['reasoning'], {'max_tokens': 3000})
+
+
+class ScorerReasoningFlagTests(unittest.TestCase):
+    def test_the_flag_reads_off_low_and_a_cap(self):
+        module = scorer()
+        self.assertEqual([module.reasoning_flag(v) for v in ('off', 'low', 'cap:1000')], [{'enabled': False}, {'effort': 'low'}, {'max_tokens': 1000}])
+        for bad in ('high', 'cap:', 'cap:0', 'cap:x', ''):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                module.reasoning_flag(bad)
+
+    def test_the_flag_overrides_the_table_for_the_run_and_the_report_says_so(self):
+        import tempfile
+        module = scorer()
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            report = module.score(module.Recorded(RECORDED), out, reasoning={'enabled': False})
+            first = (out / 'report.md').read_text(encoding='utf-8').splitlines()[0]
+            replies = [json.loads(line) for line in (out / 'replies.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(report['settings'], {'max_tokens': 8192, 'reasoning': {'enabled': False}})
+        self.assertEqual(report['reasoning_override'], {'enabled': False})
+        self.assertIn('"reasoning": {"enabled": false}', first)
+        self.assertIn('reasoning override', first)
+        self.assertEqual({json.dumps(r['sent'], sort_keys=True) for r in replies}, {json.dumps({'max_tokens': 8192, 'reasoning': {'enabled': False}}, sort_keys=True)})
+
+    def test_main_passes_the_flag_and_refuses_a_bad_one(self):
+        module = scorer()
+        seen = []
+        fake = lambda gateway, out=None, reasoning=None: seen.append(reasoning) or {
+            'model': 'recorded', 'prompt_version': 'v', 'calls': 0, 'totals': {k: 0 for k in ('matched', 'expected', 'extra', 'missing', 'refused', 'dropped')}}
+        with mock.patch.object(module, 'score', fake):
+            self.assertEqual(module.main(['--recorded', str(RECORDED), '--reasoning', 'cap:1000']), 0)
+            self.assertEqual(module.main(['--recorded', str(RECORDED)]), 0)
+            with self.assertRaises(SystemExit), mock.patch('sys.stderr'):
+                module.main(['--recorded', str(RECORDED), '--reasoning', 'high'])
+        self.assertEqual(seen, [{'max_tokens': 1000}, None])
+
+
 if __name__ == '__main__':
     unittest.main()
 
