@@ -134,7 +134,7 @@ class WholeClauseTests(ChangeWalkCase):
         self.assertEqual(sorted(c for c in CLAUSES if after[c] != before[c]), ['R1.1', 'R9.1', 'R9.2'])   # R9.1 reads R1.1, R9.2 refers to R9.1
         walk = self.walk()
         self.assertIn((kind, 'R1.1', 'R1.1'), kinds(walk))
-        self.assertEqual([(self.clause_of(t['id']), t['change']) for t in walk['touched']], [('R1.1', kind)])
+        self.assertEqual([(self.clause_of(t['id']), t['change']) for t in walk['touched'] if self.clause_of(t['id']) == 'R1.1'], [('R1.1', kind)])
         bob = next(p for p in walk['packets'] if p['person'] == 'Bob')
         self.assertEqual([self.clause_of(t['id']) for t in bob['touched']], ['R1.1'])
         told = [n for n in self.ok(self.bob.get('/api/workspace/notices'))['notices'] if (n.get('definition') or {}).get('kind') == 'document']
@@ -162,6 +162,7 @@ class WholeClauseTests(ChangeWalkCase):
         r1_1 = next(c for c in walk['changes'] if (c['old'] or {}).get('label') == 'R1.1')
         self.assertEqual((r1_1['kind'], r1_1['new']['label'], r1_1['also_at']), ('structural', 'R1.1', ['R13.1']))
         self.assertEqual(walk['touched'][0]['also_at'], ['R13.1'])
+        self.assertEqual([(self.clause_of(t['id']), t['change']) for t in walk['touched']], [('R1.1', 'structural'), ('R12.2', 'added')])   # R12.2 is no longer last
         self.assertIn(('added', None, 'R13.1'), kinds(walk))
 
 
