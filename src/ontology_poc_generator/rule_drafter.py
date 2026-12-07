@@ -39,8 +39,10 @@ from ontology_poc_generator.workspace_store import current_dataset, dataset_reco
 AGENT = 'rule_drafter'
 PROMPT_VERSION = 'rule_drafter.v1'
 MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action)
-CLAUSES_PER_CALL = 10
+CLAUSES_PER_CALL = 10   # at most; the clauses of one action are spread evenly over the calls they need, so no reply is larger than it must be
 MODEL_SECONDS = 180
+MAX_OUTPUT_TOKENS = 8192   # each call's limit on the reply's length: the most the DeepSeek chat models allow. Without one the provider's own default cuts
+                           # a reply off; a reply cut off keeps its complete items and names the clauses it did not reach (not_returned)
 MAX_TERMS = 500   # vocabulary terms sent in one call
 ITEM_FIELDS = ('clause', 'quote', 'kind', 'start', 'when', 'then', 'links', 'no_form')
 IGNORED_FIELDS = ('basis',)   # a model's note on why: not kept, not shown
@@ -367,11 +369,43 @@ class _Action:
 
 # --- the action ------------------------------------------------------------------------------------------------------------------------------------------
 
+def _spread(clauses: list) -> list[list]:
+    """The clauses in as few calls as CLAUSES_PER_CALL allows, spread evenly: 27 clauses go as 9, 9 and 9, not 10, 10 and 7."""
+    calls = max(1, -(-len(clauses) // CLAUSES_PER_CALL))
+    size, more = divmod(len(clauses), calls)
+    out, at = [], 0
+    for n in range(calls):
+        end = at + size + (1 if n < more else 0)
+        out.append(clauses[at:end])
+        at = end
+    return out
+
+
+_ITEMS_OPEN = re.compile(r'\s*\{\s*"items"\s*:\s*\[')
+
+
+def _items_before_cut(text: str | None) -> list | None:
+    """The complete items of a reply cut off at the output limit ({"items": [{...}, {...}, {"clau): those before the cut, in order. None when the reply
+    did not even open its list of items."""
+    opened = _ITEMS_OPEN.match(text or '')
+    if not opened:
+        return None
+    decoder, at, items = json.JSONDecoder(), opened.end(), []
+    while True:
+        while at < len(text) and text[at] in ' \t\r\n,':
+            at += 1
+        try:
+            item, at = decoder.raw_decode(text, at)
+        except ValueError:
+            return items
+        items.append(item)
+
+
 def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock=None) -> dict:
     """POST /api/workspace/rule-items/draft {document, clause | clauses, vocabulary?, states?}: the clauses drafted by the model, at most MAX_CALLS calls; each
     item checked and kept as a draft in `who`'s name. Returns what each item came to: drafted (the items as a person reads them), covered, dropped, refused,
-    questions; failed (calls that brought nothing back) and empty (clauses the model wrote nothing for). The model is asked without `lock`; what it handed back
-    is checked and written under it."""
+    questions; failed (calls that brought nothing back), empty (clauses the model wrote nothing for) and not_returned (clauses a reply cut off at the output
+    limit did not reach). The model is asked without `lock`; what it handed back is checked and written under it."""
     if not rule_items._builder(user):
         _refuse('用 AI 起草规则条目要搭建者', 'Drafting rule items needs a builder', 403)
     if not isinstance(payload, dict):
@@ -383,7 +417,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         _refuse('写 clause（一个条款）或 clauses（一组），只写一个', 'Give clause (one) or clauses (a list), not both')
     doc = _document(conn, user, payload.get('document'))
     clauses = _clauses(conn, doc['element_id'], payload.get('clause', payload.get('clauses')))
-    batches = [clauses[i:i + CLAUSES_PER_CALL] for i in range(0, len(clauses), CLAUSES_PER_CALL)]
+    batches = _spread(clauses)
     if len(batches) > MAX_CALLS:
         _refuse(f'一次最多 {MAX_CALLS * CLAUSES_PER_CALL} 个条款（最多调用模型 {MAX_CALLS} 次，每次 {CLAUSES_PER_CALL} 个）：分几次起草',
                 f'At most {MAX_CALLS * CLAUSES_PER_CALL} clauses in one action (at most {MAX_CALLS} model calls of {CLAUSES_PER_CALL} clauses): draft them in parts')
@@ -409,21 +443,25 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('没有问：模型账户余额不足', 'Not asked: the model account is empty')})
             continue
         calls.spend()
-        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, {**base, 'clauses': [{'id': c['label'], 'text': c['text']} for c in batch]}, MODEL_SECONDS)
+        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, {**base, 'clauses': [{'id': c['label'], 'text': c['text']} for c in batch]},
+                              MODEL_SECONDS, MAX_OUTPUT_TOKENS)
         model = judgement.model or model
         reply = judgement.reply
+        cut = _items_before_cut(judgement.content) if judgement.failure == 'not_json' and judgement.finish_reason == 'length' else None
         if judgement.failure == 'request':
             failed.append({'clauses': [c['label'] for c in batch], 'reason': model_failure_text(judgement.message), 'stop': judgement.account_empty})
+        elif cut is not None:
+            replies.append((batch, cut, judgement.model, True))
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('items'), list):
             failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')})
         else:
-            replies.append((batch, reply['items'], judgement.model))
+            replies.append((batch, reply['items'], judgement.model, False))
     if not replies:
         raise DraftRefused(failed[0]['reason'] if failed else tr('没有起草任何条款', 'No clause was drafted'), 502)
     with lock or nullcontext():
         action = _Action(conn, user, who, element_row(conn, doc['element_id']), vocabulary_name, states_ref, model)
-        empty = []
-        for batch, items, served in replies:
+        empty, not_returned = [], []
+        for batch, items, served, was_cut in replies:
             action.mark['model'] = served
             by_label = {c['label']: c for c in batch}
             wrote = set()
@@ -436,8 +474,9 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                 if not (isinstance(given, dict) and isinstance(given.get('clause'), str) and given['clause'] in by_label):
                     named = given.get('clause') if isinstance(given, dict) else None
                     action.refused(named if isinstance(named, str) and _LABEL.fullmatch(named) else '?', tr('这一项没有写明问到的条款', 'This item does not name a clause that was asked about'))
-            empty += [c['label'] for c in batch if c['label'] not in wrote]
+            (not_returned if was_cut else empty).extend(c['label'] for c in batch if c['label'] not in wrote)   # cut off: not "nothing to write"
     out = action.out
     return {'document': doc['element_id'], 'model': model, 'prompt_version': PROMPT_VERSION, 'calls': calls.made, 'max_calls': MAX_CALLS,
             'drafted': [{k: v for k, v in d.items() if k != 'clause_asked'} for d in out['drafted']], 'covered': out['covered'], 'dropped': out['dropped'],
-            'refused': out['refused'], 'questions': out['questions'], 'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'empty': empty}
+            'refused': out['refused'], 'questions': out['questions'], 'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'empty': empty,
+            'not_returned': not_returned}

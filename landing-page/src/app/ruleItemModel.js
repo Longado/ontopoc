@@ -40,6 +40,7 @@ export function draftSummary(result) {
     ...(r.questions ?? []).map((q) => ({ kind: "question", text: t("documents.draft.question", { clause: q.clause }), fromModel: false })),
     ...(r.failed ?? []).map((f) => ({ kind: "failed", text: t("documents.draft.failed", { clauses: (f.clauses ?? []).join(t("ask.sep")), reason: f.reason }), fromModel: false })),
     ...((r.empty ?? []).length ? [{ kind: "empty", text: t("documents.draft.empty", { clauses: r.empty.join(t("ask.sep")) }), fromModel: false }] : []),
+    ...((r.not_returned ?? []).length ? [{ kind: "not_returned", text: t("documents.draft.notReturned", { clauses: r.not_returned.join(t("ask.sep")) }), fromModel: false }] : []),
   ];
   return { head, notes };
 }

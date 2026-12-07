@@ -22,13 +22,15 @@ Replies written beforehand (no model; what the tests run):
 
     PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --recorded tests/fixtures/dosing/drafter-replies-v1.json
 
-Writes report.json, report.md and replies.jsonl (each raw model reply, with the clauses it was asked about; no key) to --out when given; prints the totals.
+Writes report.json, report.md and replies.jsonl to --out when given; prints the totals. replies.jsonl holds each raw model reply with the clauses it was
+asked about, its finish reason and token usage; for a failed call the error and the body as received (at most 20,000 characters). Never the key.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -64,9 +66,13 @@ class Recorded:
         return ModelCompletion(provider='recorded', model=self.model, content=json.dumps({'items': items}))
 
 
+KEY_VARIABLES = ('DEEPSEEK_API_KEY', 'EIP_MODEL_API_KEY', 'OPENROUTER_API_KEY')   # the ones gateway_from_env reads a key from
+
+
 class Kept:
-    """The model as the service asks it, with each raw reply kept (call number, clauses asked, model, the reply's text, or the error), for replies.jsonl. Only
-    the reply is kept: never the gateway itself, its settings or its key."""
+    """The model as the service asks it, with each raw reply kept for replies.jsonl: call number, clauses asked, model, the reply's text, finish reason and
+    token usage; for a failed call the error, and the body as received (at most 20,000 characters) with its finish reason and usage. Only the reply is
+    kept: never the gateway itself, its settings or its key (a key that comes back inside a body is blanked)."""
 
     def __init__(self, gateway):
         self._gateway, self.replies = gateway, []
@@ -85,10 +91,23 @@ class Kept:
         try:
             completion = self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
         except Exception as exc:
-            entry['error'] = str(exc)[:500]
+            entry.update(error=_blank(str(exc)[:500]), raw=_blank(getattr(exc, 'raw', None)), finish_reason=getattr(exc, 'finish_reason', None),
+                         usage=getattr(exc, 'usage', None))
             raise
-        entry.update(model=completion.model, content=completion.content)
+        entry.update(model=completion.model, content=_blank(completion.content), finish_reason=getattr(completion, 'finish_reason', None),
+                     usage=getattr(completion, 'usage', None))
         return completion
+
+
+def _blank(text):
+    """`text` with any key the run could hold replaced by [key]."""
+    if not isinstance(text, str):
+        return text
+    for name in KEY_VARIABLES:
+        key = os.environ.get(name, '').strip()
+        if len(key) >= 8:
+            text = text.replace(key, '[key]')
+    return text
 
 
 class _Person:
@@ -255,6 +274,7 @@ def score(gateway, out: Path | None = None) -> dict:
             server.server_close()
             thread.join()
     report = {'model': body['model'], 'prompt_version': body['prompt_version'], 'calls': body['calls'], 'failed': body['failed'],
+              'not_returned': body.get('not_returned', []),
               'logged_calls': [{k: c[k] for k in ('agent', 'prompt_version', 'model', 'ms', 'outcome')} for c in calls], **compare(expected, drafted, body)}
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
@@ -276,6 +296,8 @@ def _markdown(report: dict) -> str:
     lines += [f'| {c["clause"]} | {c["expected"]} | {c["drafted"]} | {c["matched"]} | {c["extra"]} | {c["missing"]} | {c["refused"]} | {c["dropped"]} |' for c in report['clauses']]
     if report['failed']:
         lines += ['', 'Calls that brought nothing back: ' + '; '.join(f'{", ".join(f["clauses"])}: {f["reason"]}' for f in report['failed'])]
+    if report.get('not_returned'):
+        lines += ['', 'Cut off at the output limit before these clauses: ' + ', '.join(report['not_returned'])]
     return '\n'.join(lines) + '\n'
 
 

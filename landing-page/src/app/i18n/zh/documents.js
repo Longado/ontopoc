@@ -80,5 +80,6 @@ export default {
   "draft.question": "{clause}：写不进任何形式，已成为一个待裁定的问题",
   "draft.failed": "{clauses}：没有起草。{reason}",
   "draft.empty": "{clauses} 没有起草出东西",
+  "draft.notReturned": "模型的回复到长度上限被截断，没有写到 {clauses}：请再起草一次",
   "draft.fromModel": "模型的原话",
 };

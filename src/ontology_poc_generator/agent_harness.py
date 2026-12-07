@@ -39,6 +39,9 @@ class Judgement:
     model: str | None
     failure: str | None    # None, 'request' or 'not_json'
     message: str = ''
+    content: str | None = None         # the reply's text when it was not JSON (a reply cut off mid-way can still be read up to the cut)
+    finish_reason: str | None = None   # why the provider stopped ("length": at the output limit), when the gateway said
+    usage: dict | None = None          # the provider's token counts, when the gateway said
 
     @property
     def account_empty(self) -> bool:
@@ -46,27 +49,31 @@ class Judgement:
         return self.failure == 'request' and 'HTTP Error 402' in self.message
 
 
-def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None) -> Judgement:
-    """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's."""
+def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None,
+              max_tokens: int | None = None) -> Judgement:
+    """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's; `max_tokens`: this call's own
+    limit on the reply's length, sent only when given."""
     label = AGENTS[agent]   # a call under a name nobody defined does not go out
     started = time.monotonic()
+    limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **({'max_tokens': max_tokens} if max_tokens else {})}
     try:
-        completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False),
-                                           **({'timeout_seconds': timeout_seconds} if timeout_seconds else {}))
+        completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
     except RecognitionError as exc:
-        judgement = Judgement(None, None, 'request', str(exc))
+        judgement = Judgement(None, None, 'request', str(exc), finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None))
     else:
+        said = {'finish_reason': getattr(completion, 'finish_reason', None), 'usage': getattr(completion, 'usage', None)}
         try:
-            judgement = Judgement(json.loads(completion.content), completion.model, None)
+            judgement = Judgement(json.loads(completion.content), completion.model, None, **said)
         except ValueError:
-            judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON')
+            judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON', content=completion.content, **said)
         if model_text.ENABLED:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
             model_text.note(judgement.reply, system_prompt, request)
     log = getattr(gateway, 'log_call', None)
     if log:
         log({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label,
              'prompt_version': prompt_version, 'model': judgement.model, 'ms': int((time.monotonic() - started) * 1000),
-             'outcome': judgement.failure or 'ok', 'error': judgement.message[:200]})
+             'outcome': judgement.failure or 'ok', 'error': judgement.message[:200],
+             **{k: v for k, v in (('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}})   # never the body itself
     return judgement
 
 

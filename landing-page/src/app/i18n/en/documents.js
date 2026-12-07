@@ -80,5 +80,6 @@ export default {
   "draft.question": "{clause}: fits no form; it is now a question to rule on",
   "draft.failed": "{clauses}: not drafted. {reason}",
   "draft.empty": "Nothing drafted for {clauses}",
+  "draft.notReturned": "The reply was cut off at the model's length limit before {clauses}: draft them again",
   "draft.fromModel": "the model's words",
 };
