@@ -384,7 +384,7 @@ class UpstreamTests(unittest.TestCase):
         self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.订单号', 'equals': '7.0'}]}, {}, bundle),
                          {'订单': [('订单号', {'7'}, 'key')]})   # the answer finds order 7 by 7.0
         self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.订单号', 'equals': 'd2'}]}, {}, {}),
-                         {'订单': [('订单号', {'D2'}, 'value')]})   # a run's draft folds its keys, as its answers do
+                         {'订单': [('订单号', {'D2'}, 'key')]})   # a run's draft folds its keys (key_matcher), as its answers do
 
     def test_the_filters_become_the_values_each_table_column_accepts(self):
         # each with how the answer reads its values ('code' by exact spelling, 'key' as the graph matched keys, 'value' folded): a run's draft folds them
