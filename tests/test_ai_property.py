@@ -564,5 +564,79 @@ class ReviewHoldsTheConfirmationTests(AiPropertyCase):
             self.assertEqual((status, counted['passed']), (200, False), counted)
             self.assertEqual(self.line(team['bob'])['state'], 'checked')
 
+
+class WhoConfirmsTheSampleTests(AiPropertyCase):
+    """The recheck of 0b22ad38 (P4h): the confirmer is none of the one who put the definition forward, anyone who changed it since it was last confirmed, and anyone
+    who labelled or reviewed a row of the sample it is confirmed with. A send-back for the review keeps the one who put it forward."""
+
+    def label(self, client, n, answer=keyword_answer):
+        status, drawn = self.act(client, 'draw', n=n, seed=2)
+        self.assertEqual(status, 200, drawn)
+        labels = [{'fields': r['fields'], 'expected': answer(r['fields']['问题描述'])} for r in drawn['rows']]
+        status, saved = self.act(client, 'label', labels=labels)
+        self.assertEqual(status, 200, saved)
+
+    def passes(self, client):
+        status, counted = self.act(client, 'review')
+        self.assertEqual((status, counted['passed']), (200, True), counted)
+
+    def refused(self, client):
+        status, body = self.confirm(client)
+        self.assertEqual(status, 403, body)
+        return body['error']
+
+    def test_p4h_the_proposer_who_labels_after_a_send_back_does_not_confirm(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base, 'carl')
+            self.confirmed(team)
+            first = self.line(team['bob'])['ai']['labels'][0]
+            self.assertEqual(self.act(team['bob'], 'label', labels=[], remove=[first['row_hash']])[0], 200)   # Bob deletes a label: sent back
+            line = self.line(team['ann'])
+            self.assertEqual((line['state'], line['proposed_by']), ('checked', 'Ann'))   # still Ann's proposal, not Bob's
+            self.label(team['ann'], 5)
+            self.passes(team['ann'])
+            self.assertIn('标注', self.refused(team['ann']))
+            self.refused(team['bob'])   # Bob changed the sample since it was confirmed
+            status, body = self.confirm(team['carl'])
+            self.assertEqual(status, 200, body)
+
+    def test_the_labeller_does_not_confirm(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base, 'carl')
+            self.create(team['ann'])
+            self.label(team['bob'], 20)
+            self.passes(team['ann'])
+            self.assertEqual(self.act(team['ann'], 'recompute')[0], 200)
+            self.assertIn('你标注或审核', self.refused(team['bob']))
+            status, body = self.confirm(team['carl'])
+            self.assertEqual(status, 200, body)
+
+    def test_the_reviewer_does_not_confirm(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base, 'carl')
+            self.create(team['ann'])
+            self.label(team['ann'], 20)
+            self.passes(team['bob'])
+            self.assertEqual(self.act(team['ann'], 'recompute')[0], 200)
+            self.assertIn('你标注或审核', self.refused(team['bob']))
+            status, body = self.confirm(team['carl'])
+            self.assertEqual(status, 200, body)
+
+    def test_the_one_who_sent_it_back_does_not_confirm_after_relabelling(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base, 'carl')
+            self.confirmed(team)
+            first = self.line(team['bob'])['ai']['labels'][0]
+            self.assertEqual(self.act(team['bob'], 'label', labels=[], remove=[first['row_hash']])[0], 200)
+            status, saved = self.act(team['bob'], 'label', labels=[{'fields': first['fields'], 'expected': first['expected']}])   # and puts the same label back
+            self.assertEqual(status, 200, saved)
+            self.passes(team['ann'])
+            self.assertEqual(self.line(team['ann'])['state'], 'checked')
+            self.assertIn('你标注或审核', self.refused(team['bob']))
+            self.refused(team['ann'])
+            status, body = self.confirm(team['carl'])
+            self.assertEqual(status, 200, body)
+
+
 if __name__ == '__main__':
     unittest.main()
