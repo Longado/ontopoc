@@ -282,6 +282,40 @@ class BackForAnotherLookTests(DerivedTestCase):
             self.assertEqual((states['objtype:order'], states['relation:order_customer']), ('checked', 'needs_look'))   # the edit stands, and the relation went back
             self.assertNotIn('交付天数', [p['column'] for p in cara.get('/api/workspace/types/order')[1]['properties']])
 
+    def test_a_notice_waits_for_another_connection_that_holds_the_write_lock_instead_of_being_dropped(self):
+        """At start the rule check tells what went back while the mail sender's first look writes on its own connection. Telling, outside any transaction,
+        takes the write lock first and waits on the busy timeout; a transaction that read first and then asked for the lock was refused at once, and the notice lost."""
+        import io
+        import sqlite3
+        import threading
+        from contextlib import redirect_stderr
+        from ontology_poc_generator.object_types import tell_safely
+        from ontology_poc_generator.workspace_store import open_workspace
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.foundation(team, types=(ORDER, CUSTOMER), relations=[])   # Ann puts forward, Bob confirms
+            conn = open_workspace(out / 'workspace.sqlite')   # as the service opens it: no implicit transactions, a busy timeout
+            try:
+                conn.execute("UPDATE element_state SET state = 'needs_look', reason = 'x' WHERE element_id = 'objtype:order'")
+                before = conn.execute("SELECT COUNT(*) FROM notice WHERE action_name = 'objtype:order'").fetchone()[0]
+                other = sqlite3.connect(str(out / 'workspace.sqlite'), isolation_level=None, check_same_thread=False)
+                other.execute('BEGIN IMMEDIATE')   # another connection holds the write lock (the sender's UPDATE), and lets it go a moment later
+                release = threading.Timer(0.3, other.execute, ('COMMIT',))
+                release.start()
+                log = io.StringIO()
+                try:
+                    with redirect_stderr(log):
+                        tell_safely(conn, ['objtype:order'])
+                finally:
+                    release.join()
+                    other.close()
+                self.assertEqual(log.getvalue(), '')
+                self.assertFalse(conn.in_transaction)
+                after = conn.execute("SELECT COUNT(*) FROM notice WHERE action_name = 'objtype:order'").fetchone()[0]
+                self.assertGreater(after, before)
+            finally:
+                conn.close()
+
 
 ORDER_COUNT = {'type': 'customer', 'english_name': 'order_count', 'name': '订单数', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count'}
 ORDER2 = {**ORDER, 'english_name': 'order2', 'name': '订单副表'}   # a second type on 订单, with its own meanings of 状态码

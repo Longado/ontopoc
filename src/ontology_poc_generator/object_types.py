@@ -1020,25 +1020,34 @@ def one_telling(conn):
 
 def tell_safely(conn, moved: list[str]) -> None:
     """Tell who can confirm what moved (notices.tell_moved), only what still needs another look now (a write rolled back took its move with it). Telling never
-    undoes or stops the move: the notices are written under a savepoint of their own, and when writing them fails they are dropped and the service's log says so."""
-    outside = not conn.in_transaction   # after the operation's own writes: the savepoint is the whole transaction
+    undoes or stops the move: the notices are written under a savepoint of their own, and when writing them fails they are dropped and the service's log says so.
+    After the operation's own writes (outside a transaction) the write lock is taken first (BEGIN IMMEDIATE waits on the busy timeout while another connection,
+    such as the mail sender's, holds it; a transaction that read first and then asks for the lock is refused at once)."""
+    outside = not conn.in_transaction
     try:
-        wanted = [e for e in dict.fromkeys(moved) if (r := element_row(conn, e)) is not None and r['state'] == 'needs_look']
-        if not wanted:
+        if not moved:
             return
-        from ontology_poc_generator.notices import tell_moved   # notices reads this module: imported here, where it is used
-        conn.execute('SAVEPOINT tell_moved')
-        try:
-            tell_moved(conn, wanted)
-        except BaseException:
-            conn.execute('ROLLBACK TO tell_moved')
+        if outside:
+            conn.execute('BEGIN IMMEDIATE')
+        wanted = [e for e in dict.fromkeys(moved) if (r := element_row(conn, e)) is not None and r['state'] == 'needs_look']
+        if wanted:
+            from ontology_poc_generator.notices import tell_moved   # notices reads this module: imported here, where it is used
+            conn.execute('SAVEPOINT tell_moved')
+            try:
+                tell_moved(conn, wanted)
+            except BaseException:
+                conn.execute('ROLLBACK TO tell_moved')
+                conn.execute('RELEASE tell_moved')
+                raise
             conn.execute('RELEASE tell_moved')
-            raise
-        conn.execute('RELEASE tell_moved')
-    except Exception as exc:
+        if outside:
+            conn.execute('COMMIT')
+    except BaseException as exc:
         if outside and conn.in_transaction:   # never leave a transaction of ours open behind the operation
             with contextlib.suppress(Exception):
                 conn.execute('ROLLBACK')
+        if not isinstance(exc, Exception):
+            raise
         print(f'notices of definitions that went back were not written: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
 
 

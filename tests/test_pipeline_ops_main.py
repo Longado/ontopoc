@@ -7,7 +7,9 @@ and the preview of every step and of every operator of each transform (in Chines
 the confirmation by the second builder. After that every row the walk left in the file but the accounts. Times and durations are blanked; the rest is kept as a
 digest beside a few fields to read.
 
-The operator list (/pipelines/options) is main's with exactly two entries added at the end, extract and then split_rows; nothing else in it changes.
+The operator list (/pipelines/options) is main's with exactly these entries added at the end, in this order: extract, split_rows, latest, split_columns,
+select_columns, json_extract, json_explode and constant. The function list keeps main's groups in main's order, each with main's functions first; the functions
+added since (ceil, floor, mod, power, trim, lpad, regexp_extract, split_index, dayofweek, quarter, date_format) come after them. Nothing else in it changes.
 
 To record it again, on a checkout of main with this file copied into its tests folder: ONTOPOC_RECORD_GOLDEN=1 PYTHONPATH=src python -m unittest tests.test_pipeline_ops_main
 (the file is then written next to that copy; copy it back here). Only when main itself changes these answers."""
@@ -30,6 +32,8 @@ TIME = re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?
 OWNER = re.compile(r'^[0-9a-f]{32}$')
 PIPELINES = '/api/workspace/pipelines'
 ENGLISH = {'headers': {'Accept-Language': 'en'}}
+ADDED_OPERATORS = ['extract', 'split_rows', 'latest', 'split_columns', 'select_columns', 'json_extract', 'json_explode', 'constant']
+ADDED_FUNCTIONS = ['ceil', 'floor', 'mod', 'power', 'trim', 'lpad', 'regexp_extract', 'split_index', 'dayofweek', 'quarter', 'date_format']
 
 SPECS = [
     ('客户合计', {'steps': [{'id': 'o', 'type': 'input', 'dataset': '订单'}, {'id': 't', 'type': 'input', 'dataset': '售后工单'},
@@ -161,9 +165,14 @@ class AgainstMain(SigningTestCase):
                 status, now = walked[f'options_{lang}']
                 then = main[f'options_{lang}'][1]
                 self.assertEqual(status, main[f'options_{lang}'][0])
-                self.assertEqual([o['op'] for o in now['operators']], [o['op'] for o in then['operators']] + ['extract', 'split_rows'])   # two operators added, at the end
-                self.assertEqual(now['operators'][:-2], then['operators'])
-                self.assertEqual({k: v for k, v in now.items() if k != 'operators'}, {k: v for k, v in then.items() if k != 'operators'})
+                self.assertEqual([o['op'] for o in now['operators']], [o['op'] for o in then['operators']] + ADDED_OPERATORS)   # operators added, at the end
+                self.assertEqual(now['operators'][:len(then['operators'])], then['operators'])
+                groups = {g['group']: g['functions'] for g in now['functions']}
+                self.assertEqual([g['group'] for g in now['functions']][:len(then['functions'])], [g['group'] for g in then['functions']])
+                for g in then['functions']:   # main's functions first in each group, as they were; the ones added since after them
+                    self.assertEqual(groups[g['group']][:len(g['functions'])], g['functions'])
+                self.assertEqual(sorted(f['name'] for fs in groups.values() for f in fs), sorted([f['name'] for g in then['functions'] for f in g['functions']] + ADDED_FUNCTIONS))
+                self.assertEqual({k: v for k, v in now.items() if k not in ('operators', 'functions')}, {k: v for k, v in then.items() if k not in ('operators', 'functions')})
 
 
 if __name__ == '__main__':
