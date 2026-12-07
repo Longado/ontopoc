@@ -154,14 +154,14 @@ The language model sees table structure, confirmed meanings and the values of co
 
 - Handle large data.
 - Run live queries against your database; it works on its own copy.
-- Act as a knowledge-graph platform or store instances.
+- Act as a knowledge-graph platform: instances stay rows in its copied datasets.
 - Export to a specific semantic layer.
 
 Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 
 ## Where it is going
 
-OntoPoc is growing into a full ontology platform: everything a team gets from a commercial ontology platform, plus its trust layer: the three properties above. That means data from files and live sources, pipelines, an ontology of types, properties and relations (many-to-many included), questions answered by an agent (multi-step included), AI drafts of rule items and test cases, agents and skills, dashboards, low-code pages, notifications, and actions that write back. Each part grows within a boundary that keeps the trust layer ([docs/PRODUCT.md](docs/PRODUCT.md) §2, in Chinese):
+OntoPoc is growing into a full ontology platform: everything a team gets from a commercial ontology platform, plus its trust layer. The trust layer has five parts: every rule tied to its source sentence and a named confirmer; conflicts, gaps and change reach computed from the model; refusal before the model on anything unconfirmed; every AI draft checked by code (citations, vocabulary, defaults counted); and rulings recorded with their owner (in full: [docs/PRODUCT.md](docs/PRODUCT.md) §1, in Chinese). The platform means data from files and connected sources (copied in, never queried live), pipelines, an ontology of types, properties and relations (many-to-many included), questions answered by an agent (multi-step included), AI drafts of rule items and test cases, agents and skills, dashboards, low-code pages, notifications, and actions that write back. Each part grows within a boundary that keeps the trust layer ([docs/PRODUCT.md](docs/PRODUCT.md) §2, in Chinese):
 
 - A new source pulls read-only; each pull is a new version, and what reads it is sent back when it changes.
 - Pipeline operators report their counts; none drops or changes rows silently. A sandboxed Python step comes only after a security review.
