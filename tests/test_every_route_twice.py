@@ -193,6 +193,8 @@ CALLS = [
     ('GET', '/api/workspace/agent/standing', None),
     ('GET', '/api/workspace/agent/standing?id=objtype:order', None),
     ('GET', '/api/workspace/agent/standing?id=objtype:secret', None),
+    ('GET', '/api/workspace/agent/standing?id={rule}', None),   # a rule item's standing carries its level (rule_levels)
+    ('GET', '/api/workspace/agent/standing?id=' + quote(hidden_rule_id(), safe=''), None),
     ('GET', '/api/workspace/agent/standing?format=csv', None),
     ('GET', '/api/workspace/agent/schema', None),
     ('GET', '/api/workspace/agent/schema?file=ontology', None),
@@ -245,7 +247,7 @@ POST_CLASSES = {
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
-    '/api/workspace/rule-items(/confirm)?': WRITES,
+    '/api/workspace/rule-items(/(confirm|choose))?': WRITES,
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
