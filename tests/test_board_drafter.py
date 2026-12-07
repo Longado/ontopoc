@@ -182,3 +182,35 @@ class BoardDrafterTests(UseLayerCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ScorerTests(unittest.TestCase):
+    """scripts/score_board_drafter.py, run with a fake model that answers each request with its own labelled components: every expected component is taken by the
+    workspace, and each is matched by its numbers. No real model is called."""
+
+    def test_the_labelled_requests_score_in_full_when_the_model_writes_them(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ontology_poc_generator import ontology_server
+        from scripts import score_board_drafter
+        cases = json.loads(score_board_drafter.FIXTURE.read_text(encoding='utf-8'))['requests']
+        self.assertEqual(len(cases), 8)
+        by_sentence = {c['sentence']: c['expected'] for c in cases}
+
+        class Labelled:
+            model = 'labelled'
+
+            def complete_json(self, *, system_prompt, user_prompt, **limits):
+                asked = json.loads(user_prompt)['asked']
+                return ModelCompletion('test', 'labelled', json.dumps({'title': '看板', 'components': by_sentence[asked]}, ensure_ascii=False))
+
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(ontology_server, 'gateway_from_env', lambda: Labelled()), mock.patch('builtins.print'):
+            self.assertEqual(score_board_drafter.main(['--out', out]), 0)
+            report = json.loads((Path(out) / 'report.json').read_text(encoding='utf-8'))
+            lines = (Path(out) / 'replies.jsonl').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(len(lines), 8)
+        self.assertEqual([r['expected_dropped'] for r in report['requests']], [[]] * 8)   # the fixture is what the workspace takes
+        totals = report['totals']
+        self.assertEqual((totals['matched'], totals['expected'], totals['extra'], totals['missing'], totals['dropped']), (11, 11, 0, 0, 0))
+        self.assertEqual(json.loads(lines[0])['replies'][0]['model'], 'labelled')
