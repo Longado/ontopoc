@@ -9,7 +9,8 @@ import json
 import unittest
 
 import tests  # noqa: F401  the package turns the model-text check on
-from ontology_poc_generator.pipeline_llm import effective, parse_reply
+from ontology_poc_generator.pipeline_llm import SYSTEM_PROMPT, effective, parse_reply
+from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_object_relations import table_csv
 from tests.test_object_types import TABLES
 from tests.test_pipeline_llm import CATEGORIES, TICKETS, RowModel, keyword_answer
@@ -24,6 +25,17 @@ AI = {'type': 'ticket', 'english_name': 'issue_class', 'name': '工单类别', '
       'output': {'kind': 'choice', 'choices': CATEGORIES}, 'min_match': 17}
 ENGINEERS = {r['负责工程师'] for r in TICKETS}
 AI_PATH = '/api/workspace/types/derived/ai'
+DEFECTS = {'start': 'ticket', 'where': [{'field': '工单类别', 'equals': '质量缺陷'}], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+
+
+class QuestionAndRowModel(RowModel):
+    """The row judge's answers by keyword, and for a question the query counting the tickets the property calls 质量缺陷."""
+
+    def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
+        if system_prompt == SYSTEM_PROMPT:
+            return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt, timeout_seconds=timeout_seconds)
+        asked = json.loads(user_prompt)['asked']
+        return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, 'reasoning': 'r', 'query': DEFECTS, 'definitions_used': []}]}, ensure_ascii=False))
 
 
 class AiPropertyCase(SigningTestCase):
@@ -82,8 +94,8 @@ class AiPropertyTests(AiPropertyCase):
         model = RowModel()
         with self.service(gateway=model) as (base, _):
             team = self.team(base)
-            created = self.create(team['ann'])
-            self.assertEqual(created['state'], 'checked')
+            self.create(team['ann'])
+            self.assertEqual(self.line(team['ann'])['state'], 'checked')
             status, body = self.act(team['ann'], 'recompute')
             self.assertEqual(status, 200, body)
             line = self.line(team['bob'])
@@ -128,7 +140,8 @@ class AiPropertyTests(AiPropertyCase):
             self.assertTrue(line['ai']['review']['needs_rerun'])
             self.assertEqual(self.confirm(team['bob'])[0], 409)
             # the model the service uses changes: nothing is computed with it until the property is saved with it, which sends it back again
-            self.assertTrue(self.review(team['ann'])['passed'])
+            status, counted = self.act(team['ann'], 'review')   # the labels stay with the property: the count is made again with the new prompt
+            self.assertEqual((status, counted['passed']), (200, True), counted)
             self.assertEqual(self.act(team['ann'], 'recompute')[0], 200)
             self.assertEqual(self.confirm(team['bob'])[0], 200)
             model.model = 'another-model'
@@ -259,6 +272,48 @@ class AiPropertyTests(AiPropertyCase):
             self.assertEqual(status, 403, body)
             self.assertTrue(body['needs_person'])
             self.assertEqual(self.line(team['bob'])['state'], 'checked')
+
+    def test_a_confirmed_ai_property_answers_in_qa_labelled_ai_generated(self):
+        model = QuestionAndRowModel()
+        with self.service(gateway=model) as (base, _):
+            team = self.team(base)
+            self.confirmed(team)
+            status, body = team['vera'].post('/api/workspace/ask', {'question': '工单类别是质量缺陷的工单有几张？'})
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            self.assertEqual(body['answer']['total'], sum(keyword_answer(r['问题描述']) == '质量缺陷' for r in TICKETS))
+            used = next(d for d in body['definitions'] if d['id'] == 'derived:ticket:issue_class')
+            self.assertTrue(used['ai_generated'])
+            self.assertTrue(used['says'].startswith('AI 生成'))
+
+
+SUMMARY = {**AI, 'english_name': 'issue_summary', 'name': '问题一句话', 'prompt': '用一句话说这张工单的问题：$问题描述', 'output': {'kind': 'text', 'max_chars': 60}}
+SAID = '设备运行一段时间以后外壳明显发热需要尽快上门检查'   # a sentence the model writes: marked at the door (check D-1)
+
+
+class ModelTextDoorTests(AiPropertyCase):
+    """Check D-1: a short text the model wrote for each row goes out only where it is labelled AI-generated, the exits listed in model_text.ALLOWED."""
+
+    def test_a_short_text_the_model_wrote_goes_out_labelled(self):
+        from ontology_poc_generator import model_text
+        model = RowModel(answer=lambda text: SAID)
+        with self.service(gateway=model) as (base, _):
+            team = self.team(base)
+            ann = team['ann']
+            self.create(ann, SUMMARY)
+            status, body = ann.post(f'{AI_PATH}/recompute', {'type': 'ticket', 'english_name': 'issue_summary'})
+            self.assertEqual((status, body['counts']['answered']), (200, len(TICKETS)), body)
+            line = self.line(ann, 'issue_summary')
+            self.assertTrue(line['ai_generated'])
+            self.assertIn(SAID, [e['value'] for e in line['trial']['examples']])
+            shown = ann.get('/api/workspace/types/ticket/objects')[1]
+            self.assertTrue(shown['columns'][0]['ai_generated'])
+            self.assertIn(SAID, [row[0] for row in shown['rows']])
+            status, table = ann.post('/api/workspace/explore/table', {'query': {'type': 'ticket'}})
+            self.assertEqual(status, 200, table)
+            self.assertTrue(any(SAID in json.dumps(r, ensure_ascii=False) for r in table['rows']))
+            places = {(e, w) for e, w, _ in model_text.SEEN_ALLOWED}
+            self.assertIn(('http', 'GET /api/workspace/types/ticket/derived'), places)
+            self.assertIn(('http', 'GET /api/workspace/types/ticket/objects'), places)
 
 
 if __name__ == '__main__':
