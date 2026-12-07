@@ -474,7 +474,8 @@ def build_state(team, variant: str):
     admin, ann, bob = team['admin'], team['ann'], team['bob']
     ids = {u['username']: u['id'] for u in must(admin.get('/api/users'), 'users')['users']}
     must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_text(HIDDEN_ROWS.get(variant))),
-                                                             csv_part('customers.csv', (SAMPLE / 'customers.csv').read_text(encoding='utf-8'))]}), 'upload')
+                                                             csv_part('customers.csv', (SAMPLE / 'customers.csv').read_text(encoding='utf-8')),
+                                                             csv_part('order_terms.csv', ORDER_TERMS)]}), 'upload')   # one upload: tasks are ordered by the second they were made in
     must(ann.post('/api/workspace/types', {'english_name': 'order', 'name': 'Order', 'dataset': 'orders', 'key': ['order_id'],
                                            'properties': [{'column': c, **({'enum': True} if c == 'status_code' else {})} for c in ('order_id', 'customer_id', 'order_date', 'amount', 'status_code')],
                                            'enums': {'status_code': MEANINGS}}), 'order')
@@ -496,7 +497,6 @@ def build_state(team, variant: str):
         {'id': 'all_count', 'title': 'All orders', 'query': every, 'chart': {'kind': 'number'}},
         {'id': 'by_status', 'title': 'Amount by status', 'query': every, 'chart': {'kind': 'bar', 'group': 'status_code', 'measure': 'amount', 'fn': 'sum'}}], 'filters': []}}), 'board')
     put_doc(ann, bob, *VISIBLE_DOC)
-    must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('order_terms.csv', ORDER_TERMS)]}), 'order terms')
     must(ann.post('/api/workspace/types', {'english_name': 'order_term', 'name': 'Order term', 'dataset': 'order_terms', 'key': ['term'],
                                            'properties': [{'column': c} for c in ('term', 'kind', 'values', 'unit')]}), 'order term')
     confirm_type(bob, 'order_term')

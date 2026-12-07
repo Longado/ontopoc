@@ -198,7 +198,7 @@ class CatalogueTests(unittest.TestCase):
     def test_results_set_outputs_and_ordered_results_are_more_than_one(self):
         refused(self, plain({'all': [{'form': 'value', 'term': 'leak_sensor', 'equals': '1'}]}, then=[{'form': 'set', 'term': 'stop_cmd', 'to': '0'}]), 'input')
         refused(self, plain({'all': [{'form': 'value', 'term': 'leak_sensor', 'equals': '1'}]}, then={'ordered': True, 'results': [{'form': 'set', 'term': 'leak_alarm', 'to': '1'}]}))
-        refused(self, plain({'all': [{'form': 'value', 'term': 'leak_sensor', 'equals': '1'}]}, then=[]))
+        refused(self, {**plain({'all': [{'form': 'value', 'term': 'leak_sensor', 'equals': '1'}]}), 'then': []})   # plain() fills an empty then
         item = check(plain({'all': [{'form': 'value', 'term': 'leak_sensor', 'equals': '1'}]}, then={'ordered': True, 'results': [
             {'form': 'set', 'term': 'leak_alarm', 'to': '1'}, {'form': 'set', 'term': 'pump_run_cmd', 'to': '0'}]}))
         self.assertIn('ordered', rule_items.forms_used(item))
