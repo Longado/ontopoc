@@ -16,7 +16,8 @@ cries wolf misleads as surely as one that hides a defect):
                      term at another value or the term is an input: error. A step value no passed run gave, or an expected value a rule
                      gives that no such run observed yet, is coverage: note (a boundary is new by design); so is one resting on the
                      case's reading where the walk does not go against it (the value the steps left, which no rule changes; one a cited
-                     item left undecided may give; one of a term a latch governs; an output nothing in the case sets)                 value_never_seen
+                     item left undecided may give; one of a term a latch governs; an output nothing in the case sets), unless a passed
+                     run of that context observed the term at another value: an error naming the run                                value_never_seen
   negatives_fail     a cited item that never holds here, in a case that does not expect what it gives, has one condition that, changed
                      alone at some step to the use check's positive (rule_levels), makes it hold: otherwise the case would pass whether
                      or not that condition is built: error                                                                           negative_cannot_fail
@@ -809,12 +810,19 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
             else 'unset' if p[0] not in trace.vals else None for p in cell_pairs
             if p not in given and p not in latched and (terms.is_state(p[0]) or (terms.vocabulary.get(p[0]) or {}).get('kind') == 'output')}
     read = {p: why for p, why in read.items() if why}
+    # a passed run with these steps (the case's trigger and the cited items' conditions) that observed the term at another value goes against the reading:
+    # an error naming the run, never a note (T25 saw the valve at 1 after a reset from Fault: a case expecting 0 there is wrong, or the run is)
+    against = {p: [(q[1], runs) for q, runs in observed.items() if q[0] == p[0] and q[1] != p[1]] for p in unseen_cells}
+    against = {p: other for p, other in against.items() if other}
+    read = {p: why for p, why in read.items() if p not in against}
     bare = [p for p in unseen_cells if p not in ruled and p not in read]
     readings = [{'value': terms.shown(*p), 'why': read[p], 'by': [items[i]['clause'] or i for i in doubted.get(p, [])] if read[p] == 'undecided' else []}
                 for p in unseen_cells if p in read]
     checks.append(_check('values_seen', bool(bare), bool(unseen_steps or ruled or readings),
                          {'steps': [terms.shown(*p) for p in unseen_steps], 'expected': [terms.shown(*p) for p in bare],
-                          'expected_given': [terms.shown(*p) for p in ruled], 'expected_read': readings}))
+                          'expected_given': [terms.shown(*p) for p in ruled], 'expected_read': readings,
+                          'against': [{'value': terms.shown(*p), 'observed': terms.shown(p[0], v), 'runs': runs[:3]} for p in bare if p in against
+                                      for v, runs in against[p]]}))
     # negatives that can fail: a cited item that never holds, in a case that does not expect what it gives; one condition changed alone, at some step, makes it
     # hold. Any item whose result term the case asserts with another value covers the negatives it isolates.
     covers = set()
@@ -1120,6 +1128,9 @@ def says(check: dict) -> str:
         if f['expected']:
             parts.append(tr(f'这些预期值没有规则给出，触发和条件与它相同的通过的执行记录里也没有观察到过（只在步骤里给过不算）：{_list(f["expected"])}',
                             f'no rule gives these, and no passed run with this case\'s trigger and conditions observed them: {_list(f["expected"])} (expected; given only as a step does not count)'))
+        for a in f.get('against', []):
+            parts.append(tr(f'{a["value"]}：步骤相同的通过的执行记录观察到的是 {a["observed"]}（{_list(a["runs"])}）',
+                            f'{a["value"]}: a passed run with these steps observed {a["observed"]} ({_list(a["runs"])})'))
         if f.get('expected_given'):
             parts.append(tr(f'规则给出、但触发和条件与它相同的通过的执行记录里还没有观察到过（覆盖情况，不是缺陷）：{_list(f["expected_given"])}',
                             f'a rule gives these, not yet observed in a passed run with this case\'s trigger and conditions (coverage, not a defect): {_list(f["expected_given"])}'))
