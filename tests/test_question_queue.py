@@ -85,7 +85,12 @@ class VersionOneTests(QueueCase):
         state = conflict(listed, 'R2.3', 'R11.1')   # R11.1's Fault against R2.3's Maintenance: each branch of R11.1 with dose_mode 6
         self.assertIn('flow_sensor_ok is 0', state['statement']['en'])
         checks = by_source(listed, 'case_check')
-        self.assertEqual(len(checks), 7)   # the conflict notes no pair above holds (an event rule against a state rule, a latch, an undecided item)
+        # the conflict notes no pair above holds (an event rule against a state rule, a latch, an undecided item), and 2 events undoing another rule's
+        # write: after a stop with the tank below 20 %, R10.1 opens the valve and R6.1 closes it 30 s after the run command fell (TC-058), and the reverse
+        # on a second stop (TC-092); whether the refill R10.1 opens ends there is the spec owner's call, not the last writer's
+        self.assertEqual(len(checks), 9)
+        undone = sorted((q['cases'], q['clauses']) for q in checks if 'undoing it' in q['statement']['en'])
+        self.assertEqual(undone, [(['TC-058'], ['R10.1', 'R6.1']), (['TC-092'], ['R6.1', 'R10.1'])])
         self.assertEqual({q['check'] for q in checks}, {'conflict_note'})
         reset = next(q for q in checks if q['cases'] == ['TC-084'])
         self.assertEqual(reset['clauses'], ['R8.2', 'R11.1'])
@@ -93,7 +98,7 @@ class VersionOneTests(QueueCase):
         for q in listed['questions']:
             self.assertEqual((q['owner'], q['status'], q['owner_named']), ('Bob', 'open', False))   # bob confirmed the document
             self.assertTrue(q['id'].startswith('q:') and q['statement']['en'] and q['statement']['zh'] and q['basis'])
-        self.assertEqual(listed['counts'], {'open': 12, 'ruled': 0, 'superseded': 0, 'of': 12, 'by_source': {'reading': 0, 'reference': 0, 'conflict': 5, 'case_check': 7}})
+        self.assertEqual(listed['counts'], {'open': 14, 'ruled': 0, 'superseded': 0, 'of': 14, 'by_source': {'reading': 0, 'reference': 0, 'conflict': 5, 'case_check': 9}})
         self.assertEqual(self.listed(headers=EN), listed)   # the same twice: ids are stable
         self.assertEqual(self.model.calls, 0)
 
@@ -254,7 +259,7 @@ class VersionTwoTests(QueueCase):
         """Questions come from the current version only: a run on version 1 raises none on version 2 (none counted as open); the listing says the check ran on
         version 1 and is to be run again. A run on version 2 raises its questions again."""
         self.prepare()
-        self.assertEqual((self.listed()['counts']['by_source']['case_check'], self.listed()['reruns']), (7, []))
+        self.assertEqual((self.listed()['counts']['by_source']['case_check'], self.listed()['reruns']), (9, []))   # 2 of them undo notes (VersionOneTests)
         self.version_two()
         listed = self.listed(headers=EN)
         self.assertEqual((by_source(listed, 'case_check'), listed['counts']['by_source']['case_check']), ([], 0))
