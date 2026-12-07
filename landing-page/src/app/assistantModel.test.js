@@ -301,3 +301,38 @@ test("Apply sends the kept meanings per column in the shape of the type's own me
 test("Model and Meanings may be sent with no message", () => {
   assert.deepEqual(["ask", "query", "model", "pipeline", "meanings"].map(textOptional), [false, false, true, false, true]);
 });
+
+test("an ask in steps sends the conversation of this tab, and a new thread starts a new one", async () => {
+  const { askPayload, conversationId, newConversation } = await import("./assistantModel.js");
+  const s = store();
+  const first = conversationId(s, "ann");
+  assert.match(first, /^[A-Za-z0-9_-]{8,64}$/);
+  assert.equal(conversationId(s, "ann"), first);   // kept for the tab
+  assert.notEqual(conversationId(s, "bob"), first);   // per person
+  assert.deepEqual(askPayload("how many?", { steps: true, conversation: first }), { question: "how many?", writes: "steps", conversation: first });
+  assert.deepEqual(askPayload("how many?", { steps: false, conversation: first }), { question: "how many?" });   // one query, as before
+  const next = newConversation(s, "ann");
+  assert.notEqual(next, first);
+  assert.equal(conversationId(s, "ann"), next);
+});
+
+test("the trace of an answer in steps lists every step, failed ones too, and says which step each number comes from", async () => {
+  const { traceView, numberSource } = await import("./assistantModel.js");
+  const record = {
+    status: "answered", answer: { total: 36 },
+    trace: [
+      { step: 1, purpose: "motor products", status: "answered", count: 3, query_text: "SELECT LIST p FROM (p:产品)", definitions: [{ id: "objtype:product", name: "产品", confirmed_by: "Bob" }], datasets: { 产品: 1 }, ms: 4 },
+      { step: 2, purpose: "their customers", status: "answered", count: 24, query_text: "SELECT count(c) ...", definitions: [], datasets: { 订单: 1 }, ms: 7 },
+      { step: 3, purpose: "tickets", status: "answered", count: 36, query_text: "SELECT count(t) ...", definitions: [], datasets: {}, ms: 3, anchors: [{ field: "品类", value: "电机", mark: "exact" }] },
+    ],
+    numbers: [{ value: 36, step: 3, query_text: "SELECT count(t) ..." }],
+  };
+  const view = traceView(record);
+  assert.deepEqual(view.map((s) => [s.step, s.count, s.failed, s.source]), [[1, 3, false, false], [2, 24, false, false], [3, 36, false, true]]);
+  assert.equal(view[0].confirmers, "Bob");
+  assert.deepEqual(numberSource(record, 36), { step: 3, query_text: "SELECT count(t) ..." });
+  assert.equal(numberSource(record, 5), null);
+  const stopped = { status: "stopped", trace: [{ step: 1, status: "stopped", count: 0, reason: "none" }, { step: 2, status: "not_run" }] };
+  assert.deepEqual(traceView(stopped).map((s) => [s.step, s.failed, s.ran]), [[1, true, true], [2, true, false]]);
+  assert.deepEqual(traceView({ status: "answered" }), []);   // a one-query answer has no trace
+});

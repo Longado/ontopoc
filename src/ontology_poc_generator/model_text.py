@@ -57,6 +57,9 @@ _KEPT = {   # an Ask answer's keys, as it goes out and as it is kept (record qa_
     r'query_text': "code's own rendering of the query it compiled and ran: it repeats what the model wrote only after compile_query checked it",
     r'written': "the query text the model wrote (writes: 'query'); it runs only after compile_query checks it, and the page shows code's query_text",
     r'path|query\..*|steps\[\d+\]\.query\..*': "the model's structured query as code ran it; a lookup value in it is bound as data and shown as what was looked up",
+    r'trace\[\d+\]\.(purpose|written|query_text|path|query\..*|within\..*|anchors\[\d+\]\.value)|numbers\[\d+\]\.query_text|refusal\.anchors\[\d+\]\.value':
+        "a step of a plan in steps (writes: 'steps'): the model's purpose line and query as it wrote them, beside code's compiled query_text, the query it ran and "
+        "the values it checked against the data; the step's count and status are code's",
     r'definitions_used\[\d+\]\.basis': "the model's note on a view it applied, kept in its structured reply; the view itself is resolved against confirmed views",
     r'documents\.quotes\[\d+\]\.(sentence\.)?quote': 'a quote code checked is verbatim in a confirmed passage',
     r'draft\.(reason|object|key\..*|params\..*|values\..*|asked\..*|beside\[\d+\]\..*|submit\..*)':
