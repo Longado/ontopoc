@@ -83,7 +83,7 @@ function Run({ run }) {
     <>
       <section className="card nq-run" aria-labelledby="cc-head">
         <h2 id="cc-head">{t("cases.head.title", { name: run.document_name ?? run.document, cases: run.cases_dataset, records: run.records_dataset })}</h2>
-        {headLines(run).map((line) => <p key={line.key} className={line.warn ? "small nq-warn" : "small"}>{line.text}</p>)}
+        {headLines(run).map((line) => <p key={line.key} className={line.warn ? "small nq-warn" : line.muted ? "muted small" : "small"}>{line.text}</p>)}
         {run.moved && <p className="small nq-warn">{t("cases.moved")}</p>}
         <p className="muted small">{t("cases.ran", { who: run.run_by ?? "", at: run.run_at })}</p>
       </section>

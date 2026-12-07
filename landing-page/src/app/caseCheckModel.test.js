@@ -19,6 +19,7 @@ test("the defaults head the run, and every count has its denominator", () => {
     "10 pass, 14 fail, 0 need another look, of 24 cases",
     "Defects: 14, in 14 of 24 cases (Wrong version 3, Rests on a default 2)",
     "Omissions: 55 of 66 required checks that no passing case covers",
+    "A required check is each confirmed item's positive case, plus one negative case for each of its conditions that must be able to fail.",
     "Values without justified support: 4 of 88",
     "Lowest level it rests on: confirmed",
   ]);

@@ -2,14 +2,16 @@
 
 Walked on the invented dosing-pump controller (tests/fixtures/dosing): 24 external cases (external-cases.csv), 10 clean and 14 with planted defects (3 written
 for another version, 2 with a value no passed run saw, 3 negatives that cannot fail, 2 that leave another requirement's effect unasserted, 2 whose purpose
-and expectation disagree, 2 resting on a default), and 46 executed records (executed-records.csv: 40 passed, 6 failed). The fixture proves mechanics only:
+names a value the case does not, 2 resting on a default), and 46 executed records (executed-records.csv: 40 passed, 6 failed). The fixture proves mechanics only:
 it is synthetic, and says nothing about whether anyone's real case sets have these defects or whether anyone wants this check.
 
 - Every case gets a verdict with a reason per check; every expected cell is marked rule, evidence or default, and the number of defaults heads the result.
-- A default is never reported as evidence: a failed record, or a value seen without its time, does not count.
+- A default is never reported as evidence ("seen in a passed run"): a failed record, a value seen without its time, or an expected value only ever given
+  as a step, does not count.
 - What a run scores has denominators: defects by kind over the cases, omissions (required checks of the confirmed items no passing case covers) over the
   required checks, values without justified support over all values. A small case set cannot look good.
-- Each verdict carries the level of what it rests on; a verdict whose rule item is sent back or changed needs another look.
+- Each verdict carries the level of what it rests on ("none" when it rests on nothing, never "confirmed"); when any rule item of the document is added,
+  sent back, changed or removed, every verdict needs another look.
 - No model is called anywhere here."""
 import base64
 import csv
@@ -151,8 +153,8 @@ class JudgeTests(unittest.TestCase):
         self.assertIn('the time', said)
         with speaking('en'):
             said = case_check.says(next(c for c in verdict(self.result, 'D13')['checks'] if c['check'] == 'no_default'))
-        self.assertIn('the time', said)
-        self.assertIn('seen in a passed run', said)   # Priming itself was seen; its time was not
+        self.assertIn('R1.1 gives the value; only the time has no support', said)   # R1.1 gives Priming with no time; no passed run timed it (T42, at 400 ms, failed)
+        self.assertIn('never seen in a passed run that fast', said)
 
     def test_a_case_resting_on_nothing_is_never_called_confirmed(self):
         lone = plain.read_case({'id': 'X', 'purpose': 'dose_mode = 2', 'requirements': 'R99', 'version': '1', 'steps': 'dose_mode=2', 'expected': 'leak_alarm=0'})
@@ -279,7 +281,7 @@ class CaseCheckServiceTests(DosingCase):
         c05 = verdict(run, 'C05')
         self.assertEqual(c05['found_then'], 'passes')
         self.assertIn('R4.1 has changed', c05['why'])   # it rests on R4.1: said by name
-        self.assertIn('The rule items of the document changed since this run', verdict(run, 'C03')['why'])
+        self.assertTrue(verdict(run, 'C03')['why'][0].startswith('The rule items of the document changed since this run (R9.1 was sent back'), verdict(run, 'C03')['why'])
         doc = self.ok(self.bob.get(f'/api/workspace/documents/{url_quote(self.doc["id"], safe="")}'))
         self.ok(self.carl.post('/api/workspace/documents/send-back', {'id': self.doc['id'], 'version': doc['version'], 'reason': 'clause R2 is being rewritten'}))
         run = self.latest(headers={'Accept-Language': 'en'})['run']

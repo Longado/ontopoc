@@ -7,26 +7,33 @@ reasons, from these checks (CHECKS), each failing as one kind of defect (KINDS):
   version            the case names the version of the document's text the rule items stand on                                        wrong_version
   requirements       every requirement id names a rule item in a form, and the steps decide whether it holds                          requirement_not_exercised
   readable           every step and expected cell is in the grammar                                                                  unreadable
-  values_seen        every value in the steps and the expected cells was seen in a passed executed record (a failed one does not count) value_never_seen
+  values_seen        every step value was given in a passed executed record, and every expected value observed in one (a step does not
+                     count for an expected value; a failed record counts for neither)                                                value_never_seen
   negatives_fail     a cited item that does not hold here has one condition that, changed alone to the use check's positive (rule_levels), makes it hold:
                      otherwise the case would pass whether or not that condition is built                                            negative_cannot_fail
   effects_asserted   every rule item the steps decide to hold (cited or not) has each of its results among the expected cells        effect_not_asserted
-  purpose_agrees     every term, value and state the purpose names is in the steps or the expected cells, compared on those terms and values
-                                                                                                                                      purpose_disagrees
+  purpose_terms      the purpose names the same terms and values as the steps and the expected cells: every term, value and state it names,
+                     written exactly as the vocabulary and the state map write them, is in one of them. Names only: it does not read the
+                     sentence, so "pump_run_cmd is not 0" names pump_run_cmd=0 (D25: no negation parsing)                            purpose_terms_differ
   no_default         no expected cell rests on a default                                                                              rests_on_default
-Every expected cell is marked by where its value (and its time, if it has one) comes from: rule (a rule item that holds here gives it), evidence (no rule
-does, and a passed record observed it, within that time) or default (neither). A default is never counted as evidence. The number of defaults heads the result.
+Every expected cell is marked by where its value (and its time, if it has one) comes from: rule (a rule item that holds here gives it), evidence, shown as
+"seen in a passed run" (no rule does, and a passed record observed it, within that time; a value only given as a step was never observed) or default
+(neither); the weaker of the value and the time. A default is never counted as evidence, and says which part, the value or the time, has no support. The
+number of defaults heads the result.
 
 What a run scores, each with its denominator, so that a case set cannot look good by being small: the defects, by kind, over the cases; the omissions, the
 required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one) that no passing case covers;
 and the values without justified support (a step value never seen in a passed record, an expected cell resting on a default) over all values.
 
-Each verdict carries the level of what it rests on (rule_levels: the lowest over the items it read), so one resting on a drafted item says so. A verdict whose
-rule item has since been sent back, changed or removed, or whose case set or records have a new version, needs another look: it is shown as found then, never
-as a verdict, until the next run (the pattern of needed_questions). Nothing here asks a model.
+Each verdict carries the level of what it rests on (rule_levels: the lowest over the items it read), so one resting on a drafted item says so, and one
+resting on no item says "none" (rests on no confirmed item), never "confirmed". When any rule item of the document has been added, sent back, changed or
+removed since the run (every verdict's effects check read every item, so any move can change any verdict), or the case set or records have a new version,
+every verdict needs another look: it is shown as found then, never as a verdict, until the next run (the pattern of needed_questions; over-sending is safe, as
+in D24). Nothing here asks a model.
 
 Who sees it: builders and admins whom no type list, column rule or row rule limits (like the questions we need); anyone else is refused. A run that read a rule
-item the reader cannot see now is not shown to them at all (fail closed)."""
+item the reader cannot see now is not shown to them at all (fail closed). Through the routes this cannot happen today: only readers whom no rule limits get
+this far, and they see every item; it is kept for when visibility gains another rule, and held by a unit test."""
 from __future__ import annotations
 
 import json
@@ -39,10 +46,11 @@ from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
 from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, now_text
 
-CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'effects_asserted', 'purpose_agrees', 'no_default')
+CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'effects_asserted', 'purpose_terms', 'no_default')
 KINDS = {'version': 'wrong_version', 'requirements': 'requirement_not_exercised', 'readable': 'unreadable', 'values_seen': 'value_never_seen',
-         'negatives_fail': 'negative_cannot_fail', 'effects_asserted': 'effect_not_asserted', 'purpose_agrees': 'purpose_disagrees', 'no_default': 'rests_on_default'}
-SOURCES = ('rule', 'evidence', 'default')   # strongest first
+         'negatives_fail': 'negative_cannot_fail', 'effects_asserted': 'effect_not_asserted', 'purpose_terms': 'purpose_terms_differ', 'no_default': 'rests_on_default'}
+SOURCES = ('rule', 'evidence', 'default')   # strongest first; evidence is shown as "seen in a passed run"
+NO_LEVEL = 'none'   # a verdict that rests on no rule item: below drafted, never "confirmed"
 VERDICTS = ('passes', 'fails', 'needs_look')
 GRAMMARS = {plain.NAME: plain}
 MAX_CASES = 500
@@ -240,8 +248,8 @@ def purpose_names(purpose: str, terms: _Terms) -> list[dict]:
 # --- judging (pure) -------------------------------------------------------------------------------------------------------------------------------------
 
 def _lower(levels) -> str:
-    levels = list(levels)
-    return min(levels, key=rule_levels.LEVELS.index) if levels else 'confirmed'
+    """The lowest level; NO_LEVEL when there is none (resting on nothing is not "confirmed")."""
+    return min(levels, key=(NO_LEVEL, *rule_levels.LEVELS).index, default=NO_LEVEL)
 
 
 def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabulary: dict, states: dict | None, version: int | None) -> dict:
@@ -249,7 +257,8 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     bool, 'referred': what its references read through to}}), with `records` (plain.read_record) as the evidence and `version` the version of the document's
     text the items stand on. Pure: the same input gives the same output."""
     terms = _Terms(vocabulary, states)
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str]] = set()       # given or observed in a passed record: what a step value is held against
+    observed: set[tuple[str, str]] = set()   # observed in a passed record: what an expected value is held against (a stimulus is not an outcome)
     timed: dict[tuple[str, str], float] = {}
     for r in records:
         if r['outcome'] != 'passed':
@@ -259,6 +268,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
         for cell in r['observed']:
             pair = (cell['term'], terms.value(cell['term'], cell['value']))
             seen.add(pair)
+            observed.add(pair)
             if 'within_ms' in cell:
                 timed[pair] = min(timed.get(pair, cell['within_ms']), cell['within_ms'])
     models, checks_of = {}, {}
@@ -275,7 +285,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     covered: set[tuple[str, str]] = set()
     verdicts = []
     for case in cases:
-        verdict, covers = _judge_one(case, terms, items, models, checks_of, by_clause, seen, timed, version)
+        verdict, covers = _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version)
         verdicts.append(verdict)
         if verdict['verdict'] == 'passes':
             covered |= covers
@@ -305,7 +315,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
             'verdicts': verdicts}
 
 
-def _judge_one(case, terms, items, models, checks_of, by_clause, seen, timed, version):
+def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version):
     values, held, edges = _world(case['steps'], terms)
     cited, unknown = [], []
     for given in case['requirements']:
@@ -335,7 +345,7 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, timed, ve
     step_pairs = list(dict.fromkeys((k[:-len('@before')] if k.endswith('@before') else k, v) for k, v in values.items()))
     cell_pairs = [(c['term'], terms.value(c['term'], c['value'])) for c in case['expected']]
     unseen_steps = [p for p in step_pairs if p not in seen]
-    unseen_cells = [p for p in dict.fromkeys(cell_pairs) if p not in seen]
+    unseen_cells = [p for p in dict.fromkeys(cell_pairs) if p not in observed]
     checks.append({'check': 'values_seen', 'ok': not unseen_steps and not unseen_cells,
                    'facts': {'steps': [terms.shown(*p) for p in unseen_steps], 'expected': [terms.shown(*p) for p in unseen_cells]}})
     # negatives that can fail
@@ -382,13 +392,14 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, timed, ve
     case_terms = {t for t, _ in case_pairs}
     named_here = purpose_names(case['purpose'], terms)
     apart = [n for n in named_here if (n['value'] is None and n['term'] not in case_terms) or (n['value'] is not None and (n['term'], n['value']) not in case_pairs)]
-    checks.append({'check': 'purpose_agrees', 'ok': bool(named_here) and not apart,
+    checks.append({'check': 'purpose_terms', 'ok': bool(named_here) and not apart,
                    'facts': {'apart': [terms.shown(n['term'], n['value']) if n['value'] is not None else n['term'] for n in apart], 'nothing_named': not named_here}})
     # sources of the expected cells
     cells, rests = [], set(cited)
     for c, pair in zip(case['expected'], cell_pairs):
         rules = given.get(pair, [])
-        value_source = 'rule' if rules else 'evidence' if pair in seen else 'default'
+        value_source = 'rule' if rules else 'evidence' if pair in observed else 'default'
+        time_source = None
         if 'within_ms' not in c:
             source = value_source
             by = [i for i, _ in rules]
@@ -399,10 +410,14 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, timed, ve
             by = timed_by if source == 'rule' else [i for i, _ in rules]
         if source == 'rule':
             rests |= set(by)
-        cells.append({'cell': c['text'], 'source': source, 'by': [items[i]['clause'] or i for i in by] if source == 'rule' else []})
+        cells.append({'cell': c['text'], 'source': source, 'by': [items[i]['clause'] or i for i in by] if source == 'rule' else [],
+                      'value_source': value_source, 'time_source': time_source, 'value_by': [items[i]['clause'] or i for i, _ in rules]})
     rests |= set(asserting)
     defaulted = [c['cell'] for c in cells if c['source'] == 'default']
-    checks.append({'check': 'no_default', 'ok': not defaulted, 'facts': {'cells': defaulted}})
+    parts = [{'cell': c['cell'], 'value': c['value_source'], 'time': c['time_source'], 'value_by': c['value_by']} for c in cells if c['source'] == 'default']
+    checks.append({'check': 'no_default', 'ok': not defaulted, 'facts': {'cells': defaulted, 'parts': parts}})
+    for c in cells:
+        del c['value_source'], c['time_source'], c['value_by']
     rests = sorted(i for i in rests if i in items)
     return ({'id': case['id'], 'purpose': case['purpose'], 'requirements': case['requirements'], 'version': case['version'],
              'verdict': 'passes' if all(ch['ok'] for ch in checks) else 'fails', 'checks': checks, 'cells': cells,
@@ -410,6 +425,21 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, timed, ve
 
 
 # --- what a check says ----------------------------------------------------------------------------------------------------------------------------------
+
+def _default_says(part: dict) -> str:
+    """Which part of one expected cell has no support, the value, the time or both, and what the other part has."""
+    nothing_value = tr('没有规则给出这个值，也没有在通过的执行记录里观察到过', 'no rule gives the value, and it was never seen in a passed run')
+    nothing_time = tr('没有规则给出这个时间，也没有在通过的执行记录里这么快观察到过', 'no rule gives the time, and it was never seen in a passed run that fast')
+    if part['time'] is None or (part['value'] == 'default' and part['time'] == 'default'):
+        why = nothing_value if part['time'] is None else tr(f'{nothing_value}；时间也一样', f'{nothing_value}; nor the time')
+    elif part['value'] == 'default':
+        why = tr(f'{nothing_value}（时间有依据）', f'{nothing_value} (the time has support)')
+    else:
+        has = (tr(f'{_list(part["value_by"])} 给出这个值', f'{_list(part["value_by"])} gives the value') if part['value'] == 'rule'
+               else tr('这个值在通过的执行记录里见过', 'the value was seen in a passed run'))
+        why = tr(f'{has}；只有时间没有依据：{nothing_time}', f'{has}; only the time has no support: {nothing_time}')
+    return tr(f'{part["cell"]}（{why}）', f'{part["cell"]} ({why})')
+
 
 def _list(xs) -> str:
     return ', '.join(str(x) for x in xs)
@@ -442,9 +472,15 @@ def says(check: dict) -> str:
         return tr('每一格都读得懂', 'Every cell reads in the grammar') if ok else tr(f'读不懂：{_list(p["text"] for p in f["parts"])}', f'Cannot be read: {_list(p["text"] for p in f["parts"])}')
     if name == 'values_seen':
         if ok:
-            return tr('每个值都在通过的执行记录里出现过', 'Every value was seen in a passed executed record')
-        shown = [*f['steps'], *f['expected']]
-        return tr(f'这些值没有在任何通过的执行记录里出现过：{_list(shown)}', f'Never seen in a passed executed record: {_list(shown)}')
+            return tr('每个步骤值都在通过的执行记录里给过，每个预期值都在通过的执行记录里观察到过', 'Every step value was given, and every expected value observed, in a passed run')
+        parts = []
+        if f['steps']:
+            parts.append(tr(f'这些步骤值没有在任何通过的执行记录里给过：{_list(f["steps"])}', f'never given in a passed run: {_list(f["steps"])} (steps)'))
+        if f['expected']:
+            parts.append(tr(f'这些预期值没有在任何通过的执行记录里观察到过（只在步骤里给过不算）：{_list(f["expected"])}',
+                            f'never observed in a passed run: {_list(f["expected"])} (expected; given only as a step does not count)'))
+        text = tr('；'.join(parts), '; '.join(parts))
+        return text[:1].upper() + text[1:]
     if name == 'negatives_fail':
         if ok:
             return tr('每个反例都只让一个条件不成立，能失败', 'Each negative makes one condition false alone, so it can fail')
@@ -455,16 +491,17 @@ def says(check: dict) -> str:
             return tr('这里成立的每条规则的结果都断言了', 'Every result of every rule item that holds here is asserted')
         lines = [tr(f'{m["item"]}{"" if m["cited"] else "（另一条需求）"} 给出 {m["value"]}', f'{m["item"]}{"" if m["cited"] else " (another requirement)"} gives {m["value"]}') for m in f['missing']]
         return tr(f'这些结果在这里也成立，用例没有断言：{"；".join(lines)}', f'These also follow here and the case does not assert them: {"; ".join(lines)}')
-    if name == 'purpose_agrees':
+    if name == 'purpose_terms':
         if ok:
-            return tr('目的里写的项和值，步骤或预期里都有', 'Every term and value the purpose names is in the steps or the expected cells')
+            return tr('目的和步骤、预期写的是同样的项和值（只比对名字，不读句子：“不是 0”也算写了 0）',
+                      'The purpose names the same terms and values as the steps and the expected cells (names only, the sentence is not read: "is not 0" still names 0)')
         if f['nothing_named']:
-            return tr('目的里没有写词表里的任何项或状态，没法对照', 'The purpose names no term or state of the vocabulary, so it cannot be compared')
-        return tr(f'目的写了 {_list(f["apart"])}，步骤和预期里都没有', f'The purpose names {_list(f["apart"])}, which neither the steps nor the expected cells have')
+            return tr('目的里没有写词表里的任何项或状态，没法比对', 'The purpose names no term or state of the vocabulary, so there is nothing to compare')
+        return tr(f'目的写了 {_list(f["apart"])}，步骤和预期里都没有这个项或值', f'The purpose names {_list(f["apart"])}, a term or value neither the steps nor the expected cells name')
     if name == 'no_default':
         if ok:
             return tr('没有一格靠默认值', 'No expected cell rests on a default')
-        return tr(f'靠默认值（没有规则给出，也没有通过的记录见过）：{_list(f["cells"])}', f'Resting on a default (no rule gives it, no passed record saw it): {_list(f["cells"])}')
+        return tr(f'靠默认值：{"；".join(_default_says(p) for p in f["parts"])}', f'Resting on a default: {"; ".join(_default_says(p) for p in f["parts"])}')
     raise AssertionError(name)
 
 
@@ -592,9 +629,15 @@ def _moved(conn, basis: dict) -> dict[str, str]:
     return out
 
 
+def _added(conn, document: str, basis: dict) -> list[str]:
+    """The rule items on `document` now that the run did not read (every item, whoever may see it: the reader is told only that something moved)."""
+    rows = (element_row(conn, e) for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'reqrule:%' ORDER BY element_id").fetchall())
+    return [r['element_id'] for r in rows if r is not None and r['element_id'] not in basis and _content(r).get('document') == document]
+
+
 def _moved_says(how: str, named: str) -> str:
     return {'removed': tr(f'{named} 已经不在了', f'{named} was removed'), 'sent_back': tr(f'{named} 被退回，要再看一遍', f'{named} was sent back for another look'),
-            'changed': tr(f'{named} 改过了', f'{named} has changed')}[how]
+            'changed': tr(f'{named} 改过了', f'{named} has changed'), 'added': tr(f'{named} 是新加的', f'{named} was added')}[how]
 
 
 def latest(conn, user: dict | None, document=None) -> dict:
@@ -620,7 +663,12 @@ def latest(conn, user: dict | None, document=None) -> dict:
         if row is not None and not rule_items.visible(conn, row, user):
             return empty
     moved = _moved(conn, basis)
-    clauses = {i: (_content(element_row(conn, i)).get('clause') if element_row(conn, i) else None) or i for i in basis}
+    added = _added(conn, doc_id, basis)
+    clauses = {i: (_content(element_row(conn, i)).get('clause') if element_row(conn, i) else None) or i for i in [*basis, *added]}
+    # any item of the document added, removed, sent back or changed sends every verdict back: a verdict's effects check read every item, not only those it rests on
+    any_moved = [_moved_says(moved[i], clauses[i]) for i in basis if i in moved] + [_moved_says('added', clauses[i]) for i in added]
+    items_moved = tr(f'这份文档的规则条目在这次核对后有变动（{"；".join(any_moved)}），任何一条都可能改变这个结论',
+                     f'The rule items of the document changed since this run ({"; ".join(any_moved)}), and any of them can change this verdict') if any_moved else None
     sets_moved = []
     for name, version in ((cases_name, cases_version), (records_name, records_version)):
         now = current_dataset(conn, name)
@@ -629,10 +677,11 @@ def latest(conn, user: dict | None, document=None) -> dict:
     verdicts = []
     for v in result.pop('verdicts'):
         why = [_moved_says(moved[i], clauses[i]) for i in v['rests_on'] if i in moved]
+        why += [items_moved] if items_moved and not why else []
         why += [tr(f'数据集“{n}”换了版本', f'The dataset "{n}" has a new version') for n in sets_moved]
         checks = [{**c, 'kind': KINDS[c['check']], 'says': says(c)} for c in v['checks']]
         shown = {**v, 'checks': checks, 'found_then': v['verdict'], 'rests_on': [{'id': i, 'clause': clauses.get(i, i)} for i in v['rests_on']],
-                 'drafted': v['level'] == 'drafted'}
+                 'drafted': v['level'] in ('drafted', NO_LEVEL)}
         if why:
             shown.update(verdict='needs_look', why=why)
         verdicts.append(shown)
@@ -646,5 +695,5 @@ def latest(conn, user: dict | None, document=None) -> dict:
     head = {'defaults': result.pop('defaults')}   # the number of defaults comes first
     return {'run': {**head, **result, 'id': run_id, 'document': doc_id, 'document_name': _content(doc)['name'] if doc else None, 'cases_dataset': cases_name,
                     'cases_version': cases_version, 'records_dataset': records_name, 'records_version': records_version, 'grammar': grammar, 'run_by': run_by,
-                    'run_at': run_at, 'moved': bool(moved or sets_moved), 'verdicts': verdicts},
+                    'run_at': run_at, 'moved': bool(any_moved or sets_moved), 'verdicts': verdicts},
             'checks': list(CHECKS), 'kinds': KINDS, 'grammars': list(GRAMMARS)}

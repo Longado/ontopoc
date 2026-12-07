@@ -2,11 +2,12 @@
 import { t } from "./i18n/index.js";
 
 export const VERDICTS = ["passes", "fails", "needs_look"];
-export const SOURCES = ["rule", "evidence", "default"];
+export const SOURCES = ["rule", "evidence", "default"];   // "evidence" is shown as "seen in a passed run"
+export const LOW_LEVELS = ["none", "drafted"];   // "none": the verdict rests on no confirmed item, never shown as "confirmed"
 
 const of = (part) => t("cases.of", { count: part.count, of: part.of });
 
-/** The lines that head a run, in this order: the defaults first, then the verdicts, the defects by kind, the omissions, the values without support and the level. */
+/** The lines that head a run, in this order: the defaults first, then the verdicts, the defects by kind, the omissions (with what a required check is), the values without support and the level. */
 export function headLines(run) {
   const kinds = Object.entries(run.defects.by_kind).filter(([, n]) => n > 0).map(([kind, n]) => `${kindWord(kind)} ${n}`).join(", ");
   return [
@@ -14,8 +15,9 @@ export function headLines(run) {
     { key: "verdicts", text: t("cases.head.verdicts", { passes: run.passes, fails: run.fails, needs_look: run.needs_look, cases: run.cases }) },
     { key: "defects", text: t("cases.head.defects", { count: run.defects.count, cases: run.defects.cases_with_defects, of: run.defects.of_cases }) + (kinds ? ` (${kinds})` : ""), warn: run.defects.count > 0 },
     { key: "omissions", text: t("cases.head.omissions", { part: of(run.omissions) }), warn: run.omissions.count > 0 },
+    { key: "required", text: t("cases.head.required"), muted: true },
     { key: "unsupported", text: t("cases.head.unsupported", { part: of(run.unsupported) }), warn: run.unsupported.count > 0 },
-    { key: "level", text: t("cases.head.level", { level: levelWord(run.level) }), warn: run.level === "drafted" },
+    { key: "level", text: t("cases.head.level", { level: levelWord(run.level) }), warn: LOW_LEVELS.includes(run.level) },
   ];
 }
 
