@@ -23,7 +23,7 @@ from ontology_poc_generator.ai_properties import text_only_refusal
 from ontology_poc_generator.derived_properties import confirmed_columns
 from ontology_poc_generator.entity_names import matches_name
 from ontology_poc_generator.named_views import ORDERED_TEXT
-from ontology_poc_generator.object_relations import _relation_visible, relation_id
+from ontology_poc_generator.object_relations import _relation_visible, relation_id, walk_limit
 from ontology_poc_generator.object_types import OBJECT_PAGE, RELATION_PREFIX, TypeRefused, _content, _state_view, _type_row, dataset_columns, element_row, enum_id, type_id
 from ontology_poc_generator.object_views import list_views, meaning_labels, view_id, view_summary, view_visible
 from ontology_poc_generator.pipeline_expr import NUMBER_TYPES
@@ -271,6 +271,8 @@ def _pivot(conn, user: dict | None, query: dict, table: dict, rows: list[dict]) 
     if relation is None or not _relation_visible(conn, relation, user):
         raise TypeRefused(tr('没有这个关系', 'There is no such relation'), 404)
     rc = _content(relation)
+    if walk_limit(rc):
+        raise TypeRefused(walk_limit(rc))
     other = 'to' if p['side'] == 'from' else 'from'
     if rc[p['side']] != p['source']['type'] or rc[other] != query['type']:
         raise TypeRefused(tr(f'关系“{rc["name"]}”不是从“{p["source"]["type"]}”连到“{query["type"]}”的', f'The relation "{rc["name"]}" does not connect "{p["source"]["type"]}" to "{query["type"]}"'))
@@ -325,7 +327,7 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
     for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE element_id LIKE ? ORDER BY element_id', (f'{RELATION_PREFIX}%',)).fetchall():
         rel = element_row(conn, element_id)
         rc = _content(rel)
-        if english not in (rc['from'], rc['to']) or not _relation_visible(conn, rel, user):
+        if english not in (rc['from'], rc['to']) or not _relation_visible(conn, rel, user) or walk_limit(rc):   # a pivot joins on one column: not many to many, not several
             continue
         for side in ('from', 'to'):
             if rc[side] == english:   # a relation of a type to itself is two ways: as the one it starts from, and as the one it ends at

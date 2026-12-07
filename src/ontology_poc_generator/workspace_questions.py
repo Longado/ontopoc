@@ -22,7 +22,7 @@ from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
 from ontology_poc_generator.named_views import name_views, query_types
-from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, relation_id
+from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _confirmers, _content, _visible, _waiting_line, dataset_columns, element_row, enum_id, reason_for,
     _latest_counts, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
@@ -34,7 +34,7 @@ from ontology_poc_generator.public_ontology import build_graph, normalize_propos
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
 from ontology_poc_generator.row_rules import describe as describe_limit, keeps, limit_as_list, positions as row_positions, restriction
-from ontology_poc_generator.type_access import hidden_columns, hidden_values, reads_hidden, visible_type_ids
+from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, hidden_values, reads_hidden, visible_type_ids
 from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, key_form, not_measured, shown_pipeline
 from ontology_poc_generator.lang import english, tr
 
@@ -102,8 +102,14 @@ def scope(conn, user: dict | None) -> dict:
     for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'relation:%' AND state = 'confirmed' ORDER BY element_id").fetchall():
         row = element_row(conn, element_id)
         content = _content(row)
-        if content['from'] in types and content['to'] in types and not reads_hidden(conn, element_id, user, content):
-            relations[content['english_name']] = {'row': row, 'content': content}
+        link = content.get('link')
+        through = current_dataset(conn, link['dataset']) if link else None   # a many-to-many relation's link table: read as the two types' datasets are
+        if content['from'] in types and content['to'] in types and not reads_hidden(conn, element_id, user, content) \
+                and not (link and dataset_hidden(conn, link['dataset'], user)):
+            # kept when its link table is gone, or a shared key makes more pairs than a question may read: a walk is then refused saying why (_walk_problem)
+            pairs = shared_pairs(conn, content) if content['cardinality'] == 'many_to_many' and not link else None
+            relations[content['english_name']] = {'row': row, 'content': content, **({'link': through} if through else {}), **({'link_gone': link['dataset']} if link and through is None else {}),
+                                                  **({'pairs': pairs} if pairs is not None else {})}
     for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'derived:%' AND state = 'confirmed' ORDER BY element_id").fetchall():
         row = element_row(conn, element_id)
         content = _content(row)
@@ -384,17 +390,47 @@ def _ends(c: dict) -> tuple[str, str]:
 
 
 def _walk_problem(sc: dict, c: dict) -> str | None:
-    """Why a query cannot walk this confirmed relation, or None when it can."""
+    """Why a query cannot walk this confirmed relation, or None when it can. A many-to-many relation on a shared key joins on any columns; through a link table,
+    and from the one side of the others, the columns must be the whole key of the type they name."""
     if c['from'] == c['to']:
         return tr('两端是同一个对象类型：问答不沿这种关系走', 'Both ends are the same object type: questions do not follow this kind of relation')
-    many, one = _ends(c)
-    one_type = sc['types'][c[one]]['content']
-    if one_type['key'] != [c[f'{one}_column']]:
-        return tr(f'它连的是“{c[f"{one}_column"]}”，而“{one_type["name"]}”的主键是“{" + ".join(one_type["key"])}”：问答只能沿连到整个主键的关系走。'
-                  f'如果“{c[f"{one}_column"]}”一个就能认出一个{one_type["name"]}，把主键改成它再确认',
-                  f'It joins on "{c[f"{one}_column"]}", but the key of "{one_type["name"]}" is "{" + ".join(one_type["key"])}". Questions can only follow a relation that joins the whole key. '
-                  f'If "{c[f"{one}_column"]}" alone identifies one {one_type["name"]}, change the key to it and confirm again')
+    held = sc['relations'].get(c['english_name'], {})
+    if held.get('link_gone'):
+        return tr(f'它经过的链接表“{held["link_gone"]}”已经不在了', f'The link table "{held["link_gone"]}" it goes through is gone')
+    if c['cardinality'] == 'many_to_many' and not c.get('link'):
+        if held.get('pairs', 0) > MAX_SHARED_PAIRS:
+            return tr(f'“{c["name"]}”按“{columns_text(c["from_column"])}”连出 {held["pairs"]} 对，超过一道题能读的 {MAX_SHARED_PAIRS} 对，问答不沿它走',
+                      f'"{c["name"]}" makes {held["pairs"]} pairs on "{columns_text(c["from_column"])}", more than the {MAX_SHARED_PAIRS} a question may read, so questions do not follow it')
+        return None
+    for one in (('from', 'to') if c['cardinality'] == 'many_to_many' else (_ends(c)[1],)):
+        one_type, joined = sc['types'][c[one]]['content'], key_columns(c, one)
+        if sorted(one_type['key']) != sorted(joined):
+            said = columns_text(joined)
+            return tr(f'它连的是“{said}”，而“{one_type["name"]}”的主键是“{" + ".join(one_type["key"])}”：问答只能沿连到整个主键的关系走。'
+                      f'如果“{said}”就能认出一个{one_type["name"]}，把主键改成它再确认',
+                      f'It joins on "{said}", but the key of "{one_type["name"]}" is "{" + ".join(one_type["key"])}". Questions can only follow a relation that joins the whole key. '
+                      f'If "{said}" alone identifies one {one_type["name"]}, change the key to it and confirm again')
     return None
+
+
+MAX_SHARED_PAIRS = 200_000   # pairs a many-to-many relation on a shared key may make for one question: more is refused, never cut
+
+
+def _shared_pairs(sc: dict, c: dict, rows: dict, alias: dict) -> list[dict] | str:
+    """The pairs a many-to-many relation on a shared key relates, over the rows this person may read: one record per pair, holding the from object's key
+    ('from:<column>') and the to object's ('to:<column>'), matched as every surface reads a key (_canonical). A reason (str) when there would be more than
+    MAX_SHARED_PAIRS."""
+    ends = {e: (sc['types'][c[e]], key_columns(c, e)) for e in ('from', 'to')}
+    keyed = {}
+    for e, (t, cols) in ends.items():
+        for _, r in rows[alias[t['dataset']['name']]]:
+            k = tuple(_canonical(r.get(col)) for col in cols)
+            if all(v not in (None, '') for v in k):
+                keyed.setdefault(e, {}).setdefault(k, []).append({f'{e}:{col}': r.get(col) for col in t['content']['key']})
+    both = keyed.get('from', {}).keys() & keyed.get('to', {}).keys()
+    if sum(len(keyed['from'][k]) * len(keyed['to'][k]) for k in both) > MAX_SHARED_PAIRS:
+        return tr(f'“{c["name"]}”按“{columns_text(c["from_column"])}”连出的对数超过 {MAX_SHARED_PAIRS}，问答不沿它走', f'"{c["name"]}" makes more than {MAX_SHARED_PAIRS} pairs on "{columns_text(c["from_column"])}", so questions do not follow it')
+    return [{**a, **b} for k in sorted(both, key=str) for a in keyed['from'][k] for b in keyed['to'][k]]
 
 
 def _unwalkable(sc: dict) -> list[dict]:
@@ -432,13 +468,28 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
     relations, unusable = [], []
     for k, r in sc['relations'].items():
         c = r['content']
-        many, one = _ends(c)
-        one_key = sc['types'][c[one]]['content']['key']
         if _walk_problem(sc, c):
             unusable.append(k)
             continue
-        relations.append({'key': k, 'from': c['from'], 'to': c['to'], 'label': c['name'], 'meaning': c.get('description') or '',
-                          'source': alias[sc['types'][c[many]]['dataset']['name']], f'{one}_identity': {one_key[0]: c[f'{many}_column']}})
+        said = {'key': k, 'from': c['from'], 'to': c['to'], 'label': c['name'], 'meaning': c.get('description') or ''}
+        if c['cardinality'] == 'many_to_many' and r.get('link'):   # each row of the link table names one object at each end
+            name = r['link']['name']
+            alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')
+            rows.setdefault(alias[name], _readable_rows(conn, sc, name, r['link']))
+            relations.append({**said, 'source': alias[name], 'cardinality': 'many_to_many',
+                              **{f'{e}_identity': dict(zip(key_columns(c, e), link_columns(c, e))) for e in ('from', 'to')}})
+        elif c['cardinality'] == 'many_to_many':   # on a shared key: the pairs it relates, as a table of their own
+            pairs = _shared_pairs(sc, c, rows, alias)
+            if isinstance(pairs, str):
+                unusable.append(k)
+                continue
+            source = f'pairs__{k}'
+            rows[source] = list(enumerate(pairs, 1))
+            relations.append({**said, 'source': source, 'cardinality': 'many_to_many',
+                              **{f'{e}_identity': {col: f'{e}:{col}' for col in sc['types'][c[e]]['content']['key']} for e in ('from', 'to')}})
+        else:
+            many, one = _ends(c)
+            relations.append({**said, 'source': alias[sc['types'][c[many]]['dataset']['name']], f'{one}_identity': dict(zip(key_columns(c, one), key_columns(c, many)))})
     sources = {source: {'records': [r for _, r in kept], 'requests': []} for source, kept in rows.items()}
     # 'exact_codes': a confirmed code is matched as a key is (public_ontology.workspace_key: A and a are two codes), not folded as a run's draft is.
     # by_type: each type's own meanings, as two types reading one table may confirm different dictionaries for one column
@@ -662,6 +713,13 @@ def _checked_relations(conn, sc: dict, parts: dict) -> list[dict]:
         result = check_relation(conn, c, record=False, user=sc['user'])
         if result['problems']:
             continue
+        if result.get('sides'):   # many to many: through a link, the link rows that name an object its table lacks, per end; on a shared key, a row with no match names nothing
+            if result.get('link') and result['link']['dataset'] in parts['alias']:
+                source = parts['alias'][result['link']['dataset']]
+                out.append({'key': k, 'from': c['from'], 'to': c['to'], 'source': source,
+                            'sides': [{'object': s['type'], 'other': source, 'columns': link_columns(c, e), 'lookup': parts['alias'][s['dataset']],
+                                       'unmatched': s['unmatched'], 'unmatched_keys': s['unmatched_keys'], 'samples': s['samples']} for e, s in result['sides'].items()]})
+            continue
         many, one = result['many'], result['one']
         out.append({'key': k, 'from': c['from'], 'to': c['to'], 'source': parts['alias'][many['dataset']],
                     'sides': [{'object': one['type'], 'other': many['type'], 'columns': [many['column']], 'lookup': parts['alias'][one['dataset']],
@@ -712,7 +770,8 @@ def _used_definitions(conn, sc: dict, parts: dict, read: list[str], walked: list
                       **({'says': describe_derived(conn, _content(row))} if kind == 'derived' else {}),
                       **({'ai_generated': True} if kind == 'derived' and _content(row).get('kind') == 'ai' else {})})
     standing = [*read, *(t for element_id in held if element_id in sc['derived'] for t in sc['derived'][element_id]['content']['types'])]   # a derived value also stands on the datasets of the types its path crosses
-    return lines, [{'id': k, 'name': sc['types'][k]['content']['name']} for k in read], {sc['types'][k]['dataset']['name']: sc['types'][k]['dataset']['version'] for k in standing}
+    links = {r['link']['name']: r['link']['version'] for k in walked if (r := sc['relations'].get(k)) and r.get('link')}   # the link table a many-to-many walk read
+    return lines, [{'id': k, 'name': sc['types'][k]['content']['name']} for k in read], {**{sc['types'][k]['dataset']['name']: sc['types'][k]['dataset']['version'] for k in standing}, **links}
 
 
 def _steps(item: dict, types: list[dict], relations: list[str]) -> list[dict]:
@@ -1083,7 +1142,7 @@ def _finish(conn, user: dict | None, sc: dict, parts: dict, item: dict, applied:
     limited = [{'type': t['id'], 'name': t['name'], 'rule': describe_limit(sc['types'][t['id']]['limit'])} for t in types if sc['types'][t['id']]['limit'] is not None]
     if limited and item['status'] in ('answered', 'no_data'):   # the rows were limited before anything was counted: the answer says so
         result['limited_by_rule'] = limited
-    held = {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}
+    held = {**{r['link']['name']: r['link'] for r in sc['relations'].values() if r.get('link')}, **{t['dataset']['name']: t['dataset'] for t in sc['types'].values()}}
     as_of = [{'dataset': n, 'version': v, 'imported_at': held[n]['imported_at'] if n in held else None} for n, v in sorted(datasets.items())]   # the data the answer read: which version, and when it came
     found = _beside(conn, sc, parts, beside[0], item, beside[1], applied, fields) if ADD_BESIDE and beside is not None else None
     return {**result, 'steps': _steps({**item, **result}, types, [d['name'] for d in lines if d['kind'] == 'relation']), 'definitions': lines, 'types': types, 'datasets': datasets, 'data_as_of': as_of,

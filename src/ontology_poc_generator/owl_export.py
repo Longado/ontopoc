@@ -1,10 +1,11 @@
 """The team workspace's confirmed definitions as two Turtle files, schema only, for another tool to read:
 
 - ontology.ttl: OWL. A class per object type with its key (owl:hasKey), a datatype property per property with its range, an object property per relation with
-  its cardinality as functional or inverse-functional, code meanings as a SKOS concept scheme per code column, and views and derived properties as annotated
+  its cardinality as functional or inverse-functional (many to many: neither; it and a join on several column pairs say what they join on in an rdfs:comment,
+  as no axiom can), code meanings as a SKOS concept scheme per code column, and views and derived properties as annotated
   resources whose definition is text, not an axiom. Each definition carries who confirmed it, when and on which data versions, as annotations.
 - shapes.ttl: SHACL for what code already checks: a key filled with one value (and, for a key of one column, not repeated), the codes of a code column that have
-  a meaning, a relation's cardinality, and the type's confirmed value rules (value_rules) that SHACL Core says exactly: "not empty", number bounds, the order of
+  a meaning, a relation's cardinality (many to many: the type check only, no count on either side), and the type's confirmed value rules (value_rules) that SHACL Core says exactly: "not empty", number bounds, the order of
   two dates (with each of the two checked to be a date). A rule marked report only is a warning. A conditional rule, the order of two months and a code rule whose code list is not in
   the file are left out and counted on the type's shape.
 
@@ -28,6 +29,7 @@ from decimal import Decimal
 
 from ontology_poc_generator.agent_access import STANDING_PATH, _last_confirmation, _says, readable_rules
 from ontology_poc_generator import other_names
+from ontology_poc_generator.object_relations import as_list, columns_text
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, _content, type_id
 from ontology_poc_generator.type_access import hidden_values
@@ -253,6 +255,27 @@ def _rule_shape(rule: dict, kinds: dict[str, str], listed: set[str], column) -> 
     return [], 'when'
 
 
+def joined_note(c: dict, names: dict) -> tuple[str, str] | None:
+    """What a relation joins on, in words, for one that OWL and SHACL Core cannot say with an axiom: many to many (through a link dataset or on a shared key) and a
+    join on several column pairs. None for a single-key relation, whose column pair stays in op:definitionText only, as it always was."""
+    ends = {e: f'{names[e]} ({columns_text(c[f"{e}_column"])})' for e in ('from', 'to')}
+    no_axiom = ('OWL and SHACL Core have no axiom for the columns a relation joins on, so they are said here as text.',
+                'OWL 和核心 SHACL 没有公理能说一个关系按哪些列连接，所以写成这里的文字。')
+    link = c.get('link')
+    if c['cardinality'] == 'many_to_many' and link:
+        return (f'Many to many through the link dataset {link["dataset"]}: each of its rows relates the {ends["from"]} its {columns_text(link["from_column"])} names to the '
+                f'{ends["to"]} its {columns_text(link["to_column"])} names. No count limit on either side. {no_axiom[0]}',
+                f'多对多，经过链接表 {link["dataset"]}：它的每一行把 {columns_text(link["from_column"])} 指的{ends["from"]}和 {columns_text(link["to_column"])} 指的{ends["to"]}连起来。'
+                f'两边都不限个数。{no_axiom[1]}')
+    if c['cardinality'] == 'many_to_many':
+        return (f'Many to many on a shared key: each {ends["from"]} is related to every {ends["to"]} with equal values in these columns, pair by pair. No count limit on '
+                f'either side. {no_axiom[0]}',
+                f'多对多，按共有的键：每个{ends["from"]}和这些列逐一相等的每个{ends["to"]}相连。两边都不限个数。{no_axiom[1]}')
+    if len(as_list(c['from_column'])) > 1:
+        return (f'Joined on several columns, pair by pair: {ends["from"]} to {ends["to"]}. {no_axiom[0]}', f'按几列逐一对应连接：{ends["from"]}对{ends["to"]}。{no_axiom[1]}')
+    return None
+
+
 def _header(made: datetime, root: str, what: tuple[str, str], more: list[tuple[str, str]] = ()) -> str:
     lines = [
         ('OntoPoc: ' + what[0], 'OntoPoc：' + what[1]),
@@ -349,10 +372,15 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
         kinds = ['owl:ObjectProperty'] + (['owl:FunctionalProperty'] if c['cardinality'] in ('many_to_one', 'one_to_one') else []) \
             + (['owl:InverseFunctionalProperty'] if c['cardinality'] in ('one_to_many', 'one_to_one') else [])
         facts = [('rdfs:label', literal(c['name']))] + ([('rdfs:comment', literal(c['description']))] if c.get('description') else [])
+        joined = joined_note(c, {e: types[c[e]]['content']['name'] for e in ('from', 'to')})
+        facts += [('rdfs:comment', _both(joined))] if joined else []
         facts += [('op:cardinality', literal(c['cardinality']))] + _said(_says(conn, sc, 'relation', c)) + _stamp(conn, r['row']['element_id'])
         facts += [('rdfs:domain', n.type(c['from'])), ('rdfs:range', n.type(c['to']))]
         onto.append(_statement(n.relation(name), kinds, facts))
         rel = n.relation(name)
+        if c['cardinality'] == 'many_to_many':   # the type check only: an object may have any number of links either way
+            shapes.setdefault(c['from'], []).append(f'[ sh:path {rel} ; sh:class {n.type(c["to"])} ]')
+            continue
         shapes.setdefault(c['from'], []).append(f'[ sh:path {rel} ; sh:class {n.type(c["to"])}' + (' ; sh:maxCount 1 ]' if c['cardinality'] != 'one_to_many' else ' ]'))
         if c['cardinality'] != 'many_to_one':
             shapes.setdefault(c['to'], []).append(f'[ sh:path [ sh:inversePath {rel} ] ; sh:maxCount 1 ]')

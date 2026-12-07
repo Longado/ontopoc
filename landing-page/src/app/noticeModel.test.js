@@ -17,3 +17,22 @@ test("a notice from an action carries no link", () => {
   assert.equal(noticeLink({ action: "改交付天数", record: 3, text: "…" }), null);
   assert.equal(noticeLink({ action: "改交付天数", record: 3, definition: null }), null);
 });
+
+import { channelText, countsText } from "./noticeModel.js";
+
+test("a notice from a watch links to the watch", () => {
+  const link = noticeLink({ watch: { id: 4, name: "未完成订单" }, action: null, record: null });
+  assert.equal(link.href, "#/watches/4");
+  assert.match(link.label, /未完成订单/);
+});
+
+test("counts read only what is above zero, and channels have words", () => {
+  setLocale("en");
+  try {
+    assert.equal(countsText({ in_app_sent: 1, email_sent: 2, email_failed: 0 }), "1 notified in the app, 2 e-mails sent");
+    assert.equal(countsText(null), "");
+    assert.equal(channelText("both"), "In the app and by e-mail");
+  } finally {
+    setLocale("zh");
+  }
+});

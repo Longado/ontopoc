@@ -34,7 +34,8 @@ ANSWER_LOOK = 100   # and how many of the newest are looked at to find them: reo
 def hidden_words() -> str:
     return tr('原因里有全部数据的统计，你受行规则限制，看不到', 'The reason has statistics over all the data, which a row rule keeps you from seeing')
 NEAR = lambda: {'views': [], 'actions': [], 'relations': [], 'derived': []}   # what is about one type, by kind
-CARDINALITY_NAME = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one')})
+CARDINALITY_NAME = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one'),
+                          'many_to_many': ('多对多', 'many to many')})
 
 
 # --- why something needs another look ------------------------------------------------------------------------------------------------------------
@@ -167,6 +168,8 @@ def _type_nodes(conn, user: dict | None) -> list[dict]:
 
 def _verdict_words(result: dict) -> str | None:
     """Why the declared cardinality is false on today's data, with the counts and no key values."""
+    if result.get('sides'):   # many to many: cardinality_false already words it by counts
+        return tr('；', '; ').join(cardinality_false(result)) or None
     n, f, one, many = result['numbers'], result['fanout'], result['one'], result['many']
     words = []
     if n['extra_rows']:
@@ -185,6 +188,7 @@ def _edge(conn, row: dict, user: dict | None) -> dict:
     edge = {'id': row['element_id'], 'kind': 'relation', 'key': content['english_name'], 'name': content['name'], 'from': type_id(content['from']), 'to': type_id(content['to']),
             'from_name': _content(ends['from'])['name'], 'to_name': _content(ends['to'])['name'], 'from_column': content['from_column'], 'to_column': content['to_column'],
             'cardinality': content['cardinality'], 'cardinality_label': CARDINALITY_NAME[content['cardinality']], 'arrow_to': type_id(content[one_end]) if one_end else None,
+            **({'link': content['link']} if content.get('link') else {}),   # many to many through a link table: no arrow, both ends are "many"
             'state': row['state'], 'reason': row['reason'] if row['state'] == 'rejected' else None, 'stale': stale_cause(conn, row, user), 'rows_limited': limited, 'problems': result['problems']}
     if result['problems']:
         return {**edge, 'connected': None, 'of': None, 'unmatched': None, 'cardinality_ok': None, 'cardinality_text': None}

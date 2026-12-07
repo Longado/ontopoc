@@ -62,7 +62,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_items
+from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -76,6 +76,7 @@ from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
+from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
 from ontology_poc_generator.workspace_sources import interrupted_runs
@@ -95,7 +96,7 @@ from ontology_poc_generator.object_views import confirm_view, create_view, list_
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
 from ontology_poc_generator.row_rules import RuleRefused, set_rules
 from ontology_poc_generator.object_relations import (
-    confirm_relation, create_relation, list_relations, preview_relation, relation_columns, relation_detail, relation_log, update_relation)
+    confirm_relation, create_relation, link_datasets, list_relations, preview_relation, relation_columns, relation_detail, relation_log, update_relation)
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
@@ -111,6 +112,7 @@ USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query 
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
+CASE_SETS = '/api/workspace/case-sets'   # case sets the model drafted (case_drafter): the last one, and a new draft
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
@@ -149,9 +151,10 @@ def prices_from_env() -> tuple[float | None, float | None]:
         return None, None
 
 
-def gateway_from_env():
+def gateway_from_env(model_name: str | None = None):
     """The model the service asks: DeepSeek's own API with DEEPSEEK_API_KEY (or EIP_MODEL_API_KEY), else OpenRouter with OPENROUTER_API_KEY and DeepSeek
-    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model. None without a key."""
+    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model; `model_name` (a script's own choice) names
+    the model before either. None without a key."""
     key = os.environ.get('DEEPSEEK_API_KEY') or os.environ.get('EIP_MODEL_API_KEY')
     base, model = 'https://api.deepseek.com', 'deepseek-flash'
     if not key and os.environ.get('OPENROUTER_API_KEY'):
@@ -159,7 +162,7 @@ def gateway_from_env():
     if not key:
         return None
     return OpenAICompatibleGateway(api_base=os.environ.get('EIP_MODEL_API_BASE') or base, api_key=key,
-                                   model=os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
+                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
 
 
 def model_setting_problem() -> str | None:
@@ -202,6 +205,12 @@ def close_to_others(folder: Path) -> None:
 class _WorkspaceHTTPServer(ThreadingHTTPServer):
     # Python before 3.15 otherwise queues only five connections waiting to be accepted.
     request_queue_size = socket.SOMAXCONN
+    mailer = None   # the notice e-mail sender (notice_email.Sender), stopped with the server
+
+    def server_close(self):
+        super().server_close()
+        if self.mailer is not None:
+            self.mailer.stop()
 
 
 def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontology-runs', code_dir: Path = Path(__file__).parent,
@@ -1730,7 +1739,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def rule_items_route(self, method: str):
             """GET /api/workspace/rule-items[?document=<id>] (the rule items this person may see), GET /api/workspace/rule-items/<id> (one); POST
             /api/workspace/rule-items (propose one), /confirm {id, version, answered?, started?} and /choose {id, version, reading} (pick one of its written
-            readings) (see rule_items.py; levels: rule_levels.py). No model is asked. Writes hold runs_lock."""
+            readings) (see rule_items.py; levels: rule_levels.py). No model is asked, but by /draft {document, clause | clauses, vocabulary?, states?}: the
+            rule drafter, at most 3 model calls, asked without the lock and written under it (rule_drafter.py). Writes hold runs_lock."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(RULE_ITEMS):].split('/') if p]
             try:
@@ -1754,12 +1764,17 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     elif method == 'POST' and url.path == RULE_ITEMS + '/choose':
                         with runs_lock:
                             body = rule_items.choose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == RULE_ITEMS + '/draft':
+                        if gateway is None:
+                            self.reply(503, {'error': no_key()})
+                            return
+                        body = rule_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
                     else:
                         self.reply(404, {'error': lang.unknown_endpoint()})
                         return
                 finally:
                     conn.close()
-            except rule_items.RuleItemRefused as exc:
+            except (rule_items.RuleItemRefused, rule_drafter.DraftRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             except (ValueError, UnicodeError) as exc:
@@ -1828,6 +1843,39 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except case_check.CaseCheckRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        def case_sets_route(self, method: str):
+            """GET /api/workspace/case-sets[?document=<id>] (the last case set the model drafted, as it was kept); POST /api/workspace/case-sets/draft
+            {document, records, clauses?, vocabulary?, states?, record_columns?}: the case drafter, at most 3 model calls, asked without the lock; the set
+            checked, kept and run through the case check under it (case_drafter.py)."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == CASE_SETS:
+                        body = case_drafter.latest(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'POST' and url.path == CASE_SETS + '/draft':
+                        if gateway is None:
+                            self.reply(503, {'error': no_key()})
+                            return
+                        body = case_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except (case_drafter.DraftRefused, case_check.CaseCheckRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             except (ValueError, UnicodeError) as exc:
@@ -1962,8 +2010,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = relation_detail(conn, parts[1], self.user)
                 elif len(parts) == 3 and parts[0] == 'relations' and parts[2] == 'log':
                     body = {'log': relation_log(conn, parts[1], self.user)}
-                elif parts == ['relation-form']:
-                    body = {'types': relation_columns(conn, self.user)}
+                elif parts == ['relation-form']:   # the types and their columns, and the datasets a many-to-many relation can go through
+                    body = {'types': relation_columns(conn, self.user), 'datasets': link_datasets(conn, self.user)}
                 elif parts == ['queue']:   # ?count=1: only how many this person may confirm, read from the states (the navigation item asks on every page)
                     with derived_time_limit(conn):
                         body = queue_with_groups(conn, self.user, light='count' in parse_qs(url.query))
@@ -2114,6 +2162,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path in (CASE_CHECK, CHANGE_REACH):
                 self.case_check_route('GET')
+                return
+            if urlsplit(self.path).path == CASE_SETS:
+                self.case_sets_route('GET')
                 return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
@@ -2374,7 +2425,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
                 return
-            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose'):
+            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose', RULE_ITEMS + '/draft'):
                 self.rule_items_route('POST')
                 return
             if self.path == CHANGE_WALK:
@@ -2382,6 +2433,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == CASE_CHECK + '/run':
                 self.case_check_route('POST')
+                return
+            if self.path == CASE_SETS + '/draft':
+                self.case_sets_route('POST')
                 return
             if self.path == QUESTIONS + '/rule':
                 self.questions_route('POST')
@@ -3582,6 +3636,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     threading.Thread(target=settle_at_start, name='value-rules-at-start', daemon=True).start()
     server.run_schedules = run_schedules
     server.gate = gate
+    server.mailer = notice_email.Sender(output_dir / 'workspace.sqlite').start()   # sends what notices queued, outside every request and lock
     gate.origins |= {f'http://{h}:{server.server_port}' for h in LOOPBACK}   # the port is known only now when port=0
     return server
 
