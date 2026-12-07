@@ -5,9 +5,11 @@ TLS from the start, or none) and, when the server asks for one, an account and i
 out of a copied workspace file, a dump and any printed row) and leaves this module only on the wire to the mail server: no answer, log line, delivery reason or
 service log carries it. A password over a connection that is not secured is refused unless the server is on this machine.
 
-A person's address is their attribute `email` (the users page). A notice queued for e-mail is sent after the write that made it is committed (a write that
-was rolled back sends nothing); each one is claimed before it is sent, so two senders never send it twice, and ends sent, or failed with the server's reason.
-Mail goes out from the request that made it, one connection per message, with a short timeout: this is not a mail queue with retries.
+A person's address is their attribute `email` (the users page). A write that tells people by e-mail only queues the e-mail, in its own transaction (a write
+that was rolled back queues nothing), and wakes the service's sender once it is committed: no request and no lock ever waits on a mail server. The sender is one
+thread per service (Sender, started by the server); it sends each message once, on its own connection, within DEADLINE seconds in all however slowly the server
+answers, and records it sent, or failed with a fixed reason code (REASONS) and the server's status number. The server's own words are never kept: a server may
+say back what it was sent, the sign-in included. This is not a mail queue with retries.
 """
 from __future__ import annotations
 
@@ -15,19 +17,25 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 import ipaddress
 import json
+import os
 import re
 import smtplib
+import socket
 import ssl
 import sys
+import threading
+import time
 
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.source_vault import VaultError, seal, unseal
 from ontology_poc_generator.workspace_sources import _directory
-from ontology_poc_generator.workspace_store import log_line, now_text
+from ontology_poc_generator.workspace_store import log_line, now_text, open_workspace
 
 EMAIL_ATTR = 'email'   # the person attribute that holds where their notices go
 TLS_MODES = ('starttls', 'ssl', 'none')
-TIMEOUT = 10
+TIMEOUT = 10     # seconds to wait for any one answer of the mail server
+DEADLINE = 20.0  # seconds one message may take in all, connecting included
+IDLE = 30.0      # seconds between the sender's looks for e-mail nobody woke it for
 _HOST = re.compile(r'[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[?[0-9A-Fa-f:.]{2,45}\]?')
 _ADDRESS = re.compile(r'[^@\s<>"\'(),;:\\]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}')
 _LOOPBACK = ('localhost',)
@@ -115,14 +123,6 @@ def set_smtp(conn, raw, by: str) -> dict:
     return public(conn)
 
 
-def _scrub(text: str, secret: str | None) -> str:
-    """A reason as it may be kept and shown: without the password, on one line, short."""
-    text = ' '.join(str(text).split())
-    if secret:
-        text = text.replace(secret, '***')
-    return text[:300]
-
-
 def _password(conn, s: dict) -> str | None:
     return unseal(_directory(conn), s['secret']) if s.get('secret') else None
 
@@ -136,58 +136,257 @@ def _message(s: dict, to: str, subject: str, body: str) -> EmailMessage:
     return message
 
 
-def send_one(conn, to: str, subject: str, body: str) -> tuple[bool, str | None]:
-    """(sent, the reason it failed). Never raises; the reason never holds the password."""
+# --- one message, within a deadline -------------------------------------------------------------------------------------------------------------------
+
+class _Clock:
+    """The whole time one message may take, connecting included. Waiting for each answer has its own limit (TIMEOUT), but a server that answers a byte at a
+    time never trips that: when the deadline passes, the connection is shut under the sender, so whatever it waits on ends at once."""
+
+    def __init__(self, seconds: float):
+        self.end = time.monotonic() + seconds
+        self.expired = False
+        self._socks: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self.expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def left(self) -> float:
+        return max(0.05, self.end - time.monotonic())
+
+    def over(self) -> bool:
+        return self.expired or time.monotonic() >= self.end - 0.05
+
+    def hold(self, sock: socket.socket) -> None:
+        """Keep a second handle on the connection (it outlives the TLS layer wrapped around the first), to shut it at the deadline."""
+        with self._lock:
+            self._socks.append(sock.dup())
+            if self.expired:
+                self._shut()
+
+    def expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            self._shut()
+
+    def _shut(self) -> None:
+        for sock in self._socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def done(self) -> None:
+        self._timer.cancel()
+        with self._lock:
+            for sock in self._socks:
+                sock.close()
+            self._socks.clear()
+
+
+class _Timed:
+    """smtplib's connection, made so the clock can shut it."""
+    clock: _Clock
+
+    def _get_socket(self, host, port, timeout):
+        sock = socket.create_connection((host, port), min(timeout, self.clock.left()), self.source_address)
+        self.clock.hold(sock)
+        return self.context.wrap_socket(sock, server_hostname=self._host) if isinstance(self, smtplib.SMTP_SSL) else sock
+
+
+class _SMTP(_Timed, smtplib.SMTP):
+    pass
+
+
+class _SMTPS(_Timed, smtplib.SMTP_SSL):
+    pass
+
+
+# Why a delivery failed: a fixed word and the server's number, never the server's own text (a server may say back what it was sent, the sign-in included).
+REASONS = ('connect_failed', 'tls_failed', 'auth_failed', 'rejected_recipient', 'rejected_message', 'send_failed', 'timeout', 'password_unreadable',
+           'no_mail_server', 'interrupted', 'error')
+_PHASE_REASON = {'connect': 'connect_failed', 'tls': 'tls_failed', 'auth': 'auth_failed', 'send': 'send_failed'}
+
+
+def _code(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599 else None
+
+
+def send_one(conn, to: str, subject: str, body: str, clock: _Clock | None = None) -> tuple[bool, str | None, int | None]:
+    """(sent, why it failed: one of REASONS, the server's status number). Never raises; takes at most DEADLINE seconds in all."""
     s = _stored(conn)
     if s is None:
-        return False, tr('邮件服务器没有设置', 'No mail server is set up')
-    secret = None
+        return False, 'no_mail_server', None
+    own = clock is None
+    clock = clock or _Clock(DEADLINE)
+    phase, server = 'connect', None
     try:
         secret = _password(conn, s)
-        if s['tls'] == 'ssl':
-            server = smtplib.SMTP_SSL(s['host'], s['port'], timeout=TIMEOUT, context=ssl.create_default_context())
-        else:
-            server = smtplib.SMTP(s['host'], s['port'], timeout=TIMEOUT)
-        try:
+        timeout = min(TIMEOUT, clock.left())
+        server = _SMTPS(timeout=timeout, context=ssl.create_default_context()) if s['tls'] == 'ssl' else _SMTP(timeout=timeout)
+        server.clock = clock
+        if clock.expired:
+            return False, 'timeout', None
+        server.connect(s['host'], s['port'])
+        server.ehlo()
+        if s['tls'] == 'starttls':
+            phase = 'tls'
+            server.starttls(context=ssl.create_default_context())
             server.ehlo()
-            if s['tls'] == 'starttls':
-                server.starttls(context=ssl.create_default_context())
-                server.ehlo()
-            if s.get('username') and secret:
-                server.login(s['username'], secret)
-            refused = server.send_message(_message(s, to, subject, body))
-            if refused:
-                return False, _scrub(json.dumps(refused, ensure_ascii=False, default=str), secret)
-        finally:
-            try:
-                server.quit()
-            except (smtplib.SMTPException, OSError):
-                server.close()
-        return True, None
-    except VaultError as exc:
-        return False, _scrub(exc, secret)
+        if s.get('username') and secret:
+            phase = 'auth'
+            server.login(s['username'], secret)
+        phase = 'send'
+        refused = server.send_message(_message(s, to, subject, body))
+        if refused:
+            return False, 'rejected_recipient', _code(next(iter(refused.values()))[0])
+        try:
+            server.quit()
+        except (smtplib.SMTPException, OSError):
+            pass
+        return True, None, None
+    except VaultError:
+        return False, 'password_unreadable', None
     except smtplib.SMTPRecipientsRefused as exc:
-        return False, _scrub('; '.join(f'{code} {msg.decode("utf-8", "replace") if isinstance(msg, bytes) else msg}' for code, msg in exc.recipients.values()), secret)
+        return False, 'rejected_recipient', _code(next(iter(exc.recipients.values()), (None,))[0])
+    except (smtplib.SMTPSenderRefused, smtplib.SMTPDataError) as exc:
+        return False, 'rejected_message', _code(exc.smtp_code)
+    except smtplib.SMTPAuthenticationError as exc:
+        return False, 'auth_failed', _code(exc.smtp_code)
     except smtplib.SMTPResponseException as exc:
-        return False, _scrub(f'{exc.smtp_code} {exc.smtp_error.decode("utf-8", "replace") if isinstance(exc.smtp_error, bytes) else exc.smtp_error}', secret)
-    except (smtplib.SMTPException, OSError, ValueError) as exc:
-        return False, _scrub(f'{type(exc).__name__}: {exc}', secret)
+        return False, _PHASE_REASON[phase], _code(exc.smtp_code)
+    except (ssl.SSLError, ssl.CertificateError):
+        return False, 'timeout' if clock.over() else 'tls_failed', None
+    except (smtplib.SMTPException, OSError, ValueError) as exc:   # smtplib reports a wait that timed out as a closed connection
+        timed_out = clock.over() or isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError)
+        return False, 'timeout' if timed_out else _PHASE_REASON[phase], None
+    finally:
+        if server is not None:
+            server.close()
+        if own:
+            clock.done()
 
 
-def flush(conn) -> int:
-    """Send every e-mail notices queued, outside any write: each claimed first, then sent and marked sent or failed. Returns how many were sent."""
-    if conn.in_transaction:
+# --- the sender: one thread per service, outside every lock and request -------------------------------------------------------------------------------
+
+_senders: dict[str, 'Sender'] = {}
+_senders_lock = threading.Lock()
+
+
+def _path_of(conn) -> str | None:
+    for _, name, file in conn.execute('PRAGMA database_list').fetchall():
+        if name == 'main' and file:
+            return os.path.realpath(file)
+    return None
+
+
+def wake(conn) -> None:
+    """Tell the service's sender there is e-mail to send (after the write that queued it is committed). Sends nothing itself; with no sender running (a
+    command line, not the service) the e-mail waits for the service's next look."""
+    path = _path_of(conn)
+    with _senders_lock:
+        sender = _senders.get(path) if path else None
+    if sender is not None:
+        sender.wake()
+
+
+def _has_table(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notify_delivery'").fetchall() != []
+
+
+def _interrupted(conn) -> None:
+    """E-mail a stopped service was sending when it stopped: it may or may not have gone, and is not sent again."""
+    if _has_table(conn):
+        conn.execute("UPDATE notify_delivery SET outcome = 'failed', reason = 'interrupted', at = ? WHERE outcome = 'sending'", (now_text(),))
+
+
+def drain(conn, sender: 'Sender | None' = None) -> int:
+    """Send every queued e-mail, one at a time: each claimed (so it is never sent twice), sent within the deadline, then marked sent or failed with a reason code.
+    No retries. Runs outside any write; the database is not held while a message goes out. Returns how many were sent."""
+    if conn.in_transaction or not _has_table(conn):
         return 0
     sent = 0
-    for delivery_id, address, subject, text in conn.execute("SELECT id, address, subject, text FROM notify_delivery WHERE outcome = 'queued' ORDER BY id").fetchall():
-        claimed = conn.execute("UPDATE notify_delivery SET outcome = 'sending' WHERE id = ? AND outcome = 'queued'", (delivery_id,)).rowcount
-        if not claimed:
+    while sender is None or not sender.stopping():
+        found = conn.execute("SELECT id, address, subject, text FROM notify_delivery WHERE outcome = 'queued' ORDER BY id LIMIT 1").fetchall()
+        if not found:
+            break
+        (delivery_id, address, subject, text), = found
+        if not conn.execute("UPDATE notify_delivery SET outcome = 'sending' WHERE id = ? AND outcome = 'queued'", (delivery_id,)).rowcount:
             continue
+        clock = _Clock(DEADLINE)
+        if sender is not None:
+            sender.sending(clock)
         try:
-            ok, reason = send_one(conn, address, subject, text)
-        except Exception as exc:   # never a notice left half-sent: whatever it was is recorded, without detail that could hold a secret
-            ok, reason = False, type(exc).__name__
+            ok, reason, status = send_one(conn, address, subject, text, clock)
+        except Exception as exc:   # whatever it was is recorded, without detail that could hold a secret
+            ok, reason, status = False, 'error', None
             print(f'notice e-mail {delivery_id} failed: {type(exc).__name__}', file=sys.stderr, flush=True)
-        conn.execute('UPDATE notify_delivery SET outcome = ?, reason = ?, at = ? WHERE id = ?', ('sent' if ok else 'failed', reason, now_text(), delivery_id))
+        finally:
+            clock.done()
+            if sender is not None:
+                sender.sending(None)
+        if not ok and sender is not None and sender.stopping():
+            reason = 'interrupted'
+        conn.execute('UPDATE notify_delivery SET outcome = ?, reason = ?, smtp_status = ?, at = ? WHERE id = ?', ('sent' if ok else 'failed', reason, status, now_text(), delivery_id))
         sent += ok
     return sent
+
+
+class Sender:
+    """The service's mail sender: a thread that wakes when a write queued e-mail (and every IDLE seconds anyway), opens the workspace itself and sends."""
+
+    def __init__(self, path):
+        self.path = os.path.realpath(path)
+        self._wake, self._stop = threading.Event(), threading.Event()
+        self._clock: _Clock | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> 'Sender':
+        with _senders_lock:
+            _senders[self.path] = self
+        self._thread = threading.Thread(target=self._loop, name='notice-mail', daemon=True)
+        self._wake.set()   # a first look: e-mail queued while no service ran
+        self._thread.start()
+        return self
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def stopping(self) -> bool:
+        return self._stop.is_set()
+
+    def sending(self, clock: _Clock | None) -> None:
+        self._clock = clock
+
+    def stop(self, wait: float = 5.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        clock = self._clock
+        if clock is not None:   # a message on its way is cut off now, not at its deadline
+            clock.expire()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(wait)
+        with _senders_lock:
+            if _senders.get(self.path) is self:
+                del _senders[self.path]
+
+    def _loop(self) -> None:
+        first = True
+        while True:
+            self._wake.wait(IDLE)
+            self._wake.clear()
+            if self._stop.is_set():
+                return
+            if not os.path.exists(self.path):
+                continue
+            try:
+                conn = open_workspace(self.path)
+                try:
+                    if first:
+                        _interrupted(conn)
+                        first = False
+                    drain(conn, self)
+                finally:
+                    conn.close()
+            except Exception as exc:   # never a reason for the service to stop; the next look tries again
+                print(f'notice e-mails: {type(exc).__name__}', file=sys.stderr, flush=True)

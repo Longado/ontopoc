@@ -141,6 +141,8 @@ export default {
   "notice.saved": "通知设置已保存。",
   "notice.runs": "最近的通知记录（{count}）",
   "notice.noRuns": "这个行为还没有算过通知。",
+  "notice.conditionsHidden": "这个通知的条件读到你看不到的数据：只有能看全的人可以改这个通知、看每次通知的结果。",
+  "notice.emailQueued": "邮件已排队（{count}）",
   "notice.colAt": "时间",
   "notice.colRecord": "提交",
   "notice.colOutcome": "结果",

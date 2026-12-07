@@ -75,6 +75,7 @@ from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator.workspace_datasets import UploadRefused, dataset_csv, dataset_detail, delete_dataset, list_datasets, upload as upload_datasets
 from ontology_poc_generator.workspace_tasks import list_tasks
+from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
 from ontology_poc_generator.workspace_sources import interrupted_runs
@@ -201,6 +202,12 @@ def close_to_others(folder: Path) -> None:
 class _WorkspaceHTTPServer(ThreadingHTTPServer):
     # Python before 3.15 otherwise queues only five connections waiting to be accepted.
     request_queue_size = socket.SOMAXCONN
+    mailer = None   # the notice e-mail sender (notice_email.Sender), stopped with the server
+
+    def server_close(self):
+        super().server_close()
+        if self.mailer is not None:
+            self.mailer.stop()
 
 
 def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontology-runs', code_dir: Path = Path(__file__).parent,
@@ -3574,6 +3581,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     threading.Thread(target=settle_at_start, name='value-rules-at-start', daemon=True).start()
     server.run_schedules = run_schedules
     server.gate = gate
+    server.mailer = notice_email.Sender(output_dir / 'workspace.sqlite').start()   # sends what notices queued, outside every request and lock
     gate.origins |= {f'http://{h}:{server.server_port}' for h in LOOPBACK}   # the port is known only now when port=0
     return server
 

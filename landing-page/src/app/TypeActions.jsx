@@ -121,12 +121,13 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
   return (
     <div className="trace">
       <p className="small">{t("actions.notice.channel")}: {channelText(notify.channel ?? "in_app")}{lines.length > 0 ? ` · ${t("actions.notice.when", { lines: lines.join(t("types.semi")) })}` : ""}</p>
-      {mayBuild && notify.recipients.length > 0 && (
+      {notify.conditions_hidden && <p className="muted small">{t("actions.notice.conditionsHidden")}</p>}
+      {mayBuild && !notify.conditions_hidden && notify.recipients.length > 0 && (
         <ul className="checks">
           {notify.recipients.map((r, i) => <li key={i} className="small">{notify.lines[i]} <button className="plain" onClick={() => saveRecipients(notify.recipients.filter((_, j) => j !== i))}>{t("actions.notify.remove")}</button></li>)}
         </ul>
       )}
-      {mayBuild && notify.recipients.length < 5 && (
+      {mayBuild && !notify.conditions_hidden && notify.recipients.length < 5 && (
         <div className="inline wide" style={{ flexWrap: "wrap" }}>
           <Select label={t("actions.notify.who", { name })} value={f.kind} onChange={(kind) => setF({ ...f, kind })}>
             <option value="attr">{t("actions.notify.attr")}</option>
@@ -151,7 +152,7 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
           <button className="secondary" disabled={!fresh} onClick={() => saveRecipients([...notify.recipients, fresh])}>{t("actions.notify.add")}</button>
         </div>
       )}
-      {mayBuild && (
+      {mayBuild && !notify.conditions_hidden && (
         <>
           <div className="field">
             <span className="caption">{t("actions.notice.channel")}</span>
@@ -182,7 +183,7 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
       )}
       {wantsEmail && notify.email_ready === false && <p className="warn small">{t("actions.notice.emailNotReady")}</p>}
       {error && <p className="error">{error}</p>}
-      <NoticeRuns runs={notify.runs ?? []} />
+      {!notify.conditions_hidden && <NoticeRuns runs={notify.runs ?? []} />}
     </div>
   );
 }

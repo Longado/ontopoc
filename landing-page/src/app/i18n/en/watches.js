@@ -72,6 +72,7 @@ export default {
   "last.never": "Not checked yet",
   "last.none": "No value",
   "outcome.sent": "Notified",
+  "outcome.checked": "Checked",
   "outcome.nothing": "Did not cross the line",
   "outcome.waiting": "Waiting",
   "outcome.still_waiting": "Still waiting",

@@ -206,6 +206,9 @@ export const noticePayload = (action, notify, form, recipients = notify?.recipie
   action, recipients, channel: form.channel, conditions: (form.conditions ?? []).map(noticeConditionPayload),
 });
 
+/** What an approval says of the e-mails it queued ("E-mail queued (2)"); "" when none (or the service did not say: a condition the approver cannot read). The service sends them afterwards. */
+export const emailQueuedText = (answer) => (answer?.email_queued > 0 ? t("actions.notice.emailQueued", { count: answer.email_queued }) : "");
+
 const RUN_OUTCOMES = ["sent", "condition_false", "not_evaluated", "nobody"];
 /** One notice run in one line: how it came out, then whom it reached or skipped ("Sent: 2 notified in the app, 1 skipped: no access"), then the service's reason. */
 export function noticeRunText(run) {

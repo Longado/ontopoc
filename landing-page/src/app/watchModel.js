@@ -70,6 +70,7 @@ const RUN_OUTCOMES = ["sent", "nothing", "waiting", "still_waiting"];
 const TRIGGERS = ["new_version", "manual"];
 /** One run of a watch in one line: how it came out, then whom it reached or skipped. */
 export function watchRunText(run) {
+  if (run && run.outcome == null) return t("watches.outcome.checked");   // the service tells what came of a run only to who may read every row it reads
   const outcome = RUN_OUTCOMES.includes(run?.outcome) ? t(`watches.outcome.${run.outcome}`) : run?.outcome ?? "";
   const counts = countsText(run?.counts);
   return counts ? t("watches.runLine", { outcome, counts }) : outcome;

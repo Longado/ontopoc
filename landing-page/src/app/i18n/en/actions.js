@@ -141,6 +141,8 @@ export default {
   "notice.saved": "Notice settings saved.",
   "notice.runs": "Recent notice runs ({count})",
   "notice.noRuns": "No notice has been worked out for this action yet.",
+  "notice.conditionsHidden": "A condition of this notice reads data you can't see, so only someone who can read all of it may change the notice or see how its runs came out.",
+  "notice.emailQueued": "E-mail queued ({count})",
   "notice.colAt": "When",
   "notice.colRecord": "Submission",
   "notice.colOutcome": "Result",

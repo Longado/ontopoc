@@ -22,9 +22,11 @@ object, all of which must hold: a property compared in the actions' own vocabula
 one relation (the number, sum, average, smallest or largest of a column of the objects at its other end), worked out by the derived statistics' relation walk
 (derived_properties.evaluate) on every row of the data. A condition that is false, or cannot be worked out (a relation not confirmed, a column gone), sends nothing
 and the run record says so. Every time notices are worked out a run is recorded (notify_run), with one line per person and channel (notify_delivery): sent, queued,
-failed with the server's reason, or skipped (no access, no address, the approver), and a line in the action's log. A person is skipped as "no access" when they
-may not read the row, or any column the notice quotes or its conditions read (the text never holds a column kept from them), or, for an aggregate, every row and
-the column at the other end. Watchers (watches.py) record their runs and deliveries the same way.
+failed with a reason code (notice_email.REASONS), or skipped (no access, no address, the approver), and a line in the action's log that the run happened (its
+outcome is in the run record, not the log). A person is skipped as "no access" when they may not read the row, or any column the notice quotes or its conditions
+read (the text never holds a column kept from them), or, for an aggregate, every row and the column at the other end. A condition, and the outcome of each run,
+are shown only to a person who may read every column and row it reads (condition_readable); anyone else sees "a condition you can't see" and no outcomes, and
+may not change the notice. Watchers (watches.py) record their runs and deliveries the same way.
 """
 from __future__ import annotations
 
@@ -58,7 +60,8 @@ CREATE TABLE IF NOT EXISTS notify_run (
     trigger TEXT, outcome TEXT NOT NULL, reason TEXT, detail_json TEXT);
 CREATE TABLE IF NOT EXISTS notify_delivery (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, user_id INTEGER NOT NULL, channel TEXT CHECK (channel IN ('in_app', 'email')),
-    outcome TEXT NOT NULL CHECK (outcome IN ('queued', 'sending', 'sent', 'failed', 'skipped')), reason TEXT, address TEXT, subject TEXT, text TEXT, at TEXT NOT NULL);
+    outcome TEXT NOT NULL CHECK (outcome IN ('queued', 'sending', 'sent', 'failed', 'skipped')), reason TEXT, smtp_status INTEGER, address TEXT, subject TEXT, text TEXT,
+    at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS notify_delivery_run ON notify_delivery(run_id);
 -- watchers (watches.py): a confirmed number a person watches, who hears, and who subscribed to it
 CREATE TABLE IF NOT EXISTS watch (
@@ -168,6 +171,8 @@ def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     conditions = _check_notice_conditions(conn, t, payload.get('conditions'), user)
     spec = {'recipients': clean, 'channel': channel, 'conditions': conditions}
     before = spec_of(conn, row['element_id'])
+    if not conditions_readable(conn, content['type'], [*before['conditions'], *conditions], user):   # what they cannot read, they cannot replace or set
+        raise TypeRefused(tr('这个通知的条件读到你看不到的列或行，只有能看全的人可以改', 'A condition of this notice reads columns or rows you cannot see: only someone who can read all of it may change the notice'), 403)
     if spec != before:
         conn.execute('BEGIN IMMEDIATE')
         try:
@@ -352,7 +357,7 @@ def in_language(text: str) -> str:
 
 def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: dict | None, columns: list[str] | None = None) -> int:
     """Tell the people the action names that this change (to `row`, as it is after the change) was approved, when its conditions hold. Runs inside the approval's
-    write: in-app notices are written, e-mails queued (notice_email.flush sends them once the write is committed). `columns`: the properties the text quotes (the
+    write: in-app notices are written, e-mails queued (the service's sender sends them once the write is committed: notice_email.wake). `columns`: the properties the text quotes (the
     key besides). Records the run and each person's outcome, and logs the run. Returns how many were told."""
     text = kept_in_both(text)
     spec = spec_of(conn, action_row['element_id'])
@@ -484,31 +489,12 @@ def run_counts(conn, run_id: int) -> dict:
     return counts
 
 
-OUTCOME_WORDS = TrMap({'sent': ('已通知', 'sent'), 'condition_false': ('条件不成立，没有通知', 'condition false, nothing sent'), 'not_evaluated': ('条件算不出来，没有通知', 'condition could not be worked out, nothing sent'),
-                 'nobody': ('没有可以通知的人', 'nobody could be told'), 'nothing': ('没有要通知的变化', 'nothing to tell'), 'waiting': ('定义在等确认，没有给数', 'the definition waits for confirmation; no number given'),
-                 'still_waiting': ('定义还在等确认', 'the definition still waits for confirmation')})
-SKIP_WORDS = TrMap({'no_access': ('看不到', 'no access'), 'no_address': ('没有邮件地址', 'no address'), 'approver': ('批准人本人', 'the approver'), 'no_mail_server': ('没设邮件服务器', 'no mail server')})
-
-
-def outcome_text(outcome: str, counts: dict, reason: str | None = None) -> str:
-    said = OUTCOME_WORDS.get(outcome) or outcome
-    if reason:
-        said += tr(f'（{reason}）', f' ({reason})')
-    sent = counts['in_app_sent'] + counts['email_sent'] + counts['email_queued']
-    skipped = {k[len('skipped_'):]: v for k, v in counts.items() if k.startswith('skipped_') and v}
-    if sent or skipped or counts['email_failed']:
-        said += tr(f'：站内 {counts["in_app_sent"]}，邮件 {counts["email_sent"] + counts["email_queued"]}，失败 {counts["email_failed"]}',
-                   f': {counts["in_app_sent"]} in-app, {counts["email_sent"] + counts["email_queued"]} e-mail, {counts["email_failed"]} failed')
-        if skipped:
-            said += tr('，跳过 ' + '、'.join(f'{v}（{SKIP_WORDS.get(k) or k}）' for k, v in skipped.items()), ', skipped ' + ', '.join(f'{v} ({SKIP_WORDS.get(k) or k})' for k, v in skipped.items()))
-    return said
-
-
 def _log_run(conn, element_id: str, record_id: int | None, run_id: int, outcome: str, reason: str | None) -> None:
-    """The run in the action's log, as an action line about the record (object_types.log_entries: read only by whoever may read the row)."""
-    counts = run_counts(conn, run_id)
-    text = tr(f'#{record_id} 的通知：', f'Notice for #{record_id}: ') + outcome_text(outcome, counts, reason)   # in the language being spoken, as the action's other log lines
-    log_line(conn, 'system', element_id, 'action_notified', None, {'record': record_id, 'run': run_id, 'outcome': outcome, 'counts': counts, 'text': text}, user_id=None)
+    """The run in the action's log, as an action line about the record (object_types.log_entries: read only by whoever may read the row). It says that the run
+    happened, not what came of it: an outcome tells whether a condition held, which says something of what the condition reads (notify_view shows it to whoever
+    may read that)."""
+    text = tr(f'#{record_id} 的通知已处理（第 {run_id} 次）', f'Notices for #{record_id} worked out (run {run_id})')   # in the language being spoken, as the action's other log lines
+    log_line(conn, 'system', element_id, 'action_notified', None, {'record': record_id, 'run': run_id, 'text': text}, user_id=None)
 
 
 def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
@@ -536,18 +522,53 @@ def aggregate_relations(conn, english: str, user: dict | None) -> list[dict]:
             other = _content(whole_type_row(conn, found[1][1], user))
         except TypeRefused:
             continue
+        if restriction(conn, type_id(found[1][1]), user) is not None:   # an aggregate reads every row there: not for someone a row rule limits on it
+            continue
         out.append({'relation': relation['english_name'], 'name': relation['name'], 'other_type': other['english_name'], 'other_name': other['name'],
                     'columns': [{'column': p['column'], 'name': p['name'], 'type': p['type']} for p in other['properties'] if p['type'] in ('integer', 'decimal') and not p.get('enum')]})
     return out
 
 
+def condition_readable(conn, english: str, condition: dict, user: dict | None) -> bool:
+    """Whether this person may read everything a condition reads: the type and its column, or for an aggregate the relation, the other end's column and every
+    row there. Only then are the condition, and whether it held on a run, shown to them."""
+    if 'aggregate' in condition:
+        return _aggregates_readable(conn, english, [condition], user)
+    type_row = element_row(conn, type_id(english))
+    return type_row is not None and _visible(conn, type_row, user) and condition.get('column') not in hidden_columns(conn, type_row['element_id'], user)
+
+
+def conditions_readable(conn, english: str, conditions: list[dict], user: dict | None) -> bool:
+    return all(condition_readable(conn, english, c, user) for c in conditions)
+
+
+def email_queued(conn, record_id: int) -> int:
+    """How many e-mails the notice of this approved change queued."""
+    if not has_schema(conn):
+        return 0
+    return conn.execute("SELECT COUNT(*) FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE r.kind = 'action' AND r.record_id = ? AND d.channel = 'email' "
+                        "AND d.outcome = 'queued'", (record_id,)).fetchone()[0]
+
+
+def notify_line_readable(conn, element_id: str, after: dict, user: dict | None) -> bool:
+    """Whether a notify_changed log line may be shown as written: every condition it names is one this person may read."""
+    action = element_row(conn, element_id)
+    english = _content(action)['type'] if action is not None and action.get('content_json') else None
+    return english is not None and conditions_readable(conn, english, after.get('conditions') or [], user)
+
+
 def notify_view(conn, action_row: dict, user: dict | None) -> dict:
-    """What the action page shows of its notice: who, how, when, whether e-mail is set up, and the last runs."""
+    """What the action page shows of its notice: who, how, when, whether e-mail is set up, and the last runs. A condition this person may not read is shown as
+    "a condition you can't see"; while any is, no run's outcome is shown either."""
     spec = spec_of(conn, action_row['element_id'])
     english = _content(action_row)['type']
-    return {'recipients': spec['recipients'], 'lines': lines(conn, spec['recipients'], english), 'channel': spec['channel'], 'conditions': spec['conditions'],
-            'condition_lines': condition_lines(conn, english, spec['conditions']), 'email_ready': notice_email.ready(conn),
-            'aggregate_relations': aggregate_relations(conn, english, user), 'runs': action_runs(conn, action_row, user)}
+    readable = [condition_readable(conn, english, c, user) for c in spec['conditions']]
+    said = condition_lines(conn, english, spec['conditions'])
+    hidden = not all(readable)
+    return {'recipients': spec['recipients'], 'lines': lines(conn, spec['recipients'], english), 'channel': spec['channel'],
+            'conditions': [c if ok else {'hidden': True} for c, ok in zip(spec['conditions'], readable)],
+            'condition_lines': [line if ok else tr('一个你看不到的条件', "a condition you can't see") for line, ok in zip(said, readable)], 'conditions_hidden': hidden,
+            'email_ready': notice_email.ready(conn), 'aggregate_relations': aggregate_relations(conn, english, user), 'runs': [] if hidden else action_runs(conn, action_row, user)}
 
 
 def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None = None) -> bool:

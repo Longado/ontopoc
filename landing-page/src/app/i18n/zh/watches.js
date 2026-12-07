@@ -72,6 +72,7 @@ export default {
   "last.never": "还没检查过",
   "last.none": "没有值",
   "outcome.sent": "已通知",
+  "outcome.checked": "已检查",
   "outcome.nothing": "没有越线",
   "outcome.waiting": "等待中",
   "outcome.still_waiting": "仍在等待",

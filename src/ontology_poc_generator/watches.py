@@ -22,10 +22,11 @@ from ontology_poc_generator.accounts import list_users
 from ontology_poc_generator.derived_properties import derived_id, derived_visible
 from ontology_poc_generator.explorer import explore_chart, normalize_chart, normalize_query
 from ontology_poc_generator.lang import TrMap, tr
-from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, COMPARE_SIGNS, close_run, ensure_schema, has_schema, kept_in_both, open_run, outcome_text, run_counts, send, skip
+from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, COMPARE_SIGNS, close_run, ensure_schema, has_schema, kept_in_both, open_run, run_counts, send, skip
 from ontology_poc_generator.object_types import (TypeRefused, _confirmers, _content, _label, _visible, element_row, presented_row, reads_hidden, type_id, waiting_for_viewer,
                                                  was_confirmed)
 from ontology_poc_generator.object_views import view_id, view_visible, view_waiting_for_viewer
+from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.workspace_store import log_line, now_text
 
@@ -321,7 +322,7 @@ def _value_text(conn, w: dict, value, before) -> str:
 
 
 def run(conn, w: dict, trigger: str) -> dict:
-    """Work the watch out once and tell who should hear. Writes the run, the notices and e-mails, and a log line, in one write; then sends the e-mails."""
+    """Work the watch out once and tell who should hear. Writes the run, the notices, the e-mails queued and a log line, in one write; then wakes the sender."""
     spec = w['spec']
     subject = f'OntoPoc: {w["name"]}'
 
@@ -363,20 +364,19 @@ def run(conn, w: dict, trigger: str) -> dict:
                 if _fires(spec['when'], value, was):
                     told += send(conn, run_id, person, spec['channel'], f'watch:{w["id"]}', None, kept_in_both(lambda: _value_text(conn, w, value, was)), subject)
             outcome = close_run(conn, run_id, 'sent' if told else 'nothing', detail={'values': values})
-        counts = run_counts(conn, run_id)
-        log_line(conn, 'system', f'watch:{w["id"]}', 'watch_run', None,
-                 {'run': run_id, 'trigger': trigger, 'outcome': outcome, 'counts': counts, 'text': outcome_text(outcome, counts)}, user_id=None)
+        # in the audit log: that it ran and why, not what came of it (the outcome says whether someone's number crossed; the run record keeps it)
+        log_line(conn, 'system', f'watch:{w["id"]}', 'watch_run', None, {'run': run_id, 'trigger': trigger}, user_id=None)
         return run_id
     run_id = _write(conn, write) if not conn.in_transaction else write()
-    try:
-        notice_email.flush(conn)
-    except Exception as exc:   # a mail server that fails never undoes the run: each failure is recorded on its delivery
-        print(f'watch {w["id"]} e-mails: {type(exc).__name__}', file=sys.stderr, flush=True)
+    if not conn.in_transaction:   # e-mail goes from the service's sender once the run is committed, never from here
+        notice_email.wake(conn)
     return _run_view(conn, run_id)
 
 
 def run_now(conn, user: dict | None, payload: dict) -> dict:
-    return {'run': run(conn, _found(conn, payload, user), 'manual')}
+    w = _found(conn, payload, user)
+    done = run(conn, w, 'manual')
+    return {'run': done if _outcomes_readable(conn, w['spec'], user) else {k: done[k] for k in ('id', 'at', 'trigger')}}
 
 
 def after_refresh(conn, names: list[str]) -> None:
@@ -403,9 +403,25 @@ def _run_view(conn, run_id: int) -> dict:
     return {'id': run_id, 'at': at, 'trigger': trigger, 'outcome': outcome, 'counts': run_counts(conn, run_id)}
 
 
+def _outcomes_readable(conn, spec: dict, user: dict | None) -> bool:
+    """Whether this person may see what came of each run: a builder no row rule limits on any type the number reads. An outcome says whether someone's number,
+    over the rows they may read, crossed the line."""
+    if not _is_builder(user):
+        return False
+    for row in _definitions(conn, spec):
+        if row is None or not row.get('content_json'):
+            continue
+        content = _content(row)
+        for english in content.get('types') or [content.get('type') if row['element_id'].startswith('derived:') else content.get('english_name')]:
+            if english and restriction(conn, type_id(english), user) is not None:
+                return False
+    return restriction(conn, type_id(spec['type']), user) is None
+
+
 def view(conn, w: dict, user: dict | None, with_runs: bool = False) -> dict:
     spec = w['spec']
     builder = _is_builder(user)
+    outcomes = _outcomes_readable(conn, spec, user)
     names = {u['id']: u['display_name'] for u in list_users(conn)}
     type_row = element_row(conn, type_id(spec['type']))
     waiting = _waiting(conn, spec)
@@ -417,10 +433,10 @@ def view(conn, w: dict, user: dict | None, with_runs: bool = False) -> dict:
            'what': _what(conn, spec), 'channel': spec['channel'], 'channel_text': CHANNEL_WORDS[spec['channel']],
            'recipients': [{'id': i, 'name': names.get(i, f'#{i}')} for i in spec['recipients']] if builder else [],
            'subscribed': subscribed, 'state': 'waiting' if waiting else 'confirmed', 'waiting_text': _waiting_text(conn, w, waiting, user) if waiting else None,
-           'last': {'at': last[0], 'outcome': last[1], 'value': mine} if last else None, 'version': w['version']}
+           'last': ({'at': last[0], 'outcome': last[1], 'value': mine} if outcomes else {'at': last[0], 'value': mine}) if last else None, 'version': w['version']}
     if with_runs:
         out['runs'] = [_run_view(conn, r) for (r,) in conn.execute("SELECT id FROM notify_run WHERE kind = 'watch' AND subject = ? ORDER BY id DESC LIMIT ?",
-                                                                    (f'watch:{w["id"]}', RUNS_SHOWN))] if builder else []
+                                                                    (f'watch:{w["id"]}', RUNS_SHOWN))] if outcomes else []
     return out
 
 
