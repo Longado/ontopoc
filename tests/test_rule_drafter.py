@@ -189,7 +189,7 @@ class LimitsTests(Case):
         self.begin({'R1.1': [as_drafted('R1.1')]})
         item = self.draft('R1.1')['drafted'][0]
         self.assertEqual(item['drafted'], {'agent': 'rule_drafter', 'model': 'fake-drafter-1', 'prompt_version': 'rule_drafter.v1', 'by': 'Ann',
-                                           'settings': {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}})   # a fake that does not say what it sent: what was asked
+                                           'settings': {'max_tokens': 8192}})   # a fake names no provider: the default limits, as asked
         self.assertEqual((item['proposed_by'], item['state'], item['level']['level']), ('Ann', 'checked', 'drafted'))
         self.ok(self.ann.post(ITEMS_URL + '/confirm', {'id': item['id'], 'version': item['version'], 'answered': []}), 403)   # who pressed the button put it forward
         logged = [json.loads(line) for line in (self.out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
@@ -272,9 +272,8 @@ class CutReplyTests(Case):
         from ontology_poc_generator import rule_drafter
         sent = self.begin_provider(CUT)
         self.draft(['R1.1', 'R1.2', 'R1.3'])
-        self.assertEqual(sent[0]['max_tokens'], rule_drafter.MAX_OUTPUT_TOKENS)
-        self.assertEqual((rule_drafter.MAX_OUTPUT_TOKENS, rule_drafter.REASONING), (16000, {'max_tokens': 3000}))   # room for the thinking and the answer
-        self.assertNotIn('reasoning', sent[0])   # this endpoint is not OpenRouter: its way of limiting the thinking is not known, so none is sent
+        self.assertEqual(sent[0]['max_tokens'], rule_drafter.DEFAULT_LIMITS['max_tokens'])   # an endpoint the table does not name: the default
+        self.assertNotIn('reasoning', sent[0])   # its way of limiting the thinking is not known, so none is sent
 
     def test_an_empty_reply_cut_at_the_limit_lists_all_its_clauses_as_not_returned(self):
         self.begin_provider(CUT_EMPTY)
@@ -374,7 +373,7 @@ class ScorerReportTests(unittest.TestCase):
         self.assertIn('## Refused', markdown)
         self.assertIn('threshold written into the term name', markdown)
         self.assertIn('tank_level_below_15', markdown)
-        self.assertEqual(report['settings'], {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}})
+        self.assertEqual(report['settings'], {'max_tokens': 8192})   # recorded replies name no provider: the default limits
 
     def test_the_model_flag_names_another_model_through_the_same_gateway(self):
         module = scorer()
