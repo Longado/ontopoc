@@ -169,9 +169,9 @@ OntoPoc is growing into a full ontology platform: everything a team gets from a 
 - An agent plans at most 3 read-only queries per user action; code runs them and keeps a trace of each step. It never writes or confirms.
 - A dashboard or low-code page component keeps its definitions' status; one that rests on an unconfirmed definition is drawn grey.
 
-Built: rule items in a closed catalogue of condition forms, each citing one clause of a confirmed document; clause-level diffs between two versions of a requirement document, with what the change reaches; a case check that holds an existing case set against the rule items; a question queue of the judgement calls left open, each ruled on by a named person; and which cases a new document version affects.
+Built: rule items in a closed catalogue of condition forms, each citing one clause of a confirmed document; clause-level diffs between two versions of a requirement document, with what the change reaches; a case check that holds an existing case set against the rule items; a question queue of the judgement calls left open, each ruled on by a named person; which cases a new document version affects; splitting rows in a pipeline (`split_rows`); page forms for rule items; and Excel import fidelity.
 
-In progress: many-to-many relations, splitting rows in a pipeline (`split_rows`), Excel import fidelity, a rule drafter and a case drafter. Every AI draft is checked by code (citations, vocabulary, defaults counted) and waits for a named person.
+In progress: many-to-many relations, a pipeline canvas, a rule drafter and a case drafter. Every AI draft is checked by code (citations, vocabulary, defaults counted) and waits for a named person.
 
 ## FAQ
 

@@ -3,7 +3,7 @@ import { guessDateFormat, previewNode } from "./api.js";
 import { AiBox } from "./AiBox.jsx";
 import { ExpressionEditor } from "./ExpressionEditor.jsx";
 import { typeLabel } from "./format.js";
-import { AGG_LABEL, CAST_LABEL, CLEAN_LABEL, CMP_LABEL, UNMAPPED_LABEL, aggAutoName, extractProblems, retargetAgg } from "./pipelineModel.js";
+import { AGG_LABEL, CAST_LABEL, CLEAN_LABEL, CMP_LABEL, UNMAPPED_LABEL, aggAutoName, extractProblems, retargetAgg, splitRowsProblems } from "./pipelineModel.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
 
@@ -318,7 +318,27 @@ function ExtractForm({ op, cols, onChange }) {
   );
 }
 
-const FORMS = { filter: FilterForm, fill_null: FillNullForm, text_clean: TextCleanForm, cast: CastForm, calc: CalcForm, aggregate: AggregateForm, dedupe: DedupeForm, label: LabelForm, extract: ExtractForm };
+/** One row per value of a text cell that holds several, split on a separator taken as written; the other columns are copied. The rows in, out and added, the cells split
+ * and the empty cells are in the preview below the form and in the run, as for the other operators. */
+function SplitRowsForm({ op, cols, onChange }) {
+  const problems = splitRowsProblems(op);
+  return (
+    <div className="op-form">
+      <Row>
+        <ColSelect cols={cols} only={(c) => c.type === "text"} value={op.column} label={t("steps.ops.sr.col")} onChange={(column) => onChange({ ...op, column })} />
+        <label className="field"><span className="caption">{t("steps.ops.sr.separator")}</span>
+          <input type="text" maxLength={10} value={op.separator ?? ""} placeholder={t("steps.ops.sr.separatorPh")} onChange={(e) => onChange({ ...op, separator: e.target.value })} /></label>
+      </Row>
+      <label className="check"><input type="checkbox" checked={!!op.trim} onChange={(e) => onChange({ ...op, trim: e.target.checked })} />{t("steps.ops.sr.trim")}</label>
+      <label className="check"><input type="checkbox" checked={!!op.drop_empty} onChange={(e) => onChange({ ...op, drop_empty: e.target.checked })} />{t("steps.ops.sr.dropEmpty")}</label>
+      {problems.map((p) => <p key={p} className="error">{p}</p>)}
+      <p className="hint">{t("steps.ops.sr.hint")}</p>
+    </div>
+  );
+}
+
+const FORMS = { filter: FilterForm, fill_null: FillNullForm, text_clean: TextCleanForm, cast: CastForm, calc: CalcForm, aggregate: AggregateForm, dedupe: DedupeForm, label: LabelForm, extract: ExtractForm,
+  split_rows: SplitRowsForm };
 
 /** The form of one operator, over the columns it reads. `where` = {name, spec (the whole draft), stepId, index (of this operator), from (the step the transform reads)}. */
 export function OperatorForm({ op, cols, onChange, where }) {
