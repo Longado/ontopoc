@@ -110,9 +110,13 @@ test("a stale node shows its cause: one of the four (data changed, definition ch
   // the definition changed since the run: the steps added or changed are the root
   const edited = staleCauses({ steps: LINKED.steps, detail: { ...DETAIL, definition_version: 5, inputs_now: { Orders: 2, Tickets: 1 }, outputs: [{ ...DETAIL.outputs[0], cause: "definition", word: "Definition changed", reason: "The definition changed" }] }, datasets: [], run, changed: ["t"] });
   assert.deepEqual(Object.fromEntries(Object.entries(edited).map(([id, s]) => [id, s.word])), { t: "Definition changed", j: "Upstream", o: "Definition changed" });
-  // the pipeline is out of date because the pipeline that writes one of its inputs is: that input carries the service's word
-  const upstream = staleCauses({ steps: LINKED.steps, detail: { ...DETAIL, cause: "definition", via: "parent", inputs_now: { Orders: 2, Tickets: 1 }, outputs: [] }, datasets: [{ name: "Tickets", origin: "pipeline:Ticket intake@run3" }, { name: "Orders", origin: "upload" }], run });
+  // the pipeline is out of date because the pipeline that writes one of its inputs is, and the service names it in waiting_on: that input carries the word
+  const upDetail = { ...DETAIL, cause: "definition", via: "parent", inputs_now: { Orders: 2, Tickets: 1 }, outputs: [], waiting_on: [{ id: "pipeline:Ticket intake", name: "Ticket intake", state: "unconfirmed" }] };
+  const upstream = staleCauses({ steps: LINKED.steps, detail: upDetail, datasets: [{ name: "Tickets", origin: "pipeline:Ticket intake@run3" }, { name: "Orders", origin: "upload" }], run });
   assert.deepEqual(Object.fromEntries(Object.entries(upstream).map(([id, s]) => [id, s.cause])), { b: "parent", j: "parent", o: "ancestor" });
+  // a pipeline-written input whose producer the service does not name is left alone
+  const unnamed = staleCauses({ steps: LINKED.steps, detail: { ...upDetail, waiting_on: [] }, datasets: [{ name: "Tickets", origin: "pipeline:Ticket intake@run3" }], run });
+  assert.deepEqual(unnamed, {});
   // nothing ran yet: nothing to be stale against
   assert.deepEqual(staleCauses({ steps: LINKED.steps, detail: { ...DETAIL, state: "proposed", via: null, outputs: [] }, datasets: [], run: null }), {});
 });
@@ -145,4 +149,49 @@ test("the counts on a node are the run record's: rows in and out, and the step's
   assert.deepEqual(countsFrom({ run: RUN, dry, version: 5, dirty: false }), { from: "dry", run: null, nodes: dry });
   assert.deepEqual(countsFrom({ run: RUN, dry, version: 4, dirty: true }), { from: "dry", run: null, nodes: dry });
   assert.deepEqual(countsFrom({ run: { ...RUN, status: "failed" }, dry, version: 4, dirty: false }).from, "dry");
+});
+
+const VIEWS = {
+  steps: [
+    { id: "v1", type: "input", view: "Open orders" },
+    { id: "v2", type: "input", view: "Closed orders" },
+    { id: "u", type: "union", inputs: ["v1", "v2"], missing: "error" },
+    { id: "o", type: "output", from: "u", name: "All orders" },
+  ],
+};
+const UPSTREAM = { name: "All orders", definition_version: 2, state: "needs_look", cause: "definition", via: "parent", reason: "It uses the view Open orders, which needs review", inputs_now: {}, outputs: [] };
+
+test("only the inputs the service names as waiting are marked upstream; otherwise the pipeline only may be out of date", async () => {
+  const { staleCauses, upstreamNote } = await canvas();
+  const run = { id: 3, definition_version: 2, input_versions: {} };
+  // one view needs another look, the other is confirmed: only its input and what reads it
+  const one = staleCauses({ steps: VIEWS.steps, detail: { ...UPSTREAM, waiting_on: [{ id: "objview:Open orders", name: "Open orders", state: "needs_look" }] }, datasets: [], run });
+  assert.deepEqual(Object.fromEntries(Object.entries(one).map(([id, s]) => [id, s.cause])), { v1: "parent", u: "parent", o: "ancestor" });
+  assert.equal(upstreamNote({ ...UPSTREAM, waiting_on: [{ id: "objview:Open orders" }] }, one), "");
+  // the root is a set of code meanings: no input can be named, so no card is marked and the pipeline says it may be out of date
+  const meaning = { ...UPSTREAM, reason: "It uses the meanings of status, which need review", waiting_on: [{ id: "enum:order:status", name: "enum:order:status", state: "needs_look" }] };
+  const none = staleCauses({ steps: VIEWS.steps, detail: meaning, datasets: [], run });
+  assert.deepEqual(none, {});
+  assert.match(upstreamNote(meaning, none), /^May be out of date \(upstream\)/);
+  assert.equal(upstreamNote({ ...meaning, state: "confirmed", via: null }, none), "");
+  // a dataset whose producing pipeline this person may not see (origin "pipeline"): marked when waiting_on names a producer no visible input explains
+  const steps = [{ id: "a", type: "input", dataset: "Orders" }, { id: "b", type: "input", dataset: "Tickets" }, { id: "o", type: "output", from: "b", name: "Out" }];
+  const hidden = { ...UPSTREAM, waiting_on: [{ id: "pipeline:Ticket intake", name: "Ticket intake", state: "unconfirmed" }] };
+  const datasets = [{ name: "Orders", origin: "upload" }, { name: "Tickets", origin: "pipeline" }];
+  assert.deepEqual(Object.fromEntries(Object.entries(staleCauses({ steps, detail: hidden, datasets, run })).map(([id, s]) => [id, s.cause])), { b: "parent", o: "parent" });
+  assert.deepEqual(staleCauses({ steps, detail: { ...hidden, waiting_on: [] }, datasets, run }), {});
+});
+
+test("while a link is drawn, a card lights up only when the canvas would take the link", async () => {
+  const { canLink } = await canvas();
+  const { linkSteps } = await model();
+  const steps = [
+    { id: "a", type: "input", dataset: "Orders" },
+    { id: "s", type: "split", from: "a", branches: [{ id: "s_big", where: { all: [{ column: "amount", cmp: "ge", value: 500 }] } }, { id: "s_rest", rest: true }] },
+    { id: "j", type: "join", left: "s_big", right: null, how: "left", on: [{ left: "", right: "" }] },
+  ];
+  assert.equal(linkSteps(steps, "s", "j", "right").error, undefined);   // the old check let it through
+  assert.equal(canLink(steps, "s", "j", "right"), false);              // two branches of one split joined: refused, so not green
+  assert.equal(canLink(steps, "a", "j", "right"), true);
+  assert.equal(canLink(steps, "j", "a", "left"), false);
 });
