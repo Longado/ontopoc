@@ -298,9 +298,11 @@ def origin(url: str) -> tuple:
 # --- reading --------------------------------------------------------------------------------------------------------------------------------------
 
 def secret_forms(secret: str, header_value: str) -> list[str]:
-    """The credential as a server might echo it: plain, and base64 (standard and URL-safe, with or without padding) of it and of the header value."""
+    """The credential as a server might echo it: plain, URL-encoded and base64 (standard and URL-safe, with or without padding) of it, of the header value, and
+    of each whitespace-separated part of either longer than 8 characters (the bare token of "Bearer <token>", which a server may echo alone)."""
     out = set()
-    for text in {secret, header_value}:
+    whole = {secret, header_value}
+    for text in whole | {part for text in whole if text for part in text.split() if len(part) > 8}:
         if not text:
             continue
         out |= {text, quote(text, safe=''), quote_plus(text, safe='')}
