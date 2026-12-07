@@ -6,9 +6,10 @@ Every case is held against the change in three ways:
 - its citations: a cited clause renumbered (paired by its words, change_walk.diff), changed (value or structural) or removed;
 - a reference walk: a cited item that refers or links to a changed or removed one, however deep (change_walk.referrers: R9.1 reads R4.1, R9.2 reads R9.1);
 - a silent flip: a changed, removed or added clause whose items, over the case's steps, hold on one side only (R4.1 held at 8.5 bar for 3 s; version 2 has
-  no R4.1; the tank at 4 % makes version 2's R11.1 hold), though the case does not cite it. A clause that holds on neither side, decided or left unsaid by
+  no R4.1; the tank at 4 % makes version 2's R11.1 hold), or hold on both and give something else (R7.2 setting the run command to 1 instead of 0, reached
+  through R11.1's Fault), though the case does not cite it. A clause that holds on neither side, decided or left unsaid by
   the steps, flips nothing: what it gives is on neither version.
-A cited clause that changed counts when it holds on one side only, or when the steps make one of its conditions read differently (decided both ways: R11.2's
+A cited clause that changed counts when it holds on one side only, when it holds and gives something else now (its kind or results differ), or when the steps make one of its conditions read differently (decided both ways: R11.2's
 mode 3 is in version 1's set and not in version 2's), or make an added or removed condition true; a cited clause that changed where the steps never reach the
 change (R11.1's new tank branch, the tank never below 5 %) does not.
 
@@ -111,6 +112,12 @@ def _conditions(models: dict, ids: list[str], frames: list, still) -> dict:
     return out
 
 
+def _sets(side: dict, ids: list[str]) -> list[str]:
+    """What the clause's items give, whatever their conditions: each item's kind and results, sorted (R7.2 sets pump_run_cmd to 0 on version 1, to 1 on 2)."""
+    import json
+    return sorted(json.dumps([side[i]['content'].get('kind'), side[i]['content'].get('then')], sort_keys=True) for i in ids)
+
+
 def _moved(old: dict, new: dict, frames: list) -> bool:
     """Whether the steps make a condition of the clause read differently: one on both sides decided otherwise at some moment, or one on one side only (added
     or removed) decided true. A condition the steps leave unsaid moves nothing."""
@@ -170,8 +177,9 @@ def reach(cases: list[dict], old_passages: list[dict], new_passages: list[dict],
             else:
                 olds, news = on(old_side, was_label), on(new_side, now_label)
                 was, now = _status(old_trace, olds), _status(new_trace, news)
-                if (was is True) != (now is True) or _moved(_conditions(old_models, olds, frames, still), _conditions(new_models, news, frames, still), frames):
-                    why.append({'kind': 'changed', 'clause': was_label, 'change': change['kind']})
+                sets = (was is True or now is True) and _sets(old_side, olds) != _sets(new_side, news)   # it holds, and gives something else now
+                if sets or (was is True) != (now is True) or _moved(_conditions(old_models, olds, frames, still), _conditions(new_models, news, frames, still), frames):
+                    why.append({'kind': 'changed', 'clause': was_label, 'change': change['kind'], 'sets': sets})
         for i, v in old_side.items():   # a cited item that reads a changed or removed one, and held here: what it held on may be gone
             if _fold(v['clause']) in cited and i in reached and (i in old_trace.ever or old_trace.truth.get(i) is True):
                 chain, at = [v['clause']], reached[i]
@@ -188,8 +196,9 @@ def reach(cases: list[dict], old_passages: list[dict], new_passages: list[dict],
                     blind.setdefault(now_label, []).append(case['id'])
                 continue
             now = _status(new_trace, on(new_side, now_label)) if now_label is not None else False
-            if (was is True) != (now is True):   # it holds on one side only: what it gives is there on one version and not on the other
-                why.append({'kind': 'flip', 'clause': was_label or now_label, 'change': change['kind'], 'was': was, 'now': now})
+            sets = was is True and now is True and _sets(old_side, on(old_side, was_label)) != _sets(new_side, on(new_side, now_label))
+            if (was is True) != (now is True) or sets:   # it holds on one side only, or on both giving something else: what it gives differs between versions
+                why.append({'kind': 'flip', 'clause': was_label or now_label, 'change': change['kind'], 'was': was, 'now': now, 'sets': sets})
         kinds = {w['kind'] for w in why}
         if cited and all((by_old.get(c) or {}).get('kind') == 'removed' for c in cited):
             label = 'obsolete'

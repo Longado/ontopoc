@@ -11,13 +11,16 @@ Where questions come from (SOURCES), each read from what already finds it:
   conflict    two state rules that set one output (or reach two states) to two values in one world, as far as their conditions can be read: an all-group of
               values, value sets, scopes, thresholds and negated values, and each branch of an any-group alone (change_walk._constraints, _together;
               R3.1 and R3.2 on the inlet valve below 10 %, R11.1's Fault and R2.3's Maintenance). The rule items read are those that speak for the document's
-              current text: an item a new version sent back because its clause changed or went is left out until it is proposed again
+              current text: an item a new version sent back because its clause changed or went is left out until it is proposed again. Not found yet:
+              conflicts that involve a timer (a condition held for a time), an event rule (a change from one value to another) or a latch; these
+              wait for a person (R2.3/R4.1, R3.1/R10.1, R3.2/R5.1 and R3.2/R9.1 on the fixture are of this kind)
   case_check  the latest case check on the document (case_check.latest): every expected value against a rule (contradicts_rule, an error), and every
               conflict note between rules that no conflict above already holds (a conflict note on a pair above adds its cases to that question)
 
 Each question has a stable id (its source and what it is about), the clauses, rule items and case ids involved, one plain sentence in English and in
 Chinese, the options where they are known (the readings; the two values; whether the case or the rule item is wrong; what a reference now means), an owner (the
-person who confirmed the document, unless a builder named another) and a status: open, ruled, or superseded (ruled once, and no longer raised).
+person who confirmed the document, unless a builder named another; either only while they are an enabled builder or admin, who can rule: otherwise
+no owner, and the question is every builder's) and a status: open, ruled, or superseded (ruled once, and no longer raised).
 
 A ruling records who, when, the option and a one-line reason, and is read back after it is written (D-3). A two-reading question is ruled through choose, so
 the person who picks a reading is its proposer and, while two-person confirmation is on, does not also confirm it (D22.5): the queue never confirms an item.
@@ -142,12 +145,19 @@ def conflicts(items: dict[str, dict], states: dict | None) -> list[dict]:
 
 # --- the questions, found ---------------------------------------------------------------------------------------------------------------------------------
 
+def _rulers(conn) -> set[str]:
+    """Who can rule now: an enabled builder or admin (each may read every document, as document_answers.may_read says), by name."""
+    return {name for (name,) in conn.execute("SELECT display_name FROM user WHERE disabled = 0 AND role IN ('builder', 'admin')")}
+
+
 def _owner(conn, doc: dict) -> str | None:
-    """Who confirmed the document (its current version, else the last one confirmed)."""
+    """Who confirmed the document (its current version, else the last one confirmed), while they can rule; None (no owner: every builder's) otherwise."""
     if doc['state'] == 'confirmed' and doc['confirmed_by']:
-        return doc['confirmed_by']
-    found = conn.execute('SELECT confirmed_by FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (doc['element_id'],)).fetchone()
-    return found[0] if found else None
+        name = doc['confirmed_by']
+    else:
+        found = conn.execute('SELECT confirmed_by FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (doc['element_id'],)).fetchone()
+        name = found[0] if found else None
+    return name if name in _rulers(conn) else None
 
 
 def _fingerprint(content: dict, reading: bool = False) -> str:
@@ -352,6 +362,8 @@ def _shown(conn, q: dict, slot: dict | None, owner: str | None, rows: dict) -> d
     basis = _basis(parts)
     ruling = (slot or {}).get('ruling')
     named = (slot or {}).get('owner')
+    if named and named['owner'] not in _rulers(conn):
+        named = None   # a named owner who can no longer rule is no owner
     shown = {**q, 'document': {'id': parts['id'], 'name': parts['name'], 'version': parts['n']}, 'basis': basis,
              'owner': named['owner'] if named else owner, 'owner_named': named is not None, 'status': 'open', 'ruling': None, 'reopened': None}
     if q['source'] == 'reading':
@@ -400,8 +412,13 @@ def _for(conn, user, doc: dict) -> tuple[list[dict], dict]:
         if any(i not in rows for i in snap['items']) or (snap['source'] == 'case_check' and not may_cases):   # fail closed
             continue
         r = slot['ruling']
-        out.append({**{k: snap[k] for k in ('id', 'source', 'items', 'clauses', 'cases', 'statement', 'options')}, 'document': snap['document'],
-                    'basis': None, 'owner': (slot['owner'] or {}).get('owner') or snap.get('owner'), 'owner_named': slot['owner'] is not None,
+        # rebuilt from what the ruler saw, each field as this reader may see it (D-2): the items and clauses are all visible (above), the document readable
+        # (_documents), the sentence and options speak of those alone; the cases come from the case check, shown only to whom may see it
+        rulers = _rulers(conn)
+        named = (slot['owner'] or {}).get('owner')
+        owner = named if named in rulers else (snap.get('owner') if snap.get('owner') in rulers else None)
+        out.append({**{k: snap[k] for k in ('id', 'source', 'items', 'clauses', 'statement', 'options')}, 'cases': snap['cases'] if may_cases else [],
+                    'document': snap['document'], 'basis': None, 'owner': owner, 'owner_named': named is not None and named == owner,
                     'status': 'superseded', 'ruling': _ruling_shown(r), 'reopened': None})
     return out, rows
 
@@ -482,6 +499,9 @@ def rule(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             conn.execute('ROLLBACK')
             raise
         return _again(conn, user, doc, qid)
+    if question['source'] == 'reading' and question['status'] == 'ruled':   # picked already: a second ruling would name someone other than the picker
+        _refuse(f'{question["ruling"]["by"]} 已经选了这一条的读法；要改，先把这一条退回，再重新提出',
+                f'{question["ruling"]["by"]} already picked this reading; to change it, send the item back and propose it again', 409)
     if payload.get('basis') != question['basis']:
         _refuse('它在你看过之后变了，请刷新后重新看一遍', 'It changed after you looked at it. Refresh and look again', 409)
     option = payload.get('option')

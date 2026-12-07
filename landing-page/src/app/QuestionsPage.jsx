@@ -16,6 +16,7 @@ export function QuestionsPage() {
   return (
     <main className="page needed">
       <PageHeader title={t("questions.title")} sub={t("questions.sub")} />
+      <p className="muted small">{t("questions.limit")}</p>
       {state.status === "error" && <p className="error" role="alert">{state.error}</p>}
       {state.status === "loading" && !data && <p className="muted">{t("questions.loading")}</p>}
       {data && rerunLines(data).map((line, i) => <p key={i} className="nq-line nq-warn">{line}</p>)}

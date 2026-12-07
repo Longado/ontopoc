@@ -295,8 +295,8 @@ class WhoSeesTests(QueueCase):
 
 class OwnerTests(QueueCase):
     def test_an_owner_who_can_no_longer_rule_is_no_owner(self):
-        """The owner is someone who can rule: an active builder or admin. The document's confirmer demoted or disabled, or a named owner disabled, leaves the
-        question with no owner, shown as such, listed for every builder."""
+        """The owner is someone who can rule: an active builder or admin. The document's confirmer demoted or disabled leaves the question with no owner, shown
+        as such, listed for every builder; a named owner disabled gives it back to the confirmer, while they can rule."""
         self.prepare(check=False)
         users = {u['username']: u for u in self.ok(self.admin.get('/api/users'))['users']}
         q = conflict(self.listed(who=self.carl), 'R3.1', 'R3.2')
@@ -309,16 +309,16 @@ class OwnerTests(QueueCase):
         self.assertEqual(conflict(self.listed(who=self.carl), 'R3.1', 'R3.2')['owner'], 'Ann')
         self.ok(self.admin.post('/api/users/disable', {'id': users['ann']['id'], 'disabled': True}))
         named = conflict(self.listed(who=self.carl), 'R3.1', 'R3.2')
-        self.assertEqual((named['owner'], named['owner_named']), (None, False))
+        self.assertEqual((named['owner'], named['owner_named']), ('Bob', False))   # the named owner cannot rule: back to the confirmer, who can again
         self.ok(self.admin.post('/api/users/disable', {'id': users['bob']['id'], 'disabled': True}))
         self.assertEqual({x['owner'] for x in self.listed(who=self.carl)['questions']}, {None})
 
-    def test_a_document_nobody_confirmed_has_no_owner(self):
-        self.start(basis=False)
-        self.propose_all()
-        listed = self.listed()
-        self.assertTrue(listed['questions'])
-        self.assertEqual({x['owner'] for x in listed['questions']}, {None})
+    def test_a_document_with_no_confirmer_who_can_rule_has_no_owner(self):
+        """The fixture's document is always confirmed (by bob, start(basis=False) leaves only the vocabulary unconfirmed); with no confirmation row, no owner."""
+        from ontology_poc_generator import question_queue
+        self.prepare(check=False)
+        with mock.patch.object(question_queue, '_rulers', return_value=set()):
+            self.assertEqual({x['owner'] for x in self.listed()['questions']}, {None})
 
 
 class SupersededTests(QueueCase):
