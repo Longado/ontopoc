@@ -282,6 +282,8 @@ class LevelTests(LevelCase):
 class ReferenceTests(LevelCase):
     def test_a_reference_that_repeats_its_condition_is_not_validated(self):
         self.start()
+        self.propose('R1.1')   # R9.1 names these two
+        self.propose('R4.1')
         x = self.propose('R6.3')   # from Flushing, leak_sensor is 1
         y = self.propose('R9.1', suffix='y', start=None, links=[], when={'all': [{'form': 'refers_to', 'item': x['id']}, LEAK]})
         self.assertEqual(y['use_check']['status'], 'failed')

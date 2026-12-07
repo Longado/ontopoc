@@ -19,8 +19,12 @@ Two identical drafts (two items on the same clause, neither confirmed, saying th
 Agreement between drafts is not a check (two drafts share their default readings).
 
 What the use check models: values of the vocabulary's terms (a value list, or points around every threshold of a range), the value just before an edge, how
-long a condition has held (duration), how long since an edge (derived, timer), and whether a referenced item's conditions hold (taken as given, not expanded).
-Conditions inside results (set_when, the until of a latch or a hold) are not varied. Nothing here asks a model."""
+long a condition has held (duration), how long since an edge (derived, timer). A reference ("the conditions of R4.1 hold") is read through to the conditions of
+the item it names, and theirs, so a condition another one repeats cannot pass; a reference that cannot be read through (missing, another vocabulary, no form,
+or a cycle) fails closed (not_expanded). Conditions inside results (set_when, the until of a latch or a hold) are not varied. Nothing here asks a model.
+
+An item that reads anything a person may not see is not shown to that person at all (nameable, through rule_items.visible): no level is worked out for them
+over what is kept from them."""
 from __future__ import annotations
 
 import itertools
@@ -77,32 +81,60 @@ def _cmp(x: float, op: str, y: float) -> bool:
 class _Model:
     """An item's conditions as a tree of all/any groups over atoms, each atom a predicate over named variables with a few values each."""
 
-    def __init__(self, item: dict, vocabulary: dict, states: dict | None):
-        self.vocabulary, self.states = vocabulary, states
+    def __init__(self, item: dict, vocabulary: dict, states: dict | None, referred: dict | None = None):
+        self.vocabulary, self.states, self.referred = vocabulary, states, referred or {}
         state_terms = (states or {}).get('terms') or []
         self.state_var = state_terms[0] if len(state_terms) == 1 else '@state'
-        self.atoms: list[tuple[str, dict]] = []
-        members = []
-        if item.get('start'):
-            code = (states or {}).get('codes', {}).get(item['start'])
-            self.atoms.append(('start', {'form': 'start', 'state': item['start'], 'code': code}))
-            members.append(('atom', 0))
-        if item.get('when'):
-            members.append(self._node(item['when'], 'when'))
-        self.tree = ('all', members)
-        self.vars = [list(dict.fromkeys(self._vars(c))) for _, c in self.atoms]
+        self.atoms: list[dict] = []   # every leaf condition, those of the items referred to included
+        self.conditions: list[tuple[str, tuple]] = []   # (key, node): the item's own conditions; a reference is the tree of what it refers to
+        self.unexpanded: set[int] = set()   # atoms standing for a reference that could not be read through
+        self.tree = self._root(item, frozenset(), True)
+        self.vars = [list(dict.fromkeys(self._vars(c))) for c in self.atoms]
         self.candidates = self._candidates()
 
-    def _node(self, group: dict, path: str):
+    def _atom(self, c: dict) -> tuple:
+        self.atoms.append(c)
+        return 'atom', len(self.atoms) - 1
+
+    def _root(self, item: dict, seen: frozenset, own: bool) -> tuple:
+        """An item's conditions: its start state and its when-group, all of them."""
+        members = []
+        if item.get('start'):
+            node = self._atom({'form': 'start', 'state': item['start'], 'code': (self.states or {}).get('codes', {}).get(item['start'])})
+            if own:
+                self.conditions.append(('start', node))
+            members.append(node)
+        if item.get('when'):
+            members.append(self._group(item['when'], 'when', seen, own))
+        return 'all', members
+
+    def _group(self, group: dict, path: str, seen: frozenset, own: bool) -> tuple:
         how, members = next(iter(group.items()))
         out = []
         for i, m in enumerate(members):
             if isinstance(m, dict) and ('all' in m or 'any' in m):
-                out.append(self._node(m, f'{path}.{i}'))
+                out.append(self._group(m, f'{path}.{i}', seen, own))
+                continue
+            if m['form'] == 'refers_to':
+                node = self._refer(m['item'], seen)
+            elif m['form'] == 'not' and m['of']['form'] == 'refers_to':
+                node = ('not', self._refer(m['of']['item'], seen))
             else:
-                self.atoms.append((f'{path}.{i}', m))
-                out.append(('atom', len(self.atoms) - 1))
+                node = self._atom(m)
+            if own:
+                self.conditions.append((f'{path}.{i}', node))
+            out.append(node)
         return how, out
+
+    def _refer(self, item_id: str, seen: frozenset) -> tuple:
+        """What "the conditions of <item> hold" means: that item's conditions, read through (and theirs, once each). A reference that cannot be read through (not
+        given, or already on the way: a cycle) stays one opaque atom, and the check of whatever contains it fails closed (not_expanded)."""
+        target = self.referred.get(item_id)
+        if target is None or item_id in seen or target.get('then') is None:
+            node = self._atom({'form': 'unexpanded', 'item': item_id})
+            self.unexpanded.add(node[1])
+            return node
+        return self._root(target, seen | {item_id}, False)
 
     def _vars(self, c: dict) -> list[str]:
         form = c['form']
@@ -118,7 +150,7 @@ class _Model:
             return [f'since_ms({_short(c["after"])})']
         if form == 'not':
             return self._vars(c['of'])
-        if form == 'refers_to':
+        if form in ('refers_to', 'unexpanded'):
             return [f'holds({c["item"]})']
         if form == 'start':
             return [self.state_var]
@@ -143,7 +175,7 @@ class _Model:
             named.setdefault(term, [])
             if value not in named[term]:
                 named[term].append(value)
-        for _, atom in self.atoms:
+        for atom in self.atoms:
             for c in self._walk(atom):
                 form = c['form']
                 if form == 'value':
@@ -241,7 +273,7 @@ class _Model:
             return since is not None and since >= _ms(c['at_least'])
         if form == 'not':
             return not self.holds(c['of'], w)
-        if form == 'refers_to':
+        if form in ('refers_to', 'unexpanded'):
             return bool(w.get(f'holds({c["item"]})'))
         if form == 'start':
             return c['code'] is not None and str(w.get(self.state_var)) == str(c['code'])
@@ -251,20 +283,34 @@ class _Model:
         """The tree's value over atom truths, None while one it needs is unknown (three-valued: an all-group with one false member is false)."""
         if node[0] == 'atom':
             return truth[node[1]]
+        if node[0] == 'not':
+            inner = self.decide(node[1], truth)
+            return None if inner is None else not inner
         values = [self.decide(m, truth) for m in node[1]]
         if node[0] == 'all':
             return False if False in values else None if None in values else True
         return True if True in values else None if None in values else False
 
-    def path(self, node, atom: int, out: list) -> bool:
-        """(group, the member on the way to `atom`) from the root down, into out; whether the atom is under node."""
+    def path(self, node, target, out: list) -> bool:
+        """(group, the member on the way to `target`) for each group from the root down, into out; whether target is node or under it."""
+        if node is target:
+            return True
         if node[0] == 'atom':
-            return node[1] == atom
+            return False
+        if node[0] == 'not':
+            return self.path(node[1], target, out)
         for i, m in enumerate(node[1]):
-            if self.path(m, atom, out):
+            if self.path(m, target, out):
                 out.insert(0, (node, i))
                 return True
         return False
+
+    def atoms_in(self, node) -> list[int]:
+        if node[0] == 'atom':
+            return [node[1]]
+        if node[0] == 'not':
+            return self.atoms_in(node[1])
+        return [a for m in node[1] for a in self.atoms_in(m)]
 
 
 def _components(model: _Model) -> list[list[int]]:
@@ -300,7 +346,7 @@ def _patterns(model: _Model, atoms: list[int]) -> tuple[list[str], dict[tuple, l
     found: dict[tuple, list[dict]] = {}
     for values in itertools.product(*(model.candidates[v] for v in names)):
         w = dict(zip(names, values))
-        pattern = tuple(model.holds(model.atoms[a][1], w) for a in atoms)
+        pattern = tuple(model.holds(model.atoms[a], w) for a in atoms)
         kept = found.setdefault(pattern, [])
         if len(kept) < KEEP:
             kept.append(w)
@@ -312,110 +358,159 @@ def _closest(xs: list[dict], ys: list[dict]) -> tuple[dict, dict]:
     return max(((x, y) for x in xs for y in ys), key=lambda p: sum(p[0][k] == p[1].get(k) for k in p[0]))
 
 
-def use_check(item: dict, vocabulary: dict, states: dict | None) -> dict:
+def use_check(item: dict, vocabulary: dict, states: dict | None, referred: dict | None = None) -> dict:
     """{'status': passed | failed | skipped, 'conditions': [{'key', 'reads', 'positive', 'negative'} or {'key', 'reads', 'problem'}]} for a rule item as stored.
-    `key` is where the condition stands ('start', 'when.0', 'when.1.2'); `reads` the variables it reads; positive and negative are values of every variable
-    the item reads. A problem is cannot_fail (no negative keeps the others and changes the result), never_holds (it is never true) or too_many (more
-    combinations than are tried)."""
+    `referred` ({item id: that item as stored, or None when it cannot be read}) is what its references read through to. `key` is where the condition stands
+    ('start', 'when.0', 'when.1.2'); `reads` the variables it reads (a reference: those of the conditions it names); positive and negative are values of
+    every variable the item reads. A problem is cannot_fail (no change to this condition alone, the others held, flips the result), never_holds (it is never
+    true), not_expanded (a reference that cannot be read through: missing, or a cycle) or too_many (more combinations than are tried)."""
     if item.get('then') is None:
         return {'status': 'skipped', 'conditions': []}
-    model = _Model(item, vocabulary, states)
-    if not model.atoms:
+    model = _Model(item, vocabulary, states, referred)
+    if not model.conditions:
         return {'status': 'skipped', 'conditions': []}
     components = _components(model)
     where = {a: n for n, comp in enumerate(components) for a in comp}
     patterns = [_patterns(model, comp) for comp in components]
+    names = list(dict.fromkeys(v for vs in model.vars for v in vs))
     out = []
-    for target in range(len(model.atoms)):
-        key, _ = model.atoms[target]
-        entry = {'key': key, 'reads': model.vars[target]}
+    for key, node in model.conditions:
+        inside = model.atoms_in(node)
+        entry = {'key': key, 'reads': list(dict.fromkeys(v for a in inside for v in model.vars[a]))}
+        if model.unexpanded & set(inside):
+            out.append({**entry, 'problem': 'not_expanded'})
+            continue
         if any(p is None for p in patterns):
             out.append({**entry, 'problem': 'too_many'})
             continue
-        found = _flip(model, components, patterns, where, target)
+        found = _flip(model, components, patterns, where, node)
         if isinstance(found, str):
             out.append({**entry, 'problem': found})
             continue
         positive, negative = found
-        names = list(dict.fromkeys(v for vs in model.vars for v in vs))
         out.append({**entry, 'positive': {v: _num(positive[v]) for v in names}, 'negative': {v: _num(negative[v]) for v in names}})
     return {'status': 'failed' if any('problem' in c for c in out) else 'passed', 'conditions': out}
 
 
-def _flip(model: _Model, components, patterns, where: dict, target: int):
-    """(a positive world, a negative world) for one atom, or the problem's name."""
-    home = where[target]
-    comp, (_, found) = components[home], patterns[home]
-    at = comp.index(target)
-    if not any(p[at] for p in found):
-        return 'never_holds'
-    pairs = []   # (truths of the home component, positive assignment, negative assignment): only the target's truth differs
-    for pattern, xs in found.items():
-        if pattern[at]:
-            other = pattern[:at] + (False,) + pattern[at + 1:]
-            if other in found:
-                pairs.append((pattern, *_closest(xs, found[other])))
-    if not pairs:
-        return 'cannot_fail'
+def _flip(model: _Model, components, patterns, where: dict, target):
+    """(a positive world, a negative world) for one condition (an atom, or the tree a reference reads through to), or the problem's name. The two worlds differ
+    only in the truth of the atoms inside the condition; every other atom keeps its truth, and the siblings on the way up hold their non-deciding values."""
+    inside = set(model.atoms_in(target))
+    if target[0] == 'atom':
+        comp, found = components[where[target[1]]], patterns[where[target[1]]][1]
+        if not any(p[comp.index(target[1])] for p in found):
+            return 'never_holds'
     route: list = []
     model.path(model.tree, target, route)
     needs = [(m, group[0] == 'all') for group, i in route for j, m in enumerate(group[1]) if j != i]   # every sibling on the way up: true under all, false under any
-    order = [home, *(n for n in range(len(components)) if n != home)]
-    truth: list = [None] * len(model.atoms)
+    touched = sorted({where[a] for a in inside})
+    order = [*touched, *(n for n in range(len(components)) if n not in touched)]
+    options = {}
+    for n in range(len(components)):
+        found = patterns[n][1]
+        if n in touched:
+            held = [j for j, a in enumerate(components[n]) if a not in inside]
+            pairs = [(pa, pb) for pa in found for pb in found if all(pa[j] == pb[j] for j in held)]
+            pairs.sort(key=lambda p: sum(x != y for x, y in zip(*p)))   # the fewest atoms changed first
+            options[n] = [(pa, pb, *_closest(found[pa], found[pb])) for pa, pb in pairs]
+        else:
+            options[n] = [(p, p, xs[0], xs[0]) for p, xs in found.items()]
+    when_true: list = [None] * len(model.atoms)
+    when_false: list = [None] * len(model.atoms)
     chosen: dict[int, tuple] = {}
     steps = [0]
 
     def fits() -> bool:
-        return all(model.decide(node, truth) in (None, need) for node, need in needs)
+        return (all(model.decide(node, when_true) in (None, need) for node, need in needs)
+                and model.decide(target, when_true) in (None, True) and model.decide(target, when_false) in (None, False))
 
     def search(k: int) -> bool:
         if k == len(order):
             return True
         n = order[k]
-        options = pairs if n == home else [(p, xs[0], None) for p, xs in patterns[n][1].items()]
-        for option in options:
+        for option in options[n]:
             steps[0] += 1
             if steps[0] > MAX_STEPS:
                 return False
-            for a, value in zip(components[n], option[0]):
-                truth[a] = value
+            for a, x, y in zip(components[n], option[0], option[1]):
+                when_true[a], when_false[a] = x, y
             if fits() and search(k + 1):
                 chosen[n] = option
                 return True
         for a in components[n]:
-            truth[a] = None
+            when_true[a] = when_false[a] = None
         return False
     if not search(0):
         return 'too_many' if steps[0] > MAX_STEPS else 'cannot_fail'
-    positive, negative = {}, {}
-    for n, (_, x, y) in chosen.items():
-        positive.update(x)
-        negative.update(y if n == home else x)
-    return positive, negative
+    one, other = {}, {}
+    for _, _, x, y in chosen.values():
+        one.update(x)
+        other.update(y)
+    return (one, other) if model.decide(model.tree, when_true) else (other, one)   # under a "not" the result follows when the condition is false
 
 
-def holds(item: dict, world: dict, vocabulary: dict, states: dict | None) -> bool:
+def holds(item: dict, world: dict, vocabulary: dict, states: dict | None, referred: dict | None = None) -> bool:
     """Whether the item's result follows in this world (values of the variables use_check names)."""
-    model = _Model(item, vocabulary, states)
-    return model.decide(model.tree, [model.holds(c, world) for _, c in model.atoms]) is True
+    model = _Model(item, vocabulary, states, referred)
+    return model.decide(model.tree, [model.holds(c, world) for c in model.atoms]) is True
 
 
 def why(problem: str) -> str:
-    return {'cannot_fail': tr('找不到反例：把这一条变成不成立、其他条件不变时，结果仍然一样（它总是成立，或被别的条件蕴含，或另一条件单独就能决定）',
-                              'No negative: making this one false while the others are held does not change the result (it always holds, another condition implies it, or another decides alone)'),
+    return {'cannot_fail': tr('找不到反例：只改这一条、其他条件都保持不变时，结果怎么都不会变（例如它总是成立、被别的条件蕴含，或只有和另一条一起变才会改变结果）',
+                              'No negative: changing this condition alone, with every other condition held, never flips the result (for example it is true whatever happens, another condition implies it, or it flips the result only together with another)'),
             'never_holds': tr('这一条从不成立：找不到正例', 'This one never holds: there is no positive'),
+            'not_expanded': tr('它引用的规则条目读不出来（不存在、用的不是同一张词表、没有写成目录里的形式，或者互相引用成环）：不算通过',
+                               'The rule item it refers to cannot be read through (missing, on another vocabulary, in no form of the catalogue, or a cycle of references): not counted as passed'),
             'too_many': tr('组合太多，没有试完：不算通过', 'Too many combinations to try them all: not counted as passed')}[problem]
 
 
 # --- in the workspace -------------------------------------------------------------------------------------------------------------------------------
 
+def _refs(content: dict) -> list[str]:
+    """The items an item's conditions refer to (refers_to, negated or not), not its links."""
+    found: list[str] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get('form') == 'refers_to':
+                found.append(node['item'])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(content.get('when'))
+    return found
+
+
+def _referred(conn, content: dict) -> dict:
+    """{item id: what it says (kind, start, when, then, links), or None}: every item the item's conditions refer to, and theirs, each once. None for one that is
+    not there, says nothing in a form of the catalogue, or reads another vocabulary or state map: it cannot be read through."""
+    out: dict = {}
+    todo = _refs(content)
+    while todo:
+        element_id = todo.pop()
+        if element_id in out:
+            continue
+        row = element_row(conn, element_id)
+        theirs = _content(row) if row is not None and row['content_json'] else None
+        if theirs is None or theirs.get('then') is None or theirs.get('vocabulary') != content.get('vocabulary') or theirs.get('states') != content.get('states'):
+            out[element_id] = None
+            continue
+        out[element_id] = {k: theirs[k] for k in ('kind', 'start', 'when', 'then', 'links')}
+        todo += _refs(theirs)
+    return out
+
+
 def _basis_key(conn, content: dict, cache: dict) -> dict:
-    """What a use check was run on: the item's words, the vocabulary's dataset version, the state map's meanings. A check run on anything else is stale."""
+    """What a use check was run on: the item's words, the vocabulary's dataset version, the state map's meanings, and the words of every item its references read
+    through to. A check run on anything else is stale."""
     _, _, dataset = rule_items._basis(conn, content, cache)
     states = content.get('states')
     meanings = element_row(conn, enum_id(states['type'], states['column'])) if states else None
     return {'content': fingerprint(json.dumps(content, ensure_ascii=False, sort_keys=True)), 'vocabulary': dataset['id'] if dataset else None,
-            'states': fingerprint(meanings['content_json']) if meanings else None}
+            'states': fingerprint(meanings['content_json']) if meanings else None,
+            'referred': {k: v and fingerprint(json.dumps(v, ensure_ascii=False, sort_keys=True)) for k, v in sorted(_referred(conn, content).items())}}
 
 
 def _last(conn, element_id: str):
@@ -424,10 +519,10 @@ def _last(conn, element_id: str):
 
 
 def record(conn, element_id: str, content: dict, cache: dict | None = None) -> None:
-    """Inside the caller's transaction: the use check of the item as it reads now, kept in check_result."""
+    """Inside the caller's transaction: the use check of the item as it reads now, its references read through, kept in check_result."""
     cache = {} if cache is None else cache
     vocabulary, states, dataset = rule_items._basis(conn, content, cache)
-    result = use_check(content, vocabulary, states) if vocabulary is not None else {'status': 'skipped', 'conditions': []}
+    result = use_check(content, vocabulary, states, _referred(conn, content)) if vocabulary is not None else {'status': 'skipped', 'conditions': []}
     record_result(conn, element_id, dataset['id'] if dataset else None, CHECK_TYPE, json.dumps(_basis_key(conn, content, cache), sort_keys=True),
                   len(result['conditions']), sum('problem' in c for c in result['conditions']), None, result['conditions'], result['status'])
 
@@ -498,12 +593,20 @@ def how_confirmed(conn, element_id: str) -> str:
 
 
 def _may_name(conn, user: dict | None, element_id: str) -> bool:
+    if element_row(conn, element_id) is None:   # gone (a removed document): a builder still reads what cited it, as rule_items.visible lets them
+        return rule_items._builder(user)
     if element_id.startswith(rule_items.RULE_PREFIX):
         return rule_items.visible(conn, element_row(conn, element_id), user)
     if element_id.startswith(('objtype:', 'enum:', 'relation:', 'objview:', 'derived:', 'document:')):
         from ontology_poc_generator.workspace_questions import _may_see   # here: workspace_questions reads much of the workspace at import
         return _may_see(conn, user, element_id)
     return rule_items._builder(user)
+
+
+def nameable(conn, element_id: str, user: dict | None) -> bool:
+    """Whether this person may see everything the item reads, directly or through what those read, besides the rule items among them (rule_items.visible asks
+    about those itself) and datasets. Fail closed: one thing kept from them, and the item is not theirs to see."""
+    return all(_may_name(conn, user, node) for node in reads_now(conn, [element_id]) if not node.startswith(('dataset:', rule_items.RULE_PREFIX)))
 
 
 def level(conn, element_id: str, user: dict | None, cache: dict | None = None) -> dict:

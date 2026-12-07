@@ -24,7 +24,7 @@ vocabulary type, the state map and the items it refers or links to; so the two-p
 every definition, and a document sent back, replaced or removed moves its confirmed items to needs another look (document_moved).
 
 Who sees an item: a person who may read its document and see its vocabulary and state-map types and every item it reads, as far as no row or column rule
-limits them there; a viewer only confirmed items. Anyone else is told there is no such item."""
+limits them there, and everything else it reads however deep (rule_levels.nameable); a viewer only confirmed items. Anyone else is told there is no such item."""
 from __future__ import annotations
 
 import difflib
@@ -674,6 +674,8 @@ def visible(conn, row: dict | None, user: dict | None, seen: frozenset = frozens
         if found is None or not _visible(conn, found, user):
             return False
     if limited_on(conn, row, user):
+        return False
+    if not rule_levels.nameable(conn, row['element_id'], user):   # anything else it reads, however deep, that is kept from them: fail closed
         return False
     return all(t in seen or visible(conn, element_row(conn, t), user, seen | {row['element_id']}) for t in targets_of(content))
 
