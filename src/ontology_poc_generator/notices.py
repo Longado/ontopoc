@@ -16,13 +16,24 @@ told which definition and why (tell_moved). Such a notice has no record: it name
 When a requirement document gets a new version, everything citing it goes back (D24), and each person who may confirm a sent-back rule item, or confirmed it
 last, gets one packet: the part of the change walk (change_walk) on those items, the ones whose clause changed first (packets), told as one notice that names
 the document (deliver_packets).
+
+Since A14 an action's notice also says how it goes (in-app, by e-mail, or both: notice_email.py sends the e-mail) and may carry conditions over the changed
+object, all of which must hold: a property compared in the actions' own vocabulary (object_actions: =, ≠, >, ≥, <, ≤, empty, not empty, one of), or an aggregate over
+one relation (the number, sum, average, smallest or largest of a column of the objects at its other end), worked out by the derived statistics' relation walk
+(derived_properties.evaluate) on every row of the data. A condition that is false, or cannot be worked out (a relation not confirmed, a column gone), sends nothing
+and the run record says so. Every time notices are worked out a run is recorded (notify_run), with one line per person and channel (notify_delivery): sent, queued,
+failed with a reason code (notice_email.REASONS), or skipped (no access, no address, the approver), and a line in the action's log that the run happened (its
+outcome is in the run record, not the log). A person is skipped as "no access" when they may not read the row, or any column the notice quotes or its conditions
+read (the text never holds a column kept from them), or, for an aggregate, every row and the column at the other end. A condition, and the outcome of each run,
+are shown only to a person who may read every column and row it reads (condition_readable); anyone else sees "a condition you can't see" and no outcomes, and
+may not change the notice. Watchers (watches.py) record their runs and deliveries the same way.
 """
 from __future__ import annotations
 
 import json
 
-from ontology_poc_generator import model_text
-from ontology_poc_generator.lang import current, speaking, tr
+from ontology_poc_generator import model_text, notice_email
+from ontology_poc_generator.lang import TrMap, current, speaking, tr
 from ontology_poc_generator.accounts import MAX_ATTR_NAME, list_users
 from ontology_poc_generator.object_types import (ACTION_PREFIX, CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, PIPELINE_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX,
                                                  TypeRefused, _content, _label, _state_view, _visible, confirmer_people, element_row, limited_on, type_id, whole_type_row)
@@ -31,13 +42,57 @@ from ontology_poc_generator.type_access import hidden_columns, reads_hidden
 from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, log_line, now_text
 
 MAX_RECIPIENTS = 5
+MAX_NOTICE_CONDITIONS = 5
 LISTED = 100
+RUNS_SHOWN = 20
 NOTICE_SEPARATOR = '\x1f'
+CHANNELS = ('in_app', 'email', 'both')
+AGGREGATE_FNS = ('count', 'sum', 'avg', 'min', 'max')
+AGGREGATE_OPS = ('eq', 'ne', 'gt', 'ge', 'lt', 'le')
+SKIP_REASONS = ('no_access', 'no_address', 'approver', 'no_mail_server')
+
+
+# Made the first time something is recorded (ensure_schema), so a workspace that never told anyone keeps the tables it had: what reads them checks first (has_schema).
+NOTIFY_SCHEMA = '''
+-- each time notices were worked out (an approved change of an action that tells people, a watcher's run) and what became of each person on each channel
+CREATE TABLE IF NOT EXISTS notify_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('action', 'watch')), subject TEXT NOT NULL, record_id INTEGER,
+    trigger TEXT, outcome TEXT NOT NULL, reason TEXT, detail_json TEXT);
+CREATE TABLE IF NOT EXISTS notify_delivery (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, user_id INTEGER NOT NULL, channel TEXT CHECK (channel IN ('in_app', 'email')),
+    outcome TEXT NOT NULL CHECK (outcome IN ('queued', 'sending', 'sent', 'failed', 'skipped')), reason TEXT, smtp_status INTEGER, address TEXT, subject TEXT, text TEXT,
+    at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS notify_delivery_run ON notify_delivery(run_id);
+-- watchers (watches.py): a confirmed number a person watches, who hears, and who subscribed to it
+CREATE TABLE IF NOT EXISTS watch (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, owner_id INTEGER, owner TEXT NOT NULL, spec_json TEXT NOT NULL, version INTEGER NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS watch_subscriber (watch_id INTEGER NOT NULL, user_id INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (watch_id, user_id));
+'''
+
+
+def ensure_schema(conn) -> None:
+    """Make the tables of runs, deliveries and watches, one statement at a time: inside the caller's write, never committing it as executescript would."""
+    for statement in (part.strip() for part in NOTIFY_SCHEMA.split(';')):
+        if statement and not all(line.startswith('--') for line in statement.splitlines()):
+            conn.execute(statement)
+
+
+def has_schema(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'watch_subscriber'").fetchone() is not None
+
+
+def spec_of(conn, action_element_id: str) -> dict:
+    """{recipients, channel, conditions} of an action's notice. A list on file (before A14) is its recipients, in-app, with no condition."""
+    row = conn.execute('SELECT spec_json FROM action_notify WHERE action_id = ?', (action_element_id,)).fetchone()
+    raw = json.loads(row[0]) if row else []
+    if isinstance(raw, list):
+        return {'recipients': raw, 'channel': 'in_app', 'conditions': []}
+    return {'recipients': raw.get('recipients') or [], 'channel': raw.get('channel') or 'in_app', 'conditions': raw.get('conditions') or []}
 
 
 def recipients_of(conn, action_element_id: str) -> list[dict]:
-    row = conn.execute('SELECT spec_json FROM action_notify WHERE action_id = ?', (action_element_id,)).fetchone()
-    return json.loads(row[0]) if row else []
+    return spec_of(conn, action_element_id)['recipients']
 
 
 def _relation(conn, name) -> dict | None:
@@ -70,7 +125,8 @@ def lines(conn, recipients: list[dict], type_name: str) -> list[str]:
 
 
 def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
-    """{action, recipients}: replace who the action tells. Returns {'recipients', 'lines'}."""
+    """{action, recipients, channel?, conditions?}: replace who the action tells, how, and when (a missing channel is in-app, missing conditions none).
+    Returns {'recipients', 'lines', 'channel', 'conditions', 'condition_lines'}."""
     from ontology_poc_generator.object_actions import _action_row, action_id   # object_actions tells people through this module
     row = _action_row(conn, payload.get('action'), user)
     content = _content(row)
@@ -109,21 +165,172 @@ def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         if r.get('column') not in {p['column'] for p in other['properties']}:
             raise TypeRefused(tr(f'“{r.get("column")}”不是“{other["name"]}”的属性', f'"{r.get("column")}" is not a property of "{other["name"]}"'))
         clean.append({'kind': 'via', 'relation': r['relation'], 'column': r['column'], 'user_attr': attr})
-    before = recipients_of(conn, row['element_id'])
-    if clean != before:
+    channel = payload.get('channel') or 'in_app'
+    if channel not in CHANNELS:
+        raise TypeRefused(tr('通知方式只能是 in_app（站内）、email（邮件）或 both（两种都发）', 'The channel must be in_app, email or both'))
+    conditions = _check_notice_conditions(conn, t, payload.get('conditions'), user)
+    spec = {'recipients': clean, 'channel': channel, 'conditions': conditions}
+    before = spec_of(conn, row['element_id'])
+    if not conditions_readable(conn, content['type'], [*before['conditions'], *conditions], user):   # what they cannot read, they cannot replace or set
+        raise TypeRefused(tr('这个通知的条件读到你看不到的列或行，只有能看全的人可以改', 'A condition of this notice reads columns or rows you cannot see: only someone who can read all of it may change the notice'), 403)
+    if spec != before:
         conn.execute('BEGIN IMMEDIATE')
         try:
             conn.execute('DELETE FROM action_notify WHERE action_id = ?', (row['element_id'],))
-            if clean:
-                conn.execute('INSERT INTO action_notify(action_id, spec_json) VALUES (?, ?)', (row['element_id'], json.dumps(clean, ensure_ascii=False)))
+            if clean or conditions or channel != 'in_app':   # recipients only, in-app, no condition: kept as the plain list it was before A14
+                stored = clean if channel == 'in_app' and not conditions else spec
+                conn.execute('INSERT INTO action_notify(action_id, spec_json) VALUES (?, ?)', (row['element_id'], json.dumps(stored, ensure_ascii=False)))
             said = lines(conn, clean, content['type'])
-            log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'notify_changed', before={'lines': lines(conn, before, content['type'])},
-                     after={'lines': said, 'summary': tr('批准后通知：' + (tr('；', '; ').join(said) or '不通知任何人'), 'Notify after approval: ' + ('; '.join(said) or 'nobody'))})
+            how = _how_text(channel, condition_lines(conn, content['type'], conditions))
+            log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'notify_changed', before={'lines': lines(conn, before['recipients'], content['type'])},
+                     after={'lines': said, 'channel': channel, 'conditions': conditions,
+                            'summary': tr('批准后通知：' + (tr('；', '; ').join(said) or '不通知任何人'), 'Notify after approval: ' + ('; '.join(said) or 'nobody')) + how})
             conn.execute('COMMIT')
         except BaseException:
             conn.execute('ROLLBACK')
             raise
-    return {'recipients': clean, 'lines': lines(conn, clean, content['type'])}
+    return {'recipients': clean, 'lines': lines(conn, clean, content['type']), 'channel': channel, 'conditions': conditions,
+            'condition_lines': condition_lines(conn, content['type'], conditions)}
+
+
+CHANNEL_WORDS = TrMap({'in_app': ('站内', 'in-app'), 'email': ('邮件', 'by e-mail'), 'both': ('站内和邮件', 'in-app and by e-mail')})
+AGGREGATE_WORDS = TrMap({'count': ('个数', 'the number'), 'sum': ('合计', 'the sum'), 'avg': ('平均', 'the average'), 'min': ('最小值', 'the smallest'), 'max': ('最大值', 'the largest')})
+COMPARE_SIGNS = {'eq': '=', 'ne': '≠', 'gt': '>', 'ge': '≥', 'lt': '<', 'le': '≤'}
+
+
+def _how_text(channel: str, said: list[str]) -> str:
+    word = CHANNEL_WORDS[channel]
+    if channel == 'in_app' and not said:
+        return ''
+    return tr(f'（{word}' + (f'；条件：{"，且 ".join(said)}' if said else '') + '）', f' ({word}' + (f'; when {" and ".join(said)}' if said else '') + ')')
+
+
+def _number(value) -> float | None:
+    """A condition's number: a JSON number, or the text of a plain number (1e3, inf and 1_0 are not)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value == value and abs(value) != float('inf') else None
+    if isinstance(value, str):
+        from ontology_poc_generator.workspace_store import _DECIMAL, _INTEGER
+        text = value.strip()
+        return float(text) if _INTEGER.fullmatch(text) or _DECIMAL.fullmatch(text) else None
+    return None
+
+
+def _aggregate_ends(conn, english: str, name) -> tuple[dict, tuple[str, str, str]] | None:
+    """(the relation's content, its ends seen from `english`) for a relation with this type at one end and another type at the other."""
+    relation = _relation(conn, name)
+    ends = _other_end(relation, english) if relation and relation['from'] != relation['to'] else None
+    return (relation, ends) if ends else None
+
+
+def _check_notice_conditions(conn, t: dict, raw, user: dict | None) -> list[dict]:
+    """The notice's conditions as stored: each a property condition in the actions' vocabulary (object_actions._check_conditions) or
+    {aggregate: {relation, fn, column}, op, value} with a number. 400 for anything else."""
+    from ontology_poc_generator.object_actions import _check_conditions   # object_actions reads this module
+    if raw in (None, []):
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_NOTICE_CONDITIONS or not all(isinstance(c, dict) for c in raw):
+        raise TypeRefused(tr(f'通知的条件要写成列表，最多 {MAX_NOTICE_CONDITIONS} 条', f'Notice conditions must be a list of at most {MAX_NOTICE_CONDITIONS}'))
+    props = {p['column']: p for p in t['properties']}
+    out = []
+    for c in raw:
+        if 'aggregate' not in c:
+            out += _check_conditions(conn, t, props, [c])
+            continue
+        agg = c['aggregate'] if isinstance(c['aggregate'], dict) else {}
+        found = _aggregate_ends(conn, t['english_name'], agg.get('relation'))
+        if found is None:
+            raise TypeRefused(tr(f'没有一端是“{t["name"]}”、另一端是别的类型的关系“{agg.get("relation")}”', f'There is no relation "{agg.get("relation")}" between "{t["name"]}" and another type'))
+        relation, ends = found
+        other = _content(whole_type_row(conn, ends[1], user))
+        fn, column = agg.get('fn'), agg.get('column') or None
+        if fn not in AGGREGATE_FNS:
+            raise TypeRefused(tr('统计方式只能是 count、sum、avg、min、max', 'The aggregate must be count, sum, avg, min or max'))
+        others = {p['column']: p for p in other['properties']}
+        if fn == 'count':
+            if column is not None:
+                raise TypeRefused(tr('count 数的是关联对象的个数，不选列', 'count counts the related objects and takes no column'))
+        elif column not in others or others[column]['type'] not in ('integer', 'decimal') or others[column].get('enum'):
+            raise TypeRefused(tr(f'{fn} 要选“{other["name"]}”的一个数字列', f'{fn} needs a number column of "{other["name"]}"'))
+        op, number = c.get('op'), _number(c.get('value'))
+        if op not in AGGREGATE_OPS:
+            raise TypeRefused(tr('比较方式只能是 eq、ne、gt、ge、lt、le', 'The comparison must be eq, ne, gt, ge, lt or le'))
+        if number is None:
+            raise TypeRefused(tr('统计条件要和一个数比较', 'An aggregate condition is compared with a number'))
+        out.append({'aggregate': {'relation': relation['english_name'], 'fn': fn, 'column': column}, 'op': op, 'value': int(number) if number.is_integer() else number})
+    return out
+
+
+def condition_lines(conn, english: str, conditions: list[dict]) -> list[str]:
+    """Each condition in words, in the language being spoken."""
+    from ontology_poc_generator.object_actions import _phrase
+    type_row = element_row(conn, type_id(english))
+    names = {p['column']: p['name'] for p in _content(type_row)['properties']} if type_row else {}
+    out = []
+    for c in conditions:
+        if 'aggregate' not in c:
+            out.append(_phrase(conn, english, {**{c['column']: c['column']}, **names}, c))
+            continue
+        agg = c['aggregate']
+        relation = _relation(conn, agg['relation']) or {'name': agg['relation']}
+        found = _aggregate_ends(conn, english, agg['relation'])
+        other_row = element_row(conn, type_id(found[1][1])) if found else None
+        other = _content(other_row) if other_row else {'name': '?', 'properties': []}
+        column = next((p['name'] for p in other['properties'] if p['column'] == agg['column']), agg['column'])
+        word = AGGREGATE_WORDS[agg['fn']]
+        what = tr(f'{other["name"]}的{word}' if agg['fn'] == 'count' else f'{other["name"]}的{column}{word}', f'{word} of {other["name"]}' if agg['fn'] == 'count' else f'{word} of {column} of {other["name"]}')
+        out.append(tr(f'经关系“{relation["name"]}”，{what} {COMPARE_SIGNS[c["op"]]} {c["value"]}', f'{what} through "{relation["name"]}" {COMPARE_SIGNS[c["op"]]} {c["value"]}'))
+    return out
+
+
+def aggregate_of(conn, english: str, aggregate: dict, row: dict) -> tuple[object, str | None]:
+    """(the aggregate over the relation for this object of `english`, why it could not be worked out). Worked out by the derived statistics' walk
+    (derived_properties.evaluate, over every row: a notice condition is about the data, and who may hear of it is decided per person after), on confirmed
+    relations only; the object is found again in the type's current data by its key."""
+    from ontology_poc_generator.derived_properties import _output_type, _walk, evaluate
+    from ontology_poc_generator.object_types import dataset_columns
+    from ontology_poc_generator.workspace_store import _key_of
+    hops, problems = _walk(conn, english, [aggregate['relation']], None, confirmed_only=True)
+    if problems:
+        return None, problems[0]
+    far = element_row(conn, type_id(hops[0]['to_type']))
+    dataset = current_dataset(conn, _content(far)['dataset']) if far else None
+    if dataset is None:
+        return None, tr('关系另一端的数据不在了', 'The data at the other end of the relation is gone')
+    cols = dataset_columns(conn, dataset['id'])
+    column = aggregate.get('column')
+    if column and column not in cols:
+        return None, tr(f'“{column}”这一列不在了', f'The column "{column}" is gone')
+    content = {'type': english, 'kind': 'statistic', 'path': [aggregate['relation']], 'measure': {'column': column}, 'fn': aggregate['fn'], 'conditions': [], 'latest': None,
+               'output_type': _output_type(aggregate['fn'], cols[column]['type'] if column else None)}
+    result = evaluate(conn, content, None)
+    if result['problems']:
+        return None, result['problems'][0]
+    owner = _content(element_row(conn, type_id(english)))
+    mine = current_dataset(conn, owner['dataset'])
+    wanted = _key_of(row, owner['key'])
+    at = [i for i, r in enumerate(dataset_records(conn, mine), 1) if _key_of(r, owner['key']) == wanted] if mine else []
+    if len(at) != 1:
+        return None, tr('在现在的数据里找不到这个对象', 'This object cannot be found in the data now')
+    return result['values'].get(at[0]), None
+
+
+def _condition_holds(conn, english: str, props: dict, cond: dict, row: dict) -> tuple[bool | None, str | None]:
+    from ontology_poc_generator.object_actions import _holds
+    if 'aggregate' not in cond:
+        if cond['column'] not in props:
+            return None, tr(f'条件读的“{cond["column"]}”不在了', f'The column "{cond["column"]}" the condition reads is gone')
+        return _holds(cond, row.get(cond['column']), props[cond['column']]['type']), None
+    value, problem = aggregate_of(conn, english, cond['aggregate'], row)
+    if problem:
+        return None, problem
+    number = _number(value) if not isinstance(value, (int, float)) else float(value)
+    if number is None:   # no related rows to average, or nothing readable: the comparison does not hold
+        return False, None
+    wanted = float(cond['value'])
+    return {'eq': number == wanted, 'ne': number != wanted, 'gt': number > wanted, 'ge': number >= wanted, 'lt': number < wanted, 'le': number <= wanted}[cond['op']], None
 
 
 def _matching(people: list[dict], attr: str, value) -> list[dict]:
@@ -148,13 +355,27 @@ def in_language(text: str) -> str:
     return en if en and current() == 'en' else zh
 
 
-def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: dict | None) -> int:
-    """Tell the people the action names that this change (to `row`, as it is after the change) was approved. Runs inside the approval's write. Returns how many."""
+def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: dict | None, columns: list[str] | None = None) -> int:
+    """Tell the people the action names that this change (to `row`, as it is after the change) was approved, when its conditions hold. Runs inside the approval's
+    write: in-app notices are written, e-mails queued (the service's sender sends them once the write is committed: notice_email.wake). `columns`: the properties the text quotes (the
+    key besides). Records the run and each person's outcome, and logs the run. Returns how many were told."""
     text = kept_in_both(text)
-    recipients = recipients_of(conn, action_row['element_id'])
+    spec = spec_of(conn, action_row['element_id'])
+    recipients = spec['recipients']
     if not recipients:
         return 0
     content = _content(action_row)
+    type_row = element_row(conn, type_id(content['type']))
+    t = _content(type_row)
+    props = {p['column']: p for p in t['properties']}
+    run_id = open_run(conn, 'action', action_row['element_id'], record_id, 'approved')
+    for cond in spec['conditions']:
+        holds, problem = _condition_holds(conn, content['type'], props, cond, row)
+        if problem is not None or not holds:
+            outcome = 'not_evaluated' if problem is not None else 'condition_false'
+            close_run(conn, run_id, outcome, problem)
+            _log_run(conn, action_row['element_id'], record_id, run_id, outcome, problem)
+            return 0
     people = [p for p in list_users(conn) if not p['disabled']]
     found: dict[int, dict] = {}
     for r in recipients:
@@ -179,19 +400,175 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
                             found[p['id']] = p
         except (KeyError, TypeError, AttributeError):
             continue
-    type_row = element_row(conn, type_id(content['type']))
+    quoted = set(t['key']) | set(columns if columns is not None else content.get('properties') or []) | {c['column'] for c in spec['conditions'] if 'aggregate' not in c}
     told = 0
     for person in found.values():
         if approver is not None and person['id'] == approver.get('id'):
+            skip(conn, run_id, person['id'], 'approver')
             continue
         limit = restriction(conn, type_row['element_id'], person)
-        if not _visible(conn, type_row, person) or reads_hidden(conn, action_row['element_id'], person, content) or (limit is not None and not keeps(row, limit)):
+        if (not _visible(conn, type_row, person) or reads_hidden(conn, action_row['element_id'], person, content) or (limit is not None and not keeps(row, limit))
+                or quoted & hidden_columns(conn, type_row['element_id'], person) or not _aggregates_readable(conn, content['type'], spec['conditions'], person)):
+            skip(conn, run_id, person['id'], 'no_access')
             continue
         if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
             model_text.check('record', 'notice/approved', {'text': text})
-        conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, ?, ?)', (person['id'], now_text(), content['name'], record_id, text))
-        told += 1
+        told += send(conn, run_id, person, spec['channel'], content['name'], record_id, text, f'OntoPoc: {content["name"]}')
+    outcome = close_run(conn, run_id)
+    _log_run(conn, action_row['element_id'], record_id, run_id, outcome, None)
     return told
+
+
+def _aggregates_readable(conn, english: str, conditions: list[dict], person: dict) -> bool:
+    """Whether this person may read everything an aggregate condition read: the relation, every row of the other end and the column it measured. A notice that
+    fired on it says something of those rows."""
+    from ontology_poc_generator.object_relations import _relation_visible
+    for c in conditions:
+        if 'aggregate' not in c:
+            continue
+        found = _aggregate_ends(conn, english, c['aggregate']['relation'])
+        rel = element_row(conn, f'relation:{c["aggregate"]["relation"]}')
+        other = element_row(conn, type_id(found[1][1])) if found else None
+        if (other is None or rel is None or not _relation_visible(conn, rel, person) or not _visible(conn, other, person) or restriction(conn, other['element_id'], person) is not None
+                or (c['aggregate']['column'] and c['aggregate']['column'] in hidden_columns(conn, other['element_id'], person))):
+            return False
+    return True
+
+
+# --- runs and deliveries (shared with watches.py) -----------------------------------------------------------------------------------------------------
+
+def open_run(conn, kind: str, subject: str, record_id: int | None, trigger: str) -> int:
+    ensure_schema(conn)
+    return conn.execute('INSERT INTO notify_run(at, kind, subject, record_id, trigger, outcome) VALUES (?, ?, ?, ?, ?, ?)',
+                        (now_text(), kind, subject, record_id, trigger, 'open')).lastrowid
+
+
+def close_run(conn, run_id: int, outcome: str | None = None, reason: str | None = None, detail: dict | None = None) -> str:
+    """Set the run's outcome (by default: sent when anyone was told or an e-mail queued, else nobody)."""
+    if outcome is None:
+        reached = conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE run_id = ? AND outcome IN ('sent', 'queued', 'sending')", (run_id,)).fetchone()[0]
+        outcome = 'sent' if reached else 'nobody'
+    conn.execute('UPDATE notify_run SET outcome = ?, reason = ?, detail_json = ? WHERE id = ?', (outcome, reason, json.dumps(detail, ensure_ascii=False) if detail is not None else None, run_id))
+    return outcome
+
+
+def skip(conn, run_id: int, user_id: int, reason: str, channel: str | None = None) -> None:
+    conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, reason, at) VALUES (?, ?, ?, 'skipped', ?, ?)", (run_id, user_id, channel, reason, now_text()))
+
+
+def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: int | None, text: str, subject: str) -> int:
+    """Tell one person on the channel(s): an in-app notice (named `name`: an action's name, or watch:<id>), and/or an e-mail queued to their address. 1 when
+    anything reached them or was queued for them."""
+    reached = 0
+    if channel in ('in_app', 'both'):
+        conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, ?, ?)', (person['id'], now_text(), name, record_id, text))
+        conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, at) VALUES (?, ?, 'in_app', 'sent', ?)", (run_id, person['id'], now_text()))
+        reached = 1
+    if channel in ('email', 'both'):
+        address = notice_email.address_of((person.get('attrs') or {}).get(notice_email.EMAIL_ATTR))
+        if address is None:
+            skip(conn, run_id, person['id'], 'no_address', 'email')
+        elif not notice_email.ready(conn):
+            skip(conn, run_id, person['id'], 'no_mail_server', 'email')
+        else:
+            conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, at) VALUES (?, ?, 'email', 'queued', ?, ?, ?, ?)",
+                         (run_id, person['id'], address, subject, text.replace(NOTICE_SEPARATOR, '\n\n'), now_text()))
+            reached = 1
+    return reached
+
+
+def run_counts(conn, run_id: int) -> dict:
+    counts = {'in_app_sent': 0, 'email_sent': 0, 'email_failed': 0, 'email_queued': 0, **{f'skipped_{r}': 0 for r in SKIP_REASONS}}
+    for channel, outcome, reason, n in conn.execute('SELECT channel, outcome, reason, COUNT(*) FROM notify_delivery WHERE run_id = ? GROUP BY channel, outcome, reason', (run_id,)):
+        if outcome == 'skipped':
+            counts[f'skipped_{reason}'] = counts.get(f'skipped_{reason}', 0) + n
+        elif channel == 'in_app':
+            counts['in_app_sent'] += n
+        else:
+            counts['email_sent' if outcome == 'sent' else 'email_failed' if outcome == 'failed' else 'email_queued'] += n
+    return counts
+
+
+def _log_run(conn, element_id: str, record_id: int | None, run_id: int, outcome: str, reason: str | None) -> None:
+    """The run in the action's log, as an action line about the record (object_types.log_entries: read only by whoever may read the row). It says that the run
+    happened, not what came of it: an outcome tells whether a condition held, which says something of what the condition reads (notify_view shows it to whoever
+    may read that)."""
+    text = tr(f'#{record_id} 的通知已处理（第 {run_id} 次）', f'Notices for #{record_id} worked out (run {run_id})')   # in the language being spoken, as the action's other log lines
+    log_line(conn, 'system', element_id, 'action_notified', None, {'record': record_id, 'run': run_id, 'text': text}, user_id=None)
+
+
+def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
+    """The last RUNS_SHOWN notice runs of an action this person may read (a run about a row a rule keeps from them is not shown)."""
+    from ontology_poc_generator.object_types import _action_line_readable
+    out = []
+    if not has_schema(conn):
+        return out
+    for run_id, at, record_id, outcome, reason in conn.execute("SELECT id, at, record_id, outcome, reason FROM notify_run WHERE kind = 'action' AND subject = ? ORDER BY id DESC LIMIT ?",
+                                                                (action_row['element_id'], RUNS_SHOWN)).fetchall():
+        if _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': outcome, 'reason': reason, 'counts': run_counts(conn, run_id)})
+    return out
+
+
+def aggregate_relations(conn, english: str, user: dict | None) -> list[dict]:
+    """The relations an aggregate condition of this type's action may walk, with the number columns at their other end, as this person may see them."""
+    out = []
+    for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'relation:%' ORDER BY element_id").fetchall():
+        relation = _content(element_row(conn, element_id))
+        found = _aggregate_ends(conn, english, relation['english_name'])
+        if not found:
+            continue
+        try:
+            other = _content(whole_type_row(conn, found[1][1], user))
+        except TypeRefused:
+            continue
+        if restriction(conn, type_id(found[1][1]), user) is not None:   # an aggregate reads every row there: not for someone a row rule limits on it
+            continue
+        out.append({'relation': relation['english_name'], 'name': relation['name'], 'other_type': other['english_name'], 'other_name': other['name'],
+                    'columns': [{'column': p['column'], 'name': p['name'], 'type': p['type']} for p in other['properties'] if p['type'] in ('integer', 'decimal') and not p.get('enum')]})
+    return out
+
+
+def condition_readable(conn, english: str, condition: dict, user: dict | None) -> bool:
+    """Whether this person may read everything a condition reads: the type and its column, or for an aggregate the relation, the other end's column and every
+    row there. Only then are the condition, and whether it held on a run, shown to them."""
+    if 'aggregate' in condition:
+        return _aggregates_readable(conn, english, [condition], user)
+    type_row = element_row(conn, type_id(english))
+    return type_row is not None and _visible(conn, type_row, user) and condition.get('column') not in hidden_columns(conn, type_row['element_id'], user)
+
+
+def conditions_readable(conn, english: str, conditions: list[dict], user: dict | None) -> bool:
+    return all(condition_readable(conn, english, c, user) for c in conditions)
+
+
+def email_queued(conn, record_id: int) -> int:
+    """How many e-mails the notice of this approved change queued."""
+    if not has_schema(conn):
+        return 0
+    return conn.execute("SELECT COUNT(*) FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE r.kind = 'action' AND r.record_id = ? AND d.channel = 'email' "
+                        "AND d.outcome = 'queued'", (record_id,)).fetchone()[0]
+
+
+def notify_line_readable(conn, element_id: str, after: dict, user: dict | None) -> bool:
+    """Whether a notify_changed log line may be shown as written: every condition it names is one this person may read."""
+    action = element_row(conn, element_id)
+    english = _content(action)['type'] if action is not None and action.get('content_json') else None
+    return english is not None and conditions_readable(conn, english, after.get('conditions') or [], user)
+
+
+def notify_view(conn, action_row: dict, user: dict | None) -> dict:
+    """What the action page shows of its notice: who, how, when, whether e-mail is set up, and the last runs. A condition this person may not read is shown as
+    "a condition you can't see"; while any is, no run's outcome is shown either."""
+    spec = spec_of(conn, action_row['element_id'])
+    english = _content(action_row)['type']
+    readable = [condition_readable(conn, english, c, user) for c in spec['conditions']]
+    said = condition_lines(conn, english, spec['conditions'])
+    hidden = not all(readable)
+    return {'recipients': spec['recipients'], 'lines': lines(conn, spec['recipients'], english), 'channel': spec['channel'],
+            'conditions': [c if ok else {'hidden': True} for c, ok in zip(spec['conditions'], readable)],
+            'condition_lines': [line if ok else tr('一个你看不到的条件', "a condition you can't see") for line, ok in zip(said, readable)], 'conditions_hidden': hidden,
+            'email_ready': notice_email.ready(conn), 'aggregate_relations': aggregate_relations(conn, english, user), 'runs': [] if hidden else action_runs(conn, action_row, user)}
 
 
 def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None = None) -> bool:
@@ -224,7 +601,12 @@ def list_notices(conn, user: dict | None) -> dict:
     cache: dict = {}
     shown = []
     for i, at, a, r, t, read in rows:
-        if r is None:   # a definition that went back: action_name holds its id
+        if r is None and a.startswith('watch:'):   # a watcher's: shown while the person may still read what it watches
+            from ontology_poc_generator.watches import notice_link   # watches reads this module
+            watch = notice_link(conn, a, user)
+            if watch is not None:
+                shown.append({'id': i, 'at': at, 'action': None, 'record': None, 'text': in_language(t), 'read': read is not None, 'watch': watch})
+        elif r is None:   # a definition that went back: action_name holds its id
             definition = _definition_link(conn, a, user)
             if definition is not None:
                 shown.append({'id': i, 'at': at, 'action': None, 'record': None, 'text': in_language(t), 'read': read is not None, 'definition': definition})

@@ -994,22 +994,28 @@ def stale_word(cause: str | None, via: str | None) -> str | None:
 
 
 _MOVES = contextvars.ContextVar('ontopoc_moves', default=None)   # what has gone back to needs_look in the operation running now (one_telling)
+_REFRESHED = contextvars.ContextVar('ontopoc_refreshed', default=None)   # the datasets that got a new version in it (recheck_after_write), for the watchers
 
 
 @contextlib.contextmanager
 def one_telling(conn):
     """One operation (an upload of several files, a pull, a scheduled run, a pipeline run, an edit): everything _flag sends back to needs_look inside it is told once,
-    when the outermost of these ends and its writes are done, so each person gets one notice for the whole of it. One inside another adds to the outer one."""
+    when the outermost of these ends and its writes are done, so each person gets one notice for the whole of it. One inside another adds to the outer one. Then the
+    watchers on the datasets that got a new version in it recompute their numbers, once (watches.after_refresh), after what moved has moved."""
     if _MOVES.get() is not None:
         yield
         return
-    token = _MOVES.set([])
+    token, refreshed = _MOVES.set([]), _REFRESHED.set([])
     try:
         yield
     finally:
-        moved = _MOVES.get()
+        moved, names = _MOVES.get(), _REFRESHED.get()
         _MOVES.reset(token)
+        _REFRESHED.reset(refreshed)
         tell_safely(conn, moved)
+        if names:
+            from ontology_poc_generator.watches import after_refresh   # watches reads this module: imported here, where it is used
+            after_refresh(conn, names)
 
 
 def tell_safely(conn, moved: list[str]) -> None:
@@ -1137,6 +1143,7 @@ def recheck_after_write(conn, name: str, signer: str) -> str | None:
     to still hold: everything confirmed that reads the dataset goes to needs_look saying so, and the error is returned for the answer, so a new version is never
     live with its readers silently left confirmed. Who can confirm what moved is told once, at the end (one_telling)."""
     with one_telling(conn):
+        _REFRESHED.get().append(name)
         try:
             recheck_dependents(conn, name, signer)
         except Exception as exc:   # whatever went wrong, the readers are flagged and the person is told
@@ -1651,6 +1658,10 @@ def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:
                 after = {**after, 'reason': hidden_reason()}
         if change.startswith('action_') and not _action_line_readable(conn, element, after, user):
             continue
+        if change == 'notify_changed' and after.get('conditions'):   # a condition reading a column or rows kept from this person: the line without it
+            from ontology_poc_generator.notices import notify_line_readable   # notices reads this module
+            if not notify_line_readable(conn, element, after, user):
+                after = {**after, 'summary': tr('改了批准后通知谁和何时通知（有一个你看不到的条件）', "Changed who is notified after approval and when (with a condition you can't see)")}
         kind = ('dataset' if element.startswith('dataset:') else 'meaning' if element.startswith(ENUM_PREFIX) else 'relation' if element.startswith(RELATION_PREFIX)
                 else 'view' if element.startswith(VIEW_PREFIX) else 'derived' if element.startswith(DERIVED_PREFIX) else 'action' if element.startswith(ACTION_PREFIX) else 'pipeline' if element.startswith(PIPELINE_PREFIX) else 'type')
         out.append({'at': at, 'who': who, 'with_token': via_token, 'element': kind, 'column': element.split(':', 2)[2] if kind == 'meaning' else None, 'change': change,
