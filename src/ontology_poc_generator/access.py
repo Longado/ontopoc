@@ -22,7 +22,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/auth/tokens', SESSION),
     ('POST', r'/api/auth/tokens(/revoke)?', SESSION),
     # read
-    ('GET', r'/api/workspace/(datasets|types|relations)(/.+)?', 'viewer'),   # what a person sees of types and relations is filtered by who they are (type_access)
+    ('GET', r'/api/workspace/(datasets|types|relations)(/.+)?', 'viewer'),   # what a person sees of types and relations is filtered by who they are (type_access); a dataset's rows (?format=csv or xlsx) are refused to a viewer and to whom it is hidden (dataset_hidden)
     ('GET', r'/api/workspace/graph/(relations|lineage)', 'viewer'),   # the drawings leave out what this person may not see, like the pages they are made of (ontology_graph)
     ('GET', r'/api/workspace/(tasks|relation-form|queue(/group)?)', 'builder'),   # the task list quotes keys and the reasons the model's suggestions were dropped, which carry values
     ('GET', r'/api/workspace/actions(/.+)?', 'builder'),   # actions are for builders: a viewer runs and reads none (object_actions.action_visible)
@@ -51,6 +51,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/documents/(upload|confirm|send-back|remove)', 'builder'),   # send back or remove one that turned out wrong (with a reason, logged)   # a document is put forward by one builder and confirmed by another (document_answers)
     ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible); each with its level (rule_levels)
     ('POST', r'/api/workspace/rule-items(/(confirm|choose))?', 'builder'),   # put forward by one builder, confirmed by another; choose: one of its written readings, in the picker's name (rule_items)
+    ('POST', r'/api/workspace/rule-items/draft', 'builder'),   # the rule drafter: at most 3 model calls, the drafts put forward in the presser's name (rule_drafter; PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/change-walk(/history)?', 'viewer'),   # a document's new version, clause by clause, and its recorded changes: for whoever may read the document, with only the rule items they may see (change_walk)
     ('POST', r'/api/workspace/change-walk', 'builder'),   # the walk a new version would make, worked out on a copy of the workspace: nothing is written (change_walk.preview)
     ('GET', r'/api/workspace/case-check', 'builder'),   # the last case check: verdicts on a case set made elsewhere; refused to a builder a rule limits, and a run resting on a rule item the reader cannot see is not shown (case_check)
@@ -142,6 +143,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/types/conflict-note/confirm',   # "known: asked <who>" on two rules that disagree, confirmed by a second person
     '/api/workspace/rule-items/confirm',      # a rule item, confirmed by a person
     '/api/workspace/questions-queue/rule',    # a ruling on a question to rule on: a person's judgement, with their name and reason (the Leader's ruling, D30)
+    '/api/workspace/rule-items/draft',        # drafting rule items with the model: they are put forward in the name of the person who pressed the button (rule_drafter)
 )
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the

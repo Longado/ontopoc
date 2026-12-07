@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRelation, getRelation, getRelationForm, previewRelation, updateRelation } from "./api.js";
 import { typeLabel } from "./format.js";
 import { t } from "./i18n/index.js";
-import { CARDINALITY_LABEL, previewPayload, previewText, relationPayload, relationProblem, sentenceParts, suggestedColumns } from "./relationModel.js";
+import { CARDINALITY_LABEL, previewPayload, previewText, relationPayload, relationProblem, sentenceParts, sideLines, suggestedColumns } from "./relationModel.js";
 import { RelationPage, RelationsPage } from "./RelationsPage.jsx";
 import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
@@ -34,6 +34,13 @@ function Preview({ form }) {
   if (state.status === "error") return <p className="preview warn small">{state.error}</p>;
   const d = state.data;
   const bad = d.unmatched > 0 || d.empty > 0 || d.matched < d.rows;
+  if (d.sides) {   // many to many: one line per side
+    return (
+      <div className={`preview ${bad ? "preview-warn" : "preview-ok"}`} role="status">
+        {sideLines(d).map((line) => <span key={line} className="small">{line}</span>)}
+      </div>
+    );
+  }
   return (
     <div className={`preview ${bad ? "preview-warn" : "preview-ok"}`} role="status">
       <strong>{previewText(d)}</strong>
@@ -52,10 +59,16 @@ function Building({ form, byId }) {
 
 /** Making a relation and changing one, in a drawer over the relation's own page: the names, then the two ends side by side (From / To, each a type and its column) with the
  * cardinality between them, and the match preview before anything is saved. */
+const asList = (c) => (Array.isArray(c) ? c : [c ?? ""]);
+/** A list with one entry changed. */
+const put = (list, i, value) => list.map((c, j) => (j === i ? value : c));
+
 export function RelationForm({ id }) {
   const editing = id != null;
   const [saved] = useLoad(() => (editing ? getRelation(id) : Promise.resolve(null)), [id]);
-  const [types] = useLoad(getRelationForm, []);
+  const [loaded] = useLoad(getRelationForm, []);
+  const types = { ...loaded, data: loaded.data?.types };
+  const datasets = loaded.data?.datasets ?? [];
   const [form, setForm] = useState(null);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
@@ -65,20 +78,35 @@ export function RelationForm({ id }) {
     if (!ready || form) return;
     const r = saved.data;
     setForm(r
-      ? { english: r.id, name: r.name, description: r.description, from: r.from, to: r.to, cardinality: r.cardinality, fromColumn: r.from_column, toColumn: r.to_column }
-      : { english: "", name: "", description: "", from: "", to: "", cardinality: "many_to_one", fromColumn: "", toColumn: "" });
+      ? { english: r.id, name: r.name, description: r.description, from: r.from, to: r.to, cardinality: r.cardinality, fromColumn: asList(r.from_column), toColumn: asList(r.to_column),
+          link: r.link ? { dataset: r.link.dataset, fromColumn: asList(r.link.from_column), toColumn: asList(r.link.to_column) } : null }
+      : { english: "", name: "", description: "", from: "", to: "", cardinality: "many_to_one", fromColumn: [""], toColumn: [""], link: null });
   }, [ready]);
 
   const byId = Object.fromEntries((types.data ?? []).map((ty) => [ty.id, ty]));
   const pickType = (end, value) => {
-    const next = { ...form, [end]: value, [`${end}Column`]: "" };
+    const next = { ...form, [end]: value, [`${end}Column`]: [""] };
     const suggested = suggestedColumns(byId[next.from], byId[next.to], next.cardinality);
-    setForm({ ...next, fromColumn: suggested.fromColumn || next.fromColumn, toColumn: suggested.toColumn || next.toColumn });
+    setForm(fitted({ ...next, fromColumn: suggested.fromColumn ? asList(suggested.fromColumn) : next.fromColumn, toColumn: suggested.toColumn ? asList(suggested.toColumn) : next.toColumn }));
   };
-  const pickCardinality = (value) => {   // the one side changes with it: start from that side's key again
+  const pickCardinality = (value) => {   // the one side changes with it: start from that side's key again; a link table only goes with many to many
     const suggested = suggestedColumns(byId[form.from], byId[form.to], value);
-    setForm({ ...form, cardinality: value, fromColumn: suggested.fromColumn || form.fromColumn, toColumn: suggested.toColumn || form.toColumn });
+    setForm(fitted({ ...form, cardinality: value, link: value === "many_to_many" ? form.link : null,
+      fromColumn: suggested.fromColumn ? asList(suggested.fromColumn) : form.fromColumn, toColumn: suggested.toColumn ? asList(suggested.toColumn) : form.toColumn }));
   };
+  /** The same number of pairs on both sides (and in the link table): a side with fewer gets empty pickers. */
+  const fitted = (f) => {
+    const n = Math.max(asList(f.fromColumn).length, asList(f.toColumn).length);
+    const pad = (c, len) => [...asList(c), ...Array(Math.max(0, len - asList(c).length)).fill("")];
+    const link = f.link ? { ...f.link, fromColumn: pad(f.link.fromColumn, asList(f.fromColumn).length), toColumn: pad(f.link.toColumn, asList(f.toColumn).length) } : null;
+    return { ...f, fromColumn: pad(f.fromColumn, n), toColumn: pad(f.toColumn, n), link };
+  };
+  const pairs = form ? asList(form.fromColumn).length : 1;
+  const addPair = () => setForm(fitted({ ...form, fromColumn: [...asList(form.fromColumn), ""], toColumn: [...asList(form.toColumn), ""] }));
+  const removePair = () => setForm(fitted({ ...form, fromColumn: asList(form.fromColumn).slice(0, -1), toColumn: asList(form.toColumn).slice(0, -1),
+    link: form.link ? { ...form.link, fromColumn: asList(form.link.fromColumn).slice(0, -1), toColumn: asList(form.link.toColumn).slice(0, -1) } : null }));
+  const pickLink = (dataset) => setForm(fitted({ ...form, link: dataset ? { dataset, fromColumn: [], toColumn: [] } : null }));
+  const linkColumns = datasets.find((d) => d.name === form?.link?.dataset)?.columns ?? [];
   const back = editing ? hrefFor({ page: "relation", id }) : hrefFor({ page: "relations" });
   const close = () => { window.location.hash = back; };
   const save = async () => {
@@ -105,13 +133,38 @@ export function RelationForm({ id }) {
           {(types.data ?? []).map((ty) => <option key={ty.id} value={ty.id}>{t("relations.form.typeOption", { name: ty.name, dataset: ty.dataset })}</option>)}
         </Select>
       </div>
+      {asList(form[`${which}Column`]).map((value, i) => (
+        <div className="field" key={i}>
+          {i === 0 && <span className="caption">{t("relations.form.column")}</span>}
+          <Select label={t("relations.form.columnLabel", { end: label })} value={value} disabled={!form[which]} onChange={(v) => setForm({ ...form, [`${which}Column`]: put(asList(form[`${which}Column`]), i, v) })}>
+            <option value="">{t("relations.form.pickColumn")}</option>
+            {columns(form[which]).map((c) => <option key={c.name} value={c.name}>{t("relations.form.columnOption", { name: c.name, type: typeLabel(c.type), key: byId[form[which]].key.includes(c.name) ? t("relations.form.keyMark") : "" })}</option>)}
+          </Select>
+        </div>
+      ))}
+    </div>
+  );
+  /** The link table of a many-to-many relation: the dataset, and for each side the column (one per pair) that names that side's object. */
+  const linkBlock = () => (
+    <div className="end">
+      <h3 className="end-title">{t("relations.form.link")}<span className="muted small"> {t("relations.form.linkHint")}</span></h3>
       <div className="field">
-        <span className="caption">{t("relations.form.column")}</span>
-        <Select label={t("relations.form.columnLabel", { end: label })} value={form[`${which}Column`]} disabled={!form[which]} onChange={(v) => setForm({ ...form, [`${which}Column`]: v })}>
-          <option value="">{t("relations.form.pickColumn")}</option>
-          {columns(form[which]).map((c) => <option key={c.name} value={c.name}>{t("relations.form.columnOption", { name: c.name, type: typeLabel(c.type), key: byId[form[which]].key.includes(c.name) ? t("relations.form.keyMark") : "" })}</option>)}
+        <span className="caption">{t("relations.form.linkDataset")}</span>
+        <Select label={t("relations.form.link")} value={form.link?.dataset ?? ""} onChange={pickLink}>
+          <option value="">{t("relations.form.linkNone")}</option>
+          {datasets.map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
         </Select>
       </div>
+      {form.link && ["from", "to"].map((end) => asList(form.link[`${end}Column`]).map((value, i) => (
+        <div className="field" key={`${end}-${i}`}>
+          <span className="caption">{t("relations.form.linkColumn", { end: byId[form[end]]?.name ?? t(`relations.form.${end}`) })}</span>
+          <Select label={t("relations.form.linkColumn", { end: byId[form[end]]?.name ?? t(`relations.form.${end}`) })} value={value}
+            onChange={(v) => setForm({ ...form, link: { ...form.link, [`${end}Column`]: put(asList(form.link[`${end}Column`]), i, v) } })}>
+            <option value="">{t("relations.form.pickColumn")}</option>
+            {linkColumns.map((c) => <option key={c.name} value={c.name}>{t("relations.form.columnOption", { name: c.name, type: typeLabel(c.type), key: "" })}</option>)}
+          </Select>
+        </div>
+      )))}
     </div>
   );
   return (
@@ -139,6 +192,11 @@ export function RelationForm({ id }) {
               <span className="rel-arrow" aria-hidden="true">→</span>
               {end("to", t("relations.form.to"), t("relations.form.toHint"))}
             </div>
+            <p className="rel-form-pairs">
+              <button type="button" className="secondary" onClick={addPair} disabled={pairs >= 4}>{t("relations.form.addPair")}</button>
+              {pairs > 1 && <button type="button" className="plain" onClick={removePair}>{t("relations.form.removePair")}</button>}
+            </p>
+            {form.cardinality === "many_to_many" && linkBlock()}
             <div className="field">
               <span className="caption">{t("relations.form.cardinality")}</span>
               <Select label={t("relations.form.cardinalityLabel")} value={form.cardinality} onChange={pickCardinality}>

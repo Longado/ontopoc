@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { keyText, multiCheckText, percentText, typeLabel } from "./format.js";
-import { keyListText, modeLabel, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
+import { diffRowLines, diffText, exportChangeText, formulaLines, keyListText, modeLabel, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -58,4 +58,29 @@ test("a column's key cell reads the recorded check first, then the stored counts
   const failed = { status: "failed", violations: 1, null_key_rows: 0 };
   assert.equal(keyText({ key_check: failed, near_key: near }), "主键检查没通过：重复 1 行；重复 1 个值（KH012，2 行）");   // a recorded check does not hide which values repeat
   assert.equal(keyText({ possible_key: false, key_check: null, near_key: { repeated_values: 0, repeated_rows: 0, missing: 3, samples: [] } }), "空 3 行");
+});
+
+test("a new version says what it added, changed and removed, and how the rows were paired", () => {
+  const byKey = { by: "key", key_columns: ["样品编号"], added: 1, changed: 1, removed: 1, unchanged: 1, added_keys: ["S004"], removed_keys: ["S003"], changed_rows: [{ key: "S002", columns: ["测量值"] }] };
+  assert.equal(diffText(byKey), "比上一版：+1 增，~1 改，−1 删，1 未变（按主键 样品编号 对行）");
+  assert.deepEqual(diffRowLines(byKey), ["增的行：S004", "改的行：S002（测量值）", "删的行：S003"]);
+  const byContent = { by: "content", added: 2, changed: 0, removed: 2, unchanged: 1, added_rows: [2, 3], removed_rows: [2, 3] };
+  assert.equal(diffText(byContent), "比上一版：+2 增，~0 改，−2 删，1 未变（没有声明主键，按整行内容对行：改过的行算一删一增）");
+  assert.deepEqual(diffRowLines(byContent), ["增的行（在新版里的行号）：2、3", "删的行（在上一版里的行号）：2、3"]);
+  assert.match(diffText({ ...byContent, why: "key_not_unique", key_columns: ["样品编号"] }), /主键 样品编号 在某一版里缺列、有空值或重复/);
+});
+
+test("formula cells read from Excel are named by sheet, row and column", () => {
+  const changes = { formula_text: [{ sheet: "测量", row: 2, column: "测量值", cell: "C2", formula: "=B9*2" }], formula_text_count: 3, formula_values: 2 };
+  assert.deepEqual(formulaLines(changes), ["3 个公式格子没有存下计算结果，按公式原文读入：工作表“测量”第 2 行“测量值”列（C2）=B9*2 等，共 3 个", "2 个公式格子读的是 Excel 存下的计算结果"]);
+  assert.deepEqual(formulaLines({ trimmed_cells: { a: 1 } }), []);
+  assert.deepEqual(formulaLines(undefined), []);
+  assert.deepEqual(formulaLines({ formula_text_count: 2 }), ["2 个公式格子没有存下计算结果，按公式原文读入"]);   // what a viewer is told: no cell
+});
+
+test("the Excel download says which cells it had to change", () => {
+  assert.equal(exportChangeText({ cells: 3, first: [{ sheet: "样品", row: 3, column: "批次" }, { sheet: "样品", row: 3, column: "结论" }] }),
+    "下载 Excel 时有 3 个格子去掉了 Excel 存不下的控制字符：工作表“样品”第 3 行“批次”列；工作表“样品”第 3 行“结论”列 等，共 3 个");
+  assert.equal(exportChangeText({ cells: 1, first: [{ sheet: "样品", row: 2, column: "批次" }] }), "下载 Excel 时有 1 个格子去掉了 Excel 存不下的控制字符：工作表“样品”第 2 行“批次”列");
+  assert.equal(exportChangeText(undefined), "");
 });

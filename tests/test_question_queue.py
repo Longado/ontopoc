@@ -98,7 +98,7 @@ class VersionOneTests(QueueCase):
         for q in listed['questions']:
             self.assertEqual((q['owner'], q['status'], q['owner_named']), ('Bob', 'open', False))   # bob confirmed the document
             self.assertTrue(q['id'].startswith('q:') and q['statement']['en'] and q['statement']['zh'] and q['basis'])
-        self.assertEqual(listed['counts'], {'open': 14, 'ruled': 0, 'superseded': 0, 'of': 14, 'by_source': {'reading': 0, 'reference': 0, 'conflict': 5, 'case_check': 9}})
+        self.assertEqual(listed['counts'], {'open': 15, 'ruled': 0, 'superseded': 0, 'of': 15, 'by_source': {'reading': 0, 'reference': 0, 'conflict': 5, 'case_check': 9, 'no_form': 1}})
         self.assertEqual(self.listed(headers=EN), listed)   # the same twice: ids are stable
         self.assertEqual(self.model.calls, 0)
 
@@ -112,7 +112,7 @@ class VersionOneTests(QueueCase):
         self.assertEqual(conflict(self.listed(), 'R3.1', 'R3.2'), ruled)   # read back as written
         listed = self.listed()
         self.assertEqual(listed['questions'][-1]['id'], q['id'])   # open first: a ruled one goes after them
-        self.assertEqual((listed['counts']['open'], listed['counts']['ruled']), (4, 1))
+        self.assertEqual((listed['counts']['open'], listed['counts']['ruled']), (5, 1))   # R12.2 fits no form: a question too
 
     def test_a_ruling_is_refused_on_a_stale_basis_a_bad_option_or_no_reason(self):
         self.prepare(check=False)
@@ -313,7 +313,7 @@ class WhoSeesTests(QueueCase):
     def test_a_question_on_a_document_the_reader_may_not_read_is_refused(self):
         self.prepare(check=False)
         self.ok(self.bob.get(f'{URL}?document=document%3A0000000000000000'), 404)
-        self.assertEqual(len(self.ok(self.bob.get(f'{URL}?document={url_quote(self.doc["id"], safe="")}'))['questions']), 5)
+        self.assertEqual(len(self.ok(self.bob.get(f'{URL}?document={url_quote(self.doc["id"], safe="")}'))['questions']), 6)   # five conflicts and R12.2, which fits no form
 
 
 class OwnerTests(QueueCase):

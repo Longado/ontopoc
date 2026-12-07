@@ -5,7 +5,7 @@ import { canBuild } from "./authModel.js";
 import { timeText } from "./format.js";
 import { t } from "./i18n/index.js";
 import { RelationGraph } from "./RelationGraph.jsx";
-import { CARDINALITY_LABEL, confirmedByWho, connectedText, groupByType, healthOf, keyPairText, matchLine, sentBackLine, sentenceParts, sortProblemsFirst, summarise, waitingText } from "./relationModel.js";
+import { CARDINALITY_LABEL, confirmedByWho, connectedText, groupByType, healthOf, keyPairText, matchLine, sentBackLine, sentenceParts, sideLines, sortProblemsFirst, summarise, waitingText } from "./relationModel.js";
 import { hrefFor } from "./routeModel.js";
 import { State } from "./TypesPage.jsx";
 import { confirmersText, joinList, logText, stateLine } from "./typeModel.js";
@@ -70,7 +70,7 @@ function RelationCard({ r, keys, samples, mayBuild }) {
         <State item={r} />
       </header>
       <p className="rel-keys">
-        {keys && <code>{r.from_name}.{keys.from_column} → {r.to_name}.{keys.to_column}</code>}
+        {keys && <code>{keyPairText({ ...r, ...keys })}</code>}
         <span>{CARDINALITY_LABEL[r.cardinality]}</span>
         <span>{r.name}</span>
       </p>
@@ -95,7 +95,7 @@ function RelationCard({ r, keys, samples, mayBuild }) {
 const loadCards = async () => {
   const relations = await getRelations();
   const graph = await getRelationGraph().catch(() => null);
-  const keys = Object.fromEntries((graph?.edges ?? []).map((e) => [e.key, { from_column: e.from_column, to_column: e.to_column }]));
+  const keys = Object.fromEntries((graph?.edges ?? []).map((e) => [e.key, { from_column: e.from_column, to_column: e.to_column, link: e.link }]));
   const samples = {};
   await Promise.all(relations.filter((r) => r.numbers?.unmatched > 0).map((r) => getRelation(r.id).then((d) => { samples[r.id] = d.check?.samples ?? []; }, () => {})));
   return { relations, keys, samples };
@@ -155,9 +155,39 @@ function RowsTable({ table, markColumn }) {
   );
 }
 
+/** A many-to-many check: the rows connected on both ends (or matched on either side), then one line per side; the cardinality part says what many to many
+ * means for a sum, and names a key that repeats under a link row. */
+function ManyCheck({ r, part }) {
+  const c = r.check;
+  const n = c.numbers;
+  if (part === "cardinality") {
+    const repeats = Object.values(c.sides).filter((s) => s.fanout?.extra_rows > 0);
+    return (
+      <>
+        <p className={`rel-verdict ${repeats.length ? "rel-verdict-bad" : "rel-verdict-ok"}`}>{repeats.length ? t("relations.detail.cardFails", { cardinality: CARDINALITY_LABEL.many_to_many }) : t("relations.detail.manyHolds")}</p>
+        {r.lines.filter((l) => !l.ok && !l.strong).map((l, i) => <p key={i} className="warn small">{l.text}</p>)}
+        {(c.warnings ?? []).map((w, i) => <p key={i} className="warn" style={{ marginTop: 12 }}>{w}</p>)}
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="connected">
+        <span className="big">{connectedText(n)}</span>
+        <span className="muted">{c.link ? t("relations.check.linkConnected", { dataset: c.link.dataset, version: c.link.version }) : t("relations.check.sharedConnected")}</span>
+      </div>
+      <div className="bar" aria-hidden="true"><span style={{ width: `${n.rows ? (n.matched / n.rows) * 100 : 0}%` }} /></div>
+      {r.anchored && r.state === "confirmed" && <p className="muted small">{t("relations.check.atConfirm", { numbers: connectedText(r.anchored.numbers) })}</p>}
+      <h2 className="section">{t("relations.detail.sides")}</h2>
+      <ul className="rel-sides">{sideLines(c).map((line) => <li key={line}>{line}</li>)}</ul>
+    </>
+  );
+}
+
 function Check({ r, part }) {
   const c = r.check;
   if (c.problems.length) return <div className="reason"><strong>{t("relations.check.cannot")}</strong>{c.problems.map((p, i) => <p key={i}>{p}</p>)}</div>;
+  if (c.sides) return <ManyCheck r={r} part={part} />;
   const n = c.numbers;
   const share = n.rows ? (n.matched / n.rows) * 100 : 0;
   const holds = c.fanout.keys === 0 && n.many_repeats === 0;

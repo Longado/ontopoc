@@ -717,9 +717,9 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
 
     from_card = card_evidence(card, bundle, types[start], measure, where)
 
-    def proved(result, merged=(), merged_total=0, elsewhere=()):
+    def proved(result, merged=(), merged_total=0, elsewhere=(), overlap=None):
         """The check pack rides beside the answer, never inside it: acceptance compares `answer` between runs."""
-        pack = {**({'filters': filters} if filters else {}), **{k: v for k, v in notes.items() if v},
+        pack = {**({'filters': filters} if filters else {}), **{k: v for k, v in notes.items() if v}, **({'overlap': overlap} if overlap else {}),
                 **({'merged': merged} if merged else {}), **({'merged_total': merged_total} if merged_total > len(merged) else {}),
                 **({'found_elsewhere': elsewhere} if elsewhere else {}), **({'card': from_card} if from_card else {}),
                 **({'data_error': data_errors} if data_errors else {})}
@@ -792,10 +792,15 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
         return [(chosen, tuple(walked[via] for via in ends)) for chosen, walked in states]
 
     counts, hits, without, left_out, members, merged = {}, {}, 0, [], {}, {}
+    # a group reached across a many-to-many relation: one start object may be in several groups, each right on its own, the groups together more than the total
+    crossing = [relations[k] for k in dict.fromkeys(k for d in dims for k in d['via']) if relations.get(k, {}).get('cardinality') == 'many_to_many']
+    in_several = []
     for s in starts:
         reached = {}   # group key -> the chains of walked objects that gave it
         for combo, chain in combinations(s):
             reached.setdefault(' · '.join(combo), set()).add(chain)
+        if crossing and len(reached) > 1:
+            in_several.append(s)
         if not reached:
             without += 1
             if len(left_out) < 3:   # naming a few beats a bare count when someone asks which ones fell out
@@ -836,7 +841,9 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
                               **({'unread_groups': {'count': len(unread), 'examples': unread[:3]}} if unread else {}),
                               **next(({'unreadable': {'field': name(f), 'count': len(odd), 'unreadable_examples': list(dict.fromkeys(odd.values()))[:3]}}
                                       for f, odd in undated.items()), {}),
-                              **({'measure': measured(starts)} if measure and not cumulative else {})}}, evidence, len(merged))   # not the periods added together
+                              **({'measure': measured(starts)} if measure and not cumulative else {})}}, evidence, len(merged),   # not the periods added together
+                  overlap={'objects': len(in_several), 'start': label(start), 'relations': [r.get('label') or r['key'] for r in crossing],
+                           'examples': [named(s) for s in in_several[:3]]} if in_several else None)
 
 
 def _labels(meanings: dict | None, where: dict) -> dict:
