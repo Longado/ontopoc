@@ -6,7 +6,7 @@
 </p>
 
 <h1 align="center">OntoPoc</h1>
-<p align="center"><strong>Your AI answers questions about your tables only from definitions a named person has confirmed. Otherwise it refuses and says who can confirm.</strong></p>
+<p align="center"><strong>An ontology backbone: your tables and documents in one versioned model, each item tied to its source and the person who confirmed it. Answers come only from confirmed items.</strong></p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="AGPL-3.0"></a>
@@ -31,13 +31,19 @@
 
 ## What it is
 
-OntoPoc is a self-hosted app for a small data team that wants an AI to answer questions about its own tables.
+OntoPoc is an ontology backbone platform. It holds an organisation's tables and documents in one versioned model: terms and rules defined on the tables, and the document passages those rules cite. Every item is tied to its source, the person who confirmed it and the data version it was confirmed on. From that model it lists conflicting rules (two conditional rules on one column that no value can meet together), gaps (codes with no meaning, questions it has no definition for) and what a change sends back for review. It answers only from confirmed items and records what is missing instead of guessing.
 
-The team writes down what the tables mean: the key of each table, what each status code means, which rows count as "valid orders". Code checks each definition against every row. A second person confirms it. Q&A, boards and AI agents over MCP then answer only from confirmed definitions. When the data changes, the affected definitions go back for review, and questions that use them are refused until someone confirms them again.
+The model has layers: sources, datasets, pipelines, then object types, relations, rules and actions, and on top of them Q&A and AI agents over MCP. Three properties hold across all of them:
+
+- **Evidence and a named confirmer on every item.** Code checks each definition against every row, and each quote against its document; a second person confirms it. When only one person can confirm, two-person confirmation turns itself off and each self-confirmation is labelled. A value rule can cite a quote from a confirmed document.
+- **Change reach.** When a dataset gets a new version, each confirmed definition that reads it is checked again; those that fail go back for another look, with what reads them. When a cited document is sent back or replaced, every rule citing it goes back. Before a change is confirmed, OntoPoc shows which board numbers it would move.
+- **No guessing.** A question that rests on an unconfirmed definition is refused, never answered from an old or guessed meaning. The refusal says what it waits on and is kept like an answer.
 
 It is alpha. So far the author is the only user, and it has only been run on macOS.
 
 ## Example
+
+This example shows the three properties on tables.
 
 The repo ships made-up sample data in [docs/pilot/sample](docs/pilot/sample/): 150 orders, 40 customers, and a `status_code` column from 0 to 5.
 
@@ -54,7 +60,7 @@ Not answered: a definition the question uses is not confirmed. Object type "Cust
 Proposed, waiting for a second person to confirm; who can confirm: Admin, Bob
 ```
 
-The model was not called. This text comes from the code. (Admin is the admin account's display name.)
+The language model was not called. This text comes from the code. (Admin is the admin account's display name.)
 
 Then `orders_update.csv` arrives with a status code 6 that nobody has given a meaning. The code meanings, the Order type and the Valid orders view go back to "needs another look", and the valid-orders question is refused until someone writes a meaning for 6 and another builder confirms it.
 
@@ -134,13 +140,15 @@ Anything that rests on an unconfirmed definition is refused, and the refusal is 
 - Accounts with three roles: admin, builder, viewer.
 - Data from CSV, Excel, or read-only PostgreSQL and MySQL. Tables are copied in, at most 500,000 rows and about 200 MB per pull. Every upload is a new version.
 - Definitions: object types and keys, code meanings, relations, views, derived properties, value rules.
+- Value rules that cite a passage of a confirmed document, and a check that lists pairs of rules no value can meet together.
+- Actions: a person proposes a change to one object, another approves it, and it is written as a new data version.
 - Two-person confirmation, stored with the data version.
 - Q&A, boards and MCP tools that answer only from confirmed definitions.
 - Answers quoted word for word from confirmed documents (contracts, manuals).
 - Light pipelines and lineage.
 - A download of the confirmed definitions as OWL, SKOS and SHACL (Turtle).
 
-The model sees table structure, confirmed meanings and the values of columns with few distinct values. It never sees your rows. Files and results stay on the machine that runs the service.
+The language model sees table structure, confirmed meanings and the values of columns with few distinct values. It never sees your rows. Files and results stay on the machine that runs the service.
 
 ## What it does not do
 
@@ -151,6 +159,16 @@ The model sees table structure, confirmed meanings and the values of columns wit
 - Export to a specific semantic layer.
 
 Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
+
+## Where it is going
+
+The next layers build on the same items and confirmations. None of them is built yet:
+
+- Generated artefacts, such as test cases written from confirmed rules. Each would carry the rules it rests on and take the lowest confirmation level among them.
+- Drawing rules from a document's text, and rules with no table column to hold them.
+- Clause-level diffs between two versions of a requirement document.
+- A change-impact walk from a changed source to every item, artefact and confirmation it touches, including artefacts OntoPoc did not generate.
+- A case checker that holds an existing case, such as a hand-written test case, against the confirmed rules and records what no rule covers.
 
 ## FAQ
 
