@@ -62,7 +62,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, change_walk, cited_rules, document_answers, rule_items
+from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_items
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -110,6 +110,8 @@ USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query 
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
+CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
+QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
 SECURITY_HEADERS = (('X-Content-Type-Options', 'nosniff'), ('Referrer-Policy', 'no-referrer'),
@@ -1791,7 +1793,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def case_check_route(self, method: str):
             """GET /api/workspace/case-check[?document=<id>] (the last run, each verdict that moved since shown as needing another look); POST
-            /api/workspace/case-check/run {document, cases, records, grammar?, columns?, record_columns?} (run and keep it). No model is asked."""
+            /api/workspace/case-check/run {document, cases, records, grammar?, columns?, record_columns?} (run and keep it); GET
+            /api/workspace/case-check/change-reach?document=<id>&cases=<dataset> (which cases the document's current version affects, and why: case_reach;
+            it reads only). No model is asked."""
             url = urlsplit(self.path)
             try:
                 payload = self.read_json(USE_BODY) if method == 'POST' else {}
@@ -1803,6 +1807,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 try:
                     if method == 'GET' and url.path == CASE_CHECK:
                         body = case_check.latest(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'GET' and url.path == CHANGE_REACH:
+                        query = parse_qs(url.query)
+                        body = case_reach.change_reach(conn, self.user, (query.get('document') or [None])[0], (query.get('cases') or [None])[0])
                     elif method == 'POST' and url.path == CASE_CHECK + '/run':
                         with runs_lock:
                             body = case_check.run(conn, self.user, payload, self.signer(payload, 'who'))
@@ -1812,6 +1819,36 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except case_check.CaseCheckRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        def questions_route(self, method: str):
+            """GET /api/workspace/questions-queue[?document=<id>] (the judgement calls this person may see, open first); POST
+            /api/workspace/questions-queue/rule {id, basis, option, reason} or {id, owner} (a ruling, or an owner named). No model is asked."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == QUESTIONS:
+                        body = question_queue.listing(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'POST' and url.path == QUESTIONS + '/rule':
+                        with runs_lock:
+                            body = question_queue.rule(conn, self.user, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except (question_queue.QuestionRefused, rule_items.RuleItemRefused, change_walk.WalkRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             except (ValueError, UnicodeError) as exc:
@@ -2066,8 +2103,11 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')
                 return
-            if urlsplit(self.path).path == CASE_CHECK:
+            if urlsplit(self.path).path in (CASE_CHECK, CHANGE_REACH):
                 self.case_check_route('GET')
+                return
+            if urlsplit(self.path).path == QUESTIONS:
+                self.questions_route('GET')
                 return
             if self.path.split('?')[0].startswith('/api/workspace/assistant/turns'):
                 self.assistant_get()
@@ -2333,6 +2373,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == CASE_CHECK + '/run':
                 self.case_check_route('POST')
+                return
+            if self.path == QUESTIONS + '/rule':
+                self.questions_route('POST')
                 return
             if self.path.split('?')[0].startswith('/api/workspace/assistant/turns'):
                 self.assistant_post()

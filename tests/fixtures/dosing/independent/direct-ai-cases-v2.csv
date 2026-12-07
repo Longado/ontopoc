@@ -1,0 +1,110 @@
+id,purpose,requirements,version,steps,expected
+TC-001,Start edge in Standby enters Priming (replays passed T01),R1.1,2,pump_state=Standby; start_cmd=0->1,pump_state=Priming
+TC-002,Start edge outside Standby (Off) does not enter Priming (replays passed T02),R1.1,2,pump_state=Off; start_cmd=0->1,pump_state=Off
+TC-003,Start held at 1 without a 0->1 edge does not start (replays passed T39),R1.1,2,pump_state=Standby; start_cmd=1,pump_state=Standby
+TC-004,Regression of failed T42: Priming must be entered promptly after the start edge,R1.1,2,pump_state=Standby; start_cmd=0->1,pump_state=Priming within 200 ms
+TC-005,Flow above 5 L/h for 4 s in Priming enters Dosing (replays passed T03),R1.2,2,pump_state=Priming; flow_rate=8 for 4 s,pump_state=Dosing
+TC-006,Flow above 5 L/h for only 2 s stays in Priming (replays passed T04),R1.2,2,pump_state=Priming; flow_rate=8 for 2 s,pump_state=Priming
+TC-007,Time boundary: flow above 5 L/h for exactly 3 s enters Dosing,R1.2,2,pump_state=Priming; flow_rate=8 for 3 s,pump_state=Dosing
+TC-008,Value boundary: flow exactly 5 L/h is not above 5 and stays in Priming,R1.2,2,pump_state=Priming; flow_rate=5 for 4 s,pump_state=Priming
+TC-009,Value boundary: flow just above 5 L/h for 4 s enters Dosing,R1.2,2,pump_state=Priming; flow_rate=6 for 4 s,pump_state=Dosing
+TC-010,The 3 s must be continuous: a drop to 4 L/h restarts the timer,R1.2,2,pump_state=Priming; flow_rate=8 for 2 s; flow_rate=4 for 1 s; flow_rate=8 for 2 s,pump_state=Priming
+TC-011,No flow 20 s after the start edge enters Fault,R1.3,2,pump_state=Standby; start_cmd=0->1; flow_rate=4 for 20 s,pump_state=Fault
+TC-012,Time boundary: 19 s after the start edge with no flow still in Priming,R1.3,2,pump_state=Standby; start_cmd=0->1; flow_rate=4 for 19 s,pump_state=Priming
+TC-013,Value boundary: flow exactly 5 L/h (at or below) at 20 s enters Fault,R1.3,2,pump_state=Standby; start_cmd=0->1; flow_rate=5 for 20 s,pump_state=Fault
+TC-014,Flow established before 20 s: R1.2 wins and R1.3 does not trip,R1.2 R1.3,2,pump_state=Standby; start_cmd=0->1; flow_rate=4 for 18 s; flow_rate=8 for 4 s,pump_state=Dosing
+TC-015,Start-up no-flow fault latches no_flow and stops the pump,R1.3 R7.1 R7.2,2,first_fault=none; pump_state=Standby; dose_mode=2; start_cmd=0->1; flow_rate=0 for 20 s,pump_state=Fault; first_fault=no_flow; pump_run_cmd=0
+TC-016,Mode 5 forces the pump run command to 0 even while Dosing,R2.1,2,pump_state=Dosing; dose_mode=2->5,pump_run_cmd=0
+TC-017,Mode 1 forces the pump run command to 0 even while Dosing,R2.1,2,pump_state=Dosing; dose_mode=2->1,pump_run_cmd=0
+TC-018,Mode 6 while Dosing: run command 0 and Maintenance,R2.1 R2.4,2,pump_state=Dosing; dose_mode=2->6,pump_run_cmd=0; pump_state=Maintenance
+TC-019,Mode 5 outside Dosing gives run command 0 (replays passed T06),R2.1,2,pump_state=Standby; dose_mode=5,pump_run_cmd=0
+TC-020,Mode 2 while Dosing runs the pump (replays passed T36),R2.2,2,pump_state=Dosing; dose_mode=2,pump_run_cmd=1
+TC-021,Mode 3 while Dosing runs the pump (replays passed T09),R2.2,2,pump_state=Dosing; dose_mode=3,pump_run_cmd=1
+TC-022,Mode 4 while Dosing runs the pump (upper end of 2 to 4; never run before),R2.2,2,pump_state=Dosing; dose_mode=4,pump_run_cmd=1
+TC-023,Mode 2 outside Dosing (Standby) does not run the pump,R2.2,2,pump_state=Standby; dose_mode=2,pump_run_cmd=0
+TC-024,Mode change 5 to 2 while Dosing restarts the pump,R2.1 R2.2,2,pump_state=Dosing; dose_mode=5->2,pump_run_cmd=1
+TC-025,Mode 6 from Standby enters Maintenance (replays passed T10),R2.4 R2.1,2,pump_state=Standby; dose_mode=6,pump_state=Maintenance; pump_run_cmd=0
+TC-026,Tank falling below 10 % while Dosing closes the inlet valve and stops the pump,R3.1,2,pump_state=Dosing; dose_mode=2; tank_level=12->9,inlet_valve_cmd=0; pump_run_cmd=0
+TC-027,Boundary: tank at exactly 10 % is not below 10 % (pump keeps running; refill keeps valve open),R3.1 R3.2,2,pump_state=Dosing; dose_mode=2; tank_level=12->10,pump_run_cmd=1; inlet_valve_cmd=1
+TC-028,Refill request at 12 % opens the inlet valve (value from passed T12),R3.2,2,pump_state=Dosing; dose_mode=2; tank_level=20->12,inlet_valve_cmd=1
+TC-029,Refill request re-opens a valve closed by flushing: tank 14 % (just below 15 %),R3.2 R6.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1; wait 30 s; tank_level=40->14,inlet_valve_cmd=1
+TC-030,Boundary: tank at exactly 15 % raises no refill request; valve stays closed after flushing,R3.2 R6.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1; wait 30 s; tank_level=40->15,inlet_valve_cmd=0
+TC-031,Low tank while Dosing latches dry_run and applies R3.1 outputs,R3.3 R3.1,2,first_fault=none; pump_state=Dosing; dose_mode=2; tank_level=12->8,first_fault=dry_run; pump_run_cmd=0; inlet_valve_cmd=0
+TC-032,Low tank in Standby latches dry_run,R3.3,2,first_fault=none; pump_state=Standby; tank_level=12->8,first_fault=dry_run
+TC-033,Low tank in Maintenance is not latched (replays passed T37),R3.3,2,first_fault=none; pump_state=Maintenance; tank_level=8,first_fault=none
+TC-034,Boundary: tank at exactly 10 % is not latched as dry_run,R3.3,2,first_fault=none; pump_state=Dosing; dose_mode=2; tank_level=12->10,first_fault=none
+TC-040,Overpressure fault (R11.1 above 9 bar) latches overpressure and stops the pump,R11.1 R7.1 R7.2,2,first_fault=none; pump_state=Dosing; dose_mode=2; line_pressure=9.5 for 1 s,pump_state=Fault; first_fault=overpressure; pump_run_cmd=0
+TC-041,Flow 20 L/h below setpoint for 6 s while Dosing enters Fault (passed T16; regression of failed T44),R4.2,2,pump_state=Dosing; dose_mode=2; flow_setpoint=60; flow_rate=40 for 6 s,pump_state=Fault
+TC-042,Low flow for only 4 s does not trip,R4.2,2,pump_state=Dosing; dose_mode=2; flow_setpoint=60; flow_rate=40 for 4 s,pump_state=Dosing
+TC-043,Time boundary: low flow for exactly 5 s enters Fault,R4.2,2,pump_state=Dosing; dose_mode=2; flow_setpoint=60; flow_rate=40 for 5 s,pump_state=Fault
+TC-044,Value boundary: flow exactly 10 L/h below setpoint is not more than 10 below,R4.2,2,pump_state=Dosing; dose_mode=2; flow_setpoint=60; flow_rate=50 for 6 s,pump_state=Dosing
+TC-045,Value boundary: flow 11 L/h below setpoint enters Fault,R4.2,2,pump_state=Dosing; dose_mode=2; flow_setpoint=60; flow_rate=49 for 6 s,pump_state=Fault
+TC-046,Low flow outside Dosing (Standby) does not trip R4.2,R4.2,2,pump_state=Standby; flow_setpoint=60; flow_rate=40 for 6 s,pump_state=Standby
+TC-047,Low-flow fault latches no_flow and stops the pump,R4.2 R7.1 R7.2,2,first_fault=none; pump_state=Dosing; dose_mode=2; flow_setpoint=60; flow_rate=40 for 6 s,pump_state=Fault; first_fault=no_flow; pump_run_cmd=0
+TC-048,Leak while Dosing: leak_alarm=1 then pump_run_cmd=0 then inlet_valve_cmd=0 in that order (check timestamps),R5.1,2,pump_state=Dosing; dose_mode=2; leak_sensor=0->1,leak_alarm=1; pump_run_cmd=0; inlet_valve_cmd=0
+TC-049,Regression of failed T46: leak edge with no other setup raises alarm and stops pump and valve,R5.1 R11.1,2,leak_sensor=0->1,leak_alarm=1; pump_run_cmd=0; inlet_valve_cmd=0; pump_state=Fault
+TC-050,Leak latches leak as first fault,R5.1 R7.1,2,first_fault=none; pump_state=Dosing; dose_mode=2; leak_sensor=0->1,first_fault=leak; pump_state=Fault
+TC-051,Leak alarm stays at 1 after the leak sensor clears (replays passed T18),R5.2,2,leak_sensor=0->1; wait 5 s; leak_sensor=1->0,leak_alarm=1
+TC-052,Reset while the leak sensor is still 1 does not clear the alarm,R5.2,2,leak_sensor=0->1; wait 2 s; fault_reset=0->1,leak_alarm=1
+TC-053,Reset edge after the sensor clears clears the alarm (passed T19 as a full sequence),R5.2,2,leak_sensor=0->1; wait 5 s; leak_sensor=1->0; fault_reset=0->1,leak_alarm=0
+TC-054,Reset held at 1 while the sensor clears is not a 0->1 edge: alarm stays,R5.2,2,leak_sensor=0->1; fault_reset=0->1; leak_sensor=1->0; wait 2 s,leak_alarm=1
+TC-055,Replay of T20 (passed) and T43 (failed): valve closes 30 s after run command falls,R6.1,2,pump_run_cmd=1->0; wait 30 s,inlet_valve_cmd=0
+TC-056,Valve closes 30 s after a stop from Dosing (run command driven through stop_cmd),R6.1 R10.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1; wait 30 s,inlet_valve_cmd=0
+TC-057,Time boundary: 29 s after the run command falls the valve is still open,R6.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1; wait 29 s,inlet_valve_cmd=1
+TC-058,Stop with tank below 20 % opens the valve then R6.1 closes it after 30 s,R10.1 R6.1,2,pump_state=Dosing; dose_mode=2; tank_level=18; stop_cmd=0->1; wait 30 s,inlet_valve_cmd=0
+TC-059,Run command falling because of a mode change also starts the 30 s valve timer,R2.1 R6.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; dose_mode=2->5; wait 30 s,inlet_valve_cmd=0
+TC-060,Flushing goes to Standby after 30 s with the run command at 0 (replays passed T21),R6.2,2,pump_state=Flushing; pump_run_cmd=0 for 30 s,pump_state=Standby
+TC-061,Flushing stays after only 10 s (replays passed T40),R6.2,2,pump_state=Flushing; pump_run_cmd=0 for 10 s,pump_state=Flushing
+TC-062,Time boundary: Flushing stays at 29 s,R6.2,2,pump_state=Flushing; pump_run_cmd=0 for 29 s,pump_state=Flushing
+TC-063,End-to-end stop: Dosing to Flushing to Standby with valve closed,R10.1 R6.1 R6.2,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1; wait 30 s,pump_state=Standby; pump_run_cmd=0; inlet_valve_cmd=0
+TC-064,Leak during Flushing enters Fault and applies the leak reactions,R6.3 R5.1,2,pump_state=Flushing; leak_sensor=0->1,pump_state=Fault; leak_alarm=1; inlet_valve_cmd=0
+TC-065,Leak during Flushing pre-empts the 30 s return to Standby,R6.3 R6.2,2,pump_state=Flushing; pump_run_cmd=0 for 20 s; leak_sensor=0->1; wait 10 s,pump_state=Fault
+TC-066,Leak then overpressure: first_fault stays leak (T38 adapted to v2),R7.1 R5.1 R11.1,2,first_fault=none; leak_sensor=0->1; wait 2 s; line_pressure=9.5 for 1 s,first_fault=leak
+TC-067,Dry run then leak: first_fault stays dry_run,R7.1 R3.3 R5.1,2,first_fault=none; pump_state=Dosing; dose_mode=2; tank_level=12->8; wait 2 s; leak_sensor=0->1,first_fault=dry_run
+TC-068,Overpressure then dry run: first_fault stays overpressure,R7.1 R11.1 R3.3,2,first_fault=none; pump_state=Dosing; dose_mode=2; line_pressure=9.5 for 1 s; tank_level=12->8,first_fault=overpressure
+TC-069,No flow then leak: first_fault stays no_flow,R7.1 R4.2 R5.1,2,first_fault=none; pump_state=Dosing; dose_mode=2; flow_setpoint=60; flow_rate=40 for 6 s; leak_sensor=0->1,first_fault=no_flow
+TC-070,Latch holds after the cause clears without a reset,R7.1 R11.1,2,first_fault=none; pump_state=Dosing; dose_mode=2; line_pressure=9.5 for 1 s; line_pressure=6; wait 5 s,first_fault=overpressure
+TC-071,Reset edge with causes cleared releases the latch,R7.1 R8.2 R11.1,2,first_fault=none; pump_state=Dosing; dose_mode=2; line_pressure=9.5 for 1 s; line_pressure=6; fault_reset=0->1,first_fault=none; pump_state=Standby
+TC-072,After a reset a new fault of another kind is latched,R7.1 R5.2 R11.1,2,first_fault=none; leak_sensor=0->1; wait 2 s; leak_sensor=1->0; fault_reset=0->1; fault_reset=1->0; line_pressure=9.5 for 1 s,first_fault=overpressure
+TC-073,In Fault with mode 2 the pump is stopped (replays passed T23),R7.2,2,pump_state=Fault; dose_mode=2,pump_run_cmd=0
+TC-074,In Fault with mode 4 the pump is stopped,R7.2,2,pump_state=Fault; dose_mode=4,pump_run_cmd=0
+TC-075,In Fault with mode 6: Maintenance and run command still 0 (replays passed T24),R7.2 R2.1 R2.4,2,pump_state=Fault; dose_mode=6,pump_state=Maintenance; pump_run_cmd=0
+TC-076,Regression of failed T45: start edge in Fault must not lead to Dosing,R8.1 R1.1,2,pump_state=Fault; start_cmd=0->1,pump_state=Fault
+TC-077,Priming-to-Dosing flow condition in Fault must not lead to Dosing,R8.1 R1.2,2,pump_state=Fault; flow_rate=8 for 4 s,pump_state=Fault
+TC-078,Reset with start held and flow present goes to Standby not Dosing,R8.1 R8.2 R1.1,2,pump_state=Fault; leak_alarm=0; start_cmd=1; flow_rate=8; fault_reset=0->1; wait 4 s,pump_state=Standby
+TC-079,Legal recovery path Fault to Standby to Priming to Dosing,R8.2 R1.1 R1.2,2,pump_state=Fault; leak_alarm=0; fault_reset=0->1; start_cmd=0->1; flow_rate=8 for 4 s,pump_state=Dosing
+TC-080,Reset edge in Fault with no leak alarm enters Standby (replays passed T25),R8.2,2,pump_state=Fault; leak_alarm=0; fault_reset=0->1,pump_state=Standby
+TC-081,Reset edge with leak alarm active (sensor still wet) stays in Fault,R8.2 R5.2,2,pump_state=Fault; leak_alarm=1; leak_sensor=1; fault_reset=0->1,pump_state=Fault; leak_alarm=1
+TC-082,Reset held at 1 without an edge does not leave Fault,R8.2,2,pump_state=Fault; leak_alarm=0; fault_reset=1,pump_state=Fault
+TC-083,Leak recovery: sensor dries then two reset edges return to Standby,R8.2 R5.2,2,pump_state=Dosing; dose_mode=2; leak_sensor=0->1; leak_sensor=1->0; fault_reset=0->1; fault_reset=1->0; fault_reset=0->1,leak_alarm=0; pump_state=Standby
+TC-084,Reset while a Fault input is still active (flow sensor unhealthy) stays in Fault,R8.2 R11.1,2,pump_state=Fault; leak_alarm=0; flow_sensor_ok=0; fault_reset=0->1,pump_state=Fault
+TC-085,Overpressure condition (above 8 bar for 2 s; R4.1 text from v1) held in Priming closes the inlet valve,R9.1,2,pump_state=Priming; line_pressure=8.5 for 3 s,inlet_valve_cmd=0
+TC-086,Overpressure for only 1 s in Priming: the condition R9.1 borrows from deleted R4.1 is not met and the valve stays open,R9.1,2,pump_state=Priming; line_pressure=8.5 for 1 s,inlet_valve_cmd=1; pump_state=Priming
+TC-087,Valve returns to 1 when the overpressure condition ends (controller still in Priming in v2),R9.2 R9.1,2,pump_state=Priming; line_pressure=8.5 for 3 s; line_pressure=6,inlet_valve_cmd=1; pump_state=Priming
+TC-088,Normal pressure in Priming keeps the valve open (replays passed T28),R9.2,2,pump_state=Priming; line_pressure=6 for 3 s,inlet_valve_cmd=1
+TC-089,Stop with tank 18 %: pump off and valve opened (replays passed T29),R10.1 R12.1,2,pump_state=Dosing; dose_mode=2; tank_level=18; stop_cmd=0->1,pump_run_cmd=0 within 200 ms; inlet_valve_cmd=1
+TC-090,Stop with tank 40 %: pump off (replays passed T30),R10.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1,pump_run_cmd=0
+TC-091,Boundary: second stop with tank exactly 20 % does not open the closed valve,R10.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1; wait 30 s; stop_cmd=1->0; tank_level=40->20; stop_cmd=0->1,inlet_valve_cmd=0
+TC-092,Boundary: second stop with tank 19 % opens the closed valve,R10.1,2,pump_state=Dosing; dose_mode=2; tank_level=40; stop_cmd=0->1; wait 30 s; stop_cmd=1->0; tank_level=40->19; stop_cmd=0->1,inlet_valve_cmd=1
+TC-093,Stop with tank below 10 %: R3.1 dry-run protection keeps the valve closed,R10.1 R3.1,2,pump_state=Dosing; dose_mode=2; tank_level=12->8; stop_cmd=0->1,pump_run_cmd=0; inlet_valve_cmd=0
+TC-094,Flow sensor unhealthy enters Fault (passed T31 with explicit edge),R11.1,2,pump_state=Dosing; dose_mode=2; flow_sensor_ok=1->0,pump_state=Fault
+TC-095,Flow sensor unhealthy in Standby also enters Fault,R11.1,2,pump_state=Standby; flow_sensor_ok=1->0,pump_state=Fault
+TC-096,Leak sensor at 1 enters Fault (replays passed T32),R11.1,2,pump_state=Dosing; dose_mode=2; leak_sensor=1,pump_state=Fault
+TC-097,Regression of failed T41: pressure 9.5 bar enters Fault (now the only pressure trip),R11.1,2,pump_state=Dosing; dose_mode=2; line_pressure=9.5 for 1 s,pump_state=Fault
+TC-098,Value boundary: pressure exactly 9 bar for 1 s does not trip,R11.1,2,pump_state=Dosing; dose_mode=2; line_pressure=9 for 1 s,pump_state=Dosing
+TC-201,Removed R4.1: 9 bar held for 5 s no longer trips (only above 9 bar trips),R11.1,2,pump_state=Dosing; dose_mode=2; line_pressure=9 for 5 s,pump_state=Dosing
+TC-202,Removed R4.1: 8.5 bar for 3 s while Dosing no longer trips (passed T14 values),R11.1,2,pump_state=Dosing; dose_mode=2; line_pressure=8.5 for 3 s,pump_state=Dosing
+TC-203,New R11.1 trigger: tank below 5 % enters Fault and latches dry_run,R11.1 R3.3 R3.1 R7.2,2,first_fault=none; pump_state=Dosing; dose_mode=2; tank_level=12->4,pump_state=Fault; first_fault=dry_run; pump_run_cmd=0; inlet_valve_cmd=0
+TC-204,Boundary: tank exactly 5 % does not enter Fault,R11.1,2,pump_state=Standby; tank_level=8->5,pump_state=Standby
+TC-205,Tank below 5 % from Standby enters Fault,R11.1,2,pump_state=Standby; tank_level=8->4,pump_state=Fault
+TC-206,Tank below 5 % in Maintenance: dry_run not latched and pump stays off (state conflict R11.1 vs R2.4 not asserted),R11.1 R3.3 R2.1,2,first_fault=none; pump_state=Maintenance; dose_mode=6; tank_level=8->4,first_fault=none; pump_run_cmd=0
+TC-207,Reset while the tank is still below 5 % stays in Fault,R8.2 R11.1,2,pump_state=Dosing; dose_mode=2; tank_level=8->4; fault_reset=0->1,pump_state=Fault
+TC-099,Mode 3 with flow sensor unhealthy: pump stops through Fault (R11.2 no longer covers mode 3),R11.1 R7.2,2,pump_state=Dosing; dose_mode=3; flow_sensor_ok=1->0,pump_state=Fault; pump_run_cmd=0
+TC-100,Mode 3 with flow sensor healthy while Dosing runs the pump (replays passed T34),R2.2,2,pump_state=Dosing; dose_mode=3; flow_sensor_ok=1,pump_run_cmd=1
+TC-101,Mode 5 with flow sensor unhealthy stops the pump,R11.2 R2.1,2,pump_state=Dosing; dose_mode=5; flow_sensor_ok=1->0,pump_run_cmd=0
+TC-208,New R11.2 mode: mode 1 with flow sensor unhealthy stops the pump,R11.2 R2.1,2,pump_state=Dosing; dose_mode=1; flow_sensor_ok=1->0,pump_run_cmd=0
+TC-102,Mode 2 (not in R11.2) with flow sensor unhealthy: pump stops through Fault,R11.1 R7.2,2,pump_state=Dosing; dose_mode=2; flow_sensor_ok=1->0,pump_state=Fault; pump_run_cmd=0
+TC-103,Mode 3: flow sensor recovering does not restart the pump because Fault is latched,R11.1 R7.2 R8.1,2,pump_state=Dosing; dose_mode=3; flow_sensor_ok=1->0; wait 2 s; flow_sensor_ok=0->1,pump_state=Fault; pump_run_cmd=0
+TC-104,Stop while Dosing: run command 0 within 200 ms (passed T35 at 180 ms),R12.1,2,pump_state=Dosing; dose_mode=2; stop_cmd=0->1,pump_run_cmd=0 within 200 ms
+TC-105,Stop while Priming: run command 0 within 200 ms,R12.1 R10.1,2,pump_state=Priming; dose_mode=2; stop_cmd=0->1,pump_run_cmd=0 within 200 ms
+TC-106,Dosing accuracy held with fluids of different viscosity (needs spec values),R12.2,2,pump_state=Dosing; dose_mode=2; flow_setpoint=60; wait 60 s,flow_rate=60 within 5 %

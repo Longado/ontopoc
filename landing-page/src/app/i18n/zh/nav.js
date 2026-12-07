@@ -17,6 +17,7 @@ export default {
   "confirm": "待确认",
   "needed": "要回答的问题",
   "cases": "用例核对",
+  "questions": "待裁定的问题",
   "types": "对象类型",
   "relations": "关系",
   "group.apps": "智能体",

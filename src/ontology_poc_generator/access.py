@@ -53,7 +53,10 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/change-walk(/history)?', 'viewer'),   # a document's new version, clause by clause, and its recorded changes: for whoever may read the document, with only the rule items they may see (change_walk)
     ('POST', r'/api/workspace/change-walk', 'builder'),   # the walk a new version would make, worked out on a copy of the workspace: nothing is written (change_walk.preview)
     ('GET', r'/api/workspace/case-check', 'builder'),   # the last case check: verdicts on a case set made elsewhere; refused to a builder a rule limits, and a run resting on a rule item the reader cannot see is not shown (case_check)
+    ('GET', r'/api/workspace/case-check/change-reach', 'builder'),   # which cases of a set a document's new version affects, and why: as the case check, for a builder no rule limits; nothing is written (case_reach)
     ('POST', r'/api/workspace/case-check/run', 'builder'),   # run a case check and keep it: no model call (case_check.run)
+    ('GET', r'/api/workspace/questions-queue', 'viewer'),   # the judgement calls to rule on: only on documents the reader may read and rule items they may see; case check questions only to a builder no rule limits (question_queue)
+    ('POST', r'/api/workspace/questions-queue/rule', 'builder'),   # a ruling (who, when, option, reason), or an owner named; a two-reading question through choose (question_queue.rule)
     ('GET', r'/api/workspace/assistant/turns(/[0-9]+)?', 'builder'),   # a builder's own assistant turns (assistant_history): nobody else's
     ('POST', r'/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?', 'builder'),
     ('POST', r'/api/workspace/query(/text)?', 'viewer'),   # OntoPoc Query: run a text, or read a structured query back as text, within what the person may see (no model)
@@ -137,6 +140,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/documents/remove',        # a document removed, with a reason: its passages cannot come back (sending one back takes trust away and stays open to a token)
     '/api/workspace/types/conflict-note/confirm',   # "known: asked <who>" on two rules that disagree, confirmed by a second person
     '/api/workspace/rule-items/confirm',      # a rule item, confirmed by a person
+    '/api/workspace/questions-queue/rule',    # a ruling on a question to rule on: a person's judgement, with their name and reason (the Leader's ruling, D30)
 )
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
