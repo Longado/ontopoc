@@ -6,6 +6,8 @@ instead of giving a number. Each notice reaches only a person who may read what 
 E-mail goes to a fake SMTP sink on this machine (a socket server speaking enough SMTP for smtplib); nothing leaves it."""
 import base64
 import contextlib
+import email
+import email.policy
 import io
 import json
 import socketserver
@@ -296,7 +298,9 @@ class EmailTests(NotifyCase):
             self.notify(ann, [{'kind': 'people', 'user_ids': [ids['vera'], ids['root']]}], channel='both')
             self.change(bob, ann)
             self.assertEqual([m['to'] for m in sink.messages], [['root@example.test']])
-            self.assertIn(THE_ORDER['订单号'], sink.messages[0]['data'])
+            mail = email.message_from_string(sink.messages[0]['data'], policy=email.policy.default)
+            self.assertIn(THE_ORDER['订单号'], mail.get_content())
+            self.assertEqual(mail['To'], 'root@example.test')
             self.assertEqual(sink.logins, [['mailer', SECRET]])   # the password is used, on the wire to the mail server only
             conn = self.db(out)
             rows = conn.execute('SELECT user_id, channel, outcome, reason FROM notify_delivery ORDER BY id').fetchall()
@@ -426,13 +430,10 @@ class WatchTests(NotifyCase):
             self.assertEqual(detail['runs'][0]['trigger'], 'new_version')
             self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [orders_upload(lambda r, i: {**r, '金额': str(int(float(r['金额'])) + 10)} if i == 0 else r)]})[0], 200)
             runs = ann.get(f'/api/workspace/watches/{made["id"]}')[1]['runs']
-            if runs[0]['outcome'] in ('waiting', 'still_waiting'):   # the new version sent the type back: the watcher says so and gives no number
-                self.assertEqual(len(self.notices(bob)), 1)
-            else:
-                self.assertEqual(runs[0]['outcome'], 'sent')
-                told = self.notices(bob)
-                self.assertEqual(len(told), 1)
-                self.assertIn('10', told[0]['text'])
+            self.assertEqual((runs[0]['trigger'], runs[0]['outcome']), ('new_version', 'sent'))   # 金额 moved by 10: more than 0
+            told = self.notices(bob)
+            self.assertEqual(len(told), 1)
+            self.assertIn('+10', told[0]['text'])
 
     def test_a_watcher_over_a_definition_that_waits_tells_it_waits_and_gives_no_number(self):
         with self.service() as (base, out):

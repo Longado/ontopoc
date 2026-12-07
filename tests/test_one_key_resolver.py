@@ -497,6 +497,7 @@ RESOLVER_SITES: dict[str, str] = {
     'object_types._action_line_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its log line',
     'notices._still_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its notice',
     'notices.deliver': 'NOT COVERED: walks a relation from the changed object to the people to notify; needs written records',
+    'notices.aggregate_of': 'NOT COVERED: finds the changed object again in its current data to read its aggregate for a notice condition; needs written records',
     'notices._matching': 'matches a person attribute to a value, not an object key',
     'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
     'object_actions._moved': VALUES,
