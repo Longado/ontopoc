@@ -26,6 +26,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/graph/(relations|lineage)', 'viewer'),   # the drawings leave out what this person may not see, like the pages they are made of (ontology_graph)
     ('GET', r'/api/workspace/(tasks|relation-form|queue(/group)?)', 'builder'),   # the task list quotes keys and the reasons the model's suggestions were dropped, which carry values
     ('GET', r'/api/workspace/actions(/.+)?', 'builder'),   # actions are for builders: a viewer runs and reads none (object_actions.action_visible)
+    ('GET', r'/api/workspace/writeback', 'builder'),   # ?action=: its write-back settings (a secret header only says it is set) and the sends the reader may read (writeback.detail)
+    ('POST', r'/api/workspace/writeback(/(preview|test|resend))?', 'builder'),   # set up, show and test-send, resend: a person signed in only (WRITEBACK_POSTS)
     ('GET', r'/api/workspace/pipelines(/.+)?', 'builder'),   # pipelines are for builders: their steps and previews quote the data (workspace_pipelines.pipeline_visible)
     ('GET', r'/api/workspace/(sources|schedules)(/.+)?', 'builder'),   # a builder picks a source's tables and sets schedules; the connection details are shown to an admin only (workspace_sources.public_source)
     ('GET', r'/api/workspace/ask/+tally/?', 'builder'),   # the team's questions counted by outcome: no question, no asker (workspace_questions.tally)
@@ -58,6 +60,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/case-check', 'builder'),   # the last case check: verdicts on a case set made elsewhere; refused to a builder a rule limits, and a run resting on a rule item the reader cannot see is not shown (case_check)
     ('GET', r'/api/workspace/case-check/change-reach', 'builder'),   # which cases of a set a document's new version affects, and why: as the case check, for a builder no rule limits; nothing is written (case_reach)
     ('POST', r'/api/workspace/case-check/run', 'builder'),   # run a case check and keep it: no model call (case_check.run)
+    ('GET', r'/api/workspace/case-sets', 'builder'),   # the last case set the model drafted: as the case check, for a builder no rule limits (case_drafter)
+    ('POST', r'/api/workspace/case-sets/draft', 'builder'),   # the case drafter: at most 3 model calls, the set kept in the presser's name and checked at once (case_drafter; PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/questions-queue', 'viewer'),   # the judgement calls to rule on: only on documents the reader may read and rule items they may see; case check questions only to a builder no rule limits (question_queue)
     ('POST', r'/api/workspace/questions-queue/rule', 'builder'),   # a ruling (who, when, option, reason), or an owner named; a two-reading question through choose (question_queue.rule)
     ('GET', r'/api/workspace/assistant/turns(/[0-9]+)?', 'builder'),   # a builder's own assistant turns (assistant_history): nobody else's
@@ -71,6 +75,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/queue/(confirm|confirm-group|send-back)', 'builder'),
     ('POST', r'/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?', 'builder'),   # a person may not approve their own submission (object_actions.decide)
     ('GET', r'/api/workspace/notices', 'viewer'),   # each person's own notices
+    ('GET', r'/api/workspace/watches(/[0-9]+)?', 'viewer'),   # the watches a person may read (watches.readable): what they watch, and their own last number
+    ('POST', r'/api/workspace/watches(/(update|delete|run))?', 'builder'),   # a builder defines a watch and names who hears; run: recompute now (a watcher never acts)
+    ('POST', r'/api/workspace/watches/subscribe', 'viewer'),   # anyone may subscribe to a watch they may read
     ('POST', r'/api/workspace/notices/read', 'viewer'),
     ('POST', r'/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?', 'builder'),   # confirming needs a second person who did not edit it (workspace_pipelines.confirm_pipeline)
     ('POST', r'/api/workspace/sources/(pull|refresh)', 'builder'),   # reading a table into a dataset is a builder's, like an upload
@@ -146,18 +153,32 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/questions-queue/rule',    # a ruling on a question to rule on: a person's judgement, with their name and reason (the Leader's ruling, D30)
     '/api/workspace/rule-items/draft',        # drafting rule items with the model: they are put forward in the name of the person who pressed the button (rule_drafter)
     '/api/workspace/profiles/confirm',        # an agent profile, confirmed by a person (agent_profiles)
+    '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
 )
+
+# Write-back (writeback.py) is a person's at the page too, whatever the token's scope: setting it up, showing and test-sending it, and resending send a team's rows
+# to an outside system with a sealed secret. Reading the settings and the sends stays open; an action a token submits still waits for a person's approval.
+WRITEBACK_POSTS = ('/api/workspace/writeback', '/api/workspace/writeback/preview', '/api/workspace/writeback/test', '/api/workspace/writeback/resend')
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
 # confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page);
 # write or edit an agent profile (its instructions go into the question writer's prompt for everyone who asks through it).
+# Setting up, testing, deleting and pulling a data source (a database or a REST API) are a person's at the page too: each opens an outbound connection with a sealed
+# password or token, and a pull writes a new dataset version that sends confirmed definitions back (tests/test_source_rest.py). Reading the sources stays open.
+# A source's schedule (a pull later) is refused to a token in workspace_schedules (NeedsPerson), on the row the request loads.
+SOURCE_POSTS = ('/api/workspace/sources', '/api/workspace/sources/update', '/api/workspace/sources/delete', '/api/workspace/sources/test', '/api/workspace/sources/pull',
+                '/api/workspace/sources/refresh')
 SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
-                   '/api/workspace/profiles', '/api/workspace/profiles/update')   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
+                   # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
+                   '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
+                   '/api/workspace/watches/subscribe',
+                   '/api/workspace/profiles', '/api/workspace/profiles/update') + SOURCE_POSTS   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
 
 
 def token_allows(method: str, path: str) -> bool:
-    """Whether a request that carries a token (of any scope) may call this route at all: everything but the acts in PERSON_ONLY_POSTS and SIGNED_IN_POSTS."""
-    return not (method == 'POST' and (path in PERSON_ONLY_POSTS or path in SIGNED_IN_POSTS))
+    """Whether a request that carries a token (of any scope) may call this route at all: everything but the acts in PERSON_ONLY_POSTS, SIGNED_IN_POSTS and
+    WRITEBACK_POSTS."""
+    return not (method == 'POST' and (path in PERSON_ONLY_POSTS or path in SIGNED_IN_POSTS or path in WRITEBACK_POSTS))
 
 
 def required_role(method: str, path: str) -> str:

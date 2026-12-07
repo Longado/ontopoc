@@ -11,14 +11,22 @@ A result that is null although no field it read was null (a division by zero, a 
 
 Functions (FUNCTIONS says what each takes): round, abs, if, case, coalesce, concat, substring, date_trunc (week or month, a week starts on Monday),
 date_diff (day, week, month or year, b minus a; month and year count calendar months and years, not whole spans), date_add (day, week, month, year),
-year, month. concat gives null when any part is null; coalesce is the way to give a null a value. An if with a null condition takes the else branch.
+year, month; ceil, floor, mod (the sign of the dividend; a divisor of 0 gives null), power, trim, lpad, regexp_extract (a pattern written as fixed text and
+checked by check_pattern), split_index (from 1, a separator taken literally), dayofweek (Monday 1 to Sunday 7), quarter, date_format (YYYY, MM, DD ... as
+cast reads them). concat gives null when any part is null; coalesce is the way to give a null a value. An if with a null condition takes the else branch.
 """
 from __future__ import annotations
 
 import difflib
 import re
 
+try:   # the parser of the re module: what a pattern of regexp_extract is checked with before it may be saved
+    from re import _parser as _sre_parse
+except ImportError:   # pragma: no cover - before Python 3.11
+    import sre_parse as _sre_parse
+
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.pipeline_funcs import date_format_parts
 
 MAX_LENGTH = 1000
 MAX_DEPTH = 40
@@ -62,7 +70,20 @@ _FUNCTION_DOCS = [
     (('日期', 'Date'), 'date_diff', ("date_diff('day', 日期A, 日期B)", "date_diff('day', dateA, dateB)"), ('日期B 减 日期A：day、week、month、year', 'dateB minus dateA: day, week, month, year')),
     (('日期', 'Date'), 'date_add', ("date_add(日期, 7, 'day')", "date_add(date, 7, 'day')"), ('加上几天、几周、几月、几年', 'Add days, weeks, months or years')),
     (('日期', 'Date'), 'year', ('year(日期)', 'year(date)'), ('年份', 'The year')),
-    (('日期', 'Date'), 'month', ('month(日期)', 'month(date)'), ('月份', 'The month'))]
+    (('日期', 'Date'), 'month', ('month(日期)', 'month(date)'), ('月份', 'The month')),
+    # added with the operators of A5: each null result although its inputs have values (a divisor of 0, a pattern with no match, a part that is not there, a value
+    # that is not a date) is counted and listed by the calculation, as a division by 0 is
+    (('数学', 'Math'), 'ceil', ('ceil(数值)', 'ceil(number)'), ('向上取整', 'Round up to a whole number')),
+    (('数学', 'Math'), 'floor', ('floor(数值)', 'floor(number)'), ('向下取整', 'Round down to a whole number')),
+    (('数学', 'Math'), 'mod', ('mod(数值, 除数)', 'mod(number, divisor)'), ('余数，符号跟被除数；除数为 0 的行没有结果，会数出来', 'The remainder, with the sign of the number; a row whose divisor is 0 has no result and is counted')),
+    (('数学', 'Math'), 'power', ('power(数值, 2)', 'power(number, 2)'), ('乘方；没有实数结果的行（负数开方）会数出来', 'Raise to a power; a row with no real result (a root of a negative number) is counted')),
+    (('文本', 'Text'), 'trim', ('trim(文本)', 'trim(text)'), ('去掉两头的空格', 'Remove the spaces at both ends')),
+    (('文本', 'Text'), 'lpad', ("lpad(文本, 6, '0')", "lpad(text, 6, '0')"), ('在左边补到几个字；更长的原样保留、不截短，并数出来', 'Pad on the left to a length; a longer text is kept whole, not cut, and counted')),
+    (('文本', 'Text'), 'regexp_extract', ("regexp_extract(文本, '[0-9]+')", "regexp_extract(text, '[0-9]+')"), ('取第一处匹配（或第几个括号）；没有匹配的行会数出来。规则写成固定文字；在数据上太慢的规则会让这一步停下', 'The first match (or a group of it); rows with no match are counted. The pattern is written as fixed text; one too slow on the data stops the step')),
+    (('文本', 'Text'), 'split_index', ("split_index(文本, '-', 2)", "split_index(text, '-', 2)"), ('按原样的分隔符拆开取第几段，从 1 数起；段数不够的行会数出来', 'Split on a separator taken literally and take part n, counting from 1; rows with fewer parts are counted')),
+    (('日期', 'Date'), 'dayofweek', ('dayofweek(日期)', 'dayofweek(date)'), ('星期几：周一是 1，周日是 7', 'The day of the week: Monday is 1, Sunday is 7')),
+    (('日期', 'Date'), 'quarter', ('quarter(日期)', 'quarter(date)'), ('季度，1 到 4', 'The quarter, 1 to 4')),
+    (('日期', 'Date'), 'date_format', ("date_format(日期, 'YYYY年M月D日')", "date_format(date, 'DD/MM/YYYY')"), ('把日期写成文字：YYYY、YY、MM、M、DD、D、HH、H、mm、ss', 'Write a date as text: YYYY, YY, MM, M, DD, D, HH, H, mm, ss'))]
 
 
 class _FunctionDocs:
@@ -255,6 +276,8 @@ class _Compiler:
         self.columns = {c['name']: c['type'] for c in columns}
         self.errors: list[dict] = []
         self.fields: list[str] = []
+        self.longer: list[tuple[str, list]] = []
+        self.patterns: list[tuple[str, list, str, int]] = []   # each regexp_extract: (SQL of its text, its parameters, pattern, group), for pipeline_funcs.prepare_patterns   # for each lpad: SQL true where the text is already longer than the width (kept whole, and counted)
 
     def error(self, message: str, pos: int):
         self.errors.append({'message': message, 'pos': pos})
@@ -480,6 +503,151 @@ class _Compiler:
     def f_month(self, args, pos):
         return self._part('month', '%m', args, pos)
 
+    # the functions added with the operators of A5 -------------------------------------------------------------------------------------------------------
+
+    def _numbers(self, name: str, fn: str, args, pos, count: int):
+        if not self.arity(name, args, count, count, pos):
+            return 'error', 'NULL', []
+        parts = [self.typed(name, a, ('number',), i) for i, a in enumerate(args, 1)]
+        return 'number', f'{fn}({", ".join(s for _, s, _ in parts)})', [x for _, _, p in parts for x in p]
+
+    def f_ceil(self, args, pos):
+        return self._numbers('ceil', 'pl_ceil', args, pos, 1)
+
+    def f_floor(self, args, pos):
+        return self._numbers('floor', 'pl_floor', args, pos, 1)
+
+    def f_mod(self, args, pos):
+        return self._numbers('mod', 'pl_mod', args, pos, 2)
+
+    def f_power(self, args, pos):
+        return self._numbers('power', 'pl_power', args, pos, 2)
+
+    def text_arg(self, name: str, arg, which: int):
+        """A text argument; a number is read as its text (12, not 12.0), as concat reads it."""
+        kind, sql, params = self.typed(name, arg, ('text', 'number'), which)
+        return kind, (f'pl_text({sql})' if kind == 'number' else sql), params
+
+    def literal(self, name: str, arg, which: int, what: str) -> str | None:
+        if arg[0] != 'str':
+            self.error(tr(f'{name} 的第 {which} 个参数（{what}）要直接写成引号里的文字', f'Argument {which} of {name} ({what}) must be written as text in quotes'), arg[-1])
+            return None
+        return arg[1]
+
+    def f_trim(self, args, pos):
+        if not self.arity('trim', args, 1, 1, pos):
+            return 'error', 'NULL', []
+        _, s, p = self.text_arg('trim', args[0], 1)
+        return 'text', f'pl_trim({s})', p
+
+    def f_lpad(self, args, pos):
+        if not self.arity('lpad', args, 2, 3, pos):
+            return 'error', 'NULL', []
+        (_, s, p), (_, ns, np) = self.text_arg('lpad', args[0], 1), self.typed('lpad', args[1], ('number',), 2)
+        _, ps, pp = self.typed('lpad', args[2], ('text',), 3) if len(args) == 3 else ('text', '?', [' '])
+        self.longer.append((f'(LENGTH({s}) > {ns})', p + np))
+        return 'text', f'pl_lpad({s}, {ns}, {ps})', p + np + pp
+
+    def f_regexp_extract(self, args, pos):
+        if not self.arity('regexp_extract', args, 2, 3, pos):
+            return 'error', 'NULL', []
+        _, s, p = self.text_arg('regexp_extract', args[0], 1)
+        pattern = self.literal('regexp_extract', args[1], 2, tr('规则', 'the pattern'))
+        if pattern is None:
+            return 'error', 'NULL', []
+        try:
+            groups = check_pattern(pattern)
+        except ValueError as exc:
+            return self.error(tr(f'regexp_extract 的规则「{pattern}」不能用：{exc}', f'The pattern "{pattern}" of regexp_extract cannot be used: {exc}'), args[1][-1])
+        group = 0
+        if len(args) == 3:
+            if args[2][0] != 'num' or not float(args[2][1]).is_integer() or not 0 <= args[2][1] <= groups:
+                return self.error(tr(f'regexp_extract 的第 3 个参数要写 0 到 {groups} 的整数（规则里有 {groups} 个括号）', f'Argument 3 of regexp_extract must be a whole number from 0 to {groups} (the pattern has {groups} groups)'), args[2][-1])
+            group = int(args[2][1])
+        self.patterns.append((s, p, pattern, group))
+        return 'text', f'pl_regexp({s}, ?, ?)', p + [pattern, group]
+
+    def f_split_index(self, args, pos):
+        if not self.arity('split_index', args, 3, 3, pos):
+            return 'error', 'NULL', []
+        (_, s, p), (_, ss, sp), (_, ns, np) = self.text_arg('split_index', args[0], 1), self.typed('split_index', args[1], ('text',), 2), self.typed('split_index', args[2], ('number',), 3)
+        return 'text', f'pl_split_index({s}, {ss}, {ns})', p + sp + np
+
+    def f_dayofweek(self, args, pos):
+        if not self.arity('dayofweek', args, 1, 1, pos):
+            return 'error', 'NULL', []
+        _, s, p = self.typed('dayofweek', args[0], ('date', 'datetime'), 1)
+        return 'number', f"((CAST(strftime('%w', {s}) AS INTEGER) + 6) % 7 + 1)", p
+
+    def f_quarter(self, args, pos):
+        if not self.arity('quarter', args, 1, 1, pos):
+            return 'error', 'NULL', []
+        _, s, p = self.typed('quarter', args[0], ('date', 'datetime'), 1)
+        return 'number', f"((CAST(strftime('%m', {s}) AS INTEGER) + 2) / 3)", p
+
+    def f_date_format(self, args, pos):
+        if not self.arity('date_format', args, 2, 2, pos):
+            return 'error', 'NULL', []
+        _, s, p = self.typed('date_format', args[0], ('date', 'datetime'), 1)
+        fmt = self.literal('date_format', args[1], 2, tr('格式', 'the format'))
+        if fmt is None:
+            return 'error', 'NULL', []
+        try:
+            if len(fmt) > 40:
+                raise ValueError(tr('格式最长 40 个字', 'A format can be at most 40 characters long'))
+            date_format_parts(fmt)
+        except ValueError as exc:
+            return self.error(tr(f'date_format 的格式「{fmt}」不对：{exc}', f'The format "{fmt}" of date_format is wrong: {exc}'), args[1][-1])
+        return 'text', f'pl_date_format({s}, ?)', p + [fmt]
+
+
+MAX_PATTERN = 200
+MAX_BOUNDED = 100   # the most times a bounded repeat ({m,n}) of a pattern may repeat
+REPEATS = ('MAX_REPEAT', 'MIN_REPEAT', 'POSSESSIVE_REPEAT')
+
+
+def check_pattern(pattern: str) -> int:
+    r"""The number of groups of a pattern regexp_extract may run, or ValueError saying why it may not: a quick first refusal when the expression is saved. It refuses
+    a pattern longer than MAX_PATTERN, a repeat inside a repeat (`(a+)+`), `|` inside a repeat (`(a|ab)*`), a back-reference, look-ahead, look-behind or conditional
+    group, an inline flag (`(?i)`, `(?i:a)`) and a bounded repeat past MAX_BOUNDED. It does not promise a pattern is fast: `.*.*x` and `\w+\w+!` pass it and can be slow
+    on some cells. What bounds the time is pipeline_regex: the pattern runs in a worker process that is killed past the step's budget, and the step fails. The text it
+    reads is at most pipeline_funcs.MAX_REGEX_TEXT characters (a longer cell has no result and is counted)."""
+    if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN:
+        raise ValueError(tr(f'规则要写 1 到 {MAX_PATTERN} 个字', f'the pattern must be 1 to {MAX_PATTERN} characters'))
+    try:
+        parsed = _sre_parse.parse(pattern)
+    except re.error as exc:
+        raise ValueError(tr(f'不是有效的规则（{exc}）', f'it is not a valid pattern ({exc})')) from None
+    flags = tr('不支持写在规则里的标记（例如 (?i)、(?i:a)）', 'inline flags (like (?i) or (?i:a)) are not supported')
+    if parsed.state.flags & ~(re.UNICODE | _sre_parse.SRE_FLAG_UNICODE):
+        raise ValueError(flags)
+
+    def walk(items, inside_repeat: bool):
+        for op, value in items:
+            name = str(op)
+            if name in REPEATS:
+                low, high, body = value
+                if inside_repeat:
+                    raise ValueError(tr('重复里面不能再有重复（例如 (a+)+）', 'a repeat cannot hold another repeat (like (a+)+)'))
+                if high != _sre_parse.MAXREPEAT and high > MAX_BOUNDED:
+                    raise ValueError(tr(f'有次数的重复最多 {MAX_BOUNDED} 次', f'a bounded repeat can repeat at most {MAX_BOUNDED} times'))
+                walk(body, True)
+            elif name in ('GROUPREF', 'GROUPREF_EXISTS', 'ASSERT', 'ASSERT_NOT'):
+                raise ValueError(tr('不支持引用前面的括号、向前或向后看、条件括号', 'back-references, look-ahead, look-behind and conditional groups are not supported'))
+            elif name == 'BRANCH':
+                if inside_repeat:
+                    raise ValueError(tr('重复里面不能有 |（例如 (a|ab)*）', 'a repeat cannot hold | (like (a|ab)*)'))
+                for branch in value[1]:
+                    walk(branch, inside_repeat)
+            elif name == 'SUBPATTERN':
+                if value[1] or value[2]:
+                    raise ValueError(flags)
+                walk(value[-1], inside_repeat)
+            elif name == 'ATOMIC_GROUP':
+                walk(value[-1], inside_repeat)
+    walk(parsed, False)
+    return parsed.state.groups - 1
+
 
 def compile_expression(text: str, columns: list[dict], expect: str | None = None) -> dict:
     """{'ok', 'errors': [{message, pos}], 'type' (number / text / date / datetime / boolean), 'sql', 'params', 'fields': [the fields it reads]} for an expression
@@ -501,7 +669,8 @@ def compile_expression(text: str, columns: list[dict], expect: str | None = None
         compiler.error(tr(f'表达式算出来是{TYPE_WORD[kind]}，列要的是{TYPE_WORD.get(expect, expect)}', f'The expression produces {TYPE_WORD[kind]}, but the column needs {TYPE_WORD.get(expect, expect)}'), 0)
     ok = not compiler.errors
     return {'ok': ok, 'errors': compiler.errors, 'type': kind if ok else None, 'sql': sql if ok else None, 'params': params if ok else [],
-            'fields': compiler.fields, 'truncates': ok and truncates}
+            'fields': compiler.fields, 'truncates': ok and truncates, **({'longer': compiler.longer} if ok and compiler.longer else {}),
+            **({'patterns': compiler.patterns} if ok and compiler.patterns else {})}
 
 
 def _truncates(tree) -> bool:
