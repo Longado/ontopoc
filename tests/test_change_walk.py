@@ -27,6 +27,9 @@ VALUE_ONLY = SPEC.replace('R11.2 In dose mode 3 or 5', 'R11.2 In dose mode 1 or 
 STRUCTURAL_ONLY = SPEC.replace('when leak_sensor is 1, or when the line pressure is above 9 bar', 'when leak_sensor is 1, when the tank level is below 5 %, or when the line pressure is above 9 bar')
 ADDS_A_CONFLICT = SPEC.replace('R2.1 In dose modes 1, 5 and 6', 'R2.1 In dose modes 1, 4 and 6')   # mode 4 is also one where R2.2 runs the pump
 CLAUSES = [e['clause'] for e in ITEMS]
+# The four numbered changes, and the title: "DP-20 dosing-pump controller: ..., version 2" starts with what the walk reads as a clause number of the
+# "REQ-001" form (recheck of 42d268fa: unread forms fail toward another look), so the title change is listed as a value change of "DP-20".
+V2_KINDS = [('removed', 'R4.1', None), ('renumber', 'R2.3', 'R2.4'), ('structural', 'R11.1', 'R11.1'), ('value', 'DP-20', 'DP-20'), ('value', 'R11.2', 'R11.2')]
 CONFIRMABLE = [e['clause'] for e in ITEMS if not e.get('expect_question')]   # R12.2 fits no form: it waits as a question
 
 
@@ -222,8 +225,8 @@ class WalkTests(ChangeWalkCase):
         self.confirmed_items()
         self.new_version(SPEC_V2)
         walk = self.walk()
-        self.assertEqual(kinds(walk), [('removed', 'R4.1', None), ('renumber', 'R2.3', 'R2.4'), ('structural', 'R11.1', 'R11.1'), ('value', 'R11.2', 'R11.2')])
-        self.assertEqual(len(walk['other_text']), 1)   # the title: text outside a numbered clause
+        self.assertEqual(kinds(walk), V2_KINDS)
+        self.assertEqual(walk['other_text'], [])   # the title is read as clause "DP-20" (V2_KINDS); the introduction did not change
         self.assertEqual((walk['from']['n'], walk['to']['n']), (1, 2))
         self.assertTrue(walk['anchored'])
         self.assertEqual(sorted((self.clause_of(t['id']), t['change']) for t in walk['touched']), [('R11.1', 'structural'), ('R11.2', 'value'), ('R4.1', 'removed')])
@@ -255,7 +258,7 @@ class WalkTests(ChangeWalkCase):
         self.assertEqual(walk['conflicts']['added'], [])
         value = [s for s in walk['siblings'] if s['item'] == self.ids['R11.2']]
         self.assertEqual([(s['path'], s['group'], s['may_flip']) for s in value], [('when.all[1]', 'all', 'negative')])   # flow_sensor_ok is 0, beside the changed mode
-        self.assertEqual(walk['counts'], {'changes': 4, 'other_text': 1, 'touched': 3, 'siblings': 4, 'referrers': 2, 'conflicts_added': 0, 'conflicts_removed': 1})
+        self.assertEqual(walk['counts'], {'changes': 5, 'other_text': 0, 'touched': 3, 'siblings': 4, 'referrers': 2, 'conflicts_added': 0, 'conflicts_removed': 1})
 
     def test_a_value_change_can_add_a_conflict_pair(self):
         self.start()
@@ -298,7 +301,7 @@ class WalkTests(ChangeWalkCase):
         doc = self.ok(self.bob.get(f'/api/workspace/documents/{url_quote(self.doc["id"], safe="")}'))
         preview = self.ok(self.ann.post(WALK_URL, part(SPEC_NAME, SPEC_V2)))
         self.assertTrue(preview['preview'])
-        self.assertEqual(kinds(preview), [('removed', 'R4.1', None), ('renumber', 'R2.3', 'R2.4'), ('structural', 'R11.1', 'R11.1'), ('value', 'R11.2', 'R11.2')])
+        self.assertEqual(kinds(preview), V2_KINDS)
         self.assertEqual(self.states(), before)
         self.assertEqual(self.ok(self.bob.get(f'/api/workspace/documents/{url_quote(self.doc["id"], safe="")}'))['version'], doc['version'])
         self.assertEqual(self.ok(self.bob.get('/api/workspace/notices'))['notices'], [])
@@ -331,17 +334,17 @@ class HistoryTests(ChangeWalkCase):
         approved = self.ok(self.carl.post('/api/workspace/documents/confirm', {'id': waiting['id'], 'version': waiting['version']}))
         records = [r for r in self.history()['records'] if (r['old'] or {}).get('label') or (r['new'] or {}).get('label')]   # the numbered clauses
         self.assertEqual(sorted((r['kind'], (r['old'] or {}).get('label'), (r['new'] or {}).get('label')) for r in records),
-                         [('removed', 'R4.1', None), ('renumber', 'R2.3', 'R2.4'), ('structural', 'R11.1', 'R11.1'), ('value', 'R11.2', 'R11.2')])
+                         V2_KINDS)
         for r in records:
             self.assertEqual((r['approved_by'], r['version'], r['from_n'], r['to_n']), ('Carl', approved['version'], 1, 2))
-        value = next(r for r in records if r['kind'] == 'value')
+        value = next(r for r in records if r['kind'] == 'value' and r['old']['label'] == 'R11.2')
         self.assertIn('dose mode 3 or 5', value['old']['text'])
         self.assertIn('dose mode 1 or 5', value['new']['text'])
         removed = next(r for r in records if r['kind'] == 'removed')
         self.assertIsNone(removed['new'])
         self.assertIn('above 8 bar', removed['old']['text'])
         # once the version is approved, the walk is the last recorded change, with what it still reaches
-        self.assertEqual(kinds(self.walk()), [('removed', 'R4.1', None), ('renumber', 'R2.3', 'R2.4'), ('structural', 'R11.1', 'R11.1'), ('value', 'R11.2', 'R11.2')])
+        self.assertEqual(kinds(self.walk()), V2_KINDS)
 
 
 class WalkAccessTests(ChangeWalkCase):
