@@ -153,10 +153,15 @@ PERSON_ONLY_POSTS = (
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
 # confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page).
+# Setting up, testing, deleting and pulling a data source (a database or a REST API) are a person's at the page too: each opens an outbound connection with a sealed
+# password or token, and a pull writes a new dataset version that sends confirmed definitions back (tests/test_source_rest.py). Reading the sources stays open.
+# A source's schedule (a pull later) is refused to a token in workspace_schedules (NeedsPerson), on the row the request loads.
+SOURCE_POSTS = ('/api/workspace/sources', '/api/workspace/sources/update', '/api/workspace/sources/delete', '/api/workspace/sources/test', '/api/workspace/sources/pull',
+                '/api/workspace/sources/refresh')
 SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
-                   '/api/workspace/watches/subscribe')
+                   '/api/workspace/watches/subscribe') + SOURCE_POSTS
 
 
 def token_allows(method: str, path: str) -> bool:

@@ -44,6 +44,15 @@ class Forbidden(ValueError):
     """The schedule is there for this person to see but is another person's to change."""
 
 
+class NeedsPerson(ValueError):
+    """A token asked to make, change or switch on a schedule that pulls a source: a schedule is a pull later, and a token may not pull (access.SOURCE_POSTS)."""
+
+
+def _token_refused(user: dict | None, *kinds) -> None:
+    if user is not None and user.get('token_id') is not None and 'source' in kinds:
+        raise NeedsPerson('source schedule')
+
+
 def who_of(schedule: dict) -> str:
     """How a run of a schedule signs: the schedule and the person it runs as."""
     return f'定时：{schedule["name"]}（{schedule["created_by"]}）' if schedule['created_by'] else f'定时：{schedule["name"]}'
@@ -251,7 +260,9 @@ def _inputs_of(conn, s: dict) -> dict | None:
 def create_schedule(conn, payload: dict, who: str | None, user: dict | None = None, now: datetime | None = None) -> dict:
     """{name, kind (source|pipeline), target, cadence (hourly|daily|weekly|upstream), minute | time + weekday, tz, scope?}. It starts counting now: the first run is
     the next slot (or, for "upstream", the next new input version). It is this person's, and runs as them."""
+    _token_refused(user, payload.get('kind'))
     fields = _fields(conn, payload, user)
+    _token_refused(user, fields['kind'])
     if conn.execute('SELECT 1 FROM schedule WHERE name = ?', (fields['name'],)).fetchone():
         raise ValueError(tr(f'已经有叫“{fields["name"]}”的调度', f'A schedule named “{fields["name"]}” already exists'))
     now = now or datetime.now(timezone.utc)
@@ -270,7 +281,10 @@ def create_schedule(conn, payload: dict, who: str | None, user: dict | None = No
 def _owned(conn, payload: dict, user: dict | None) -> dict:
     """The schedule the request means, when this person may change it: the maker or an admin. KeyError when there is no such schedule or it is not one they are told
     about (the same for both); Forbidden when they may see it but it is another's."""
-    found = _rows(conn, 'WHERE id = ?', (payload.get('id'),))
+    ident = payload.get('id')
+    if isinstance(ident, bool) or not isinstance(ident, int):   # "1", 1.0 and " 1" would each find schedule 1 through SQLite's type affinity: one spelling only
+        raise ValueError(tr('id 要写成整数', 'id must be a whole number'))
+    found = _rows(conn, 'WHERE id = ?', (ident,))
     if not found:
         raise KeyError(payload.get('id'))
     s = found[0]
@@ -284,6 +298,7 @@ def _owned(conn, payload: dict, user: dict | None) -> dict:
 def update_schedule(conn, payload: dict, who: str | None, user: dict | None = None, now: datetime | None = None) -> dict:
     """{id, enabled} switches a schedule on or off; with the other fields (as in create_schedule) it changes what it does and counts from now. The maker's or an admin's."""
     old, now, signer = _owned(conn, payload, user), now or datetime.now(timezone.utc), str(who or '').strip() or '未署名'
+    _token_refused(user, old['kind'], payload.get('kind'))   # on the row this update loaded and will write
     if set(payload) <= {'id', 'enabled', 'who'}:
         if not isinstance(payload.get('enabled'), bool):
             raise ValueError(tr('enabled 要写成 true 或 false', 'enabled must be true or false'))

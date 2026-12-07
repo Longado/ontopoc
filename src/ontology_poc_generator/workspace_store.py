@@ -110,12 +110,13 @@ CREATE TABLE IF NOT EXISTS check_result (
     rows_checked INTEGER, violations INTEGER, samples_json TEXT, dataset_id INTEGER, null_key_rows INTEGER,
     status TEXT NOT NULL CHECK (status IN ('passed', 'failed', 'error', 'skipped')),
     checked_at TEXT NOT NULL DEFAULT '');
--- live sources (workspace_sources): a database connection (the password sealed, see source_vault), the tables read as datasets, and every pull
+-- live sources (workspace_sources): a database connection or a REST endpoint (the password or token sealed, see source_vault; a REST source's settings in
+-- rest_json), the tables read as datasets, and every pull
 CREATE TABLE IF NOT EXISTS data_source (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('postgresql', 'mysql')),
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('postgresql', 'mysql', 'rest')),
     host TEXT NOT NULL, port INTEGER NOT NULL, database TEXT NOT NULL, username TEXT NOT NULL, secret TEXT NOT NULL,
     tls TEXT NOT NULL DEFAULT 'required', ca_pem TEXT, status TEXT NOT NULL DEFAULT 'untested' CHECK (status IN ('untested', 'ok', 'failed')), status_at TEXT, status_note TEXT, can_write INTEGER, write_note TEXT,
-    created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rest_json TEXT);
 CREATE TABLE IF NOT EXISTS source_table (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER NOT NULL REFERENCES data_source(id), table_name TEXT NOT NULL, dataset TEXT NOT NULL UNIQUE,
     mode TEXT NOT NULL, key_json TEXT, UNIQUE (source_id, table_name));
@@ -187,7 +188,7 @@ def open_workspace(path) -> sqlite3.Connection:
                           ('dataset', 'who_user_id'), ('element_state', 'confirmed_by_user_id'), ('element_state', 'proposed_by_user_id'), ('log', 'user_id'), ('log', 'via_token'),
                           ('element_state', 'cause'), ('element_state', 'via'), ('confirmation', 'snapshot_json'), ('llm_review', 'distinct_rows'), ('llm_review', 'detail_json'),
                           ('api_token', 'scope'), ('api_token', 'expires_at'), ('action_record', 'undo_of'), ('action_record', 'op'),
-                          ('data_source', 'tls'), ('data_source', 'ca_pem'), ('refresh_run', 'error_public'), ('schedule', 'created_by_user_id'), ('user', 'attrs_json'), ('row_rule', 'user_attr'),
+                          ('data_source', 'tls'), ('data_source', 'ca_pem'), ('data_source', 'rest_json'), ('refresh_run', 'error_public'), ('schedule', 'created_by_user_id'), ('user', 'attrs_json'), ('row_rule', 'user_attr'),
                           ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
@@ -195,6 +196,7 @@ def open_workspace(path) -> sqlite3.Connection:
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
     _allow_needs_look(conn)
+    _allow_rest_sources(conn)
     if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
@@ -244,6 +246,33 @@ def _plain_rename(conn):
         yield
     finally:
         conn.execute('PRAGMA legacy_alter_table = OFF')
+
+
+def _allow_rest_sources(conn) -> None:
+    """A file made before REST sources has a CHECK on data_source.kind that refuses 'rest': rebuild data_source with the same rows (ids kept) and the wider CHECK."""
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]
+    if "'rest'" in sql:
+        return
+    rebuilt = sql.replace("kind IN ('postgresql', 'mysql')", "kind IN ('postgresql', 'mysql', 'rest')")
+    assert rebuilt != sql, 'data_source: its kind CHECK is not the one this migration knows'
+    columns = ', '.join(r[1] for r in conn.execute('PRAGMA table_info(data_source)'))
+    with _plain_rename(conn):
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            if "'rest'" not in conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]:   # another opener may have done it
+                # the id counter: dropping the table drops its sqlite_sequence row, and the copy would start again from the highest id still there; an id once
+                # given out (to a source since deleted) is never given out again
+                counter = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'data_source'), 0), COALESCE((SELECT MAX(id) FROM data_source), 0))").fetchone()[0]
+                conn.execute(re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?data_source"?', 'CREATE TABLE data_source_rebuilt', rebuilt, count=1))
+                conn.execute(f'INSERT INTO data_source_rebuilt({columns}) SELECT {columns} FROM data_source')
+                conn.execute('DROP TABLE data_source')
+                conn.execute('ALTER TABLE data_source_rebuilt RENAME TO data_source')
+                conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('data_source', 'data_source_rebuilt')")
+                conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('data_source', ?)", (counter,))
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
 
 
 def _allow_needs_look(conn) -> None:
