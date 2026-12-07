@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { byOwner, optionsOf, reachLines, rerunLines, rulePayload, rulingLine, statementOf } from "./questionModel.js";
+import { byOwner, cannotTellLines, optionsOf, reachLines, rerunLines, rulePayload, rulingLine, statementOf } from "./questionModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const Q = (over) => ({
@@ -44,14 +44,14 @@ test("a ruling needs an option and a one-line reason; the basis read goes with i
 
 test("the change reach heads with its counts, silent flips said first", () => {
   setLocale("en");
-  const reach = { from: { n: 1 }, to: { n: 2 }, counts: { affected: 19, unaffected: 87, of: 106, silent_flip: 1, expectation_may_change: 10, obsolete: 5, renumber_only: 3 }, unread: [{ clause: "R11.1", held_in: ["TC-053"] }] };
+  const reach = { from: { n: 1 }, to: { n: 2 }, counts: { affected: 19, cannot_tell: 1, unaffected: 86, of: 106, silent_flip: 1, expectation_may_change: 10, obsolete: 5, renumber_only: 3 }, unread: [{ clause: "R11.1", held_in: ["TC-053"] }] };
   assert.deepEqual(reachLines(reach), [
-    "Version 1 to 2: 19 of 106 cases affected, 87 unaffected",
+    "Version 1 to 2: 19 of 106 cases affected, 1 can't tell, 86 unaffected",
     "Silent flip 1 · Expectation may change 10 · Obsolete 5 · Renumber only 3",
     "No rule item reads the new words of R11.1 yet: not held against it. Its old reading held in TC-053",
   ]);
   setLocale("zh");
-  assert.equal(reachLines(reach)[0], "第 1 版到第 2 版：106 个用例中 19 个受影响，87 个不受影响");
+  assert.equal(reachLines(reach)[0], "第 1 版到第 2 版：106 个用例中 19 个受影响，1 个说不准，86 个不受影响");
   setLocale("en");
 });
 
@@ -62,4 +62,13 @@ test("a case check run on an older version is named, to be run again, in the pag
   setLocale("en");
   assert.deepEqual(rerunLines({ reruns }), ["Dosing spec: the case check ran on version 1; run it again"]);
   assert.deepEqual(rerunLines({}), []);
+});
+
+test("cases the reach cannot tell about are listed, before the unaffected ones, each saying which clause to check by hand", () => {
+  const reach = { cannot_tell: [{ id: "TC-053", says: { en: "Can't tell: clause R11.1 changed in a way OntoPoc can't read; check by hand", zh: "说不准：条款 R11.1 的改动 OntoPoc 读不出来；请人工核对" } }] };
+  setLocale("zh");
+  assert.deepEqual(cannotTellLines(reach), ["TC-053 · 说不准：条款 R11.1 的改动 OntoPoc 读不出来；请人工核对"]);
+  setLocale("en");
+  assert.deepEqual(cannotTellLines(reach), ["TC-053 · Can't tell: clause R11.1 changed in a way OntoPoc can't read; check by hand"]);
+  assert.deepEqual(cannotTellLines({}), []);
 });

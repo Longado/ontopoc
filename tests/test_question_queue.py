@@ -314,7 +314,8 @@ class OwnerTests(QueueCase):
         self.assertEqual({x['owner'] for x in self.listed(who=self.carl)['questions']}, {None})
 
     def test_a_document_with_no_confirmer_who_can_rule_has_no_owner(self):
-        """The fixture's document is always confirmed (by bob, start(basis=False) leaves only the vocabulary unconfirmed); with no confirmation row, no owner."""
+        """The fixture's document is always confirmed (by bob; start(basis=False) leaves only the vocabulary unconfirmed); when its confirmer cannot rule (here
+        no one can: _rulers is empty), there is no owner."""
         from ontology_poc_generator import question_queue
         self.prepare(check=False)
         with mock.patch.object(question_queue, '_rulers', return_value=set()):

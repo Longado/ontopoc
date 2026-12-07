@@ -93,6 +93,7 @@ class ArmTwoReachTests(unittest.TestCase):
         false = sorted(set(labels(self.result)) - set(STALE))
         self.assertLessEqual(set(false), set(EXPLAINED), false)
         self.assertLessEqual(len(false), 3)
+        self.assertEqual((self.result['counts']['cannot_tell'], self.result['cannot_tell']), (0, []))   # R11.1 written again: every changed clause is read
         self.assertEqual(self.result['counts']['affected'] + self.result['counts']['unaffected'], 106)
         self.assertEqual(sorted(self.result['unaffected'] + [a['id'] for a in self.result['affected']]), sorted(c['id'] for c in CASES))
 
@@ -143,6 +144,27 @@ class ArmTwoReachTests(unittest.TestCase):
             self.assertEqual([(w['kind'], w['clause'], w['sets']) for w in by['Y4']['why']], [('changed', 'R7.2', True)])
             self.assertEqual([(w['kind'], w['clause'], w['was'], w['now'], w['sets']) for w in by['Y3']['why']], [('flip', 'R7.2', True, True, True)])
 
+    def test_a_case_that_rests_on_a_clause_no_one_can_read_now_is_cannot_tell_not_unaffected(self):
+        """R3.1's first "0" becomes "1": two "0"s in the clause, so which number moved cannot be read (change_walk.projected gives nothing), and no one wrote
+        R3.1 again. A case where the old R3.1 held, not citing it, is "cannot tell" (D24: fail toward the reader looking again), counted apart from unaffected; a
+        case citing it may change; a case R3.1 never reached is unaffected."""
+        from ontology_poc_generator import case_reach
+        spec2 = SPEC.replace('inlet valve command to 0 and the pump run command to 0', 'inlet valve command to 1 and the pump run command to 0')
+        self.assertNotEqual(spec2, SPEC)
+        cases = [case('Z1', 'R2.2', 'pump_state=Dosing; dose_mode=2; tank_level=12->8', 'pump_run_cmd=0'),
+                 case('Z2', 'R3.1', 'pump_state=Dosing; dose_mode=2; tank_level=12->8', 'inlet_valve_cmd=0'),
+                 case('Z3', 'R2.2', 'pump_state=Dosing; dose_mode=2; tank_level=50', 'pump_run_cmd=1')]
+        found = case_reach.reach(cases, passages_of(SPEC), passages_of(spec2), items(), {}, VOCABULARY, STATE_NAMES)
+        self.assertEqual([u['clause'] for u in found['unread']], ['R3.1'])
+        self.assertEqual(labels(found), {'Z2': 'expectation_may_change'})
+        self.assertEqual([c['id'] for c in found['cannot_tell']], ['Z1'])
+        self.assertEqual(found['unaffected'], ['Z3'])
+        self.assertEqual((found['counts']['affected'], found['counts']['cannot_tell'], found['counts']['unaffected'], found['counts']['of']), (1, 1, 1, 3))
+        z1 = found['cannot_tell'][0]
+        self.assertEqual([(w['kind'], w['clause']) for w in z1['why']], [('unread', 'R3.1')])
+        self.assertEqual(z1['says']['en'], "Can't tell: clause R3.1 changed in a way OntoPoc can't read; check by hand")
+        self.assertEqual(z1['says']['zh'], '说不准：条款 R3.1 的改动 OntoPoc 读不出来；请人工核对')
+
     def test_a_changed_clause_no_item_reads_is_named_with_the_cases_where_its_old_reading_held(self):
         """Without R11.1 written again on version 2, nothing reads its new words: it is listed as unread, with the cases where the old R11.1 held, and a case
         citing it is looked at."""
@@ -150,6 +172,8 @@ class ArmTwoReachTests(unittest.TestCase):
         unread = {u['clause']: u['held_in'] for u in found['unread']}
         self.assertEqual(set(unread), {'R11.1'})
         self.assertIn('TC-053', unread['R11.1'])   # a leak: R11.1 held, and the case does not cite it
+        self.assertIn('TC-053', [c['id'] for c in found['cannot_tell']])   # so it cannot be told: not unaffected
+        self.assertNotIn('TC-053', found['unaffected'])
         by = {a['id']: a for a in found['affected']}
         self.assertEqual(by['TC-097']['label'], 'expectation_may_change')
         self.assertTrue(any(w.get('unread') for w in by['TC-097']['why']))
