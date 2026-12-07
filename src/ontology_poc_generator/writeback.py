@@ -8,18 +8,21 @@ number) and ${person.name} / ${person.username} (who approved); anything else is
 values; the URL and the headers are fixed text.
 
 Where it may go: a host on ONTOPOC_WRITEBACK_HOSTS (the same syntax as A2's ONTOPOC_REST_HOSTS, read through source_rest: host:port, addresses, networks; a private,
-loopback or link-local address must be named itself; the cloud metadata addresses never), checked when it is saved, after DNS on every attempt (the checked
-address is the one dialled) and on every redirect. A redirect is followed only to the same scheme, host and port; anything else is refused. The list is its own,
+loopback or link-local address must be named itself; the cloud metadata addresses never), checked when it is saved (a metadata name is refused there,
+before any lookup), after DNS on every attempt (the checked address is the one dialled) and on every redirect. Only a 307 or 308 is followed, and only to the same
+scheme, host and port; any other redirect ends the send (redirect_refused), since following a 301, 302 or 303 would send the body again or turn it into a GET. The list is its own,
 not ONTOPOC_REST_HOSTS: reading from a host and sending rows to it are different grants.
 
 When it is sent: the approval queues it in the same transaction as the write (a write that fails or never happens queues nothing) and the service's sender sends
 it afterwards, on its own thread, never inside a request and never under a lock. Each attempt has a timeout and the send has a total deadline; an answer of 5xx,
 408, 425 or 429, a timeout or a broken connection is tried again with backoff, up to `tries` attempts (3 by default); a refused address or redirect, any other
-4xx and a 2xx are final. A builder may resend a finished send (the same body, recorded as a new send) and test-send the body rendered from a chosen row, shown to
-them first.
+4xx and a 2xx are final. Every send carries an Idempotency-Key, the same on each try and each resend of it. An approved undo is recorded as skipped (reason
+'undo') unless the settings say send_on_undo. A builder may resend a finished or skipped send (the same body, recorded as a new send) and test-send the body
+rendered from a chosen row, shown to them first (also while the action waits for confirmation: it is how the settings are tried).
 
 Every attempt is recorded: the body sent, the status, the duration, the attempt number, a reason code (REASONS: our words, never the server's) and the first
-EXCERPT bytes of the answer, with any secret replaced by *** (plain, URL-encoded and base64). A body or address that would carry a secret is not sent at all.
+EXCERPT bytes of the answer, with any secret replaced by *** (plain, URL-encoded and base64, the whole value and each part of it longer than 8 characters). A
+body or address that would carry a secret is not sent at all. Whoever a column the send used is kept from now reads its state, status, timing and reason only.
 """
 from __future__ import annotations
 
@@ -35,6 +38,7 @@ import ssl
 import sys
 import threading
 import time
+import uuid
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from ontology_poc_generator.lang import tr
@@ -42,9 +46,9 @@ from ontology_poc_generator import source_rest
 from ontology_poc_generator.object_actions import _action_row, _anchors, _find, _may_read, _op, _reads, _records, action_id, kind_of, record_view
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, type_id, write_elements
 from ontology_poc_generator.row_rules import types_on_dataset_of
-from ontology_poc_generator.source_connect import SourceError, _check_address, _embedded
+from ontology_poc_generator.source_connect import SourceError, _check_address, _embedded, check_host
 from ontology_poc_generator.source_vault import VaultError, seal, unseal
-from ontology_poc_generator.type_access import column_allowed, hidden_values
+from ontology_poc_generator.type_access import column_allowed, hidden_columns, hidden_values
 from ontology_poc_generator.workspace_sources import _directory
 from ontology_poc_generator.workspace_store import current_dataset, log_line, now_text, open_workspace
 
@@ -70,7 +74,7 @@ MAX_REDIRECTS = 5
 IDLE = 30.0              # seconds between the sender's looks for sends nobody woke it for
 _REF = re.compile(r'\$\{([^{}]*)\}')
 _RETRIED_STATUS = (408, 425, 429)
-_RESERVED = {'host', 'content-length', 'content-type', 'transfer-encoding', 'connection', 'expect', 'te', 'upgrade', 'keep-alive', 'proxy-connection'}
+_RESERVED = {'idempotency-key', 'host', 'content-length', 'content-type', 'transfer-encoding', 'connection', 'expect', 'te', 'upgrade', 'keep-alive', 'proxy-connection'}
 _PLAIN_REFUSED = {'authorization', 'proxy-authorization', 'cookie'}
 
 # The tables are made the first time an action is given a write-back (and by a send), not with the workspace: a workspace that never uses write-back keeps the
@@ -80,7 +84,7 @@ CREATE TABLE IF NOT EXISTS writeback_secret (
     action_id TEXT NOT NULL, header TEXT NOT NULL, sealed TEXT NOT NULL, set_by TEXT, set_at TEXT NOT NULL, PRIMARY KEY (action_id, header));
 CREATE TABLE IF NOT EXISTS writeback_send (
     id INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, record_id INTEGER, test INTEGER NOT NULL DEFAULT 0, resend_of INTEGER,
-    state TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'sent', 'failed')), reason TEXT, status INTEGER, method TEXT NOT NULL, url TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'sent', 'failed', 'skipped')), reason TEXT, idempotency_key TEXT, status INTEGER, method TEXT NOT NULL, url TEXT NOT NULL,
     headers_json TEXT NOT NULL, body TEXT NOT NULL, columns_json TEXT NOT NULL, limits_json TEXT NOT NULL, row_key_json TEXT, created_by TEXT,
     created_by_user_id INTEGER, created_at TEXT NOT NULL, next_at REAL, started_at REAL, ended_at TEXT);
 CREATE INDEX IF NOT EXISTS writeback_send_action ON writeback_send(action_id, id);
@@ -127,6 +131,8 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the server
     'metadata': ('地址是云服务商的元数据服务，不能发往这里', 'The address is the cloud provider\'s metadata service; nothing is sent there'),
     'no_dns': ('主机名解析不出地址', 'The host name does not resolve to an address'),
     'redirect_off_host': ('被重定向到另一个主机或端口，已拒绝', 'Redirected to another host or port; refused'),
+    'redirect_refused': ('对方回了 307、308 以外的重定向：正文只发一次，不跟过去', 'The server answered a redirect other than 307 or 308: the body goes once, so it is not followed'),
+    'undo': ('这是一次撤销，写回设成撤销时不发：可以手动重发', 'This was an undo, and the write-back is set not to send undos: it can be resent by hand'),
     'too_many_redirects': (f'重定向超过 {MAX_REDIRECTS} 次', f'More than {MAX_REDIRECTS} redirects'),
     'column_kept': ('用到的列现在对一部分人藏起来了，或者它的取值不往外发：没有发送', 'A column it uses is now kept from some people, or its values are never sent out: nothing was sent'),
     'secret_in_body': ('渲染出的正文或地址里有密钥：没有发送', 'The rendered body or address would carry a secret: nothing was sent'),
@@ -134,7 +140,7 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the server
     'interrupted': ('服务在发送时停了：可能发到了，也可能没有', 'The service stopped while sending: it may or may not have arrived'),
     'error': ('出了别的错', 'Something else went wrong'),
 }
-_FINAL = {'not_listed', 'private_address', 'metadata', 'no_dns', 'bad_url', 'redirect_off_host', 'too_many_redirects', 'secret_unreadable'}
+_FINAL = {'redirect_refused', 'not_listed', 'private_address', 'metadata', 'no_dns', 'bad_url', 'redirect_off_host', 'too_many_redirects', 'secret_unreadable'}
 
 
 def reason_text(code: str | None) -> str | None:
@@ -278,6 +284,10 @@ def check_config(conn, content: dict, raw, secret_names: set[str]) -> tuple[dict
         parts = urlsplit(url)
         if parts.query or parts.fragment:
             raise TypeRefused(tr('地址里不写查询串：查询值写在“查询”里，可以用引用', 'Put no query string in the address: query values go in Query, where they may use references'))
+        try:
+            check_host(host)   # a metadata name, or a metadata address written out: refused here, before any lookup, whatever the list says
+        except SourceError:
+            raise _Refused('metadata') from None
         _checked(host, port, allow_unresolved=True)
     except _Refused as no:
         raise _refuse(no.code, None if no.code == 'bad_url' else f'{host}:{port}') from None
@@ -342,7 +352,11 @@ def check_config(conn, content: dict, raw, secret_names: set[str]) -> tuple[dict
             column = _check_reference(inner, props, kept, t['name'])
             if column and column not in columns:
                 columns.append(column)
-    out = {'method': method, 'url': url, 'headers': headers, 'query': query, 'body': body.strip(), **{field: _int(raw.get(field), field) for field in LIMITS}}
+    send_on_undo = raw.get('send_on_undo', False)
+    if not isinstance(send_on_undo, bool):
+        raise TypeRefused(tr('send_on_undo 要写成 true 或 false', 'send_on_undo must be true or false'))
+    out = {'method': method, 'url': url, 'headers': headers, 'query': query, 'body': body.strip(), 'send_on_undo': send_on_undo,
+           **{field: _int(raw.get(field), field) for field in LIMITS}}
     return out, secrets
 
 
@@ -377,7 +391,8 @@ def _secrets(conn, element_id: str) -> dict[str, str]:
 
 def save(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     """{action, version, writeback: {...} | null}: the settings, checked; a change of them puts the action forward again for another builder to confirm. New secret
-    values are sealed; a header sent with "secret": true keeps the one saved."""
+    values are sealed; a header sent with "secret": true keeps the one saved. A new value for a secret alone is logged and does not put the action forward
+    (reset: False): the settings, which another builder confirmed, are unchanged."""
     row = _action_row(conn, payload.get('action'), user)
     if payload.get('version') != row['version']:
         raise TypeRefused(tr('这个行为在你打开之后被改了，请刷新后再改', 'This action was changed after you opened it. Refresh and edit again'), 409)
@@ -471,9 +486,9 @@ def _insert(conn, element_id: str, *, record_id, test: bool, resend_of, config: 
     if test:
         limits['tries'] = 1   # a test send is one try
     headers = [{'name': h['name'], **({'secret': True} if h.get('secret') else {'value': h['value']})} for h in config['headers']]
-    return conn.execute('INSERT INTO writeback_send(action_id, record_id, test, resend_of, state, reason, method, url, headers_json, body, columns_json, limits_json, row_key_json,'
-                        ' created_by, created_by_user_id, created_at, next_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (element_id, record_id, int(test), resend_of, state, reason, config['method'], url, json.dumps(headers, ensure_ascii=False), body,
+    return conn.execute('INSERT INTO writeback_send(action_id, record_id, test, resend_of, state, reason, idempotency_key, method, url, headers_json, body, columns_json,'
+                        ' limits_json, row_key_json, created_by, created_by_user_id, created_at, next_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (element_id, record_id, int(test), resend_of, state, reason, uuid.uuid4().hex, config['method'], url, json.dumps(headers, ensure_ascii=False), body,
                          json.dumps(columns, ensure_ascii=False), json.dumps(limits), json.dumps(row_key, ensure_ascii=False) if row_key is not None else None,
                          who, user['id'] if user else None, now_text(), time.time(), None if state == 'queued' else now_text())).lastrowid
 
@@ -494,6 +509,8 @@ def queue(conn, action: dict, rec: dict, row: dict, version: int, who: str | Non
     reason = 'column_kept' if set(columns) & kept_columns(conn, content['type']) else 'secret_in_body' if _carries_secret(_forms(conn, action['element_id']), url, body) else None
     if reason:   # nothing goes out; the record says why
         conn.execute("UPDATE writeback_send SET state = 'failed', reason = ?, ended_at = ?, next_at = NULL WHERE id = ?", (reason, now_text(), send_id))
+    elif rec.get('undo_of') is not None and not wb.get('send_on_undo'):   # an undo, with "send on undo" off: rendered and kept, not sent; a person may resend it
+        conn.execute("UPDATE writeback_send SET state = 'skipped', reason = 'undo', url = ?, body = ?, ended_at = ?, next_at = NULL WHERE id = ?", (url, body, now_text(), send_id))
     else:
         conn.execute('UPDATE writeback_send SET url = ?, body = ? WHERE id = ?', (url, body, send_id))
     return send_id
@@ -577,8 +594,8 @@ def _readable(conn, send: dict, user: dict | None) -> bool:
 
 
 def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
-    """{id}: send a finished send again: the same method, address, headers and body, recorded as a new send. Not a test send (try it again from the page), not
-    while the action waits for confirmation, not when a column it uses is kept now."""
+    """{id}: send a finished or skipped send again: the same method, address, headers, body and idempotency key, recorded as a new send. Not a test send (try
+    it again from the page), not while the action waits for confirmation, not when a column it uses is kept now."""
     send = _send_row(conn, payload.get('id'))
     action = element_row(conn, send['action_id']) if send else None
     if send is None or action is None:
@@ -588,7 +605,7 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         raise TypeRefused(tr('没有这次发送', 'There is no such send'), 404)
     if send['test']:
         raise TypeRefused(tr('试发不重发：在写回里再试发一次', 'A test send is not resent: test-send again from Write-back'), 409)
-    if send['state'] not in ('sent', 'failed'):
+    if send['state'] not in ('sent', 'failed', 'skipped'):
         raise TypeRefused(tr('这次发送还没结束', 'This send has not finished yet'), 409)
     if action['state'] != 'confirmed':
         raise TypeRefused(tr('这个行为在等确认：确认之后才能重发', 'This action waits for confirmation: it can be resent once it is confirmed'), 409)
@@ -597,8 +614,9 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     if not send['url']:
         raise TypeRefused(tr('这次发送没有渲染出内容（它在发送前就被拦下了），不能重发', 'This send was stopped before anything was rendered, so it cannot be resent'), 409)
     with _write(conn):
-        cursor = conn.execute('INSERT INTO writeback_send(action_id, record_id, test, resend_of, state, method, url, headers_json, body, columns_json, limits_json, row_key_json,'
-                              " created_by, created_by_user_id, created_at, next_at) SELECT action_id, record_id, 0, id, 'queued', method, url, headers_json, body, columns_json,"
+        cursor = conn.execute('INSERT INTO writeback_send(action_id, record_id, test, resend_of, state, idempotency_key, method, url, headers_json, body, columns_json,'
+                              " limits_json, row_key_json, created_by, created_by_user_id, created_at, next_at) SELECT action_id, record_id, 0, id, 'queued', idempotency_key,"
+                              " method, url, headers_json, body, columns_json,"
                               ' limits_json, row_key_json, ?, ?, ?, ? FROM writeback_send WHERE id = ?', (who, user['id'] if user else None, now_text(), time.time(), send['id']))
         log_line(conn, who or tr('未署名', 'unsigned'), send['action_id'], 'writeback_resend', after={'send': cursor.lastrowid, 'resend_of': send['id']})
     return {'send': cursor.lastrowid, 'state': 'queued'}
@@ -606,17 +624,23 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 
 # --- what a person reads --------------------------------------------------------------------------------------------------------------------------------
 
-def _send_view(conn, send: dict, forms: list[str], user: dict | None) -> dict:
-    attempts = [{'attempt': n, 'at': at, 'status': status, 'duration_ms': ms, 'reason': reason, 'reason_text': reason_text(reason), 'body': scrub(body, forms),
-                 'excerpt': scrub(excerpt, forms)}
+def _send_view(conn, send: dict, forms: list[str], user: dict | None, hidden: set[str], kept: set[str]) -> dict:
+    """A send as this person reads it. `hidden`: the columns kept from them now. When the send used one of them, what carried the row's values (the address with
+    its query, the body, each attempt's body and the answer's excerpt) is left out: they read the state, the status, the timing and the reason code only."""
+    columns = set(json.loads(send['columns_json']))
+    shown = not columns & hidden
+    keep = (lambda text: scrub(text, forms)) if shown else (lambda text: None)
+    attempts = [{'attempt': n, 'at': at, 'status': status, 'duration_ms': ms, 'reason': reason, 'reason_text': reason_text(reason), 'body': keep(body),
+                 'excerpt': keep(excerpt)}
                 for n, at, status, ms, reason, body, excerpt in conn.execute(
                     'SELECT attempt, at, status, duration_ms, reason, body, excerpt FROM writeback_attempt WHERE send_id = ? ORDER BY attempt', (send['id'],))]
     person = user is not None and user.get('token_id') is None and user['role'] != 'viewer'
     return {'id': send['id'], 'record': send['record_id'], 'test': bool(send['test']), 'resend_of': send['resend_of'], 'state': send['state'], 'reason': send['reason'],
-            'reason_text': reason_text(send['reason']), 'status': send['status'], 'method': send['method'], 'url': scrub(send['url'], forms),
-            'headers': json.loads(send['headers_json']), 'body': scrub(send['body'], forms), 'tries': json.loads(send['limits_json'])['tries'],
-            'created_by': send['created_by'], 'created_at': send['created_at'], 'ended_at': send['ended_at'], 'attempts': attempts,
-            'can_resend': person and not send['test'] and send['state'] in ('sent', 'failed') and bool(send['url'])}
+            'reason_text': reason_text(send['reason']), 'status': send['status'], 'method': send['method'], 'url': keep(send['url']), 'values_hidden': not shown,
+            'headers': json.loads(send['headers_json']), 'body': keep(send['body']), 'tries': json.loads(send['limits_json'])['tries'],
+            'idempotency_key': send['idempotency_key'], 'created_by': send['created_by'], 'created_at': send['created_at'], 'ended_at': send['ended_at'],
+            'attempts': attempts, 'can_resend': person and shown and not columns & kept and not send['test'] and send['state'] in ('sent', 'failed', 'skipped')
+                                                and bool(send['url'])}
 
 
 def detail(conn, name: str, user: dict | None) -> dict:
@@ -628,10 +652,11 @@ def detail(conn, name: str, user: dict | None) -> dict:
     sealed = _secrets(conn, row['element_id'])
     config = None
     if wb:
-        config = {**wb, 'headers': [{'name': h['name'], 'secret': True, 'set': h['name'] in sealed} if h.get('secret') else h for h in wb['headers']]}
+        config = {'send_on_undo': False, **wb, 'headers': [{'name': h['name'], 'secret': True, 'set': h['name'] in sealed} if h.get('secret') else h for h in wb['headers']]}
     t = _content(element_row(conn, type_id(content['type'])))
     kept = kept_columns(conn, content['type'])
     forms = _forms(conn, row['element_id'])
+    hidden = hidden_columns(conn, type_id(content['type']), user)   # now, not when it was sent: a column kept from them since hides what carried its values
     sends = []
     if _made(conn):
         cursor = conn.execute('SELECT * FROM writeback_send WHERE action_id = ? ORDER BY id DESC LIMIT 50', (row['element_id'],))
@@ -641,14 +666,14 @@ def detail(conn, name: str, user: dict | None) -> dict:
             'references': {'row': [p['column'] for p in t['properties'] if p['column'] not in kept], 'action': list(ACTION_FIELDS), 'run': list(RUN_FIELDS),
                            'person': list(PERSON_FIELDS)},
             'methods': list(METHODS), 'limits': {k: {'default': d, 'min': lo, 'max': hi} for k, (d, lo, hi) in LIMITS.items()},
-            'sends': [_send_view(conn, s, forms, user) for s in sends]}
+            'sends': [_send_view(conn, s, forms, user, hidden, kept) for s in sends]}
 
 
 # --- one attempt --------------------------------------------------------------------------------------------------------------------------------------------
 
 def _attempt(method: str, url: str, headers: dict, body: bytes, limit: float, cut_is_deadline: bool) -> tuple[int | None, str, bytes]:
-    """(status or None, reason code, the first MAX_READ bytes of the answer). Never raises. Redirects are followed only to the same scheme, host and port, each
-    hop checked against the list after DNS; a watchdog shuts the connection at `limit` seconds however slowly the server answers."""
+    """(status or None, reason code, the first MAX_READ bytes of the answer). Never raises. Only 307 and 308 are followed, only to the same scheme, host and
+    port, each hop checked against the list after DNS; a watchdog shuts the connection at `limit` seconds however slowly the server answers."""
     started = time.monotonic()
     stalled = 'deadline' if cut_is_deadline else 'timeout'
     try:
@@ -683,7 +708,9 @@ def _attempt(method: str, url: str, headers: dict, body: bytes, limit: float, cu
             answer = conn.getresponse()
             if fired.is_set():
                 return None, stalled, b''
-            if 300 <= answer.status < 400 and answer.getheader('Location'):
+            if 300 <= answer.status < 400 and (answer.status not in (307, 308) or not answer.getheader('Location')):
+                return answer.status, 'redirect_refused', b''   # 301, 302 and 303 would turn a POST into a GET or send it again: the body goes once
+            if answer.status in (307, 308):
                 following = urljoin(url, answer.getheader('Location'))
                 try:
                     scheme, host, port, target = _split(following)
@@ -740,7 +767,8 @@ def send_due(conn, send: dict) -> None:
     if end - now <= 0:
         conn.execute("UPDATE writeback_send SET state = 'failed', reason = 'deadline', ended_at = ?, next_at = NULL WHERE id = ?", (now_text(), send['id']))
         return
-    headers = {'User-Agent': 'ontopoc-writeback', 'Accept': 'application/json, */*;q=0.5', 'Accept-Encoding': 'identity'}
+    headers = {'User-Agent': 'ontopoc-writeback', 'Accept': 'application/json, */*;q=0.5', 'Accept-Encoding': 'identity',
+               'Idempotency-Key': send['idempotency_key']}   # one per send: the same on every try and every resend of it, so the receiver can drop a repeat
     if send['body']:
         headers['Content-Type'] = 'application/json; charset=utf-8'
     sealed = _secrets(conn, send['action_id'])

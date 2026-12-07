@@ -63,6 +63,7 @@ function WritebackForm({ action, detail, onSaved, onCancel }) {
           : <span className="muted small">{t("writeback.noBody", { method: form.method })}</span>}
       </label>
       <p className="muted small">{t("writeback.bodyHint")}</p>
+      <label className="check"><input type="checkbox" checked={Boolean(form.send_on_undo)} onChange={(e) => set("send_on_undo")(e.target.checked)} /> {t("writeback.sendOnUndo")}</label>
       <details className="trace">
         <summary>{t("writeback.references")}</summary>
         <code>{referenceList(detail.references).join("  ")}</code>
@@ -162,7 +163,7 @@ function History({ sends, onResent }) {
               <td className="keep">#{s.id}<span className="muted small block">{timeText(s.created_at)}</span><span className="muted small block">{s.created_by}</span></td>
               <td className="wrap-cell">
                 {s.record != null && <span className="muted small block">{t("writeback.record", { id: s.record })}</span>}
-                <code>{s.method} {s.url}</code>
+                {s.values_hidden ? <span className="muted small block">{t("writeback.valuesHidden")}</span> : <code title={t("writeback.idempotency", { key: s.idempotency_key })}>{s.method} {s.url}</code>}
                 {s.body && <details className="trace"><summary>{t("writeback.bodySent")}</summary><pre className="code-box">{s.body}</pre></details>}
               </td>
               <td className="keep">{sendStateText(s)}</td>

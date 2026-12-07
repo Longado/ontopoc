@@ -15,6 +15,8 @@ test("saved settings come back as a form with secrets empty, and go out with a k
   const changed = { ...form, headers: [{ ...form.headers[0], value: "a-new-value-123" }, { name: " ", secret: false, value: "" }] };
   assert.deepEqual(writebackPayload(changed).headers, [{ name: "X-Api-Key", secret: "a-new-value-123" }]);   // an empty row is dropped
   assert.equal(writebackPayload(form).tries, 3);
+  assert.equal(writebackPayload(form).send_on_undo, false);   // off unless set
+  assert.equal(writebackPayload(writebackForm({ ...saved, send_on_undo: true })).send_on_undo, true);
   assert.equal(writebackPayload({ ...form, method: "GET" }).body, "");   // GET sends no body
   assert.deepEqual(writebackForm(null), emptyWriteback());
 });
@@ -38,6 +40,7 @@ test("a send reads as its state with its reason, and marks a test and a resend; 
   assert.equal(sendStateText({ state: "failed", reason_text: "The server did not answer 2xx" }), "Failed: The server did not answer 2xx");
   assert.equal(sendStateText({ state: "sent", test: true }), "Sent (test)");
   assert.equal(sendStateText({ state: "queued", resend_of: 4 }), "Waiting to send (resend of #4)");
+  assert.equal(sendStateText({ state: "skipped", reason_text: "This was an undo" }), "Not sent: This was an undo");
   assert.equal(attemptText({ attempt: 2, status: 503, duration_ms: 41, reason: "http_status" }), "#2 · HTTP 503 · 41 ms · http_status");
   assert.equal(attemptText({ attempt: 1, status: null, duration_ms: 1000, reason: "timeout" }), "#1 · no answer · 1000 ms · timeout");
   setLocale("zh");

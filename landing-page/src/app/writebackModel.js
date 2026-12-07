@@ -6,14 +6,14 @@ export const WITH_BODY = ["POST", "PUT", "PATCH"];
 const LIMIT_FIELDS = ["timeout_seconds", "deadline_seconds", "tries", "backoff_seconds"];
 
 /** A fresh form: POST, no address, no header or query value, no body, the service's default limits. */
-export const emptyWriteback = () => ({ method: "POST", url: "", headers: [], query: [], body: "", timeout_seconds: 10, deadline_seconds: 60, tries: 3, backoff_seconds: 2 });
+export const emptyWriteback = () => ({ method: "POST", url: "", headers: [], query: [], body: "", send_on_undo: false, timeout_seconds: 10, deadline_seconds: 60, tries: 3, backoff_seconds: 2 });
 
 /** The form from saved settings. A secret header comes with an empty value: left empty, the sealed one is kept; it is never sent to the page. */
 export const writebackForm = (config) =>
   config
     ? {
         ...emptyWriteback(),
-        ...Object.fromEntries(["method", "url", "body", ...LIMIT_FIELDS].map((k) => [k, config[k] ?? emptyWriteback()[k]])),
+        ...Object.fromEntries(["method", "url", "body", "send_on_undo", ...LIMIT_FIELDS].map((k) => [k, config[k] ?? emptyWriteback()[k]])),
         headers: (config.headers ?? []).map((h) => (h.secret ? { name: h.name, secret: true, value: "", set: Boolean(h.set) } : { name: h.name, secret: false, value: h.value ?? "" })),
         query: (config.query ?? []).map((q) => ({ name: q.name, value: q.value })),
       }
@@ -26,6 +26,7 @@ export const writebackPayload = (form) => ({
   headers: form.headers.filter((h) => h.name.trim()).map((h) => (h.secret ? { name: h.name.trim(), secret: h.value ? h.value : true } : { name: h.name.trim(), value: h.value })),
   query: form.query.filter((q) => q.name.trim()).map((q) => ({ name: q.name.trim(), value: q.value })),
   body: WITH_BODY.includes(form.method) ? form.body.trim() : "",
+  send_on_undo: Boolean(form.send_on_undo),
   ...Object.fromEntries(LIMIT_FIELDS.map((k) => [k, Number(form[k])])),
 });
 
@@ -55,9 +56,9 @@ export function writebackProblem(form, refs) {
   return "";
 }
 
-/** A send's state in words: sent, failed with its reason, waiting; marked when it was a test or a resend. */
+/** A send's state in words: sent, failed or skipped with its reason, waiting; marked when it was a test or a resend. */
 export const sendStateText = (s) =>
-  t(`writeback.state.${s.state}`) + (s.state === "failed" && s.reason_text ? t("writeback.because", { why: s.reason_text }) : "")
+  t(`writeback.state.${s.state}`) + ((s.state === "failed" || s.state === "skipped") && s.reason_text ? t("writeback.because", { why: s.reason_text }) : "")
   + (s.test ? t("writeback.test") : "") + (s.resend_of ? t("writeback.resendOf", { id: s.resend_of }) : "");
 
 /** One attempt in a line: #2 · HTTP 503 · 41 ms · http_status. */
