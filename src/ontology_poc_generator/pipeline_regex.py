@@ -154,6 +154,19 @@ class PatternScope:
         self.failed = error
         raise error
 
+    def _stopped(self, started: float, rows: list | None, starting: bool = False, late: bool = False) -> PatternFailed:
+        """What a worker that died or stopped answering means: past the budget it is the pattern that was too slow (whatever ended it: the server's wait, the
+        worker's own clock or its CPU limit, which under load can come first), naming the row it was on, or else the last row sent; before it, a reason of its own."""
+        if late or time.monotonic() - started >= self.left:
+            if starting:
+                return PatternTooSlow(self.budget, None, starting=True)
+            stuck = self.at.value if self.at is not None else -1
+            return PatternTooSlow(self.budget, (rows[stuck] if 0 <= stuck < len(rows) else rows[-1]) if rows else None)
+        self.process.join(0.5)
+        code = self.process.exitcode
+        return _failed(f'regexp_extract 的工作进程在这一步的时限之前就停了（退出码 {code}），这一步没有算完',
+                       f'the pattern worker stopped before the step\'s budget was up (exit code {code}), so the step was not finished')
+
     def _start(self) -> None:
         started = time.monotonic()
         parent, child = _SPAWN.Pipe()
@@ -166,12 +179,14 @@ class PatternScope:
             self.process.start()
             child.close()
             ready = parent.poll(max(self.left, 0)) and parent.recv() == 'ready'
+        except (EOFError, OSError):
+            self._give_up(self._stopped(started, None, starting=True))
         except BaseException:
             self.close(kill=True)
             raise
-        self.left -= time.monotonic() - started   # the start-up is inside the budget
         if not ready:
             self._give_up(PatternTooSlow(self.budget, None, starting=True))
+        self.left -= time.monotonic() - started   # the start-up is inside the budget
 
     def run(self, jobs: list[tuple[str, int, list[str]]], rows: list[int | None] | None = None) -> None:
         """Match each (pattern, group, texts) in the worker and keep the results. PatternTooSlow (the worker killed) past the budget left, PatternFailed when the worker
@@ -184,19 +199,20 @@ class PatternScope:
         if self.process is None:
             self._start()
         started = time.monotonic()
+        if not self.process.is_alive():   # it ended between two jobs: nothing to send it
+            self._give_up(self._stopped(started, rows))
         try:
             self.pipe.send(jobs)
             done = self.pipe.poll(max(self.left, 0))
             if done:
                 results = self.pipe.recv()
         except (EOFError, OSError):
-            self._give_up(_failed('regexp_extract 的工作进程中途停了（可能超出了 CPU 时限），这一步没有算完', 'the pattern worker stopped (perhaps past its CPU limit) before the step was done'))
+            self._give_up(self._stopped(started, rows))
         except BaseException:   # Ctrl-C, or the server stopping: the worker goes with it
             self.close(kill=True)
             raise
-        if not done:
-            stuck = self.at.value
-            self._give_up(PatternTooSlow(self.budget, rows[stuck] if rows and 0 <= stuck < len(rows) else None))
+        if not done:   # the wait ran out: past the budget by definition
+            self._give_up(self._stopped(started, rows, late=True))
         self.left -= time.monotonic() - started
         if not (isinstance(results, list) and len(results) == len(jobs)
                 and all(isinstance(found, list) and len(found) == len(texts) and all(v is None or isinstance(v, str) for v in found)
