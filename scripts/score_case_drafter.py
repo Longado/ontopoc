@@ -16,10 +16,12 @@ the same case check. They were written by a direct AI from the same inputs, so t
 The fixture is invented and small: a score here says how the drafter does on this one fixture, nothing about real documents.
 
 Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; --model or EIP_MODEL_NAME names another
-on the same endpoint; temperature 0; each call at most 16000 tokens, its thinking capped at 3000 where the endpoint is OpenRouter):
+on the same endpoint; temperature 0; max_tokens by provider (case_drafter.OUTPUT_LIMITS: OpenRouter 16000, DeepSeek direct 8192); the thinking setting by
+provider and model (model_gateway.reasoning_for: on OpenRouter effort low for deepseek/*, a 3000-token cap for others), or --reasoning off|low|cap:N):
 
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_case_drafter.py --out /tmp/case-drafter-score'
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_case_drafter.py --model anthropic/claude-sonnet-5.5 --out /tmp/case-drafter-sonnet'
+    hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_case_drafter.py --reasoning off --out /tmp/case-drafter-off'
 
 Replies written beforehand (no model; what the tests run):
 
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import json
 import os
 import sys
@@ -82,14 +85,19 @@ KEY_VARIABLES = ('DEEPSEEK_API_KEY', 'EIP_MODEL_API_KEY', 'OPENROUTER_API_KEY') 
 class Kept:
     """The model as the service asks it, with each raw reply kept for replies.jsonl: call number, clauses asked, model, the reply's text, finish reason and
     token usage; for a failed call the error, and the body as received (at most 20,000 characters). Never the gateway itself, its settings or its key (a key
-    that comes back inside a body is blanked)."""
+    that comes back inside a body is blanked). Each entry also says what the call went out with (`sent`: max_tokens, reasoning). `reasoning` (from
+    --reasoning) replaces the thinking setting of every call for this run."""
 
-    def __init__(self, gateway):
-        self._gateway, self.replies = gateway, []
+    def __init__(self, gateway, reasoning: dict | None = None):
+        self._gateway, self.replies, self._reasoning = gateway, [], reasoning
 
     @property
     def model(self):
         return getattr(self._gateway, 'model', None)
+
+    @property
+    def provider(self):
+        return getattr(self._gateway, 'provider', None)
 
     def complete_json(self, *, system_prompt, user_prompt, **limits):
         try:
@@ -98,16 +106,35 @@ class Kept:
             clauses = []
         entry = {'call': len(self.replies) + 1, 'clauses': clauses}
         self.replies.append(entry)
+        if self._reasoning is not None:
+            limits = {**limits, 'reasoning': self._reasoning}
+        asked = {k: limits[k] for k in ('max_tokens', 'reasoning') if k in limits}   # what a gateway that does not say what it sent was asked for
         try:
             completion = self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
         except Exception as exc:
+            if getattr(exc, 'sent', None) is None:
+                exc.sent = asked
             raw = getattr(exc, 'raw', None)
             entry.update(error=_blank(str(exc)[:500]), raw=_blank(raw[:20000] if isinstance(raw, str) else raw),
-                         finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None))
+                         finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None), sent=exc.sent)
             raise
+        if getattr(completion, 'sent', None) is None:
+            completion = dataclasses.replace(completion, sent=asked)
         entry.update(model=completion.model, content=_blank(completion.content), finish_reason=getattr(completion, 'finish_reason', None),
-                     usage=getattr(completion, 'usage', None))
+                     usage=getattr(completion, 'usage', None), sent=completion.sent)
         return completion
+
+
+def reasoning_flag(text: str) -> dict:
+    """--reasoning as the call sends it: off ({"enabled": false}), low ({"effort": "low"}) or cap:N ({"max_tokens": N}), in OpenRouter's documented form."""
+    given = (text or '').strip().lower()
+    if given == 'off':
+        return {'enabled': False}
+    if given == 'low':
+        return {'effort': 'low'}
+    if given.startswith('cap:') and given[4:].isdigit() and int(given[4:]) > 0:
+        return {'max_tokens': int(given[4:])}
+    raise ValueError(f'--reasoning is off, low or cap:N (N above 0), not {text!r}')
 
 
 def _blank(text):
@@ -215,9 +242,9 @@ def _numbers(run: dict) -> dict:
 
 # --- the run --------------------------------------------------------------------------------------------------------------------------------------------
 
-def score(gateway, out: Path | None = None) -> dict:
+def score(gateway, out: Path | None = None, reasoning: dict | None = None) -> dict:
     """Draft once through the service and report the checks' numbers, beside the independent sets'. `gateway`: a real model or Recorded."""
-    kept = Kept(gateway)
+    kept = Kept(gateway, reasoning)
     with tempfile.TemporaryDirectory() as folder:
         data = Path(folder)
         server = ontology_server.make_server(port=0, gateway=kept, output_dir=data)
@@ -246,7 +273,8 @@ def score(gateway, out: Path | None = None) -> dict:
     numbers = _numbers(run) if run else {'cases': 0, 'passes': 0, 'fails': 0, 'required': {'covered': 0, 'of': 66}, 'errors': {'count': 0, 'by_kind': {}},
                                          'notes': {'count': 0, 'by_kind': {}}, 'defaults': {'count': 0, 'of': 0}}
     reasons = Counter(r['reason']['en'] if isinstance(r.get('reason'), dict) else str(r.get('reason')) for r in made['refused'])
-    report = {'model': made['model'], 'prompt_version': made['prompt_version'], 'calls': made['calls'], 'settings': made['settings'], 'failed': made['failed'],
+    report = {'model': made['model'], 'prompt_version': made['prompt_version'], 'calls': made['calls'], 'settings': made['settings'], 'reasoning_override': reasoning,
+              'failed': made['failed'],
               'not_returned': made['not_returned'], **numbers,
               'cases': len(made['cases']), 'refused': len(made['refused']), 'refused_reasons': [{'reason': r, 'count': n} for r, n in reasons.most_common()],
               'citation_failures': made['citation_failures'], 'citation_notes': made['citation_notes'], 'to_be_confirmed': made['to_be_confirmed'],
@@ -272,7 +300,8 @@ def _row(name: str, n: dict, citations='', refused='') -> str:
 
 
 def _markdown(report: dict) -> str:
-    lines = [f'# Case drafter on the dosing fixture ({report["prompt_version"]}, {report["model"]}, {report["calls"]} calls; settings {json.dumps(report.get("settings"))})', '',
+    lines = [f'# Case drafter on the dosing fixture ({report["prompt_version"]}, {report["model"]}, {report["calls"]} calls; settings {json.dumps(report.get("settings"))}'
+             + (f', reasoning override {json.dumps(report["reasoning_override"])}, from --reasoning' if report.get('reasoning_override') is not None else '') + ')', '',
              '| set | cases | refused | required checks covered | errors | notes | citation failures | defaults |', '|---|---|---|---|---|---|---|---|',
              _row('drafted', report, report['citation_failures'], report['refused'])]
     lines += [_row(name, n) for name, n in report['reference'].items()]
@@ -295,6 +324,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--recorded', type=Path, help='replies written beforehand ({model, by_clause}); without it, the real model from the environment')
     parser.add_argument('--out', type=Path, help='a folder for report.json, report.md and replies.jsonl')
+    parser.add_argument('--reasoning', type=reasoning_flag, help='off, low or cap:N: the thinking setting of every call in this run, in place of the table '
+                        '(model_gateway.reasoning_for); sent only where the endpoint takes one (OpenRouter)')
     parser.add_argument('--model', help='another model on the same endpoint (an OpenRouter name such as anthropic/claude-sonnet-5.5); default as the service')
     args = parser.parse_args(argv)
     if args.recorded and args.model:
@@ -306,7 +337,7 @@ def main(argv=None) -> int:
         if gateway is None:
             print('No model key: set DEEPSEEK_API_KEY or OPENROUTER_API_KEY (for example through hk run), or pass --recorded.', file=sys.stderr)
             return 2
-    r = score(gateway, args.out)
+    r = score(gateway, args.out, reasoning=args.reasoning)
     print(f'{r["model"]} ({r["prompt_version"]}), {r["calls"]} calls: {r["cases"]} cases kept, {r["refused"]} refused; required checks covered '
           f'{r["required"]["covered"]} of {r["required"]["of"]}; {r["errors"]["count"]} errors, {r["notes"]["count"]} notes; {r["citation_failures"]} citation '
           f'failures, {r["citation_notes"]} citation notes; {r["defaults"]["count"]} of {r["defaults"]["of"]} expected values on a default')

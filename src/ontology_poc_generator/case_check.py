@@ -1327,7 +1327,9 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     stored = json.dumps(result, ensure_ascii=False, sort_keys=True)
     if not _table(conn):
         conn.execute(_TABLE)
-    conn.execute('BEGIN IMMEDIATE')
+    outer = conn.in_transaction   # a caller that writes more with the run (the case drafter's set) holds the transaction: the run is kept or taken back with it
+    if not outer:
+        conn.execute('BEGIN IMMEDIATE')
     try:
         made = conn.execute('INSERT INTO case_check_run(document, cases, cases_version, records, records_version, grammar, run_by, run_by_user_id, run_at, result_json) '
                             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (doc['element_id'], cases_set['name'], cases_set['version'], records_set['name'], records_set['version'],
@@ -1336,9 +1338,11 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         if back is None or back[0] != stored or json.loads(back[0]) != json.loads(stored):
             raise CaseCheckRefused(tr('核对结果读回来和写进去的不一样，没有保存', 'The check did not read back as written, so it was not kept'), 500)
         conn.execute('DELETE FROM case_check_run WHERE id NOT IN (SELECT id FROM case_check_run ORDER BY id DESC LIMIT ?)', (MAX_RUNS,))
-        conn.execute('COMMIT')
+        if not outer:
+            conn.execute('COMMIT')
     except BaseException:
-        conn.execute('ROLLBACK')
+        if not outer:
+            conn.execute('ROLLBACK')
         raise
     return latest(conn, user, doc['element_id'])
 

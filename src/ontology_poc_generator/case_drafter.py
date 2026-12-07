@@ -34,6 +34,7 @@ from ontology_poc_generator import case_check, change_walk, document_answers, ru
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
+from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row, enum_id, type_id
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import hidden_values
@@ -45,9 +46,13 @@ LEVEL = 'drafted'   # a drafted set never rises above this here: a person rules 
 MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action)
 MAX_CLAUSES_PER_CALL = 9   # 27 clauses an action. A case written compactly is about 200 tokens and a clause takes about 5 (normal path, each condition
                            # true and false, a boundary, a recovery): 9 clauses, about 9000 tokens and the report, fit the 13000 the answer has after the thinking
-MAX_OUTPUT_TOKENS = 16000   # each call's limit on the reply's length, the model's thinking included: room for REASONING and the answer. A reply cut off
-                            # keeps its complete cases and names the clauses it did not reach (not_returned)
-REASONING = {'max_tokens': 3000}   # a cap on the thinking (OpenRouter's reasoning field): a real run of the rule drafter thought for all 8192 tokens of a call
+OUTPUT_LIMITS = {   # each call's max_tokens by the provider the gateway names (model_gateway.PROVIDER_HOSTS); it counts the thinking too. The thinking setting
+                   # itself is model_gateway.reasoning_for, by provider and model (a real run of the rule drafter thought for all 8192 tokens of a call)
+    'openrouter': {'max_tokens': 16000},
+    'deepseek': {'max_tokens': 8192},   # DeepSeek's own API: its older models refuse more than 8192, and it takes no thinking control
+}
+DEFAULT_LIMITS = {'max_tokens': 8192}   # any other endpoint. A reply cut off at its limit keeps its complete cases and names the clauses it did not reach
+ECHO_KEPT = 300   # characters of what the model wrote that a refusal repeats
 MAX_CASES_PER_REPLY = 150
 MODEL_SECONDS = 300
 MAX_TERMS = 500
@@ -128,6 +133,14 @@ def _both(fn) -> dict:
         with speaking(code):
             out[code] = fn()
     return out
+
+
+def _shown(value) -> str:
+    """What the model wrote, as a refusal repeats it: at most ECHO_KEPT characters, then how many more there were."""
+    text = str(value)
+    if len(text) <= ECHO_KEPT:
+        return text
+    return text[:ECHO_KEPT] + tr(f'…（另有 {len(text) - ECHO_KEPT} 字）', f'…({len(text) - ECHO_KEPT} more)')
 
 
 def _no(zh: str, en: str, near=()):
@@ -344,7 +357,7 @@ class _Reader:
             near = _near(name, self.vocabulary)
             hint_zh = f'；最接近的是 {"、".join(f"“{c}”" for c in near)}' if near else ''
             hint_en = f'; the closest are {", ".join(f"{chr(34)}{c}{chr(34)}" for c in near)}' if near else ''
-            _no(f'{where[0]}：“{name}”不在词表里{hint_zh}', f'{where[1]}: "{name}" is not in the vocabulary{hint_en}', near)
+            _no(f'{where[0]}：“{_shown(name)}”不在词表里{hint_zh}', f'{where[1]}: "{_shown(name)}" is not in the vocabulary{hint_en}', near)
         return name
 
     def value(self, term: str, given, where: tuple[str, str]) -> str:
@@ -358,20 +371,20 @@ class _Reader:
             if value in self.states['labels']:
                 return self.states['labels'][value]
             near = difflib.get_close_matches(value, sorted(self.states['codes']), n=3, cutoff=0.6)
-            _no(f'{where[0]}：“{value}”不是状态表里的状态{"；最接近的是 " + "、".join(near) if near else ""}',
-                f'{where[1]}: "{value}" is not a state of the state map{"; the closest are " + ", ".join(near) if near else ""}', near)
+            _no(f'{where[0]}：“{_shown(value)}”不是状态表里的状态{"；最接近的是 " + "、".join(near) if near else ""}',
+                f'{where[1]}: "{_shown(value)}" is not a state of the state map{"; the closest are " + ", ".join(near) if near else ""}', near)
         if info['values'] is not None and value not in info['values']:
-            _no(f'{where[0]}：“{value}”不是“{term}”的取值（{", ".join(info["values"][:12])}）', f'{where[1]}: "{value}" is not a value of "{term}" ({", ".join(info["values"][:12])})')
+            _no(f'{where[0]}：“{_shown(value)}”不是“{term}”的取值（{", ".join(info["values"][:12])}）', f'{where[1]}: "{_shown(value)}" is not a value of "{term}" ({", ".join(info["values"][:12])})')
         if info['range'] is not None:
             try:
                 inside = info['range'][0] <= float(value) <= info['range'][1]
             except ValueError:
                 inside = False
             if not inside:
-                _no(f'{where[0]}：“{value}”不在“{term}”的范围 {_num(info["range"][0])}..{_num(info["range"][1])} 里',
-                    f'{where[1]}: "{value}" is outside the range of "{term}" ({_num(info["range"][0])}..{_num(info["range"][1])})')
+                _no(f'{where[0]}：“{_shown(value)}”不在“{term}”的范围 {_num(info["range"][0])}..{_num(info["range"][1])} 里',
+                    f'{where[1]}: "{_shown(value)}" is outside the range of "{term}" ({_num(info["range"][0])}..{_num(info["range"][1])})')
         if not _TOKEN.fullmatch(value) or '->' in value:
-            _no(f'{where[0]}：“{value}”写不进用例的列（取值里不能有空格、=、>、;）', f'{where[1]}: "{value}" cannot be written in the plain columns (no spaces, =, > or ; in a value)')
+            _no(f'{where[0]}：“{_shown(value)}”写不进用例的列（取值里不能有空格、=、>、;）', f'{where[1]}: "{_shown(value)}" cannot be written in the plain columns (no spaces, =, > or ; in a value)')
         return value
 
     def time(self, given, where: tuple[str, str], label: bool = False) -> tuple[str, str | None]:
@@ -396,7 +409,7 @@ class _Reader:
             _no(f'{where[0]}要写成一个对象', f'{where[1]} must be an object')
         extra = sorted(set(node) - set(allowed))
         if extra:
-            _no(f'{where[0]}没有这些字段：{"、".join(map(str, extra))}', f'{where[1]} has no field {", ".join(map(str, extra))}')
+            _no(f'{where[0]}没有这些字段：{_shown("、".join(map(str, extra)))}', f'{where[1]} has no field {_shown(", ".join(map(str, extra)))}')
 
     def case(self, given) -> dict:
         """The case read: {purpose, clauses, method, steps (plain text), expected ([{cell, term, value, within, claimed}]), sources, to_be_confirmed}."""
@@ -404,7 +417,7 @@ class _Reader:
             _no('这一项不是一个用例的写法', 'This is not written as a case')
         extra = sorted(set(given) - set(CASE_FIELDS) - set(IGNORED_FIELDS))
         if extra:
-            _no(f'用例没有这些字段：{"、".join(map(str, extra))}', f'A case has no field {", ".join(map(str, extra))}')
+            _no(f'用例没有这些字段：{_shown("、".join(map(str, extra)))}', f'A case has no field {_shown(", ".join(map(str, extra)))}')
         purpose = _text(given.get('purpose'), ('purpose', 'purpose'))
         clauses = given.get('clauses')
         if isinstance(clauses, str):
@@ -490,8 +503,16 @@ class _Reader:
                             f'引用的来源 {s} 没有提到 {"、".join(uses)}', f'cited source {s} doesn\'t mention {", ".join(uses)}'))})
                 elif s not in self.vocabulary:
                     out.append({'kind': 'no_such_source', 'source': s, 'says': _both(lambda s=s: tr(
-                        f'引用的来源“{s}”既不是文档的条款，也不是词表里的词', f'cited source "{s}" is neither a clause of the document nor a term of the vocabulary'))})
+                        f'引用的来源“{_shown(s)}”既不是文档的条款，也不是词表里的词', f'cited source "{_shown(s)}" is neither a clause of the document nor a term of the vocabulary'))})
         return out, notes
+
+
+def limits_for(gateway) -> dict:
+    """The limits of each call for the provider and model `gateway` names: max_tokens from OUTPUT_LIMITS (DEFAULT_LIMITS when it names no provider), and
+    reasoning from model_gateway.reasoning_for where the provider takes one."""
+    provider = getattr(gateway, 'provider', None)
+    reasoning = reasoning_for(provider, getattr(gateway, 'model', None))
+    return {**OUTPUT_LIMITS.get(provider, DEFAULT_LIMITS), **({'reasoning': reasoning} if reasoning else {})}
 
 
 def _cut(text: str | None) -> dict | None:
@@ -513,6 +534,7 @@ def _cut(text: str | None) -> dict | None:
             at += 1
         try:
             one, at = decoder.raw_decode(text, at)
+            json.dumps(one, ensure_ascii=False).encode('utf-8')   # a lone surrogate: the cut is taken before this case
         except ValueError:
             return out
         out['cases'].append(one)
@@ -664,7 +686,9 @@ def _speak(node):
 def _store(conn, user, who, doc: dict, the_set: dict) -> int:
     stored = json.dumps(the_set, ensure_ascii=False)
     conn.execute(_TABLE)
-    conn.execute('BEGIN IMMEDIATE')
+    outer = conn.in_transaction   # the draft action holds the transaction: the set is kept or taken back with its dataset version and check run
+    if not outer:
+        conn.execute('BEGIN IMMEDIATE')
     try:
         made = conn.execute('INSERT INTO case_draft_set(document, dataset, dataset_version, model, prompt_version, level, by_name, by_user_id, at, set_json) '
                             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (doc['element_id'], the_set['dataset'], the_set['dataset_version'], the_set['model'],
@@ -673,9 +697,10 @@ def _store(conn, user, who, doc: dict, the_set: dict) -> int:
         if back is None or back[0] != stored:
             raise DraftRefused(tr('起草的用例读回来和写进去的不一样，没有保存', 'The drafted set did not read back as written, so it was not kept'), 500)
         conn.execute('DELETE FROM case_draft_set WHERE id NOT IN (SELECT id FROM case_draft_set ORDER BY id DESC LIMIT ?)', (MAX_SETS,))
-        conn.execute('COMMIT')
+        if not outer:
+            conn.execute('COMMIT')
     except BaseException:
-        if conn.in_transaction:
+        if not outer and conn.in_transaction:
             conn.execute('ROLLBACK')
         raise
     return made
@@ -737,7 +762,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             'states': states_sent(_content(states_row)['values'] if states_row else None),
             'observed': [] if withheld else observed_sent(records, vocabulary), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
             'comes_from': list(COMES_FROM)}
-    calls, replies, failed, model, settings, not_returned = Calls(), [], [], None, None, []
+    calls, replies, failed, model, settings, not_returned, limits = Calls(), [], [], None, None, [], limits_for(gateway)
     for batch in batches:
         if failed and failed[-1].get('stop'):
             failed.append({'clauses': batch, 'reason': _both(lambda: tr('没有问：模型账户余额不足', 'Not asked: the model account is empty'))})
@@ -746,7 +771,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         named = {m for c in batch for m in re.findall(r'(?<![\w.])([A-Z]{1,3}\d+(?:\.\d+)+)', clauses[c]['text'][len(c):])} - set(batch)
         request = {**base, 'clauses': [{'id': c, 'text': clauses[c]['text']} for c in batch],
                    'context': [{'id': c, 'text': clauses[c]['text']} for c in clauses if c in named]}
-        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, request, MODEL_SECONDS, MAX_OUTPUT_TOKENS, REASONING)
+        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'))
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
@@ -799,30 +824,36 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     coverage = report.shown(asked, covered)
     origin = f'{AGENT}:{PROMPT_VERSION}:{model}'
     with lock or nullcontext():
-        dataset, run, check = None, None, {'refused': True, 'reason': _both(lambda: tr('没有留下任何用例，没有核对', 'No case was kept, so nothing was checked'))}
-        if cases:
-            rows = [{'id': c['id'], 'purpose': c['purpose'], 'requirements': '; '.join(c['clauses']), 'version': '' if version is None else str(version),
-                     'steps': '; '.join(c['steps']), 'expected': '; '.join(x['cell'] for x in c['expected'])} for c in cases]
-            dataset = import_records(conn, _dataset_name(doc), rows, origin, records_sha256(rows), who=who or 'system', reuse=False)
-            check_payload = {'document': doc['element_id'], 'cases': dataset['name'], 'records': records_set['name'],
-                             **({'record_columns': payload['record_columns']} if payload.get('record_columns') is not None else {})}
-            try:
-                run = case_check.run(conn, user, check_payload, who)['run']
-                check = {'run': run['id'], 'passes': run['passes'], 'fails': run['fails'], 'errors': run['errors']['count'], 'notes': run['notes']['count']}
-                coverage['required'] = {'covered': run['omissions']['of'] - run['omissions']['count'], 'of': run['omissions']['of']}
-            except case_check.CaseCheckRefused as exc:
-                said = str(exc)
-                check = {'refused': True, 'reason': {'en': said, 'zh': said}}   # said once, in the drafter's language
-        _label(cases, run)
-        the_set = {'defaults': _defaults(cases, run is not None), 'level': LEVEL, 'document': doc['element_id'], 'document_name': _content(doc)['name'],
-                   'document_version': version, 'dataset': dataset['name'] if dataset else None, 'dataset_version': dataset['version'] if dataset else None,
-                   'records': records_set['name'], 'records_version': records_set['version'], 'origin': origin, 'model': model, 'prompt_version': PROMPT_VERSION,
-                   'by': who, 'at': now_text(), 'calls': calls.made, 'max_calls': MAX_CALLS, 'observed_withheld': withheld, 'cases': cases, 'refused': refused,
-                   'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'not_returned': not_returned, 'settings': settings,
-                   'coverage': coverage, 'check': check, 'citation_failures': sum(len(c['errors']) for c in cases),
-                   'citation_notes': sum(len(c['notes']) for c in cases), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases)}
-        for c in cases:
-            for cell in c['expected']:
-                cell.pop('default_parts', None)
-        _store(conn, user, who, doc, the_set)
+        conn.execute('BEGIN IMMEDIATE')   # the dataset version, the check run and the set are kept or taken back together: a failure part-way leaves none
+        try:
+            dataset, run, check = None, None, {'refused': True, 'reason': _both(lambda: tr('没有留下任何用例，没有核对', 'No case was kept, so nothing was checked'))}
+            if cases:
+                rows = [{'id': c['id'], 'purpose': c['purpose'], 'requirements': '; '.join(c['clauses']), 'version': '' if version is None else str(version),
+                         'steps': '; '.join(c['steps']), 'expected': '; '.join(x['cell'] for x in c['expected'])} for c in cases]
+                dataset = import_records(conn, _dataset_name(doc), rows, origin, records_sha256(rows), who=who or 'system', reuse=False)
+                check_payload = {'document': doc['element_id'], 'cases': dataset['name'], 'records': records_set['name'],
+                                 **({'record_columns': payload['record_columns']} if payload.get('record_columns') is not None else {})}
+                try:
+                    run = case_check.run(conn, user, check_payload, who)['run']
+                    check = {'run': run['id'], 'passes': run['passes'], 'fails': run['fails'], 'errors': run['errors']['count'], 'notes': run['notes']['count']}
+                    coverage['required'] = {'covered': run['omissions']['of'] - run['omissions']['count'], 'of': run['omissions']['of']}
+                except case_check.CaseCheckRefused as exc:
+                    said = str(exc)
+                    check = {'refused': True, 'reason': {'en': said, 'zh': said}}   # said once, in the drafter's language
+            _label(cases, run)
+            the_set = {'defaults': _defaults(cases, run is not None), 'level': LEVEL, 'document': doc['element_id'], 'document_name': _content(doc)['name'],
+                       'document_version': version, 'dataset': dataset['name'] if dataset else None, 'dataset_version': dataset['version'] if dataset else None,
+                       'records': records_set['name'], 'records_version': records_set['version'], 'origin': origin, 'model': model, 'prompt_version': PROMPT_VERSION,
+                       'by': who, 'at': now_text(), 'calls': calls.made, 'max_calls': MAX_CALLS, 'observed_withheld': withheld, 'cases': cases, 'refused': refused,
+                       'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'not_returned': not_returned, 'settings': settings,
+                       'coverage': coverage, 'check': check, 'citation_failures': sum(len(c['errors']) for c in cases),
+                       'citation_notes': sum(len(c['notes']) for c in cases), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases)}
+            for c in cases:
+                for cell in c['expected']:
+                    cell.pop('default_parts', None)
+            _store(conn, user, who, doc, the_set)
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
     return {'set': latest(conn, user, doc['element_id'])['set'], 'run': run}

@@ -43,9 +43,19 @@ class OpenAICompatibleGateway:
         return self._model
 
     @property
+    def provider(self) -> str | None:
+        """Who serves the endpoint, where a caller's limits differ by it ("openrouter", "deepseek"); None for any other."""
+        return PROVIDER_HOSTS.get(urlsplit(self._api_base).hostname or "")
+
+    @property
+    def default_reasoning(self) -> dict | None:
+        """The thinking setting a call sends when it names none of its own: reasoning_for this endpoint's provider and this model."""
+        return reasoning_for(self.provider, self._model)
+
+    @property
     def takes_reasoning(self) -> bool:
         """Whether this endpoint is told how much the model may think: OpenRouter's `reasoning` field."""
-        return urlsplit(self._api_base).hostname in OPENROUTER_HOSTS
+        return self.provider == "openrouter"
 
     def complete_json(
         self,
@@ -122,7 +132,23 @@ class OpenAICompatibleGateway:
 
 
 RAW_KEPT = 20000   # characters of a failed reply's body kept with the failure
-OPENROUTER_HOSTS = ("openrouter.ai",)
+PROVIDER_HOSTS = {"openrouter.ai": "openrouter", "api.deepseek.com": "deepseek"}
+# The thinking setting by provider and model name prefix, first match wins; None: the provider takes none. Measured on OpenRouter (2026-12-07):
+# deepseek/deepseek-v4.1-flash does not honour reasoning.max_tokens (a cap of 1000 used 1846 tokens, a cap of 3000 used all 16000), while
+# effort "low" cut the thinking by about 40% and enabled false to none.
+REASONING_BY_MODEL = (
+    ("openrouter", "deepseek/", {"effort": "low"}),
+    ("openrouter", "", {"max_tokens": 3000}),
+)
+
+
+def reasoning_for(provider: str | None, model: str | None) -> dict | None:
+    """The `reasoning` a call to `model` at `provider` sends by default (a copy), or None where the provider takes no thinking control."""
+    name = (model or "").strip().lower()
+    for at, prefix, setting in REASONING_BY_MODEL:
+        if provider == at and name.startswith(prefix):
+            return dict(setting)
+    return None
 
 
 def _invalid(payload: object, finish_reason: str | None) -> str:

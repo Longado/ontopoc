@@ -68,8 +68,10 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
         said = {'finish_reason': getattr(completion, 'finish_reason', None), 'usage': getattr(completion, 'usage', None),
                 'settings': _settings(getattr(completion, 'sent', None), asked)}
         try:
-            judgement = Judgement(json.loads(completion.content), completion.model, None, **said)
-        except ValueError:
+            reply = json.loads(completion.content)
+            json.dumps(reply, ensure_ascii=False).encode('utf-8')   # a lone surrogate ("\\ud800") parses, but no answer that echoes it can be sent
+            judgement = Judgement(reply, completion.model, None, **said)
+        except (ValueError, UnicodeError):   # UnicodeEncodeError is a ValueError; named for the reader
             judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON', content=completion.content, **said)
         if model_text.ENABLED:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
             model_text.note(judgement.reply, system_prompt, request)
@@ -96,6 +98,10 @@ class LoggedGateway:
     @property
     def model(self) -> str | None:
         return getattr(self._gateway, 'model', None)
+
+    @property
+    def provider(self) -> str | None:
+        return getattr(self._gateway, 'provider', None)
 
     def complete_json(self, *, system_prompt: str, user_prompt: str, **limits):
         return self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
