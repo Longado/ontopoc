@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OntoPoc — 面向 MCP / Claude 的本体工具：AI 只按确认过的定义回答</title>
-  <meta name="description" content="OntoPoc 是一个开源的本体工具（ontology tool），给数据团队用，也能通过 MCP 接入 Claude：它是团队数据和回答问题的 AI 之间的确认关口。AI 只按具名同事对着当前数据确认过的定义回答；没确认的，就拒答并说出谁能确认。相当于语义层里确认过的那一部分，不是知识图谱平台。">
+  <title>OntoPoc — 文档和表格的本体主干，可接 MCP / Claude</title>
+  <meta name="description" content="OntoPoc 是一个开源的本体主干平台：把一个组织的文档和表格变成一个有版本的规则与术语模型，每一项都连着出处、确认它的人和数据版本。问答和通过 MCP / Claude 接入的 AI 只按这个模型能证明的东西回答；其余的拒答，并说明在等什么。">
   <meta name="keywords" content="本体工具, 本体, 本体工程, ontology, ontology tool, ontology mcp, 知识图谱, 语义层, 指标口径, OWL, SHACL, Claude, MCP">
   <link rel="canonical" href="https://longado.github.io/ontopoc/zh/">
   <link rel="alternate" hreflang="en" href="https://longado.github.io/ontopoc/">
@@ -15,16 +15,16 @@
   <meta property="og:site_name" content="OntoPoc">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:locale:alternate" content="en_US">
-  <meta property="og:title" content="OntoPoc — 面向 MCP / Claude 的本体工具">
-  <meta property="og:description" content="开源本体工具：AI 只按具名同事对着当前数据确认过的定义回答；没确认的，就拒答并说出谁能确认。">
+  <meta property="og:title" content="OntoPoc — 本体主干，可接 MCP / Claude">
+  <meta property="og:description" content="开源本体主干：文档和表格变成一个有版本的规则与术语模型，每一项都连着出处和确认它的人。回答只来自这个模型能证明的东西。">
   <meta property="og:url" content="https://longado.github.io/ontopoc/zh/">
   <meta property="og:image" content="https://longado.github.io/ontopoc/media/ontopoc-poster.png">
   <meta property="og:image:width" content="1800">
   <meta property="og:image:height" content="600">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@linyutai120479">
-  <meta name="twitter:title" content="OntoPoc — 面向 MCP / Claude 的本体工具">
-  <meta name="twitter:description" content="本体工具：AI 只按对着当前数据确认过的定义回答，没确认就拒答，并说出谁能确认。">
+  <meta name="twitter:title" content="OntoPoc — 本体主干，可接 MCP / Claude">
+  <meta name="twitter:description" content="本体主干：规则和术语连着出处和确认它的人，回答只来自这个模型能证明的东西。">
   <meta name="twitter:image" content="https://longado.github.io/ontopoc/media/ontopoc-poster.png">
   <meta name="theme-color" content="#fafaf8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1015" media="(prefers-color-scheme: dark)">
@@ -36,7 +36,7 @@
     "@context": "https://schema.org",
     "@type": ["SoftwareApplication", "SoftwareSourceCode"],
     "name": "OntoPoc",
-    "description": "开源的本体工具，给数据团队和 MCP / Claude 用：团队数据和回答问题的 AI 之间的确认关口。AI 只按具名同事对着当前数据确认过的定义回答；没确认的，就拒答并说出谁能确认。",
+    "description": "OntoPoc 是一个开源的本体主干平台：把一个组织的文档和表格变成一个有版本的规则与术语模型，每一项都连着出处、确认它的人和数据版本。问答和通过 MCP / Claude 接入的 AI 只按这个模型能证明的东西回答；其余的拒答，并说明在等什么。",
     "inLanguage": "zh-Hans",
     "url": "https://longado.github.io/ontopoc/zh/",
     "image": "https://longado.github.io/ontopoc/media/ontopoc-poster.png",
@@ -72,9 +72,9 @@
   <section class="hero" aria-labelledby="h1">
     <div class="wrap">
       <div>
-        <p class="eyebrow">开源本体工具 · 团队应用 + MCP / Claude</p>
-        <h1 id="h1"><span class="ph">团队数据和 AI 之间，</span><span class="ph">有一道确认关口。</span></h1>
-        <p class="lede">AI 只按具名同事对着当前数据确认过的定义回答；没确认的，就<strong>拒答，并说出谁能确认</strong>。OntoPoc 是一个开源的<strong>本体工具</strong>，给小数据团队用，也能通过 MCP 接进 Claude。部署在你们自己的机器上。</p>
+        <p class="eyebrow">开源本体主干 · 团队应用 + MCP / Claude</p>
+        <h1 id="h1"><span class="ph">每条规则，</span><span class="ph">都连着出处和确认它的人。</span></h1>
+        <p class="lede">OntoPoc 把文档和表格变成一个有版本的规则与术语模型。它列出冲突和缺口，来源一变就把受影响的部分退回去再看，只按模型能证明的东西回答；证明不了的，就<strong>拒答，并说明在等什么</strong>。OntoPoc 是一个开源的<strong>本体主干</strong>，给团队用，也能通过 MCP 接进 Claude。部署在你们自己的机器上。</p>
         <div class="cta">
           <!-- DEMO_URL：本页唯一的在线演示链接。临时域名，定了正式域名要改这里、docs/index.html，以及 docs/REFUSALS.md、docs/REFUSALS.zh.md。 -->
           <a class="btn btn-primary" id="demo" href="https://35-229-236-140.sslip.io/">试用在线演示，免注册
