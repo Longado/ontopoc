@@ -362,10 +362,30 @@ class TokenTests(RestCase):
                                       ('/api/workspace/sources/refresh', {'dataset': '订单'})):
                     status, body = agent.post(path, payload, **bearer(token))
                     self.assertEqual(status, 403, (path, body))
-                    self.assertTrue(body.get('needs_person'), (path, body))
+                    if token == admin_token or path.endswith(('/pull', '/refresh')):   # a builder's token on an admin's route is refused for the role first
+                        self.assertTrue(body.get('needs_person'), (path, body))
             self.assertEqual(len(self.ask(admin, 'get', '/api/workspace/sources')[1]['sources']), 1)
             self.assertEqual(self.held(out)[2], 1)   # no version from a token
             self.assertEqual(agent.get('/api/workspace/sources', **bearer(ann_token))[0], 200)   # reading stays open
+
+
+class OldFileTests(unittest.TestCase):
+    def test_a_file_made_before_rest_sources_opens_with_its_sources_kept_and_takes_a_rest_one(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / 'workspace.sqlite'
+            conn = open_workspace(path)
+            sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'data_source'").fetchone()[0]
+            conn.executescript('PRAGMA legacy_alter_table = ON; DROP TABLE data_source;' + sql.replace(", 'rest'", '').replace(', rest_json TEXT', '') + ';')
+            conn.execute("INSERT INTO data_source(id, name, kind, host, port, database, username, secret, created_at, updated_at) VALUES (7, '旧库', 'mysql', 'db', 3306, 'd', 'u', 's', 't', 't')")
+            conn.close()
+            conn = open_workspace(path)
+            try:
+                self.assertEqual(conn.execute('SELECT id, name, kind FROM data_source').fetchall(), [(7, '旧库', 'mysql')])
+                conn.execute("INSERT INTO data_source(name, kind, host, port, database, username, secret, created_at, updated_at, rest_json) VALUES ('接口', 'rest', 'h', 443, '', '', 's', 't', 't', '{}')")
+            finally:
+                conn.close()
 
 
 if __name__ == '__main__':
