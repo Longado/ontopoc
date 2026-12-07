@@ -133,6 +133,183 @@ class Sample(SigningTestCase):
         return next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == username)
 
 
+class WorkspaceKeys(Sample):
+    def test_confirmed_text_keys_keep_their_spelling_in_counts_lists_filters_and_links(self):
+        # 1.00 and 1 are one key under the one key rule (D-4), so a type keyed on both is refused (test_one_key_resolver); 1.00 stands alone here
+        sensor_keys = ['RX-A', 'rx-a', 'R  7', 'R 7', '007', '7', '1.00']
+        sensors = [{'id': key} for key in sensor_keys]
+        readings = [{'id': f'r{i}', 'sensor': key} for i, key in enumerate([*sensor_keys, 'Rx-A', ''], 1)]
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            files = [csv_part('sensors.csv', sensors), csv_part('readings.csv', readings)]
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': files})[0], 200)
+            for name, props in [('sensors', ['id']), ('readings', ['id', 'sensor'])]:
+                status, body = ann.post('/api/workspace/types', {'english_name': name, 'name': name, 'dataset': name,
+                                                                 'key': ['id'], 'properties': [{'column': c} for c in props]})
+                self.assertEqual(status, 200, body)
+                self.confirm(bob, name)
+            relation = {'english_name': 'measures', 'name': 'measures', 'from': 'readings', 'to': 'sensors',
+                        'cardinality': 'many_to_one', 'from_column': 'sensor', 'to_column': 'id'}
+            self.assertEqual(ann.post('/api/workspace/relations', relation)[0], 200)
+            detail = bob.get('/api/workspace/relations/measures')[1]
+            status, body = bob.post('/api/workspace/queue/confirm', {'element': 'relation:measures', 'version': detail['version'],
+                                                                     'seen': detail['check']['signature']})
+            self.assertEqual(status, 200, body)
+            status, explorer = vera.post('/api/workspace/explore/table', {'query': {'type': 'sensors'}})
+            self.assertEqual((status, explorer['total']), (200, len(sensor_keys)))
+            for query in ('SELECT count(s) FROM (s:sensors)', 'SELECT LIST s FROM (s:sensors)'):
+                with self.subTest(query=query):
+                    status, body = self.query(vera, query)
+                    self.assertEqual((status, body['answer']['total']), (200, len(sensor_keys)))
+                    if 'LIST' in query:
+                        self.assertCountEqual(keys(body), sensor_keys)
+            for value in sensor_keys:
+                with self.subTest(value=value):
+                    where = " FROM (s:sensors) WHERE s.id = $key"
+                    status, body = self.query(vera, 'SELECT LIST s' + where, params={'key': value})
+                    self.assertEqual((status, keys(body)), (200, [value]))
+                    status, one = self.query(vera, 'SELECT ONE s' + where, params={'key': value})
+                    self.assertEqual((status, keys(one)), (200, [value]))
+            for q in ('SELECT ONE s', 'SELECT LIST s'):
+                with self.subTest(missing=q):
+                    self.assertEqual(self.query(vera, q + " FROM (s:sensors) WHERE s.id = 'Rx-A'")[1]['status'], 'no_data')
+            status, body = self.query(ann, 'SELECT GRAPH FROM (r:readings)-[:measures]->(s:sensors)')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            graph = body['answer']['graph']
+            nodes = {n['id']: n['key'] for n in graph['nodes']}
+            self.assertCountEqual([(nodes[e['from']], nodes[e['to']]) for e in graph['edges']],
+                                  [(r['id'], r['sensor']) for r in readings if r['sensor'] in sensor_keys])
+
+    def test_case_distinct_parts_of_composite_keys_select_their_own_rows(self):
+        rows = [{'part': 'A', 'lot': '01'}, {'part': 'a', 'lot': '01'}, {'part': 'A', 'lot': '02'}]
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': [csv_part('lots.csv', rows)]})[0], 200)
+            payload = {'english_name': 'lots', 'name': 'lots', 'dataset': 'lots', 'key': ['part', 'lot'],
+                       'properties': [{'column': 'part'}, {'column': 'lot'}]}
+            self.assertEqual(team['ann'].post('/api/workspace/types', payload)[0], 200)
+            self.confirm(team['bob'], 'lots')
+            for select in ('SELECT LIST s', 'SELECT ONE s'):
+                with self.subTest(select=select):
+                    status, body = self.query(team['vera'], select + " FROM (s:lots) WHERE s.part = 'a' AND s.lot = '01'")
+                    self.assertEqual((status, body['answer']['objects']['rows']), (200, [['a', '01']]))
+
+
+class SignedCodeQueries(Sample):
+    def test_signed_codes_belong_to_the_type_that_signed_them_on_a_shared_dataset(self):
+        rows = [{'id': 'R1', 'state': 'A'}, {'id': 'R2', 'state': 'a'}, {'id': 'R3', 'state': 'A'}]
+        model = Scripted(item({'start': 'coded', 'where': [{'field': 'state', 'not_equals': ['Ready']}], 'list': {}},
+                              [{'id': 'devices.state=Paused', 'direction': 'include', 'basis': 'Paused'}]))
+        with self.service(gateway=model) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('devices.csv', rows)]})[0], 200)
+            def define(name, labels):
+                payload = {'english_name': name, 'name': name, 'dataset': 'devices', 'key': ['id'],
+                           'properties': [{'column': 'id'}, {'column': 'state', 'enum': bool(labels)}]}
+                if labels:
+                    payload['enums'] = {'state': [{'value': code, 'label': label} for code, label in labels.items()]}
+                self.assertEqual(ann.post('/api/workspace/types', payload)[0], 200)
+                if labels:
+                    self.confirm(bob, name, 'state')
+                self.confirm(bob, name)
+
+            def select(name, condition):
+                status, body = self.query(vera, f'SELECT LIST s FROM (s:{name}) WHERE s.state ' + condition)
+                self.assertEqual(status, 200, body)
+                return [] if body['status'] == 'no_data' else keys(body)
+
+            define('plain', {})
+            all_ids = ['R1', 'R2', 'R3']
+            self.assertEqual(select('plain', "= 'a'"), all_ids)
+            define('coded', {'A': 'Ready', 'a': 'Paused'})
+            define('reversed', {'A': 'Paused', 'a': 'Ready'})
+            for name, condition, expected in [('plain', "= 'a'", all_ids), ('plain', "= 'Ready'", []),
+                                               ('coded', "= 'Ready'", ['R1', 'R3']), ('coded', "<> 'Ready'", ['R2']),
+                                               ('reversed', "= 'Ready'", ['R2']), ('reversed', "<> 'Ready'", ['R1', 'R3'])]:
+                with self.subTest(name=name, condition=condition):
+                    self.assertEqual(select(name, condition), expected)
+            status, body = vera.post('/api/workspace/ask', {'question': 'Which coded devices are Paused?'})
+            self.assertEqual((status, body['status'], keys(body)), (200, 'answered', ['R2']))
+            attributes = {t['key']: next(a for a in t['attributes'] if a['path'] == 'state')
+                          for t in model.requests[-1]['ontology']['object_types']}
+            self.assertNotIn('meanings', attributes['plain'])
+            self.assertEqual(attributes['coded']['meanings'], {'A': 'Ready', 'a': 'Paused'})
+            self.assertEqual(attributes['reversed']['meanings'], {'A': 'Paused', 'a': 'Ready'})
+
+    def test_codes_spelled_as_one_number_keep_their_own_meanings_in_counts_and_views(self):
+        """A code is its exact spelling, trimmed: 1 and 1.0 are two codes (a code column has no twin refusal, so the key form must not fold them)."""
+        rows = [{'id': f'C{i}', 'state': code} for i, code in enumerate(['1', '1', '1.0', '1.0', 'X', 'X', '01', '01'], 1)]
+        cases = [('one_meaned', [{'value': '1', 'label': 'Cancelled'}], {'Cancelled': 2}),
+                 ('both_meaned', [{'value': '1', 'label': 'Cancelled'}, {'value': '1.0', 'label': 'Active'}], {'Cancelled': 2, 'Active': 2})]
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            for name, labels, counts in cases:
+                self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part(f'{name}.csv', rows)]})[0], 200)
+                payload = {'english_name': name, 'name': name, 'dataset': name, 'key': ['id'],
+                           'properties': [{'column': 'id'}, {'column': 'state', 'enum': True}], 'enums': {'state': labels}}
+                status, body = ann.post('/api/workspace/types', payload)
+                self.assertEqual(status, 200, body)
+                self.confirm(bob, name, 'state')
+                self.confirm(bob, name)
+                for label, expected in counts.items():
+                    with self.subTest(type=name, label=label, surface='COUNT'):
+                        status, body = self.query(vera, f"SELECT count(s) FROM (s:{name}) WHERE s.state = '{label}'")
+                        self.assertEqual((status, body['status']), (200, 'answered'), body)
+                        self.assertEqual(body['answer']['total'], expected)
+                    view = {'type': name, 'name': f'{name} {label}', 'filters': [{'column': 'state', 'op': 'is', 'label': label}]}
+                    self.assertEqual(ann.post('/api/workspace/types/views', view)[0], 200)
+                    shown = next(v for v in bob.get(f'/api/workspace/types/{name}/views')[1]['views'] if v['name'] == view['name'])
+                    self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': view['name'], 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+                    with self.subTest(type=name, label=label, surface='view'):
+                        status, table = vera.post('/api/workspace/explore/table', {'query': {'type': name, 'view': view['name']}})
+                        self.assertEqual((status, table['total']), (200, expected))
+
+    def test_public_bundle_keeps_its_existing_case_insensitive_filter(self):
+        from ontology_poc_generator.ontology_questions import run_query
+        rows = [{'id': 'R1', 'state': 'A'}, {'id': 'R2', 'state': 'a'}]
+        proposal = {'object_types': [{'key': 'device', 'populated_from': [{'source': 'devices', 'identity': {'id': 'id'}}],
+                                      'attributes': [{'source': 'devices', 'path': 'state'}]}], 'relations': []}
+        bundle = {'sources': {'devices': {'records': rows}}, 'meanings': {'devices.state': {'labels': {'A': 'Ready'}}}}
+        query = {'start': 'device', 'where': [{'field': 'state', 'equals': 'Ready'}]}
+        body = run_query(proposal, bundle, query)
+        self.assertEqual((body['status'], body['answer']['total']), ('answered', 2))
+
+    def test_case_distinct_signed_codes_choose_only_the_rows_with_each_meaning(self):
+        rows = [{'id': 'R1', 'state': 'A', 'note': 'ok'}, {'id': 'R2', 'state': 'a', 'note': 'OK'},
+                {'id': 'R3', 'state': 'a', 'note': 'hold'}]
+        labels = [{'value': 'A', 'label': 'Ready'}, {'value': 'a', 'label': 'Paused'}]
+        model = Scripted(item({'start': 'sensors', 'where': [{'field': 'state', 'not_equals': ['Ready']}], 'list': {}},
+                              [{'id': 'sensors.state=Paused', 'direction': 'include', 'basis': 'Paused'}]))
+        with self.service(gateway=model) as (base, out):
+            team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('sensors.csv', rows)]})[0], 200)
+            payload = {'english_name': 'sensors', 'name': 'sensors', 'dataset': 'sensors', 'key': ['id'],
+                       'properties': [{'column': 'id'}, {'column': 'state', 'enum': True}, {'column': 'note'}], 'enums': {'state': labels}}
+            self.assertEqual(ann.post('/api/workspace/types', payload)[0], 200)
+            self.confirm(bob, 'sensors', 'state')
+            self.confirm(bob, 'sensors')
+            for condition, expected in [("s.state = 'Ready'", ['R1']), ("s.state = 'Paused'", ['R2', 'R3']),
+                                        ("s.state <> 'Ready'", ['R2', 'R3']), ("s.note = 'ok'", ['R1', 'R2'])]:
+                with self.subTest(condition=condition):
+                    status, body = self.query(vera, 'SELECT LIST s FROM (s:sensors) WHERE ' + condition)
+                    self.assertEqual((status, body['status']), (200, 'answered'))
+                    self.assertEqual(keys(body), expected)
+            with self.subTest(exclusion='an included meaning expressed by excluding its opposite'):
+                status, body = vera.post('/api/workspace/ask', {'question': 'Which sensors are Paused?'})
+                self.assertEqual((status, body['status']), (200, 'answered'), body)
+                self.assertEqual(keys(body), ['R2', 'R3'])
+            view = {'type': 'sensors', 'name': 'Usable sensors', 'filters': [{'column': 'state', 'op': 'is', 'label': 'Ready'}]}
+            self.assertEqual(ann.post('/api/workspace/types/views', view)[0], 200)
+            shown = next(v for v in bob.get('/api/workspace/types/sensors/views')[1]['views'] if v['name'] == view['name'])
+            self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': view['name'], 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+            status, table = vera.post('/api/workspace/explore/table', {'query': {'type': 'sensors', 'view': view['name']}})
+            self.assertEqual((status, table['total']), (200, 1))
+
+
 class WhichOnes(Sample):
     def test_which_urgent_orders_are_high_risk_lists_the_orders_of_the_confirmed_view(self):
         model = Scripted(item(LIST_VIEW, VIEW_USED))

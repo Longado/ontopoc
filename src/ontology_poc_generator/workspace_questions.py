@@ -21,7 +21,7 @@ from ontology_poc_generator import action_drafts, document_answers, other_names
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
-from ontology_poc_generator.named_views import name_views
+from ontology_poc_generator.named_views import name_views, query_types
 from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, relation_id
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _confirmers, _content, _visible, _waiting_line, dataset_columns, element_row, enum_id, reason_for,
@@ -436,12 +436,34 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
         relations.append({'key': k, 'from': c['from'], 'to': c['to'], 'label': c['name'], 'meaning': c.get('description') or '',
                           'source': alias[sc['types'][c[many]]['dataset']['name']], f'{one}_identity': {one_key[0]: c[f'{many}_column']}})
     sources = {source: {'records': [r for _, r in kept], 'requests': []} for source, kept in rows.items()}
-    meanings = {f'{alias[sc["types"][k]["dataset"]["name"]]}.{column}': {'labels': m['labels']} for k, cols in sc['meanings'].items() for column, m in cols.items()}
+    # 'exact_codes': a confirmed code is matched as a key is (public_ontology.workspace_key: A and a are two codes), not folded as a run's draft is.
+    # by_type: each type's own meanings, as two types reading one table may confirm different dictionaries for one column
+    by_type = {k: {f'{alias[t["dataset"]["name"]]}.{c}': {'labels': m['labels'], 'exact_codes': True}
+                   for c, m in sc['meanings'].get(k, {}).items()} for k, t in sc['types'].items()}
+    meanings = {field: m for cols in by_type.values() for field, m in cols.items()}
     fan, unmeasured = _fanned(conn, sc, alias), _unmeasured(conn, sc, alias)
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {})},
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}
+
+
+def _query_bundle(parts: dict, query) -> dict:
+    """Resolve code meanings on the object types in the query. Other datasets' definitions remain available for derived measures."""
+    bundle, ontology = parts['bundle'], parts['ontology']
+    if not isinstance(query, dict) or not isinstance(query.get('start'), str):
+        return bundle
+    start = query['start']
+    used = query_types(ontology, query)
+    sources = {t['key']: t['populated_from'][0]['source'] for t in ontology['object_types']}
+    owners = {}
+    for typ in [*(t for t in sources if t in used and t != start), start]:   # a WHERE or share always reads its start type
+        if typ in sources:
+            owners[sources[typ]] = typ
+    meanings = {f: m for f, m in bundle['meanings'].items() if f.partition('.')[0] not in owners}
+    for typ in owners.values():
+        meanings.update(bundle['meanings_by_type'][typ])
+    return {**bundle, 'meanings': meanings}
 
 
 def _unmeasured(conn, sc: dict, alias: dict) -> dict:
@@ -587,6 +609,7 @@ def _catalog_for_model(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
     hidden = {f'{alias[t["dataset"]["name"]]}.{c}' for k, t in sc['types'].items() for c in hidden_values(conn, type_id(k))}
     sent = {f: m for f, m in bundle['meanings'].items() if f not in hidden}
     catalog = _catalog(ontology, {**bundle, 'meanings': sent})
+    shared = set()   # the same source field is described differently by the types that expose it
     for entry in catalog['object_types']:
         t = sc['types'][entry['key']]
         kinds = {p['column']: p['type'] for p in t['content']['properties']}
@@ -595,6 +618,15 @@ def _catalog_for_model(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
         if other_names.heard(t['content']):
             entry['also_called'] = other_names.heard(t['content'])
         for a in entry['attributes']:
+            field = f'{alias[t["dataset"]["name"]]}.{a["path"]}'
+            if field in sent:
+                own = bundle['meanings_by_type'][entry['key']].get(field)
+                if own != sent[field]:
+                    shared.add(field)
+                if own:
+                    a['meanings'] = own['labels']
+                else:
+                    a.pop('meanings', None)
             if a['path'] in kinds:
                 a['type'] = kinds[a['path']]
             if a['path'] in called:
@@ -610,7 +642,11 @@ def _catalog_for_model(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
         if ROW_ANSWERS:   # which properties name one object, for a lookup by key (their names: never a value of theirs)
             entry['identified_by'] = list(t['content']['key'])
     told = {'views': parts['also']['views'], 'meanings': {i: n for i, n in parts['also']['meanings'].items() if any(i.startswith(f'{f}=') for f in sent)}}   # not the meanings of a column whose values are kept from the model
-    return catalog, definition_catalog(sent, parts['views'], told)
+    definitions = definition_catalog({f: m for f, m in sent.items() if f not in shared}, parts['views'], told)
+    for typ, meanings in bundle['meanings_by_type'].items():
+        scoped = {f: m for f, m in meanings.items() if f in shared}
+        definitions.extend({**d, 'type': typ} for d in definition_catalog(scoped, [], told))
+    return catalog, definitions
 
 
 def _checked_relations(conn, sc: dict, parts: dict) -> list[dict]:
@@ -755,18 +791,19 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
         return {**found, 'understood': checked['understood']} if checked['understood'] else found
 
     def worked_out(query, asked, used, told, instead, listing, page):
-        checked = definition_check(asked, query, ontology, parts['views'], bundle['meanings'], used, told, values=held, derived=parts['derived'],
-                                   picks=isinstance(query, dict) and picks_objects(query, ontology, bundle, graph), also=parts['also'])
+        scoped = _query_bundle(parts, query)
+        checked = definition_check(asked, query, ontology, parts['views'], scoped['meanings'], used, told, values=held, derived=parts['derived'],
+                                   picks=isinstance(query, dict) and picks_objects(query, ontology, scoped, graph), also=parts['also'])
         if checked['unmet']:
             return {**refusal(checked['unmet']), 'understood': checked['understood']}
         read_views = checked['apply'] if instead is None else instead   # `instead`: other views than the ones checked, for a number beside the answer
-        reading, reading_graph = bundle, graph
+        reading, reading_graph = scoped, graph
         if read_views:   # the rows the views keep, in every table they are about (a row all of them keep)
             kept = {}
             for v in read_views:
                 kept[v['source']] = set(v['positions']) if v['source'] not in kept else kept[v['source']] & set(v['positions'])
             chosen = choose_rows(ontology, bundle, kept)
-            reading = {**bundle, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
+            reading = {**scoped, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
             reading_graph = build_graph(ontology, reading)
         if instead is None:
             applied[:] = checked['apply']
@@ -1180,7 +1217,7 @@ def _query_used(parts: dict, query: dict) -> list[dict]:
     types, relations = {t['key']: t for t in ontology['object_types']}, {r['key']: r for r in ontology['relations']}
     uses = _uses(query, types, relations)
     out = []
-    for field, meaning in sorted(parts['bundle']['meanings'].items()):
+    for field, meaning in sorted(_query_bundle(parts, query)['meanings'].items()):
         for label in sorted({x for x in meaning['labels'].values() if x}):
             use = _use(uses, field, meaning['labels'], label)
             direction = {'filter': 'include', 'exclude': 'exclude', 'share': 'mention'}.get(use)
@@ -1254,7 +1291,7 @@ def _run_compiled(conn, user: dict | None, sc: dict, query: dict, asked: str = '
 def _graph_answer(parts: dict, query: dict, asked: str, used: list) -> dict:
     """SELECT GRAPH on the rows this person may read, after the same check of the definitions a number gets: the meanings its WHERE uses are confirmed
     ones (a graph applies no view: it draws the objects as they are)."""
-    ontology, bundle = parts['ontology'], parts['bundle']
+    ontology, bundle = parts['ontology'], _query_bundle(parts, query)
     as_number = {**{k: v for k, v in query.items() if k != 'graph'}, 'top': None}   # the conditions checked as those of a count, which they are
     checked = definition_check(asked, as_number, ontology, [], bundle['meanings'], used, also=parts['also'])
     if checked['unmet']:

@@ -692,6 +692,12 @@ class ObjectTypeTests(SigningTestCase):
         self.assertEqual(kept_positions(records, kinds, labels, {'filters': [{'column': 's', 'op': 'is', 'label': '开'}], 'latest': latest}), [5, 7])   # a's latest is 关: it is gone, not its earlier row
         self.assertEqual(kept_positions(records, kinds, labels, {'filters': [{'column': 's', 'op': 'is_not', 'label': '开'}], 'latest': None}), [2, 4])
 
+    def test_latest_per_key_keeps_keys_that_differ_only_in_case_apart(self):
+        """D-4: case is kept in a key, so RX-A and rx-a are two objects and each keeps its own latest row."""
+        records = [{'k': 'RX-A', 'v': '1'}, {'k': 'rx-a', 'v': '2'}, {'k': 'RX-A', 'v': '3'}, {'k': 'R 7', 'v': '1'}, {'k': 'R  7', 'v': '2'}]
+        latest = {'key': ['k'], 'order': 'v'}
+        self.assertEqual(kept_positions(records, {'k': 'text', 'v': 'integer'}, {}, {'filters': [], 'latest': latest}), [2, 3, 4, 5])
+
     def test_a_views_visibility_follows_its_type_and_the_queue_lists_it_for_the_builder_who_can_confirm(self):
         with self.service() as (base, _):
             team = self.team(base, 'ann', 'bob')

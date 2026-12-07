@@ -51,7 +51,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from ontology_poc_generator.code_meanings import codes_for_label
+from ontology_poc_generator.code_meanings import code_spelling, codes_for_label
 from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.other_names import fold
@@ -151,7 +151,7 @@ def _use(uses: list, field: str, labels: dict[str, str], label: str) -> str | No
 
 
 def column_values(bundle: dict, meanings: dict | None, ontology: dict, graph: dict | None = None) -> dict[str, set[str]]:
-    """{field: the values its column holds, as normalize_value reads them, '' for an object with none} for each column with meanings, read per object as
+    """{field: the values its column holds, as its code filters read them, '' for an object with none} for each column with meanings, read per object as
     the query reads it: what a filter that leaves codes out lets through. The query leaves out an object when any of its values is left out, so a column
     in which some object holds more than one value (two rows of one key, a column of rows of another table) is not given: an object that holds a kept
     code and a left-out one would be dropped though its meaning is kept."""
@@ -160,24 +160,27 @@ def column_values(bundle: dict, meanings: dict | None, ontology: dict, graph: di
     values, _, _ = _matcher(types, bundle, graph)
     out, mixed = {}, set()
     for key, t in types.items():
-        for field in set(_fields(t)) & set(meanings or {}):
+        own = bundle.get('meanings_by_type', {}).get(key, meanings or {})   # the meanings this type confirmed, when types share a table
+        for field in set(_fields(t)) & own.keys() & (meanings or {}).keys():
+            exact = meanings[field].get('exact_codes')   # a confirmed workspace code by its spelling, as ontology_questions._matcher reads it
             for inst in (i for i in graph['sources_of'] if i[0] == key):
-                got = {normalize_value(v) or '' for v in values(inst, field)} or {''}
+                got = {(code_spelling(v) if exact else normalize_value(v)) or '' for v in values(inst, field)} or {''}
                 if len(got) > 1:
                     mixed.add(field)
                 out.setdefault(field, set()).update(got)
     return {field: held for field, held in out.items() if field not in mixed}
 
 
-def _left_in(uses: list, field: str, labels: dict[str, str], held: set[str] | None) -> set[str] | None:
+def _left_in(uses: list, field: str, meaning: dict, held: set[str] | None) -> set[str] | None:
     """The meanings a filter that leaves codes out of this column keeps, when every value it lets through (of `held`, the column's values) is a code with
     a meaning: "not 0, 1, 2, 3" on a column holding 0 to 5 keeps 4's and 5's. None when there is no such filter, the values are not known, or it lets a
     blank or a code with no meaning through."""
     given = [v for resolved, equals, kind in uses if resolved == field and kind == 'exclude' for v in (equals if isinstance(equals, list) else [equals])]
     if not given or held is None:
         return None
-    left_out = {normalize_value(c) for v in given for c in codes_for_label({field: {'labels': labels}}, field, str(v))}
-    said = {normalize_value(c): label for c, label in labels.items() if label}
+    form = lambda c: code_spelling(c) if meaning.get('exact_codes') else normalize_value(c)   # as column_values read `held`
+    left_out = {form(c) for v in given for c in codes_for_label({field: meaning}, field, str(v))}
+    said = {form(c): label for c, label in meaning['labels'].items() if label}
     through = held - left_out
     return {said[v] for v in through} if through and through <= set(said) else None
 
@@ -359,7 +362,7 @@ def definition_check(question: str, query: dict, ontology: dict, views: list[dic
                 addressed.add(label)
     for field, meaning in sorted((meanings or {}).items()):
         column = field.partition('.')[2]
-        kept = _left_in(uses, field, meaning['labels'], (values or {}).get(field)) if field in read_fields else None
+        kept = _left_in(uses, field, meaning, (values or {}).get(field)) if field in read_fields else None
         included = {label for label in meaning['labels'].values() if label and (declared.get(meaning_id(field, label)) or (declared.get(label) if label in bare else None)) == 'include'}
         narrowed = any(resolved == field and kind in ('filter', 'share') for resolved, _, kind in uses) or any(   # an equals, a range or a share on the column,
             v['definition'].get('kind') == 'filter' and f'{v["source"]}.{v["definition"].get("column")}' == field for v in apply)   # or a view read that filters it

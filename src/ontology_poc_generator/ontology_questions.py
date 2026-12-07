@@ -9,7 +9,7 @@ import re
 from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, key_matcher, linked, normalize_proposal, normalize_value, resolve
 from ontology_poc_generator.repeated_keys import data_error_uses
 from ontology_poc_generator.agent_harness import ask_model
-from ontology_poc_generator.code_meanings import codes_for_label, exclusion_text, shown, shown_codes
+from ontology_poc_generator.code_meanings import code_spelling, codes_for_label, exclusion_text, shown, shown_codes
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.derived_measures import compute as compute_derived, formula_text, parse_derived, plain_reason, preview as derived_preview, to_number
 from ontology_poc_generator.ontology_card import evidence as card_evidence, is_period_to_date, measure_fields, refusal as card_refusal
@@ -370,11 +370,15 @@ def _matcher(types: dict, bundle: dict, graph: dict):
         return any(all(tests[k](x, b) for k, b in bound.items()) for x in read)
 
     key_value = key_matcher(bundle)
+    meanings_by_type = bundle.get('meanings_by_type', {})   # the meanings each type confirmed, when types share a table
+    meanings = bundle.get('meanings') or {}
 
     def has(inst, cond):
         if 'range' in cond:
             return in_range(inst, cond)
-        normalize = key_value if (inst[0], cond['field']) in identity else normalize_value   # a key as the graph matched it; other values as before
+        code = meanings_by_type.get(inst[0], meanings).get(cond['field'], {})
+        # a key as the graph matched it; a code this type confirmed in the workspace by its spelling; other values as before
+        normalize = key_value if (inst[0], cond['field']) in identity else code_spelling if code.get('exact_codes') else normalize_value
         return bool({normalize(c) for c in cond.get('codes', [cond['equals']])} & {normalize(v) for v in values(inst, cond['field'])})
     return values, has, unreadable
 
@@ -782,7 +786,7 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
                     for k in range(len(known), len(via)):   # every object on the way is kept, so a shorter dimension after it reads the same one
                         chains = [{**w, via[:k + 1]: n} for w in chains for n in neighbours[via[k]].get(w[via[:k]], ())]
                     steps = [(w[via], w) for w in chains]
-                out += [(chosen + [v if d.get('by') else shown(meanings, d['field'], v)], nodes) for node, nodes in steps for v in sorted(dim_values(node, d))]
+                out += [(chosen + [v if d.get('by') else shown(bundle.get('meanings_by_type', {}).get(node[0], meanings), d['field'], v)], nodes) for node, nodes in steps for v in sorted(dim_values(node, d))]
             states = out
         ends = sorted({tuple(d['via']) for d in dims if d['via']})   # the start itself never differs between chains
         return [(chosen, tuple(walked[via] for via in ends)) for chosen, walked in states]
