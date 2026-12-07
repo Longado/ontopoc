@@ -131,5 +131,24 @@ class FailureDetailsTests(unittest.TestCase):
         self.assertNotIn('finish_reason', gateway.records[0])   # a gateway that says nothing of it adds nothing to the log line
 
 
+class SettingsTests(unittest.TestCase):
+    def test_the_settings_a_call_went_out_with_are_logged_and_on_the_judgement(self):
+        said = ModelCompletion(provider='fake', model='m', content='{}', sent={'max_tokens': 16000})   # a gateway that says what it sent
+        gateway = Detailed(said)
+        judgement = ask_model(gateway, 'rule_drafter', 'v', 's', {}, max_tokens=16000, reasoning={'max_tokens': 3000})
+        self.assertEqual(gateway.limits, [{'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}])
+        self.assertEqual((judgement.settings, gateway.records[0]['settings']), ({'max_tokens': 16000}, {'max_tokens': 16000}))
+
+    def test_a_gateway_that_does_not_say_is_logged_with_what_was_asked(self):
+        exc = RecognitionError('invalid model response (finish_reason: length)')
+        gateway = Detailed(exc)
+        judgement = ask_model(gateway, 'rule_drafter', 'v', 's', {}, 60, max_tokens=16000, reasoning={'max_tokens': 3000})
+        self.assertEqual(judgement.settings, {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}})
+        self.assertEqual(gateway.records[0]['settings'], {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}})
+        quiet = Detailed(ModelCompletion(provider='fake', model='m', content='{}'))
+        ask_model(quiet, 'rule_drafter', 'v', 's', {})
+        self.assertNotIn('settings', quiet.records[0])   # nothing asked, nothing said
+
+
 if __name__ == '__main__':
     unittest.main()

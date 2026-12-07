@@ -11,6 +11,7 @@ drafter-replies-v1.json (invented: they prove the mechanics only, not how well a
 - At most 3 model calls in one action; what the model is sent holds no data row and no column marked not to be sent."""
 import importlib.util
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -309,6 +310,84 @@ class ScorerRawFailureTests(unittest.TestCase):
         self.assertEqual((cut['finish_reason'], cut['usage']), ('length', CUT['usage']))
         self.assertEqual(cut['content'], CUT['choices'][0]['message']['content'].strip())
         self.assertNotIn(KEY, json.dumps(kept.replies))
+
+# --- the thinking budget (the second real-model run: one call spent all 8192 tokens thinking) -----------------------------------------------------------
+
+THINKING_CUT = json.loads((FIXTURE / 'drafter-reply-thinking-cut.json').read_text(encoding='utf-8'))
+OPENROUTER = 'https://openrouter.ai/api/v1'
+
+
+def written(*clauses) -> dict:
+    """A whole reply, as the endpoint sends it, with the hand-written items of these clauses."""
+    return {'model': 'invented/thinking-model-1', 'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps({'items': [as_drafted(c) for c in clauses]})}}],
+            'usage': {'prompt_tokens': 2242, 'completion_tokens': 1700, 'total_tokens': 3942, 'completion_tokens_details': {'reasoning_tokens': 900}}}
+
+
+class ThinkingTests(Case):
+    def begin_openrouter(self, *bodies) -> list:
+        from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
+        from tests.test_model_gateway import FakeResponse, TextResponse
+        sent = []
+
+        def opener(request, timeout):
+            sent.append(json.loads(request.data.decode('utf-8')))
+            body = bodies[len(sent) - 1]
+            return TextResponse(body) if isinstance(body, str) else FakeResponse(body)
+
+        gateway = OpenAICompatibleGateway(api_base=OPENROUTER, api_key=KEY, model='invented/thinking-model-1', opener=opener, temperature=0)
+        with mock.patch('tests.test_rule_items.NoModel', lambda: gateway):
+            DosingCase.start(self)
+        return sent
+
+    def test_every_call_caps_the_thinking_and_the_settings_are_on_the_item_the_log_and_the_answer(self):
+        sent = self.begin_openrouter(written('R1.1'))
+        body = self.draft('R1.1')
+        settings = {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}
+        self.assertEqual((sent[0]['max_tokens'], sent[0]['reasoning']), (16000, {'max_tokens': 3000}))
+        self.assertEqual(body['settings'], settings)
+        self.assertEqual(body['drafted'][0]['drafted']['settings'], settings)
+        logged = [json.loads(line) for line in (self.out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([(r['prompt_version'], r['settings']) for r in logged], [('rule_drafter.v1', settings)])
+        self.assertEqual(logged[0]['usage']['completion_tokens_details'], {'reasoning_tokens': 900})
+
+    def test_a_reply_cut_off_while_thinking_lists_all_its_clauses_as_not_returned(self):
+        from ontology_poc_generator import rule_drafter
+        self.begin_openrouter(written('R1.1', 'R1.2'), THINKING_CUT['lead'] + json.dumps(THINKING_CUT['body']))
+        with mock.patch.object(rule_drafter, 'CLAUSES_PER_CALL', 2):
+            body = self.draft(['R1.1', 'R1.2', 'R1.3', 'R2.1'], headers=EN)
+        self.assertEqual(sorted(d['clause'] for d in body['drafted']), ['R1.1', 'R1.2'])
+        self.assertEqual((body['not_returned'], body['failed'], body['empty']), (['R1.3', 'R2.1'], [], []))
+
+
+class ScorerReportTests(unittest.TestCase):
+    def test_each_refused_item_is_listed_with_its_reason_and_what_the_model_wrote(self):
+        import tempfile
+        module = scorer()
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            report = module.score(module.Recorded(RECORDED), out)
+            markdown = (out / 'report.md').read_text(encoding='utf-8')
+        refused = [r for r in report['refused'] if r['clause'] == 'R3.2']
+        self.assertEqual(len(refused), 1, report['refused'])
+        self.assertIn('threshold written into the term name', refused[0]['reason'])
+        self.assertIn('tank_level_below_15', json.dumps(refused[0]['wrote']))   # the item as the model wrote it, beside the reason
+        self.assertIn('## Refused', markdown)
+        self.assertIn('threshold written into the term name', markdown)
+        self.assertIn('tank_level_below_15', markdown)
+        self.assertEqual(report['settings'], {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}})
+
+    def test_the_model_flag_names_another_model_through_the_same_gateway(self):
+        module = scorer()
+        used = []
+        with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': KEY}, clear=False), mock.patch.object(module, 'score', lambda gateway, out=None: used.append(gateway) or {
+                'model': gateway.model, 'prompt_version': 'v', 'calls': 0, 'totals': {k: 0 for k in ('matched', 'expected', 'extra', 'missing', 'refused', 'dropped')}}):
+            for name in ('DEEPSEEK_API_KEY', 'EIP_MODEL_API_KEY', 'EIP_MODEL_NAME', 'EIP_MODEL_API_BASE'):
+                os.environ.pop(name, None)
+            self.assertEqual(module.main(['--model', 'anthropic/claude-sonnet-5.5']), 0)
+            self.assertEqual(module.main([]), 0)
+            self.assertNotIn('EIP_MODEL_NAME', os.environ)
+        self.assertEqual([g.model for g in used], ['anthropic/claude-sonnet-5.5', 'deepseek/deepseek-v4.1-flash'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from pathlib import Path
 
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
 from ontology_poc_generator.recognition import RecognitionError
@@ -171,6 +172,55 @@ class ReplyDetailsTest(unittest.TestCase):
         completion = self.gateway({"model": "m", "choices": [{"finish_reason": "length", "message": {"content": '{"items": ['}}], "usage": USAGE}) \
             .complete_json(system_prompt="s", user_prompt="u")
         self.assertEqual((completion.content, completion.finish_reason, completion.usage), ('{"items": [', "length", USAGE))
+
+
+class TextResponse(FakeResponse):
+    """A body as the endpoint sent it, byte for byte (OpenRouter pads a slow reply with blank lines before the JSON)."""
+
+    def read(self) -> bytes:
+        return self.payload.encode("utf-8")
+
+
+THINKING_CUT = json.loads((Path(__file__).resolve().parent / "fixtures" / "dosing" / "drafter-reply-thinking-cut.json").read_text(encoding="utf-8"))
+
+
+class ReasoningTest(unittest.TestCase):
+    """The second real-model run: one call spent all 8192 of its output tokens thinking. A call may cap the thinking, in OpenRouter's documented way
+    (`reasoning: {"max_tokens": N}`); the completion and the failure say what was sent."""
+
+    def call(self, api_base: str, body, **limits):
+        sent: dict = {}
+
+        def opener(request: object, timeout: float) -> FakeResponse:
+            sent.update(json.loads(request.data.decode("utf-8")))
+            return TextResponse(body) if isinstance(body, str) else FakeResponse(body)
+
+        gateway = OpenAICompatibleGateway(api_base=api_base, api_key="secret-value", model="m", opener=opener)
+        try:
+            return gateway.complete_json(system_prompt="s", user_prompt="u", **limits), sent
+        except RecognitionError as exc:
+            return exc, sent
+
+    def test_the_thinking_cap_goes_to_openrouter_and_what_was_sent_is_said(self) -> None:
+        ok = {"model": "m", "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+        completion, sent = self.call("https://openrouter.ai/api/v1", ok, max_tokens=16000, reasoning={"max_tokens": 3000})
+        self.assertEqual((sent["max_tokens"], sent["reasoning"]), (16000, {"max_tokens": 3000}))
+        self.assertEqual(completion.sent, {"max_tokens": 16000, "reasoning": {"max_tokens": 3000}})
+
+    def test_an_endpoint_whose_thinking_control_is_not_known_gets_none_and_says_so(self) -> None:
+        ok = {"model": "m", "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+        completion, sent = self.call("https://api.deepseek.com", ok, max_tokens=16000, reasoning={"max_tokens": 3000})
+        self.assertNotIn("reasoning", sent)
+        self.assertEqual(completion.sent, {"max_tokens": 16000})
+
+    def test_a_reply_cut_off_while_thinking_says_what_was_sent_and_keeps_the_body_after_the_padding(self) -> None:
+        text = THINKING_CUT["lead"] + json.dumps(THINKING_CUT["body"])
+        exc, _ = self.call("https://openrouter.ai/api/v1", text, max_tokens=16000, reasoning={"max_tokens": 3000})
+        self.assertIsInstance(exc, RecognitionError)
+        self.assertEqual(exc.sent, {"max_tokens": 16000, "reasoning": {"max_tokens": 3000}})
+        self.assertEqual(exc.finish_reason, "length")
+        self.assertTrue(exc.raw.startswith('{"id"'), exc.raw[:40])   # the padding is not what fills the 20,000 characters kept
+        self.assertEqual(exc.usage["completion_tokens_details"], {"reasoning_tokens": 8192})
 
 
 if __name__ == "__main__":
