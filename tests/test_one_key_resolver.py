@@ -485,6 +485,8 @@ RESOLVER_SITES: dict[str, str] = {
                                     'compares; the key table builds single-key relations only',
     'object_relations.shared_pairs': 'NOT COVERED: counts the pairs of a many-to-many relation on a shared key (C2), in key_form, to refuse a walk over the cap; '
                                      'no object row is reached',
+    'object_relations._pairing': 'NOT COVERED: the object pairs a relation joins, compared between the version it was confirmed on and a new one to decide '
+                                 'whether it goes back (review of f1f0266d); in key_form, as the relation check matches; no object is shown or answered from it',
     'workspace_questions._shared_pairs': 'NOT COVERED: pairs the rows of a many-to-many relation on a shared key (C2) for a query, read as key_form reads keys '
                                          '(_canonical); the key table builds no such relation',
     'derived_properties._tables': 'surface: derived statistic walk',
@@ -527,6 +529,7 @@ SQL_SITES: dict[str, str] = {
     'object_relations._unmatched_sample': 'surface: relation check',
     'object_relations._link_both': 'NOT COVERED: a many-to-many link row found at both ends, or neither (C2), in key_form',
     'object_relations._pair_count': 'NOT COVERED: the pairs a many-to-many relation on a shared key makes (C2), in key_form',
+    'object_relations._pairing': 'NOT COVERED: the pairs a relation joins, for the recheck after a new version (review of f1f0266d), in key_form',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY key_form)',
 }
