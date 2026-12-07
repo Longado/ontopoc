@@ -1,37 +1,74 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { headLines, levelWord, mappingLines, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
+import { headLines, kindWord, levelWord, mappingLines, noteLines, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const RUN = {
-  defaults: { count: 2, of: 41 }, cases: 24, passes: 10, fails: 14, needs_look: 0,
-  defects: { count: 14, cases_with_defects: 14, of_cases: 24, by_kind: { wrong_version: 3, unreadable: 0, rests_on_default: 2 } },
-  omissions: { count: 55, of: 66 }, unsupported: { count: 4, of: 88 }, level: "confirmed",
+  defaults: { count: 2, of: 41 }, cases: 24, passes: 16, fails: 8, needs_look: 0,
+  errors: { count: 8, cases: 8, of_cases: 24, by_kind: { wrong_version: 3, unreadable: 0, negative_cannot_fail: 3, rests_on_default: 2 } },
+  notes: { count: 6, cases: 6, of_cases: 24, by_kind: { value_never_seen: 2, effect_not_asserted: 2, purpose_terms_differ: 2, contradicts_rule: 0 } },
+  omissions: { count: 38, of: 67 }, unsupported: { count: 4, of: 88 }, level: "confirmed",
 };
 
-test("the defaults head the run, and every count has its denominator", () => {
+test("the defaults head the run, then the errors and the notes apart, and every count has its denominator", () => {
   setLocale("en");
   const lines = headLines(RUN);
   assert.equal(lines[0].key, "defaults");
+  assert.deepEqual(lines.map((l) => l.key).slice(0, 4), ["defaults", "verdicts", "errors", "notes"]);
   assert.deepEqual(lines.map((l) => l.text), [
     "Defaults: 2 of 41 expected values rest on a default",
-    "10 pass, 14 fail, 0 need another look, of 24 cases",
-    "Defects: 14, in 14 of 24 cases (Wrong version 3, Rests on a default 2)",
-    "Omissions: 55 of 66 required checks that no passing case covers",
+    "16 pass, 8 fail, 0 need another look, of 24 cases",
+    "Errors: 8, in 8 of 24 cases (a case fails only on an error) (Wrong version 3, Negative cannot fail 3, Rests on a default 2)",
+    "Notes: 6, in 6 of 24 cases (shown to look at; a note never fails a case) (Value never seen 2, Effect not asserted 2, Purpose names other terms or values 2)",
+    "Omissions: 38 of 67 required checks that no case covers with a correct expectation",
     "A required check is each confirmed item's positive case, plus one negative case for each of its conditions that must be able to fail.",
+    "A limit: a latch excuses any of its causes. Which came first is the case's reading, so a cause the steps never made is a note at most (a leak, then first_fault=no_flow, passes).",
     "Values without justified support: 4 of 88",
     "Lowest level it rests on: confirmed",
   ]);
+  assert.equal(lines.find((l) => l.key === "errors").warn, true);
+  assert.equal(lines.find((l) => l.key === "notes").warn, undefined);   // a note is not a warning
   setLocale("zh");
   assert.equal(headLines(RUN)[0].text, "默认值：41 个中的 2 个预期值靠默认值");
+  assert.equal(headLines(RUN)[2].text, "错误：8 处，在 24 个用例中的 8 个里（只有错误会让用例不通过） (版本不对 3, 反例不会失败 3, 靠默认值 2)");
+  assert.equal(headLines(RUN)[3].text.startsWith("提示：6 处，在 24 个用例中的 6 个里"), true);
+  assert.equal(headLines(RUN).find((l) => l.key === "limits").text.startsWith("局限：锁存会认它列出的任何一个原因"), true);
+  setLocale("en");
+});
+
+test("an order no case can cover is said once, with why, under the omissions", () => {
+  setLocale("en");
+  const run = { ...RUN, omissions: { count: 1, of: 67, missing: [{ item: "reqrule:x-a", clause: "R5.1", check: "order", why: "no_order_grammar" }] } };
+  const line = headLines(run).find((l) => l.key === "order");
+  assert.equal(line.text, "Not coverable: the order of R5.1's results. The plain columns cannot state an order; it needs a grammar with per-output timing or sequence.");
+  assert.equal(headLines(RUN).find((l) => l.key === "order"), undefined);   // none when no item has an order
+  setLocale("zh");
+  assert.equal(headLines(run).find((l) => l.key === "order").text, "覆盖不了：R5.1 各结果的先后顺序。普通的列写不出顺序，要用能给每个输出写时间或先后的用例格式。");
+  setLocale("en");
+});
+
+test("the recall checks have their words: a positive that cannot fail, and results in order whose order is not checked", () => {
+  setLocale("en");
+  assert.equal(kindWord("positive_cannot_fail"), "Positive cannot fail");
+  assert.equal(kindWord("order_not_checked"), "Order not checked");
+  setLocale("zh");
+  assert.equal(kindWord("positive_cannot_fail"), "正例不会失败");
+  assert.equal(kindWord("order_not_checked"), "没有核对顺序");
   setLocale("en");
 });
 
 test("a verdict says why it failed, or why it needs another look and what it was found to be then", () => {
   setLocale("en");
-  const failed = { verdict: "fails", checks: [{ ok: true, kind: "wrong_version", says: "fine" }, { ok: false, kind: "rests_on_default", says: "Resting on a default: x=1 within 1 s" }] };
-  assert.deepEqual(reasonLines(failed), ["Rests on a default: Resting on a default: x=1 within 1 s"]);
+  const failed = { verdict: "fails", checks: [{ ok: true, severity: null, kind: "wrong_version", says: "fine" }, { ok: false, severity: "error", kind: "rests_on_default", says: "Resting on a default: x=1 within 1 s" },
+    { ok: true, severity: "note", kind: "purpose_terms_differ", says: "The purpose names x=0; the case uses x=1" }] };
+  assert.deepEqual(reasonLines(failed), ["Rests on a default: Resting on a default: x=1 within 1 s"]);   // the errors: why it fails
+  assert.deepEqual(noteLines(failed), ["Note, Purpose names other terms or values: The purpose names x=0; the case uses x=1"]);   // the notes, apart
+  assert.deepEqual(reasonLines({ verdict: "fails", checks: [{ ok: false, kind: "unreadable", says: "x" }] }), ["Unreadable: x"]);   // a run kept before severities: a failed check is an error
+  setLocale("zh");
+  assert.deepEqual(noteLines(failed), ["提示，目的写的项或值和用例不同：The purpose names x=0; the case uses x=1"]);
+  setLocale("en");
+  assert.deepEqual(noteLines({ verdict: "needs_look", found_then: "passes", why: [], checks: failed.checks }), []);
   assert.deepEqual(reasonLines({ verdict: "needs_look", found_then: "passes", why: ["R4.1 has changed"], checks: [] }), ["Found then: Passes", "R4.1 has changed"]);
   assert.equal(runPayload({ document: "document:x", cases: "c", records: "" }), null);
   assert.deepEqual(runPayload({ document: "document:x", cases: "c", records: "r" }), { document: "document:x", cases: "c", records: "r" });

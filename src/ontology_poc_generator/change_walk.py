@@ -348,13 +348,13 @@ def siblings(item_id: str, content: dict, kind: str, changed: list[str] | None, 
 
 
 def _targets(content: dict) -> list[tuple[str, str]]:
-    """(target, how) of what an item refers to (refers_to) or links to (the link's kind)."""
+    """(target, how) of what an item refers to (refers_to, released) or links to (the link's kind)."""
     found: list[tuple[str, str]] = []
 
     def walk(node):
         if isinstance(node, dict):
-            if node.get('form') == 'refers_to':
-                found.append((node['item'], 'refers_to'))
+            if node.get('form') in rule_items.REFERENCES:
+                found.append((node['item'], node['form']))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):

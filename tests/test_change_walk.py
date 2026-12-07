@@ -228,7 +228,7 @@ class WalkTests(ChangeWalkCase):
         self.assertEqual(sorted(c for c in CLAUSES if after[c] != before[c]), sorted(CONFIRMABLE))   # everything citing it (D24)
         walk = self.walk()
         self.assertEqual([(self.clause_of(r['id']), r['via'], self.clause_of(r['of']), r['depth']) for r in walk['referrers']],
-                         [('R9.1', 'refers_to', 'R4.1', 1), ('R9.2', 'refers_to', 'R9.1', 2)])
+                         [('R9.1', 'refers_to', 'R4.1', 1), ('R9.2', 'released', 'R9.1', 2)])
         self.assertEqual([sorted(c['clauses']) for c in walk['conflicts']['removed']], [['R11.2', 'R2.2']])   # mode 3 no longer runs into R2.2
         self.assertEqual(walk['conflicts']['added'], [])
         value = [s for s in walk['siblings'] if s['item'] == self.ids['R11.2']]

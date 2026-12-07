@@ -1,5 +1,5 @@
 {
- "about": "Rule items a person proposes for spec-v1.md, one per clause (suffix a). Invented; proves mechanics only. \"@R4.1\" stands for the id of the item on clause R4.1 (the id is made from the clause, so the test fills it in). The vocabulary is the type over vocabulary.csv; the state map is the code meanings of pump_state over pump-states.csv (state-map.json). R12.2 fits no form: it must come back as a question.",
+ "about": "Rule items a person proposes for spec-v1.md, one per clause (suffix a). Invented; proves mechanics only. \"@R4.1\" stands for the id of the item on clause R4.1 (the id is made from the clause, so the test fills it in). The vocabulary is the type over vocabulary.csv; the state map is the code meanings of pump_state over pump-states.csv (state-map.json). R12.2 fits no form: it must come back as a question. R9.2 is the release of R9.1, an event, not a standing rule: at the moment R9.1, having held, stops holding (a reference released), the valve returns to 1.",
  "items": [
   {
    "clause": "R1.1",
@@ -570,16 +570,13 @@
   {
    "clause": "R9.2",
    "quote": "When the conditions above no longer hold, the inlet valve command shall return to 1",
-   "kind": "state",
+   "kind": "event",
    "when": {
     "all": [
      {
-      "form": "not",
-      "of": {
-       "form": "refers_to",
-       "item": "@R9.1",
-       "said": "the conditions above"
-      }
+      "form": "released",
+      "item": "@R9.1",
+      "said": "the conditions above"
      }
     ]
    },

@@ -98,8 +98,27 @@ def plain(when, then=None, kind='state', **more) -> dict:
 class CatalogueTests(unittest.TestCase):
     def test_the_catalogue_is_closed_and_names_every_form(self):
         self.assertEqual(rule_items.CATALOGUE, ('value', 'value_set', 'edge', 'duration', 'scope', 'threshold', 'relation', 'derived', 'not', 'refers_to', 'timer',
-                                                'set', 'reach', 'set_when', 'first_cause', 'forbidden', 'hold_until', 'ordered'))
+                                                'released', 'set', 'reach', 'set_when', 'first_cause', 'forbidden', 'hold_until', 'ordered'))
+        self.assertEqual(len(rule_items.CATALOGUE), 19)
         self.assertEqual(rule_items.LINK_KINDS, ('verifies', 'uses'))
+
+    def test_a_reference_released_is_the_moment_another_item_stops_holding(self):
+        """"When the conditions above no longer hold": the moment the item referred to, having held, stops holding. A moment, like an edge: it makes an
+        event rule, and it is never negated nor lasts."""
+        target = 'reqrule:0123456789ab-a'
+        released = {'form': 'released', 'item': target, 'said': 'the conditions above'}
+        item = check(plain({'all': [released]}, kind='event'), targets={target})
+        self.assertEqual(item['when'], {'all': [released]})
+        self.assertEqual(rule_items.forms_used(item), ['released', 'set'])
+        self.assertEqual(rule_items.targets_of(item), [target])
+        with speaking('en'):
+            self.assertIn('the conditions above stop holding', rule_items.says(item))
+        with speaking('zh'):
+            self.assertIn('the conditions above 不再成立', rule_items.says(item))
+        refused(self, plain({'all': [released]}), 'event', targets={target})   # a moment: a state rule cannot hold on it
+        refused(self, plain({'all': [{'form': 'value', 'term': 'start_cmd', 'equals': '1'}, {'form': 'not', 'of': released}]}), targets={target})
+        refused(self, plain({'all': [{'form': 'duration', 'of': released, 'at_least': {'value': 2, 'unit': 's'}}]}), targets={target})
+        refused(self, plain({'all': [{'form': 'released', 'item': 'reqrule:0123456789ab-b'}]}, kind='event'), targets={target})   # no such item
 
     def test_a_value_set_is_one_condition(self):
         item = check(plain({'all': [{'form': 'value_set', 'term': 'dose_mode', 'one_of': ['1', '5', '6']}]}))

@@ -12,6 +12,8 @@ caller proposes items, code checks them, a second person confirms them.
 - A sentence that fits no form becomes a question: a condition or result in a form the catalogue does not hold (or a proposal that says `no_form`) is stored
   with no structure at all, only the question; it cannot be confirmed. A term one character away from another term of the vocabulary carries a question
   too, which whoever confirms the item answers (`answered`).
+- A condition may name another item: "the conditions of R4.1 hold" (refers_to), or the moment the item named, having held, stops holding (released: an
+  edge of a reference, so it makes an event rule; "when the conditions above no longer hold").
 - Typed links to other items: "verifies", and "uses" to reach a named state.
 - A sentence that can be read more than one way may be proposed as 2-4 written readings; it says nothing until a person picks one (choose), and that
   person is recorded as the picked reading's proposer, so while two-person confirmation is on they do not also confirm it (D22.5). API only.
@@ -41,10 +43,11 @@ from ontology_poc_generator.object_types import (
 from ontology_poc_generator.workspace_store import SelfConfirmation, StaleElement, current_dataset, dataset_records, element_state_writes
 
 RULE_PREFIX = 'reqrule:'
-CONDITION_FORMS = ('value', 'value_set', 'edge', 'duration', 'scope', 'threshold', 'relation', 'derived', 'not', 'refers_to', 'timer')
+CONDITION_FORMS = ('value', 'value_set', 'edge', 'duration', 'scope', 'threshold', 'relation', 'derived', 'not', 'refers_to', 'timer', 'released')
 RESULT_FORMS = ('set', 'reach', 'set_when', 'first_cause', 'forbidden', 'hold_until')
 CATALOGUE = CONDITION_FORMS + RESULT_FORMS + ('ordered',)   # 'ordered': the results follow one another in the order written
-EDGE_LIKE = ('edge', 'derived', 'timer')   # what makes a rule an event rule
+EDGE_LIKE = ('edge', 'derived', 'timer', 'released')   # what makes a rule an event rule
+REFERENCES = ('refers_to', 'released')   # the forms that name another item: its conditions hold; it held and its conditions stop holding
 LINK_KINDS = ('verifies', 'uses')
 KINDS = ('event', 'state')
 OPS = {'gt': '>', 'ge': '>=', 'lt': '<', 'le': '<='}
@@ -63,7 +66,7 @@ FIELDS = {
     'value': ({'term', 'equals'}, set()), 'value_set': ({'term', 'one_of'}, set()), 'edge': ({'term', 'to'}, {'from'}),
     'duration': ({'of'}, {'at_least', 'at_most'}), 'scope': ({'term', 'one_of'}, set()), 'threshold': ({'term', 'op', 'value'}, {'unit'}),
     'relation': ({'left', 'op', 'right'}, {'offset'}), 'derived': ({'after', 'at_least'}, set()), 'not': ({'of'}, set()), 'refers_to': ({'item'}, {'said'}),
-    'timer': ({'after', 'at_least'}, set()),
+    'timer': ({'after', 'at_least'}, set()), 'released': ({'item'}, {'said'}),
     'set': ({'term', 'to'}, {'within'}), 'reach': ({'state'}, {'within'}), 'set_when': ({'term', 'to', 'when'}, {'within'}),
     'first_cause': ({'term', 'of'}, {'until'}), 'forbidden': ({'from', 'to'}, set()), 'hold_until': ({'term', 'to', 'until'}, set()),
 }
@@ -363,7 +366,7 @@ class _Check:
             if ('at_least' in node) == ('at_most' in node):
                 _refuse(f'{where}：持续时间写 at_least 或 at_most 其中一个', f'{where}: a duration has one of at_least or at_most')
             of = node['of']
-            if not isinstance(of, dict) or of.get('form') in ('duration', 'scope', 'not', 'refers_to', *EDGE_LIKE) or 'all' in of or 'any' in of:
+            if not isinstance(of, dict) or of.get('form') in ('duration', 'scope', 'not', *REFERENCES, *EDGE_LIKE) or 'all' in of or 'any' in of:
                 _refuse(f'{where}：持续的是一个值、取值集合、阈值或量之间的关系', f'{where}: what lasts is a value, a value set, a threshold or a relation between quantities')
             bound = 'at_least' if 'at_least' in node else 'at_most'
             out.update({'of': self.condition(of, where, inner=True), bound: self.time(node[bound], where)})
@@ -385,15 +388,17 @@ class _Check:
             if not isinstance(of, dict) or of.get('form') in ('not', 'scope') or 'all' in of or 'any' in of:
                 _refuse(f'{where}：否定的是一个条件（不是组，不是否定，不是适用范围）', f'{where}: what is negated is one condition (not a group, a negation or a scope)')
             if of.get('form') in EDGE_LIKE:   # an edge is a moment, not a condition that holds: "it did not just change" is written as the value it holds
-                _refuse(f'{where}：边沿（edge、derived、timer）是一个瞬间，不能否定：请写成它保持的值',
-                        f'{where}: an edge (edge, derived, timer) is a moment and cannot be negated: write the value it holds instead')
+                _refuse(f'{where}：边沿（edge、derived、timer、released）是一个瞬间，不能否定：请写成它保持的值',
+                        f'{where}: an edge (edge, derived, timer, released) is a moment and cannot be negated: write the value it holds instead')
             out['of'] = self.condition(of, where, inner=True)
-        elif form == 'refers_to':
+        elif form in REFERENCES:   # released: the moment the item named, having held, stops holding (an edge of a reference)
             out['item'] = self.item(node['item'])
             if 'said' in node:
                 if not isinstance(node['said'], str) or not node['said'].strip() or len(node['said']) > 60:
                     _refuse(f'{where}：said 是原文怎么指的（例如“R4.1”或“上面的条件”），最多 60 个字', f'{where}: said is how the text points to it ("R4.1", "the conditions above"), at most 60 characters')
                 out['said'] = node['said']
+            if form == 'released' and not inner:
+                self.edges += 1
         else:   # the catalogue's condition forms are all above: a new one must be written here, never invented by a proposal
             raise AssertionError(form)
         return out
@@ -486,9 +491,10 @@ def validate(proposal: dict, vocabulary: dict, states: dict | None = None, targe
     if len({json.dumps(link, sort_keys=True) for link in links}) != len(links):
         _refuse('同一个链接写了两次', 'The same link is written twice')
     if kind == 'event' and not check.edges:
-        _refuse('事件规则（event）要有一个边沿（edge、derived 或 timer）条件；没有的是状态规则（state）', 'An event rule has an edge condition (edge, derived or timer); one without is a state rule')
+        _refuse('事件规则（event）要有一个边沿（edge、derived、timer 或 released）条件；没有的是状态规则（state）',
+                'An event rule has an edge condition (edge, derived, timer or released); one without is a state rule')
     if kind == 'state' and check.edges:
-        _refuse('有边沿（edge、derived 或 timer）条件的是事件规则（event），不是状态规则（state）', 'A rule with an edge condition (edge, derived or timer) is an event rule')
+        _refuse('有边沿（edge、derived、timer 或 released）条件的是事件规则（event），不是状态规则（state）', 'A rule with an edge condition (edge, derived, timer or released) is an event rule')
     questions = [{'key': f'near:{a}|{b}', 'kind': 'near_miss', 'terms': [a, b]} for a, b in near_misses(vocabulary, check.terms)]
     return {'kind': kind, 'start': start, 'when': when, 'then': {'ordered': ordered, 'results': results}, 'links': links, 'questions': questions}
 
@@ -518,7 +524,7 @@ def targets_of(item: dict) -> list[str]:
 
     def walk(node):
         if isinstance(node, dict):
-            if node.get('form') == 'refers_to':
+            if node.get('form') in REFERENCES:
                 found.append(node['item'])
             for value in node.values():
                 walk(value)
@@ -581,6 +587,10 @@ def _says_condition(c: dict, states: dict | None) -> str:
     if form == 'refers_to':
         named = c.get('said') or c['item']
         return tr(f'{named} 的条件成立', f'the conditions of {named} hold')
+    if form == 'released':
+        if c.get('said'):
+            return tr(f'{c["said"]} 不再成立', f'{c["said"]} stop holding')
+        return tr(f'{c["item"]} 成立过、其条件不再成立', f'the conditions of {c["item"]}, having held, stop holding')
     raise AssertionError(form)
 
 
