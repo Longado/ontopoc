@@ -31,7 +31,7 @@ import re
 from contextlib import nullcontext
 
 from ontology_poc_generator import case_check, change_walk, document_answers, rule_items
-from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, text_depth
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
 from ontology_poc_generator.model_gateway import reasoning_for
@@ -531,20 +531,27 @@ def limits_for(gateway) -> dict:
     return {**OUTPUT_LIMITS.get(provider, DEFAULT_LIMITS), **({'reasoning': reasoning} if reasoning else {})}
 
 
+class TooDeep(ValueError):
+    """A cut reply nested past agent_harness.MAX_JSON_DEPTH: nothing of it is read, not even the cases before the deep one."""
+
+
 def _cut(text: str | None) -> dict | None:
     """What a reply cut off at the output limit did write: {'covering': its covering when complete, 'cases': the complete cases before the cut, in order}.
-    None when the reply did not even open its list of cases."""
+    None when the reply did not even open its list of cases. Raises TooDeep when its brackets nest past agent_harness.MAX_JSON_DEPTH (counted on the text:
+    a case cut off mid-way cannot be parsed to measure), or a case does, or the parser recurses too deep."""
     opened = _OPEN['cases'].match(text or '')
     if not opened:
         return None
+    if text_depth(text) > MAX_JSON_DEPTH:
+        raise TooDeep('model reply nests too deep')
     decoder, out = json.JSONDecoder(), {'cases': []}
     head = _OPEN['covering'].match(text)
     if head and head.end() < opened.start():
         try:
-            covering = decoder.raw_decode(text, head.end())[0]
-            if _depth(covering) <= MAX_JSON_DEPTH:
-                out['covering'] = covering
-        except (ValueError, RecursionError):
+            out['covering'] = decoder.raw_decode(text, head.end())[0]
+        except RecursionError:
+            raise TooDeep('model reply nests too deep') from None
+        except ValueError:
             pass
     at = opened.end()
     while True:
@@ -552,10 +559,15 @@ def _cut(text: str | None) -> dict | None:
             at += 1
         try:
             one, at = decoder.raw_decode(text, at)
-            if _depth(one) > MAX_JSON_DEPTH:
-                return out
+        except RecursionError:
+            raise TooDeep('model reply nests too deep') from None
+        except ValueError:
+            return out
+        if _depth(one) + 2 > MAX_JSON_DEPTH:   # the case sits two levels down: {"cases": [case]}
+            raise TooDeep('model reply nests too deep')
+        try:
             json.dumps(one, ensure_ascii=False).encode('utf-8')   # a lone surrogate: the cut is taken before this case
-        except (ValueError, RecursionError):
+        except ValueError:
             return out
         out['cases'].append(one)
 
@@ -812,8 +824,14 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
-        cut = _cut(judgement.content) if judgement.failure == 'not_json' and judgement.finish_reason == 'length' else None
-        if judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
+        try:
+            cut, deep = _cut(judgement.content) if judgement.failure == 'not_json' and judgement.finish_reason == 'length' else None, False
+        except TooDeep:
+            cut, deep = None, True
+        if deep:
+            failed.append({'clauses': batch, 'reason': _both(lambda: tr('模型的回复嵌套太深，读不了：这几个条款什么都没留下',
+                                                                        "The model's reply nests too deep to read: nothing of it was kept for these clauses"))})
+        elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
             replies.append((sent, {'cases': []}, judgement.model))
             not_returned += batch
         elif cut is not None:
