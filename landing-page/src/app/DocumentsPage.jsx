@@ -1,9 +1,10 @@
 import React, { useState } from "react";
-import { confirmDocument, fileToBase64, getDocument, getDocuments, removeDocument, sendBackDocument, uploadDocument } from "./api.js";
+import { confirmDocument, fileToBase64, getDocument, getDocuments, getRuleItems, removeDocument, sendBackDocument, uploadDocument } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { DOC_ACCEPT, docFileProblem, documentLine, limitsText, removedLine } from "./documentModel.js";
 import { useT } from "./i18n/index.js";
+import { DOCUMENT_TABS, ruleItemLine } from "./ruleItemModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -163,6 +164,7 @@ export function DocumentPage({ route }) {
   const d = state.data;
   const mayBuild = canBuild(useAuth().user);
   const line = d ? documentLine(d, { mayBuild }) : null;
+  const [tab, setTab] = useState("passages");
   return (
     <main className="page">
       <PageHeader crumbs={[{ label: t("nav.group.data") }, { label: t("documents.title"), href: "#/documents" }, { label: d?.name ?? "" }]} title={d?.name ?? t("documents.title")}
@@ -176,14 +178,46 @@ export function DocumentPage({ route }) {
       {line?.maySendBack && <ReasonAct doc={d} act="sendBack" onDone={reload} />}
       {line?.mayRemove && <ReasonAct doc={d} act="remove" onDone={(gone) => { if (gone) window.location.hash = "#/documents"; else reload(); }} />}
       {d && (
+        <div className="panel-tabs" role="tablist" aria-label={t("documents.tabs.aria")}>
+          {DOCUMENT_TABS.map((k) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{t(`documents.tab.${k}`)}</button>)}
+        </div>
+      )}
+      {d && tab === "passages" && (
         <>
-          <h2 className="section">{t("documents.passages.title")}</h2>
           <p className="muted small">{t("documents.passages.hint")}</p>
           <ol className="doc-passages">
             {d.passages.map((p) => <li key={p.id} id={p.id}><span className="muted small">{p.where}</span><p>{p.text}</p></li>)}
           </ol>
         </>
       )}
+      {d && tab === "rules" && <RuleItems document={d.id} />}
     </main>
+  );
+}
+
+/** The rule items citing this document, as the service lists them (rule_items.py): clause, what each says, its forms and state, and its open questions. */
+function RuleItems({ document }) {
+  const t = useT();
+  const [state] = useLoad(() => getRuleItems(document), [document]);
+  if (state.status === "error") return <p className="error">{state.error}</p>;
+  if (!state.data) return <p className="muted">{t("documents.rules.loading")}</p>;
+  const items = state.data.items.map(ruleItemLine);
+  return (
+    <>
+      <p className="muted small">{t("documents.rules.hint")}</p>
+      {!items.length && <p className="muted">{t("documents.rules.empty")}</p>}
+      <ol className="doc-passages">
+        {items.map((r) => (
+          <li key={r.id}>
+            <span className="muted small">{r.clause} · {r.forms}</span> <StatusChip state={r.state} />
+            <p>{r.says}</p>
+            <p className="muted small">“{r.quote}”</p>
+            {r.reason && <p className="warn small">{r.reason}</p>}
+            {r.held && <p className="warn small">{t("documents.rules.held", { held: r.held })}</p>}
+            {r.questions.length > 0 && <><p className="small">{t("documents.rules.questions")}</p><ul>{r.questions.map((q) => <li key={q} className="small">{q}</li>)}</ul></>}
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }

@@ -23,7 +23,7 @@ except ImportError:   # before 3.11
 COVERED = ('/api/workspace/types/confirm', '/api/workspace/types/views/confirm', '/api/workspace/types/derived/confirm', '/api/workspace/relations/confirm',
            '/api/workspace/pipelines/confirm', '/api/workspace/actions/confirm', '/api/workspace/actions/decide', '/api/workspace/queue/confirm',
            '/api/workspace/queue/confirm-group', '/api/workspace/checked', '/api/workspace/needed/confirm', '/api/workspace/documents/confirm',
-           '/api/workspace/documents/remove', '/api/workspace/types/conflict-note/confirm')
+           '/api/workspace/documents/remove', '/api/workspace/types/conflict-note/confirm', '/api/workspace/rule-items/confirm')
 # A person-only act that vouches for nothing: removing a document deletes passages that cannot come back (the Leader's ruling, 2026-11-26, doc-answers round 2;
 # sending a document back takes trust away and stays open to a token, as other send-backs). It reaches no confirmation writer, so the test that ties the list to
 # the writers leaves it out.
