@@ -20,10 +20,9 @@ from __future__ import annotations
 import difflib
 import re
 
-try:   # the parser and compiler of the re module: what a pattern of regexp_extract is checked with before it may be saved
-    from re import _compiler as _sre_compile, _parser as _sre_parse
+try:   # the parser of the re module: what a pattern of regexp_extract is checked with before it may be saved
+    from re import _parser as _sre_parse
 except ImportError:   # pragma: no cover - before Python 3.11
-    import sre_compile as _sre_compile
     import sre_parse as _sre_parse
 
 from ontology_poc_generator.lang import tr
@@ -80,7 +79,7 @@ _FUNCTION_DOCS = [
     (('数学', 'Math'), 'power', ('power(数值, 2)', 'power(number, 2)'), ('乘方；没有实数结果的行（负数开方）会数出来', 'Raise to a power; a row with no real result (a root of a negative number) is counted')),
     (('文本', 'Text'), 'trim', ('trim(文本)', 'trim(text)'), ('去掉两头的空格', 'Remove the spaces at both ends')),
     (('文本', 'Text'), 'lpad', ("lpad(文本, 6, '0')", "lpad(text, 6, '0')"), ('在左边补到几个字；更长的原样保留、不截短，并数出来', 'Pad on the left to a length; a longer text is kept whole, not cut, and counted')),
-    (('文本', 'Text'), 'regexp_extract', ("regexp_extract(文本, '[0-9]+')", "regexp_extract(text, '[0-9]+')"), ('取第一处匹配（或第几个括号）；没有匹配的行会数出来。规则写成固定文字，最多一处不限次数的重复', 'The first match (or a group of it); rows with no match are counted. The pattern is written as fixed text, with at most one open-ended repeat')),
+    (('文本', 'Text'), 'regexp_extract', ("regexp_extract(文本, '[0-9]+')", "regexp_extract(text, '[0-9]+')"), ('取第一处匹配（或第几个括号）；没有匹配的行会数出来。规则写成固定文字；在数据上太慢的规则会让这一步停下', 'The first match (or a group of it); rows with no match are counted. The pattern is written as fixed text; one too slow on the data stops the step')),
     (('文本', 'Text'), 'split_index', ("split_index(文本, '-', 2)", "split_index(text, '-', 2)"), ('按原样的分隔符拆开取第几段，从 1 数起；段数不够的行会数出来', 'Split on a separator taken literally and take part n, counting from 1; rows with fewer parts are counted')),
     (('日期', 'Date'), 'dayofweek', ('dayofweek(日期)', 'dayofweek(date)'), ('星期几：周一是 1，周日是 7', 'The day of the week: Monday is 1, Sunday is 7')),
     (('日期', 'Date'), 'quarter', ('quarter(日期)', 'quarter(date)'), ('季度，1 到 4', 'The quarter, 1 to 4')),
@@ -277,7 +276,8 @@ class _Compiler:
         self.columns = {c['name']: c['type'] for c in columns}
         self.errors: list[dict] = []
         self.fields: list[str] = []
-        self.longer: list[tuple[str, list]] = []   # for each lpad: SQL true where the text is already longer than the width (kept whole, and counted)
+        self.longer: list[tuple[str, list]] = []
+        self.patterns: list[tuple[str, list, str, int]] = []   # each regexp_extract: (SQL of its text, its parameters, pattern, group), for pipeline_funcs.prepare_patterns   # for each lpad: SQL true where the text is already longer than the width (kept whole, and counted)
 
     def error(self, message: str, pos: int):
         self.errors.append({'message': message, 'pos': pos})
@@ -564,6 +564,7 @@ class _Compiler:
             if args[2][0] != 'num' or not float(args[2][1]).is_integer() or not 0 <= args[2][1] <= groups:
                 return self.error(tr(f'regexp_extract 的第 3 个参数要写 0 到 {groups} 的整数（规则里有 {groups} 个括号）', f'Argument 3 of regexp_extract must be a whole number from 0 to {groups} (the pattern has {groups} groups)'), args[2][-1])
             group = int(args[2][1])
+        self.patterns.append((s, p, pattern, group))
         return 'text', f'pl_regexp({s}, ?, ?)', p + [pattern, group]
 
     def f_split_index(self, args, pos):
@@ -602,89 +603,24 @@ class _Compiler:
 
 MAX_PATTERN = 200
 MAX_BOUNDED = 100   # the most times a bounded repeat ({m,n}) of a pattern may repeat
-MAX_PAIR_SPREAD = 1000   # the one pair of repeats that may trade characters, with something after it: both bounded, their ranges multiplying to at most this
 REPEATS = ('MAX_REPEAT', 'MIN_REPEAT', 'POSSESSIVE_REPEAT')
-# the characters two parts of a pattern are compared on: Latin, the common punctuation and spaces, and samples of CJK, full-width and other digits and letters
-_UNIVERSE = ''.join(map(chr, range(0x250))) + '\u00a0\u2007\u2028\u3000中文字、，。：０１９Ａｚ٣९€₂'
-
-
-def _chars(items, state) -> frozenset:
-    """The characters of _UNIVERSE that the single-character parts of `items` (a pattern's parse, or a part of it) can match: what a repeat of them can eat."""
-    found = set()
-    for op, value in items:
-        name = str(op)
-        if name in REPEATS:
-            found |= _chars(value[2], state)
-        elif name in ('SUBPATTERN', 'ATOMIC_GROUP'):
-            found |= _chars(value[-1], state)
-        elif name == 'BRANCH':
-            for alternative in value[1]:
-                found |= _chars(alternative, state)
-        elif name != 'AT':
-            alone = _sre_parse.State()   # the part on its own, without the pattern's groups (findall would answer with them)
-            alone.flags = state.flags
-            found |= set(_sre_compile.compile(_sre_parse.SubPattern(alone, [(op, value)]), state.flags).findall(_UNIVERSE))
-    return frozenset(found)
-
-
-def _has_repeat(items) -> bool:
-    return any(str(op) in REPEATS or (str(op) in ('SUBPATTERN', 'ATOMIC_GROUP') and _has_repeat(v[-1])) or (str(op) == 'BRANCH' and any(_has_repeat(a) for a in v[1]))
-               for op, v in items)
-
-
-def _sequence(items, state, out: list, pairs: list) -> list:
-    """The parts of a pattern in order, groups opened up: ('rep', characters, least, most) for a repeat (and for a | whose alternatives repeat), ('char', characters)
-    for one required character, ('other',) for a | of fixed parts and ('at',) for an anchor. Each alternative of a | is a sequence of its own, whose pairs go to `pairs`."""
-    for op, value in items:
-        name = str(op)
-        if name in REPEATS:
-            out.append(('rep', _chars(value[2], state), value[0], value[1]))
-        elif name in ('SUBPATTERN', 'ATOMIC_GROUP'):
-            _sequence(value[-1], state, out, pairs)
-        elif name == 'AT':
-            out.append(('at',))
-        elif name == 'BRANCH':
-            for alternative in value[1]:
-                pairs += _overlaps(_sequence(alternative, state, [], pairs))
-            out.append(('rep', _chars([(op, value)], state), 0, _sre_parse.MAXREPEAT) if _has_repeat([(op, value)]) else ('other',))
-        else:
-            out.append(('char', _chars([(op, value)], state)))
-    return out
-
-
-def _overlaps(seq: list) -> list:
-    """The pairs of repeats that can trade characters: a repeat and a later one that can match a character of it, with no required character between them that the
-    first cannot match (a required character, or a repeat of at least one, whose characters it cannot eat, stops the search: backtracking cannot cross it)."""
-    found = []
-    for i, first in enumerate(seq):
-        if first[0] != 'rep':
-            continue
-        for later in seq[i + 1:]:
-            if later[0] == 'rep':
-                if later[1] & first[1]:
-                    found.append((first, later, later is seq[-1]))
-                elif later[2] >= 1:
-                    break
-            elif later[0] == 'char' and not (later[1] & first[1]):
-                break
-    return found
 
 
 def check_pattern(pattern: str) -> int:
-    """The number of groups of a pattern regexp_extract may run, or ValueError saying why it may not. A person's pattern runs on every row, Python's engine
-    backtracks and cannot be interrupted once it has started on a cell, and no engine with a time limit is installed, so only patterns whose work stays small are
-    taken: at most MAX_PATTERN characters; no repeat inside a repeat, no | inside a repeat, no back-reference, look-ahead, look-behind or conditional group; a bounded
-    repeat of at most MAX_BOUNDED; and repeats that cannot trade characters. Two repeats trade characters when the later one can match a character of the earlier one
-    and no required character that the earlier cannot match stands between them (`.*.*x`, `a{0,99}a+`; `[A-Z]+-[0-9]+` and `\s*(\w+)\s*` do not). One such pair is
-    allowed when both of its repeats are bounded with ranges multiplying to at most MAX_PAIR_SPREAD, or when the later one ends the pattern (nothing after it can fail, so the first split tried is kept); a second pair,
-    or an open-ended pair with something after it, is refused. The text it reads is at most pipeline_funcs.MAX_REGEX_TEXT characters (a longer cell has no result and
-    is counted). The tests run every pattern they accept on hostile 1000-character cells, each under 50 ms."""
+    r"""The number of groups of a pattern regexp_extract may run, or ValueError saying why it may not: a quick first refusal when the expression is saved. It refuses
+    a pattern longer than MAX_PATTERN, a repeat inside a repeat (`(a+)+`), `|` inside a repeat (`(a|ab)*`), a back-reference, look-ahead, look-behind or conditional
+    group, an inline flag (`(?i)`, `(?i:a)`) and a bounded repeat past MAX_BOUNDED. It does not promise a pattern is fast: `.*.*x` and `\w+\w+!` pass it and can be slow
+    on some cells. What bounds the time is pipeline_regex: the pattern runs in a worker process that is killed past the step's budget, and the step fails. The text it
+    reads is at most pipeline_funcs.MAX_REGEX_TEXT characters (a longer cell has no result and is counted)."""
     if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN:
         raise ValueError(tr(f'规则要写 1 到 {MAX_PATTERN} 个字', f'the pattern must be 1 to {MAX_PATTERN} characters'))
     try:
         parsed = _sre_parse.parse(pattern)
     except re.error as exc:
         raise ValueError(tr(f'不是有效的规则（{exc}）', f'it is not a valid pattern ({exc})')) from None
+    flags = tr('不支持写在规则里的标记（例如 (?i)、(?i:a)）', 'inline flags (like (?i) or (?i:a)) are not supported')
+    if parsed.state.flags & ~(re.UNICODE | _sre_parse.SRE_FLAG_UNICODE):
+        raise ValueError(flags)
 
     def walk(items, inside_repeat: bool):
         for op, value in items:
@@ -703,19 +639,13 @@ def check_pattern(pattern: str) -> int:
                     raise ValueError(tr('重复里面不能有 |（例如 (a|ab)*）', 'a repeat cannot hold | (like (a|ab)*)'))
                 for branch in value[1]:
                     walk(branch, inside_repeat)
-            elif name in ('SUBPATTERN', 'ATOMIC_GROUP'):
+            elif name == 'SUBPATTERN':
+                if value[1] or value[2]:
+                    raise ValueError(flags)
+                walk(value[-1], inside_repeat)
+            elif name == 'ATOMIC_GROUP':
                 walk(value[-1], inside_repeat)
     walk(parsed, False)
-    pairs = []
-    pairs += _overlaps(_sequence(parsed, parsed.state, [], pairs))
-    trade = tr('两处重复能匹配同样的字，中间又没有一个前一处匹配不了的必有字（例如 .*.*x、a{0,99}a+）', 'two repeats can match the same characters with no required character between them that the first cannot match (like .*.*x or a{0,99}a+)')
-    if len(pairs) > 1:
-        raise ValueError(tr(f'{trade}的地方有 {len(pairs)} 处，最多一处：在它们中间放一个分隔的字，或把重复的字换成不重叠的（例如 [^-]+-[0-9]+）',
-                            f'{trade} in {len(pairs)} places, and at most one is allowed: put a separating character between them, or make the repeated characters disjoint (like [^-]+-[0-9]+)'))
-    for first, later, at_end in pairs:
-        if not at_end and (_sre_parse.MAXREPEAT in (first[3], later[3]) or (first[3] - first[2] + 1) * (later[3] - later[2] + 1) > MAX_PAIR_SPREAD):
-            raise ValueError(tr(f'{trade}，而且后面还有内容：两处都写成有次数的，次数范围相乘不超过 {MAX_PAIR_SPREAD}（例如 {{1,20}} 和 {{1,30}}），或在中间放一个分隔的字',
-                                f'{trade}, and something follows them: make both bounded, their ranges multiplying to at most {MAX_PAIR_SPREAD} (like {{1,20}} and {{1,30}}), or put a separating character between them'))
     return parsed.state.groups - 1
 
 
@@ -739,7 +669,8 @@ def compile_expression(text: str, columns: list[dict], expect: str | None = None
         compiler.error(tr(f'表达式算出来是{TYPE_WORD[kind]}，列要的是{TYPE_WORD.get(expect, expect)}', f'The expression produces {TYPE_WORD[kind]}, but the column needs {TYPE_WORD.get(expect, expect)}'), 0)
     ok = not compiler.errors
     return {'ok': ok, 'errors': compiler.errors, 'type': kind if ok else None, 'sql': sql if ok else None, 'params': params if ok else [],
-            'fields': compiler.fields, 'truncates': ok and truncates, **({'longer': compiler.longer} if ok and compiler.longer else {})}
+            'fields': compiler.fields, 'truncates': ok and truncates, **({'longer': compiler.longer} if ok and compiler.longer else {}),
+            **({'patterns': compiler.patterns} if ok and compiler.patterns else {})}
 
 
 def _truncates(tree) -> bool:

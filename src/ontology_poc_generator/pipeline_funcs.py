@@ -10,6 +10,7 @@ import json
 import math
 import re
 
+from ontology_poc_generator import pipeline_regex
 from ontology_poc_generator.lang import tr
 
 _DECIMAL = re.compile(r'[+-]?(\d+(\.\d*)?|\.\d+)')
@@ -298,7 +299,7 @@ def _regex(pattern: str) -> re.Pattern:
 
 def regexp_extract(value, pattern, group=0):
     """The first match of a pattern (checked by pipeline_expr.check_pattern before it may be saved) or one of its groups; None when nothing matches, the group took no part,
-    or the text is longer than MAX_REGEX_TEXT."""
+    or the text is longer than MAX_REGEX_TEXT. Runs in this process: what a pipeline runs is regexp_in_worker."""
     if value is None or pattern is None:
         return None
     text = number_text(value) if isinstance(value, (int, float)) else str(value)
@@ -306,6 +307,48 @@ def regexp_extract(value, pattern, group=0):
         return None
     found = _regex(str(pattern)).search(text)
     return None if found is None else found.group(int(group or 0))
+
+
+def _regex_text(value) -> str | None:
+    if value is None:
+        return None
+    text = number_text(value) if isinstance(value, (int, float)) else str(value)
+    return None if len(text) > MAX_REGEX_TEXT else text
+
+
+def regexp_in_worker(value, pattern, group=0):
+    """pl_regexp: regexp_extract with the pattern run in the worker of pipeline_regex, never in this process. The cells a step gives it were matched there in one batch
+    (prepare_patterns); a cell that was not (a nested call, a formula of the ontology) is sent on its own, under the same budget. Outside a run it opens a scope of its
+    own for the one cell."""
+    text = _regex_text(value)
+    if text is None or pattern is None:
+        return None
+    key = (str(pattern), int(group or 0), text)
+    scope, opened = pipeline_regex.open_scope()
+    try:
+        if key not in scope.cache:
+            scope.run([(key[0], key[1], [text])])
+        return scope.cache[key]
+    finally:
+        pipeline_regex.close_scope(scope, opened)
+
+
+def prepare_patterns(conn, source: str, calls: list, params=()) -> None:
+    """Match, in one batch in the worker, every cell `source` (a table, with what follows FROM: `t ORDER BY rowid LIMIT 100`) gives each regexp_extract of an expression
+    (`patterns` in the result of pipeline_expr.compile_expression: (SQL of the text, its parameters, pattern, group)), so the SQL that follows only reads the results.
+    PatternTooSlow past the budget left in the step, with the row of the cell."""
+    scope = pipeline_regex.current()
+    if scope is None or not calls:
+        return
+    for text_sql, text_params, pattern, group in calls:   # in order: a regexp_extract inside another one is matched before it
+        texts, rows, seen = [], [], set()
+        for rowid, value in conn.execute(f'SELECT rowid, {text_sql} FROM {source}', [*text_params, *params]):
+            text = _regex_text(value)
+            if text is not None and text not in seen and (pattern, group, text) not in scope.cache:
+                seen.add(text)
+                texts.append(text)
+                rows.append(rowid)
+        scope.run([(pattern, group, texts)], rows)
 
 
 def split_index(value, separator, index):
@@ -488,7 +531,7 @@ def register(conn) -> None:
                            ('pl_upper', 1, lambda v: None if v is None else str(v).upper()), ('pl_lower', 1, lambda v: None if v is None else str(v).lower()),
                            ('pl_replace', 3, _replace), ('pl_part', 3, extract_part), ('pl_split', 4, _split_json),
                            ('pl_ceil', 1, ceil_of), ('pl_floor', 1, floor_of), ('pl_mod', 2, mod_of), ('pl_power', 2, power_of), ('pl_lpad', 3, lpad),
-                           ('pl_regexp', 3, regexp_extract), ('pl_split_index', 3, split_index), ('pl_date_format', 2, date_format),
+                           ('pl_regexp', 3, regexp_in_worker), ('pl_split_index', 3, split_index), ('pl_date_format', 2, date_format),
                            ('pl_cols', 4, split_columns), ('pl_cols_n', 3, column_count), ('pl_json_get', 2, json_get), ('pl_json_state', 2, json_state),
                            ('pl_json_items', 2, json_items), ('pl_json_kind', 2, json_kind)):
         conn.create_function(name, args, fn, deterministic=True)

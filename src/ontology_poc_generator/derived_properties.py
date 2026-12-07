@@ -46,7 +46,8 @@ from ontology_poc_generator.object_types import (
     dataset_columns, element_row, enum_id, log_entries, refuse_if_limited, type_id, whole_type_row, write_confirmation, write_elements)
 from ontology_poc_generator.object_views import _by_code, _choices, meaning_labels, new_value_words
 from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, FUNCTION_DOCS, MAX_LENGTH, WordMap, compile_expression, error_condition
-from ontology_poc_generator.pipeline_funcs import register
+from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
+from ontology_poc_generator.pipeline_regex import pattern_scope
 from ontology_poc_generator.pipelines import PipelineRunError, deadline
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, NUMBER_TYPES, _aggregate_sql, _q, aggregation_options
 from ontology_poc_generator.row_rules import positions, restriction, types_on_dataset_of
@@ -307,7 +308,9 @@ def _evaluate_function(conn, content: dict, chain: dict, tables: dict) -> dict:
     table, ident = tables[owner]
     result = chain['compiled']
     failing, failing_params = error_condition(result['sql'], result['params'], result['fields'])
-    rows = conn.execute(f'SELECT {ident}, ({result["sql"]}), ({failing}) FROM {table} ORDER BY {ident}', [*result['params'], *failing_params]).fetchall()
+    with pattern_scope():   # regexp_extract runs in a worker, under the preview budget
+        prepare_patterns(conn, table, result.get('patterns'))
+        rows = conn.execute(f'SELECT {ident}, ({result["sql"]}), ({failing}) FROM {table} ORDER BY {ident}', [*result['params'], *failing_params]).fetchall()
     values = {i: _plain(v, chain['output_type']) if not bad else None for i, v, bad in rows}
     failed = sum(1 for _, _, bad in rows if bad)
     return {'values': values, 'objects': len(rows), 'failed': failed, 'no_value': {'empty_input': sum(1 for i, v, bad in rows if v is None and not bad)}, 'rows_used': None}
@@ -325,8 +328,9 @@ def row_values(conn, content: dict, rows: list[int]) -> dict[int, str | None]:
     result = chain['compiled']
     failing, failing_params = error_condition(result['sql'], result['params'], result['fields'])
     table = _q(chain['types'][chain['owner']]['dataset']['table_name'])
-    found = conn.execute(f'SELECT rowid, ({result["sql"]}), ({failing}) FROM {table} WHERE rowid IN ({",".join("?" * len(rows))}) ORDER BY rowid',
-                         [*result['params'], *failing_params, *rows]).fetchall()
+    with pattern_scope():
+        found = conn.execute(f'SELECT rowid, ({result["sql"]}), ({failing}) FROM {table} WHERE rowid IN ({",".join("?" * len(rows))}) ORDER BY rowid',
+                             [*result['params'], *failing_params, *rows]).fetchall()
     return {i: text_of(_plain(v, chain['output_type']) if not bad else None, chain['output_type']) for i, v, bad in found}
 
 
@@ -494,8 +498,9 @@ def _sample(conn, content: dict, chain: dict, tables: dict) -> dict | None:
     table, ident = tables[owner]
     result = chain['compiled']
     filled = ' AND '.join(f"{_q(i['column'])} IS NOT NULL AND {_q(i['column'])} <> ''" for i in content['inputs']) or '1 = 1'
-    row = conn.execute(f'SELECT {ident}, ({result["sql"]}), {", ".join(_q(i["column"]) for i in content["inputs"])} FROM {table} WHERE {filled} ORDER BY {ident} LIMIT 1', result['params']).fetchone() \
-        if content['inputs'] else None
+    with pattern_scope():
+        row = conn.execute(f'SELECT {ident}, ({result["sql"]}), {", ".join(_q(i["column"]) for i in content["inputs"])} FROM {table} WHERE {filled} ORDER BY {ident} LIMIT 1', result['params']).fetchone() \
+            if content['inputs'] else None
     if row is None:
         return None
     return {'label': tr('样本', 'Sample'), 'inputs': [{'column': i['column'], 'value': v} for i, v in zip(content['inputs'], row[2:])], 'result': text_of(_plain(row[1], chain['output_type']), chain['output_type'])}

@@ -32,8 +32,9 @@ import re
 import sqlite3
 import time
 
-from ontology_poc_generator.pipeline_funcs import register
+from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
 from ontology_poc_generator.pipeline_llm import check_llm_step, llm_sql
+from ontology_poc_generator.pipeline_regex import PatternTooSlow, close_scope, open_scope
 from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.pipeline_expr import WordMap
@@ -235,7 +236,7 @@ def _transform(step: dict, sid: str, src: str, columns: list[dict], ctx: dict, i
         stage = compile_op(op, src, columns, ctx, tr(f'{label}（{op.get("op") if isinstance(op, dict) else op}）', f'{label} ({op.get("op") if isinstance(op, dict) else op})'), place=f'{sid}_{j + 1}')
         table = f'pl_{index}_{j}'
         stages.append({'op': op['op'], 'table': table, 'sql': f'CREATE TEMP TABLE {table} AS {stage["select"]}', 'params': stage['params'], 'measure': stage['measure'],
-                       'resolve': stage.get('resolve'), 'before': stage.get('before')})
+                       'resolve': stage.get('resolve'), 'before': stage.get('before'), 'patterns': stage.get('patterns')})
         src, columns = table, stage['columns']
     return src, columns, stages
 
@@ -777,11 +778,15 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
     feeds = needed_steps(spec, [s['id'] for s in spec['steps'] if s['type'] == 'output'])
     register(conn)
     nodes, made, facts, marks = [], [], _facts(), {}
+    patterns, opened = open_scope(ctx.get('pattern_budget'))   # the worker regexp_extract runs in: started at the first pattern, stopped when the run ends
+    running = None
     try:
         for index, (step, compiled) in enumerate(zip(spec['steps'], steps)):
             if upto is not None and step['id'] not in upto:
                 nodes.append({'id': step['id'], 'type': step['type'], 'skipped': True, 'orphan': step['id'] not in feeds})
                 continue
+            running = step['id']
+            patterns.begin_step()
             measured = None
             if step['type'] == 'join':
                 left, right = by_id[step['left']], by_id[step['right']]
@@ -812,6 +817,7 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                     conn.execute(f'DROP TABLE IF EXISTS temp.{stage["table"]}')
                     if stage.get('before'):   # a split into rows or a JSON explode that would make more than row_cap rows is refused before it runs, as a join is
                         stage['before'](conn, previous, row_cap)
+                    prepare_patterns(conn, previous, stage.get('patterns'))
                     conn.execute(stage['sql'], stage['params'])
                     extra = stage['measure'](conn, previous, stage['table'])
                     if stage.get('resolve'):
@@ -853,7 +859,14 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
             nodes.append(node)
             if after:
                 after(conn, node, compiled)
+    except PatternTooSlow as exc:
+        raise PipelineRunError(tr(f'步骤 {running}：{exc}', f'Step {running}: {exc}')) from None
+    except sqlite3.OperationalError:
+        if patterns.failed is not None:   # a pattern sent from inside a statement: the statement says only that a function raised
+            raise PipelineRunError(tr(f'步骤 {running}：{patterns.failed}', f'Step {running}: {patterns.failed}')) from None
+        raise
     finally:
+        close_scope(patterns, opened)
         for table in made:
             conn.execute(f'DROP TABLE IF EXISTS temp.{table}')
     return {'nodes': nodes, 'row_cap': row_cap, **({'repeated': marks} if marks else {})}

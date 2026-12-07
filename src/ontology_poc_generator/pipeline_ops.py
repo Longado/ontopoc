@@ -267,6 +267,7 @@ def _fill_null(op, src, columns, ctx, label):
     if not isinstance(how, dict) or sum(k in how for k in ('constant', 'column', 'expression')) != 1:
         raise OpError(tr(f'{label}：要写用什么替换：{{"constant": 值}}、{{"column": 另一列}} 或 {{"expression": 表达式}} 三选一', f'{label}: say what to replace with, choosing one of {{"constant": value}}, {{"column": another column}} or {{"expression": expression}}'))
     empty = bool(op.get('empty_as_null'))
+    patterns = []   # the regexp_extract calls of the expressions, on the rows they fill
     replaced, read = {}, {}   # what each chosen column is filled with, and the columns that value is read from (its marks go with it)
     for col in chosen:
         if 'constant' in how:
@@ -282,6 +283,7 @@ def _fill_null(op, src, columns, ctx, label):
             if not result['ok']:
                 raise OpError(tr(f'{label}：表达式不对：{result["errors"][0]["message"]}', f'{label}: the expression is wrong: {result["errors"][0]["message"]}'))
             replaced[col['name']] = (result['sql'], result['params'])
+            patterns += [(f'CASE WHEN {_blank(col["name"], empty)} THEN {sql} END', p, pattern, group) for sql, p, pattern, group in result.get('patterns', ())]
             read[col['name']] = [_by_name(columns)[f] for f in result['fields']]
     selects, params, out_columns = [], [], []
     for c in columns:
@@ -298,7 +300,7 @@ def _fill_null(op, src, columns, ctx, label):
         sums = ', '.join(f'COALESCE(SUM({_blank(c["name"], empty)}), 0)' for c in chosen)
         row = conn.execute(f'SELECT {sums}, COALESCE(SUM({" OR ".join(_blank(c["name"], empty) for c in chosen)}), 0) FROM {src}').fetchone()
         return {'by_column': {c['name']: n for c, n in zip(chosen, row)}, 'affected': row[-1], 'text': tr(f'{row[-1]} 行里至少有一列被替换', f'{row[-1]} rows had at least one column replaced')}
-    return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src}', 'params': params, 'measure': measure}
+    return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src}', 'params': params, 'measure': measure, 'patterns': patterns}
 
 
 CLEAN_FUNCTION = {'trim': 'pl_trim', 'whitespace': 'pl_ws', 'upper': 'pl_upper', 'lower': 'pl_lower'}
@@ -474,7 +476,7 @@ def _calc(op, src, columns, ctx, label):
         total = _count(conn, src)
         return {'errors': errors, 'error_rows': rows, 'notices': notices, 'affected': total - errors,
                 'text': tr(f'{errors} 行算不出结果（字段都有值，结果却是空：除以 0、日期不对）', f'{errors} rows have no result (every input has a value but the result is empty: division by 0, an invalid date)') if errors else tr(f'{total} 行都算出了结果', f'{total} rows all got a result')}
-    return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src}', 'params': params, 'measure': measure}
+    return {'columns': out_columns, 'select': f'SELECT {", ".join(selects)} FROM {src}', 'params': params, 'measure': measure, 'patterns': result.get('patterns', [])}
 
 
 # --- aggregate ----------------------------------------------------------------------------------------------------------------------------------------
