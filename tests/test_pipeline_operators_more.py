@@ -4,9 +4,12 @@ columns inside a step (select_columns), a JSON path into a column (json_extract)
 time or a row number). Expected values are worked out here, by hand or with plain Python and a hand-written SQL statement, not by the code under test.
 Invented fixtures only."""
 import json
+import time
+import unittest
 from urllib.parse import quote
 
-from ontology_poc_generator.pipeline_expr import compile_expression
+from ontology_poc_generator.pipeline_expr import check_pattern, compile_expression
+from ontology_poc_generator.pipeline_funcs import regexp_extract
 from ontology_poc_generator.pipelines import check_pipeline, run_pipeline
 from ontology_poc_generator.pipeline_ops import new_context
 from tests.test_object_relations import table_csv
@@ -238,3 +241,80 @@ class ThroughTheServiceTests(SigningTestCase):
             for op in ('latest', 'split_columns', 'select_columns', 'json_extract', 'json_explode', 'constant'):
                 self.assertIn(op, zh)
                 self.assertIn(op, en)
+
+
+# --- the review of 2a98c2bd -------------------------------------------------------------------------------------------------------------------------------
+
+COMMON_PATTERNS = [r'[A-Z]+-[0-9]+', r'\w+@\w+', r'(\d+)\.(\d+)', r'\s*(\w+)\s*', r'^[^-]+-(.*)$']
+ACCEPTED_PATTERNS = COMMON_PATTERNS + [r'[0-9]+', r'\d{4}-\d{2}', r'(\w+)@(\w+)\.com', r'[A-Z]{2}\d+', r'\d+\.?\d*', r'(.*)=(.*)', r'a{1,100}a{1,100}b',
+                                       r'.{0,100}.{0,100}x', r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}', r'^(\d+)$', r'(?i)abc', r'.*-(\d+)']
+SLOW_PATTERNS = [r'a{0,99}a{0,99}a+$', r'.*.*x', r'(.*)=(.*)x', r'.*x.*y', r'\w{1,100}\w+@', r'.{1,100}.{1,100}.*x', r'(a+)+$', r'(a|ab)*', r'(a)\1', r'(?=a)b',
+                 r'(\w+\s?)+$']
+HOSTILE = ['a' * 999 + 'b', 'a' * 1000, '1' * 999 + 'x', ' ' * 999 + '!', '-' * 999 + 'x', '=' * 999 + 'x', 'A' * 999 + '-', '1.' * 500, 'ab' * 500, 'x' * 1000,
+           'a\n' * 500, '@' * 1000, 'aaaa@' * 200]
+
+
+class RegexCheckTests(unittest.TestCase):
+    def test_the_common_patterns_are_accepted(self):
+        for pattern in COMMON_PATTERNS:
+            with self.subTest(pattern=pattern):
+                check_pattern(pattern)
+
+    def test_a_slow_pattern_is_refused(self):
+        for pattern in SLOW_PATTERNS:
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ValueError):
+                    check_pattern(pattern)
+
+    def test_every_accepted_pattern_takes_under_50_ms_on_hostile_cells(self):
+        for pattern in ACCEPTED_PATTERNS:
+            check_pattern(pattern)
+            for text in HOSTILE:
+                with self.subTest(pattern=pattern, text=text[:6]):
+                    started = time.perf_counter()
+                    regexp_extract(text, pattern)
+                    self.assertLess(time.perf_counter() - started, 0.05)
+
+    def test_a_cell_longer_than_the_cap_is_counted_not_cut(self):
+        self.assertIsNone(regexp_extract('7' * 1001, '[0-9]+'))
+        self.assertEqual(regexp_extract('7' * 1000, '[0-9]+'), '7' * 1000)
+
+
+class ReviewFixTests(Workspace):
+    def test_json_null_is_counted_apart_and_nan_and_infinity_are_bad_json(self):
+        rows = [{'id': '1', 'doc': '{"a": null}'}, {'id': '2', 'doc': '{"a": NaN}'}, {'id': '3', 'doc': '{"a": 1e400}'}, {'id': '4', 'doc': '{"a": Infinity}'},
+                {'id': '5', 'doc': '{"a": 2}'}]
+        tables = store(self.conn, {'nulls': rows})
+        report = self.run_ops([{'op': 'json_extract', 'column': 'doc', 'path': '$.a', 'as': 'a'}], 'nulls', tables=tables)['t']['operators'][0]
+        self.assertEqual((report['affected'], report['null_in_source'], report['bad_json']), (1, 1, 3))
+        self.assertEqual([e['row'] for e in report['bad_json_examples']], [2, 3, 4])
+        explode = self.run_ops([{'op': 'json_explode', 'column': 'doc', 'path': '$.a'}], 'nulls', tables=tables)['t']['operators'][0]
+        self.assertEqual((explode['not_array'], explode['null_in_source'], explode['bad_json']), (1, 1, 3))   # only "2" is kept as one row holding it
+
+    def test_ceil_and_floor_of_a_big_number_do_not_crash_and_an_infinite_one_is_counted(self):
+        tables = store(self.conn, {'big': [{'n': '1000000000000'}, {'n': '3'}]})
+        for fn in ('ceil', 'floor'):
+            with self.subTest(fn=fn):
+                values = [r[-1] for r in self.rows([{'op': 'calc', 'name': 'v', 'expression': f'{fn}(n * n)'}], 'big', tables)]
+                self.assertEqual(values, [1e24, 9])
+                report = self.run_ops([{'op': 'calc', 'name': 'v', 'expression': f'{fn}(n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n * n)'}],
+                                      'big', tables=tables)['t']['operators'][0]
+                self.assertEqual((report['errors'], report['error_rows']), (1, [1]))   # 1e312 is past what a number can hold: counted, not a crash
+
+    def test_latest_counts_the_groups_rows_with_an_empty_key_make(self):
+        rows = [{'k1': '', 'k2': 'x', 'o': '1'}, {'k1': None, 'k2': 'x', 'o': '2'}, {'k1': None, 'k2': 'x', 'o': '3'}, {'k1': 'a', 'k2': None, 'o': '4'},
+                {'k1': 'a', 'k2': 'x', 'o': '5'}]
+        tables = store(self.conn, {'keys': rows})
+        report = self.run_ops([{'op': 'latest', 'keys': ['k1', 'k2'], 'order_by': 'o'}], 'keys', tables=tables)['t']['operators'][0]
+        self.assertEqual((report['rows_out'], report['blank_key_rows'], report['blank_key_groups']), (4, 4, 3))   # '' and empty are two groups; (a, empty) a third
+        self.assertIn('3 组', report['text'])
+        self.assertNotIn('算作一组', report['text'])
+
+    def test_lpad_keeps_a_longer_text_whole_and_counts_it(self):
+        tables = store(self.conn, {'codes2': [{'s': '7'}, {'s': '123456'}, {'s': '42'}]})
+        op = {'op': 'calc', 'name': 'v', 'expression': "lpad(s, 4, '0')"}
+        self.assertEqual([r[-1] for r in self.rows([op], 'codes2', tables)], ['0007', '123456', '0042'])
+        report = self.run_ops([op], 'codes2', tables=tables)['t']['operators'][0]
+        [notice] = report['notices']
+        self.assertEqual((notice['kind'], notice['rows']), ('lpad_longer', 1))
+        self.assertIn('没有截短', notice['text'])

@@ -66,3 +66,15 @@ test("where a new column came from, and the new failures, in words", () => {
   setLocale("zh");
   assert.equal(failureLine("bad_json", 2), "2 个单元格不是有效的 JSON");
 });
+
+test("the rows an operator listed are shown in the step's report and the run log", async () => {
+  const { exampleLines } = await import("./pipelineModel.js");
+  setLocale("en");
+  const op = { bad_json: 3, bad_json_examples: [{ row: 2, value: "{bad" }, { row: 5, value: "x".repeat(100) }], too_few: 1, too_few_examples: [{ row: 4, value: "CD-34", parts: 2 }],
+    too_many: 1, too_many_examples: [{ row: 3, value: "EF-56-Y-9", parts: 4 }] };
+  assert.deepEqual(exampleLines(op), ["Row 2 is not valid JSON: {bad", `Row 5 is not valid JSON: ${"x".repeat(60)}…`, "and 1 more",
+    "Row 4 has 2 parts, too few: CD-34", "Row 3 has 4 parts, too many: EF-56-Y-9"]);
+  assert.deepEqual(exampleLines({ text: "nothing listed" }), []);
+  setLocale("zh");
+  assert.deepEqual(exampleLines({ bad_json: 1, bad_json_examples: [{ row: 2, value: "{bad" }] }), ["第 2 行不是有效的 JSON：{bad"]);
+});
