@@ -313,7 +313,7 @@ class WhoSeesTests(QueueCase):
     def test_a_question_on_a_document_the_reader_may_not_read_is_refused(self):
         self.prepare(check=False)
         self.ok(self.bob.get(f'{URL}?document=document%3A0000000000000000'), 404)
-        self.assertEqual(len(self.ok(self.bob.get(f'{URL}?document={url_quote(self.doc["id"], safe="")}'))['questions']), 5)
+        self.assertEqual(len(self.ok(self.bob.get(f'{URL}?document={url_quote(self.doc["id"], safe="")}'))['questions']), 6)   # five conflicts and R12.2, which fits no form
 
 
 class OwnerTests(QueueCase):
