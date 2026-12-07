@@ -63,7 +63,8 @@ from ontology_poc_generator.ontology_library import import_definition, library_c
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
+from ontology_poc_generator import ask_steps
+from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
 from ontology_poc_generator.ontology_stability import STABILITY_RUNS, stability_of
@@ -1922,12 +1923,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             try:
                 if payload.get('writes', 'json') not in ASK_WRITES:   # said before the budget is spent on a question that would not be asked
-                    raise QaRefused(tr('writes 只能是 "json"（模型写结构化查询，默认）或 "query"（模型写本体查询）', 'writes can only be "json" (the model writes a structured query; the default) or "query" (the model writes an ontology query)'))
+                    raise QaRefused(ASK_WRITES_REFUSED())
+                if payload.get('writes') == 'steps':
+                    ask_steps.clean_conversation(payload.get('conversation'))
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
                     try:
-                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes', 'json'))
+                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes', 'json'), conversation=payload.get('conversation'))
                     except QaRefused as exc:
                         if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
                             ask_budget.give_back(conn, self.user)

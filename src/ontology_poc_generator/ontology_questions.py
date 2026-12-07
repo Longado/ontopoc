@@ -369,18 +369,29 @@ def _matcher(types: dict, bundle: dict, graph: dict):
         tests = {'more_than': lambda x, b: x > b, 'at_least': lambda x, b: x >= b, 'less_than': lambda x, b: x < b, 'at_most': lambda x, b: x <= b}
         return any(all(tests[k](x, b) for k, b in bound.items()) for x in read)
 
-    key_value = key_matcher(bundle)
-    meanings_by_type = bundle.get('meanings_by_type', {})   # the meanings each type confirmed, when types share a table
-    meanings = bundle.get('meanings') or {}
+    normalizer = condition_normalizer(types, bundle)
 
     def has(inst, cond):
         if 'range' in cond:
             return in_range(inst, cond)
-        code = meanings_by_type.get(inst[0], meanings).get(cond['field'], {})
-        # a key as the graph matched it; a code this type confirmed in the workspace by its spelling; other values as before
-        normalize = key_value if (inst[0], cond['field']) in identity else code_spelling if code.get('exact_codes') else normalize_value
+        normalize = normalizer(inst[0], cond['field'])
         return bool({normalize(c) for c in cond.get('codes', [cond['equals']])} & {normalize(v) for v in values(inst, cond['field'])})
     return values, has, unreadable
+
+
+def condition_normalizer(types: dict, bundle: dict):
+    """normalizer(type key, field): how a condition's value and the stored values of `field` on objects of that type are both read before they are compared.
+    A key as the graph matched it; a code the type confirmed in the workspace by its spelling; any other value as before. The one place this is chosen: the
+    engine's conditions (_matcher) and a plan step's value anchors (ask_steps.anchors) both use it."""
+    identity = {(k, f) for k, t in types.items() for f in _identity_fields(t)}
+    key_value = key_matcher(bundle)
+    meanings_by_type = bundle.get('meanings_by_type', {})   # the meanings each type confirmed, when types share a table
+    meanings = bundle.get('meanings') or {}
+
+    def normalizer(type_key: str, field: str):
+        code = meanings_by_type.get(type_key, meanings).get(field, {})
+        return key_value if (type_key, field) in identity else code_spelling if code.get('exact_codes') else normalize_value
+    return normalizer
 
 
 GRAPH_STARTS = 20   # start objects a SELECT GRAPH draws when it says no LIMIT
