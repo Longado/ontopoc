@@ -17,16 +17,25 @@ cries wolf misleads as surely as one that hides a defect):
   negatives_fail     a cited item that never holds here, in a case that does not expect what it gives, has one condition that, changed
                      alone at some step to the use check's positive (rule_levels), makes it hold: otherwise the case would pass whether
                      or not that condition is built: error                                                                           negative_cannot_fail
+  positives_fail     every cited item that holds here can fail the case. The steps are walked again without it: an expected value it gives
+                     that is still there, set by no rule (what the steps gave, or what the output rests at in the state the case starts
+                     in: passed runs show it there, no rule giving it), was "already held before the trigger"; a case whose expected
+                     values all come out the same without it passes whether or not it is built: error                               positive_cannot_fail
   effects_asserted   every result that stands at the end (what an event rule or a transition set, what a state rule that holds in the end
-                     state sets) is among the expected cells: error when no case of the set asserts it either, else a note naming the
-                     cases that do (a case may test one thing when others cover the rest)                                            effect_not_asserted
+                     state sets) is among the expected cells: error when no case of the set asserts it where the item fired the same way
+                     (the same top-level conditions held; in the same state, for an item the case cites), else a note naming the cases
+                     that do (a case may test one thing when others cover the rest)                                                  effect_not_asserted
+  order_checked      a cited item whose results follow in order ("ordered"), two or more of them asserted: nothing in this grammar fixes
+                     their order (a "within" counts from the trigger), so the order is not checked: error                          order_not_checked
   agrees             no expected value goes against what the rules give at the end: error; a value two rules give differently, or one a
-                     latch or an item the steps leave undecided may give, is a conflict to look at: note                             contradicts_rule
+                     latch or an item the case cites and the steps leave undecided may give, is a conflict to look at: note          contradicts_rule
   purpose_terms      the purpose names the same terms and values as the steps and the expected cells, written exactly as the vocabulary and
                      the state map write them. Names only: it does not read the sentence, so "pump_run_cmd is not 0" names
                      pump_run_cmd=0 (D25: no negation parsing): a note at most, "the purpose names X; the case uses Y"              purpose_terms_differ
   no_default         no expected cell rests on a default: error; a value a latch that holds names among its causes is a note (which cause
                      came first is the case's reading)                                                                               rests_on_default
+A limit, known and kept: a latch excuses any of its causes. Which cause came first is the case's reading, so a cause the steps never made is a note at most
+("leak_sensor 0 to 1, first_fault=no_flow" passes); the check does not work out which cause the latch saw first.
 The steps are walked one at a time (_Trace): a rule item is judged at the moment it can hold, the states and outputs the rules set are read by the next, and a
 state rule's results are required only if it holds in the case's end state (the state the case asserts, else the one its steps reach), not its start.
 Every expected cell is marked by where its value (and its time, if it has one) comes from: rule (a rule item that holds here gives it), evidence, shown as
@@ -60,12 +69,14 @@ from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
 from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, now_text
 
-CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'effects_asserted', 'agrees', 'purpose_terms', 'no_default')
+CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'positives_fail', 'effects_asserted', 'order_checked', 'agrees', 'purpose_terms',
+          'no_default')
 KINDS = {'version': 'wrong_version', 'requirements': 'requirement_not_exercised', 'readable': 'unreadable', 'values_seen': 'value_never_seen',
-         'negatives_fail': 'negative_cannot_fail', 'effects_asserted': 'effect_not_asserted', 'agrees': 'contradicts_rule', 'purpose_terms': 'purpose_terms_differ',
-         'no_default': 'rests_on_default'}
+         'negatives_fail': 'negative_cannot_fail', 'positives_fail': 'positive_cannot_fail', 'effects_asserted': 'effect_not_asserted',
+         'order_checked': 'order_not_checked', 'agrees': 'contradicts_rule', 'purpose_terms': 'purpose_terms_differ', 'no_default': 'rests_on_default'}
 SEVERITIES = ('error', 'note')   # a case fails on an error; a note is shown and never fails it
 SOURCES = ('rule', 'evidence', 'default')   # strongest first; evidence is shown as "seen in a passed run"
+ANY_STATE = '*'   # where an effect is excused by another case: the same conditions held, in any state (an item the case does not cite)
 NO_LEVEL = 'none'   # a verdict that rests on no rule item: below drafted, never "confirmed"
 VERDICTS = ('passes', 'fails', 'needs_look')
 GRAMMARS = {plain.NAME: plain}
@@ -192,9 +203,7 @@ def _fill(model, values: dict, held: dict, edges: list) -> dict:
     return world
 
 
-def _truth(model, world: dict, still: frozenset = frozenset()):
-    """The item's conditions over this world, three-valued: True, False, or None when the steps leave what decides it unsaid. An edge on a term in `still`
-    (one nothing in the case gives or sets) did not happen, and no time has passed since it: those conditions are false, not unsaid."""
+def _atom_truths(model, world: dict, still: frozenset = frozenset()) -> list:
     truths = []
     for n, atom in enumerate(model.atoms):
         edge = atom if atom['form'] == 'edge' else atom.get('after') if atom['form'] in ('derived', 'timer') else None
@@ -204,7 +213,26 @@ def _truth(model, world: dict, still: frozenset = frozenset()):
             truths.append(None)
         else:
             truths.append(model.holds(atom, world))
-    return model.decide(model.tree, truths)
+    return truths
+
+
+def _truth(model, world: dict, still: frozenset = frozenset()):
+    """The item's conditions over this world, three-valued: True, False, or None when the steps leave what decides it unsaid. An edge on a term in `still`
+    (one nothing in the case gives or sets) did not happen, and no time has passed since it: those conditions are false, not unsaid."""
+    return model.decide(model.tree, _atom_truths(model, world, still))
+
+
+def _top(model, world: dict, still: frozenset = frozenset()) -> frozenset:
+    """Which of an item's top-level conditions hold here: its start state ("start") and each member of its when-group ("when.N"). In an any-group, which
+    branch fired (R11.1: a sensor fault, a leak or 9 bar)."""
+    truths = _atom_truths(model, world, still)
+    members = list(model.tree[1])
+    named = []
+    if model.conditions and model.conditions[0][0] == 'start':
+        named.append(('start', members.pop(0)))
+    if members:
+        named += [(f'when.{i}', m) for i, m in enumerate(members[0][1])]
+    return frozenset(key for key, node in named if model.decide(node, truths) is True)
 
 
 def _results(item: dict, model, world: dict, steps: tuple) -> list[dict]:
@@ -245,12 +273,31 @@ class _Trace:
     before it (an edge on it is unsaid); "x=v for N s" holds v for N s and moves the clock N s, as "wait N s" does; an edge counts at its own step (and
     in the rounds after it), not at later steps; a state rule takes effect when it starts to hold, and an event or a step can change the value after; two
     rules setting one term to two values in one round leave it unknown; a hold (hold_until) ends when its until holds, and the term then takes its other
-    value only when its vocabulary has exactly two (an inference, used to read conditions, never shown as what a rule gives)."""
+    value only when its vocabulary has exactly two (an inference, used to read conditions, never shown as what a rule gives), from the next step on: the edge
+    that released it is not read again with it (one reset clears the alarm; R8.2, reading the alarm at 0, needs another reset).
+
+    A reference released (R9.2: "when the conditions above no longer hold") is true in the round the item named, having held, sees its conditions (its
+    when-group, read through) stop holding: R9.1 takes hold in Priming, stays engaged in Fault while the pressure stays high, and is released at 6 bar."""
 
     SETTLE = 8
 
     def __init__(self, steps: list[dict], terms: _Terms, items: dict, models: dict):
         self.terms, self.items, self.models = terms, items, models
+        self.state_term = terms.states['terms'][0] if len(terms.states['terms']) == 1 else None
+        self.released: dict = {}   # item -> True in the round it is released, None when its conditions are unsaid then, else False
+        self.engaged: set = set()   # the items a release names that held and whose conditions have not stopped holding since
+        self.pending: list = []   # (term, value held): a hold released at this step; its other value is read from the next step on
+        self.fired: dict = {}   # item -> {(its top-level conditions that hold, the state)} at each moment it starts to hold
+        self.wrote: dict = {}   # item -> {(term, value)} it set
+        self.named: dict = {}   # item a release names -> (the model of the whole item, the model of its when-group alone)
+        for model in models.values():
+            for atom in model.atoms:
+                target = model.referred.get(atom['item']) if atom['form'] == 'released' else None
+                if target is not None and atom['item'] not in self.named:
+                    whole = rule_levels._Model(target, model.vocabulary, model.states, model.referred)
+                    when = rule_levels._Model({'kind': 'state', 'when': target['when'], 'then': {'results': []}}, model.vocabulary, model.states,
+                                              model.referred) if target.get('when') else None
+                    self.named[atom['item']] = (whole, when)
         self.vals: dict = {}
         self.prov: dict = {}   # term -> [(item, within_ms, form)] for the rules that set its value now; [] when a step or an inference did
         self.by_rule: dict = {}   # term -> True when a rule set the value it has now
@@ -264,6 +311,7 @@ class _Trace:
         self.frames: list = []   # the world at every round of every step: where a negative is looked for (before a transition too)
         for step in steps:
             self.fresh = {}
+            self._release()
             if 'wait_ms' in step:
                 self._pass(step['wait_ms'])
             else:
@@ -276,7 +324,19 @@ class _Trace:
                     self.held[term] = 0.0
                     self._pass(step['held_ms'])
             self._settle()
+        if self.pending:   # a hold the last step released: its other value stands at the end
+            self.fresh = {}
+            self._release()
+            self._settle()
         self.truth = self._truths(self.world())   # at the end
+
+    def _release(self):
+        for term, value in self.pending:
+            if self.vals.get(term) == value:
+                others = [v for v in (self.terms.vocabulary.get(term) or {}).get('values') or [] if v != value]
+                self._change(term, others[0] if len(others) == 1 else None, value, known=True, step=False)
+                self.prov[term], self.by_rule[term] = [], False
+        self.pending = []
 
     def _pass(self, ms: float):
         self.clock += ms
@@ -302,6 +362,7 @@ class _Trace:
         values = dict(self.vals)
         for t, v in self.vals.items():
             values[t + '@before'] = self.fresh[t] if t in self.fresh else v
+        values.update({f'released({i})': self.released.get(i, False) for i in self.named})
         return values, dict(self.held), [(t, a, b, self.clock - at) for t, a, b, at in self.marks]
 
     def still(self) -> frozenset:
@@ -314,12 +375,24 @@ class _Trace:
 
     def _settle(self):
         for _ in range(self.SETTLE):
+            still = self.still()
+            for item, (whole, when) in self.named.items():   # released: it held, and its conditions stop holding now
+                now = _truth(when, _fill(when, *self.world()), still) if when is not None and item in self.engaged else True
+                self.released[item] = True if now is False else None if now is None else False
             world = self.world()
             truths = self._truths(world)
             self.frames.append(world)
             newly = [i for i, t in truths.items() if t is True and i not in self.on]
             self.on = {i for i, t in truths.items() if t is True}
             self.ever |= self.on
+            for item, (whole, when) in self.named.items():
+                holds = truths[item] if item in truths else _truth(whole, _fill(whole, *world), still)
+                if holds is True:
+                    self.engaged.add(item)
+                elif self.released[item] is True:
+                    self.engaged.discard(item)
+            for item_id in newly:
+                self.fired.setdefault(item_id, set()).add((_top(self.models[item_id], _fill(self.models[item_id], *world), still), self.vals.get(self.state_term)))
             writes: dict = {}   # term -> {value: [(item, within, form)]}, state rules first, an event's write replacing theirs
             for kind in ('state', 'event'):
                 for item_id in newly:
@@ -331,6 +404,7 @@ class _Trace:
                         if kind == 'event' and any(f != 'event' for vs in mine.values() for _, _, f in vs):
                             mine.clear()
                         mine.setdefault(r['value'], []).append((item_id, r.get('within_ms'), kind))
+                        self.wrote.setdefault(item_id, set()).add((r['term'], r['value']))
                     for r in _then(content):
                         if r['form'] == 'hold_until':
                             self.holds.append((item_id, r['term'], str(r['to']), _guard_model(r['until'], self.models[item_id])))
@@ -339,9 +413,8 @@ class _Trace:
                 item_id, term, value, until = hold
                 if _truth(until, _fill(until, *world)) is True:
                     released.append(hold)
-                    others = [v for v in (self.terms.vocabulary.get(term) or {}).get('values') or [] if v != value]
-                    if term not in writes and self.vals.get(term) == value:
-                        writes[term] = {(others[0] if len(others) == 1 else None): [(item_id, None, 'release')]}
+                    if (term, value) not in self.pending:
+                        self.pending.append((term, value))
             self.holds = [h for h in self.holds if h not in released]
             changed = False
             for term, by_value in writes.items():
@@ -349,7 +422,7 @@ class _Trace:
                 if self.vals.get(term) != value or term not in self.vals:
                     changed = True
                 self._change(term, value, self.vals.get(term), known=term in self.vals, step=False)
-                rules = [b for vs in by_value.values() for b in vs if b[2] != 'release']
+                rules = [b for vs in by_value.values() for b in vs]
                 self.prov[term] = rules if value is not None else []
                 self.by_rule[term] = bool(rules) and value is not None
             if not changed and not newly:
@@ -454,8 +527,9 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     for item_id, item in items.items():
         if item['clause']:
             by_clause.setdefault(_fold(item['clause']), []).append(item_id)
-    found = [_judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version) for case in cases]
-    asserted: dict[tuple[str, str, str], list[str]] = {}   # (item, term, value) -> the cases that assert that result where it stands at the end
+    resting = _resting(records, terms, items, models)
+    found = [_judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version, resting) for case in cases]
+    asserted: dict[tuple, list[str]] = {}   # (item, term, value, where it fired) -> the cases that assert that result where it stands at the end
     for verdict, part in zip((f[0] for f in found), (f[1] for f in found)):
         for key in part['asserted']:
             asserted.setdefault(key, []).append(verdict['id'])
@@ -484,6 +558,44 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
             'verdicts': verdicts}
 
 
+def _resting(records: list[dict], terms: _Terms, items: dict, models: dict) -> dict:
+    """{(state, output): (value, [runs])}: the value an output rests at in a state, as the passed runs show it there when no rule gives it and no step set
+    it (the valve is 1 in Dosing: T09, T15). Only where every such run agrees."""
+    state_term = terms.states['terms'][0] if len(terms.states['terms']) == 1 else None
+    found: dict = {}
+    for r in records:
+        if r['outcome'] != 'passed' or state_term is None:
+            continue
+        trace = _Trace(r['steps'], terms, items, models)
+        state = next((terms.value(c['term'], c['value']) for c in r['observed'] if c['term'] == state_term), trace.vals.get(state_term))
+        if state is None:
+            continue
+        world = trace.world()
+        ruled = {(t, trace.vals[t]) for t in trace.prov if trace.by_rule.get(t)}
+        for item_id, truth in trace.truth.items():
+            if truth is True:
+                ruled |= {(x['term'], x['value']) for x in _results(items[item_id]['content'], models[item_id], world, world)}
+        given = {s['term'] for s in r['steps'] if 'term' in s}
+        for c in r['observed']:
+            term, value = c['term'], terms.value(c['term'], c['value'])
+            if (terms.vocabulary.get(term) or {}).get('kind') == 'output' and term not in given and (term, value) not in ruled:
+                found.setdefault((state, term), {}).setdefault(value, []).append(r['id'])
+    return {key: next(iter(by.items())) for key, by in found.items() if len(by) == 1}
+
+
+def _met(trace: _Trace, cell: dict, pair: tuple, start, resting: dict | None) -> bool:
+    """Whether the walk gives an expected cell: the value the rules or the steps left (with a time a rule gives, for a timed cell), or, where nothing set the
+    output, the value it rests at in the state the case starts in."""
+    term, value = pair
+    now = trace.vals.get(term)
+    if now is None:
+        rests_at = (resting or {}).get((start, term)) if term not in trace.vals else None
+        return rests_at is not None and rests_at[0] == value and 'within_ms' not in cell
+    if now != value:
+        return False
+    return 'within_ms' not in cell or any(within is not None and within <= cell['within_ms'] for _, within, _ in trace.prov.get(term, []))
+
+
 def severity(check: dict) -> str | None:
     """'error' (the case fails on it), 'note' (shown, never failing the case) or None. A run kept before severities were stored has only ok: a check
     that failed then is read as an error."""
@@ -506,7 +618,7 @@ def _check(name: str, errors: bool, notes: bool, facts: dict) -> dict:
     return {'check': name, 'ok': not errors, 'severity': 'error' if errors else 'note' if notes else None, 'facts': facts}
 
 
-def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version):
+def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version, resting=None):
     """One case's verdict, before the effects it leaves out are held against the rest of the set (_finish)."""
     trace = _Trace(case['steps'], terms, items, models)
     cited, unknown = [], []
@@ -526,6 +638,7 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
     end_values = {**values, **{k + '@before': v for k, v in values.items() if not k.endswith('@before')}}
     if state_term and state_term in expected:
         end_values[state_term] = end_values[state_term + '@before'] = expected[state_term][-1]
+    end_values.update({k: False for k in end_values if k.startswith('released(')})   # a release is a moment, over at the end like an edge
     end = (end_values, held, edges)
     still = trace.still()
     at_end = {i: _truth(m, _fill(m, *end), still) for i, m in models.items()}
@@ -557,8 +670,8 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
                     for v in r['of']:
                         latched.setdefault((r['term'], str(v)), []).append(item_id)
     doubted: dict[tuple[str, str], list[str]] = {}   # what an item the steps leave undecided at the end could give: a value against a rule is then not certain
-    for item_id, truth in trace.truth.items():
-        if truth is None and item_id not in trace.ever:
+    for item_id, truth in trace.truth.items():   # only an item the case cites: any other undecided item could give almost any value
+        if truth is None and item_id not in trace.ever and item_id in cited:
             for pair in _values_of(items[item_id]['content'], models[item_id]):
                 doubted.setdefault(pair, []).append(item_id)
     checks, erring = [], set()
@@ -633,6 +746,30 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
             stuck.append(items[item_id]['clause'] or item_id)
             erring.add(item_id)
     checks.append(_check('negatives_fail', bool(stuck), False, {'items': stuck}))
+    # positives that can fail: a cited item that holds here must be able to fail the case. The steps are walked again without it: an expected value it
+    # gives that is then still there, set by no rule (the value it held before: what the steps gave, or what the output rests at in the state the case starts
+    # in, passed runs showing it there with no rule giving it), cannot fail; nor can a case where another rule changed back everything the item set (R9.2
+    # reopening the valve R9.1 closed) and every expected value comes out the same without it
+    start = next(((terms.value(s['term'], s['from']) if 'from' in s else terms.value(s['term'], s['value'])) for s in case['steps'] if s.get('term') == state_term), None)
+    held_here = [i for i in cited if i in models and (i in trace.ever or at_end.get(i) is True)]
+    unfailing, idle = [], []
+    if held_here:
+        now = [_met(trace, c, p, start, resting) for c, p in zip(case['expected'], cell_pairs)]
+        for i in held_here:
+            without = _Trace(case['steps'], terms, items, {k: m for k, m in models.items() if k != i})
+            then = [_met(without, c, p, start, resting) for c, p in zip(case['expected'], cell_pairs)]
+            undone = trace.wrote.get(i) and all(trace.vals.get(t) != v and trace.by_rule.get(t) for t, v in trace.wrote[i])
+            if undone and all(now) and all(then):
+                idle.append(items[i]['clause'] or i)
+                erring.add(i)
+                continue
+            for c, p, a, b in zip(case['expected'], cell_pairs, now, then):
+                if a and b and not without.by_rule.get(p[0]) and any(j == i for j, _ in given.get(p, [])):
+                    rests_at = (resting or {}).get((start, p[0])) if p[0] not in without.vals else None
+                    unfailing.append({'cell': c['text'], 'item': items[i]['clause'] or i, 'state': terms.shown(state_term, start) if rests_at else None,
+                                      'runs': rests_at[1][:3] if rests_at else []})
+                    erring.add(i)
+    checks.append(_check('positives_fail', bool(unfailing or idle), False, {'cells': unfailing, 'items': idle}))
     # effects asserted, and values that agree with the rules
     missing, conflicts, contradicts = [], [], []
     holds_here = set(trace.ever) | {i for i, t in at_end.items() if t is True}
@@ -659,6 +796,18 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
             else:
                 contradicts.append({'cell': terms.shown(term, w), 'gives': shown_values})
                 erring |= {i for v in values_now for i in by_value[v]}
+    # results in order (R5.1: "in that order"): a case that asserts two or more of them has nothing in this grammar that fixes their order (a "within" counts
+    # from the trigger, for each alike), so it does not check what the item says
+    unordered = []
+    for i in cited:
+        then = items[i]['content'].get('then')
+        if i not in models or not (isinstance(then, dict) and then.get('ordered')) or not (i in trace.ever or at_end.get(i) is True):
+            continue
+        pairs = [p for p in _values_of(items[i]['content'], models[i]) if p[1] in expected.get(p[0], [])]
+        if len(pairs) > 1:
+            unordered.append({'item': items[i]['clause'] or i, 'cells': [terms.shown(*p) for p in pairs]})
+            erring.add(i)
+    checks.append(_check('order_checked', bool(unordered), False, {'items': unordered}))
     checks.append(_check('agrees', bool(contradicts), bool(conflicts), {'contradicts': contradicts, 'conflicts': conflicts}))
     # the purpose: names only (D25), a note at most
     case_pairs = set(step_pairs) | set(cell_pairs)
@@ -699,7 +848,18 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
                          {'cells': [p['cell'] for p in invented], 'parts': invented, 'named': named_by_latch}))
     for c in cells:
         del c['value_source'], c['time_source'], c['value_by'], c['latch']
-    asserted_here = {(i, t, v) for t, by_value in required.items() for v, ids in by_value.items() if v in expected.get(t, []) for i in ids}
+    where: dict = {}   # item -> where it fired here: (its top-level conditions that held, the state), at each moment it started to hold, else at the end
+
+    def fired(i):
+        if i not in where:
+            where[i] = set(trace.fired.get(i, ()))
+            if not where[i] and at_end.get(i) is True:
+                where[i].add((_top(models[i], _fill(models[i], *end), still), end_values.get(state_term)))
+        return where[i]
+    for m in missing:
+        m['where'] = {i: sorted(fired(i), key=repr) for i in m['items']}
+    asserted_here = {(i, t, v, conditions, state) for t, by_value in required.items() for v, ids in by_value.items() if v in expected.get(t, []) for i in ids
+                     for conditions, state in fired(i) for state in (state, ANY_STATE)}
     for t, by_value in required.items():   # what a case asserts where it stands covers that item's positive too
         for v, ids in by_value.items():
             if v in expected.get(t, []):
@@ -711,18 +871,21 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
 
 
 def _finish(verdict: dict, part: dict, asserted: dict, items: dict) -> None:
-    """The effects a case leaves out, held against the set: one another case asserts, where it stands there too, is a note naming that case (a case may test
-    one thing when others cover the rest); one no case asserts is an error. Then the verdict: fails on an error, passes otherwise (notes never fail a case)."""
+    """The effects a case leaves out, held against the set: one another case asserts, where it stands there too and where the item fired the same way (the
+    same top-level conditions held; for an item the case cites, in the same state too: a case that cites it claims it where it starts), is a note naming
+    that case (a case may test one thing when others cover the rest); one no case asserts so is an error. Then the verdict: fails on an error, passes
+    otherwise (notes never fail a case)."""
     missing, elsewhere = [], []
     for m in part['missing']:
-        by = sorted({c for i in m['items'] for c in asserted.get((i, m['term'], m['value']), []) if c != verdict['id']})
+        by = sorted({c for i in m['items'] for conditions, state in m['where'][i]
+                     for c in asserted.get((i, m['term'], m['value'], conditions, state if i in part['cited'] else ANY_STATE), []) if c != verdict['id']})
         entry = {'items': [items[i]['clause'] or i for i in m['items']], 'cited': m['cited'], 'value': m['shown']}
         if by:
             elsewhere.append({**entry, 'by': by[:3], 'more': max(len(by) - 3, 0)})
         else:
             missing.append(entry)
             part['erring'] |= set(m['items'])
-    verdict['checks'].insert(5, _check('effects_asserted', bool(missing), bool(elsewhere), {'missing': missing, 'elsewhere': elsewhere}))
+    verdict['checks'].insert(CHECKS.index('effects_asserted'), _check('effects_asserted', bool(missing), bool(elsewhere), {'missing': missing, 'elsewhere': elsewhere}))
     verdict['verdict'] = 'fails' if any(severity(c) == 'error' for c in verdict['checks']) else 'passes'
 
 
@@ -826,6 +989,25 @@ def says(check: dict) -> str:
             return tr('每个反例都只让一个条件不成立，能失败', 'Each negative makes one condition false alone, so it can fail')
         return tr(f'{_list(f["items"])} 在这里不成立，但只改其中任何一个条件都不会让它成立：这个用例无论那个条件做没做都会通过',
                   f'{_list(f["items"])} does not hold here, and no one of its conditions changed alone makes it hold: the case passes whether or not that condition is built')
+    if name == 'positives_fail':
+        if ok:
+            return tr('引用的每条在这里成立的规则，少了它用例就会失败', 'Without any cited rule item that holds here, the case would fail')
+        parts = []
+        for c in f['cells']:
+            where_zh = f'：{c["state"]} 里本来就是这个值（{_list(c["runs"])}）' if c['state'] else ''
+            where_en = f': it is that in {c["state"]} already ({_list(c["runs"])})' if c['state'] else ''
+            parts.append(tr(f'预期的值在触发之前就已经是这样，这个用例不会失败：{c["cell"]}（{c["item"]} 给出）不靠 {c["item"]} 也是这个值{where_zh}',
+                            f'expected value already held before the trigger; this case cannot fail: {c["cell"]} ({c["item"]}) is that without {c["item"]}{where_en}'))
+        if f['items']:
+            parts.append(tr(f'{_list(f["items"])} 在这里成立，但它给出的值后来都被别的规则改回去了，少了它每个预期值都不变：这个用例做没做它都会通过',
+                            f'{_list(f["items"])} {"holds" if len(f["items"]) == 1 else "hold"} here, but other rules change back what it sets, and every expected value comes out the same without it: the case passes whether or not it is built'))
+        return _joined(parts)
+    if name == 'order_checked':
+        if ok:
+            return tr('没有断言要按顺序出现的几个结果，或者断言了它们的顺序', 'No results that follow in order are asserted without their order')
+        lines = [tr(f'{i["item"]} 要按顺序给出 {_list(i["cells"])}', f'{i["item"]} gives {_list(i["cells"])} in that order') for i in f['items']]
+        return tr(f'用例断言了这些结果，但没有任何东西定下它们的先后（“within”都从触发算起），所以没有核对顺序：{"；".join(lines)}',
+                  f'The case asserts these results with nothing that fixes their order (each "within" counts from the trigger), so it does not check the order: {"; ".join(lines)}')
     if name == 'effects_asserted':
         if ok and level is None:
             return tr('这里成立的每条规则的结果都断言了', 'Every result of every rule item that holds here is asserted')

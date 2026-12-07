@@ -9,7 +9,7 @@ const of = (part) => t("cases.of", { count: part.count, of: part.of });
 
 const byKind = (part) => Object.entries(part.by_kind).filter(([, n]) => n > 0).map(([kind, n]) => `${kindWord(kind)} ${n}`).join(", ");
 
-/** The lines that head a run, in this order: the defaults first, then the verdicts, the errors and the notes by kind, the omissions (with what a required check is), the values without support and the level. A case fails only on an error; a note is shown and never fails it. */
+/** The lines that head a run, in this order: the defaults first, then the verdicts, the errors and the notes by kind, the omissions (with what a required check is), the check's known limit, the values without support and the level. A case fails only on an error; a note is shown and never fails it. */
 export function headLines(run) {
   const errors = byKind(run.errors);
   const notes = byKind(run.notes);
@@ -20,6 +20,7 @@ export function headLines(run) {
     { key: "notes", text: t("cases.head.notes", { count: run.notes.count, cases: run.notes.cases, of: run.notes.of_cases }) + (notes ? ` (${notes})` : ""), muted: true },
     { key: "omissions", text: t("cases.head.omissions", { part: of(run.omissions) }), warn: run.omissions.count > 0 },
     { key: "required", text: t("cases.head.required"), muted: true },
+    { key: "limits", text: t("cases.head.limits"), muted: true },
     { key: "unsupported", text: t("cases.head.unsupported", { part: of(run.unsupported) }), warn: run.unsupported.count > 0 },
     { key: "level", text: t("cases.head.level", { level: levelWord(run.level) }), warn: LOW_LEVELS.includes(run.level) },
   ];

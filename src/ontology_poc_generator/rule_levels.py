@@ -21,7 +21,8 @@ Agreement between drafts is not a check (two drafts share their default readings
 What the use check models: values of the vocabulary's terms (a value list, or points around every threshold of a range), the value just before an edge, how
 long a condition has held (duration), how long since an edge (derived, timer). A reference ("the conditions of R4.1 hold") is read through to the conditions of
 the item it names, and theirs, so a condition another one repeats cannot pass; a reference that cannot be read through (missing, another vocabulary, no form,
-or a cycle) fails closed (not_expanded). Conditions inside results (set_when, the until of a latch or a hold) are not varied. Nothing here asks a model.
+or a cycle) fails closed (not_expanded). A reference released (the moment the item named, having held, stops holding) is a moment, like an edge: one
+variable, it happened or not (its item must still be one that can be read through). Conditions inside results (set_when, the until of a latch or a hold) are not varied. Nothing here asks a model.
 
 An item that reads anything a person may not see is not shown to that person at all (nameable, through rule_items.visible): no level is worked out for them
 over what is kept from them."""
@@ -117,6 +118,9 @@ class _Model:
                 continue
             if m['form'] == 'refers_to':
                 node = self._refer(m['item'], seen)
+            elif m['form'] == 'released':
+                target = self.referred.get(m['item'])
+                node = self._refer(m['item'], seen) if target is None or m['item'] in seen or target.get('then') is None else self._atom(m)
             elif m['form'] == 'not' and m['of']['form'] == 'refers_to':
                 node = ('not', self._refer(m['of']['item'], seen))
             else:
@@ -152,6 +156,8 @@ class _Model:
             return self._vars(c['of'])
         if form in ('refers_to', 'unexpanded'):
             return [f'holds({c["item"]})']
+        if form == 'released':
+            return [f'released({c["item"]})']
         if form == 'start':
             return [self.state_var]
         raise AssertionError(form)
@@ -206,7 +212,7 @@ class _Model:
                 out[var] = sorted({0.0, *(x for t in times[var] for x in (t / 2, t, t * 2))})
             elif var.startswith('since_ms('):
                 out[var] = [None, *sorted({0.0, *(x for t in times[var] for x in (t / 2, t, t * 2))})]
-            elif var.startswith('holds('):
+            elif var.startswith(('holds(', 'released(')):
                 out[var] = [False, True]
             elif var == '@state':
                 codes = list((self.states or {}).get('labels') or {})
@@ -275,6 +281,8 @@ class _Model:
             return not self.holds(c['of'], w)
         if form in ('refers_to', 'unexpanded'):
             return bool(w.get(f'holds({c["item"]})'))
+        if form == 'released':
+            return bool(w.get(f'released({c["item"]})'))
         if form == 'start':
             return c['code'] is not None and str(w.get(self.state_var)) == str(c['code'])
         raise AssertionError(form)
@@ -467,12 +475,12 @@ def why(problem: str) -> str:
 # --- in the workspace -------------------------------------------------------------------------------------------------------------------------------
 
 def _refs(content: dict) -> list[str]:
-    """The items an item's conditions refer to (refers_to, negated or not), not its links."""
+    """The items an item's conditions refer to (refers_to, negated or not, and released), not its links."""
     found: list[str] = []
 
     def walk(node):
         if isinstance(node, dict):
-            if node.get('form') == 'refers_to':
+            if node.get('form') in rule_items.REFERENCES:
                 found.append(node['item'])
             for value in node.values():
                 walk(value)
