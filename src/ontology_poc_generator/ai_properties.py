@@ -34,7 +34,7 @@ from ontology_poc_generator.pipeline_llm import (
 from ontology_poc_generator.pipeline_llm_review import SAMPLE_ROWS, draw, labels_of, remove_label, review_rows, review_state, run_review, save_labels
 from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns, hidden_values
-from ontology_poc_generator.workspace_store import current_dataset, log_line, now_text
+from ontology_poc_generator.workspace_store import current_dataset, log_line, note_contributor, now_text
 
 AGENT = 'row_judge'   # the agent card the calls go out under (docs/AGENTS.md): the pipelines' row judge, one judgement per row
 STEP = 'ai'
@@ -292,6 +292,7 @@ def label_rows(conn, content: dict, payload: dict, who: str | None, user: dict |
     if sorted([l['row_hash'], l['expected']] for l in labels_of(conn, element, STEP)) != labels_before:
         conn.execute('DELETE FROM llm_review WHERE pipeline_id = ? AND step_id = ?', (element, STEP))   # the count was of the labels before
         _hold(conn, content, who, tr('样本审核的标注改了', 'the labels of the sample review changed'))
+        note_contributor(conn, element, user['id'] if user else None)   # a label removed leaves no name on the labels: kept with who changed it
     return {'saved': saved, 'review': review_state(conn, element, step, content['model']), 'labels': labels_of(conn, element, STEP)}
 
 
@@ -306,9 +307,10 @@ def review(conn, content: dict, service: LlmService | None, who: str | None, use
     except LlmError as exc:
         raise TypeRefused(str(exc), 409) from None
     log_line(conn, who or '未署名', element, 'llm_review', after={'matched': result['matched'], 'total': result['total'], 'passed': result['passed']})
-    if not result['passed']:   # a confirmed property whose review no longer passes is not confirmed
-        with lock if lock is not None else _no_lock():
+    with lock if lock is not None else _no_lock():
+        if not result['passed']:   # a confirmed property whose review no longer passes is not confirmed
             _hold(conn, content, who, tr('样本审核不再通过', 'the sample review no longer passes'))
+        note_contributor(conn, element, user['id'] if user else None)   # an earlier count's maker is not on the last one
     return {**result, 'review': review_state(conn, element, step, content['model'])}
 
 

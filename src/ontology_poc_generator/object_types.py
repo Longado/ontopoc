@@ -32,7 +32,7 @@ from ontology_poc_generator.type_access import can_access, column_allowed, datas
 from ontology_poc_generator.value_rules import EXAMPLES, REASON_EXAMPLES, RuleRefused, broken_text, columns_of, must_hold, note as rules_note, read_rules, run as run_rules, says as rule_says
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
-    SelfConfirmation, barred, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, element_state_writes, fan_marks, log_line,
+    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, element_state_writes, fan_marks, log_line,
     may_confirm, next_record, now_text, record_result, restore_if_back, tracked)
 
 TYPE_PREFIX = 'objtype:'
@@ -1262,6 +1262,8 @@ def write_confirmation(conn, element_id: str, content: dict, evidence: str | Non
     refused with who did and the ways out (held_note); with two-person confirmation off it is allowed and marked a self-confirmation."""
     row = element_row(conn, element_id)
     person = actor_id_for(who)
+    if row is not None and person is not None and two_person(conn)['active'] and person in sample_people(conn, element_id):
+        raise SelfConfirmation(tr('这批样本是你标注或审核的，要另一位来确认', 'You labelled or reviewed this sample, so someone else must confirm it'))
     if row is not None and tracked(element_id) and not may_confirm(conn, row, person):
         raise SelfConfirmation(held_note(conn, row) or tr('这一条是你自己提的，要另一位来确认', 'You put this forward yourself, so someone else must confirm it'))
     own = row is not None and tracked(element_id) and person is not None and person in barred(conn, row)   # with two-person off: theirs, said so

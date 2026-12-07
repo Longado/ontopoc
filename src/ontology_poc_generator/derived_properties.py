@@ -872,7 +872,7 @@ def send_back(conn, row: dict, who: str | None, why: str) -> None:
     chain, result = _chain(conn, content, None), evaluate(conn, content, None)
     from ontology_poc_generator.object_types import _flag_readers
     said = tr(f'它用的派生属性“{content["name"]}”{why}，要重新确认', f'The derived property "{content["name"]}" it uses needs confirming again: {why}')
-    write_elements(conn, [_change(content, result, who)], {row['element_id']: _reads(content, chain)}, {row['element_id']: row['version']},
+    write_elements(conn, [(*_change(content, result, who)[:-1], None)], {row['element_id']: _reads(content, chain)}, {row['element_id']: row['version']},   # no author: the one who put it forward stays
                    after=lambda c: _flag_readers(c, row['element_id'], said, []))   # the write logs it as put forward again; the label or review line before it says why
 
 
