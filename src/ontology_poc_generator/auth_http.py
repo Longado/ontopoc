@@ -48,6 +48,9 @@ def person_only(path: str) -> str:
     if path.startswith('/api/workspace/needed'):
         return tr('要回答的问题由本人登录页面来写、确认和运行，令牌不能做（不论令牌的范围）。请登录团队应用，打开“要回答的问题”。',
                   'Questions we need are written, confirmed and run by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and open Questions we need.')
+    if path.startswith('/api/workspace/types/derived/ai'):
+        return tr('AI 生成的派生属性由本人登录页面来定义、审核样本和计算，令牌不能做（不论令牌的范围）。请登录团队应用，在对象类型的“派生属性”页上做。',
+                  'An AI-generated derived property is defined, sample-reviewed and computed by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and use the Derived tab of the object type.')
     if path == '/api/workspace/documents/remove':
         return tr('移除文档要由本人登录页面来做，令牌不能做（不论令牌的范围）：移除后段落不能恢复。请登录团队应用，在“文档”页上移除。',
                   'Removing a document is done by a person signed in to the page, not with a token (whatever its scope): its passages cannot come back. Sign in to the team app and remove it on the Documents page.')

@@ -1,0 +1,369 @@
+"""AI-generated derived properties (derived_properties, kind 'ai'): a property of a type whose value for each row comes from the model. It is not a new model path:
+the property is one LLM step of the pipelines (pipeline_llm) held by the property, under the element id as its "pipeline" and the step id 'ai'. The prompt is
+compiled, sent, answered, checked, kept and batched by pipeline_llm; its sample review is pipeline_llm_review's (the same labels, count and pass bar).
+
+What it is defined by: the prompt (a template with `$列` inserts of the type's own columns, never one marked "don't send"), the output type (a category from a
+fixed list, a number within a range, or a short text) and the pass mark of its sample review; the model is the one the service uses, recorded when it is saved.
+Any change to the prompt, the output type, the columns it reads, the pass mark or the model is a change of what it computes (derived_properties.reset_reasons):
+a confirmed one stops being confirmed, and the count of its review, made with the old contract, passes nothing until it is run again.
+
+Values are kept per data version (ai_value: one row per row of the type's dataset version, with the agent, the prompt version and the model), never per object
+across versions: a new version of the data has no values until someone recomputes, which is an explicit action, refused before the first call when it would make
+more calls than a run of a pipeline may (MAX_RUN_CALLS), the answers kept by the content of the row (llm_cache) asked again for nothing. An answer outside the
+output type (off the list, out of the range, too long) is refused for its row and counted, never coerced; the row has no value.
+"""
+from __future__ import annotations
+
+import json
+
+from ontology_poc_generator import pipeline_llm
+from ontology_poc_generator.agent_harness import AGENTS
+from ontology_poc_generator.lang import tr
+from ontology_poc_generator.object_types import TypeRefused, type_id
+from ontology_poc_generator.pipeline_funcs import number_text
+from ontology_poc_generator.pipeline_llm import (
+    LlmError, LlmService, PROMPT_VERSION, _blank, cache_clear, cache_get, cache_put, call_many, compile_prompt, contract_of, effective, read_rows, refuse_over,
+    request_of, row_hash)
+from ontology_poc_generator.pipeline_llm_review import SAMPLE_ROWS, draw, labels_of, remove_label, review_rows, review_state, run_review, save_labels
+from ontology_poc_generator.type_access import hidden_values
+from ontology_poc_generator.workspace_store import current_dataset, log_line, now_text
+
+AGENT = 'row_judge'   # the agent card the calls go out under (docs/AGENTS.md): the pipelines' row judge, one judgement per row
+STEP = 'ai'
+OUTPUTS = ('choice', 'number', 'text')
+MAX_DRAW = 100
+
+
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def is_ai(content: dict | None) -> bool:
+    return bool(content) and content.get('kind') == 'ai'
+
+
+def element_of(content: dict) -> str:
+    return f'derived:{content["type"]}:{content["english_name"]}'
+
+
+def step_of(content: dict) -> dict:
+    """The pipeline LLM step the property is: what pipeline_llm and pipeline_llm_review read."""
+    output = content['output']
+    return {'id': STEP, 'type': 'llm', 'model': content['model'], 'name': content['name'], 'template': 'empty', 'prompt': content['prompt'], 'output': output['kind'],
+            **({'choices': output['choices']} if output['kind'] == 'choice' else {}), **({'range': [output['min'], output['max']]} if output['kind'] == 'number' else {}),
+            **({'max_chars': output['max_chars']} if output['kind'] == 'text' else {}), 'min_match': content['min_match']}
+
+
+def contract(content: dict) -> str:
+    return contract_of(effective(step_of(content)), content['model'])
+
+
+def output_words(output: dict) -> str:
+    if output['kind'] == 'choice':
+        return tr(f'从「{"、".join(output["choices"])}」里选一个', f'one of "{", ".join(output["choices"])}"')
+    if output['kind'] == 'number':
+        return tr(f'{number_text(output["min"])} 到 {number_text(output["max"])} 之间的一个数', f'a number from {number_text(output["min"])} to {number_text(output["max"])}')
+    return tr(f'不超过 {output["max_chars"]} 个字的短文字', f'a short text of at most {output["max_chars"]} characters')
+
+
+# --- the definition a person writes -------------------------------------------------------------------------------------------------------------------
+
+def unsent_columns(conn, english_type: str) -> set[str]:
+    return hidden_values(conn, type_id(english_type))
+
+
+def _output(raw) -> dict:
+    if not isinstance(raw, dict) or raw.get('kind') not in OUTPUTS:
+        raise TypeRefused(tr('输出类型要选：类别（从固定的列表里选）、数（在一个范围里）或短文字', 'Choose the output type: a category (from a fixed list), a number (within a range) or a short text'))
+    kind = raw['kind']
+    if kind == 'choice':
+        return {'kind': 'choice', 'choices': raw.get('choices')}
+    if kind == 'number':
+        return {'kind': 'number', 'min': raw.get('min'), 'max': raw.get('max')}
+    return {'kind': 'text', 'max_chars': raw.get('max_chars')}
+
+
+def check_body(conn, payload: dict, owner: dict, cols: dict, model: str | None) -> dict:
+    """The part of an AI property's definition that is its own, checked: {prompt, output, model, prompt_version, agent, min_match, inputs, output_type}. The prompt
+    may use the type's own columns (its key and properties) that are not marked "don't send"; one that is is refused by name, before anything is saved."""
+    from ontology_poc_generator.derived_properties import _own_columns   # derived_properties reads this module
+    if not model:
+        raise TypeRefused(tr('本机服务没有模型凭据，不能定义 AI 生成的属性', 'This server has no model credentials, so an AI-generated property cannot be defined'), 503)
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > pipeline_llm.MAX_PROMPT:
+        raise TypeRefused(tr(f'要写提示（prompt），最多 {pipeline_llm.MAX_PROMPT} 个字', f'Write the prompt, at most {pipeline_llm.MAX_PROMPT} characters'))
+    own = [c for c in _own_columns(owner) if c in cols]
+    unsent = unsent_columns(conn, owner['english_name'])
+    try:
+        _, used = compile_prompt(prompt.strip(), own)
+    except LlmError as exc:
+        raise TypeRefused(str(exc)) from None
+    held = [c for c in used if c in unsent]
+    if held:
+        raise TypeRefused(tr(f'「{"、".join(held)}」标了不发送给模型（对象类型上关了“把取值发给模型”），不能写进提示', f'"{", ".join(held)}" is marked not to be sent to the model ("send values to the model" is off on the object type), so it cannot be used in the prompt'))
+    output = _output(payload.get('output'))
+    min_match = payload.get('min_match')
+    if not isinstance(min_match, int) or isinstance(min_match, bool) or min_match < 1:
+        raise TypeRefused(tr('样本审核至少要对上几行（min_match）要写成大于 0 的整数', 'The number of sample rows that must match (min_match) must be a whole number greater than 0'))
+    body = {'prompt': prompt.strip(), 'output': output, 'model': model, 'prompt_version': PROMPT_VERSION, 'agent': AGENT, 'min_match': min_match,
+            'inputs': [{'column': c, 'type': cols[c]['type']} for c in used], 'output_type': 'decimal' if output['kind'] == 'number' else 'text'}
+    try:
+        effective(step_of({**body, 'name': payload.get('name') or 'x'}))   # the step's own checks: the list, the range, the length
+    except LlmError as exc:
+        raise TypeRefused(str(exc)) from None
+    return body
+
+
+def form(conn, owner: dict, cols: dict, model: str | None) -> dict:
+    """What the "Add AI property" form offers: the columns the prompt may use, the ones it may not (marked "don't send"), the output types, the model the service uses
+    and the pass bar of the sample review."""
+    from ontology_poc_generator.derived_properties import _own_columns
+    from ontology_poc_generator.pipeline_llm_review import MIN_LABELLED, PASS_SHARE
+    unsent = unsent_columns(conn, owner['english_name'])
+    own = [c for c in _own_columns(owner) if c in cols]
+    return {'allowed': [{'name': c, 'type': cols[c]['type']} for c in own if c not in unsent], 'unsent': [c for c in own if c in unsent], 'outputs': list(OUTPUTS),
+            'model': model, 'prompt_version': PROMPT_VERSION, 'agent': AGENTS[AGENT], 'min_labelled': MIN_LABELLED, 'pass_share': PASS_SHARE,
+            'max_short_text': pipeline_llm.MAX_SHORT_TEXT, 'max_choices': pipeline_llm.MAX_CHOICES}
+
+
+# --- the values kept per data version -----------------------------------------------------------------------------------------------------------------
+
+# Made the first time a value is kept, not with the rest of the schema: a workspace with no AI property has the tables it had before (the goldens of
+# tests/test_pipeline_ops_main.py hash every table). One row per row of a dataset version: the definition's contract, what came back (answered, refused,
+# unanswered, failed, skipped) and the agent, prompt version and model it came from. A new version has none until someone recomputes.
+AI_VALUE = '''CREATE TABLE IF NOT EXISTS ai_value (
+    element_id TEXT NOT NULL, dataset_id INTEGER NOT NULL REFERENCES dataset(id), row_id INTEGER NOT NULL, contract TEXT NOT NULL, status TEXT NOT NULL, value_json TEXT, message TEXT,
+    agent TEXT NOT NULL, prompt_version TEXT NOT NULL, model TEXT, at TEXT NOT NULL, PRIMARY KEY (element_id, dataset_id, row_id))'''
+
+
+def has_values_table(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_value'").fetchone() is not None
+
+
+def stored(conn, content: dict, dataset: dict) -> dict:
+    """The values of this definition on this dataset version: {'rows': {row id: (status, value, message)}, 'computed': bool, 'stale': bool, 'computed_on': version or
+    None, 'at', 'model', 'prompt_version', 'agent'}. stale: there are values of this definition, but on an earlier version of the data, none on this one."""
+    element, now = element_of(content), contract(content)
+    if not has_values_table(conn):
+        return {'rows': {}, 'computed': False, 'stale': False, 'computed_on': None, 'at': None, 'model': None, 'prompt_version': None, 'agent': None}
+    rows = {r: (s, json.loads(v) if v is not None else None, m) for r, s, v, m in conn.execute(
+        'SELECT row_id, status, value_json, message FROM ai_value WHERE element_id = ? AND dataset_id = ? AND contract = ?', (element, dataset['id'], now))}
+    stamp = conn.execute('SELECT at, model, prompt_version, agent FROM ai_value WHERE element_id = ? AND dataset_id = ? AND contract = ? LIMIT 1', (element, dataset['id'], now)).fetchone()
+    if rows:
+        return {'rows': rows, 'computed': True, 'stale': False, 'computed_on': dataset['version'], 'at': stamp[0], 'model': stamp[1], 'prompt_version': stamp[2], 'agent': stamp[3]}
+    earlier = conn.execute('SELECT MAX(d.version) FROM ai_value a JOIN dataset d ON d.id = a.dataset_id WHERE a.element_id = ? AND a.contract = ? AND d.name = ?',
+                           (element, now, dataset['name'])).fetchone()[0]
+    return {'rows': {}, 'computed': False, 'stale': earlier is not None, 'computed_on': earlier, 'at': None, 'model': None, 'prompt_version': None, 'agent': None}
+
+
+def values_line(conn, content: dict) -> dict:
+    """Where the values stand for a page: computed on which version, whether they are stale, and the counts of the rows by what came back."""
+    dataset = current_dataset(conn, _owner(conn, content)['dataset'])
+    if dataset is None:
+        return {'computed': False, 'stale': False, 'computed_on': None, 'now': None, 'counts': {}}
+    found = stored(conn, content, dataset)
+    counts = {}
+    for status, _, _ in found['rows'].values():
+        counts[status] = counts.get(status, 0) + 1
+    return {'computed': found['computed'], 'stale': found['stale'], 'computed_on': {dataset['name']: found['computed_on']} if found['computed_on'] is not None else None,
+            'now': {dataset['name']: dataset['version']}, 'counts': counts, 'at': found['at'], 'model': found['model'], 'prompt_version': found['prompt_version'],
+            'agent': found['agent']}
+
+
+def _owner(conn, content: dict) -> dict:
+    from ontology_poc_generator.object_types import _content, element_row
+    return _content(element_row(conn, type_id(content['type'])))
+
+
+# --- the actions: draw, label, review, recompute ------------------------------------------------------------------------------------------------------
+
+def _ready(conn, content: dict, service: LlmService | None, calls: bool) -> tuple[dict, list[str], list[str]]:
+    """(the dataset, the column names the prompt may insert, the fields it uses), after the checks every action makes: the type's data is there, the columns it reads are
+    still there and not marked "don't send", and (for an action that calls the model) the service uses the model the property was saved with."""
+    owner = _owner(conn, content)
+    dataset = current_dataset(conn, owner['dataset'])
+    if dataset is None:
+        raise TypeRefused(tr(f'数据集“{owner["dataset"]}”已经不在了', f'The dataset "{owner["dataset"]}" no longer exists'), 409)
+    from ontology_poc_generator.object_types import dataset_columns
+    cols = dataset_columns(conn, dataset['id'])
+    fields = [i['column'] for i in content['inputs']]
+    gone = [c for c in fields if c not in cols]
+    if gone:
+        raise TypeRefused(tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{"、".join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}'), 409)
+    held = [c for c in fields if c in unsent_columns(conn, content['type'])]
+    if held:
+        raise TypeRefused(tr(f'「{"、".join(held)}」现在标了不发送给模型，这个 AI 属性不再问模型：改提示，或在对象类型上把它放开', f'"{", ".join(held)}" is now marked not to be sent to the model, so this AI property asks the model nothing: change the prompt, or allow it on the object type'), 409)
+    if calls:
+        now = service.model if service is not None else None
+        if service is None or service.gateway is None:
+            raise TypeRefused(tr('本机服务没有模型凭据，不能调用模型', 'This server has no model credentials, so the model cannot be called'), 503)
+        if now != content['model']:
+            raise TypeRefused(tr(f'这个 AI 属性是用模型 {content["model"]} 定义的，服务现在用的是 {now}：先重新保存它（会退回等人确认），再审核和计算',
+                                 f'This AI property was defined with model {content["model"]}, and the service now uses {now}: save it again first (it goes back to waiting for confirmation), then review and compute it'), 409)
+    return dataset, list(cols), fields
+
+
+def _rows(conn, dataset: dict, fields: list[str]) -> list[tuple[int, dict]]:
+    return read_rows(conn, _q(dataset['table_name']), fields)
+
+
+def draw_rows(conn, content: dict, payload: dict) -> dict:
+    """{n?, seed?}: rows with different content to label, drawn at random from the rows the prompt has something to ask of, leaving out those already labelled. No call."""
+    dataset, names, fields = _ready(conn, content, None, calls=False)
+    n = payload.get('n', SAMPLE_ROWS)
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_DRAW:
+        raise TypeRefused(tr(f'样本要 1 到 {MAX_DRAW} 行', f'A sample must be 1 to {MAX_DRAW} rows'))
+    skip = {l['row_hash'] for l in labels_of(conn, element_of(content), STEP)}
+    chosen = draw(_rows(conn, dataset, fields), fields, n, payload.get('seed'), skip)
+    return {'rows': [{'row_hash': row_hash(v, fields), 'fields': v} for _, v in chosen], 'fields': fields, 'basis': tr('样本', 'Sample'),
+            'dataset': {dataset['name']: dataset['version']}}
+
+
+def label_rows(conn, content: dict, payload: dict, who: str | None, user: dict | None) -> dict:
+    """{labels: [{fields, expected}], remove?: [row hash]}: the answers a person expects for rows, kept with the property (pipeline_llm_review.save_labels)."""
+    _, names, _ = _ready(conn, content, None, calls=False)
+    element, step = element_of(content), step_of(content)
+    try:
+        for gone in payload.get('remove') or []:
+            remove_label(conn, element, STEP, gone)
+        saved = save_labels(conn, element, step, names, payload['labels'], who, user['id'] if user else None) if payload.get('labels') else 0
+    except LlmError as exc:
+        raise TypeRefused(str(exc)) from None
+    log_line(conn, who or '未署名', element, 'llm_labels', after={'saved': saved})
+    return {'saved': saved, 'review': review_state(conn, element, step, content['model']), 'labels': labels_of(conn, element, STEP)}
+
+
+def review(conn, content: dict, service: LlmService | None, who: str | None, user: dict | None) -> dict:
+    """The labelled rows run through the property as it is now and counted against what was expected (pipeline_llm_review.run_review). This calls the model for the
+    labelled rows it has no kept answer for, at most MAX_TRIAL_CALLS."""
+    dataset, names, fields = _ready(conn, content, service, calls=True)
+    element, step = element_of(content), step_of(content)
+    present = {row_hash(v, fields) for _, v in _rows(conn, dataset, fields) if not all(_blank(v[f]) for f in fields)}
+    try:
+        result = run_review(conn, service, element, step, names, who, user['id'] if user else None, present, len(present))
+    except LlmError as exc:
+        raise TypeRefused(str(exc), 409) from None
+    log_line(conn, who or '未署名', element, 'llm_review', after={'matched': result['matched'], 'total': result['total'], 'passed': result['passed']})
+    return {**result, 'review': review_state(conn, element, step, content['model'])}
+
+
+def recompute(conn, content: dict, service: LlmService | None, who: str | None) -> dict:
+    """Work out the value of every row of the current data version and keep them with that version. The rows whose content has a kept answer under this definition ask
+    nothing; the rest are asked in the batches of a pipeline run, refused before the first call when they are more than MAX_RUN_CALLS. Every row is counted by what came
+    back: answered, refused (outside the output type), unanswered, failed, skipped (nothing to ask)."""
+    dataset, _, fields = _ready(conn, content, service, calls=True)
+    element, step = element_of(content), step_of(content)
+    eff = effective(step)
+    parts, _ = compile_prompt(eff['prompt'], fields)
+    key = contract(content)
+    rows = _rows(conn, dataset, fields)
+    distinct = {}
+    for _, values in rows:
+        if not all(_blank(values[f]) for f in fields):
+            distinct.setdefault(row_hash(values, fields), values)
+    kept = cache_get(conn, element, STEP, key, list(distinct))
+    todo, outcome = {}, {k: {'status': 'ok', 'values': v['values'], 'message': None} for k, v in kept.items()}
+    for k, values in distinct.items():
+        if k in outcome:
+            continue
+        if any(len(v or '') > pipeline_llm.MAX_FIELD_CHARS for v in values.values()):
+            outcome[k] = {'status': 'failed', 'values': None, 'message': tr(f'内容超过 {pipeline_llm.MAX_FIELD_CHARS} 字，没有发送', f'The content is over {pipeline_llm.MAX_FIELD_CHARS} characters and was not sent')}
+            continue
+        todo[k] = request_of(eff, parts, values)
+    try:
+        refuse_over(len(todo), pipeline_llm.MAX_RUN_CALLS, tr('这次重新计算', 'This recompute'))
+    except LlmError as exc:
+        raise TypeRefused(str(exc), 409) from None
+    if todo:
+        cache_clear(conn, element, STEP, key)   # answers kept under an earlier definition are not this one's
+        outcome.update(call_many(service.gateway, eff, todo, lambda batch: cache_put(conn, element, STEP, key, content['model'], {k: g for k, g in batch.items() if g['status'] == 'ok'})))
+    at, written, counts, refused = now_text(), [], {'rows': len(rows), 'answered': 0, 'refused': 0, 'unanswered': 0, 'failed': 0, 'skipped': 0}, {}
+    for rid, values in rows:
+        k = None if all(_blank(values[f]) for f in fields) else row_hash(values, fields)
+        got = outcome.get(k) if k else None
+        if got is None:
+            status, value, message = 'skipped', None, pipeline_llm.skipped_text()
+        elif got['status'] == 'ok':
+            status, value, message = 'answered', got['values'][0], None
+        else:
+            status = {'off_list': 'refused', 'unanswered': 'unanswered'}.get(got['status'], 'failed')
+            value, message = None, got['message']
+            if status == 'refused':
+                refused[got.get('answer', '')] = refused.get(got.get('answer', ''), 0) + 1
+        counts[status] += 1
+        written.append((element, dataset['id'], rid, key, status, None if value is None else json.dumps(value, ensure_ascii=False), message, AGENT, content['prompt_version'], content['model'], at))
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        conn.execute(AI_VALUE)
+        conn.execute('DELETE FROM ai_value WHERE element_id = ? AND dataset_id = ?', (element, dataset['id']))
+        conn.executemany('INSERT INTO ai_value(element_id, dataset_id, row_id, contract, status, value_json, message, agent, prompt_version, model, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', written)
+        log_line(conn, who or '未署名', element, 'ai_values_computed', after={'dataset': dataset['name'], 'version': dataset['version'], **counts, 'called': len(todo)})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    return {'counts': {**counts, 'called': len(todo), 'from_kept': len(kept)}, 'refused_answers': refused, 'computed_on': {dataset['name']: dataset['version']},
+            'model': content['model'], 'prompt_version': content['prompt_version'], 'agent': AGENTS[AGENT], 'cap': pipeline_llm.MAX_RUN_CALLS}
+
+
+def page_line(conn, content: dict, user: dict | None) -> dict:
+    """What the property's card reads of its AI part: the definition's own words, where the sample review stands (and the rows it counted), and the values."""
+    element, step = element_of(content), step_of(content)
+    from ontology_poc_generator.pipeline_llm_review import MIN_LABELLED
+    unsent = unsent_columns(conn, content['type'])
+    from ontology_poc_generator.derived_properties import _own_columns
+    owner = _owner(conn, content)
+    return {'prompt': content['prompt'], 'output': content['output'], 'output_words': output_words(content['output']), 'model': content['model'],
+            'prompt_version': content['prompt_version'], 'agent': AGENTS[AGENT], 'min_match': content['min_match'], 'inputs': [i['column'] for i in content['inputs']],
+            'allowed': [c for c in _own_columns(owner) if c not in unsent], 'unsent': sorted(unsent),
+            'review': review_state(conn, element, step, content['model']), 'review_rows': review_rows(conn, element, step), 'labels': labels_of(conn, element, STEP),
+            'values': values_line(conn, content), 'min_labelled': MIN_LABELLED}
+
+
+def ready_to_confirm(conn, content: dict) -> list[str]:
+    """What keeps an AI property from being confirmed, in words: the sample review has not passed with this definition, or its values are not worked out on the data
+    as it is now. Empty when nothing does."""
+    out = []
+    state = review_state(conn, element_of(content), step_of(content), content['model'])
+    if not state['passed']:
+        if state['needs_rerun']:
+            out.append(tr('样本审核是用改之前的定义做的，要重新跑一遍样本审核', 'The sample review was made with the definition before it changed: run the sample review again'))
+        else:
+            need = state['need_match']
+            out.append(tr(f'样本审核还没有通过：要有人标注至少 {state["need_labelled"]} 行、对上至少 {need if need is not None else content["min_match"]} 行',
+                          f'The sample review has not passed yet: someone must label at least {state["need_labelled"]} rows and at least {need if need is not None else content["min_match"]} must match'))
+    values = values_line(conn, content)
+    if not values['computed']:
+        out.append(tr('值还没有在现在的数据上算出来：先“重新计算”', 'The values are not worked out on the data as it is now: recompute first'))
+    return out
+
+
+# --- the door ----------------------------------------------------------------------------------------------------------------------------------------
+
+ROUTES = ('/derived/ai', '/derived/ai/update', '/derived/ai/draw', '/derived/ai/label', '/derived/ai/review', '/derived/ai/recompute')
+
+
+def act(conn, route: str, payload: dict, who: str | None, user: dict | None, service: LlmService | None, lock) -> dict:
+    """POST /api/workspace/types<route>: define or change one (under `lock`, the lock an upload takes), draw rows to label, keep labels (under it), run the sample
+    review or recompute the values (these call the model, without it, as the pipelines' review does). A person a row rule or a column limit keeps from some of the
+    data does none of it: the review and the values are of all of it."""
+    from ontology_poc_generator.derived_properties import _derived_row, create_derived, time_limit, update_derived
+    from ontology_poc_generator.object_types import _content, refuse_if_limited
+    model = service.model if service is not None else None
+    if route in ('/derived/ai', '/derived/ai/update'):
+        with lock:
+            with time_limit(conn):
+                return (create_derived if route == '/derived/ai' else update_derived)(conn, payload, who, user, model=model, ai=True)
+    row = _derived_row(conn, payload.get('type'), payload.get('english_name'), user)
+    content = _content(row)
+    if not is_ai(content):
+        raise TypeRefused(tr('这不是 AI 生成的派生属性', 'This is not an AI-generated derived property'))
+    refuse_if_limited(conn, row, user)
+    if route == '/derived/ai/draw':
+        return draw_rows(conn, content, payload)
+    if route == '/derived/ai/label':
+        with lock:
+            return label_rows(conn, content, payload, who, user)
+    if route == '/derived/ai/review':
+        return review(conn, content, service, who, user)
+    return recompute(conn, content, service, who)

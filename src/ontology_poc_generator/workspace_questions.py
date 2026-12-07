@@ -171,7 +171,8 @@ def _definition_line(conn, row: dict, user: dict | None) -> dict:
     reason, reason_hidden = reason_for(conn, row, user)
     return {'id': row['element_id'], 'kind': kind, 'name': name, 'state': row['state'], 'reason': reason, 'reason_hidden': reason_hidden,
             'stale_word': stale_word(row['cause'], row['via']) if row['state'] == 'needs_look' else None, 'cause_word': CAUSE_WORDS.get(row['cause']) if row['state'] == 'needs_look' else None,
-            'proposed_by': row['proposed_by'], 'who_can_confirm': confirmers, **({'type': _content(row)['type']} if kind in ('view', 'derived') else {})}
+            'proposed_by': row['proposed_by'], 'who_can_confirm': confirmers, **({'type': _content(row)['type']} if kind in ('view', 'derived') else {}),
+            **({'ai_generated': True} if kind == 'derived' and _content(row).get('kind') == 'ai' else {})}   # its values come from the model: said wherever it is named
 
 
 def _causes(conn, row: dict, user: dict | None) -> list[dict]:
@@ -363,12 +364,14 @@ def _refused_unsettled(blockers: list[dict]) -> dict:
                 continue
             why = d['reason'] or (f'{d["stale_word"] or tr("要再看一遍", "Needs another look")}{tr("：", ": ")}{d["reason_hidden"]}' if d['reason_hidden'] else _state_words(d['state']))
             who = tr(f'；可以确认的人：{"、".join(d["who_can_confirm"])}', f'; who can confirm: {", ".join(d["who_can_confirm"])}') if d['who_can_confirm'] else ''
-            lines.append({**d, 'text': tr(f'{_kind_word(d["kind"])}「{d["name"]}」：{why}{who}', f'{_kind_word(d["kind"])} "{d["name"]}": {why}{who}')})
+            lines.append({**d, 'text': tr(f'{_kind_word(d["kind"], d.get("ai_generated"))}「{d["name"]}」：{why}{who}', f'{_kind_word(d["kind"], d.get("ai_generated"))} "{d["name"]}": {why}{who}')})
     return {'status': 'refused', 'reason': tr('没有回答：问题用到的定义不是已确认的状态。', 'Not answered: a definition the question uses is not confirmed. ') + tr('；', '; ').join(l['text'] for l in lines),
             'refusal': {'kind': 'unsettled', 'definitions': lines}}
 
 
-def _kind_word(kind: str) -> str:
+def _kind_word(kind: str, ai: bool = False) -> str:
+    if ai:   # an AI-generated derived property (ai_properties)
+        return tr('AI 生成的派生属性', 'AI-generated derived property')
     return {'type': tr('对象类型', 'Object type'), 'relation': tr('关系', 'Relation'), 'meaning': tr('含义', 'Meaning'), 'view': tr('视图', 'View'), 'derived': tr('派生属性', 'Derived property'),
             'action': tr('行为', 'Action')}[kind]
 
@@ -705,7 +708,8 @@ def _used_definitions(conn, sc: dict, parts: dict, read: list[str], walked: list
         lines.append({'id': element_id, 'kind': kind, 'name': name, 'state': row['state'], 'version': row['version'], 'confirmed_by': row['confirmed_by'], 'confirmed_at': row['confirmed_at'],
                       **({'self_confirmed': True, 'confirmed_line': confirmed_words(row['confirmed_by'], None, True)} if own else {}),
                       **({'type': _content(row)['type']} if kind in ('view', 'derived') else {}),   # a view's and a derived property's page is on its type
-                      **({'says': describe_derived(conn, _content(row))} if kind == 'derived' else {})})
+                      **({'says': describe_derived(conn, _content(row))} if kind == 'derived' else {}),
+                      **({'ai_generated': True} if kind == 'derived' and _content(row).get('kind') == 'ai' else {})})
     standing = [*read, *(t for element_id in held if element_id in sc['derived'] for t in sc['derived'][element_id]['content']['types'])]   # a derived value also stands on the datasets of the types its path crosses
     return lines, [{'id': k, 'name': sc['types'][k]['content']['name']} for k in read], {sc['types'][k]['dataset']['name']: sc['types'][k]['dataset']['version'] for k in standing}
 
@@ -940,7 +944,7 @@ def _column(sc: dict, parts: dict | None, start: str, column: str) -> dict:
         labels = (sc['meanings'].get(start, {}).get(column) or {}).get('labels')
         return {'column': column, 'name': p['name'], 'type': p['type'], 'key': column in t['content']['key'], **({'meanings': labels} if labels else {})}
     d = next(d for d in sc['derived'].values() if d['content']['type'] == start and d['content']['name'] == column)
-    return {'column': column, 'name': column, 'type': d['content'].get('output_type'), 'key': False, 'derived': True}
+    return {'column': column, 'name': column, 'type': d['content'].get('output_type'), 'key': False, 'derived': True, **({'ai_generated': True} if d['content'].get('kind') == 'ai' else {})}
 
 
 def _columns_of(sc: dict, start: str, named: list[str]) -> list[str]:

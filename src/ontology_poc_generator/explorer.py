@@ -74,7 +74,7 @@ def _load(conn, user: dict | None, english: str) -> dict:
     rows = [{'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived},
              'outside': {f'derived:{d["english_name"]}' for d in derived if pos in d['outside']}} for n, (pos, rec) in enumerate(kept, 1)]
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
-               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None} for d in derived]
+               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True} if d.get('ai_generated') else {})} for d in derived]
     for p in content['properties']:
         held = element_row(conn, enum_id(english, p['column'])) if p['enum'] else None
         fields.append({'key': p['column'], 'column': p['column'], 'name': p['name'], 'type': p['type'], 'code': p['enum'], 'derived': False, 'is_key': p['column'] in content['key'],
@@ -110,6 +110,8 @@ def _options(table: dict, field: dict) -> list[dict] | None:
 
 def _field_view(table: dict, f: dict, with_options: bool = True) -> dict:
     out = {k: f[k] for k in ('key', 'name', 'type', 'code', 'derived', 'is_key', 'confirmed', 'says')}
+    if f.get('ai_generated'):   # a value the model wrote for each row: labelled wherever it is shown
+        out['ai_generated'] = True
     out['numeric'] = f['type'] in NUMBER_TYPES and not f['code']
     out['ordered'] = f['type'] in NUMBER_TYPES or f['type'] in ORDERED_TEXT
     out['meaning_state'] = f['meaning']['state'] if f['meaning'] else None
@@ -366,7 +368,8 @@ def _outside(table: dict, row: dict) -> list[int]:
 
 
 def _columns(table: dict) -> list[dict]:
-    return [{'column': f['key'], 'name': f['name'], 'type': f['type'], 'key': f['is_key'], 'derived': f['derived'], 'confirmed': f['confirmed'], 'says': f['says']} for f in table['fields']]
+    return [{'column': f['key'], 'name': f['name'], 'type': f['type'], 'key': f['is_key'], 'derived': f['derived'], 'confirmed': f['confirmed'], 'says': f['says'],
+             **({'ai_generated': True} if f.get('ai_generated') else {})} for f in table['fields']]
 
 
 def _enums(table: dict) -> dict:

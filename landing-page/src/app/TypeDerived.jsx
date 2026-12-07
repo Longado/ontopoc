@@ -5,6 +5,7 @@ import { t } from "./i18n/index.js";
 import { OP_LABEL, derivedPayload, derivedProblem, emptyDerivedForm, fnOptions, formFromLine, hopText, nextRelations, offerChange, sampleText, usedByText, waitingText } from "./derivedModel.js";
 import { fieldRef, insertAt } from "./pipelineModel.js";
 import { Select } from "./Select.jsx";
+import { AiBadge, AiCardPart, AiForm } from "./TypeAiProperty.jsx";
 import { State } from "./TypesPage.jsx";
 import { alsoCalled, confirmersText, derivedConfirmedLine, joinList, stateLine } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
@@ -70,7 +71,7 @@ function DerivedCard({ line, mayBuild, onChanged, onEdit }) {
   return (
     <section className="card">
       <div className="page-head">
-        <h2 className="item-title">{line.name} <span className="muted small">{t("types.derived.tag", { kind: line.kind_name })}</span></h2>
+        <h2 className="item-title">{line.name} <span className="muted small">{t("types.derived.tag", { kind: line.kind_name })}</span> <AiBadge item={line} /></h2>
         <State item={line} />
       </div>
       {alsoCalled(line.other_names) && <p className="muted small">{alsoCalled(line.other_names)}</p>}
@@ -91,6 +92,7 @@ function DerivedCard({ line, mayBuild, onChanged, onEdit }) {
         </div>
       )}
       <Trial trial={line.trial} />
+      {line.ai_generated && <AiCardPart line={line} mayBuild={mayBuild} onChanged={onChanged} />}
       {mayBuild && line.can_confirm && line.new_values?.map((v) => {
         const key = `${v.column}|${v.value}`;
         return (
@@ -357,20 +359,26 @@ function DerivedForm({ type, options, editing, onSaved, onCancel }) {
 export function TypeDerived({ type, mayBuild }) {
   const [state, reload] = useLoad(() => getTypeDerived(type.id), [type.id]);
   const [editing, setEditing] = useState(null);   // the line being changed, or "new"
+  const [addingAi, setAddingAi] = useState(false);   // the "Add AI property" form is open
   if (state.status === "error") return <p className="error">{state.error}</p>;
   if (!state.data) return <p className="muted">{t("common.loading")}</p>;
   const { derived, form } = state.data;
   const done = () => {
     setEditing(null);
+    setAddingAi(false);
     reload();
   };
+  const ai = form?.ai;
+  const editingAi = editing?.ai_generated;
   return (
     <>
       {!derived.length && <p className="muted">{t("types.derived.empty")}</p>}
       <div className="cards">
         {derived.map((d) => <DerivedCard key={`${d.id}@${d.version}`} line={d} mayBuild={mayBuild} onChanged={reload} onEdit={() => setEditing(d)} />)}
       </div>
-      {mayBuild && form && <DerivedForm key={editing?.id ?? "new"} type={type.id} options={form} editing={editing} onSaved={done} onCancel={editing ? () => setEditing(null) : null} />}
+      {mayBuild && ai && !editing && !addingAi && <div className="inline"><button className="secondary" onClick={() => setAddingAi(true)}>{t("types.ai.add")}</button></div>}
+      {mayBuild && ai && (addingAi || editingAi) && <AiForm key={editing?.id ?? "new-ai"} type={type.id} options={ai} editing={editingAi ? editing : null} onSaved={done} onCancel={() => { setAddingAi(false); setEditing(null); }} />}
+      {mayBuild && form && !addingAi && !editingAi && <DerivedForm key={editing?.id ?? "new"} type={type.id} options={form} editing={editing} onSaved={done} onCancel={editing ? () => setEditing(null) : null} />}
     </>
   );
 }

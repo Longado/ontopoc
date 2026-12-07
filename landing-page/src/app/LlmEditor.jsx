@@ -222,7 +222,9 @@ function ExpectedInput({ state, value, onChange }) {
 
 const expectedDone = (state, v) => (state.kind === "extract" ? state.fields.some((f) => String(v?.[f.name] ?? "").trim()) : String(v ?? "").trim() !== "");
 
-function ReviewTab({ step, draft, setDraft, name, state, dirty, reload }) {
+/** The sample review: draw rows, write the answer you expect for each, count the step against them. Shared by a pipeline's AI step and an AI-generated
+ * property (TypeDerived): `actions` = {draw(): rows, label(labels, remove): kept, review(): the count}; `children` (the pass mark of a step) sit above the buttons. */
+export function SampleReview({ state, actions, dirty, reload, explain = (m) => m, children }) {
   const [rows, setRows] = useState(null);
   const [expected, setExpected] = useState({});
   const [busy, setBusy] = useState("");
@@ -235,27 +237,26 @@ function ReviewTab({ step, draft, setDraft, name, state, dirty, reload }) {
     try {
       await go();
     } catch (e) {
-      setError(friendlyError(e.message, draft.steps));
+      setError(explain(e.message));
     }
     setBusy("");
   };
   const draw = () => guard("draw", async () => {
-    const got = await llmTrial(name, draft, step.id, { mode: "draw", n: 20, exclude_labelled: true });
-    setRows(got.trials);
+    setRows(await actions.draw());
     setExpected({});
   });
   const save = () => guard("save", async () => {
-    const labels = rows.filter((r) => expectedDone(state, expected[r.row_hash])).map((r) => ({ fields: r.fields, expected: state.kind === "extract" ? expected[r.row_hash] : expected[r.row_hash] }));
-    await llmLabel(name, draft, step.id, labels);
+    const labels = rows.filter((r) => expectedDone(state, expected[r.row_hash])).map((r) => ({ fields: r.fields, expected: expected[r.row_hash] }));
+    await actions.label(labels, []);
     setRows(null);
     reload();
   });
   const rerun = () => guard("review", async () => {
-    setResult(await llmReview(name, draft, step.id));
+    setResult(await actions.review());
     reload();
   });
   const remove = (hash) => guard("remove", async () => {
-    await llmLabel(name, draft, step.id, [], [hash]);
+    await actions.label([], [hash]);
     reload();
   });
   if (!review.reviewable) return <p className="muted">{t("steps.llm.v.none")}</p>;
@@ -263,9 +264,7 @@ function ReviewTab({ step, draft, setDraft, name, state, dirty, reload }) {
     <div className="op-form">
       <p className={review.passed ? "ok" : ""}><strong>{reviewText(review)}</strong>{review.who && review.matched != null && <span className="muted small"> {t("steps.llm.v.checkedBy", { who: review.who })}</span>}</p>
       {dirty && <p className="warn small">{t("steps.llm.v.dirty")}</p>}
-      <label className="field"><span className="caption">{t("steps.llm.v.min")}</span>
-        <input type="text" inputMode="numeric" value={step.min_match ?? ""} onChange={(e) => setDraft(updateStep(draft, step.id, { min_match: e.target.value === "" ? undefined : Number(e.target.value) || 0 }))} />
-      </label>
+      {children}
       <div className="inline wide">
         <button className="secondary" disabled={dirty || busy !== ""} onClick={draw}>{busy === "draw" ? t("steps.llm.v.drawing") : t("steps.llm.v.draw")}</button>
         <button className="secondary" disabled={dirty || busy !== "" || !review.labelled} onClick={rerun}>{busy === "review" ? t("steps.llm.v.reviewing") : t("steps.llm.v.review")}</button>
@@ -322,6 +321,21 @@ function ReviewTab({ step, draft, setDraft, name, state, dirty, reload }) {
         </details>
       )}
     </div>
+  );
+}
+
+function ReviewTab({ step, draft, setDraft, name, state, dirty, reload }) {
+  const actions = {
+    draw: async () => (await llmTrial(name, draft, step.id, { mode: "draw", n: 20, exclude_labelled: true })).trials,
+    label: (labels, remove) => llmLabel(name, draft, step.id, labels, remove),
+    review: () => llmReview(name, draft, step.id),
+  };
+  return (
+    <SampleReview state={state} actions={actions} dirty={dirty} reload={reload} explain={(m) => friendlyError(m, draft.steps)}>
+      <label className="field"><span className="caption">{t("steps.llm.v.min")}</span>
+        <input type="text" inputMode="numeric" value={step.min_match ?? ""} onChange={(e) => setDraft(updateStep(draft, step.id, { min_match: e.target.value === "" ? undefined : Number(e.target.value) || 0 }))} />
+      </label>
+    </SampleReview>
   );
 }
 

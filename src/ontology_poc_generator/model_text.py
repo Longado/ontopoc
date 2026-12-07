@@ -95,6 +95,16 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "the explanation goes out with its label: written by AI, the step settings rule"),
     ('http', r'POST /api/workspace/types/suggest|GET /api/workspace/tasks', r'(proposed|tasks\[\d+\]\.proposed)\[\d+\]\.basis',
      "object type suggestions are drafts shown as the model's; applied only with a draft receipt"),
+    # A7, an AI-generated derived property (ai_properties): the value of each row is the model's answer, checked against the output type (a short text at most
+    # max_chars long). Each exit below carries the value beside ai_generated (on the property, its column, or the line that names it): the page badges it "AI-generated".
+    ('http', r'GET /api/workspace/types/[^/]+/derived', r'derived\[\d+\]\.(trial\.examples\[\d+\]\.value|ai\.review_rows\[\d+\]\.ai\[\d+\])',
+     "an AI-generated property's values and its sample review's answers, on its card, which carries ai_generated and the badge"),
+    ('http', r'POST /api/workspace/types/derived/ai(/(update|review))?', r'trial\.examples\[\d+\]\.value|rows\[\d+\]\.values\[\d+\]',
+     "the same values and review answers, returned to the person who saves or reviews the AI-generated property"),
+    ('http', r'GET /api/workspace/types/[^/]+/objects', r'rows\[\d+\]\[\d+\]',
+     "a cell of a type's objects: an AI-generated property's column is marked ai_generated in columns, and the page badges it"),
+    ('http', r'POST /api/workspace/explore/table', r'rows\[\d+\]\[\d+\]',
+     "a cell of the explorer's table: an AI-generated property's field is marked ai_generated in columns and fields, and the page badges it"),
 ]
 
 

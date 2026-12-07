@@ -444,6 +444,11 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None) -> list
     return outcomes
 
 
+def has_ai_values(conn) -> bool:
+    """Whether the table of AI-generated values was ever made (ai_properties.AI_VALUE: only when one is first computed)."""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_value'").fetchone() is not None
+
+
 def delete_dataset(conn, name: str, who: str | None, readers: list[dict]) -> dict:
     """Remove a dataset with all of its versions and their rows. Refused (ValueError naming each reader) while anything reads it: `readers`
     is what dataset_readers found. The log keeps what was removed, under a name of its own, so a dataset made later under the same name
@@ -462,6 +467,8 @@ def delete_dataset(conn, name: str, who: str | None, readers: list[dict]) -> dic
             conn.execute('DELETE FROM "column" WHERE dataset_id = ?', (v['id'],))
             conn.execute('DELETE FROM dataset WHERE id = ?', (v['id'],))
             conn.execute('DELETE FROM check_result WHERE dataset_id = ?', (v['id'],))   # the key checks recorded on it go with it
+            if has_ai_values(conn):
+                conn.execute('DELETE FROM ai_value WHERE dataset_id = ?', (v['id'],))   # and the AI-generated values worked out on it
         conn.execute('DELETE FROM current_dataset WHERE name = ?', (name,))
         conn.execute('DELETE FROM source_table WHERE dataset = ?', (name,))   # it no longer comes from a source: the source can be deleted now
         conn.execute('UPDATE log SET element_id = ? WHERE element_id = ?', (f'deleted:{name}@{stamp}', f'dataset:{name}'))

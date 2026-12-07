@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { AiBadge } from "./TypeAiProperty.jsx";
 import { SourceValue } from "./SourceValue.jsx";
 import { ChartResult, GroupColumns, GroupShape, NotOfficial, Standing } from "./ChartView.jsx";
 import { exploreChart, exploreTable, getExploreMeta } from "./api.js";
@@ -87,7 +88,7 @@ function TableView({ id, result, page, setPage }) {
         <table>
           <thead>
             <tr>
-              {result.columns.map((c) => <th key={c.column} title={c.says}>{c.derived ? <><a href={hrefFor({ page: "type", id, tab: "derived" })}>{c.name}</a> <span className={c.confirmed ? "small" : "muted small"}>{c.confirmed ? t("objects.table.derived") : t("objects.table.derivedUnconfirmed")}</span></> : c.name}</th>)}
+              {result.columns.map((c) => <th key={c.column} title={c.says}>{c.derived ? <><a href={hrefFor({ page: "type", id, tab: "derived" })}>{c.name}</a> <span className={c.confirmed ? "small" : "muted small"}>{c.confirmed ? t("objects.table.derived") : t("objects.table.derivedUnconfirmed")}</span>{c.ai_generated && <> <AiBadge item={c} /></>}</> : c.name}</th>)}
               <th />
             </tr>
           </thead>

@@ -117,6 +117,14 @@ export const confirmDerived = (type, englishName, version, seen, newValues = und
 export const trialDerived = (payload) => tryDerived("/trial", payload);
 export const shapeDerived = (type, path) => tryDerived("/shape", { type, path });
 export const checkDerivedExpression = (type, expression) => tryDerived("/expression", { type, expression });
+// an AI-generated derived property (ai_properties): defined, labelled, reviewed and computed by a person signed in; confirmed through confirmDerived
+const aiPath = (tail = "") => `/api/workspace/types/derived/ai${tail}`;
+export const createAiProperty = (payload) => send(aiPath(), payload);
+export const updateAiProperty = (payload, version) => send(aiPath("/update"), { ...payload, version });
+export const drawAiRows = (type, englishName, n = 20) => tryDerived("/ai/draw", { type, english_name: englishName, n });
+export const labelAiRows = (type, englishName, labels, remove = []) => send(aiPath("/label"), { type, english_name: englishName, labels, remove });
+export const reviewAiProperty = (type, englishName) => send(aiPath("/review"), { type, english_name: englishName });
+export const recomputeAiProperty = (type, englishName) => send(aiPath("/recompute"), { type, english_name: englishName });
 export const suggestTypes = (datasets, purpose) => send("/api/workspace/types/suggest", { datasets, purpose });
 /** A dbt manifest.json (its text): with apply false, what it would propose and skip, nothing written; with apply true, put forward for another builder to confirm. */
 export const importDbt = (manifest, apply) => send("/api/workspace/types/dbt-import", { manifest, apply });

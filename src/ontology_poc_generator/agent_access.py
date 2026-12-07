@@ -92,7 +92,7 @@ def definitions(conn, user: dict | None) -> dict:
     views = [{'id': name, 'name': name, **_called(v['content']), 'type': v['content']['type'], 'says': describe_view(v['content'], sc['types'][v['content']['type']]['content']['name']),
               'line': line_of(conn, v['row']['element_id'])['line'], **_stamp(conn, v['row']['element_id'])} for name, v in sc['views'].items()]
     derived = [{'id': d['content']['english_name'], 'name': d['content']['name'], **_called(d['content']), 'type': d['content']['type'], 'kind': d['content']['kind'], 'output_type': d['content']['output_type'],
-                'says': describe_derived(conn, d['content']), **_stamp(conn, element_id)} for element_id, d in sc['derived'].items()]
+                'says': describe_derived(conn, d['content']), **({'ai_generated': True} if d['content']['kind'] == 'ai' else {}), **_stamp(conn, element_id)} for element_id, d in sc['derived'].items()]
     # one that names a column the owner keeps from models is listed, but not the sentence that spells out that column's meaning (its meanings are left out above too)
     derived += [{'id': d['content']['english_name'], 'name': d['content']['name'], **_called(d['content']), 'type': d['content']['type'], 'kind': d['content']['kind'], 'output_type': d['content']['output_type'],
                  'says': None, **_stamp(conn, element_id)} for element_id, d in sc['derived_kept_back'].items()]

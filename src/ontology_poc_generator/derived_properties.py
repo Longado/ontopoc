@@ -35,7 +35,7 @@ import itertools
 import json
 import re
 
-from ontology_poc_generator import other_names
+from ontology_poc_generator import ai_properties, other_names
 from ontology_poc_generator.name_checks import STAT_WORDS, claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT, orderable
 from ontology_poc_generator.object_relations import _relation_visible, relation_id
@@ -54,7 +54,8 @@ from ontology_poc_generator.type_access import reads_hidden
 from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, dataset_records, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
 from ontology_poc_generator.lang import tr
 
-KINDS = WordMap({'function': ('函数', 'Function'), 'statistic': ('统计', 'Statistic')})
+KINDS = WordMap({'function': ('函数', 'Function'), 'statistic': ('统计', 'Statistic')})   # the kinds the form of a derived property writes
+KIND_NAMES = WordMap({**{k: dict.__getitem__(KINDS, k) for k in KINDS}, 'ai': ('AI 生成', 'AI-generated')})   # and the third, written through its own door (ai_properties)
 MAX_HOPS = 3
 DERIVED_SECONDS = 5   # the longest one request may spend working out derived properties
 
@@ -83,7 +84,8 @@ def _routing_hint():
 
 def _reset_labels():
     return (('type', tr('所属类型', 'Object type')), ('kind', tr('种类', 'Kind')), ('expression', tr('算式', 'Formula')), ('inputs', tr('输入的列', 'Input columns')), ('output_type', tr('输出类型', 'Output type')),
-            ('path', tr('路径', 'Path')), ('measure', tr('要统计的列', 'Column to calculate')), ('fn', tr('统计方式', 'Calculation')), ('latest', tr('“取最新”的规则', 'The "latest" rule')), ('conditions', tr('条件', 'Conditions')))
+            ('path', tr('路径', 'Path')), ('measure', tr('要统计的列', 'Column to calculate')), ('fn', tr('统计方式', 'Calculation')), ('latest', tr('“取最新”的规则', 'The "latest" rule')), ('conditions', tr('条件', 'Conditions')),
+            ('prompt', tr('提示', 'Prompt')), ('output', tr('答案的格式', 'Answer format')), ('model', tr('模型', 'Model')), ('min_match', tr('样本审核要对上的行数', 'Rows the sample review must match')))
 
 
 def derived_id(type_english: str, english_name: str) -> str:
@@ -160,7 +162,13 @@ def _chain(conn, content: dict, user: dict | None) -> dict:
         gone = [c for c in dict.fromkeys(columns) if c not in types[english]['cols']]
         if gone:
             problems.append(tr(f'{types[english]["dataset"]["name"]} 第 {types[english]["dataset"]["version"]} 版里没有这些列了：{"、".join(gone)}', f'{types[english]["dataset"]["name"]} version {types[english]["dataset"]["version"]} no longer has these columns: {", ".join(gone)}'))
-    if content['kind'] == 'function':
+    if content['kind'] == 'ai':   # its inputs are still there and still may be sent; its output type is its own
+        need(owner, (i['column'] for i in content['inputs']))
+        held = [i['column'] for i in content['inputs'] if i['column'] in ai_properties.unsent_columns(conn, owner)]
+        if held:
+            problems.append(tr(f'「{"、".join(held)}」现在标了不发送给模型', f'"{", ".join(held)}" is now marked not to be sent to the model'))
+        output, compiled = content['output_type'], None
+    elif content['kind'] == 'function':
         need(owner, (i['column'] for i in content['inputs']))
         result = _compile(content['expression'], types[owner]['cols'], content['inputs'])
         if not result['ok']:
@@ -292,8 +300,9 @@ def evaluate(conn, content: dict, user: dict | None = None) -> dict:
         return {'problems': chain['problems']}
     register(conn)
     with _tables(conn, chain, user) as tables:
-        body = _evaluate_function(conn, content, chain, tables) if content['kind'] == 'function' else _evaluate_statistic(conn, content, chain, tables)
-        if content['kind'] != 'function' and any(restriction(conn, type_id(e), user) is not None for e in chain['types']):
+        body = _evaluate_function(conn, content, chain, tables) if content['kind'] == 'function' else _evaluate_ai(conn, content, chain, tables) if content['kind'] == 'ai' \
+            else _evaluate_statistic(conn, content, chain, tables)
+        if content['kind'] == 'statistic' and any(restriction(conn, type_id(e), user) is not None for e in chain['types']):
             with _tables(conn, chain, None) as everything:   # the same joins over all the rows: an object whose related rows are all outside this person's rows has no value for them
                 body = _outside_the_rows(content, chain, body, _outside(conn, chain, tables, everything))
     owner = chain['types'][chain['owner']]
@@ -311,6 +320,22 @@ def _evaluate_function(conn, content: dict, chain: dict, tables: dict) -> dict:
     values = {i: _plain(v, chain['output_type']) if not bad else None for i, v, bad in rows}
     failed = sum(1 for _, _, bad in rows if bad)
     return {'values': values, 'objects': len(rows), 'failed': failed, 'no_value': {'empty_input': sum(1 for i, v, bad in rows if v is None and not bad)}, 'rows_used': None}
+
+
+def _evaluate_ai(conn, content: dict, chain: dict, tables: dict) -> dict:
+    """The values kept for the current version of the data (ai_properties.stored), over the rows this person may read; a row with none is counted by why."""
+    owner = chain['owner']
+    table, ident = tables[owner]
+    found = ai_properties.stored(conn, content, chain['types'][owner]['dataset'])
+    ids = [r[0] for r in conn.execute(f'SELECT {ident} FROM {table} ORDER BY {ident}')]
+    values, no_value = {}, {'not_computed': 0, 'refused': 0, 'unanswered': 0, 'failed': 0, 'skipped': 0}
+    for i in ids:
+        status, value, _ = found['rows'].get(i, ('not_computed', None, None))
+        values[i] = _plain(value, chain['output_type']) if status == 'answered' else None
+        if status != 'answered':
+            no_value[status if status in no_value else 'failed'] += 1
+    return {'values': values, 'objects': len(ids), 'failed': no_value['refused'] + no_value['unanswered'] + no_value['failed'], 'no_value': no_value, 'rows_used': None,
+            'ai': {'computed': found['computed'], 'stale': found['stale'], 'computed_on': found['computed_on'], 'version': chain['types'][owner]['dataset']['version']}}
 
 
 def row_values(conn, content: dict, rows: list[int]) -> dict[int, str | None]:
@@ -453,6 +478,7 @@ def trial(conn, content: dict, user: dict | None = None) -> dict:
     lines = [{'ok': result['failed'] == 0, 'text': tr(f'{"你能看到的" if limited else ""}{n} 个{owner_name}里，{with_value} 个算出了值，{empty} 个没有值', f'Of {"the " if limited else ""}{n} {owner_name} objects{" you can see" if limited else ""}, {with_value} got a value and {empty} have none')}]
     if limited:
         lines.append({'ok': True, 'text': limited_note()})
+    lines += _ai_lines(result, owner_name) if content['kind'] == 'ai' else []
     lines += _failure_lines(content, result, owner_name)
     if result['rows_used'] is not None:
         lines.append({'ok': True, 'text': tr(f'一共用了 {result["rows_used"]} 行{chain["types"][chain["measured"]]["name"]}的数据', f'{result["rows_used"]} {chain["types"][chain["measured"]]["name"]} rows were used in total')})
@@ -464,6 +490,25 @@ def trial(conn, content: dict, user: dict | None = None) -> dict:
     numbers = {k: result.get(k) for k in ('objects', 'with_value', 'failed', 'rows_used', 'shared_keys', 'no_value')}
     return {'problems': [], 'lines': lines, 'examples': examples, 'sample': sample, 'numbers': None if limited else numbers, 'datasets': result['datasets'], 'output_type': result['output_type'],
             'seen': None if limited else seen_of(result), 'limited_note': limited_note() if limited else None}
+
+
+def _ai_lines(result: dict, owner_name: str) -> list[dict]:
+    """Where the values of an AI property stand: worked out on this version of the data, on an earlier one (stale), or not yet; and the rows the model's answer was refused for."""
+    ai, no = result['ai'], result['no_value']
+    out = []
+    if ai['stale']:
+        out.append({'ok': False, 'text': tr(f'AI 生成的值是第 {ai["computed_on"]} 版数据上算的，数据现在是第 {ai["version"]} 版：要重新计算，之前不给值', f'The AI-generated values were worked out on version {ai["computed_on"]} of the data, which is at version {ai["version"]} now: recompute; until then there are no values')})
+    elif not ai['computed']:
+        out.append({'ok': False, 'text': tr('AI 生成的值还没有在现在的数据上算过：点“重新计算”', 'The AI-generated values have not been worked out on the data as it is now: choose Recompute')})
+    if no.get('refused'):
+        out.append({'ok': False, 'text': tr(f'{no["refused"]} 个{owner_name}模型的答案不在输出类型里（不在列表里、超出范围或太长），已拒收，没有值', f'For {no["refused"]} {owner_name} objects the model\'s answer was outside the output type (not in the list, out of range or too long): refused, no value')})
+    if no.get('unanswered'):
+        out.append({'ok': False, 'text': tr(f'{no["unanswered"]} 个{owner_name}模型答不出，没有值', f'For {no["unanswered"]} {owner_name} objects the model had no answer, so no value')})
+    if no.get('failed'):
+        out.append({'ok': False, 'text': tr(f'{no["failed"]} 个{owner_name}没有问成（模型连不上或回答读不了），没有值', f'For {no["failed"]} {owner_name} objects the model could not be asked or its reply could not be read, so no value')})
+    if no.get('skipped'):
+        out.append({'ok': True, 'text': tr(f'{no["skipped"]} 个{owner_name}提示用到的列都是空的，没有问模型', f'For {no["skipped"]} {owner_name} objects every column the prompt uses is empty, so the model was not asked')})
+    return out
 
 
 def _failure_lines(content: dict, result: dict, owner_name: str) -> list[dict]:
@@ -505,6 +550,9 @@ def describe(conn, content: dict) -> str:
     """The definition as a sentence: 客户的已取消订单数：每个客户，数订单里 状态码 是「已取消」的行."""
     owner = element_row(conn, type_id(content['type']))
     owner_name = _content(owner)['name'] if owner else content['type']
+    if content['kind'] == 'ai':
+        return tr(f'AI 生成：{owner_name}的{content["name"]}，每一行问一次模型 {content["model"]}（{content["prompt_version"]}）「{content["prompt"]}」，答案是{ai_properties.output_words(content["output"])}',
+                  f'AI-generated: {content["name"]} of {owner_name}, the model {content["model"]} ({content["prompt_version"]}) asked once per row "{content["prompt"]}", the answer {ai_properties.output_words(content["output"])}')
     if content['kind'] == 'function':
         return tr(f'{owner_name}的{content["name"]} = {content["expression"]}', f'{content["name"]} of {owner_name} = {content["expression"]}')
     names = []
@@ -601,8 +649,9 @@ def _refusals(conn, content: dict, chain: dict) -> None:
                              f'Choose "Count distinct", "Min", "Max" or "Latest", or switch the column to calculate to one on the many side'), detail={'offer': [{'fn': f} for f in TRUE_ON_REPEATS]})
 
 
-def check_definition(conn, payload: dict, user: dict | None, english_name: str | None = None) -> dict:
-    """The content of a derived property as a person wrote it. TypeRefused says what is wrong (and for a refused aggregation what to choose instead)."""
+def check_definition(conn, payload: dict, user: dict | None, english_name: str | None = None, model: str | None = None, ai: bool = False) -> dict:
+    """The content of a derived property as a person wrote it. TypeRefused says what is wrong (and for a refused aggregation what to choose instead). `ai`: an
+    AI-generated one, written through its own door (`model`: the one the service uses); the door of the other kinds refuses it."""
     english = payload.get('english_name') if english_name is None else english_name
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'An English name can only use letters, digits and underscores, start with a letter, and be at most 40 characters'))
@@ -614,12 +663,17 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     if dataset is None:
         raise TypeRefused(tr(f'数据集“{owner["dataset"]}”已经不在了', f'The dataset "{owner["dataset"]}" no longer exists'), 409)
     cols = dataset_columns(conn, dataset['id'])
-    kind = payload.get('kind')
-    if kind not in KINDS:
+    kind = 'ai' if ai else payload.get('kind')
+    if kind == 'ai' and not ai:
+        raise TypeRefused(tr('AI 生成的派生属性要由本人登录页面，在类型的“派生属性”里点“添加 AI 属性”来建（POST /api/workspace/types/derived/ai）', 'An AI-generated derived property is made by a person signed in to the page, with Add AI property on the type\'s Derived tab (POST /api/workspace/types/derived/ai)'))
+    if kind not in KINDS and kind != 'ai':
         raise TypeRefused(tr('种类要选函数或统计', 'Choose function or statistic as the kind'))
     base = other_names.put({'english_name': english, 'name': name, 'description': description, 'type': owner['english_name'], 'kind': kind},
                            other_names.clean(payload.get('other_names'), tr(f'派生属性“{name}”', f'the derived property "{name}"')))
-    if kind == 'function':
+    if kind == 'ai':
+        body = ai_properties.check_body(conn, payload, owner, cols, model)
+        content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': [], 'expression': None}
+    elif kind == 'function':
         body = _function_body(payload, owner, cols)
         content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': []}
     else:
@@ -773,9 +827,10 @@ def _change(content: dict, result: dict, who: str | None) -> tuple:
     return (derived_id(content['type'], content['english_name']), 'checked', _evidence(result), who, content, _anchors(result), who)
 
 
-def create_derived(conn, payload: dict, who: str | None, user: dict | None) -> dict:
-    """Put a derived property forward (state checked, the person its proposer): it is tried on the real data first. Returns {'id', 'type', 'trial'}."""
-    content = check_definition(conn, payload, user)
+def create_derived(conn, payload: dict, who: str | None, user: dict | None, model: str | None = None, ai: bool = False) -> dict:
+    """Put a derived property forward (state checked, the person its proposer): it is tried on the real data first. Returns {'id', 'type', 'trial', 'state'}. `ai`: an
+    AI-generated one (ai_properties), defined with `model`; nothing is asked of the model here."""
+    content = check_definition(conn, payload, user, model=model, ai=ai)
     if element_row(conn, derived_id(content['type'], content['english_name'])):
         raise TypeRefused(tr(f'这个类型已经有英文名“{content["english_name"]}”的派生属性', f'This object type already has a derived property with the English name "{content["english_name"]}"'), 409)
     check_names_free(conn, content)
@@ -784,14 +839,18 @@ def create_derived(conn, payload: dict, who: str | None, user: dict | None) -> d
     return {'id': content['english_name'], 'type': content['type'], 'trial': trial(conn, content, user)}
 
 
-def update_derived(conn, payload: dict, who: str | None, user: dict | None) -> dict:
+def update_derived(conn, payload: dict, who: str | None, user: dict | None, model: str | None = None, ai: bool = False) -> dict:
     """{type, english_name, version, ...the fields of create}: a change to what it computes puts it forward again as this person's, and a confirmed one stops being
     confirmed (what it had been confirmed on stays in the history); so does saving one that was sent back. The display name and the description keep the state (on one that waits; a confirmed one is put forward again by any change of what it says, whoever makes it: object_types.edit_sends_back)."""
     row = _derived_row(conn, payload.get('type'), payload.get('english_name'), user)
     if payload.get('version') != row['version']:
         raise TypeRefused(tr('这个派生属性在你打开之后被改了，请刷新后再改', 'This derived property was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
-    content = check_definition(conn, {**keep_unsaid(payload, old), 'type': old['type'], 'other_names': payload['other_names'] if 'other_names' in payload else other_names.of(old)}, user, old['english_name'])
+    if ai_properties.is_ai(old) != ai:
+        raise TypeRefused(tr('AI 生成的派生属性要由本人登录页面来改（POST /api/workspace/types/derived/ai/update）', 'An AI-generated derived property is changed by a person signed in to the page (POST /api/workspace/types/derived/ai/update)') if not ai
+                          else tr('这不是 AI 生成的派生属性', 'This is not an AI-generated derived property'))
+    content = check_definition(conn, {**keep_unsaid(payload, old), 'type': old['type'], 'other_names': payload['other_names'] if 'other_names' in payload else other_names.of(old)}, user, old['english_name'],
+                               model=model, ai=ai)
     check_names_free(conn, content)
     others = other_names.of(old) != other_names.of(content)
     reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description']) != (content['name'], content['description']), others)
@@ -848,6 +907,8 @@ def confirm_derived(conn, payload: dict, who: str | None, user: dict | None) -> 
     chain = _chain(conn, content, user)
     if chain['problems']:
         raise TypeRefused(tr(f'按现在的数据算不出来，不能确认：{"；".join(chain["problems"])}', f'It cannot be worked out from the data as it is now, so it cannot be confirmed: {"; ".join(chain["problems"])}'), 409)
+    if ai_properties.is_ai(content) and (unready := ai_properties.ready_to_confirm(conn, content)):   # AI-generated: a person's sample review passed with this definition, on values of this data
+        raise TypeRefused(tr(f'AI 生成的属性还不能确认：{"；".join(unready)}', f'The AI-generated property cannot be confirmed yet: {"; ".join(unready)}'), 409)
     if chain['types'] and [chain['owner'], *(h['to_type'] for h in chain['hops'])] != content['types']:
         raise TypeRefused(tr('它走的关系连的类型变了，请重新保存一次再确认', 'The types the relations connect have changed. Save it again, then confirm'), 409)
     _refusals(conn, content, chain)
@@ -954,6 +1015,8 @@ def derived_problems(conn, row: dict) -> list[str]:
     result = evaluate(conn, content, None)
     if result['problems']:
         return result['problems']
+    if ai_properties.is_ai(content) and not result['ai']['computed']:   # its values are of the version it was confirmed on: stale until recomputed
+        return [tr(f'数据有了第 {result["ai"]["version"]} 版，AI 生成的值还是第 {result["ai"]["computed_on"]} 版上算的：要重新计算再确认', f'The data is at version {result["ai"]["version"]} now, and the AI-generated values were worked out on version {result["ai"]["computed_on"]}: recompute, then confirm again')]
     was = json.loads(row['anchors_json'])
     if result['failed'] == was['failed']:
         return []
@@ -967,7 +1030,8 @@ def derived_state(conn, row: dict, user: dict | None) -> dict:
     """_state_view, and that a property whose types, relations or meanings are not confirmed cannot be confirmed yet."""
     state = _state_view(conn, row, user)
     waiting = waiting_on(conn, _content(row))
-    return {**state, 'can_confirm': state['can_confirm'] and not waiting, 'waiting_on': waiting}
+    unready = ai_properties.ready_to_confirm(conn, _content(row)) if ai_properties.is_ai(_content(row)) and row['state'] not in ('confirmed', 'rejected') else []
+    return {**state, 'can_confirm': state['can_confirm'] and not waiting and not unready, 'waiting_on': waiting, **({'ai_unready': unready} if unready else {})}
 
 
 def _used_by(conn, element_id: str, user: dict | None) -> dict:
@@ -981,7 +1045,8 @@ def _line(conn, row: dict, user: dict | None) -> dict:
     content = _content(row)
     anchors = json.loads(row['anchors_json']) if row['anchors_json'] else None
     shown = trial(conn, content, user)
-    return {'id': content['english_name'], 'type': content['type'], 'name': content['name'], **({'other_names': other_names.of(content)} if other_names.of(content) else {}), 'description': content['description'], 'kind': content['kind'], 'kind_name': KINDS[content['kind']],
+    return {'id': content['english_name'], 'type': content['type'], 'name': content['name'], **({'other_names': other_names.of(content)} if other_names.of(content) else {}), 'description': content['description'], 'kind': content['kind'], 'kind_name': KIND_NAMES[content['kind']],
+            **({'ai_generated': True, 'ai': ai_properties.page_line(conn, content, user)} if ai_properties.is_ai(content) else {}),
             'says': describe(conn, content), 'output_type': content['output_type'], 'definition': content, 'problems': shown['problems'],
             'trial': shown, 'anchored': None if shown.get('limited_note') else anchors, 'used_by': _used_by(conn, row['element_id'], user), **derived_state(conn, row, user),
             'seen': shown.get('seen'), 'new_values': [] if shown.get('limited_note') else open_new_values(conn, row)}   # a person a row rule limits cannot confirm, and the counts are of the whole data
@@ -1034,7 +1099,7 @@ def derived_shape(conn, payload: dict, user: dict | None) -> dict:
     return out
 
 
-def derived_form(conn, english_type: str, user: dict | None) -> dict:
+def derived_form(conn, english_type: str, user: dict | None, model: str | None = None) -> dict:
     """What the form for a new derived property offers on this type: its columns (with a sample value, 样本) for a formula, the functions the editor lists, the
     confirmed relations a path is made of, and the hint that a formula over the type's own columns is better made in a pipeline."""
     owner = _content(whole_type_row(conn, english_type, user))
@@ -1058,7 +1123,7 @@ def derived_form(conn, english_type: str, user: dict | None) -> dict:
             relations.append({'key': c['english_name'], 'name': c['name'], 'from': c['from'], 'to': c['to'], 'from_name': names['from'], 'to_name': names['to'], 'cardinality': c['cardinality']})
     return {'columns': [{'name': c, 'type': cols[c]['type'], 'sample': sample.get(c)} for c in _own_columns(owner) if c in cols], 'sample_label': tr('样本', 'Sample'),
             'functions': [{'group': g, 'name': n, 'template': t, 'does': d} for g, n, t, d in FUNCTION_DOCS], 'relations': relations, 'kinds': dict(KINDS.items()),
-            'aggregations': dict(STAT_FNS.items()), 'hint': _routing_hint()}
+            'aggregations': dict(STAT_FNS.items()), 'hint': _routing_hint(), 'ai': ai_properties.form(conn, owner, cols, model)}
 
 
 def check_expression(conn, payload: dict, user: dict | None) -> dict:
@@ -1116,5 +1181,6 @@ def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
         if result['problems']:
             continue
         out.append({'id': element_id, 'english_name': content['english_name'], 'name': content['name'], 'output_type': result['output_type'], 'says': describe(conn, content),
+                    **({'ai_generated': True} if ai_properties.is_ai(content) else {}),
                     'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()}, 'outside': result.get('outside', set())})
     return out
