@@ -8,8 +8,10 @@ it is synthetic, and says nothing about whether anyone's real case sets have the
 - Every case gets a verdict with a reason per check; every expected cell is marked rule, evidence or default, and the number of defaults heads the result.
 - A case fails only on errors; notes are shown and never fail it (the precision fix, tests/test_check_precision.py: on an independent case set most flags
   were false alarms). By design some planted defects are now notes: a step value no passed run gave (D04, D05) is coverage, the purpose check reads names
-  only (D11, D12), and an effect left out that another case of the set asserts (D09, D10: C07 and D04 assert R11.1's Fault, C03 asserts R2.1's run command)
-  is a single-purpose case, not a defect. Each is still found, at that severity, and D09 and D10 alone are errors.
+  only (D11, D12), and an effect left out that another case of the set asserts where the same conditions fired (D09, D10: C07 and D02 assert R11.1's
+  Fault on a leak, C03 asserts R2.1's run command) is a single-purpose case, not a defect. Each is still found, at that severity, and D09 and D10 alone
+  are errors. One clean case is now an error by design: C07 asserts R5.1's three results, which follow "in that order", with nothing that fixes their
+  order (the held-out adjudication's real defect C26, tests/test_check_precision.py); so does D09, besides its planted defect.
 - A default is never reported as evidence ("seen in a passed run"): a failed record, a value seen without its time, or an expected value only ever given
   as a step, does not count.
 - What a run scores has denominators: defects by kind over the cases, omissions (required checks of the confirmed items no passing case covers) over the
@@ -42,7 +44,8 @@ PLANTED = {'wrong_version': ['D01', 'D02', 'D03'], 'value_never_seen': ['D04', '
 # the severity each planted defect is found at in the whole set (the precision fix: see the module docstring)
 SEVERITY = {'wrong_version': 'error', 'value_never_seen': 'note', 'negative_cannot_fail': 'error', 'effect_not_asserted': 'note',
             'purpose_terms_differ': 'note', 'rests_on_default': 'error'}
-FAILING = sorted(i for k, ids in PLANTED.items() if SEVERITY[k] == 'error' for i in ids)
+UNORDERED = ['C07', 'D09']   # each asserts R5.1's results in order with nothing that fixes the order: an error by design (see the module docstring)
+FAILING = sorted({i for k, ids in PLANTED.items() if SEVERITY[k] == 'error' for i in ids} | set(UNORDERED))
 URL = '/api/workspace/case-check'
 NO_FORM = 'R12.2'
 
@@ -111,19 +114,20 @@ class JudgeTests(unittest.TestCase):
     def test_the_ten_clean_cases_pass(self):
         for case_id in CLEAN:
             v = verdict(self.result, case_id)
-            self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('fails', ['order_not_checked']) if case_id in UNORDERED else ('passes', []), case_id)
             self.assertEqual(v['level'], 'confirmed')
-        # 14 planted defects: the 8 at error level fail their case, the 6 now notes by design (D04, D05, D09, D10, D11, D12) pass with their note
-        self.assertEqual((self.result['passes'], self.result['fails'], self.result['cases']), (16, 8, 24))
+        # 14 planted defects: the 8 at error level fail their case, the 6 now notes by design (D04, D05, D09, D10, D11, D12) pass with their note, but for
+        # D09, which also fails on R5.1's order, as clean C07 does
+        self.assertEqual((self.result['passes'], self.result['fails'], self.result['cases']), (14, 10, 24))
         self.assertEqual([v['id'] for v in self.result['verdicts'] if v['verdict'] == 'fails'], FAILING)
 
     def planted(self, kind: str):
         level = SEVERITY[kind]
         for case_id in PLANTED[kind]:
             v = verdict(self.result, case_id)
-            found = (kinds(v), notes(v)) if level == 'error' else (notes(v), kinds(v))
-            self.assertEqual(found, ([kind], []), case_id)   # found, at its severity, and as that kind alone
-            self.assertEqual(v['verdict'], 'fails' if level == 'error' else 'passes', case_id)
+            found = (kinds(v), notes(v)) if level == 'error' else (notes(v), [k for k in kinds(v) if not (case_id in UNORDERED and k == 'order_not_checked')])
+            self.assertEqual(found, ([kind], []), case_id)   # found, at its severity, and as that kind alone (R5.1's order apart)
+            self.assertEqual(v['verdict'], 'fails' if level == 'error' or case_id in UNORDERED else 'passes', case_id)
             with speaking('en'):
                 said = case_check.says(next(c for c in v['checks'] if case_check.severity(c) == level))
             self.assertTrue(said)
@@ -148,14 +152,14 @@ class JudgeTests(unittest.TestCase):
             self.assertTrue(check['ok'], case_id)
 
     def test_an_effect_of_another_requirement_left_unasserted_is_found(self):
-        """In the set, a note naming the cases that assert it (precision fix: a case may test one thing when others cover the rest, adjudicated TC-026,
-        TC-050); alone, with no case asserting it, an error."""
+        """In the set, a note naming the cases that assert it where the same conditions fired (precision fix: a case may test one thing when others cover the
+        rest, adjudicated TC-026, TC-050); alone, with no case asserting it, an error. D04 asserts R11.1's Fault on 9 bar, not on a leak: it does not count."""
         self.planted('effect_not_asserted')
         facts = next(c for c in verdict(self.result, 'D09')['checks'] if c['check'] == 'effects_asserted')['facts']
-        self.assertEqual(facts, {'missing': [], 'elsewhere': [{'items': ['R11.1'], 'cited': False, 'value': 'pump_state=Fault', 'by': ['C07', 'D02', 'D04'], 'more': 0}]})
+        self.assertEqual(facts, {'missing': [], 'elsewhere': [{'items': ['R11.1'], 'cited': False, 'value': 'pump_state=Fault', 'by': ['C07', 'D02'], 'more': 0}]})
         for case_id, item, value in (('D09', 'R11.1', 'pump_state=Fault'), ('D10', 'R2.1', 'pump_run_cmd=0')):   # a leak also enters Fault (R11.1)
             alone = verdict(judged(cases=[c for c in CASES if c['id'] == case_id]), case_id)
-            self.assertEqual((alone['verdict'], kinds(alone)), ('fails', ['effect_not_asserted']), case_id)
+            self.assertEqual((alone['verdict'], [k for k in kinds(alone) if k != 'order_not_checked']), ('fails', ['effect_not_asserted']), case_id)
             missing = next(c for c in alone['checks'] if c['check'] == 'effects_asserted')['facts']['missing']
             self.assertEqual(missing, [{'items': [item], 'cited': False, 'value': value}])
 
@@ -227,18 +231,18 @@ class JudgeTests(unittest.TestCase):
 
     def test_omissions_are_counted_so_a_small_set_cannot_look_good(self):
         omissions = self.result['omissions']
-        # one positive per confirmed item in a form, one negative per condition with one (R9.2, now an event with two conditions, adds one: 67). Covered by
+        # one positive per confirmed item in a form, one negative per condition with one: 66 (R9.2, the release of R9.1, has one condition). Covered by
         # any case that exercises the check with a correct expectation, whatever notes or other errors it carries (precision fix): 38 left, not 55
-        self.assertEqual((omissions['count'], omissions['of']), (38, 67))
+        self.assertEqual((omissions['count'], omissions['of']), (38, 66))
         self.assertEqual(len(omissions['missing']), 38)
         one = judged(cases=[c for c in CASES if c['id'] == 'C01'])
         self.assertEqual((one['passes'], one['errors']['count']), (1, 0))   # no error in a set of one ...
-        self.assertEqual((one['omissions']['count'], one['omissions']['of']), (64, 67))   # ... and nearly every required check missing: C01 covers
+        self.assertEqual((one['omissions']['count'], one['omissions']['of']), (63, 66))   # ... and nearly every required check missing: C01 covers
         self.assertEqual(sorted({(m['clause'], m['check']) for m in judged(cases=[])['omissions']['missing']} - {(m['clause'], m['check']) for m in one['omissions']['missing']}),
                          [('R1.1', 'positive'), ('R5.1', 'when.0'), ('R6.1', 'when.0')])   # R1.1's positive; no leak, no run command edge, and the valve it asserts stays 1
         self.assertNotIn(IDS[NO_FORM], {m['item'] for m in omissions['missing']})   # a sentence that fits no form implies no check
         fewer = judged(drafted=('R1.1',))   # only confirmed items imply required checks
-        self.assertEqual(fewer['omissions']['of'], 67 - 3)
+        self.assertEqual(fewer['omissions']['of'], 66 - 3)
 
     def test_values_without_justified_support_are_counted(self):
         self.assertEqual(self.result['unsupported'], {'count': 4, 'of': 88})   # two step values never seen, two defaults
@@ -315,11 +319,12 @@ class CaseCheckServiceTests(DosingCase):
         self.prepare()
         made = self.run_check()['run']
         self.assertEqual(list(made)[0], 'defaults')
-        self.assertEqual((made['defaults'], made['passes'], made['fails'], made['needs_look']), ({'count': 2, 'of': 41}, 16, 8, 0))
+        self.assertEqual((made['defaults'], made['passes'], made['fails'], made['needs_look']), ({'count': 2, 'of': 41}, 14, 10, 0))
         for level, name in (('error', 'errors'), ('note', 'notes')):
-            self.assertEqual(made[name]['by_kind'], {k: len(PLANTED.get(k, [])) if SEVERITY.get(k) == level else 0 for k in case_check.KINDS.values()})
-        self.assertEqual((made['errors']['count'], made['errors']['cases'], made['notes']['count'], made['notes']['cases']), (8, 8, 6, 6))
-        self.assertEqual((made['omissions']['count'], made['omissions']['of']), (38, 67))
+            self.assertEqual(made[name]['by_kind'], {k: (len(PLANTED.get(k, [])) if SEVERITY.get(k) == level else 0) + (len(UNORDERED) if (k, level) == ('order_not_checked', 'error') else 0)
+                                                     for k in case_check.KINDS.values()})
+        self.assertEqual((made['errors']['count'], made['errors']['cases'], made['notes']['count'], made['notes']['cases']), (10, 10, 6, 6))
+        self.assertEqual((made['omissions']['count'], made['omissions']['of']), (38, 66))
         self.assertEqual(made, self.latest()['run'])   # what was kept is what a read gets
         for v in made['verdicts']:
             self.assertEqual(v['level'], 'confirmed')
@@ -407,7 +412,7 @@ class CaseCheckServiceTests(DosingCase):
         self.prepare(confirm=False)   # proposed, each use check passed, none confirmed
         run = self.run_check()['run']
         self.assertEqual({v['level'] for v in run['verdicts']}, {'validated_by_use'})
-        self.assertEqual((run['passes'], run['fails']), (16, 8))   # the verdicts come out, labelled with their level (D22.4)
+        self.assertEqual((run['passes'], run['fails']), (14, 10))   # the verdicts come out, labelled with their level (D22.4)
 
     def test_case_ids_are_read_as_object_keys_are(self):
         self.prepare()

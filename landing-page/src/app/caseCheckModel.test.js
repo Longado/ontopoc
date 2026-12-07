@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
+import { headLines, kindWord, levelWord, mappingLines, noteLines, reasonLines, runPayload, sourceWord } from "./caseCheckModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const RUN = {
@@ -23,6 +23,7 @@ test("the defaults head the run, then the errors and the notes apart, and every 
     "Notes: 6, in 6 of 24 cases (shown to look at; a note never fails a case) (Value never seen 2, Effect not asserted 2, Purpose names other terms or values 2)",
     "Omissions: 38 of 67 required checks that no case covers with a correct expectation",
     "A required check is each confirmed item's positive case, plus one negative case for each of its conditions that must be able to fail.",
+    "A limit: a latch excuses any of its causes. Which came first is the case's reading, so a cause the steps never made is a note at most (a leak, then first_fault=no_flow, passes).",
     "Values without justified support: 4 of 88",
     "Lowest level it rests on: confirmed",
   ]);
@@ -32,6 +33,17 @@ test("the defaults head the run, then the errors and the notes apart, and every 
   assert.equal(headLines(RUN)[0].text, "默认值：41 个中的 2 个预期值靠默认值");
   assert.equal(headLines(RUN)[2].text, "错误：8 处，在 24 个用例中的 8 个里（只有错误会让用例不通过） (版本不对 3, 反例不会失败 3, 靠默认值 2)");
   assert.equal(headLines(RUN)[3].text.startsWith("提示：6 处，在 24 个用例中的 6 个里"), true);
+  assert.equal(headLines(RUN).find((l) => l.key === "limits").text.startsWith("局限：锁存会认它列出的任何一个原因"), true);
+  setLocale("en");
+});
+
+test("the recall checks have their words: a positive that cannot fail, and results in order whose order is not checked", () => {
+  setLocale("en");
+  assert.equal(kindWord("positive_cannot_fail"), "Positive cannot fail");
+  assert.equal(kindWord("order_not_checked"), "Order not checked");
+  setLocale("zh");
+  assert.equal(kindWord("positive_cannot_fail"), "正例不会失败");
+  assert.equal(kindWord("order_not_checked"), "没有核对顺序");
   setLocale("en");
 });
 

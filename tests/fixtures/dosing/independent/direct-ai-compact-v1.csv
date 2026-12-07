@@ -1,0 +1,50 @@
+id,purpose,requirements,version,steps,expected
+C01,Start edge in Standby enters Priming,R1.1,1,pump_state=Standby; start_cmd=0->1,pump_state=Priming
+C02,Start edge outside Standby is ignored,R1.1,1,pump_state=Off; start_cmd=0->1,pump_state=Off
+C03,Held start without a rising edge does not start,R1.1,1,pump_state=Standby; start_cmd=1,pump_state=Standby
+C04,Flow above 5 L/h for exactly 3 s enters Dosing,R1.2,1,pump_state=Priming; flow_rate=8 for 3 s,pump_state=Dosing
+C05,Flow above 5 L/h for under 3 s stays Priming,R1.2,1,pump_state=Priming; flow_rate=8 for 2 s,pump_state=Priming
+C06,Flow exactly 5 L/h is not above threshold,R1.2,1,pump_state=Priming; flow_rate=5 for 4 s,pump_state=Priming
+C07,No flow 20 s after start gives Fault with no_flow latched and pump off,R1.1 R1.3 R7.1 R7.2,1,pump_state=Standby; dose_mode=3; start_cmd=0->1; flow_rate=5 for 20 s,pump_state=Fault; first_fault=no_flow; pump_run_cmd=0
+C08,No-flow timeout does not fire before 20 s,R1.3,1,pump_state=Standby; start_cmd=0->1; flow_rate=4 for 19 s,pump_state=Priming
+C09,Mode 2 runs pump while Dosing,R2.2,1,pump_state=Dosing; dose_mode=2,pump_run_cmd=1
+C10,Mode 4 upper bound runs pump while Dosing,R2.2,1,pump_state=Dosing; dose_mode=4,pump_run_cmd=1
+C11,Mode 1 keeps pump off even while Dosing,R2.1,1,pump_state=Dosing; dose_mode=1,pump_run_cmd=0
+C12,Mode 5 keeps pump off even while Dosing,R2.1,1,pump_state=Dosing; dose_mode=5,pump_run_cmd=0
+C13,Mode 6 enters Maintenance with pump off,R2.1 R2.3,1,pump_state=Dosing; dose_mode=6,pump_state=Maintenance; pump_run_cmd=0
+C14,Tank below 10 % closes valve and stops pump over refill and latches dry_run,R3.1 R3.2 R3.3 R7.1,1,pump_state=Dosing; dose_mode=3; tank_level=8,inlet_valve_cmd=0; pump_run_cmd=0; first_fault=dry_run
+C15,Refill request below 15 % opens valve without dry_run,R3.2 R3.3,1,pump_state=Dosing; dose_mode=3; tank_level=20->12,inlet_valve_cmd=1; pump_run_cmd=1; first_fault=none
+C16,Tank exactly 10 % is not below 10 %,R3.1 R3.3,1,pump_state=Dosing; dose_mode=3; tank_level=10,pump_run_cmd=1; inlet_valve_cmd=1; first_fault=none
+C17,Maintenance does not latch dry_run but still closes valve,R3.1 R3.3,1,pump_state=Maintenance; tank_level=8,first_fault=none; inlet_valve_cmd=0
+C18,Overpressure for 2 s gives Fault with overpressure latched and pump off,R4.1 R7.1 R7.2,1,pump_state=Dosing; dose_mode=3; line_pressure=8.5 for 2 s,pump_state=Fault; first_fault=overpressure; pump_run_cmd=0
+C19,Overpressure under 2 s does not trip,R4.1,1,pump_state=Dosing; line_pressure=8.5 for 1 s,pump_state=Dosing
+C20,Pressure exactly 8 bar is not above threshold,R4.1,1,pump_state=Dosing; line_pressure=8 for 3 s,pump_state=Dosing
+C21,Pressure above 9 bar trips at once without the 2 s delay,R11.1 R7.1,1,pump_state=Dosing; line_pressure=9.5 for 1 s,pump_state=Fault; first_fault=overpressure
+C22,Pressure exactly 9 bar does not trip at once,R11.1,1,pump_state=Dosing; line_pressure=9 for 1 s,pump_state=Dosing
+C23,Flow deficit over 10 L/h for 5 s gives Fault and pump off,R4.2 R7.1 R7.2,1,pump_state=Dosing; dose_mode=3; flow_setpoint=60; flow_rate=40 for 5 s,pump_state=Fault; first_fault=no_flow; pump_run_cmd=0
+C24,Flow deficit for under 5 s does not trip,R4.2,1,pump_state=Dosing; flow_setpoint=60; flow_rate=40 for 4 s,pump_state=Dosing
+C25,Deficit of exactly 10 L/h does not trip,R4.2,1,pump_state=Dosing; flow_setpoint=60; flow_rate=50 for 6 s,pump_state=Dosing
+C26,Leak raises alarm then stops pump then closes valve in that order and faults,R5.1 R11.1 R7.1 R7.2,1,pump_state=Dosing; dose_mode=3; tank_level=50; leak_sensor=0->1,leak_alarm=1; pump_run_cmd=0; inlet_valve_cmd=0; pump_state=Fault; first_fault=leak
+C27,Reset while leak still present keeps alarm and Fault,R5.2 R8.2,1,pump_state=Fault; leak_alarm=1; leak_sensor=1; fault_reset=0->1,leak_alarm=1; pump_state=Fault
+C28,Reset after leak clears alarm and first fault,R5.2 R7.1,1,pump_state=Fault; leak_alarm=1; leak_sensor=0; fault_reset=0->1,leak_alarm=0; first_fault=none
+C29,Held reset level does not clear alarm when leak clears,R5.2,1,leak_sensor=0->1; fault_reset=1; wait 5 s; leak_sensor=1->0,leak_alarm=1
+C30,Run command falling edge closes valve after 30 s,R6.1,1,pump_state=Dosing; tank_level=50; pump_run_cmd=1->0; wait 30 s,inlet_valve_cmd=0
+C31,Valve stays open before 30 s after run command fell,R6.1,1,pump_state=Dosing; tank_level=50; pump_run_cmd=1->0; wait 29 s,inlet_valve_cmd=1
+C32,Flushing returns to Standby after 30 s with pump off,R6.2,1,pump_state=Flushing; pump_run_cmd=0 for 30 s,pump_state=Standby
+C33,Flushing stays before 30 s,R6.2,1,pump_state=Flushing; pump_run_cmd=0 for 29 s,pump_state=Flushing
+C34,Leak during Flushing faults and latches leak,R6.3 R5.1 R7.1,1,pump_state=Flushing; leak_sensor=0->1,pump_state=Fault; leak_alarm=1; first_fault=leak
+C35,Full stop sequence from Dosing through Flushing to Standby,R10.1 R6.1 R6.2,1,pump_state=Dosing; dose_mode=3; tank_level=50; stop_cmd=0->1; wait 30 s,pump_run_cmd=0; inlet_valve_cmd=0; pump_state=Standby
+C36,First fault stays latched when a second fault follows,R7.1 R4.1 R11.1,1,pump_state=Dosing; dose_mode=3; line_pressure=8.5 for 2 s; leak_sensor=0->1,first_fault=overpressure
+C37,Reset edge clears first fault and returns to Standby,R7.1 R8.2,1,pump_state=Fault; first_fault=overpressure; leak_alarm=0; line_pressure=5; fault_reset=0->1,first_fault=none; pump_state=Standby
+C38,Held reset level neither clears first fault nor leaves Fault,R7.1 R8.2,1,pump_state=Fault; first_fault=overpressure; leak_alarm=0; line_pressure=5; fault_reset=1,first_fault=overpressure; pump_state=Fault
+C39,Pump off in Fault for a running mode,R7.2,1,pump_state=Fault; dose_mode=4,pump_run_cmd=0
+C40,Mode 6 in Fault goes to Maintenance with pump still off,R7.2 R2.1 R2.3,1,pump_state=Fault; dose_mode=6,pump_state=Maintenance; pump_run_cmd=0
+C41,Start and good flow in Fault never reach Dosing,R8.1 R1.1 R1.2,1,pump_state=Fault; dose_mode=3; start_cmd=0->1; flow_rate=8 for 4 s,pump_state=Fault; pump_run_cmd=0
+C42,Reset from Fault with good flow goes to Standby not Dosing,R8.1 R8.2,1,pump_state=Fault; leak_alarm=0; fault_reset=0->1; flow_rate=8 for 4 s,pump_state=Standby
+C43,Overpressure in Priming closes valve and faults,R9.1 R4.1 R7.1,1,pump_state=Priming; line_pressure=8.5 for 2 s,inlet_valve_cmd=0; pump_state=Fault; first_fault=overpressure
+C44,Short overpressure in Priming leaves valve open,R9.1,1,pump_state=Priming; line_pressure=8.5 for 1 s,inlet_valve_cmd=1; pump_state=Priming
+C45,Valve reopens when Priming overpressure clears,R9.2,1,pump_state=Priming; tank_level=50; line_pressure=8.5 for 2 s; line_pressure=6,inlet_valve_cmd=1
+C46,Stop with low tank opens valve and stops pump within 200 ms,R10.1 R12.1,1,pump_state=Dosing; dose_mode=3; tank_level=18; stop_cmd=0->1,pump_run_cmd=0 within 200 ms; inlet_valve_cmd=1
+C47,Stop with tank below 10 % keeps valve closed,R10.1 R3.1,1,pump_state=Dosing; dose_mode=3; tank_level=8; stop_cmd=0->1,pump_run_cmd=0; inlet_valve_cmd=0
+C48,Flow sensor failure in mode 3 faults and stops pump,R11.1 R11.2 R7.2,1,pump_state=Dosing; dose_mode=3; flow_sensor_ok=0,pump_state=Fault; pump_run_cmd=0
+C49,Flow sensor recovery does not restart pump without reset,R11.1 R11.2 R8.2,1,pump_state=Dosing; dose_mode=3; flow_sensor_ok=1->0; wait 2 s; flow_sensor_ok=0->1,pump_state=Fault; pump_run_cmd=0
