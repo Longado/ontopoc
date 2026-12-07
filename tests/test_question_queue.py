@@ -200,6 +200,23 @@ class VersionTwoTests(QueueCase):
         self.assertIn('tank_level < 5 %', tank['statement']['en'])   # TC-206's conflict: below 5 % in Maintenance
         self.assertEqual(self.model.calls, 0)
 
+    def test_a_case_check_run_on_an_older_version_raises_no_question_and_says_to_run_it_again(self):
+        """Questions come from the current version only: a run on version 1 raises none on version 2 (none counted as open); the listing says the check ran on
+        version 1 and is to be run again. A run on version 2 raises its questions again."""
+        self.prepare()
+        self.assertEqual((self.listed()['counts']['by_source']['case_check'], self.listed()['reruns']), (7, []))
+        self.version_two()
+        listed = self.listed(headers=EN)
+        self.assertEqual((by_source(listed, 'case_check'), listed['counts']['by_source']['case_check']), ([], 0))
+        self.assertEqual([(r['document'], r['run_version'], r['current_version']) for r in listed['reruns']], [(self.doc['id'], 1, 2)])
+        self.assertIn('The case check ran on version 1; run it again on version 2 to see its questions', listed['reruns'][0]['says']['en'])
+        self.assertTrue(listed['reruns'][0]['says']['zh'])
+        self.assertEqual(self.listed(who=self.vera)['reruns'], [])   # the case check is a builder's: a viewer is not told about it
+        self.ok(self.ann.post('/api/workspace/case-check/run', {'document': self.doc['id'], 'cases': 'arm2-cases', 'records': 'executed-records'}))
+        again = self.listed()
+        self.assertEqual(again['reruns'], [])
+        self.assertGreater(again['counts']['by_source']['case_check'], 0)
+
     def test_a_ruling_on_version_one_is_open_again_on_version_two_or_superseded(self):
         self.prepare(check=False)
         listed = self.listed()

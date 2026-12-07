@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { byOwner, optionsOf, reachLines, rulePayload, rulingLine, statementOf } from "./questionModel.js";
+import { byOwner, optionsOf, reachLines, rerunLines, rulePayload, rulingLine, statementOf } from "./questionModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const Q = (over) => ({
@@ -53,4 +53,13 @@ test("the change reach heads with its counts, silent flips said first", () => {
   setLocale("zh");
   assert.equal(reachLines(reach)[0], "第 1 版到第 2 版：106 个用例中 19 个受影响，87 个不受影响");
   setLocale("en");
+});
+
+test("a case check run on an older version is named, to be run again, in the page's language", () => {
+  const reruns = [{ document: "document:a", name: "Dosing spec", run_version: 1, current_version: 2, says: { en: "Dosing spec: the case check ran on version 1; run it again", zh: "Dosing spec：用例核对是在第 1 版上跑的；请再跑一次" } }];
+  setLocale("zh");
+  assert.deepEqual(rerunLines({ reruns }), ["Dosing spec：用例核对是在第 1 版上跑的；请再跑一次"]);
+  setLocale("en");
+  assert.deepEqual(rerunLines({ reruns }), ["Dosing spec: the case check ran on version 1; run it again"]);
+  assert.deepEqual(rerunLines({}), []);
 });

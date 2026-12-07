@@ -23,11 +23,17 @@ except ImportError:   # before 3.11
 COVERED = ('/api/workspace/types/confirm', '/api/workspace/types/views/confirm', '/api/workspace/types/derived/confirm', '/api/workspace/relations/confirm',
            '/api/workspace/pipelines/confirm', '/api/workspace/actions/confirm', '/api/workspace/actions/decide', '/api/workspace/queue/confirm',
            '/api/workspace/queue/confirm-group', '/api/workspace/checked', '/api/workspace/needed/confirm', '/api/workspace/documents/confirm',
-           '/api/workspace/documents/remove', '/api/workspace/types/conflict-note/confirm', '/api/workspace/rule-items/confirm')
+           '/api/workspace/documents/remove', '/api/workspace/types/conflict-note/confirm', '/api/workspace/rule-items/confirm',
+           '/api/workspace/questions-queue/rule')
 # A person-only act that vouches for nothing: removing a document deletes passages that cannot come back (the Leader's ruling, 2026-11-26, doc-answers round 2;
 # sending a document back takes trust away and stays open to a token, as other send-backs). It reaches no confirmation writer, so the test that ties the list to
 # the writers leaves it out.
 TAKES_TRUST_AWAY = ('/api/workspace/documents/remove',)
+# A person-only act that confirms nothing: a ruling on a question in the queue is a person's judgement, with their name and reason (the Leader's ruling, D30); a
+# two-reading question ruled there goes through choose, which proposes. It reaches no confirmation writer either.
+RULING = '/api/workspace/questions-queue/rule'
+RULING_ZH = '裁定要由本人登录页面来做'
+RULING_EN = 'A ruling is made by a person signed in to the page'
 REMOVE = '/api/workspace/documents/remove'
 REMOVE_ZH = '移除文档要由本人登录页面来做'
 REMOVE_EN = 'Removing a document is done by a person signed in to the page'
@@ -49,6 +55,8 @@ def refusal(path, english=False):
         return NEEDED_EN if english else NEEDED_ZH
     if path == REMOVE:
         return REMOVE_EN if english else REMOVE_ZH
+    if path == RULING:
+        return RULING_EN if english else RULING_ZH
     return REFUSED_EN if english else REFUSED_ZH
 
 
@@ -146,6 +154,19 @@ class TokenMayNotConfirmTests(GateTestCase):
             self.assertIn('board card', body['error'])
             self.assertIn('Mark as checked', body['error'])
             self.assertNotIn('Review queue', body['error'])
+
+    def test_a_ruling_on_a_question_is_refused_to_an_agent_token_and_says_where_a_person_rules(self):
+        with self.service() as (base, _):
+            team, full, _ = self.workspace(base)
+            agent = Client(base)
+            for english in (False, True):
+                status, body = agent.post(RULING, {'id': 'q:000000000000', 'option': 'a', 'reason': 'x'}, **bearer(full, english=english))
+                self.assertEqual((status, body['needs_person']), (403, True))
+                self.assertIn(refusal(RULING, english), body['error'])
+            self.assertIn('Questions to rule on', agent.post(RULING, {}, **bearer(full, english=True))[1]['error'])
+            self.assertNotIn('Review queue', agent.post(RULING, {}, **bearer(full, english=True))[1]['error'])
+            status, body = team['builder'].post(RULING, {'id': 'q:000000000000', 'option': 'a', 'reason': 'x'})   # a session reaches the route's own checks
+            self.assertEqual(status, 404, body)
 
     def test_a_token_of_any_scope_is_refused_even_one_nobody_has_made_yet(self):
         """The gate refuses a token, not a scope: a token whose scope is some new word (a future "propose", say) is refused the same way."""
@@ -319,7 +340,7 @@ class EveryVouchingWriteIsPersonOnlyTests(GateTestCase):
                     admin.post(path, {})
                 except OSError:   # a route that does not answer a ValueError as a 400 dropped the connection; what it reached is noted all the same
                     pass
-        self.assertEqual(hit - set(ON_A_COPY), set(access.PERSON_ONLY_POSTS) - set(TAKES_TRUST_AWAY))
+        self.assertEqual(hit - set(ON_A_COPY), set(access.PERSON_ONLY_POSTS) - set(TAKES_TRUST_AWAY) - {RULING})
         self.assertEqual(hit & set(ON_A_COPY), set(ON_A_COPY))   # still on a copy: if impact stops reaching a writer, this line goes
 
 
