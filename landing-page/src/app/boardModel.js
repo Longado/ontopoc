@@ -1,6 +1,6 @@
 // Boards: the words of the list and the page, and the form's draft as plain functions, so they can be tested without a browser.
 import { t } from "./i18n/index.js";
-import { chartSpec, readyFilters } from "./explorerModel.js";
+import { chartSpec, queryOf } from "./explorerModel.js";
 import { paramsIn } from "./qaModel.js";
 
 export { paramsIn };
@@ -41,7 +41,7 @@ export const draftOf = (board) => ({
   params: (board.spec.params ?? []).map((p) => ({ ...p })),
   components: board.spec.components.map((c) => (c.text !== undefined ? { ...emptyComponent("", 0), id: c.id, title: c.title, kind: "query", text: c.text } : {
     id: c.id, title: c.title, type: c.query.type, view: c.query.view ?? "", kind: c.chart.kind, group: c.chart.group ?? "", measure: c.chart.measure ?? "", fn: c.chart.fn ?? "count", bins: c.chart.bins ?? 10, top: c.chart.top ? String(c.chart.top) : "", order: c.chart.order ?? "",
-    filters: c.query.filters ?? [], text: "",
+    filters: c.query.filters ?? [], rows: c.query.rows, pivot: c.query.pivot, search: c.query.search ?? "", text: "",
   })),
 });
 
@@ -50,7 +50,7 @@ const cleanParam = (p) => ({ name: p.name.trim(), label: (p.label ?? "").trim() 
 /** The spec the service reads, from the form's draft. A component keeps the conditions it was saved with; the form does not edit them (the filter bar does that for the reader). */
 export const specOf = (draft) => ({
   components: draft.components.map((c) => (c.kind === "query" ? { id: c.id, title: c.title.trim(), text: c.text, chart: { kind: "query" } } : {
-    id: c.id, title: c.title.trim(), query: { type: c.type, view: c.view || null, filters: readyFilters(c.filters ?? []), rows: null, pivot: null },
+    id: c.id, title: c.title.trim(), query: queryOf(c),
     chart: c.kind === "rows" ? { kind: "rows" } : chartSpec(c),
   })),
   filters: draft.filters.filter((f) => f.field).map((f) => ({ field: f.field, label: (f.label || f.field).trim(), ...(f.op === "name_is" ? { op: f.op } : {}) })),

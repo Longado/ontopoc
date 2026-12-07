@@ -45,7 +45,9 @@ function ComponentForm({ c, metas, types, onChange, onRemove }) {
         <button className="plain" onClick={onRemove}>{t("boards.form.remove")}</button>
       </div>
       <div className="op-row inline wide">
-        <Select label={t("boards.form.type")} value={c.type} onChange={(v) => set({ type: v, view: "", group: "", measure: "", fn: "count" })}>
+        <Select label={t("boards.form.type")} value={c.type} onChange={(type) => set({
+          type, view: "", filters: [], rows: null, pivot: null, search: "", group: "", measure: "", fn: "count",
+        })}>
           {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </Select>
         <Select label={t("boards.form.view")} value={c.view} onChange={(v) => set({ view: v })}>

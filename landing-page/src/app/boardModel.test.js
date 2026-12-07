@@ -49,6 +49,26 @@ test("a name filter keeps its matching rule after a board is edited", () => {
   assert.deepEqual(specOf(draftOf({ ...SAVED, spec: { ...SAVED.spec, filters } })).filters, filters);
 });
 
+test("renaming a board preserves each card's row selection, search and related-object query", () => {
+  const order = { type: "order", view: null, filters: [], rows: [7], pivot: null, search: "ORD-007" };
+  const related = { type: "customer", view: null, filters: [], rows: null, pivot: { relation: "order_customer", side: "from", source: order } };
+  const queries = [order, related, { ...order, rows: [] }];
+  const components = queries.map((query, i) => ({ ...SAVED.spec.components[0], id: String(i), query }));
+  const draft = draftOf({ ...SAVED, spec: { ...SAVED.spec, components } });
+  const renamed = payloadOf({ ...draft, name: "Renamed" });
+  assert.deepEqual(renamed.spec.components.map((c) => c.query), queries);
+
+  const filters = [{ field: "amount", op: "gt", value: "100" }];
+  const edited = { ...draft, components: [{ ...draft.components[0], view: "open", filters }] };
+  assert.deepEqual(specOf(edited).components[0].query, { ...order, view: "open", filters });
+});
+
+test("a board saved with only an object type still opens with all its rows", () => {
+  const component = { ...SAVED.spec.components[0], query: { type: "order" } };
+  const draft = draftOf({ ...SAVED, spec: { ...SAVED.spec, components: [component] } });
+  assert.deepEqual(specOf(draft).components[0].query, { type: "order", view: null, filters: [], rows: null, pivot: null });
+});
+
 test("the form says what is missing before it can be saved", () => {
   assert.equal(draftProblem(emptyDraft()), "要写看板的名字");
   assert.equal(draftProblem({ ...emptyDraft(), name: "x" }), "至少加一个组件");
