@@ -14,6 +14,7 @@ export default {
   "origin.pipelineHidden": "管道（你没有权限看）",
   "origin.pipeline": "管道 {name}",
   "origin.pipelineRun": "管道 {name}（第 {run} 次运行）",
+  "origin.drafted": "AI 起草的用例（{model}，{prompt}），级别：草稿",
   "origin.modeling": "建模运行",
   "reader.pipeline": "管道",
   "reader.objectType": "对象类型",

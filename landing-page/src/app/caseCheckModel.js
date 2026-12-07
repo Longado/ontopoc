@@ -71,3 +71,59 @@ export function runPayload(form) {
   if (!form.document || !form.cases || !form.records) return null;
   return { document: form.document, cases: form.cases, records: form.records };
 }
+
+// --- a case set the model drafted (case_drafter.py): the service drafts, checks and counts; this only says it ---------------------------------------------
+
+const listOf = (xs) => xs.join(t("cases.set.sep"));
+
+/** The lines that head a drafted set, the defaults first (grouped by value, the most frequent first, as the service counted them), then who drafted it with
+ * which model and prompt at which level, the citations that fail, the points left to be confirmed, the calls that brought nothing back and the case check's
+ * result. Each {key, text, warn}. */
+export function setHeadLines(set) {
+  const byValue = set.defaults.by_value ?? [];
+  const values = byValue.length ? t("cases.set.defaultsBy", { values: listOf(byValue.map((v) => `${v.value} × ${v.count}`)) }) : "";
+  const check = set.check ?? {};
+  return [
+    { key: "defaults", text: t("cases.head.defaults", { part: of(set.defaults) }) + values, warn: set.defaults.count > 0 },
+    { key: "drafted", text: t("cases.set.drafted", { model: set.model, prompt: set.prompt_version, by: set.by, kept: set.cases.length, refused: set.refused.length,
+                                                     calls: set.calls, max: set.max_calls, level: levelWord(set.level) }), warn: true },
+    { key: "citations", text: t("cases.set.citations", { count: set.citation_failures }), warn: set.citation_failures > 0 },
+    ...(set.to_be_confirmed ? [{ key: "open", text: t("cases.set.open", { count: set.to_be_confirmed }) }] : []),
+    ...(set.failed?.length ? [{ key: "failed", text: t("cases.set.failed", { clauses: listOf(set.failed.flatMap((f) => f.clauses ?? [])) }), warn: true }] : []),
+    check.refused ? { key: "check", text: t("cases.set.unchecked", { reason: check.reason }), warn: true }
+      : { key: "check", text: t("cases.set.check", { passes: check.passes, fails: check.fails, errors: check.errors, notes: check.notes }), warn: check.fails > 0 },
+  ];
+}
+
+/** The coverage report: the required checks and the clauses covered as code counts them, the AI's own claim beside them when it differs, and the sentences
+ * of its report (contradictions, decisions, steps it cannot automate), each said as the AI's. Each {key, text, warn}. */
+export function coverageLines(set) {
+  const c = set.coverage;
+  const claimed = c.claimed?.uncovered ?? [];
+  const lines = [];
+  if (c.required) lines.push({ key: "required", text: t("cases.set.required", { part: of({ count: c.required.covered, of: c.required.of }) }), warn: c.required.covered < c.required.of });
+  lines.push({ key: "clauses", text: t("cases.set.clauses", { part: of({ count: c.covered.length, of: c.asked.length }) }) + (c.uncovered.length ? t("cases.set.uncovered", { clauses: listOf(c.uncovered) }) : ""),
+               warn: c.uncovered.length > 0 });
+  if (c.differs) lines.push({ key: "claim", text: claimed.length ? t("cases.set.claimSome", { clauses: listOf(claimed) }) : t("cases.set.claimNone"), warn: true });
+  if (c.report_problem) lines.push({ key: "report", text: t("cases.set.reportProblem"), warn: true });
+  const cannot = c.claimed?.cannot_read ?? [];
+  if (cannot.length) lines.push({ key: "cannot", text: t("cases.set.cannotRead", { clauses: listOf(cannot.map((x) => (x.why ? `${x.clause} (${x.why})` : x.clause))) }) });
+  for (const [key, label] of [["contradictions", "cases.set.contradictions"], ["decisions", "cases.set.decisions"], ["not_automatable", "cases.set.notAutomatable"]]) {
+    if (c[key]?.length) lines.push({ key, text: t(label, { said: c[key].join("; ") }) });
+  }
+  return lines;
+}
+
+/** One expected cell of a drafted case: its value, where the case check traced it (rule with the clauses, seen in a passed run, or default), and the AI's own
+ * claim when the check differs from it or could not trace the cell. */
+export function cellLine(cell) {
+  const claim = cell.claimed && (cell.differs || !cell.label) ? t("cases.set.claimed", { source: sourceWord(cell.claimed) }) : "";
+  if (!cell.label) return `${cell.cell} · ${t("cases.set.notChecked")}${claim}`;
+  return `${cell.cell} · ${sourceWord(cell.label)}${cell.by?.length ? ` (${cell.by.join(", ")})` : ""}${claim}`;
+}
+
+/** The draft's request: the document and the executed records picked (the case set picked is not needed: the AI writes it). */
+export function draftPayload(form) {
+  if (!form.document || !form.records) return null;
+  return { document: form.document, records: form.records };
+}

@@ -17,7 +17,9 @@ Where questions come from (SOURCES), each read from what already finds it:
   case_check  the latest case check on the document (case_check.latest): every expected value against a rule (contradicts_rule, an error), and every
               conflict note between rules that no conflict above already holds (a conflict note on a pair above adds its cases to that question), an
               event that undoes another rule's write among them (R9.2 reopening the valve R5.1's leak shut: the two rules are named, never settled by
-              who wrote last)
+              who wrote last). When the set checked is one the model drafted (case_drafter), also every case it fails on an error (fix the case, or drop
+              it: nobody wrote it but the model) and every rule item with a required check no case covers, the order of results aside (draft more, or
+              not needed); a set written elsewhere keeps these on the case check's own page, with its author
 
 Each question has a stable id (its source and what it is about), the clauses, rule items and case ids involved, one plain sentence in English and in
 Chinese, the options where they are known (the readings; the two values; whether the case or the rule item is wrong; what a reference now means), an owner (the
@@ -36,7 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from ontology_poc_generator import case_check, change_walk, document_answers, rule_items
+from ontology_poc_generator import case_check, case_drafter, change_walk, document_answers, rule_items
 from ontology_poc_generator.lang import speaking, tr
 from ontology_poc_generator.object_types import _content, element_row
 from ontology_poc_generator.workspace_store import now_text
@@ -45,6 +47,9 @@ SOURCES = ('reading', 'reference', 'conflict', 'case_check')
 STATUSES = ('open', 'ruled', 'superseded')
 KINDS = ('ruling', 'owner')   # what a record holds: a ruling, or an owner named
 MAX_REASON = 200
+KIND_ZH = {'wrong_version': '版本不对', 'requirement_not_exercised': '需求没有被执行到', 'unreadable': '读不了', 'value_never_seen': '值没见过',
+           'negative_cannot_fail': '反例不会失败', 'positive_cannot_fail': '正例不会失败', 'effect_not_asserted': '结果没有断言', 'order_not_checked': '顺序没有核对',
+           'contradicts_rule': '预期值和规则相反', 'purpose_terms_differ': '目的写的词和值不同', 'rests_on_default': '靠默认值'}   # the case check page's words
 REFERENCE_OPTIONS = ('void', 'keep_old')
 CASE_OPTIONS = ('case', 'rule')
 CHOSEN_FIELDS = ('kind', 'start', 'when', 'then', 'links', 'questions', 'chosen')   # what choose writes: a picked reading is the ruling, not its basis
@@ -309,7 +314,46 @@ def _found(conn, user, doc: dict) -> list[dict]:
             options = [{'key': str(n), 'says': _both(lambda x=x: tr(f'{_list(x["items"])}：{x["value"]}', f'{_list(x["items"])}: {x["value"]}'))} for n, x in enumerate(fact['gives'])]
         add('case_check', list(key), ids, named, cases, statement, options, extra={'check': 'contradicts_rule' if g['kind'] == 'contradicts' else 'conflict_note',
                                                                                       'run_moved': bool(run.get('moved'))})
+    made = case_drafter.drafted(conn, run['cases_dataset'], run['cases_version']) if run is not None else None
+    if made is not None:
+        _drafted(run, verdicts, contents, clause, by_clause, add, made['asked'])
     return out
+
+
+def _kinds(kinds: list[str]) -> str:
+    return tr('、'.join(KIND_ZH.get(k, k) for k in kinds), ', '.join(k.replace('_', ' ') for k in kinds))
+
+
+def _drafted(run: dict, verdicts: list[dict], contents: dict, clause: dict, by_clause: dict, add, asked: list[str]) -> None:
+    """The questions a set the model drafted raises (case_drafter): every case that fails on an error other than an expected value against a rule (asked above),
+    and every rule item on a clause it was asked to cover with a required check no case covers, the order of its results aside (no case in the plain columns
+    can cover it). Each is added through `add`."""
+    for v in verdicts:
+        if v['verdict'] != 'fails':
+            continue
+        kinds = list(dict.fromkeys(c['kind'] for c in v['checks'] if c.get('severity') == 'error' and c['check'] != 'agrees'))
+        if not kinds:
+            continue
+        named = [c for c in dict.fromkeys(v['requirements']) if c in by_clause]
+        ids = [i for c in named for i in by_clause[c]]
+        options = [{'key': 'fix', 'says': _both(lambda v=v: tr(f'留下 {v["id"]}，由人改好', f'Keep {v["id"]} and a person fixes it'))},
+                   {'key': 'drop', 'says': _both(lambda v=v: tr(f'删掉 {v["id"]}', f'Drop {v["id"]}'))}]
+        add('case_check', ['drafted_case', v['id']], ids, named, [v['id']],
+            _both(lambda v=v, kinds=kinds: tr(f'AI 起草的用例 {v["id"]} 没通过用例核对（{_kinds(kinds)}）：改好它，还是删掉？',
+                                              f'{v["id"]}, a case the AI drafted, fails the case check ({_kinds(kinds)}): fix it, or drop it?')),
+            options, extra={'check': 'drafted_case_error', 'run_moved': bool(run.get('moved'))})
+    missing: dict[str, list[str]] = {}
+    for m in run['omissions']['missing']:
+        if m['check'] != 'order' and m['item'] in contents and clause[m['item']] in asked:   # an item the reader cannot see raises nothing (fail closed)
+            missing.setdefault(m['item'], []).append(m['check'])
+    for item, checks in missing.items():
+        said = lambda checks=checks: '; '.join(tr('正例', 'the positive case') if k == 'positive' else tr(f'条件 {k} 的反例', f'a negative case for condition {k}') for k in checks)
+        options = [{'key': 'draft_more', 'says': _both(lambda item=item: tr(f'为 {clause[item]} 再起草用例', f'Draft more cases for {clause[item]}'))},
+                   {'key': 'not_needed', 'says': _both(lambda item=item: tr(f'{clause[item]} 不需要这些用例', f'{clause[item]} does not need these cases'))}]
+        add('case_check', ['drafted_omission', item], [item], [clause[item]], [],
+            _both(lambda item=item, said=said: tr(f'AI 起草的用例没有覆盖 {clause[item]} 的这些必需检查：{said()}。再起草，还是不需要？',
+                                                  f'No case the AI drafted covers these required checks of {clause[item]}: {said()}. Draft more, or not needed?')),
+            options, extra={'check': 'drafted_omission', 'run_moved': bool(run.get('moved'))})
 
 
 # --- rulings ----------------------------------------------------------------------------------------------------------------------------------------------

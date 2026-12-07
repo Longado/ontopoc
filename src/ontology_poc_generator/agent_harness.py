@@ -29,6 +29,7 @@ AGENTS = {
     'condition_parser': '条件解析员',
     'pipeline_planner': '管道编排员',
     'pipeline_explainer': '管道说明员',
+    'case_drafter': '用例起草员',
 }
 
 

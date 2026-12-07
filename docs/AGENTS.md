@@ -2,9 +2,9 @@
 
 这里的 Agent 是**一次有边界的模型判断，加上代码对它的核验**。它不调用别的 Agent，不决定下一步做什么；谁先谁后由代码写死。这是护栏"模型只做一次判断、代码做所有循环""不做多 Agent 编排"两条的具体样子。
 
-产品里一共十个。每次模型调用都从 `src/ontology_poc_generator/agent_harness.py` 的 `ask_model` 这一个入口出去，用这里的名字登记，否则发不出去。
+产品里一共十二个（`AGENTS` 里登记的名字）。每次模型调用都从 `src/ontology_poc_generator/agent_harness.py` 的 `ask_model` 这一个入口出去，用这里的名字登记，否则发不出去。
 
-## 十张定义卡
+## 定义卡
 
 ### 表格建模员（`table_modeller`）
 
@@ -135,6 +135,38 @@
 | 代码怎么核它 | 列、运算符、函数必须真存在；步骤只能读选中的节点或本次草稿里前面的步骤；一个代码值只有已确认的含义可以用，没有确认就变成一个问题，问题里列出看到的取值，不带推荐答案；出草稿前用当前数据试算一遍，给出每步的行数 |
 | 错了怎样 | 不重试；不合格的草稿用文字说明为什么不能用。人回答问题时不再调用模型，用上一次的原话重新核 |
 | 提示词 | `pipeline_condition_parser.v1`、`pipeline_planner.v1`、`pipeline_explainer.v1` |
+
+### 用例起草员（`case_drafter`）
+
+2026-12-07 加（C5a），按“什么时候再加一个”的四条过的：一次有边界的判断，结果由代码逐项核验；卡点真实存在（别的平台的默认 Agent 用一段提示从需求文档起草用例，结构和正反、边界的拆分受测试实验室欢迎，但每条用例自报的“来源”没人核，一个 500 ms 的默认值出现 68 次没人标出来）；一次操作最多三次调用；登记在 `AGENTS` 里。形状是“AI 直接起草 → OntoPoc 核 → 人裁定”。
+
+| | |
+|---|---|
+| 判断什么 | 确认过的文档里的条款该有哪些测试用例：正常路径、每个独立条件的真和假、全部满足/任一满足的组合、边界、持续时间、故障恢复；每条用例的步骤、预期值、它验证的条款、设计方法，以及每一步、每个预期值依据哪些条款和词 |
+| 什么时候叫它 | 只在建设者在“用例核对”页点“用 AI 起草用例”时（`POST /api/workspace/case-sets/draft`，只能本人登录页面来做，令牌不行；和用例核对一样，要不受类型名单、列规则、行规则限制）。条款默认是文档上规则条目引用的那些（没有就是全部带编号的条款），也可以给一组编号；每次调用最多 10 个条款，平均分到最少的调用次数里，一次操作最多 3 次调用，超过就在调用之前拒绝 |
+| 给它看什么 | 问到的条款原文（它们点名的别的条款作为上下文）；词表的词和种类、取值或范围、单位、说明（标了“不发送”的列不给；term 一列标了就拒绝）；状态表的状态名（不给代码）；通过的执行记录里每个词见过的不同取值和计时（只是取值，标了不发送的列一个值也不给）；设计方法的名单。只用确认过的文档、词表和状态表。**不给看**：任何数据集的任何一行、任何一条执行记录 |
+| 它交出什么 | 要覆盖的和读不了的条款；每条用例的目的、验证的条款、设计方法、步骤、预期值（每个预期值说来自条款、观察到的值还是它自己定的默认值，`within` 时间也说）、每步和每个预期值的 `sources`、待确认的事；最后是覆盖报告：覆盖和没覆盖的条款、输入里看到的矛盾、要人决定的事、不能自动化的步骤 |
+| 代码怎么核它 | 字段类型不对、方法或来源标签不在名单里、词或状态不在词表里（附最多 3 个相近的）、取值不是这个词的、写不进 plain 格式的，整条用例拒绝并写明原因，从不崩。每个引用的来源必须存在（文档的条款或词表的词），引用的条款必须按原名写出这条用例用到的某个词或状态（D25，只认名字，不读意思），否则在这条用例上记一个错误“引用的来源没有提到……”。留下的用例按 `plain` 格式存成一个新的数据集版本（来源写明 Agent、提示词版本和模型），马上跑用例核对：每个预期值由核对标成规则、通过的执行记录或默认值，和模型自己的说法并排显示；默认值的个数排在最前，同一个默认值按值合计（“within 500 ms × 68”）。“没覆盖的条款”由代码按条款清单算，不信模型的说法，两者不同就都显示 |
+| 错了怎样 | 不重试；某次调用失败或回复不是约定的 JSON，就报那几个条款没起草；账户余额不足不再问后面的；一次都没回来就报错。核对的错误和遗漏进“待裁定的问题”（来源 `case_check`：每条不通过的起草用例问“改好还是删掉”，问到的条款上每条有必需检查没覆盖的规则条目问“再起草还是不需要”）。每次调用照常记进 `model_calls.jsonl` |
+| 不许做 | 编造阈值或时间（不知道的写进“待确认”）；用文档没写的条件；把任何东西标成“已确认”：起草的用例集和每条用例的级别都是“草稿”，记在按按钮的人名下，带上模型和提示词版本 |
+| 提示词 | `case_drafter.v1` |
+
+评分脚本 `scripts/score_case_drafter.py` 在投药泵样例（虚构）上跑它：报 66 项必需检查覆盖了几项、用例核对的错误和提示、引用失败、默认值个数，旁边是 `tests/fixtures/dosing/independent/` 里三套独立用例集用同一个核对跑出的同样几个数；原始回复写进 `--out` 的 `replies.jsonl`（不含密钥）。测试里用手写和录好的回复；给了模型的环境变量就用真实模型。
+
+**English.** The case drafter (`case_drafter`, prompt `case_drafter.v1`, added 2026-12-07 as C5a): "a model drafts, OntoPoc checks, a person rules".
+
+| | |
+|---|---|
+| What it judges | Which test cases the clauses of a confirmed document call for: the normal path, each independent condition true and false, all/any combinations, boundaries, durations, recovery after a fault; each case's steps, expected values, the clauses it verifies, its design method, and the clauses and terms each step and expected value relies on |
+| When it is called | Only when a builder presses "Draft cases with AI" on the Case check page (`POST /api/workspace/case-sets/draft`, a person signed in to the page, never a token; like the case check, for a builder no type list, column rule or row rule limits). By default the clauses the document's rule items cite (else every numbered clause), or a list of clause numbers: at most 10 clauses a call, spread evenly over the fewest calls, at most 3 calls an action, refused before any call when more are needed |
+| What it sees | The clauses asked about (with the clauses they name, as context); the vocabulary's terms with their kind, values or range, unit and description (a column marked not to be sent is left out; a term column so marked refuses the draft); the state map's state names, not their codes; the distinct values (and timings) each term was observed at in passed executed records, only values, none from a column marked not to be sent; the list of design methods. Only a confirmed document, vocabulary and state map. **Not**: any row of any dataset, any executed record |
+| What it returns | The clauses it will cover and those it cannot read; per case: purpose, clauses verified, design method, steps, expected values (each saying whether it comes from a clause, an observed value or its own default choice, and the same of a `within` time), `sources` for each step and expected value, points to be confirmed; then a coverage report: clauses covered and not, contradictions seen in the inputs, decisions a person must make, steps that cannot be automated |
+| How code checks it | A field of the wrong type, a method or source label not on the list, a term or state outside the vocabulary (with up to 3 near matches), a value the term does not take, or anything the plain grammar cannot write refuses the case with a reason; nothing crashes. Every cited source must exist (a clause of the document or a term of the vocabulary), and a cited clause must name one of the case's terms or states exactly (D25: names only, never meaning), else the case carries an error "cited source ... doesn't mention ...". The cases kept are stored in the `plain` grammar as a new dataset version whose origin names the agent, prompt version and model, and the case check runs on it at once: each expected value is labelled rule, evidence (seen in a passed run) or default by the check, beside the model's own claim; the default count heads the set, each default value counted across cases ("within 500 ms × 68"). Uncovered clauses are worked out by code from the clause list, never taken from the model; when its claim differs, both are shown |
+| On error | No retry; a failed call or a reply that is not the agreed JSON is reported for its clauses; an empty account stops the calls after it; nothing back at all is an error. The check's errors and omissions go to the question queue (source `case_check`: each failing drafted case, "fix it or drop it"; each rule item on an asked clause with a required check no case covers, "draft more or not needed"). Every call goes to `model_calls.jsonl` |
+| What it must not do | Invent a threshold or a time (an unknown one goes to "to be confirmed"); use a condition the document does not state; mark anything confirmed: the set and every case stay at level drafted, in the name of the person who pressed the button, with the model and prompt version |
+| Prompt | `case_drafter.v1` |
+
+The scorer `scripts/score_case_drafter.py` runs it on the invented dosing-pump fixture and reports the required checks covered of 66, the case check's errors and notes, citation failures and the default count, beside the same numbers for the three independent case sets in `tests/fixtures/dosing/independent/` held by the same check; the raw replies go to `replies.jsonl` in `--out` (no key). Tests use written and recorded replies; with a model key in the environment it runs the real model.
 
 ## 调用记录
 
