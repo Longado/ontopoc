@@ -395,7 +395,7 @@ class SecondReviewTests(Case):
         self.assertEqual(self.ok(self.ann.get('/api/workspace/datasets/drafted-cases-dosing-spec-md'))['current_version'], 1)   # the old name: untouched
         taken = module._dataset_name({'element_id': self.doc['id']})
         self.assertEqual(taken, made['dataset'])
-        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part(f'{taken}.csv', own)]}))   # a person's version on top of the drafted one
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part(f'{taken}.csv', own, target=taken, mode='overwrite')]}))   # a person's version on top
         said = self.draft(['R1.1'], status=409, headers=EN)
         self.assertIn(taken, said['error'])
         self.assertEqual(self.ok(self.ann.get(f'/api/workspace/datasets/{taken}'))['current_version'], 2)   # theirs stays current
