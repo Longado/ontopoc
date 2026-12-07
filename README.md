@@ -164,7 +164,7 @@ Known issues: [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 OntoPoc is growing into a full ontology platform: everything a team gets from a commercial ontology platform, plus its trust layer: the three properties above. That means data from files and live sources, pipelines, an ontology of types, properties and relations (many-to-many included), questions answered by an agent (multi-step included), AI drafts of rule items and test cases, agents and skills, dashboards, low-code pages, notifications, and actions that write back. Each part grows within a boundary that keeps the trust layer ([docs/PRODUCT.md](docs/PRODUCT.md) §2, in Chinese):
 
 - A new source pulls read-only; each pull is a new version, and what reads it is sent back when it changes.
-- Pipeline operators report their counts; none drops rows silently. A sandboxed Python step comes only after a security review.
+- Pipeline operators report their counts; none drops or changes rows silently. A sandboxed Python step comes only after a security review.
 - An action writes back only to hosts an admin allows, after approval and after the data is written; the body sent is recorded.
 - An agent plans at most 3 read-only queries per user action; code runs them and keeps a trace of each step. It never writes or confirms.
 - A dashboard or low-code page component keeps its definitions' status; one that rests on an unconfirmed definition is drawn grey.
