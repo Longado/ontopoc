@@ -183,7 +183,7 @@ export const getRelations = () => request("/api/workspace/relations").then((b) =
 export const getRelation = (id) => request(relationPath(id));
 export const getRelationLog = (id) => request(relationPath(id, "/log")).then((b) => b.log);
 /** The types the person may see with their dataset's columns: what a relation's two ends are picked from. */
-export const getRelationForm = () => request("/api/workspace/relation-form").then((b) => b.types);
+export const getRelationForm = () => request("/api/workspace/relation-form");   // {types, datasets}: the datasets a many-to-many relation can go through
 export const createRelation = (payload) => send("/api/workspace/relations", payload);
 export const updateRelation = (payload) => send("/api/workspace/relations/update", payload);
 /** How many rows a relation not yet saved would connect: {rows, matched, unmatched, empty, samples, many_name, one_name}. Writes nothing. */
@@ -313,6 +313,10 @@ export const sendBackDocument = (id, version, reason) => send("/api/workspace/do
 export const removeDocument = (id, version, reason) => send("/api/workspace/documents/remove", { id, version, reason });
 /** {items, questions, catalogue}: the rule items of one document this person may see (rule_items.py). */
 export const getRuleItems = (document) => request(`/api/workspace/rule-items?document=${encodeURIComponent(document)}`);
+/** The rule drafter (rule_drafter.py): {drafted, covered, dropped, refused, questions, failed, empty, calls, max_calls, model, prompt_version}. At most 3 model calls;
+ * every draft checked by the service, kept in this person's name. `vocabulary` and `states` may be left out when the document's items already name them. */
+export const draftRuleItems = (document, clauses, vocabulary, states) =>
+  send("/api/workspace/rule-items/draft", { document, clauses, ...(vocabulary ? { vocabulary } : {}), ...(states ? { states } : {}) });
 /** One rule item put forward (rule_items.propose): {document, passage, quote, suffix, vocabulary, states?, kind, start?, when?, then, links?} or no_form. */
 export const proposeRuleItem = (payload) => send("/api/workspace/rule-items", payload);
 export const confirmRuleItem = (payload) => send("/api/workspace/rule-items/confirm", payload);   // {id, version, answered}

@@ -20,6 +20,10 @@ Where questions come from (SOURCES), each read from what already finds it:
               who wrote last). When the set checked is one the model drafted (case_drafter), also every case it fails on an error (fix the case, or drop
               it: nobody wrote it but the model) and every rule item with a required check no case covers, the order of results aside (draft more, or
               not needed); a set written elsewhere keeps these on the case check's own page, with its author
+  no_form     a rule item whose sentence fits no form of the catalogue (rule_items: a form the catalogue does not hold, or no_form; a person's or the rule
+              drafter's), among the items that speak for the document's current text: how to read it is a person's call, and no form is invented for it
+              (R12.2's hysteresis band on the fixture). Its options: a person writes it in the catalogue's forms (proposing the item again, which ends the
+              question), or it is not a rule item at all
 
 Each question has a stable id (its source and what it is about), the clauses, rule items and case ids involved, one plain sentence in English and in
 Chinese, the options where they are known (the readings; the two values; whether the case or the rule item is wrong; what a reference now means), an owner (the
@@ -43,7 +47,7 @@ from ontology_poc_generator.lang import speaking, tr
 from ontology_poc_generator.object_types import _content, element_row
 from ontology_poc_generator.workspace_store import now_text
 
-SOURCES = ('reading', 'reference', 'conflict', 'case_check')
+SOURCES = ('reading', 'reference', 'conflict', 'case_check', 'no_form')
 STATUSES = ('open', 'ruled', 'superseded')
 KINDS = ('ruling', 'owner')   # what a record holds: a ruling, or an owner named
 MAX_REASON = 200
@@ -256,6 +260,17 @@ def _found(conn, user, doc: dict) -> list[dict]:
         add('reference', [x, y], [x, y], [clause[x], clause[y]], citing([clause[x], *[clause[a] for a in after if a in clause]]),
             _both(lambda: tr(f'{clause[x]} 引用的 {clause[y]} 在第 {n} 版里已经没有了：{clause[x]} 还适用吗？按什么条件？',
                              f'{clause[x]} refers to {clause[y]}, which version {n} no longer has: does {clause[x]} still apply, and on what conditions?')),
+            options)
+    # sentences that fit no form, among the items that speak for the current text
+    for i, c in contents.items():
+        if i in left_out or c.get('then') is not None or c.get('readings'):
+            continue
+        q = next((q for q in c.get('questions') or [] if q['kind'] == 'no_form'), {'forms': []})
+        options = [{'key': 'write', 'says': _both(lambda i=i: tr(f'由人按目录里的形式重写 {clause[i]}（重新提出这一条）', f'A person writes {clause[i]} in forms of the catalogue (proposing the item again)'))},
+                   {'key': 'not_a_rule', 'says': _both(lambda i=i: tr(f'{clause[i]} 不是要写成规则条目的句子', f'{clause[i]} is not a sentence to write as a rule item'))}]
+        add('no_form', [i], [i], [clause[i]], citing([clause[i]]),
+            _both(lambda i=i, c=c, q=q: tr(f'{clause[i]} 写不进目录里的任何形式{"（" + "、".join(q["forms"]) + "）" if q.get("forms") else ""}：怎么读由人决定，不新造形式。（原文：“{c["quote"]}”）',
+                                           f'{clause[i]} fits no form of the catalogue{" (" + ", ".join(q["forms"]) + ")" if q.get("forms") else ""}: how to read it is a person\'s call; no form is invented. (it says: "{c["quote"]}")')),
             options)
     # conflicts between the items that speak for the current text
     speaking_now = {i: c for i, c in contents.items() if i not in left_out and c.get('then') is not None}

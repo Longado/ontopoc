@@ -54,6 +54,9 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/questions-queue/rule':
         return tr('裁定要由本人登录页面来做，令牌不能做（不论令牌的范围）。请登录团队应用，打开“待裁定的问题”。',
                   'A ruling is made by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and open Questions to rule on.')
+    if path == '/api/workspace/rule-items/draft':
+        return tr('用 AI 起草规则条目要由本人登录页面来做，令牌不能做（不论令牌的范围）：起草的条目记在按按钮的人名下。请登录团队应用，在文档的“规则条目”页上点“用 AI 起草”。',
+                  'Drafting rule items with AI is done by a person signed in to the page, not with a token (whatever its scope): the drafts are put forward in the name of who pressed the button. Sign in to the team app and choose Draft with AI on the document\'s Rule items tab.')
     if path == '/api/workspace/case-sets/draft':
         return tr('用 AI 起草用例要由本人登录页面来做，令牌不能做（不论令牌的范围）：起草的用例记在按按钮的人名下。请登录团队应用，在“用例核对”页上点“用 AI 起草用例”。',
                   'Drafting cases with AI is done by a person signed in to the page, not with a token (whatever its scope): the set is kept in the name of who pressed the button. Sign in to the team app and choose Draft cases with AI on the Case check page.')

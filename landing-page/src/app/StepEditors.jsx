@@ -4,7 +4,7 @@ import { LlmEditor } from "./LlmEditor.jsx";
 import { FilterForm, OperatorForm } from "./OperatorForms.jsx";
 import {
   HOW_LABEL, NULL_KEYS_LABEL, OPERATOR_PARAMS, addOperator, allIssues, catalogView, copyOperator, doubledGroupLines, failureLines, friendlyError, joinVerdictLines, moveOperator, newOperator, suggestJoinKeys,
-  branchReaders, newBranchId, operatorName, operatorTitle, readableSteps, removeOperator, renameBranch, setOperator, splitLines, stepTitle, unionLines, updateStep,
+  branchReaders, newBranchId, operatorName, operatorTitle, readPatch, readableSteps, removeOperator, renameBranch, setOperator, splitLines, stepTitle, unionLines, updateStep,
 } from "./pipelineModel.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
@@ -58,7 +58,7 @@ function JoinEditor({ step, draft, setDraft, nodes }) {
   return (
     <div className="op-form">
       <div className="field"><span className="caption">{t("steps.edit.join.left")}</span>
-        <Select label={t("steps.edit.join.left")} value={step.left ?? ""} onChange={(v) => set({ left: v, on: [suggestJoinKeys(nodes[v]?.column_types, nodes[step.right]?.column_types).best ?? { left: "", right: "" }] })}>{readOptions(draft, step)}</Select>
+        <Select label={t("steps.edit.join.left")} value={step.left ?? ""} onChange={(v) => set(readPatch(step, "left", v, nodes))}>{readOptions(draft, step)}</Select>
       </div>
       <div className="field"><span className="caption">{t("steps.edit.join.how")}</span>
         <Select label={t("steps.edit.join.how")} value={step.how} onChange={(how) => set({ how })}>
@@ -66,7 +66,7 @@ function JoinEditor({ step, draft, setDraft, nodes }) {
         </Select>
       </div>
       <div className="field"><span className="caption">{t("steps.edit.join.right")}</span>
-        <Select label={t("steps.edit.join.right")} value={step.right ?? ""} onChange={(v) => set({ right: v, on: [suggestJoinKeys(nodes[step.left]?.column_types, nodes[v]?.column_types).best ?? { left: "", right: "" }], right_columns: undefined })}>{readOptions(draft, step, [step.left])}</Select>
+        <Select label={t("steps.edit.join.right")} value={step.right ?? ""} onChange={(v) => set(readPatch(step, "right", v, nodes))}>{readOptions(draft, step, [step.left])}</Select>
       </div>
       {step.how === "semi" && <p className="hint">{t("steps.edit.join.semi")}</p>}
       {step.how === "anti" && <p className="hint">{t("steps.edit.join.anti")}</p>}
@@ -226,7 +226,7 @@ function UnionEditor({ step, draft, setDraft, nodes }) {
   const inputs = step.inputs ?? [];
   const readable = readableSteps(earlier(draft, step));
   const options = [...readable, ...inputs.filter((i) => !readable.some((r) => r.id === i)).map((i) => ({ id: i, label: t("steps.edit.un.cantRead", { id: i }) }))];
-  const toggle = (id, on) => set({ inputs: on ? [...inputs, id] : inputs.filter((i) => i !== id) });
+  const toggle = (id, on) => set(on ? readPatch(step, "inputs", id) : { inputs: inputs.filter((i) => i !== id) });
   const lines = unionLines(nodes[step.id]?.union);
   return (
     <div className="op-form">
@@ -292,7 +292,7 @@ function SplitEditor({ step, draft, setDraft, nodes, name }) {
   return (
     <div className="op-form">
       <div className="field"><span className="caption">{t("steps.edit.sp.source")}</span>
-        <Select label={t("steps.edit.tf.reads")} value={step.from ?? ""} onChange={(from) => set({ from })}>{readOptions(draft, step)}</Select>
+        <Select label={t("steps.edit.tf.reads")} value={step.from ?? ""} onChange={(from) => set(readPatch(step, "from", from))}>{readOptions(draft, step)}</Select>
       </div>
       {source.error && <p className="error">{t("steps.edit.sp.error", { error: friendlyError(source.error, draft.steps) })}</p>}
       {ruled.map((b, i) => (
@@ -342,7 +342,7 @@ function OutputEditor({ step, draft, setDraft, nodes }) {
   return (
     <div className="op-form">
       <div className="field"><span className="caption">{t("steps.edit.tf.reads")}</span>
-        <Select label={t("steps.edit.tf.reads")} value={step.from ?? ""} onChange={(from) => set({ from, columns: undefined, key: undefined })}>{readOptions(draft, step)}</Select>
+        <Select label={t("steps.edit.tf.reads")} value={step.from ?? ""} onChange={(from) => set(readPatch(step, "from", from))}>{readOptions(draft, step)}</Select>
       </div>
       <label className="field"><span className="caption">{t("steps.edit.out.name")}</span>
         <input type="text" value={step.name ?? ""} onChange={(e) => set({ name: e.target.value })} />

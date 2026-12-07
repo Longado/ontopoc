@@ -2,7 +2,8 @@
 
 Three levels, computed from what is stored, never set by hand:
 - drafted: the default. Anything not confirmed and not validated by use.
-- validated by use: a rule item (rule_items) whose use check passed on what it says now. The use check is pure code, after unique-cause MC/DC (DO-178C's
+- validated by use: a rule item (rule_items) whose use check passed on what it says now, unless it is a model's draft no person has proposed again
+  (rule_drafter): that stays drafted, whatever its use check says. The use check is pure code, after unique-cause MC/DC (DO-178C's
   modified condition/decision coverage): for each condition of the item (its start state, and each condition of its groups) it finds a positive example, in
   which the conditions hold and the result follows, and a negative one, in which only that condition is made false, every other condition keeps its truth, and
   the result no longer follows. A condition with no such negative (it is always true, or another condition implies it, or a sibling decides alone) cannot fail:
@@ -587,7 +588,7 @@ def own_level(conn, element_id: str, cache: dict | None = None) -> str:
         return 'drafted'
     if row['state'] == 'confirmed':
         return 'confirmed'
-    if element_id.startswith(rule_items.RULE_PREFIX) and row['state'] in ('proposed', 'checked'):
+    if element_id.startswith(rule_items.RULE_PREFIX) and row['state'] in ('proposed', 'checked') and not _content(row).get('drafted'):   # a model's draft stays drafted
         found = _last(conn, element_id)
         if found is not None and found[1] == 'passed' and json.loads(found[0]) == _basis_key(conn, _content(row), {} if cache is None else cache):
             return 'validated_by_use'
