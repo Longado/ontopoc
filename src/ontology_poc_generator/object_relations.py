@@ -11,7 +11,9 @@ type's key is a warning only. A viewer reads the counts of a check and none of t
 
 A relation goes to needs_look when either endpoint does (object_types._flag follows element_dep) and when a new upload changes the connected rows
 (recheck_dependents calls relation_problems). One exception: a relation confirmed with every row connected and no repeated key stays confirmed while that is
-still so, whatever the row counts are now; its page shows today's counts beside the ones it was confirmed on. Saving a relation with a different key, endpoint or cardinality puts it forward again; names and the
+still so, whatever the row counts are now; its page shows today's counts beside the ones it was confirmed on. Counts can hold while what is joined moves
+(two keys swapped between rows), so a confirmation also keeps a fingerprint of the object pairs it joins, and a new version that re-pairs objects which are
+there before and after sends it back (_pairing_problems). Saving a relation with a different key, endpoint or cardinality puts it forward again; names and the
 description are edits only.
 
 Several key pairs: `from_column` and `to_column` are each one column, or a list of 2 to MAX_PAIRS columns that pair up in order (site + slot = site + slot); a
@@ -31,6 +33,7 @@ A sum or count grouped across a many-to-many relation puts one object in several
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+import hashlib
 import json
 import re
 
@@ -47,6 +50,7 @@ from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current
 CARDINALITY = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one'),
                      'many_to_many': ('多对多', 'many to many')})
 MAX_PAIRS = 4   # key pairs one relation joins on at most
+MAX_PAIRING = 200_000   # object pairs a confirmation is compared over at most: past it, a new version sends the relation back
 ROW_SAMPLE = 10   # rows shown for the keys that miss and for the keys that repeat
 SHOWN_COLUMNS = 6
 
@@ -327,6 +331,109 @@ def _pair_count(conn, tables: dict, cols: dict, form: str) -> int:
     return conn.execute(f'SELECT COALESCE(SUM(a.n * b.n), 0) FROM ({grouped("from")}) a JOIN ({grouped("to")}) b ON {on}').fetchone()[0]
 
 
+# --- the pairs a relation joins ------------------------------------------------------------------------------------------------------------------
+
+def _version_table(conn, name: str, version) -> str | None:
+    """The table that holds this version of a dataset, when it is still stored."""
+    row = conn.execute('SELECT table_name FROM dataset WHERE name = ? AND version = ?', (name, version)).fetchone()
+    if row is None or not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (row[0],)).fetchone():
+        return None
+    return row[0]
+
+
+def _pairing(conn, content: dict, versions: dict, objects: bool = False) -> dict | None:
+    """The object pairs this relation joins on these dataset versions ({name: version}): a set of (the from object's key, the to object's key), each key as it is
+    matched (key_form). For one to many and one to one, a row of each type whose relation columns agree; through a link, the two objects a link row names; on a
+    shared key, the two objects whose shared columns agree. With objects, also {end: every key of that type on that version}. None when a version or a column is
+    not there to read, or there are more than MAX_PAIRING pairs (or objects) to compare. Each type's keys go into a temporary table with an index first, so the
+    cost follows the rows."""
+    types = {}
+    for end in ('from', 'to'):
+        row = element_row(conn, type_id(content[end]))
+        if row is None:
+            return None
+        types[end] = _content(row)
+    link = content.get('link')
+    tables = {end: _version_table(conn, types[end]['dataset'], versions.get(types[end]['dataset'])) for end in ('from', 'to')}
+    l_table = _version_table(conn, link['dataset'], versions.get(link['dataset'])) if link else None
+    if None in tables.values() or (link and l_table is None):
+        return None
+    needed = [(tables[end], [*types[end]['key'], *key_columns(content, end)]) for end in ('from', 'to')] + ([(l_table, [*link_columns(content, 'from'), *link_columns(content, 'to')])] if link else [])
+    for table, cols in needed:
+        have = {r[1] for r in conn.execute(f'PRAGMA table_info({_quote(table)})')}
+        if not set(cols) <= have:
+            return None
+    form = key_form(conn)
+    keys = {end: types[end]['key'] for end in ('from', 'to')}
+    names = {'from': 'rel_pair_from', 'to': 'rel_pair_to'}
+    try:
+        for end in ('from', 'to'):
+            cols = key_columns(content, end)
+            conn.execute(f'DROP TABLE IF EXISTS temp.{names[end]}')
+            conn.execute(f'CREATE TEMP TABLE {names[end]} AS SELECT DISTINCT '
+                         + ', '.join([*(f'{form}({_quote(c)}) AS p{i}' for i, c in enumerate(keys[end])), *(f'{form}({_quote(c)}) AS k{i}' for i, c in enumerate(cols))])
+                         + f' FROM {_quote(tables[end])} t WHERE {_all_filled("t", cols)}')
+            conn.execute(f'CREATE INDEX temp.{names[end]}_k ON {names[end]}({", ".join(f"k{i}" for i in range(len(cols)))})')
+        picked = ', '.join([*(f'f.p{i}' for i in range(len(keys['from']))), *(f't.p{i}' for i in range(len(keys['to'])))])
+        if link:
+            on = {end: ' AND '.join(f'{alias}.k{i} = {form}(l.{_quote(c)})' for i, c in enumerate(link_columns(content, end))) for end, alias in (('from', 'f'), ('to', 't'))}
+            sql = (f'SELECT DISTINCT {picked} FROM {_quote(l_table)} l JOIN temp.{names["from"]} f ON {on["from"]} JOIN temp.{names["to"]} t ON {on["to"]} '
+                   f'WHERE {_all_filled("l", link_columns(content, "from"))} AND {_all_filled("l", link_columns(content, "to"))}')
+        else:
+            on = ' AND '.join(f'f.k{i} = t.k{i}' for i in range(len(key_columns(content, 'from'))))
+            sql = f'SELECT DISTINCT {picked} FROM temp.{names["from"]} f JOIN temp.{names["to"]} t ON {on}'
+        rows = conn.execute(f'{sql} LIMIT {MAX_PAIRING + 1}').fetchall()
+    finally:
+        for name in names.values():
+            conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
+    if len(rows) > MAX_PAIRING:
+        return None
+    n = len(keys['from'])
+    out = {'pairs': {(tuple(r[:n]), tuple(r[n:])) for r in rows}}
+    if objects:
+        out['objects'] = {}
+        for end in ('from', 'to'):
+            found = conn.execute(f'SELECT DISTINCT {", ".join(f"{form}({_quote(c)})" for c in keys[end])} FROM {_quote(tables[end])} LIMIT {MAX_PAIRING + 1}').fetchall()
+            if len(found) > MAX_PAIRING:
+                return None
+            out['objects'][end] = {tuple(r) for r in found}
+    return out
+
+
+def _pairs_hash(pairs: set) -> str:
+    return hashlib.sha256('\n'.join(sorted(json.dumps([list(a), list(b)], ensure_ascii=False) for a, b in pairs)).encode('utf-8')).hexdigest()
+
+
+def pairing_fingerprint(conn, content: dict, versions: dict) -> dict:
+    """What a confirmation keeps of the pairs (see _pairing): {'hash', 'pairs'}, or {'over': MAX_PAIRING} when they cannot be counted."""
+    found = _pairing(conn, content, versions)
+    return {'over': MAX_PAIRING} if found is None else {'hash': _pairs_hash(found['pairs']), 'pairs': len(found['pairs'])}
+
+
+def _pairing_problems(conn, content: dict, was: dict, now_versions: dict) -> list[str]:
+    """After a new version with the counts as they were: whether the relation still joins the same objects. Two keys swapped between rows leave every count the
+    same and change every answer that walks the relation. A pair that is gone while both of its objects are still there, or a new pair between two objects that
+    were both there, sends it back; pairs that came or went with their objects follow the counts (a fully connected relation that grew stays confirmed). When
+    the pairs cannot be compared (too many, or the version it was confirmed on is gone), it goes back: unknown is not unchanged."""
+    unknown = [tr(f'没法比较它连起来的对（超过 {MAX_PAIRING} 对，或确认时那一版已经不在了），要重新确认',
+                  f'The pairs it joins cannot be compared (more than {MAX_PAIRING}, or the version it was confirmed on is gone), so it needs confirming again')]
+    now = _pairing(conn, content, now_versions, objects=True)
+    if now is None:
+        return unknown
+    stored = was.get('pairing') or {}
+    if stored.get('hash') is not None and stored['hash'] == _pairs_hash(now['pairs']):
+        return []
+    then = _pairing(conn, content, was.get('datasets') or {}, objects=True)
+    if then is None:
+        return unknown
+    added, removed = now['pairs'] - then['pairs'], then['pairs'] - now['pairs']
+    moved = any(a in now['objects']['from'] and b in now['objects']['to'] for a, b in removed) \
+        or any(a in then['objects']['from'] and b in then['objects']['to'] for a, b in added)
+    if not moved:
+        return []
+    return [tr(f'它连起来的行变了（多了 {len(added)} 对，少了 {len(removed)} 对）', f'The rows it pairs changed ({len(added)} pairs added, {len(removed)} removed)')]
+
+
 def evidence_lines(result: dict) -> list[dict]:
     """What a person reads before confirming, as sentences: [{'ok', 'text'}]."""
     if result['problems']:
@@ -450,10 +557,8 @@ def relation_problems(conn, row: dict) -> list[str]:
                        f'The link table {link["dataset"]} has version {result["datasets"].get(link["dataset"])}: its rows are the pairs this relation relates, so it needs confirming again')]
         if not link and result['numbers'].get('pairs') != was['numbers'].get('pairs'):
             return [tr(f'按共有的键连出的对从 {was["numbers"].get("pairs")} 对变成了 {result["numbers"]["pairs"]} 对', f'The pairs the shared key makes went from {was["numbers"].get("pairs")} to {result["numbers"]["pairs"]}')]
-    if result['numbers'] == was['numbers']:   # by name: the anchors are stored with their keys sorted, the signature is in the order the page reads it
-        return []
-    if _fully_connected(was['numbers']) and _fully_connected(result['numbers']):
-        return []
+    if result['numbers'] == was['numbers'] or (_fully_connected(was['numbers']) and _fully_connected(result['numbers'])):   # numbers by name: the anchors are stored with their keys sorted
+        return _pairing_problems(conn, content, was, result['datasets'])   # the counts hold: are the pairs the ones it was confirmed on
     many, one = (result['many'], result['one']) if 'many' in result else ({'name': result['sides']['from']['name']}, {'name': result['sides']['to']['name']})
     moved = tr('、', ', ').join(tr(f'{name} 第 {v} 版', f'{name} version {v}') for name, v in result['datasets'].items() if was['datasets'].get(name) != v)
     return [tr(f'{moved}之后，连接的行变了：确认时 {_describe(was["numbers"], many["name"], one["name"])}，现在 {_describe(result["numbers"], many["name"], one["name"])}', f'After {moved}, the connected rows changed: when confirmed, {_describe(was["numbers"], many["name"], one["name"])}; now, {_describe(result["numbers"], many["name"], one["name"])}')]
@@ -625,7 +730,8 @@ def confirm_relation(conn, payload: dict, who: str | None, user: dict | None) ->
     false = cardinality_false(result)
     if false:   # saving such a relation is allowed (the evidence is what a person comes to read); standing behind it is not
         raise TypeRefused(tr(f'按现在的数据，{CARDINALITY[content["cardinality"]]}不成立，不能确认：{tr("；", "; ").join(false)}', f'On the current data, {CARDINALITY[content["cardinality"]]} does not hold, so it cannot be confirmed: {"; ".join(false)}'), 409)
-    write_confirmation(conn, row['element_id'], content, _evidence(result), who, {'numbers': result['numbers'], 'datasets': result['datasets']}, result['datasets'],
+    write_confirmation(conn, row['element_id'], content, _evidence(result), who, {'numbers': result['numbers'], 'datasets': result['datasets'],
+                       'pairing': pairing_fingerprint(conn, content, result['datasets'])}, result['datasets'],
                        row['version'], _reads(content, result))   # what it reads is taken from its two types as they are now
     return {'state': 'confirmed'}
 
@@ -677,6 +783,8 @@ def relation_detail(conn, english_name: str, user: dict | None) -> dict:
     content = _content(row)
     result = check_relation(conn, content, record=False, user=user)
     anchors = json.loads(row['anchors_json']) if row['anchors_json'] else None
+    if anchors:
+        anchors.pop('pairing', None)   # the fingerprint of the pairs is for the recheck, not the page
     if anchors and any(restriction(conn, type_id(content[e]), user) is not None for e in ('from', 'to')):
         # a row rule limits this person: the numbers kept at confirmation count every row. They get the same check on the rows they may see (check_relation with
         # user, above) while the data is the data it was confirmed on, and nothing once a dataset has moved since (those rows are not recounted).
