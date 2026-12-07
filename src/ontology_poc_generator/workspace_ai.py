@@ -20,7 +20,9 @@ from ontology_poc_generator.pipelines import PREVIEW_SECONDS, PipelineRunError, 
 from ontology_poc_generator.workspace_pipelines import (
     _columns_before, _execute, _spec_of, build_context, check_definition, drop_temporary, llm_run)
 
-FUNCTIONS = [name for _, name, _, _ in FUNCTION_DOCS]
+PROMPTED_FUNCTIONS = ('round', 'abs', 'if', 'case', 'coalesce', 'concat', 'substring', 'date_trunc', 'date_diff', 'date_add', 'year', 'month')
+FUNCTIONS = [name for _, name, _, _ in FUNCTION_DOCS if name in PROMPTED_FUNCTIONS]   # what the model is told it may use: the functions added later (ceil ... date_format)
+# wait until the drafting prompt is compared with them on labelled samples; an expression a person writes may use every function
 
 
 def _gateway(llm: LlmService | None):

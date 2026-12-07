@@ -48,6 +48,9 @@ def person_only(path: str) -> str:
     if path.startswith('/api/workspace/needed'):
         return tr('要回答的问题由本人登录页面来写、确认和运行，令牌不能做（不论令牌的范围）。请登录团队应用，打开“要回答的问题”。',
                   'Questions we need are written, confirmed and run by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and open Questions we need.')
+    if path.startswith('/api/workspace/sources'):
+        return tr('数据源由本人登录页面来设置、测试和拉取，令牌不能做（不论令牌的范围）：它要用保存的密码或令牌向外连接，拉取会写新的数据版本。请登录团队应用，打开“数据源”。',
+                  'Data sources are set up, tested and pulled by a person signed in to the page, not with a token (whatever its scope): each uses the saved password or token to connect out, and a pull writes a new data version. Sign in to the team app and open Sources.')
     if path == '/api/workspace/documents/remove':
         return tr('移除文档要由本人登录页面来做，令牌不能做（不论令牌的范围）：移除后段落不能恢复。请登录团队应用，在“文档”页上移除。',
                   'Removing a document is done by a person signed in to the page, not with a token (whatever its scope): its passages cannot come back. Sign in to the team app and remove it on the Documents page.')

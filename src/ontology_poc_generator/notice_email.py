@@ -306,7 +306,7 @@ def _has_table(conn) -> bool:
 
 def _interrupted(conn) -> None:
     """E-mail a stopped service was sending when it stopped: it may or may not have gone, and is not sent again."""
-    if _has_table(conn):
+    if _has_table(conn) and conn.execute("SELECT 1 FROM notify_delivery WHERE outcome = 'sending' LIMIT 1").fetchall():   # only then a write
         conn.execute("UPDATE notify_delivery SET outcome = 'failed', reason = 'interrupted', at = ? WHERE outcome = 'sending'", (now_text(),))
 
 
