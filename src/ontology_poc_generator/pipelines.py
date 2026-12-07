@@ -34,7 +34,7 @@ import time
 
 from ontology_poc_generator.pipeline_funcs import register
 from ontology_poc_generator.pipeline_llm import check_llm_step, llm_sql
-from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
+from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.pipeline_expr import WordMap
 
@@ -173,7 +173,7 @@ def _join_columns(step: dict, left: list[dict], right: list[dict]) -> list[dict]
     right_shown = [c for c in visible(right) if c['name'] not in same_key and (chosen is None or c['name'] in chosen)]
     clash = {c['name'] for c in visible(left)} & {c['name'] for c in right_shown}
     lname, rname = _lineage(step['id'], 'l'), _lineage(step['id'], 'r')
-    prefixed = lambda c, side, tag: {**c, 'name': f'{side}_{c["name"]}' if c['name'] in clash else c['name'], 'source': c['name'], 'side': side[0], 'fan': [*c.get('fan', []), tag],
+    prefixed = lambda c, side, tag: {**c, 'name': f'{side}_{c["name"]}' if c['name'] in clash else c['name'], 'source': c['name'], 'side': side[0], 'fan': _join_fan(c, tag),
                                      'rep': [*c.get('rep', []), tag]}
     carried = lambda c, side: {**{k: v for k, v in c.items() if k != 'rowid_of'}, 'source': c['name'], 'side': side}   # a hidden column of an earlier join is passed along as it is
     out = [prefixed(c, 'left', lname) if not c.get('hidden') else carried(c, 'l') for c in left] \
@@ -187,8 +187,22 @@ def _join_columns(step: dict, left: list[dict], right: list[dict]) -> list[dict]
                 c['key_of'] = [*c.get('key_of', []), [lname, i, pairs], [rname, i, pairs]]
     names = [c['name'] for c in out]
     if len(set(names)) < len(names):
-        raise ValueError(tr(f'步骤 {step["id"]}：连接后有重名的列：{sorted({n for n in names if names.count(n) > 1})[0]}', f'Step {step["id"]}: columns have the same name after the join: {sorted({n for n in names if names.count(n) > 1})[0]}'))
+        shown = [c['name'] for c in visible(out)]
+        same = sorted({n for n in shown if shown.count(n) > 1})
+        if not same:   # only the hidden row columns repeat: both sides carry the same earlier join or split, whose internal names are never shown
+            raise ValueError(tr(f'步骤 {step["id"]}：两边读到的是同一个之前的连接或拆成多行，分不清每行来自哪一边；请连接两个不同的步骤', f'Step {step["id"]}: both sides read the same earlier join or split into rows, so which side a row came from cannot be told; join two different steps'))
+        raise ValueError(tr(f'步骤 {step["id"]}：连接后有重名的列：{same[0]}', f'Step {step["id"]}: columns have the same name after the join: {same[0]}'))
     return out
+
+
+def _join_fan(c: dict, tag: str) -> list[str]:
+    """The hidden columns that identify the source row of a column after a join: the join's own row column added to what it had, except for a column a split into rows
+    copied (a split side in `rep`) that has `fan` already: those hidden columns still identify its source row (the join copies them along), and adding the join's row
+    column, which differs on every split row, would count each copy the split made as a row of its own."""
+    fan = c.get('fan') or []
+    if fan and any(t.startswith(SPLIT_SIDE) for t in c.get('rep', ())):
+        return list(fan)
+    return [*fan, tag]
 
 
 def _on(step: dict) -> str:
@@ -218,10 +232,10 @@ def _transform(step: dict, sid: str, src: str, columns: list[dict], ctx: dict, i
     stages = []
     for j, op in enumerate(operators):
         label = tr(f'步骤 {sid} 的第 {j + 1} 个操作', f'operator {j + 1} of step {sid}')
-        stage = compile_op(op, src, columns, ctx, tr(f'{label}（{op.get("op") if isinstance(op, dict) else op}）', f'{label} ({op.get("op") if isinstance(op, dict) else op})'))
+        stage = compile_op(op, src, columns, ctx, tr(f'{label}（{op.get("op") if isinstance(op, dict) else op}）', f'{label} ({op.get("op") if isinstance(op, dict) else op})'), place=f'{sid}_{j + 1}')
         table = f'pl_{index}_{j}'
         stages.append({'op': op['op'], 'table': table, 'sql': f'CREATE TEMP TABLE {table} AS {stage["select"]}', 'params': stage['params'], 'measure': stage['measure'],
-                       'resolve': stage.get('resolve')})
+                       'resolve': stage.get('resolve'), 'before': stage.get('before')})
         src, columns = table, stage['columns']
     return src, columns, stages
 
@@ -795,6 +809,8 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                 for stage in compiled['stages']:
                     made.append(stage['table'])
                     conn.execute(f'DROP TABLE IF EXISTS temp.{stage["table"]}')
+                    if stage.get('before'):   # a split into rows that would make more than row_cap rows is refused before it runs, as a join is
+                        stage['before'](conn, previous, row_cap)
                     conn.execute(stage['sql'], stage['params'])
                     extra = stage['measure'](conn, previous, stage['table'])
                     if stage.get('resolve'):
