@@ -370,14 +370,16 @@ def _matcher(types: dict, bundle: dict, graph: dict):
         return any(all(tests[k](x, b) for k, b in bound.items()) for x in read)
 
     key_value = key_matcher(bundle)
-    exact_codes = {field for field, meaning in (bundle.get('meanings') or {}).items() if meaning.get('exact_codes')}
+    meanings_by_type = bundle.get('meanings_by_type', {})   # the meanings each type confirmed, when types share a table
+    meanings = bundle.get('meanings') or {}
     code_value = workspace_key()   # a confirmed workspace code: matched as a key is, so codes differing only in case stay apart
 
     def has(inst, cond):
         if 'range' in cond:
             return in_range(inst, cond)
-        # a key as the graph matched it; a confirmed workspace code as a key is; other values as before
-        normalize = key_value if (inst[0], cond['field']) in identity else code_value if cond['field'] in exact_codes else normalize_value
+        code = meanings_by_type.get(inst[0], meanings).get(cond['field'], {})
+        # a key as the graph matched it; a code this type confirmed in the workspace as a key is; other values as before
+        normalize = key_value if (inst[0], cond['field']) in identity else code_value if code.get('exact_codes') else normalize_value
         return bool({normalize(c) for c in cond.get('codes', [cond['equals']])} & {normalize(v) for v in values(inst, cond['field'])})
     return values, has, unreadable
 
@@ -785,7 +787,7 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
                     for k in range(len(known), len(via)):   # every object on the way is kept, so a shorter dimension after it reads the same one
                         chains = [{**w, via[:k + 1]: n} for w in chains for n in neighbours[via[k]].get(w[via[:k]], ())]
                     steps = [(w[via], w) for w in chains]
-                out += [(chosen + [v if d.get('by') else shown(meanings, d['field'], v)], nodes) for node, nodes in steps for v in sorted(dim_values(node, d))]
+                out += [(chosen + [v if d.get('by') else shown(bundle.get('meanings_by_type', {}).get(node[0], meanings), d['field'], v)], nodes) for node, nodes in steps for v in sorted(dim_values(node, d))]
             states = out
         ends = sorted({tuple(d['via']) for d in dims if d['via']})   # the start itself never differs between chains
         return [(chosen, tuple(walked[via] for via in ends)) for chosen, walked in states]

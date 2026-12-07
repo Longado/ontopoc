@@ -160,7 +160,8 @@ def column_values(bundle: dict, meanings: dict | None, ontology: dict, graph: di
     values, _, _ = _matcher(types, bundle, graph)
     out, mixed = {}, set()
     for key, t in types.items():
-        for field in set(_fields(t)) & set(meanings or {}):
+        own = bundle.get('meanings_by_type', {}).get(key, meanings or {})   # the meanings this type confirmed, when types share a table
+        for field in set(_fields(t)) & own.keys() & (meanings or {}).keys():
             normalize = workspace_key() if meanings[field].get('exact_codes') else normalize_value   # as ontology_questions._matcher reads a code
             for inst in (i for i in graph['sources_of'] if i[0] == key):
                 got = {normalize(v) or '' for v in values(inst, field)} or {''}
