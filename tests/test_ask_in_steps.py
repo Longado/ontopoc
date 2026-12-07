@@ -199,8 +199,8 @@ class AskInStepsTests(StepsCase):
             self.assertEqual((anchor['field'], anchor['value'], anchor['mark']), ('品类', '马达', 'absent'))
             self.assertEqual(anchor['closest'], ['传动'])   # only the categories her row rule lets her read
             self.assertNotIn('电机', json.dumps(body, ensure_ascii=False))
-            # the builder, reading every product, is shown the closest of all of them
-            status, body = self.ask(team['ann'], '买过马达类产品的客户有多少？')
+            # the admin, reading every product (a builder no rule names reads none of them), is shown the closest of all of them
+            status, body = self.ask(team['admin'], '买过马达类产品的客户有多少？')
             closest = body['trace'][0]['anchors'][0]['closest']
             self.assertTrue(set(closest) <= {'电机', '传感器', '控制器', '传动'} and len(closest) >= 2, closest)
 
