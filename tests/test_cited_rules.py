@@ -347,9 +347,17 @@ class CitedDocumentMovesTests(CitedCase):
         status, body = self.bob.post('/api/workspace/types/confirm', {'id': 'door_event', 'version': page['version'], 'seen': page['seen']})
         self.assertEqual(status, 200, body)
 
-    def test_removing_or_replacing_the_cited_document_sends_the_rule_to_needs_another_look(self):
+    def test_a_new_version_sends_the_rule_back_only_when_its_clause_changed_and_removing_the_document_always_does(self):
+        """D22.6 (ops/DECISIONS.md): a citation stands while its clause anchor is unchanged, not while the file is. A new version that changes another clause
+        leaves the rule confirmed and its quote shown, while the version waits and once it is confirmed; one that changes the cited clause sends it back."""
         self.confirmed()
-        newer = self.put_doc(SPEC.replace('DS-3', 'DS-4'), confirm=False)   # a new version of the same file
+        newer = self.put_doc(SPEC.replace('DS-3', 'DS-4'), confirm=False)   # a new version of the same file: the cited clause DS-1 is as it was
+        self.assertEqual(self.state()[0], 'confirmed')
+        self.assertEqual(self.page()['rules'][0]['cite']['quote'], QUOTES['1'])   # its words are in the confirmed version and in the one that waits
+        self.bob.post('/api/workspace/documents/confirm', {'id': newer['id'], 'version': newer['version']})
+        self.assertEqual(self.state()[0], 'confirmed')
+        self.assertEqual(self.page()['rules'][0]['cite']['quote'], QUOTES['1'])
+        newer = self.put_doc(SPEC.replace('DS-3', 'DS-4').replace('门保持上锁', '门保持关闭'), confirm=False)   # the cited clause itself changed, though not the quoted words
         self.assertEqual(self.state()[0], 'needs_look')
         self.assertNotIn('quote', self.page()['rules'][0]['cite'])
         self.bob.post('/api/workspace/documents/confirm', {'id': newer['id'], 'version': newer['version']})
