@@ -123,8 +123,8 @@ class WritebackCase(DerivedTestCase):
         self.assertEqual(status, 200, body)
         return body['record']
 
-    def approve(self, client, record):
-        return client.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'})
+    def approve(self, client, record, **more):
+        return client.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'}, **more)
 
     def sends(self, client):
         status, body = client.get('/api/workspace/writeback?action=' + quote(ACTION['name']))
@@ -400,7 +400,7 @@ class TokenTests(WritebackCase):
             record = self.submit(agent, **bearer(token))   # an action a token requests still waits for a person's approval
             time.sleep(0.3)
             self.assertEqual(hook.requests, [])
-            self.assertEqual(self.approve(agent, record)[0], 403)
+            self.assertEqual(self.approve(agent, record, **bearer(token))[0], 403)
             self.assertEqual(self.approve(bob, record)[0], 200)
             self.settled(out)
             [sent] = self.sends(ann)

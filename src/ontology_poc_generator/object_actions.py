@@ -364,6 +364,9 @@ def update_action(conn, payload: dict, who: str | None, user: dict | None) -> di
         raise TypeRefused(tr('这个行为在你打开之后被改了，请刷新后再改', 'This action was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
     content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
+    if old.get('writeback'):   # set on its own route (writeback.save); an edit here keeps it, and is refused when it would leave a reference naming nothing
+        from ontology_poc_generator.writeback import carry
+        content = carry(conn, old, content)
     reset = _reset_reasons(old, content) or edit_sends_back(row, user, old['description'] != content['description'])
     if reset or row['state'] in ('proposed', 'rejected'):
         anchors = _anchors(conn, content)
@@ -966,6 +969,8 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         if not done['created']:
             raise ValueError(tr('写入没有改变任何数据', 'The write changed no data'))
         version = done['dataset']['version']
+        from ontology_poc_generator.writeback import queue as queue_writeback   # in this write, so a write that fails queues nothing; sent after the commit (writeback.Sender)
+        queue_writeback(conn, action, rec, row_now, version, who, user)
         _write_state(conn, rec, 'approved', who, user, note, None, 'action_approved',
                      tr(f'{who} 批准了 #{rec["id"]}（{rec["submitted_by"]} 提交）：{what}；{dataset["name"]} 有了第 {version} 版', f'{who} approved #{rec["id"]} (submitted by {rec["submitted_by"]}): {what}; {dataset["name"]} now has version {version}'), version)
         from ontology_poc_generator.notices import deliver   # notices reads this module's records
