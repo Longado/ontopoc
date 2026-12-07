@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from http.client import HTTPException
 from typing import Callable
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from ontology_poc_generator.recognition import ModelCompletion, RecognitionError
@@ -41,6 +42,11 @@ class OpenAICompatibleGateway:
     def model(self) -> str:
         return self._model
 
+    @property
+    def takes_reasoning(self) -> bool:
+        """Whether this endpoint is told how much the model may think: OpenRouter's `reasoning` field."""
+        return urlsplit(self._api_base).hostname in OPENROUTER_HOSTS
+
     def complete_json(
         self,
         *,
@@ -48,9 +54,13 @@ class OpenAICompatibleGateway:
         user_prompt: str,
         timeout_seconds: float | None = None,
         max_tokens: int | None = None,
+        reasoning: dict | None = None,
     ) -> ModelCompletion:
-        """One JSON-mode completion. `max_tokens`: this call's own limit on the reply's length (left to the provider when None). A failure carries the body
-        as received (`raw`, at most RAW_KEPT characters), the `finish_reason` and the token `usage`, for a script's own record; its message stays short."""
+        """One JSON-mode completion. `max_tokens`: this call's own limit on the reply's length, thinking included (left to the provider when None).
+        `reasoning`: a cap on the model's thinking, sent as OpenRouter documents it (`reasoning: {"max_tokens": N}` or `{"effort": "low"}`) and only to
+        OpenRouter: another endpoint's way is not known here, so it gets none. The completion and a failure say what was `sent` of the two. A failure
+        also carries the body as received (`raw`, at most RAW_KEPT characters, after any blank padding), the `finish_reason` and the token `usage`, for a
+        script's own record; its message stays short."""
         payload = {
             "model": self._model,
             "messages": [
@@ -63,6 +73,9 @@ class OpenAICompatibleGateway:
             payload["temperature"] = self._temperature
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if reasoning and self.takes_reasoning:
+            payload["reasoning"] = reasoning
+        sent = {k: payload[k] for k in ("max_tokens", "reasoning") if k in payload}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         text, finish_reason, usage = None, None, None
         try:
@@ -95,19 +108,21 @@ class OpenAICompatibleGateway:
             HTTPException,
             json.JSONDecodeError,
         ) as exc:
-            raise _detailed(RecognitionError(f"model request failed: {exc}"), text, finish_reason, usage) from exc
+            raise _detailed(RecognitionError(f"model request failed: {exc}"), text, finish_reason, usage, sent) from exc
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
-            raise _detailed(RecognitionError(_invalid(payload if text is not None else None, finish_reason)), text, finish_reason, usage) from exc
+            raise _detailed(RecognitionError(_invalid(payload if text is not None else None, finish_reason)), text, finish_reason, usage, sent) from exc
         return ModelCompletion(
             provider="openai_compatible",
             model=served_model,
             content=content,
             finish_reason=finish_reason,
             usage=usage,
+            sent=sent,
         )
 
 
 RAW_KEPT = 20000   # characters of a failed reply's body kept with the failure
+OPENROUTER_HOSTS = ("openrouter.ai",)
 
 
 def _invalid(payload: object, finish_reason: str | None) -> str:
@@ -121,7 +136,7 @@ def _invalid(payload: object, finish_reason: str | None) -> str:
     return "invalid model response"
 
 
-def _detailed(exc: RecognitionError, text: str | None, finish_reason: str | None, usage: dict | None) -> RecognitionError:
-    exc.raw = text[:RAW_KEPT] if text is not None else None
-    exc.finish_reason, exc.usage = finish_reason, usage
+def _detailed(exc: RecognitionError, text: str | None, finish_reason: str | None, usage: dict | None, sent: dict) -> RecognitionError:
+    exc.raw = text.strip()[:RAW_KEPT] if text is not None else None   # OpenRouter pads a slow reply with blank lines before the JSON
+    exc.finish_reason, exc.usage, exc.sent = finish_reason, usage, sent
     return exc

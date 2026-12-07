@@ -25,6 +25,7 @@ class ModelCompletion:
     content: str
     finish_reason: str | None = field(default=None, compare=False)   # why the provider stopped ("stop", "length"), when it said
     usage: dict | None = field(default=None, compare=False)   # the provider's token counts, when it sent them
+    sent: dict | None = field(default=None, compare=False)   # the call's own settings as sent (max_tokens, reasoning), when the gateway says
 
     def __post_init__(self) -> None:
         for field in ("provider", "model", "content"):

@@ -42,6 +42,7 @@ class Judgement:
     content: str | None = None         # the reply's text when it was not JSON (a reply cut off mid-way can still be read up to the cut)
     finish_reason: str | None = None   # why the provider stopped ("length": at the output limit), when the gateway said
     usage: dict | None = None          # the provider's token counts, when the gateway said
+    settings: dict | None = None       # the call's own max_tokens and reasoning: as the gateway says it sent them, else as asked
 
     @property
     def account_empty(self) -> bool:
@@ -50,18 +51,22 @@ class Judgement:
 
 
 def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None,
-              max_tokens: int | None = None) -> Judgement:
+              max_tokens: int | None = None, reasoning: dict | None = None) -> Judgement:
     """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's; `max_tokens`: this call's own
-    limit on the reply's length, sent only when given."""
+    limit on the reply's length, thinking included; `reasoning`: a cap on the thinking (the gateway sends it where it knows how). Each passed only when
+    given; the log line and the judgement keep the settings the call went out with."""
     label = AGENTS[agent]   # a call under a name nobody defined does not go out
     started = time.monotonic()
-    limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **({'max_tokens': max_tokens} if max_tokens else {})}
+    asked = {k: v for k, v in (('max_tokens', max_tokens), ('reasoning', reasoning)) if v}
+    limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **asked}
     try:
         completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
     except RecognitionError as exc:
-        judgement = Judgement(None, None, 'request', str(exc), finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None))
+        judgement = Judgement(None, None, 'request', str(exc), finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None),
+                              settings=_settings(getattr(exc, 'sent', None), asked))
     else:
-        said = {'finish_reason': getattr(completion, 'finish_reason', None), 'usage': getattr(completion, 'usage', None)}
+        said = {'finish_reason': getattr(completion, 'finish_reason', None), 'usage': getattr(completion, 'usage', None),
+                'settings': _settings(getattr(completion, 'sent', None), asked)}
         try:
             judgement = Judgement(json.loads(completion.content), completion.model, None, **said)
         except ValueError:
@@ -73,8 +78,13 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
         log({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label,
              'prompt_version': prompt_version, 'model': judgement.model, 'ms': int((time.monotonic() - started) * 1000),
              'outcome': judgement.failure or 'ok', 'error': judgement.message[:200],
-             **{k: v for k, v in (('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}})   # never the body itself
-    return judgement
+             **{k: v for k, v in (('settings', judgement.settings), ('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}})
+    return judgement   # the log line never holds the body itself
+
+
+def _settings(sent: dict | None, asked: dict) -> dict | None:
+    """What a call went out with: what the gateway says it sent, else what was asked of it; None when neither."""
+    return (sent if sent is not None else asked) or None
 
 
 class LoggedGateway:

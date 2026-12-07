@@ -14,9 +14,11 @@ For a missing item, `close` says whether an extra one on the clause at least has
 
 The sample is invented and small (27 clauses, written by the team): a score here says how the drafter does on this one fixture, nothing about real documents.
 
-Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; EIP_MODEL_NAME names another; temperature 0):
+Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; --model or EIP_MODEL_NAME names another
+on the same endpoint; temperature 0; each call at most 16000 tokens, its thinking capped at 3000 where the endpoint is OpenRouter):
 
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --out /tmp/rule-drafter-score'
+    hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --model anthropic/claude-sonnet-5.5 --out /tmp/rule-drafter-sonnet'
 
 Replies written beforehand (no model; what the tests run):
 
@@ -43,7 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'src') not in sys.path:
     sys.path.insert(0, str(ROOT / 'src'))
 
-from ontology_poc_generator import accounts, ontology_server, rule_items  # noqa: E402
+from ontology_poc_generator import accounts, ontology_server, rule_drafter, rule_items  # noqa: E402
 from ontology_poc_generator.recognition import ModelCompletion  # noqa: E402
 from ontology_poc_generator.workspace_store import open_workspace  # noqa: E402
 
@@ -274,13 +276,29 @@ def score(gateway, out: Path | None = None) -> dict:
             server.server_close()
             thread.join()
     report = {'model': body['model'], 'prompt_version': body['prompt_version'], 'calls': body['calls'], 'failed': body['failed'],
-              'not_returned': body.get('not_returned', []),
+              'not_returned': body.get('not_returned', []), 'settings': body.get('settings'),
+              'refused': [{'clause': r['clause'], 'reason': r['reason'], **({'near': r['near']} if r.get('near') else {}), 'wrote': _wrote(kept.replies, r['clause'])}
+                          for r in body['refused']],
               'logged_calls': [{k: c[k] for k in ('agent', 'prompt_version', 'model', 'ms', 'outcome')} for c in calls], **compare(expected, drafted, body)}
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
         (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
         (out / 'report.md').write_text(_markdown(report), encoding='utf-8')
     return report
+
+
+def _wrote(replies: list[dict], clause: str) -> list:
+    """The items the model wrote for `clause`, as it wrote them, from the kept replies (a reply cut off counts up to its cut)."""
+    out = []
+    for entry in replies:
+        if clause not in entry.get('clauses', []) or not isinstance(entry.get('content'), str):
+            continue
+        try:
+            items = json.loads(entry['content']).get('items')
+        except (ValueError, AttributeError):
+            items = rule_drafter._items_before_cut(entry['content'])
+        out += [i for i in items or [] if isinstance(i, dict) and i.get('clause') == clause]
+    return out
 
 
 def _save_replies(out: Path, replies: list[dict]) -> None:
@@ -296,6 +314,13 @@ def _markdown(report: dict) -> str:
     lines += [f'| {c["clause"]} | {c["expected"]} | {c["drafted"]} | {c["matched"]} | {c["extra"]} | {c["missing"]} | {c["refused"]} | {c["dropped"]} |' for c in report['clauses']]
     if report['failed']:
         lines += ['', 'Calls that brought nothing back: ' + '; '.join(f'{", ".join(f["clauses"])}: {f["reason"]}' for f in report['failed'])]
+    if report.get('settings'):
+        lines[0] += f'; settings {json.dumps(report["settings"])}'
+    if report.get('refused'):
+        lines += ['', '## Refused', '', 'Each item the validator refused: its reason, then what the model wrote for the clause.']
+        for r in report['refused']:
+            near = f' (near: {", ".join(r["near"])})' if r.get('near') else ''
+            lines += ['', f'- **{r["clause"]}**: {r["reason"]}{near}'] + [f'  - `{json.dumps(w, ensure_ascii=False)}`' for w in r['wrote']]
     if report.get('not_returned'):
         lines += ['', 'Cut off at the output limit before these clauses: ' + ', '.join(report['not_returned'])]
     return '\n'.join(lines) + '\n'
@@ -305,11 +330,14 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--recorded', type=Path, help='replies written beforehand ({model, by_clause}); without it, the real model from the environment')
     parser.add_argument('--out', type=Path, help='a folder for report.json and report.md')
+    parser.add_argument('--model', help='another model on the same endpoint (an OpenRouter name such as anthropic/claude-sonnet-5.5); default as the service')
     args = parser.parse_args(argv)
+    if args.recorded and args.model:
+        parser.error('--model asks a real model; --recorded uses replies written beforehand: give one')
     if args.recorded:
         gateway = Recorded(args.recorded)
     else:
-        gateway = ontology_server.gateway_from_env()
+        gateway = ontology_server.gateway_from_env(args.model)
         if gateway is None:
             print('No model key: set DEEPSEEK_API_KEY or OPENROUTER_API_KEY (for example through hk run), or pass --recorded.', file=sys.stderr)
             return 2

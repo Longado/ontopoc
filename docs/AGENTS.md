@@ -143,11 +143,11 @@
 | | |
 |---|---|
 | 判断什么 | 确认过的文档里一条条款的句子，按目录里的哪些形式写成规则条目：起始状态、全部满足/任一满足的条件组、有先后的结果、类型化链接、逐字引用 |
-| 什么时候叫它 | 只在建设者在文档的“规则条目”页点“用 AI 起草”时（`POST /api/workspace/rule-items/draft`，只能本人登录页面来做，令牌不行）。一个条款或一组条款编号；每次调用最多 10 个条款（一次操作的条款平均分到要用的几次调用里），一次操作最多 3 次调用，超过就在调用之前拒绝；每次调用的回复长度上限 8192 个 token |
+| 什么时候叫它 | 只在建设者在文档的“规则条目”页点“用 AI 起草”时（`POST /api/workspace/rule-items/draft`，只能本人登录页面来做，令牌不行）。一个条款或一组条款编号；每次调用最多 10 个条款（一次操作的条款平均分到要用的几次调用里），一次操作最多 3 次调用，超过就在调用之前拒绝；每次调用的回复长度上限 16000 个 token（含思考），思考另设上限 3000 个 token（按 OpenRouter 文档的 `reasoning: {"max_tokens": 3000}`，只发给 OpenRouter）；这两项设置记在调用记录和起草出的条目上 |
 | 给它看什么 | 问到的条款原文；词表的词和它的种类、取值或范围、单位、说明（标了“不发送”的列不给；term 一列标了就拒绝起草）；状态表的状态名（不给代码）；目录里的形式名和各自的字段。**不给看**：任何数据集的数据行 |
 | 它交出什么 | 每条：条款编号、逐字引用、kind、start、when、then、links；写不进目录的句子只交 `no_form` |
 | 代码怎么核它 | 引用必须逐字在它说的条款里，否则剔除并列出；然后走 `rule_items.propose` 的同一个校验器逐字段核：词不在词表里拒绝，附最多 3 个相近的词；阈值写进词名拒绝；没列取值的词，取值要是条款原文里的字。写不进目录的句子存成没有结构的条目，进“待裁定的问题”（来源 `no_form`），不新造形式。引用别的条款（“R4.1”）由代码读成那一条款上的条目 |
-| 错了怎样 | 不重试；某次调用失败或回复不是约定的 JSON，就报那几个条款没起草；回复到长度上限被截断时，留下截断之前完整的条目，没写到的条款列为“没有返回”（`not_returned`）；账户余额不足不再问后面的。每次调用照常记进 `model_calls.jsonl`，并记下模型停下的原因（`finish_reason`）和 token 用量 |
+| 错了怎样 | 不重试；某次调用失败或回复不是约定的 JSON，就报那几个条款没起草；回复到长度上限被截断时，留下截断之前完整的条目，没写到的条款列为“没有返回”（`not_returned`）；只想了没写（全部用在思考上）的，这次调用的条款全部列为没有返回；账户余额不足不再问后面的。每次调用照常记进 `model_calls.jsonl`，并记下模型停下的原因（`finish_reason`）和 token 用量 |
 | 不许做 | 编造形式、字段、词或引用；覆盖已有的条目：和已确认的、或人自己写的条目说得一样就报“已覆盖”，其余都作为新草稿加在旁边（suffix m1、m2…）。起草的条目记在按按钮的人名下（他不能自己确认），带上 Agent、模型和提示词版本，等级一直是“草稿”，直到有人重新提出；两次一样的草稿只得一个“先看这里”的标记，不升级 |
 | 提示词 | `rule_drafter.v1` |
 
@@ -158,11 +158,11 @@
 | | |
 |---|---|
 | What it judges | How a clause of a confirmed document reads as rule items in the catalogue's forms: start state, an all/any condition group, ordered results, typed links, a verbatim quote |
-| When it is called | Only when a builder presses "Draft with AI" on a document's Rule items tab (`POST /api/workspace/rule-items/draft`, a person signed in to the page, never a token), for one clause or a list of clause numbers: at most 10 clauses a call (an action's clauses spread evenly over the calls it needs) and 3 calls an action, refused before any call when the list needs more; each call limits its reply to 8192 tokens |
+| When it is called | Only when a builder presses "Draft with AI" on a document's Rule items tab (`POST /api/workspace/rule-items/draft`, a person signed in to the page, never a token), for one clause or a list of clause numbers: at most 10 clauses a call (an action's clauses spread evenly over the calls it needs) and 3 calls an action, refused before any call when the list needs more; each call limits its reply to 16000 tokens, thinking included, and caps the thinking at 3000 tokens (`reasoning: {"max_tokens": 3000}`, as OpenRouter documents it; sent only to OpenRouter); both settings are kept on the call log and on each drafted item |
 | What it sees | The clauses asked about; the vocabulary's terms with their kind, values or range, unit and description (a column marked not to be sent is left out; a term column so marked refuses the draft); the state map's state names, not their codes; the catalogue's form names with their fields. **Not**: any data row of any dataset |
 | What it returns | Per item: clause number, verbatim quote, kind, start, when, then, links; `no_form` alone for a sentence no form can say |
 | How code checks it | The quote must be word for word in the clause it names, else the item is dropped and listed. Then the validator `rule_items.propose` uses, field by field: a term not in the vocabulary is refused with up to 3 near matches; a threshold in a term name is refused; a value of a term with no listed values must be the clause's own words. A sentence that fits no form is kept with no structure and raises a question in the question queue (source `no_form`); no form is invented. A reference to another clause ("R4.1") is read by code as the item on that clause |
-| On error | No retry; a failed call or a reply that is not the agreed JSON is reported for its clauses; a reply cut off at the length limit keeps its complete items before the cut and lists the clauses it did not reach as `not_returned`; an empty account stops the calls after it. Every call goes to `model_calls.jsonl`, with why the model stopped (`finish_reason`) and the token usage |
+| On error | No retry; a failed call or a reply that is not the agreed JSON is reported for its clauses; a reply cut off at the length limit keeps its complete items before the cut and lists the clauses it did not reach as `not_returned` (all of a call's clauses when it wrote nothing but thinking); an empty account stops the calls after it. Every call goes to `model_calls.jsonl`, with why the model stopped (`finish_reason`) and the token usage |
 | What it must not do | Invent a form, field, term or quote; write over an item: a draft that says what a confirmed or a person's own item says is reported "already covered", anything else is added alongside as a new draft (suffix m1, m2, ...). Drafts are put forward in the name of the person who pressed the button (who cannot confirm them), carry the agent, model and prompt version, and stay at level drafted until a person proposes them again; two identical drafts get only a "look here first" flag, never a level |
 | Prompt | `rule_drafter.v1` |
 
@@ -170,7 +170,7 @@ The scorer `scripts/score_rule_drafter.py` runs it on the invented dosing-pump c
 
 ## 调用记录
 
-服务把每次模型调用追加一行到 `output/ontology-runs/model_calls.jsonl`：什么时候、哪个 Agent、提示词版本、哪个模型、用了多少毫秒、成功还是失败、失败原因前 200 字；模型说了的话，再记它停下的原因（`finish_reason`，比如 `length` 是到了长度上限）和 token 用量。只记这些，不记提示词和回答的全文（全文里有数据）；评分脚本把失败调用的原始回复（最多 2 万字）存进它自己的输出目录，不进这里。
+服务把每次模型调用追加一行到 `output/ontology-runs/model_calls.jsonl`：什么时候、哪个 Agent、提示词版本、哪个模型、用了多少毫秒、成功还是失败、失败原因前 200 字；调用自己设了回复长度或思考上限的，记下发出去的设置（`settings`）；模型说了的话，再记它停下的原因（`finish_reason`，比如 `length` 是到了长度上限）和 token 用量。只记这些，不记提示词和回答的全文（全文里有数据）；评分脚本把失败调用的原始回复（最多 2 万字）存进它自己的输出目录，不进这里。
 
 用途：查某次上传到底调了几次模型、哪一步慢、换提示词版本之后失败率有没有变。
 

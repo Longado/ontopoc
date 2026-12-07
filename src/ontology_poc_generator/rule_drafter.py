@@ -41,8 +41,9 @@ PROMPT_VERSION = 'rule_drafter.v1'
 MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action)
 CLAUSES_PER_CALL = 10   # at most; the clauses of one action are spread evenly over the calls they need, so no reply is larger than it must be
 MODEL_SECONDS = 180
-MAX_OUTPUT_TOKENS = 8192   # each call's limit on the reply's length: the most the DeepSeek chat models allow. Without one the provider's own default cuts
-                           # a reply off; a reply cut off keeps its complete items and names the clauses it did not reach (not_returned)
+MAX_OUTPUT_TOKENS = 16000   # each call's limit on the reply's length, the model's thinking included: room for REASONING and the answer. A reply cut
+                            # off keeps its complete items and names the clauses it did not reach (not_returned)
+REASONING = {'max_tokens': 3000}   # a cap on the thinking (OpenRouter's reasoning field): in the second real-model run one call thought for all 8192 tokens
 MAX_TERMS = 500   # vocabulary terms sent in one call
 ITEM_FIELDS = ('clause', 'quote', 'kind', 'start', 'when', 'then', 'links', 'no_form')
 IGNORED_FIELDS = ('basis',)   # a model's note on why: not kept, not shown
@@ -437,32 +438,36 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         _refuse(f'词表“{vocabulary_name}”的 term 一列标了不发送给模型：不能起草', f'The term column of the vocabulary "{vocabulary_name}" is marked not to be sent to the model, so nothing can be drafted', 409)
     dataset = current_dataset(conn, _content(vocab_row)['dataset'])
     base = {'catalogue': catalogue(), 'vocabulary': vocabulary_sent(dataset_records(conn, dataset) if dataset else [], unsent), 'states': states_sent(_content(states_row)['values'] if states_row else None)}
-    calls, replies, failed, model = Calls(), [], [], None
+    calls, replies, failed, model, settings = Calls(), [], [], None, None
     for n, batch in enumerate(batches):
         if failed and failed[-1].get('stop'):
             failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('没有问：模型账户余额不足', 'Not asked: the model account is empty')})
             continue
         calls.spend()
         judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, {**base, 'clauses': [{'id': c['label'], 'text': c['text']} for c in batch]},
-                              MODEL_SECONDS, MAX_OUTPUT_TOKENS)
+                              MODEL_SECONDS, MAX_OUTPUT_TOKENS, REASONING)
         model = judgement.model or model
+        settings = judgement.settings or settings
         reply = judgement.reply
         cut = _items_before_cut(judgement.content) if judgement.failure == 'not_json' and judgement.finish_reason == 'length' else None
-        if judgement.failure == 'request':
+        if judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
+            replies.append((batch, [], judgement.model, True, judgement.settings))
+        elif judgement.failure == 'request':
             failed.append({'clauses': [c['label'] for c in batch], 'reason': model_failure_text(judgement.message), 'stop': judgement.account_empty})
         elif cut is not None:
-            replies.append((batch, cut, judgement.model, True))
+            replies.append((batch, cut, judgement.model, True, judgement.settings))
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('items'), list):
             failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')})
         else:
-            replies.append((batch, reply['items'], judgement.model, False))
+            replies.append((batch, reply['items'], judgement.model, False, judgement.settings))
     if not replies:
         raise DraftRefused(failed[0]['reason'] if failed else tr('没有起草任何条款', 'No clause was drafted'), 502)
     with lock or nullcontext():
         action = _Action(conn, user, who, element_row(conn, doc['element_id']), vocabulary_name, states_ref, model)
         empty, not_returned = [], []
-        for batch, items, served, was_cut in replies:
-            action.mark['model'] = served
+        for batch, items, served, was_cut, went_with in replies:
+            action.mark['model'] = served or model
+            action.mark['settings'] = went_with
             by_label = {c['label']: c for c in batch}
             wrote = set()
             for c in batch:   # in the order of the clauses: a later clause may refer to an earlier one
@@ -479,4 +484,4 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     return {'document': doc['element_id'], 'model': model, 'prompt_version': PROMPT_VERSION, 'calls': calls.made, 'max_calls': MAX_CALLS,
             'drafted': [{k: v for k, v in d.items() if k != 'clause_asked'} for d in out['drafted']], 'covered': out['covered'], 'dropped': out['dropped'],
             'refused': out['refused'], 'questions': out['questions'], 'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'empty': empty,
-            'not_returned': not_returned}
+            'not_returned': not_returned, 'settings': settings}
