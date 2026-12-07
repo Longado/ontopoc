@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
@@ -81,9 +82,27 @@ class FakeApi:
                 parts = urlsplit(self.path)
                 query = {k: v[0] for k, v in parse_qs(parts.query).items()}
                 api.seen.append({'path': parts.path, 'query': query, 'headers': dict(self.headers.items())})
-                auth = self.headers.get('Authorization') or self.headers.get('X-Api-Key') or ''
+                auth = self.headers.get('Authorization') or self.headers.get('X-Api-Key') or query.get('api_key') or ''
                 if api.slow:
                     time.sleep(api.slow)
+                if parts.path in ('/drip-headers', '/drip-body'):   # a listed server that never finishes: a line or a byte every 0.3 s
+                    try:
+                        if parts.path == '/drip-headers':
+                            self.wfile.write(b'HTTP/1.1 200 OK\r\n')
+                            for _ in range(30):
+                                self.wfile.write(b'X-Wait: 1\r\n')
+                                self.wfile.flush()
+                                time.sleep(0.3)
+                        else:
+                            self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n[')
+                            for _ in range(30):
+                                self.wfile.write(b' ')
+                                self.wfile.flush()
+                                time.sleep(0.3)
+                    except OSError:
+                        pass
+                    self.close_connection = True
+                    return None
                 if parts.path == '/moved':
                     return self.send(302, {}, headers=[('Location', '/orders')])
                 if parts.path == '/away':   # a redirect to a name that is not on the list, though it is this same machine
@@ -127,14 +146,14 @@ class RestCase(SourceCase):
         super().setUp()
         self.api = FakeApi()
         self.addCleanup(self.api.close)
-        env = mock.patch.dict('os.environ', {ENV: '127.0.0.1'})
+        env = mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{self.api.port}'})
         env.start()
         self.addCleanup(env.stop)
 
     def rest(self, path='/orders', **more):
         fields = {'name': '订单接口', 'kind': 'rest', 'url': self.api.base + path, 'auth': 'bearer', 'secret': TOKEN, 'records_path': 'data.items',
                   'paging': {'mode': 'page', 'page_param': 'page', 'start': 1, 'size_param': 'per_page', 'size': 4},
-                  'max_pages': 10, 'on_cap': 'error', 'timeout_seconds': 1, 'deadline_seconds': 30, 'max_bytes': 1_000_000}
+                  'max_pages': 10, 'on_cap': 'error', 'timeout_seconds': 1, 'deadline_seconds': 30, 'max_bytes': 1_000_000, 'max_total_bytes': 5_000_000}
         return {**fields, **more}
 
     def rest_team(self, base, **more):
@@ -218,6 +237,83 @@ class AllowListTests(RestCase):
             with mock.patch.dict('os.environ', {ENV: 'api.example.test, 169.254.169.254'}), mock.patch.object(source_rest, 'lookup', return_value=['169.254.169.254']):
                 status, body = self.ask(admin, 'post', '/api/workspace/sources', {**fields, 'name': 'meta'})
                 self.assertEqual(status, 400, body)   # the metadata service stays refused even when someone lists it
+
+
+class PortAndQueryTests(RestCase):
+    def test_an_entry_without_a_port_allows_only_80_and_443_and_an_unlisted_port_is_refused(self):
+        from ontology_poc_generator import source_rest
+        with self.service() as (base, out):
+            admin = self.people(base)['admin']
+            for listed in ('127.0.0.1', f'127.0.0.1:{self.api.port + 1}'):
+                with mock.patch.dict('os.environ', {ENV: listed}):
+                    status, body = self.ask(admin, 'post', '/api/workspace/sources', self.rest())
+                    self.assertEqual(status, 400, (listed, body))
+                    self.assertIn('not_listed', body['error'])
+            with mock.patch.dict('os.environ', {ENV: 'api.example.test'}), mock.patch.object(source_rest, 'lookup', return_value=['93.184.216.34']):
+                source_rest.screen_url('https://api.example.test/orders')   # 443: allowed by a bare entry
+                source_rest.screen_url('http://api.example.test/orders')    # 80 too
+                with self.assertRaises(source_rest.RestError) as caught:
+                    source_rest.screen_url('https://api.example.test:8443/orders')
+                self.assertEqual(caught.exception.code, 'not_listed')
+            with mock.patch.dict('os.environ', {ENV: 'api.example.test:8443'}), mock.patch.object(source_rest, 'lookup', return_value=['93.184.216.34']):
+                source_rest.screen_url('https://api.example.test:8443/orders')
+                with self.assertRaises(source_rest.RestError):
+                    source_rest.screen_url('https://api.example.test/orders')
+            self.assertEqual(self.api.seen, [])
+
+    def test_a_key_in_the_query_string_is_refused_and_the_query_option_seals_it(self):
+        with self.service() as (base, out):
+            admin = self.people(base, 'ann')['admin']
+            for name in ('api_key', 'Token', 'access_token', 'SIG', 'secret', 'password', 'key', 'X-Api-Key'):
+                status, body = self.ask(admin, 'post', '/api/workspace/sources', self.rest(url=f'{self.api.base}/orders?{name}={TOKEN}&a=1', auth='none'))
+                self.assertEqual(status, 400, (name, body))
+                self.assertIn('query', body['error'])
+            status, body = self.ask(admin, 'post', '/api/workspace/sources', self.rest(auth='query', query_param='api_key', paging={'mode': 'none'}))
+            self.assertEqual(status, 200, body)
+            self.assertEqual((body['auth'], body['query_param'], body['has_secret']), ('query', 'api_key', True))
+            run = self.pull_rest(admin)
+            self.assertEqual(run['status'], 'success', run)
+            self.assertEqual(self.api.seen[-1]['query'].get('api_key'), TOKEN)
+            self.ask(admin, 'get', '/api/workspace/sources')
+            self.ask(admin, 'get', '/api/workspace/sources/%E8%AE%A2%E5%8D%95%E6%8E%A5%E5%8F%A3')
+            self.assertNotIn(TOKEN, ' '.join(self.said))
+            self.assertNotIn(TOKEN.encode(), self.dump(out))
+
+
+class StallTests(RestCase):
+    def test_a_server_that_drips_headers_or_body_is_cut_off_at_the_time_limit_and_the_run_says_timeout_on_page_1(self):
+        with self.service() as (base, out):
+            admin = self.rest_team(base, url=self.api.base + '/drip-headers', paging={'mode': 'none'}, timeout_seconds=1, deadline_seconds=30)['admin']
+            for path in ('/drip-headers', '/drip-body'):
+                self.assertEqual(self.ask(admin, 'post', '/api/workspace/sources/update', {'name': '订单接口', 'url': self.api.base + path})[0], 200)
+                began = time.monotonic()
+                run = self.pull_rest(admin)
+                took = time.monotonic() - began
+                self.assertEqual((run['status'], run['detail']['reason'], run['detail']['failed_page']), ('failed', 'timeout', 1), (path, run))
+                self.assertLess(took, 3, path)
+            self.assertEqual(self.ask(admin, 'post', '/api/workspace/sources/update', {'name': '订单接口', 'timeout_seconds': 5, 'deadline_seconds': 1})[0], 200)
+            began = time.monotonic()
+            run = self.pull_rest(admin)
+            self.assertEqual((run['status'], run['detail']['reason']), ('failed', 'deadline'), run)
+            self.assertLess(time.monotonic() - began, 3)
+
+
+class TotalSizeTests(RestCase):
+    def test_the_total_size_cap_is_50_mb_by_default_and_is_reported_or_stops_the_pull_as_configured(self):
+        from ontology_poc_generator import source_rest
+        self.assertEqual(source_rest.clean_config({'url': 'https://api.example.com/x'})['max_total_bytes'], 50 * 1024 * 1024)
+        page = lambda n: len(json.dumps({'data': {'items': self.api.orders[(n - 1) * 4:n * 4]}, 'meta': {'page': n}}, ensure_ascii=False).encode())
+        cap = page(1) + page(2) // 2   # page 2 would cross it
+        with self.service() as (base, out):
+            admin = self.rest_team(base, max_total_bytes=cap, on_cap='report')['admin']
+            run = self.pull_rest(admin)
+            self.assertEqual((run['status'], run['rows']), ('success', 4), run)
+            self.assertEqual((run['detail']['fetch']['size_cap_reached'], run['detail']['fetch']['pages']), (True, 1))
+            before = self.held(out)
+            self.assertEqual(self.ask(admin, 'post', '/api/workspace/sources/update', {'name': '订单接口', 'on_cap': 'error'})[0], 200)
+            run = self.refresh(admin)
+            self.assertEqual((run['status'], run['detail']['reason'], run['detail']['failed_page']), ('failed', 'size_cap', 2), run)
+            self.assertEqual(self.held(out), before)
 
 
 class PageFailureTests(RestCase):
@@ -366,6 +462,21 @@ class TokenTests(RestCase):
                         self.assertTrue(body.get('needs_person'), (path, body))
             self.assertEqual(len(self.ask(admin, 'get', '/api/workspace/sources')[1]['sources']), 1)
             self.assertEqual(self.held(out)[2], 1)   # no version from a token
+            schedule = {'name': '代理的调度', 'kind': 'source', 'target': '订单接口', 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'}
+            for token in (admin_token, ann_token):   # a schedule is a pull later: a token cannot make one for a source, or change one
+                status, body = agent.post('/api/workspace/schedules', schedule, **bearer(token))
+                self.assertEqual((status, body.get('needs_person')), (403, True), body)
+            status, made = self.ask(ann, 'post', '/api/workspace/schedules', {**schedule, 'name': '人设的调度'})
+            self.assertEqual(status, 200, made)
+            for token in (admin_token, ann_token):
+                status, body = agent.post('/api/workspace/schedules/update', {'id': made['id'], 'enabled': True}, **bearer(token))
+                self.assertEqual((status, body.get('needs_person')), (403, True), body)
+                status, body = agent.post('/api/workspace/schedules/update', {'id': made['id'], 'minute': 5}, **bearer(token))
+                self.assertEqual((status, body.get('needs_person')), (403, True), body)
+            self.api.orders = [order(i, (i + 2) % 3) for i in range(12)]
+            self.server.run_schedules(datetime.now(timezone.utc) + timedelta(hours=2))   # the person's schedule runs; nothing a token made does
+            self.assertEqual(self.held(out)[2], 2)
+            self.assertEqual([s['name'] for s in self.ask(admin, 'get', '/api/workspace/schedules')[1]['schedules']], ['人设的调度'])
             self.assertEqual(agent.get('/api/workspace/sources', **bearer(ann_token))[0], 200)   # reading stays open
 
 
@@ -378,12 +489,15 @@ class OldFileTests(unittest.TestCase):
             conn = open_workspace(path)
             sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'data_source'").fetchone()[0]
             conn.executescript('PRAGMA legacy_alter_table = ON; DROP TABLE data_source;' + sql.replace(", 'rest'", '').replace(', rest_json TEXT', '') + ';')
-            conn.execute("INSERT INTO data_source(id, name, kind, host, port, database, username, secret, created_at, updated_at) VALUES (7, '旧库', 'mysql', 'db', 3306, 'd', 'u', 's', 't', 't')")
+            for i, name in ((3, '旧库'), (7, '另一个'), (9, '删掉的')):
+                conn.execute("INSERT INTO data_source(id, name, kind, host, port, database, username, secret, created_at, updated_at) VALUES (?, ?, 'mysql', 'db', 3306, 'd', 'u', 's', 't', 't')", (i, name))
+            conn.execute('DELETE FROM data_source WHERE id = 9')   # the highest id was given out once: it is never given out again
             conn.close()
             conn = open_workspace(path)
             try:
-                self.assertEqual(conn.execute('SELECT id, name, kind FROM data_source').fetchall(), [(7, '旧库', 'mysql')])
-                conn.execute("INSERT INTO data_source(name, kind, host, port, database, username, secret, created_at, updated_at, rest_json) VALUES ('接口', 'rest', 'h', 443, '', '', 's', 't', 't', '{}')")
+                self.assertEqual(conn.execute('SELECT id, name, kind FROM data_source ORDER BY id').fetchall(), [(3, '旧库', 'mysql'), (7, '另一个', 'mysql')])
+                made = conn.execute("INSERT INTO data_source(name, kind, host, port, database, username, secret, created_at, updated_at, rest_json) VALUES ('接口', 'rest', 'h', 443, '', '', 's', 't', 't', '{}')").lastrowid
+                self.assertEqual(made, 10)
             finally:
                 conn.close()
 
