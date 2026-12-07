@@ -232,7 +232,7 @@ class AskInStepsTests(StepsCase):
             self.assertEqual(earlier[0]['asked'], QUESTION)
             self.assertEqual([s['query'] for s in earlier[0]['plan']], [MOTOR, MOTOR_CUSTOMERS, THEIR_TICKETS])
             self.assertEqual([s['count'] for s in earlier[0]['results']], [3, 24, 36])
-            self.assertEqual(earlier[0]['numbers'], [36])
+            self.assertEqual(set(earlier[0]), {'asked', 'status', 'plan', 'results'})   # the question, the plan and counts: never a number the answer showed
             sent = json.dumps(model.requests[1], ensure_ascii=False)
             for r in SOURCES['产品']['records']:
                 self.assertNotIn(r['产品名称'], sent)   # step 1 listed products: their rows never go to the model
@@ -285,6 +285,120 @@ class AskInStepsTests(StepsCase):
                 status, body = self.ask(script, **bearer)
                 self.assertEqual(status, 429, body)
             self.assertEqual(len(model.requests), 1)
+
+
+    def test_a_follow_up_never_sends_an_amount_of_a_column_marked_not_to_be_sent(self):
+        one = {'reasoning': '一张订单的金额', 'steps': [{'purpose': '金额', 'query': "SELECT sum(o.金额) FROM (o:订单) WHERE o.订单号 = 'DD20260001'"}]}
+        model = PlanModel(one, {'reasoning': '电机', 'steps': [{'purpose': '电机', 'query': MOTOR}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            self.assertEqual(ann.post('/api/workspace/types/privacy', {'id': 'order', 'column': '金额', 'hide_values': True})[0], 200)
+            status, body = self.ask(ann, '订单 DD20260001 的金额是多少？', conversation='c1')
+            self.assertEqual((status, body['status'], body['answer']['measure']['value']), (200, 'answered', 2520), body)
+            self.ask(ann, '那电机呢？', conversation='c1')
+            sent = json.dumps(model.requests[1]['earlier'], ensure_ascii=False)
+            self.assertNotIn('2520', sent)
+            self.assertEqual(model.requests[1]['earlier'][0]['results'], [{'step': 1, 'status': 'answered', 'count': 1}])
+
+    def test_a_meaning_the_question_names_and_no_step_applies_refuses_as_a_single_query_does(self):
+        question = '买过电机类产品的客户，有多少已取消的订单？'
+        dropped = {'reasoning': '电机客户的订单', 'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS},
+                                                     {'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 2)'}]}
+        kept = {'reasoning': '电机客户的已取消订单', 'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS},
+                                                      {'purpose': '订单', 'query': "SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE o.状态码 = '已取消' AND c IN (STEP 2)"}]}
+        single = {'reasoning': '订单', 'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]}
+        model = PlanModel(dropped, dropped, single, single, kept)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'], question)
+            self.assertEqual((status, body['status']), (200, 'refused'), body)
+            self.assertNotIn('answer', body)
+            self.assertIn('问题里提到「已取消」', body['reason'])
+            self.assertEqual({s['status'] for s in body['trace']}, {'not_run'})
+            status, one = self.ask(team['ann'], '有多少已取消的订单？')
+            said = one['reason'].partition('没有按你确认过的定义回答')[2]
+            self.assertTrue(said and said in body['reason'], (one['reason'], body['reason']))   # the same words as a single query's refusal
+            status, body = self.ask(team['ann'], question)
+            truth = planted_sql().execute(f'''SELECT count(*) FROM "订单" WHERE "状态码" = '2' AND "客户编号" IN ({MOTOR_CUSTOMERS_SQL})''').fetchone()[0]
+            self.assertEqual((body['status'], body['answer']['total']), ('answered', truth), body)
+
+
+class BoundNodeTests(StepsCase):
+    """`x IN (STEP k)` keeps x to those objects wherever x stands in the path, as `WHERE x.id IN (...)` does in a SQL join: the start, a node in the middle,
+    the end, and a node a many-to-many grouping goes through."""
+    WALK = "SELECT count(p) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE c.城市 = '宁波' AND {} IN (STEP 1)"
+    JOIN = '''SELECT count(DISTINCT p."产品编号") FROM "客户" c JOIN "订单" o ON o."客户编号" = c."客户编号" JOIN "产品" p ON p."产品编号" = o."产品编号"
+              WHERE c."城市" = '宁波' AND {}'''
+
+    def walked(self, first, var, sql):
+        plan = {'reasoning': '两步', 'steps': [{'purpose': '先找', 'query': first}, {'purpose': '再数', 'query': self.WALK.format(var)}]}
+        with self.service(gateway=PlanModel(plan)) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'], '宁波客户买过几种产品？')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            truth = planted_sql().execute(self.JOIN.format(sql)).fetchone()[0]
+            everything = planted_sql().execute(self.JOIN.format('1 = 1')).fetchone()[0]
+            self.assertNotEqual(truth, everything)   # the condition changes the number, so a test that ignored it would fail
+            self.assertEqual(body['answer']['total'], truth)
+            return truth
+
+    def test_the_end_node(self):
+        self.assertEqual(self.walked(MOTOR, 'p', 'p."品类" = \'电机\''), 2)
+
+    def test_a_node_in_the_middle(self):
+        self.walked("SELECT LIST o FROM (o:订单) WHERE o.数量 = '6'", 'o', 'o."数量" = \'6\'')
+
+    def test_the_start_node(self):
+        self.walked("SELECT LIST c FROM (c:客户) WHERE c.客户等级 = 'B'", 'c', 'c."客户等级" = \'B\'')
+
+    def test_a_many_to_many_grouping_through_the_node(self):
+        plan = {'reasoning': '先找标签，再按标签数文章',
+                'steps': [{'purpose': '标签', 'query': "SELECT LIST g FROM (g:Tag) WHERE g.tag <> 'T2'"},
+                          {'purpose': '文章', 'query': 'SELECT g.label, count(a) FROM (a:Article)-[:article_tag]->(g:Tag) WHERE g IN (STEP 1) GROUP BY g.label'}]}
+        with self.service(gateway=PlanModel(plan)) as (base, out):
+            team = self.team(base, [table('articles', ARTICLES), table('tags', TAGS), table('article_tags', LINKS)], [ARTICLE, TAG])
+            self.propose(team, TAGGED)
+            self.confirm(team, 'article_tag')
+            db = sqlite3.connect(':memory:')
+            db.execute('CREATE TABLE articles (id TEXT, title TEXT, words TEXT)')
+            db.execute('CREATE TABLE tags (tag TEXT, label TEXT)')
+            db.execute('CREATE TABLE article_tags (article TEXT, tag TEXT)')
+            db.executemany('INSERT INTO articles VALUES (:id, :title, :words)', ARTICLES)
+            db.executemany('INSERT INTO tags VALUES (:tag, :label)', TAGS)
+            db.executemany('INSERT INTO article_tags VALUES (:article, :tag)', LINKS)
+            truth = db.execute("""SELECT g.label, count(DISTINCT a.id) FROM articles a JOIN article_tags l ON l.article = a.id JOIN tags g ON g.tag = l.tag
+                                  WHERE g.tag <> 'T2' GROUP BY g.label ORDER BY g.label""").fetchall()
+            self.assertEqual(truth, [('label 1', 2), ('label 3', 1)])   # A1 is tagged T2 too: that group is not there
+            status, body = self.ask(team['ann'], 'How many articles per tag, leaving T2 out?')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            self.assertEqual(sorted((g[0], g[1]) for g in body['answer']['groups'] if g[1]), truth)
+
+    def test_a_condition_off_the_walk_keeps_the_start_and_the_same_type_further_on_is_not_held_to_it(self):
+        """Orders of the customers who placed an order of 6: the list condition is on the first order, the count on the second; only the first is held to step 1."""
+        twice = 'SELECT count(o2) FROM (o:订单)-[:订单属于客户]->(c:客户)<-[:订单属于客户]-(o2:订单) WHERE o IN (STEP 1)'
+        plan = {'reasoning': '两步', 'steps': [{'purpose': '订单', 'query': "SELECT LIST o FROM (o:订单) WHERE o.数量 = '6'"}, {'purpose': '再数', 'query': twice}]}
+        with self.service(gateway=PlanModel(plan)) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'], '下过 6 件订单的客户一共下了多少订单？')
+            truth = planted_sql().execute('''SELECT count(DISTINCT o2."订单号") FROM "订单" o JOIN "客户" c ON c."客户编号" = o."客户编号"
+                                               JOIN "订单" o2 ON o2."客户编号" = c."客户编号" WHERE o."数量" = '6' ''').fetchone()[0]
+            self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', truth), body)
+
+    def test_a_held_node_whose_type_the_walk_meets_again_is_refused_with_a_reason(self):
+        """Holding the customers' type to step 1 would hold the second order too: the start and the counted orders are one type, so it is refused, not guessed."""
+        twice = "SELECT count(o2) FROM (o:订单)-[:订单属于客户]->(c:客户)<-[:订单属于客户]-(o2:订单) WHERE o.数量 = '6' AND c IN (STEP 1)"
+        plan = {'reasoning': '两步', 'steps': [{'purpose': '客户', 'query': "SELECT LIST c FROM (c:客户) WHERE c.城市 = '宁波'"}, {'purpose': '再数', 'query': twice}]}
+        model = PlanModel(plan)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'], '宁波客户里下过 6 件订单的，一共下了多少订单？')
+            self.assertEqual(status, 200, body)
+            self.assertNotEqual(body['status'], 'answered', body)
+            self.assertNotIn('answer', body)
+            self.assertIn('第 2 步', body['reason'])
+            self.assertIn('订单', body['reason'])
+            self.assertEqual(len(model.requests), 2)   # a plan code cannot run exactly is sent back once for repair
 
 
 class ManyToManyStepTests(StepsCase):
@@ -341,6 +455,7 @@ class ScorerSampleTests(StepsCase):
         ['SELECT LIST t FROM (t:售后工单)', 'SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)<-[:工单属于订单]-(t:售后工单) WHERE t IN (STEP 1)',
          'SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 2)'],
         ["SELECT LIST c FROM (c:客户) WHERE c.城市 = '合肥'", "SELECT count(p) FROM (p:产品)<-[:订单买的产品]-(o:订单)-[:订单属于客户]->(c:客户) WHERE p.品类 = '电机' AND c IN (STEP 1)"],
+        [MOTOR, "SELECT count(p) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE c.城市 = '宁波' AND p IN (STEP 1)"],
     ]
 
     def test_the_scorers_chained_samples_have_plans_that_give_the_sql_truths(self):
@@ -359,6 +474,18 @@ class ScorerSampleTests(StepsCase):
                 status, body = self.ask(team['ann'], question)
                 self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', truth), (question, body.get('reason'), body.get('trace')))
                 self.assertEqual(len(body['trace']), len(plan))
+
+    def test_the_scorer_reads_a_group_label_shown_with_its_code_by_its_name(self):
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location('score_ask_in_steps', Path(__file__).resolve().parent.parent / 'scripts' / 'score_ask_in_steps.py')
+        scorer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scorer)
+        case = {'expect': 'groups', 'truth': [['苏州汽车零部件客户26', 5]]}
+        shown = {'status': 'answered', 'answer': {'groups': [['KH026 · 苏州汽车零部件客户26', 5]]}}
+        self.assertEqual(scorer.judge(case, 200, shown), 'right')
+        self.assertEqual(scorer.judge(case, 200, {'status': 'answered', 'answer': {'groups': [['KH026 · 苏州汽车零部件客户27', 5]]}}), 'wrong')
+        self.assertEqual(scorer.judge(case, 200, {'status': 'answered', 'answer': {'groups': [['苏州汽车零部件客户26', 5]]}}), 'right')
 
 
 class ModelWordsTests(StepsCase):
