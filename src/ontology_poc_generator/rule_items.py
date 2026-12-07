@@ -67,7 +67,7 @@ _NUMBER = re.compile(r'-?\d+(?:\.\d+)?', re.ASCII)
 _CLAUSE_END = re.compile(r'[。！？!?]|\.(?=\s|$)')
 _CLAUSE_LABEL = re.compile(r'((?:[A-Z]{1,3}\d+(?:\.\d+)*|\d+(?:\.\d+)+)[a-z]?)\s+', re.ASCII)   # "R4.1 ", "4.1.2 ": a clause's own number
 _THRESHOLD_IN_NAME = re.compile(
-    r'[<>=≤≥]|\d\s*(%|‰|bar|l/h|°)|(?<![A-Za-z])(above|below|over|under|exceeds?|greater|less|more|than|gt|ge|lt|le)[\s_\-]*\d'
+    r'[<>=≤≥]|\d\s*(%|‰|bar|l/h|°|pct)|(?<![A-Za-z])(above|below|over|under|exceeds?|greater|less|more|than|gt|ge|lt|le|pct|max|min|limit)[\s_\-]*\d'
     r'|(超过|低于|高于|大于|小于|不足|不低于|不高于)\s*\d|\d\s*(以上|以下)', re.IGNORECASE)
 
 
@@ -213,7 +213,7 @@ class _Check:
     def term(self, name, where: str) -> str:
         if not isinstance(name, str) or not name.strip() or len(name) > MAX_TERM:
             _refuse(f'{where}要写一个词表里的词（term），最多 {MAX_TERM} 个字', f'{where} needs a term of the vocabulary, at most {MAX_TERM} characters')
-        if _THRESHOLD_IN_NAME.search(name):
+        if _THRESHOLD_IN_NAME.search(_fold(name)):   # folded first: a fullwidth "＜" or "１５" is the same threshold
             _refuse(f'“{name}”把阈值写进了词名：阈值要写成字段（term、op、value、unit），例如 term 为 tank_level、op 为 lt、value 为 15',
                     f'"{name}" has a threshold written into the term name: write the threshold as fields (term, op, value, unit), for example term tank_level, op lt, value 15')
         if name not in self.vocabulary:
@@ -356,7 +356,7 @@ class _Check:
             if ('at_least' in node) == ('at_most' in node):
                 _refuse(f'{where}：持续时间写 at_least 或 at_most 其中一个', f'{where}: a duration has one of at_least or at_most')
             of = node['of']
-            if not isinstance(of, dict) or of.get('form') in ('duration', 'scope', 'not', *EDGE_LIKE) or 'all' in of or 'any' in of:
+            if not isinstance(of, dict) or of.get('form') in ('duration', 'scope', 'not', 'refers_to', *EDGE_LIKE) or 'all' in of or 'any' in of:
                 _refuse(f'{where}：持续的是一个值、取值集合、阈值或量之间的关系', f'{where}: what lasts is a value, a value set, a threshold or a relation between quantities')
             bound = 'at_least' if 'at_least' in node else 'at_most'
             out.update({'of': self.condition(of, where, inner=True), bound: self.time(node[bound], where)})
@@ -377,6 +377,9 @@ class _Check:
             of = node['of']
             if not isinstance(of, dict) or of.get('form') in ('not', 'scope') or 'all' in of or 'any' in of:
                 _refuse(f'{where}：否定的是一个条件（不是组，不是否定，不是适用范围）', f'{where}: what is negated is one condition (not a group, a negation or a scope)')
+            if of.get('form') in EDGE_LIKE:   # an edge is a moment, not a condition that holds: "it did not just change" is written as the value it holds
+                _refuse(f'{where}：边沿（edge、derived、timer）是一个瞬间，不能否定：请写成它保持的值',
+                        f'{where}: an edge (edge, derived, timer) is a moment and cannot be negated: write the value it holds instead')
             out['of'] = self.condition(of, where, inner=True)
         elif form == 'refers_to':
             out['item'] = self.item(node['item'])

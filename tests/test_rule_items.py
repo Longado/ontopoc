@@ -113,7 +113,7 @@ class CatalogueTests(unittest.TestCase):
 
     def test_a_threshold_inside_a_term_name_is_refused(self):
         with speaking('en'):
-            for name in ('tank level below 15 %', 'flow_below_5', 'line_pressure>8', 'level_gt_80', 'tank_level<10', '压力超过8bar', 'tank_level_15%'):
+            for name in ('tank level below 15 %', 'flow_below_5', 'line_pressure>8', 'level_gt_80', 'tank_level<10', '压力超过8bar', 'tank_level_15%', 'level＜15', 'level_15pct', 'lo_limit_20'):   # the last three: fullwidth, a unit word, a limit word
                 said = refused(self, plain({'all': [{'form': 'value', 'term': name, 'equals': '1'}]}), name)
                 self.assertIn('threshold', said)
             said = refused(self, plain({'all': [{'form': 'threshold', 'term': 'tank level below 15 %', 'op': 'lt', 'value': 15}]}))
@@ -439,6 +439,29 @@ class RuleItemServiceTests(DosingCase):
         self.confirm('R9.1', status=409)   # it refers to R4.1, which waits
         self.confirm('R4.1')
         self.confirm('R9.1')
+
+    def test_a_duration_never_lasts_a_reference_and_an_edge_is_never_negated(self):
+        refers = {'form': 'refers_to', 'item': 'reqrule:0123456789ab-a'}
+        refused(self, plain({'all': [{'form': 'duration', 'of': refers, 'at_least': {'value': 2, 'unit': 's'}}]}), targets={'reqrule:0123456789ab-a'})
+        edge = {'form': 'edge', 'term': 'start_cmd', 'from': '0', 'to': '1'}
+        for negated in (edge, {'form': 'derived', 'after': edge, 'at_least': {'value': 2, 'unit': 's'}}):
+            refused(self, plain({'all': [{'form': 'not', 'of': negated}]}))
+            refused(self, plain({'all': [edge, {'form': 'not', 'of': negated}]}, kind='event'))
+        check(plain({'all': [{'form': 'not', 'of': {'form': 'value', 'term': 'start_cmd', 'equals': '1'}}]}))   # a value it holds can be negated
+
+    def test_a_removed_document_moves_its_rule_items_to_needs_look(self):
+        self.start()
+        self.propose('R1.1')
+        self.confirm('R1.1')
+        self.propose('R3.1')
+        doc = self.ok(self.bob.get(f'/api/workspace/documents/{url_quote(self.doc["id"], safe="")}'))
+        self.ok(self.carl.post('/api/workspace/documents/remove', {'id': self.doc['id'], 'version': doc['version'], 'reason': 'replaced by another specification'}))
+        item = self.read(self.ids['R1.1'])
+        self.assertEqual(item['state'], 'needs_look')
+        self.assertIn(SPEC_NAME, item['reason'])
+        self.assertEqual(self.read(self.ids['R3.1'])['state'], 'checked')   # one that waited still waits
+        self.confirm('R1.1', status=409)   # the cited document is gone: the citation does not stand
+        self.assertEqual(self.vera.get(f'{ITEMS_URL}/{url_quote(self.ids["R1.1"], safe="")}')[0], 404)   # a viewer never sees it
 
     def test_a_document_sent_back_moves_its_rule_items_to_needs_look(self):
         self.start()
