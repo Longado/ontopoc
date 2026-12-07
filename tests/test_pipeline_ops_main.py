@@ -7,7 +7,7 @@ and the preview of every step and of every operator of each transform (in Chines
 the confirmation by the second builder. After that every row the walk left in the file but the accounts. Times and durations are blanked; the rest is kept as a
 digest beside a few fields to read.
 
-The operator list (/pipelines/options) is main's with exactly one entry added at the end, extract; nothing else in it changes.
+The operator list (/pipelines/options) is main's with exactly two entries added at the end, extract and then split_rows; nothing else in it changes.
 
 To record it again, on a checkout of main with this file copied into its tests folder: ONTOPOC_RECORD_GOLDEN=1 PYTHONPATH=src python -m unittest tests.test_pipeline_ops_main
 (the file is then written next to that copy; copy it back here). Only when main itself changes these answers."""
@@ -161,8 +161,8 @@ class AgainstMain(SigningTestCase):
                 status, now = walked[f'options_{lang}']
                 then = main[f'options_{lang}'][1]
                 self.assertEqual(status, main[f'options_{lang}'][0])
-                self.assertEqual([o['op'] for o in now['operators']], [o['op'] for o in then['operators']] + ['extract'])   # one operator added, at the end
-                self.assertEqual(now['operators'][:-1], then['operators'])
+                self.assertEqual([o['op'] for o in now['operators']], [o['op'] for o in then['operators']] + ['extract', 'split_rows'])   # two operators added, at the end
+                self.assertEqual(now['operators'][:-2], then['operators'])
                 self.assertEqual({k: v for k, v in now.items() if k != 'operators'}, {k: v for k, v in then.items() if k != 'operators'})
 
 
