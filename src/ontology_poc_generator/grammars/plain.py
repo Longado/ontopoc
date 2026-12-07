@@ -109,6 +109,18 @@ def columns_of(mapping, default: dict) -> dict:
     return out
 
 
+def crossed(columns: dict, default: dict) -> list[list[str]]:
+    """The pairs of fields that each read the other's usual column (steps from "observed" and observed from "steps"): a mapping columns_of cannot refuse,
+    since each field reads its own column, but one that likely swaps them. Shown with a warning, never refused."""
+    out = []
+    fields = list(default)
+    for n, a in enumerate(fields):
+        for b in fields[n + 1:]:
+            if columns.get(a) == default[b] and columns.get(b) == default[a] and default[a] != default[b]:
+                out.append([a, b])
+    return out
+
+
 def read_case(row: dict, columns: dict | None = None) -> dict:
     """One case row: {id, purpose, requirements, version, steps, expected, problems}."""
     columns = columns or COLUMNS

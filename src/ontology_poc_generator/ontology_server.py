@@ -530,7 +530,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             now = answer_query(reviewed, reading, query, question, reading_graph, derived, cells)
             if now.get('status') == 'no_data':   # only a filter that found nothing is looked at, and rows are read only then
                 records = {t: v['records'] for t, v in bundle['sources'].items()}
-                now = with_upstream(now, upstream_problems(result.get('data_checks'), filter_conditions(reviewed, query, meanings), bundle.get('repeat_rules'), records))
+                now = with_upstream(now, upstream_problems(result.get('data_checks'), filter_conditions(reviewed, query, meanings, bundle), bundle.get('repeat_rules'), records,
+                                                               bundle))
             now = name_views(now, query, reviewed, applied, problem)
             now = with_relation_gaps(now, query, reviewed, relations)
             return {**now, 'understood': checked['understood']} if checked['understood'] else now

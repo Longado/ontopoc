@@ -43,7 +43,9 @@ it checks the executed query against what the model said:
                      rows (a repeated key nobody chose a reading for, rows with an empty key) could be the ones it asks for, or the
                      table could not be stored at all: the answer says so instead of "no data" (gap 9 of the rebuild map:
                      downstream could not tell lost rows from missing data). A damaged row that cannot match the filter is not
-                     reported: a filter on 火星 is not about the repeated customer who lives in 合肥 and 苏州.
+                     reported: a filter on 火星 is not about the repeated customer who lives in 合肥 and 苏州. A row matches as the answer
+                     compares it: an identity field as the graph matched the key, a code its type confirmed in the workspace by its exact
+                     spelling (1 and 1.0, A and a are two codes), so the warning never names rows the answer's own filter would not read.
 
 Where the rows come from and where the answer is kept is not decided here."""
 from __future__ import annotations
@@ -56,8 +58,8 @@ from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.other_names import fold
 from ontology_poc_generator.named_views import query_tables, query_types
-from ontology_poc_generator.ontology_questions import RANGES, _conditions, _fields, _matcher, _resolve_field, _shape_limit, _types, clean_used
-from ontology_poc_generator.public_ontology import build_graph, normalize_proposal, normalize_value
+from ontology_poc_generator.ontology_questions import RANGES, _conditions, _fields, _identity_fields, _matcher, _resolve_field, _shape_limit, _types, clean_used
+from ontology_poc_generator.public_ontology import build_graph, key_matcher, normalize_proposal, normalize_value
 from ontology_poc_generator.repeated_keys import rule_key
 from ontology_poc_generator.workspace_store import describes_rows
 
@@ -467,18 +469,36 @@ def refusal(unmet: list[dict]) -> dict:
     return {'status': 'definition_unmet', 'reason': tr(f'没有按你确认过的定义回答：{said}。没有给出数字', f'Not answered under your confirmed definitions. {said}. No number is given.'), 'unmet': unmet}
 
 
-def filter_conditions(ontology: dict, query: dict, meanings: dict | None) -> dict[str, list[tuple[str, set]]]:
-    """{table: [(column, the values the filter accepts)]} for the query's filters: a meaning stands for all its codes."""
+def _read_as(form: str, bundle: dict | None):
+    """The function that reads a value in a form _read_form names."""
+    return {'code': code_spelling, 'key': key_matcher(bundle or {}), 'value': normalize_value}[form]
+
+
+def _read_form(start_key: str, start: dict, field: str, meanings: dict | None, bundle: dict | None) -> str:
+    """How the answer compares a filter's values with this column's (ontology_questions._matcher): 'key' for a field that identifies the type (as the
+    graph matched keys: the workspace keeps case and reads 7.0 as 7, a run's draft folds), 'code' for a code the type confirmed in the workspace (the
+    type's own meanings when types share a table, else the document's) by its exact spelling (1 and 1.0, A and a are two codes), else 'value' (folded)."""
+    if field in _identity_fields(start):
+        return 'key'
+    own = (bundle or {}).get('meanings_by_type', {}).get(start_key, meanings or {})
+    return 'code' if (own.get(field) or {}).get('exact_codes') else 'value'
+
+
+def filter_conditions(ontology: dict, query: dict, meanings: dict | None, bundle: dict | None = None) -> dict[str, list[tuple[str, set, str]]]:
+    """{table: [(column, the values the filter accepts, how they are read: _read_form)]} for the query's filters: a meaning stands for all its codes (the
+    document's meanings, as the answer looks them up), each read as the answer reads it, so a warning reads the rows the answer reads."""
     types = _types(normalize_proposal(ontology))
     start = types.get(query.get('start'))
-    out: dict[str, list[tuple[str, set]]] = {}
+    out: dict[str, list[tuple[str, set, str]]] = {}
     for w in (query.get('where') or []) if start else []:
         if isinstance(w, dict) and any(k in w for k in RANGES):   # a range names no value to look rows up by
             continue
         field = _resolve_field(start, w.get('field')) if isinstance(w, dict) else None
         if field:
             table, _, column = field.partition('.')
-            out.setdefault(table, []).append((column, {normalize_value(c) for c in codes_for_label(meanings, field, w.get('equals'))}))
+            form = _read_form(query['start'], start, field, meanings, bundle)
+            read = _read_as(form, bundle)
+            out.setdefault(table, []).append((column, {read(c) for c in codes_for_label(meanings, field, w.get('equals'))}, form))
     return out
 
 
@@ -486,14 +506,16 @@ def _key_of(record: dict, columns: list[str]) -> tuple:
     return tuple(normalize_value(record.get(c)) for c in columns)
 
 
-def upstream_problems(data_checks: dict | None, conditions: dict[str, list[tuple[str, set]]], repeat_rules: dict | None,
-                      records: dict[str, list[dict]]) -> list[str]:
+def upstream_problems(data_checks: dict | None, conditions: dict[str, list[tuple]], repeat_rules: dict | None,
+                      records: dict[str, list[dict]], bundle: dict | None = None) -> list[str]:
     """What was already wrong with the tables a filter reads, in the words an answer says, for the damaged rows the filter could
     be asking for: rows with an empty key (no object can have them) and rows whose key is shared by several and nobody has chosen
     how to read (a person's choice is theirs and is not reported). A table that could not be stored is reported whatever the
     filter says. Rows the reader dropped are blank or title rows and cannot match a filter, so they are not reported here."""
     found, checks = [], data_checks or {}
-    could_match = lambda table, rows: [r for r in rows if all(normalize_value(r.get(c)) in values for c, values in conditions[table])]
+    # a row's value read as the answer reads it, in the form filter_conditions names (a key as the graph matched it, a code by its exact spelling)
+    read = lambda value, form: _read_as(form or 'value', bundle)(value)
+    could_match = lambda table, rows: [r for r in rows if all(read(r.get(c), more[0] if more else None) in values for c, values, *more in conditions[table])]
     for t in checks.get('tables', []):
         if t['dataset'] in conditions and t.get('status') == 'error':
             found.append(tr(f'「{t["dataset"]}」没能存进工作区：{t.get("error")}', f'"{t["dataset"]}" could not be saved to the workspace: {t.get("error")}'))

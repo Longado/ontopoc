@@ -53,10 +53,17 @@ export function noteLines(verdict) {
   return verdict.checks.filter((c) => severityOf(c) === "note").map((c) => t("cases.note", { kind: kindWord(c.kind), says: c.says }));
 }
 
-/** The column mappings the run read the cases and the records with, one line each ("field ← column"); none for a run kept before they were stored. */
+/** The column mappings the run read the cases and the records with, one line each ("field ← column"), as {key, text, warn}; none for a run kept before they
+ * were stored. A line warns when the service found fields that each read the other's usual column (steps and observed swapped: allowed, as each reads its
+ * own column, so the run could not refuse it), and says which. */
 export function mappingLines(run) {
-  const line = (key, mapping) => t(key, { pairs: Object.entries(mapping).map(([field, column]) => `${field} ← ${column}`).join(t("cases.mapping.sep")) });
-  return [["cases.mapping.cases", run.columns], ["cases.mapping.records", run.record_columns]].filter(([, m]) => m).map(([key, m]) => line(key, m));
+  const line = (key, name, mapping) => {
+    const crossed = run.crossed?.[name] ?? [];
+    const text = t(key, { pairs: Object.entries(mapping).map(([field, column]) => `${field} ← ${column}`).join(t("cases.mapping.sep")) });
+    const warning = crossed.map((pair) => t("cases.mapping.crossed", { fields: pair.join(t("cases.mapping.and")) }));
+    return { key: name, text: [text, ...warning].join(t("cases.mapping.then")), warn: crossed.length > 0 };
+  };
+  return [["cases.mapping.cases", "columns"], ["cases.mapping.records", "record_columns"]].filter(([, name]) => run[name]).map(([key, name]) => line(key, name, run[name]));
 }
 
 /** The run's request: the document and the two datasets picked, all three needed. */

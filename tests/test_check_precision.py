@@ -23,6 +23,7 @@ import unittest
 
 from ontology_poc_generator import case_check, rule_levels
 from ontology_poc_generator.grammars import plain
+from ontology_poc_generator.lang import speaking
 from tests.test_case_check import RECORDS, items, kinds, notes
 from tests.test_rule_items import FIXTURE, ITEMS, STATE_NAMES, VOCABULARY
 from tests.test_rule_levels import IDS, REFERRED, stored
@@ -50,13 +51,14 @@ NOT_JUDGED = {
     'TC-088': 'cites R9.2, but R9.1 never holds there, so the release R9.2 is never exercised (the adjudication: R9.2 is the release half of R9.1, TC-100)',
 }
 # Error cases the first adjudication did not call defects, with the defect each shares with a real one of the held-out adjudication (heldout-adjudication.md):
-# the recall fixes find them here too.
+# the recall fixes find them here too. TC-064 and TC-072 were here (C34's class: an effect of a cited item no case asserts in the state the case starts in);
+# they are notes now: R5.1 and R4.1 have no start state or scope, so a case asserting their effect from any state excuses them (TC-049 asserts R5.1's run
+# command; TC-035, TC-037 and TC-040 assert R4.1's Fault). The first adjudication's own read of all 106 found neither defective, and called TC-072's
+# other flags wrong.
 HELD_OUT_CLASS = {
     'TC-027': 'C15: R3.2 "opens" the valve in Dosing, where it is 1 already (T09, T15): the case passes whether or not R3.2 is built',
     'TC-028': 'C15: the same, at 12 %',
     'TC-089': 'C46: R10.1 "opens" the valve on a stop in Dosing, where it is 1 already',
-    'TC-064': 'C34: cites R5.1 in Flushing and leaves out the run command R5.1 sets there, which no case asserts in Flushing',
-    'TC-072': 'C34: cites R4.1 and leaves out the Fault R4.1 enters, which no case asserts from Standby',
 }
 # The sampled omissions (section 2) and whether the fixed check still counts each as not covered, with why.
 OMISSIONS_SAMPLED = [('R6.2', 'when.0'), ('R1.3', 'when.1'), ('R6.3', 'start'), ('R3.3', 'positive'), ('R6.3', 'positive'), ('R11.1', 'when.1'),
@@ -141,10 +143,11 @@ class PrecisionTests(unittest.TestCase):
 
     def test_the_error_cases_are_few_and_each_real_or_debatable(self):
         """The adjudication estimates about 4 failing cases with a real defect (plausible range 2 to 8), and 12 to 20 counting the debatable ones. The first
-        fix kept to 8; the recall fixes add the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), so the bound is 14: the 2 real
-        ones, cases the adjudication calls debatable or did not judge for a reason it gives, and those 5."""
+        fix kept to 8; the recall fixes added the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), to 14. The cross-case key that
+        reads the start state only for an item with a start state or a scope takes 3 away, so the bound is 11: TC-064 and TC-072 (see HELD_OUT_CLASS), and
+        TC-069, whose R5.1 and R11.1 effects TC-048, TC-049 and others assert (the adjudication calls it debatable for its no_flow mapping, a note still)."""
         failing = sorted(v['id'] for v in self.result['verdicts'] if v['verdict'] == 'fails')
-        self.assertLessEqual(len(failing), 14, failing)
+        self.assertLessEqual(len(failing), 11, failing)
         self.assertEqual(self.result['errors']['cases'], len(failing))
         for case_id in failing:
             self.assertIn(case_id, REAL_OR_DEBATABLE | set(NOT_JUDGED) | set(HELD_OUT_CLASS), case_id)
@@ -164,9 +167,13 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual({o for o in OMISSIONS_SAMPLED if o in missing}, set(STILL_OMITTED))
 
     def test_names_only_and_new_values_are_notes(self):
-        """purpose_terms_differ can only compare names (D25), and a value no passed run showed is coverage when a rule gives it or it is a step: notes."""
+        """purpose_terms_differ can only compare names (D25), and a value no passed run showed is coverage when a rule gives it or it is a step: notes.
+        One value_never_seen error: TC-063's Standby, which no rule gives and which was "seen in a passed run" only in runs that never stop a dosing pump
+        (T21, T25, T39). The adjudication calls TC-063 debatable for exactly this: no clause says a stop enters Flushing, so the expected Standby rests on
+        pump-states.csv's description. TC-063 failed before, on R6.2 not exercised."""
         by_kind = self.result['errors']['by_kind']
-        self.assertEqual((by_kind['purpose_terms_differ'], by_kind['value_never_seen']), (0, 0))
+        self.assertEqual((by_kind['purpose_terms_differ'], by_kind['value_never_seen']), (0, 1))
+        self.assertEqual([v['id'] for v in self.result['verdicts'] if 'value_never_seen' in kinds(v)], ['TC-063'])
         self.assertEqual(self.result['notes']['by_kind']['purpose_terms_differ'], 48)
         self.assertIn('purpose_terms_differ', notes(verdict(self.result, 'TC-078')))   # "Standby not Dosing": a note, never a failure
 
@@ -189,7 +196,8 @@ class PrecisionTests(unittest.TestCase):
         self.assertIn('pump_run_cmd', [c['term'] for c in agrees['facts']['conflicts']])
 
     def test_durations_and_chained_states_are_read(self):
-        """"for N s" moves the clock (TC-012: 19 s after the start edge), and a state a rule enters is read by the next (R1.1's Priming lets R1.3 hold)."""
+        """"for N s" moves the clock (TC-012: 19 s after the start edge), and a state a rule enters is read by the next (R1.1's Priming lets R1.2 hold, TC-014).
+        R1.3 reads the start edge and the time since it, not Priming (the spec names no state for it): it holds at 20 s whatever the state then."""
         for case_id in ('TC-011', 'TC-013', 'TC-015'):   # R1.3 holds: its Fault is what the case asserts
             v = verdict(self.result, case_id)
             self.assertIn(IDS['R1.3'], v['rests_on'], case_id)
@@ -268,6 +276,115 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(check_of(v, 'no_default')['severity'], 'note')
         self.assertNotIn('rests_on_default', kinds(v))
         self.assertIn('a latch excuses any of its causes', case_check.__doc__)
+
+
+class ContextTests(unittest.TestCase):
+    """"Seen in a passed run" only from a run of the case's own context (D25's label, made honest; the parked generator branch's review found the claim false
+    when it was taken from runs of other steps): a passed run with the same trigger edges and the same truth for every condition of the items the case cites.
+    A reaction time only from a run with the case's trigger edges. Otherwise a value a rule gives is "rule" (a note when no such run showed it, #149), and
+    one nothing gives is a default."""
+
+    def test_a_value_seen_only_in_a_run_of_other_steps_is_not_seen_here(self):
+        """Standby was observed in T21, T25 and T39, none of which stops a dosing pump: no clause says a stop enters Flushing, so the Standby a stop case
+        expects rests on nothing (the adjudication's TC-063). It used to be "seen in a passed run"."""
+        v = verdict(judged(case('S', 'R10.1', 'pump_state=Dosing; tank_level=40; stop_cmd=0->1; wait 30 s', 'pump_run_cmd=0; pump_state=Standby')), 'S')
+        self.assertEqual([(c['cell'], c['source']) for c in v['cells']], [('pump_run_cmd=0', 'rule'), ('pump_state=Standby', 'default')])
+        self.assertEqual((check_of(v, 'values_seen')['severity'], check_of(v, 'values_seen')['facts']['expected']), ('error', ['pump_state=Standby']))
+        self.assertEqual(check_of(v, 'no_default')['severity'], 'error')
+        self.assertEqual(v['verdict'], 'fails')
+
+    def test_a_run_counts_only_with_the_cases_trigger_and_the_same_cited_conditions(self):
+        same = verdict(judged(case('T', 'R8.2', 'pump_state=Fault; leak_alarm=0; fault_reset=0->1', 'inlet_valve_cmd=1')), 'T')
+        self.assertEqual(same['cells'][0]['source'], 'evidence')   # T25: the same steps
+        alike = verdict(judged(case('M', 'R2.2', 'pump_state=Dosing; dose_mode=4', 'inlet_valve_cmd=1')), 'M')
+        self.assertEqual(alike['cells'][0]['source'], 'evidence')   # T09, mode 3: R2.2's conditions hold there as here
+        other = verdict(judged(case('V', 'R7.2', 'pump_state=Fault; dose_mode=6', 'inlet_valve_cmd=1')), 'V')
+        self.assertEqual(other['cells'][0]['source'], 'default')   # T23 is in mode 2, where R7.2 holds; T24 (mode 6) never observed the valve
+        edge = verdict(judged(case('E', 'R2.2', 'pump_state=Dosing; dose_mode=3; start_cmd=0->1', 'inlet_valve_cmd=1')), 'E')
+        self.assertEqual(edge['cells'][0]['source'], 'default')   # T09 has no start edge
+        # an output nothing in the case sets rests on where the bench starts it: the case's reading, a note, never "seen in a passed run"
+        self.assertEqual((check_of(other, 'no_default')['severity'], check_of(other, 'no_default')['facts']['read']),
+                         ('note', [{'cell': 'inlet_valve_cmd=1', 'why': 'unset', 'by': []}]))
+        self.assertEqual([k for k in kinds(other) if k in ('rests_on_default', 'value_never_seen')], [])   # (it fails only on what R2.3 and R2.1 give, left out)
+
+    def test_a_value_a_passed_run_of_the_same_context_observed_otherwise_is_an_error(self):
+        """Review blocker on the case's reading: a passed run with the case's own steps (trigger and cited conditions) that observed another value goes
+        against it. The valve was 1 in each of these runs; a case expecting 0 there is an error naming the run, never a note (recall)."""
+        for requirements, steps, expected, by in (('R8.2', 'pump_state=Fault; leak_alarm=0; fault_reset=0->1', 'pump_state=Standby', 'T25'),
+                                                  ('R6.2', 'pump_state=Flushing; pump_run_cmd=0 for 30 s', 'pump_state=Standby', 'T21'),
+                                                  ('R1.1', 'pump_state=Standby; start_cmd=0->1', 'pump_state=Priming', 'T01'),
+                                                  ('R2.2', 'pump_state=Dosing; dose_mode=3', 'pump_run_cmd=1', 'T09'),
+                                                  ('R7.2', 'pump_state=Fault; dose_mode=2', 'pump_run_cmd=0', 'T23')):
+            v = verdict(judged(case('P', requirements, steps, f'{expected}; inlet_valve_cmd=0')), 'P')
+            seen = check_of(v, 'values_seen')
+            self.assertEqual((v['verdict'], seen['severity']), ('fails', 'error'), steps)
+            self.assertIn({'value': 'inlet_valve_cmd=0', 'observed': 'inlet_valve_cmd=1', 'runs': [by]}, seen['facts']['against'], steps)
+            self.assertEqual([r['value'] for r in seen['facts']['expected_read']], [], steps)
+            with speaking('en'):
+                self.assertIn(f'a passed run with these steps observed inlet_valve_cmd=1 ({by})', case_check.says(seen), steps)
+            with speaking('zh'):
+                self.assertIn(by, case_check.says(seen), steps)
+
+    def test_a_reaction_time_needs_a_run_with_the_cases_trigger(self):
+        """T29 saw the run command at 0 within 150 ms of a stop: that time says nothing about a dose mode (no edge) or a leak (another edge)."""
+        for requirements, steps in (('R2.1', 'dose_mode=5'), ('R5.1', 'leak_sensor=0->1')):
+            v = verdict(judged(case('X', requirements, steps, 'pump_run_cmd=0 within 150 ms')), 'X')
+            self.assertEqual(v['cells'][0]['source'], 'default', steps)
+            self.assertIn('rests_on_default', kinds(v), steps)
+        stop = verdict(judged(case('Y', 'R10.1', 'tank_level=18; stop_cmd=0->1', 'pump_run_cmd=0 within 150 ms')), 'Y')
+        self.assertEqual(stop['cells'][0]['source'], 'evidence')   # T29: the same trigger
+
+    def test_a_rule_value_no_run_of_the_context_showed_is_a_note(self):
+        """R2.1 gives the run command 0 in mode 5; no passed run starts the pump in mode 5. A rule's value, not yet seen here: coverage, a note (#149)."""
+        v = verdict(judged(case('R', 'R2.1', 'dose_mode=5; start_cmd=0->1', 'pump_run_cmd=0')), 'R')
+        check = check_of(v, 'values_seen')
+        self.assertEqual((v['cells'][0]['source'], check['severity'], check['facts']['expected_given']), ('rule', 'note', ['pump_run_cmd=0']))
+        self.assertEqual(v['verdict'], 'passes')
+
+    def test_on_the_independent_set_a_kept_value_is_a_default_noted_not_seen(self):
+        """TC-034 keeps first_fault=none, TC-086 keeps Priming, TC-071's Standby rests on R8.2, which the steps leave undecided (leak_alarm unsaid): each
+        was "seen in a passed run" from runs of other steps. Now a default, a note (the adjudication calls these cases fine), never an error."""
+        result = run()
+        for case_id, cell, why in (('TC-034', 'first_fault=none', 'kept'), ('TC-086', 'pump_state=Priming', 'kept'), ('TC-071', 'pump_state=Standby', 'undecided')):
+            v = verdict(result, case_id)
+            self.assertEqual(next(c['source'] for c in v['cells'] if c['cell'] == cell), 'default', case_id)
+            self.assertIn(why, [r['why'] for r in check_of(v, 'no_default')['facts']['read'] if r['cell'] == cell], case_id)
+            self.assertEqual(v['verdict'], 'passes', case_id)
+
+
+class CrossCaseTests(unittest.TestCase):
+    def test_an_item_with_no_start_state_or_scope_is_excused_in_any_state(self):
+        """R4.1 holds in any state: a case that cites it and leaves out its Fault is excused by one asserting that Fault from another state (TC-072, which
+        the leader called a debatable error on R4.1). An item with a start state or a scope is still claimed where it starts."""
+        left_out = case('A', 'R4.1', 'pump_state=Dosing; dose_mode=2; line_pressure=8.5 for 3 s', 'pump_run_cmd=0')
+        asserted = case('B', 'R4.1', 'pump_state=Standby; line_pressure=8.5 for 3 s', 'pump_state=Fault')
+        effects = check_of(verdict(judged(left_out, asserted), 'A'), 'effects_asserted')
+        self.assertEqual((effects['severity'], [m['by'] for m in effects['facts']['elsewhere']]), ('note', [['B']]))
+        self.assertEqual(check_of(verdict(judged(left_out), 'A'), 'effects_asserted')['severity'], 'error')   # alone, no case asserts it
+        guarded = {e['clause']: case_check._guarded(stored(e)) for e in ITEMS}
+        self.assertEqual([c for c, g in guarded.items() if g], ['R1.1', 'R1.2', 'R2.2', 'R4.2', 'R6.2', 'R6.3', 'R7.2', 'R8.2', 'R9.1'])
+        self.assertEqual(verdict(run(), 'TC-072')['verdict'], 'passes')
+
+
+class UndoTests(unittest.TestCase):
+    STEPS = 'pump_state=Priming; line_pressure=8.5 for 3 s; leak_sensor=0->1; line_pressure=6'
+
+    def test_an_event_undoing_another_rules_write_is_a_conflict_naming_both(self):
+        """R5.1 shuts the valve on the leak; when the pressure falls, R9.2 (R9.1 released) reopens it. Not settled by who wrote last: a conflict to look at,
+        naming both, whichever value the case asserts."""
+        for expected, by in (('inlet_valve_cmd=1', 'R9.2'), ('inlet_valve_cmd=0', 'R5.1')):
+            v = verdict(judged(case('U', 'R9.2 R5.1', self.STEPS, expected)), 'U')
+            agrees = check_of(v, 'agrees')
+            self.assertEqual((agrees['severity'], agrees['facts']['contradicts']), ('note', []), expected)
+            undo = next(c for c in agrees['facts']['conflicts'] if any(g.get('undoes') for g in c['gives']))
+            self.assertEqual([(g['items'], g['value']) for g in undo['gives']], [(['R5.1'], 'inlet_valve_cmd=0'), (['R9.2'], 'inlet_valve_cmd=1')])
+            self.assertEqual(v['cells'][0]['by'], [by])
+            with speaking('en'):
+                self.assertIn('R5.1 gives inlet_valve_cmd=0; then R9.2 sets inlet_valve_cmd=1, undoing it', case_check.says(agrees))
+        released = verdict(judged(case('R', 'R9.2', 'pump_state=Priming; line_pressure=8.5 for 3 s; line_pressure=6', 'inlet_valve_cmd=1')), 'R')
+        self.assertEqual(check_of(released, 'agrees')['facts']['conflicts'], [])   # R9.2 returning what R9.1 closed is what it is for
+        start = verdict(judged(case('P', 'R1.3', 'pump_state=Standby; start_cmd=0->1; flow_rate=4 for 20 s', 'pump_state=Fault')), 'P')
+        self.assertEqual(check_of(start, 'agrees')['facts']['conflicts'], [])   # R1.3's Fault after R1.1's Priming is a transition
 
 
 # The held-out set's real defects (heldout-adjudication.md, Pass 1 and Pass 2) and the kind each is found as: 5 of its 6. The sixth, C26, asserts R5.1's

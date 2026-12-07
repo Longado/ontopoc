@@ -46,6 +46,13 @@ PLANTED = {'wrong_version': ['D01', 'D02', 'D03'], 'value_never_seen': ['D04', '
 SEVERITY = {'wrong_version': 'error', 'value_never_seen': 'note', 'negative_cannot_fail': 'error', 'effect_not_asserted': 'note',
             'purpose_terms_differ': 'note', 'rests_on_default': 'error'}
 UNORDERED = ['C07', 'D09']   # each asserts R5.1's results, which follow in order: a note that it cannot check the order (see the module docstring)
+# Planted negatives whose expected values were "seen in a passed run" only in runs of other steps: since that label needs a run of the case's own trigger
+# and cited conditions, each is a default resting on the case's reading, shown as a note (value_never_seen, rests_on_default) and never failing the case.
+# D06: pump_run_cmd=1 (no passed run gives mode 2 with the flow sensor said, and nothing in the case sets the run command); D08: pump_state=Fault (as its
+# steps leave it) and inlet_valve_cmd=1 (nothing in the case sets it; T22, T23 and T25 saw it open in Fault after other steps). Both still fail on their
+# planted error alone.
+READ = {'D06': ['pump_run_cmd=1'], 'D08': ['pump_state=Fault', 'inlet_valve_cmd=1']}
+READ_KINDS = ('value_never_seen', 'rests_on_default')
 FAILING = sorted(i for k, ids in PLANTED.items() if SEVERITY[k] == 'error' for i in ids)
 URL = '/api/workspace/case-check'
 NO_FORM = 'R12.2'
@@ -126,14 +133,16 @@ class JudgeTests(unittest.TestCase):
         level = SEVERITY[kind]
         for case_id in PLANTED[kind]:
             v = verdict(self.result, case_id)
-            found = (kinds(v), notes(v)) if level == 'error' else ([k for k in notes(v) if not (case_id in UNORDERED and k == 'order_not_checked')], kinds(v))
-            self.assertEqual(found, ([kind], []), case_id)   # found, at its severity, and as that kind alone (R5.1's order apart)
+            found = ((kinds(v), [k for k in notes(v) if not (case_id in READ and k in READ_KINDS)]) if level == 'error'
+                     else ([k for k in notes(v) if not (case_id in UNORDERED and k == 'order_not_checked')], kinds(v)))
+            self.assertEqual(found, ([kind], []), case_id)   # found, at its severity, and as that kind alone (R5.1's order and READ's notes apart)
             self.assertEqual(v['verdict'], 'fails' if level == 'error' else 'passes', case_id)
             with speaking('en'):
                 said = case_check.says(next(c for c in v['checks'] if case_check.severity(c) == level))
             self.assertTrue(said)
-        self.assertEqual(self.result['errors' if level == 'error' else 'notes']['by_kind'][kind], len(PLANTED[kind]))
-        self.assertEqual(self.result['notes' if level == 'error' else 'errors']['by_kind'][kind], 0)
+        read = len(READ) if kind in READ_KINDS else 0   # D06 and D08 note each of these kinds (READ)
+        self.assertEqual(self.result['errors' if level == 'error' else 'notes']['by_kind'][kind], len(PLANTED[kind]) + (read if level == 'note' else 0))
+        self.assertEqual(self.result['notes' if level == 'error' else 'errors']['by_kind'][kind], read if level == 'error' else 0)
 
     def test_a_case_written_for_another_version_is_found(self):
         self.planted('wrong_version')
@@ -181,7 +190,8 @@ class JudgeTests(unittest.TestCase):
         self.planted('rests_on_default')
         for case_id in PLANTED['rests_on_default']:
             self.assertEqual(verdict(self.result, case_id)['defaults'], 1)   # "default: 1 value"
-        self.assertEqual([v['id'] for v in self.result['verdicts'] if v['defaults']], PLANTED['rests_on_default'])
+        self.assertEqual([v['id'] for v in self.result['verdicts'] if v['defaults']], sorted(PLANTED['rests_on_default'] + list(READ)))   # READ's: notes
+        self.assertEqual([v['id'] for v in self.result['verdicts'] if 'rests_on_default' in kinds(v)], PLANTED['rests_on_default'])
 
     def test_a_default_says_which_part_has_no_support(self):
         with speaking('en'):
@@ -202,7 +212,7 @@ class JudgeTests(unittest.TestCase):
 
     def test_the_number_of_defaults_heads_the_result(self):
         self.assertEqual(list(self.result)[0], 'defaults')
-        self.assertEqual(self.result['defaults'], {'count': 2, 'of': 41})
+        self.assertEqual(self.result['defaults'], {'count': 5, 'of': 41})   # D13's and D14's times, and READ's three values (notes)
 
     def test_a_value_only_given_as_a_step_is_not_seen_in_a_passed_run(self):
         """flow_setpoint=60 is a stimulus of a passed run (T16), never observed: as an expected cell it rests on a default, and it was never seen."""
@@ -249,7 +259,7 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(fewer['omissions']['of'], 66 - 3)
 
     def test_values_without_justified_support_are_counted(self):
-        self.assertEqual(self.result['unsupported'], {'count': 4, 'of': 88})   # two step values never seen, two defaults
+        self.assertEqual(self.result['unsupported'], {'count': 7, 'of': 88})   # two step values never seen, five defaults (three of them READ's, notes)
 
     def test_a_verdict_resting_on_a_drafted_item_is_labelled(self):
         result = judged(levels={'R2.1': 'drafted'}, drafted=('R2.1',))
@@ -319,15 +329,27 @@ class CaseCheckServiceTests(DosingCase):
         self.assertEqual((made['columns'], made['record_columns']), (plain.COLUMNS, plain.RECORD_COLUMNS))
         self.assertEqual(made, self.latest()['run'])
 
+    def test_steps_and_observed_swapped_are_run_and_flagged_for_a_warning(self):
+        """Each field reads its own column, so #148 cannot refuse steps read from "observed" and observed from "steps"; the run says which fields each read
+        the other's usual column, for the page to show the mapping line with a warning."""
+        self.assertEqual(plain.crossed({**plain.RECORD_COLUMNS, 'steps': 'observed', 'observed': 'steps'}, plain.RECORD_COLUMNS), [['steps', 'observed']])
+        self.assertEqual(plain.crossed({**plain.RECORD_COLUMNS, 'steps': 'Do', 'observed': 'steps'}, plain.RECORD_COLUMNS), [])   # one way only: not a swap
+        self.assertEqual(plain.crossed(plain.COLUMNS, plain.COLUMNS), [])
+        self.prepare()
+        made = self.run_check(record_columns={'steps': 'observed', 'observed': 'steps'})['run']
+        self.assertEqual(made['crossed'], {'columns': [], 'record_columns': [['steps', 'observed']]})
+        self.assertEqual(made, self.latest()['run'])
+        self.assertEqual(self.run_check()['run']['crossed'], {'columns': [], 'record_columns': []})
+
     def test_a_run_gives_every_verdict_and_reads_back(self):
         self.prepare()
         made = self.run_check()['run']
         self.assertEqual(list(made)[0], 'defaults')
-        self.assertEqual((made['defaults'], made['passes'], made['fails'], made['needs_look']), ({'count': 2, 'of': 41}, 16, 8, 0))
+        self.assertEqual((made['defaults'], made['passes'], made['fails'], made['needs_look']), ({'count': 5, 'of': 41}, 16, 8, 0))
         for level, name in (('error', 'errors'), ('note', 'notes')):
             self.assertEqual(made[name]['by_kind'], {k: (len(PLANTED.get(k, [])) if SEVERITY.get(k) == level else 0) + (len(UNORDERED) if (k, level) == ('order_not_checked', 'note') else 0)
-                                                     for k in case_check.KINDS.values()})
-        self.assertEqual((made['errors']['count'], made['errors']['cases'], made['notes']['count'], made['notes']['cases']), (8, 8, 8, 7))
+                                                     + (len(READ) if level == 'note' and k in READ_KINDS else 0) for k in case_check.KINDS.values()})
+        self.assertEqual((made['errors']['count'], made['errors']['cases'], made['notes']['count'], made['notes']['cases']), (8, 8, 12, 9))   # READ: 4 notes, 2 cases
         self.assertEqual((made['omissions']['count'], made['omissions']['of']), (37, 66))
         order = next(m for m in made['omissions']['missing'] if m['check'] == 'order')
         self.assertEqual(order['clause'], 'R5.1')

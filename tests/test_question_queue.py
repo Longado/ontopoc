@@ -85,7 +85,12 @@ class VersionOneTests(QueueCase):
         state = conflict(listed, 'R2.3', 'R11.1')   # R11.1's Fault against R2.3's Maintenance: each branch of R11.1 with dose_mode 6
         self.assertIn('flow_sensor_ok is 0', state['statement']['en'])
         checks = by_source(listed, 'case_check')
-        self.assertEqual(len(checks), 7)   # the conflict notes no pair above holds (an event rule against a state rule, a latch, an undecided item)
+        # the conflict notes no pair above holds (an event rule against a state rule, a latch, an undecided item), and 2 events undoing another rule's
+        # write: after a stop with the tank below 20 %, R10.1 opens the valve and R6.1 closes it 30 s after the run command fell (TC-058), and the reverse
+        # on a second stop (TC-092); whether the refill R10.1 opens ends there is the spec owner's call, not the last writer's
+        self.assertEqual(len(checks), 9)
+        undone = sorted((q['cases'], q['clauses']) for q in checks if 'undoing it' in q['statement']['en'])
+        self.assertEqual(undone, [(['TC-058'], ['R10.1', 'R6.1']), (['TC-092'], ['R6.1', 'R10.1'])])
         self.assertEqual({q['check'] for q in checks}, {'conflict_note'})
         reset = next(q for q in checks if q['cases'] == ['TC-084'])
         self.assertEqual(reset['clauses'], ['R8.2', 'R11.1'])
@@ -93,7 +98,7 @@ class VersionOneTests(QueueCase):
         for q in listed['questions']:
             self.assertEqual((q['owner'], q['status'], q['owner_named']), ('Bob', 'open', False))   # bob confirmed the document
             self.assertTrue(q['id'].startswith('q:') and q['statement']['en'] and q['statement']['zh'] and q['basis'])
-        self.assertEqual(listed['counts'], {'open': 12, 'ruled': 0, 'superseded': 0, 'of': 12, 'by_source': {'reading': 0, 'reference': 0, 'conflict': 5, 'case_check': 7}})
+        self.assertEqual(listed['counts'], {'open': 14, 'ruled': 0, 'superseded': 0, 'of': 14, 'by_source': {'reading': 0, 'reference': 0, 'conflict': 5, 'case_check': 9}})
         self.assertEqual(self.listed(headers=EN), listed)   # the same twice: ids are stable
         self.assertEqual(self.model.calls, 0)
 
@@ -139,6 +144,24 @@ class VersionOneTests(QueueCase):
         self.assertEqual((again['id'], again['status'], again['ruling']), (q['id'], 'open', None))
         self.assertIn('R3.2 has changed', again['reopened']['en'])
         self.assertTrue(again['reopened']['zh'])
+
+
+class UndoQuestionTests(QueueCase):
+    def test_an_event_undoing_another_rules_write_is_a_question_naming_both(self):
+        """R9.2 reopening the valve R5.1's leak shut: the case check's conflict note names both rules, and the queue asks which holds there (never settled
+        by who wrote last). An invented case on the invented fixture: mechanics only."""
+        self.prepare(check=False)
+        cases = ('id,purpose,requirements,version,steps,expected\n'
+                 'U1,the valve after a leak and a pressure release,R9.2 R5.1,1,pump_state=Priming; line_pressure=8.5 for 3 s; leak_sensor=0->1; line_pressure=6,inlet_valve_cmd=1\n')
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('undo-cases.csv', cases), part('executed-records.csv', RECORDS_TEXT)]}))
+        self.ok(self.ann.post('/api/workspace/case-check/run', {'document': self.doc['id'], 'cases': 'undo-cases', 'records': 'executed-records'}))
+        listed = self.listed(headers=EN)
+        undo = [q for q in by_source(listed, 'case_check') if q['cases'] == ['U1'] and 'undoing it' in q['statement']['en']]
+        self.assertEqual(len(undo), 1, [q['statement']['en'] for q in by_source(listed, 'case_check')])
+        self.assertEqual((undo[0]['clauses'], undo[0]['check']), (['R5.1', 'R9.2'], 'conflict_note'))
+        self.assertIn('R5.1 gives inlet_valve_cmd=0; then R9.2 sets inlet_valve_cmd=1, undoing it', undo[0]['statement']['en'])
+        self.assertTrue(undo[0]['statement']['zh'])
+        self.assertEqual([o['says']['en'] for o in undo[0]['options']], ['R5.1: inlet_valve_cmd=0', 'R9.2: inlet_valve_cmd=1'])
 
 
 class ReadingTests(QueueCase):
@@ -236,7 +259,7 @@ class VersionTwoTests(QueueCase):
         """Questions come from the current version only: a run on version 1 raises none on version 2 (none counted as open); the listing says the check ran on
         version 1 and is to be run again. A run on version 2 raises its questions again."""
         self.prepare()
-        self.assertEqual((self.listed()['counts']['by_source']['case_check'], self.listed()['reruns']), (7, []))
+        self.assertEqual((self.listed()['counts']['by_source']['case_check'], self.listed()['reruns']), (9, []))   # 2 of them undo notes (VersionOneTests)
         self.version_two()
         listed = self.listed(headers=EN)
         self.assertEqual((by_source(listed, 'case_check'), listed['counts']['by_source']['case_check']), ([], 0))

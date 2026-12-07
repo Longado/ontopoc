@@ -263,6 +263,16 @@ class WalkTests(ChangeWalkCase):
         self.assertIn(SPEC_NAME, told['text'])
         self.assertIn(f'{len(CLAUSES)} rule items were sent back for another look, 3 of them with their clause changed', told['text'])
 
+    def test_the_notice_says_to_look_around_an_unchanged_clause_before_confirming_again(self):
+        """D24: an item whose clause text is unchanged goes back because the document changed around it; the notice says to look there first (#147)."""
+        self.start()
+        self.confirmed_items()
+        self.new_version(SPEC_V2)
+        for headers, said in ((EN, 'the document changed around it (check what changed around it before confirming again)'),
+                              ({'Accept-Language': 'zh'}, '文档在它周围变了，再次确认前先看它周围改了什么')):
+            told = next(n for n in self.ok(self.bob.get('/api/workspace/notices', headers=headers))['notices'] if (n.get('definition') or {}).get('kind') == 'document')
+            self.assertIn(said, told['text'])
+
     def test_a_document_with_one_version_has_nothing_to_walk(self):
         self.start()
         walk = self.walk()
