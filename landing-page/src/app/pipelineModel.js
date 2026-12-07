@@ -174,7 +174,7 @@ export function stepTitle(step, steps = []) {
   return n ? step.operators.map(operatorName).join(t("pipeline.m.sep.list")) : t("pipeline.m.title.no_ops");
 }
 
-export const OP_NAME = labels("op", ["filter", "fill_null", "text_clean", "cast", "calc", "aggregate", "dedupe", "label", "extract"]);
+export const OP_NAME = labels("op", ["filter", "fill_null", "text_clean", "cast", "calc", "aggregate", "dedupe", "label", "extract", "split_rows"]);
 export const operatorName = (op) => OP_NAME[op.op] ?? op.op;
 
 /** The conditions of a filter, flattened in the order the form shows them. */
@@ -233,6 +233,7 @@ export function stepIssues(step) {
     if (op.op === "extract") {
       return [...(op.column ? [] : [t("pipeline.m.issue.pick_col", { who })]), ...(op.separator ? [] : [t("pipeline.m.issue.separator", { who })]), ...(op.as ? [] : [t("pipeline.m.issue.calc_name", { who })])];
     }
+    if (op.op === "split_rows") return [...(op.column ? [] : [t("pipeline.m.issue.pick_col", { who })]), ...(op.separator ? [] : [t("pipeline.m.issue.separator", { who })])];
     return [];
   });
 }
@@ -319,6 +320,19 @@ const withSteps = (spec, added) => {
 export const addStep = (spec, step) => withSteps(spec, [step]);
 export const updateStep = (spec, id, patch) => ({ ...spec, steps: spec.steps.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
 
+/** What a step's form sets when the step it reads becomes `id` (`slot`: "left" or "right" of a join, "from" otherwise; a union adds `id` to its inputs). The step
+ * forms and the canvas both use it, so a link drawn on the canvas saves what the picker saves: a join side puts in the key suggested for the new pair (and the
+ * right side forgets the right columns kept), an output forgets the columns and key it kept. `nodes` (the dry run's) holds the columns. */
+export function readPatch(step, slot, id, nodes = {}) {
+  const cols = (x) => nodes[x]?.column_types;
+  const blank = { left: "", right: "" };
+  if (step.type === "join" && slot === "right") return { right: id, on: [suggestJoinKeys(cols(step.left), cols(id)).best ?? blank], right_columns: undefined };
+  if (step.type === "join") return { left: id, on: [suggestJoinKeys(cols(id), cols(step.right)).best ?? blank] };
+  if (step.type === "union") return { inputs: [...(step.inputs ?? []), id] };
+  if (step.type === "output") return { from: id, columns: undefined, key: undefined };
+  return { from: id };
+}
+
 /** Removes a step; refused (spec unchanged, `blocked` the ids that read it) while another step reads it. */
 export function removeStep(spec, id) {
   const owners = branchOwners(spec.steps);
@@ -354,6 +368,7 @@ export function newOperator(kind) {
     dedupe: { keys: [], keep: "first", order_by: "" },
     label: { column: "", from_meaning: true, unmapped: "null" },
     extract: { column: "", separator: "", part: 1, as: "" },
+    split_rows: { column: "", separator: "", trim: true, drop_empty: true },
   };
   return { op: kind, ...structuredClone(starts[kind]) };
 }
@@ -375,6 +390,10 @@ export function operatorTitle(op) {
   if (op.op === "dedupe") return op.keys?.length ? t("pipeline.m.op.dedupe_title", { keys: list(op.keys), which: op.keep === "last" ? t("pipeline.m.op.dedupe_last") : t("pipeline.m.op.dedupe_first"), order: op.order_by || unset }) : t("pipeline.m.op.dedupe_all");
   if (op.op === "label") return t("pipeline.m.op.label_title", { column: op.column || unset, meaning: op.from_meaning ? t("pipeline.m.op.label_meaning") : "" });
   if (op.op === "extract") return t(op.part === "last" ? "pipeline.m.op.extract_title_last" : "pipeline.m.op.extract_title", { column: op.column || unset, separator: op.separator ?? "", part: op.part, as: op.as || unset });
+  if (op.op === "split_rows") {
+    const what = [...(op.trim ? [t("pipeline.m.op.split_rows_trim")] : []), ...(op.drop_empty ? [t("pipeline.m.op.split_rows_drop")] : [])];
+    return t("pipeline.m.op.split_rows_title", { column: op.column || unset, separator: op.separator ?? "", how: what.length ? t("pipeline.m.op.split_rows_how", { what: what.join(t("pipeline.m.sep.comma")) }) : "" });
+  }
   return operatorName(op);
 }
 
@@ -388,9 +407,13 @@ export function extractProblems(op) {
   ];
 }
 
-/** Where a column a person sees came from, for the columns table: the stored column, the column a part was extracted from, or the statistic that made it. */
+/** What the service would refuse in a split into rows, said before it is sent: a separator longer than 10 characters (one not written yet is for stepIssues). */
+export const splitRowsProblems = (op) => ((op.separator ?? "").length > 10 ? [t("pipeline.m.extract.separator_length")] : []);
+
+/** Where a column a person sees came from, for the columns table: the stored column, the column a part was extracted from, the column split into rows, or the statistic that made it. */
 export function columnFrom(c) {
   if (c.origin != null) return c.origin;
+  if (c.split) return t("pipeline.m.from.split", { source: c.split.origin ?? c.split.column, separator: c.split.separator });
   if (c.extracted) {
     const { column, origin, separator, part } = c.extracted;
     return t(part === "last" ? "pipeline.m.from.extracted_last" : "pipeline.m.from.extracted", { source: origin ?? column, separator, part });
@@ -571,6 +594,7 @@ export const OPERATOR_PARAMS = {
   get dedupe() { return [t("pipeline.m.params.dedupe.0"), t("pipeline.m.params.dedupe.1"), t("pipeline.m.params.dedupe.2")]; },
   get label() { return [t("pipeline.m.params.label.0"), t("pipeline.m.params.label.1"), t("pipeline.m.params.label.2")]; },
   get extract() { return [t("pipeline.m.params.extract.0"), t("pipeline.m.params.extract.1"), t("pipeline.m.params.extract.2")]; },
+  get split_rows() { return [t("pipeline.m.params.split_rows.0"), t("pipeline.m.params.split_rows.1"), t("pipeline.m.params.split_rows.2")]; },
 };
 
 export const durationText = (ms) => (ms == null ? "" : ms < 1000 ? t("pipeline.m.dur.ms", { ms }) : t("pipeline.m.dur.s", { s: (ms / 1000).toFixed(1) }));
