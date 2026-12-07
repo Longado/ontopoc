@@ -6,6 +6,10 @@ names a value the case does not, 2 resting on a default), and 46 executed record
 it is synthetic, and says nothing about whether anyone's real case sets have these defects or whether anyone wants this check.
 
 - Every case gets a verdict with a reason per check; every expected cell is marked rule, evidence or default, and the number of defaults heads the result.
+- A case fails only on errors; notes are shown and never fail it (the precision fix, tests/test_check_precision.py: on an independent case set most flags
+  were false alarms). By design some planted defects are now notes: a step value no passed run gave (D04, D05) is coverage, the purpose check reads names
+  only (D11, D12), and an effect left out that another case of the set asserts (D09, D10: C07 and D04 assert R11.1's Fault, C03 asserts R2.1's run command)
+  is a single-purpose case, not a defect. Each is still found, at that severity, and D09 and D10 alone are errors.
 - A default is never reported as evidence ("seen in a passed run"): a failed record, a value seen without its time, or an expected value only ever given
   as a step, does not count.
 - What a run scores has denominators: defects by kind over the cases, omissions (required checks of the confirmed items no passing case covers) over the
@@ -35,6 +39,10 @@ RECORDS = [plain.read_record(r) for r in csv.DictReader(io.StringIO(RECORDS_TEXT
 CLEAN = [f'C{n:02d}' for n in range(1, 11)]
 PLANTED = {'wrong_version': ['D01', 'D02', 'D03'], 'value_never_seen': ['D04', 'D05'], 'negative_cannot_fail': ['D06', 'D07', 'D08'],
            'effect_not_asserted': ['D09', 'D10'], 'purpose_terms_differ': ['D11', 'D12'], 'rests_on_default': ['D13', 'D14']}
+# the severity each planted defect is found at in the whole set (the precision fix: see the module docstring)
+SEVERITY = {'wrong_version': 'error', 'value_never_seen': 'note', 'negative_cannot_fail': 'error', 'effect_not_asserted': 'note',
+            'purpose_terms_differ': 'note', 'rests_on_default': 'error'}
+FAILING = sorted(i for k, ids in PLANTED.items() if SEVERITY[k] == 'error' for i in ids)
 URL = '/api/workspace/case-check'
 NO_FORM = 'R12.2'
 
@@ -58,7 +66,13 @@ def verdict(result: dict, case_id: str) -> dict:
 
 
 def kinds(v: dict) -> list[str]:
-    return [case_check.KINDS[c['check']] for c in v['checks'] if not c['ok']]
+    """The kinds of the errors in a verdict: what fails it."""
+    return [case_check.KINDS[c['check']] for c in v['checks'] if case_check.severity(c) == 'error']
+
+
+def notes(v: dict) -> list[str]:
+    """The kinds of the notes in a verdict: shown, never failing it."""
+    return [case_check.KINDS[c['check']] for c in v['checks'] if case_check.severity(c) == 'note']
 
 
 class GrammarTests(unittest.TestCase):
@@ -99,16 +113,22 @@ class JudgeTests(unittest.TestCase):
             v = verdict(self.result, case_id)
             self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
             self.assertEqual(v['level'], 'confirmed')
-        self.assertEqual((self.result['passes'], self.result['fails'], self.result['cases']), (10, 14, 24))
+        # 14 planted defects: the 8 at error level fail their case, the 6 now notes by design (D04, D05, D09, D10, D11, D12) pass with their note
+        self.assertEqual((self.result['passes'], self.result['fails'], self.result['cases']), (16, 8, 24))
+        self.assertEqual([v['id'] for v in self.result['verdicts'] if v['verdict'] == 'fails'], FAILING)
 
     def planted(self, kind: str):
+        level = SEVERITY[kind]
         for case_id in PLANTED[kind]:
             v = verdict(self.result, case_id)
-            self.assertEqual((v['verdict'], kinds(v)), ('fails', [kind]), case_id)   # found, and as that kind alone
+            found = (kinds(v), notes(v)) if level == 'error' else (notes(v), kinds(v))
+            self.assertEqual(found, ([kind], []), case_id)   # found, at its severity, and as that kind alone
+            self.assertEqual(v['verdict'], 'fails' if level == 'error' else 'passes', case_id)
             with speaking('en'):
-                said = case_check.says(next(c for c in v['checks'] if not c['ok']))
+                said = case_check.says(next(c for c in v['checks'] if case_check.severity(c) == level))
             self.assertTrue(said)
-        self.assertEqual(self.result['defects']['by_kind'][kind], len(PLANTED[kind]))
+        self.assertEqual(self.result['errors' if level == 'error' else 'notes']['by_kind'][kind], len(PLANTED[kind]))
+        self.assertEqual(self.result['notes' if level == 'error' else 'errors']['by_kind'][kind], 0)
 
     def test_a_case_written_for_another_version_is_found(self):
         self.planted('wrong_version')
@@ -116,9 +136,10 @@ class JudgeTests(unittest.TestCase):
             self.assertEqual(case_check.says(verdict(self.result, 'D01')['checks'][0]), 'Written for version 2; the rule items stand on version 1')
 
     def test_a_value_no_passed_record_saw_is_found(self):
+        """A note now (precision fix): a step value no passed run gave is coverage, a boundary is new by design (adjudicated TC-009, 028, 034, 091, 097)."""
         self.planted('value_never_seen')   # D04: line_pressure=9.5 was seen only in a failed run, which does not count
         check = next(c for c in verdict(self.result, 'D04')['checks'] if c['check'] == 'values_seen')
-        self.assertEqual(check['facts']['steps'], ['line_pressure=9.5'])
+        self.assertEqual((check['facts']['steps'], check['severity']), (['line_pressure=9.5'], 'note'))
 
     def test_a_negative_that_cannot_fail_is_found(self):
         self.planted('negative_cannot_fail')
@@ -127,14 +148,23 @@ class JudgeTests(unittest.TestCase):
             self.assertTrue(check['ok'], case_id)
 
     def test_an_effect_of_another_requirement_left_unasserted_is_found(self):
+        """In the set, a note naming the cases that assert it (precision fix: a case may test one thing when others cover the rest, adjudicated TC-026,
+        TC-050); alone, with no case asserting it, an error."""
         self.planted('effect_not_asserted')
-        missing = next(c for c in verdict(self.result, 'D09')['checks'] if c['check'] == 'effects_asserted')['facts']['missing']
-        self.assertEqual(missing, [{'item': 'R11.1', 'cited': False, 'value': 'pump_state=Fault'}])   # a leak also enters Fault (R11.1)
+        facts = next(c for c in verdict(self.result, 'D09')['checks'] if c['check'] == 'effects_asserted')['facts']
+        self.assertEqual(facts, {'missing': [], 'elsewhere': [{'items': ['R11.1'], 'cited': False, 'value': 'pump_state=Fault', 'by': ['C07', 'D02', 'D04'], 'more': 0}]})
+        for case_id, item, value in (('D09', 'R11.1', 'pump_state=Fault'), ('D10', 'R2.1', 'pump_run_cmd=0')):   # a leak also enters Fault (R11.1)
+            alone = verdict(judged(cases=[c for c in CASES if c['id'] == case_id]), case_id)
+            self.assertEqual((alone['verdict'], kinds(alone)), ('fails', ['effect_not_asserted']), case_id)
+            missing = next(c for c in alone['checks'] if c['check'] == 'effects_asserted')['facts']['missing']
+            self.assertEqual(missing, [{'items': [item], 'cited': False, 'value': value}])
 
     def test_a_purpose_that_names_other_terms_or_values_is_found(self):
         self.planted('purpose_terms_differ')
         check = next(c for c in verdict(self.result, 'D11')['checks'] if c['check'] == 'purpose_terms')
-        self.assertEqual(check['facts']['apart'], ['pump_state=Fault'])
+        self.assertEqual(check['facts']['apart'], [{'named': 'pump_state=Fault', 'case': ['pump_state=Flushing', 'pump_state=Standby']}])
+        with speaking('en'):   # a note now (precision fix, D25: names only): it says what each names, never that one is wrong
+            self.assertIn('The purpose names pump_state=Fault; the case uses pump_state=Flushing, pump_state=Standby', case_check.says(check))
         names = case_check.purpose_names('From Standby, start_cmd going from 0 to 1 enters Priming', case_check._Terms(VOCABULARY, STATE_NAMES))
         self.assertEqual(names, [{'term': 'pump_state', 'value': '2'}, {'term': 'start_cmd', 'value': '1'}, {'term': 'pump_state', 'value': '1'}])
         with speaking('en'):   # D25: it compares the terms and values each names; it does not read the sentence (a "not" is not read), so it never says "agrees"
@@ -197,14 +227,18 @@ class JudgeTests(unittest.TestCase):
 
     def test_omissions_are_counted_so_a_small_set_cannot_look_good(self):
         omissions = self.result['omissions']
-        self.assertEqual((omissions['count'], omissions['of']), (55, 66))   # one positive per confirmed item in a form, one negative per condition with one
-        self.assertEqual(len(omissions['missing']), 55)
+        # one positive per confirmed item in a form, one negative per condition with one (R9.2, now an event with two conditions, adds one: 67). Covered by
+        # any case that exercises the check with a correct expectation, whatever notes or other errors it carries (precision fix): 38 left, not 55
+        self.assertEqual((omissions['count'], omissions['of']), (38, 67))
+        self.assertEqual(len(omissions['missing']), 38)
         one = judged(cases=[c for c in CASES if c['id'] == 'C01'])
-        self.assertEqual((one['passes'], one['defects']['count']), (1, 0))   # no defect in a set of one ...
-        self.assertEqual((one['omissions']['count'], one['omissions']['of']), (65, 66))   # ... and every required check but one missing
+        self.assertEqual((one['passes'], one['errors']['count']), (1, 0))   # no error in a set of one ...
+        self.assertEqual((one['omissions']['count'], one['omissions']['of']), (64, 67))   # ... and nearly every required check missing: C01 covers
+        self.assertEqual(sorted({(m['clause'], m['check']) for m in judged(cases=[])['omissions']['missing']} - {(m['clause'], m['check']) for m in one['omissions']['missing']}),
+                         [('R1.1', 'positive'), ('R5.1', 'when.0'), ('R6.1', 'when.0')])   # R1.1's positive; no leak, no run command edge, and the valve it asserts stays 1
         self.assertNotIn(IDS[NO_FORM], {m['item'] for m in omissions['missing']})   # a sentence that fits no form implies no check
         fewer = judged(drafted=('R1.1',))   # only confirmed items imply required checks
-        self.assertEqual(fewer['omissions']['of'], 66 - 3)
+        self.assertEqual(fewer['omissions']['of'], 67 - 3)
 
     def test_values_without_justified_support_are_counted(self):
         self.assertEqual(self.result['unsupported'], {'count': 4, 'of': 88})   # two step values never seen, two defaults
@@ -215,6 +249,19 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(verdict(result, 'D10')['level'], 'drafted')   # R2.1 holds there too (and its result is the one left out)
         self.assertEqual(verdict(result, 'C05')['level'], 'confirmed')
         self.assertEqual(result['level'], 'drafted')
+
+    def test_a_run_kept_before_severities_still_reads(self):
+        """A check stored before errors and notes were told apart has only ok: a failed one reads as an error, and its old facts still say a sentence."""
+        old = [{'check': 'effects_asserted', 'ok': False, 'facts': {'missing': [{'item': 'R11.1', 'cited': False, 'value': 'pump_state=Fault'}]}},
+               {'check': 'purpose_terms', 'ok': False, 'facts': {'apart': ['pump_state=Fault'], 'nothing_named': False}},
+               {'check': 'requirements', 'ok': False, 'facts': {'unknown': [], 'no_form': [], 'undecided': ['R1.1'], 'none': False}},
+               {'check': 'version', 'ok': True, 'facts': {'case': '1', 'document': 1}}]
+        self.assertEqual([case_check.severity(c) for c in old], ['error', 'error', 'error', None])
+        with speaking('en'):
+            said = [case_check.says(c) for c in old]
+        self.assertIn('R11.1 (another requirement) gives pump_state=Fault', said[0])
+        self.assertIn('The purpose names pump_state=Fault, which neither', said[1])
+        self.assertIn('The steps leave unsaid whether R1.1 holds', said[2])
 
     def test_the_modules_ask_no_model(self):
         for module in (case_check, plain):
@@ -268,13 +315,16 @@ class CaseCheckServiceTests(DosingCase):
         self.prepare()
         made = self.run_check()['run']
         self.assertEqual(list(made)[0], 'defaults')
-        self.assertEqual((made['defaults'], made['passes'], made['fails'], made['needs_look']), ({'count': 2, 'of': 41}, 10, 14, 0))
-        self.assertEqual(made['defects']['by_kind'], {k: len(PLANTED.get(k, [])) for k in case_check.KINDS.values()})
-        self.assertEqual((made['omissions']['count'], made['omissions']['of']), (55, 66))
+        self.assertEqual((made['defaults'], made['passes'], made['fails'], made['needs_look']), ({'count': 2, 'of': 41}, 16, 8, 0))
+        for level, name in (('error', 'errors'), ('note', 'notes')):
+            self.assertEqual(made[name]['by_kind'], {k: len(PLANTED.get(k, [])) if SEVERITY.get(k) == level else 0 for k in case_check.KINDS.values()})
+        self.assertEqual((made['errors']['count'], made['errors']['cases'], made['notes']['count'], made['notes']['cases']), (8, 8, 6, 6))
+        self.assertEqual((made['omissions']['count'], made['omissions']['of']), (38, 67))
         self.assertEqual(made, self.latest()['run'])   # what was kept is what a read gets
         for v in made['verdicts']:
             self.assertEqual(v['level'], 'confirmed')
             self.assertTrue(all(c['says'] for c in v['checks']))
+            self.assertTrue(all(c['severity'] in (None, *case_check.SEVERITIES) for c in v['checks']))
         self.assertEqual(self.model.calls, 0)
 
     def test_who_may_see_it(self):
@@ -308,7 +358,7 @@ class CaseCheckServiceTests(DosingCase):
         run = self.latest(headers={'Accept-Language': 'en'})['run']
         self.assertEqual(run['needs_look'], 24)   # every confirmed item citing the document went back
         self.assertIn('R1.1 was sent back for another look', verdict(run, 'C01')['why'])
-        self.assertEqual(run['defects']['count'], 0)   # a verdict that needs another look is not counted as a defect now
+        self.assertEqual((run['errors']['count'], run['notes']['count']), (0, 0))   # a verdict that needs another look is counted in neither now
 
     def test_a_new_item_that_holds_sends_every_verdict_back(self):
         """Review probe: a new confirmed item that holds in C03 left it passing; a rerun would fail it (its effect is not asserted)."""
@@ -357,7 +407,7 @@ class CaseCheckServiceTests(DosingCase):
         self.prepare(confirm=False)   # proposed, each use check passed, none confirmed
         run = self.run_check()['run']
         self.assertEqual({v['level'] for v in run['verdicts']}, {'validated_by_use'})
-        self.assertEqual((run['passes'], run['fails']), (10, 14))   # the verdicts come out, labelled with their level (D22.4)
+        self.assertEqual((run['passes'], run['fails']), (16, 8))   # the verdicts come out, labelled with their level (D22.4)
 
     def test_case_ids_are_read_as_object_keys_are(self):
         self.prepare()
