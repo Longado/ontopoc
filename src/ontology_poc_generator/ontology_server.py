@@ -101,7 +101,7 @@ from ontology_poc_generator.object_relations import (
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
-from ontology_poc_generator import ask_budget, lang, needed_questions, use_layer, workspace_questions
+from ontology_poc_generator import ask_budget, board_drafter, lang, needed_questions, use_layer, workspace_questions
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.type_access import AccessRefused, access_table, dataset_hidden, hidden_columns, set_access, set_column_access, set_values_hidden
 
@@ -1986,6 +1986,34 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def board_draft_post(self):
+            """POST /api/workspace/dashboards/draft {sentence}: a board drafted by the model and checked by code, nothing saved (board_drafter). The model is asked
+            without the lock: the draft only reads."""
+            try:
+                payload = self.read_json(USE_BODY)
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if payload is None:
+                return
+            if gateway is None:
+                self.reply(503, {'error': no_key()})
+                return
+            try:
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    ask_budget.take(conn, self.user)   # one draft is one ask of the person's hourly allowance, however many calls it makes
+                    body = board_drafter.draft(conn, gateway, self.user, payload)
+                finally:
+                    conn.close()
+            except ask_budget.AskBudgetSpent as exc:
+                self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                return
+            except board_drafter.BoardDraftRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def needed_route(self, method: str):
             """GET /api/workspace/needed: the team's questions we need, their expectations and the last run's results. POST /needed {question, expect?, note?},
             /needed/update, /needed/delete, /needed/confirm {id, version}, /needed/run {repeats?} (see needed_questions.py). A run is answered as it starts and asks
@@ -2459,6 +2487,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def post_route(self):
             if not gate.admit(self, 'POST') or gate.handle(self, 'POST'):
+                return
+            if self.path == '/api/workspace/dashboards/draft':   # under the use layer's prefix, but it asks the model
+                self.board_draft_post()
                 return
             if use_layer.owns(self.path):
                 self.use_route('POST')

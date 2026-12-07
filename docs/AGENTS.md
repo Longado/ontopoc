@@ -202,6 +202,23 @@ The scorer `scripts/score_rule_drafter.py` runs it on the invented dosing-pump c
 
 The scorer `scripts/score_case_drafter.py` runs it on the invented dosing-pump fixture and reports the required checks covered of 66, the case check's errors and notes, citation failures and the default count, beside the same numbers for the three independent case sets in `tests/fixtures/dosing/independent/` held by the same check; the raw replies, with why the model stopped and the token usage, go to `replies.jsonl` in `--out` (no key). Tests use written and recorded replies; with a model key in the environment it runs the real model, `--model` names another on the same endpoint, and `--reasoning off|low|cap:N` sets the thinking of every call in the run.
 
+### 看板起草员（`board_drafter`）
+
+2026-12-07 加（A12）：在“看板”页的“描述一个看板”里写一句话，它起草一个看板，代码核每一条查询，人点“应用”才保存。按“什么时候再加一个”的四条过的：一次有边界的判断、由代码核；卡点是建设者要一个组件一个组件地手填看板；这个动作最多三次模型调用；登记在 `AGENTS` 里。
+
+| | |
+|---|---|
+| 判断什么 | 这句话要的看板由哪几个组件组成：每个组件是看板已有的一种图（单个数字、柱状图、饼图、统计表）、一条本体查询（OntoPoc Query）和一句说明 |
+| 什么时候叫它 | 只在建设者点“起草”时（`POST /api/workspace/dashboards/draft {sentence}`）。只有本人登录页面能做，令牌不能（不论范围）；浏览者不能 |
+| 给它看什么 | 和出题员一样：这个人能看到的已确认对象类型、属性和类型、已确认的代码含义和视图、已确认的派生属性和关系、取值不多的列的取值。**不给看**：任何一行数据；标了不发送的列不带取值和含义；对这个人隐藏的列不在里面 |
+| 它交出什么 | 看板标题和最多 8 个组件，每个组件：图的种类、一条本体查询、可选的视图名、一句说明 |
+| 代码怎么核它 | 每条查询用 `compile_query` 对着这个人能看到的东西编译（另加他能看到、还没确认的派生属性和视图）；缺类型、属性或关系的剔除，并按编译器的原话列出原因；图的种类要和查询的形状对得上；能用浏览器（explorer）画的变成图组件，画不了的（沿关系计数、占比、按月、代码列上的条件）变成本体查询卡片；再按看板的算法算一遍，算不出来的剔除并写明原因。用到没确认的定义的组件保留，灰色显示，写“等确认（谁能确认）”，和已有看板的规则一样（本体查询卡片不能灰着存，这种剔除并说明）。每个组件带口径行：用了哪些定义、谁确认的、哪一版数据 |
+| 错了怎样 | 不能用的组件连同原因发回去让它改，只发这些；一次都没改好就停，最多三次调用。回复不是 JSON、字段类型不对、有单独的代理码位（lone surrogate）：拒收并写明原因，不崩 |
+| 不许做 | 写目录里没有的名字；参数、SELECT GRAPH、SELECT LIST/ONE、today；**保存任何东西**：起草的结果只是预览（`dashboards.preview`），人点“应用”才走普通的保存看板（`POST /api/workspace/dashboards`），记在他名下 |
+| 提示词 | `board_drafter.v1` |
+
+打分：`scripts/score_board_drafter.py` 用真实模型跑 `tests/fixtures/planted/board-requests-v1.json` 里 8 句虚构的请求，每句和人写的期望组件按算出的数比对（对上、多出、缺少），并列出被剔除的查询。
+
 ## 调用记录
 
 服务把每次模型调用追加一行到 `output/ontology-runs/model_calls.jsonl`：什么时候、哪个 Agent、提示词版本、哪个模型、用了多少毫秒、成功还是失败、失败原因前 200 字；调用自己设了回复长度或思考上限的，记下发出去的设置（`settings`）；模型说了的话，再记它停下的原因（`finish_reason`，比如 `length` 是到了长度上限）和 token 用量。只记这些，不记提示词和回答的全文（全文里有数据）；评分脚本把失败调用的原始回复（最多 2 万字）存进它自己的输出目录，不进这里。
