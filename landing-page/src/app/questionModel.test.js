@@ -83,3 +83,13 @@ test("every reason the reach gives is said in words, an unread clause among them
   }
   setLocale("en");
 });
+
+test("a sentence that fits no form has its own source word in both languages", async () => {
+  const { sourceWord } = await import("./questionModel.js");
+  const { setLocale } = await import("./i18n/index.js");
+  for (const lang of ["en", "zh"]) {
+    setLocale(lang);
+    assert.notEqual(sourceWord("no_form"), "questions.source.no_form");
+  }
+  setLocale("en");
+});

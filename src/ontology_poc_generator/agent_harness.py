@@ -30,6 +30,7 @@ AGENTS = {
     'condition_parser': '条件解析员',
     'pipeline_planner': '管道编排员',
     'pipeline_explainer': '管道说明员',
+    'rule_drafter': '规则起草员',
 }
 
 
@@ -39,6 +40,10 @@ class Judgement:
     model: str | None
     failure: str | None    # None, 'request' or 'not_json'
     message: str = ''
+    content: str | None = None         # the reply's text when it was not JSON (a reply cut off mid-way can still be read up to the cut)
+    finish_reason: str | None = None   # why the provider stopped ("length": at the output limit), when the gateway said
+    usage: dict | None = None          # the provider's token counts, when the gateway said
+    settings: dict | None = None       # the call's own max_tokens and reasoning: as the gateway says it sent them, else as asked
 
     @property
     def account_empty(self) -> bool:
@@ -46,28 +51,85 @@ class Judgement:
         return self.failure == 'request' and 'HTTP Error 402' in self.message
 
 
-def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None) -> Judgement:
-    """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's."""
+def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None,
+              max_tokens: int | None = None, reasoning: dict | None = None) -> Judgement:
+    """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's; `max_tokens`: this call's own
+    limit on the reply's length, thinking included; `reasoning`: a cap on the thinking (the gateway sends it where it knows how). Each passed only when
+    given; the log line and the judgement keep the settings the call went out with."""
     label = AGENTS[agent]   # a call under a name nobody defined does not go out
     started = time.monotonic()
+    asked = {k: v for k, v in (('max_tokens', max_tokens), ('reasoning', reasoning)) if v}
+    limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **asked}
     try:
-        completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False),
-                                           **({'timeout_seconds': timeout_seconds} if timeout_seconds else {}))
+        completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
     except RecognitionError as exc:
-        judgement = Judgement(None, None, 'request', str(exc))
+        judgement = Judgement(None, None, 'request', str(exc), finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None),
+                              settings=_settings(getattr(exc, 'sent', None), asked))
     else:
+        said = {'finish_reason': getattr(completion, 'finish_reason', None), 'usage': getattr(completion, 'usage', None),
+                'settings': _settings(getattr(completion, 'sent', None), asked)}
         try:
-            judgement = Judgement(json.loads(completion.content), completion.model, None)
-        except ValueError:
-            judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON')
+            reply = json.loads(completion.content)
+            if _depth(reply) > MAX_JSON_DEPTH:
+                raise ValueError('model response nests too deep')
+            json.dumps(reply, ensure_ascii=False).encode('utf-8')   # a lone surrogate ("\\ud800") parses, but no answer that echoes it can be sent
+            judgement = Judgement(reply, completion.model, None, **said)
+        except (ValueError, UnicodeError, RecursionError):   # UnicodeEncodeError is a ValueError; RecursionError: nested past what the parser can walk
+            judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON', content=completion.content, **said)
         if model_text.ENABLED:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
             model_text.note(judgement.reply, system_prompt, request)
     log = getattr(gateway, 'log_call', None)
     if log:
         log({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label,
              'prompt_version': prompt_version, 'model': judgement.model, 'ms': int((time.monotonic() - started) * 1000),
-             'outcome': judgement.failure or 'ok', 'error': judgement.message[:200]})
-    return judgement
+             'outcome': judgement.failure or 'ok', 'error': judgement.message[:200],
+             **{k: v for k, v in (('settings', judgement.settings), ('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}})
+    return judgement   # the log line never holds the body itself
+
+
+MAX_JSON_DEPTH = 64   # a reply nested deeper is read as not JSON: no agent's answer needs more, and every later walk of it (the checks, the D-1 marks) recurses
+
+
+def _depth(value) -> int:
+    """How deep a parsed reply nests (a scalar 0, [] or {} 1), walked without recursion; stops counting once past MAX_JSON_DEPTH."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else None
+        if children is None:
+            continue
+        deepest = max(deepest, depth)
+        if deepest > MAX_JSON_DEPTH:
+            return deepest
+        stack.extend((child, depth + 1) for child in children)
+    return deepest
+
+
+def text_depth(text: str | None) -> int:
+    """How deep the brackets of a reply's text nest, strings skipped, read without parsing: a reply cut off mid-way has no parse to measure."""
+    deepest = depth = 0
+    quoted = escaped = False
+    for ch in text or '':
+        if quoted:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+        elif ch in '[{':
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch in ']}':
+            depth -= 1
+    return deepest
+
+
+def _settings(sent: dict | None, asked: dict) -> dict | None:
+    """What a call went out with: what the gateway says it sent, else what was asked of it; None when neither."""
+    return (sent if sent is not None else asked) or None
 
 
 class LoggedGateway:
@@ -79,6 +141,10 @@ class LoggedGateway:
     @property
     def model(self) -> str | None:
         return getattr(self._gateway, 'model', None)
+
+    @property
+    def provider(self) -> str | None:
+        return getattr(self._gateway, 'provider', None)
 
     def complete_json(self, *, system_prompt: str, user_prompt: str, **limits):
         return self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
