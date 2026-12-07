@@ -363,6 +363,29 @@ class UpstreamTests(unittest.TestCase):
         self.assertEqual(len(upstream_problems(checks, conditions, {}, {'订单': spelled})), 1)
         self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.状态码', 'equals': '已交付'}]}, meanings), {'订单': [('状态码', {'1.0'}, True)]})
 
+    def test_a_warning_reads_a_key_and_a_types_own_codes_as_the_answer_does(self):
+        """Review of item 6: the answer reads an identity field as the graph matched the key (key_matcher: the workspace keeps case, 7.0 is 7) and a code
+        by the meanings its type confirmed (meanings_by_type). The warning folded both: 订单号 = d2 found no order, yet the warning named the repeated
+        D2 rows; a code this type confirmed as exact was folded because the document's meanings were not."""
+        from ontology_poc_generator.ontology_questions import answer_query
+        from tests.test_code_meanings import ORDERS
+        rows = [{'订单号': 'D1', '状态码': 'b', '金额': '10'}, {'订单号': 'D2', '状态码': 'b', '金额': '5'}, {'订单号': 'D2', '状态码': 'c', '金额': '7'},
+                {'订单号': '', '状态码': 'A', '金额': '5'}]
+        bundle = {'sources': {'订单': {'records': rows, 'requests': []}}, 'meanings': {'订单.状态码': {'labels': {'a': '已取消'}}},
+                  'meanings_by_type': {'order': {'订单.状态码': {'labels': {'a': '已取消'}, 'exact_codes': True}}}, 'exact_keys': True}
+        checks = {'tables': [{'dataset': '订单', 'status': 'ok'}],
+                  'keys': [{'object_type': 'order', 'dataset': '订单', 'check_type': 'key_unique', 'status': 'failed', 'violations': 2, 'null_key_rows': 1,
+                            'key_columns': ['订单号']}]}
+        for where in ({'field': '订单.订单号', 'equals': 'd2'}, {'field': '订单.状态码', 'equals': 'a'}):
+            query = {'start': 'order', 'where': [where]}
+            self.assertEqual(answer_query(ORDERS, bundle, query, 'q')['status'], 'no_data', where)
+            conditions = filter_conditions(ORDERS, query, bundle['meanings'], bundle)
+            self.assertEqual(upstream_problems(checks, conditions, {}, {'订单': rows}), [], where)   # was: the repeated D2 rows, the empty-key A row
+        self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.订单号', 'equals': '7.0'}]}, {}, bundle),
+                         {'订单': [('订单号', {'7'}, 'key')]})   # the answer finds order 7 by 7.0
+        self.assertEqual(filter_conditions(ORDERS, {'start': 'order', 'where': [{'field': '订单.订单号', 'equals': 'd2'}]}, {}, {}),
+                         {'订单': [('订单号', {'D2'}, 'value')]})   # a run's draft folds its keys, as its answers do
+
     def test_the_filters_become_the_values_each_table_column_accepts(self):
         # each with whether its values are exact code spellings: a run's draft folds them (normalize_value), as its answers do
         self.assertEqual(filter_conditions(PLANTED_DRAFT, {'start': 'customer', 'where': [{'field': '客户.城市', 'equals': 'x'}]}, None), {'客户': [('城市', {'X'}, False)]})

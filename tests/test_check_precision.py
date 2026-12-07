@@ -307,6 +307,24 @@ class ContextTests(unittest.TestCase):
                          ('note', [{'cell': 'inlet_valve_cmd=1', 'why': 'unset', 'by': []}]))
         self.assertEqual([k for k in kinds(other) if k in ('rests_on_default', 'value_never_seen')], [])   # (it fails only on what R2.3 and R2.1 give, left out)
 
+    def test_a_value_a_passed_run_of_the_same_context_observed_otherwise_is_an_error(self):
+        """Review blocker on the case's reading: a passed run with the case's own steps (trigger and cited conditions) that observed another value goes
+        against it. The valve was 1 in each of these runs; a case expecting 0 there is an error naming the run, never a note (recall)."""
+        for requirements, steps, expected, by in (('R8.2', 'pump_state=Fault; leak_alarm=0; fault_reset=0->1', 'pump_state=Standby', 'T25'),
+                                                  ('R6.2', 'pump_state=Flushing; pump_run_cmd=0 for 30 s', 'pump_state=Standby', 'T21'),
+                                                  ('R1.1', 'pump_state=Standby; start_cmd=0->1', 'pump_state=Priming', 'T01'),
+                                                  ('R2.2', 'pump_state=Dosing; dose_mode=3', 'pump_run_cmd=1', 'T09'),
+                                                  ('R7.2', 'pump_state=Fault; dose_mode=2', 'pump_run_cmd=0', 'T23')):
+            v = verdict(judged(case('P', requirements, steps, f'{expected}; inlet_valve_cmd=0')), 'P')
+            seen = check_of(v, 'values_seen')
+            self.assertEqual((v['verdict'], seen['severity']), ('fails', 'error'), steps)
+            self.assertIn({'value': 'inlet_valve_cmd=0', 'observed': 'inlet_valve_cmd=1', 'runs': [by]}, seen['facts']['against'], steps)
+            self.assertEqual([r['value'] for r in seen['facts']['expected_read']], [], steps)
+            with speaking('en'):
+                self.assertIn(f'a passed run with these steps observed inlet_valve_cmd=1 ({by})', case_check.says(seen), steps)
+            with speaking('zh'):
+                self.assertIn(by, case_check.says(seen), steps)
+
     def test_a_reaction_time_needs_a_run_with_the_cases_trigger(self):
         """T29 saw the run command at 0 within 150 ms of a stop: that time says nothing about a dose mode (no edge) or a leak (another edge)."""
         for requirements, steps in (('R2.1', 'dose_mode=5'), ('R5.1', 'leak_sensor=0->1')):
