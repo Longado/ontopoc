@@ -286,3 +286,59 @@ class OneKeyUnchangedTests(ManyCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewFollowUpTests(ManyCase):
+    """The review of 8d979427: a link table cannot be deleted from under its relation; what a many-to-many relation relates changing sends it back even when the
+    match counts do not move (D24: sending back too often is safe, too rarely is not); a shared key with too many pairs is refused in words."""
+
+    def test_a_link_dataset_a_relation_reads_cannot_be_deleted_and_the_refusal_names_the_relation(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.tagged(base)
+            self.confirm(team, 'article_tag')
+            status, body = team['ann'].post('/api/workspace/datasets/delete', {'name': 'article_tags'})
+            self.assertEqual(status, 409, body)
+            self.assertIn('Article has tag', str(body))
+            self.assertEqual(self.detail(team['bob'], 'article_tag')['state'], 'confirmed')
+            asked = team['ann'].post('/api/workspace/query', {'text': 'SELECT g.label, count(a) FROM (a:article)-[:article_tag]->(g:tag) GROUP BY g.label'})[1]
+            self.assertEqual(asked['status'], 'answered', asked)
+
+    def test_link_rows_swapped_to_other_pairs_with_the_same_counts_send_the_relation_back(self):
+        swapped = [r if (r['article'], r['tag']) != ('A1', 'T2') else {'article': 'A2', 'tag': 'T2'} for r in LINKS]   # A1-T2 becomes A2-T2: every count is the same
+        with self.service(gateway=None) as (base, out):
+            team = self.tagged(base)
+            self.confirm(team, 'article_tag')
+            before = self.detail(team['bob'], 'article_tag')['check']['numbers']
+            status, body = team['ann'].post('/api/workspace/datasets/upload', {'files': [table('article_tags', swapped, target='article_tags', mode='overwrite')]})
+            self.assertEqual(status, 200, body)
+            after = self.detail(team['bob'], 'article_tag')
+            self.assertEqual(after['check']['numbers'], before)
+            self.assertEqual(after['state'], 'needs_look', after)
+            self.assertIn('article_tags', after['reason'])
+
+    def test_a_shared_key_whose_pairs_grow_while_both_sides_stay_connected_is_sent_back(self):
+        answers = [{'aid': 'a1', 'variable': 'Q1', 'value': '1', 'score': '1'}]
+        labels = [{'lid': 'l1', 'variable': 'Q1', 'value': '1', 'label': 'one'}]
+        with self.service(gateway=None) as (base, out):
+            team = self.team(base, [table('answers', answers), table('labels', labels)], [ANSWER, LABEL])
+            self.propose(team, LABELLED)
+            self.confirm(team, 'answer_label')
+            grown = [{**answers[0], 'aid': f'a{i}'} for i in range(1, 5)]   # four answers on the one key: 1 pair becomes 4, every row still matched
+            status, body = team['ann'].post('/api/workspace/datasets/upload', {'files': [table('answers', grown, target='answers', mode='overwrite')]})
+            self.assertEqual(status, 200, body)
+            after = self.detail(team['bob'], 'answer_label')
+            self.assertEqual((after['check']['numbers']['pairs'], after['check']['numbers']['unmatched']), (4, 0))
+            self.assertEqual(after['state'], 'needs_look', after)
+
+    def test_a_shared_key_with_more_pairs_than_a_question_may_read_is_refused_in_words(self):
+        from unittest import mock
+        from ontology_poc_generator import workspace_questions
+        with self.service(gateway=None) as (base, out):
+            team = self.team(base, [table('answers', ANSWERS), table('labels', LABELS)], [ANSWER, LABEL])
+            self.propose(team, LABELLED)
+            self.confirm(team, 'answer_label')
+            with mock.patch.object(workspace_questions, 'MAX_SHARED_PAIRS', 3):   # the fixture makes 6 pairs
+                status, body = team['ann'].post('/api/workspace/query', {'text': 'SELECT l.label, count(a) FROM (a:answer)-[:answer_label]->(l:label) GROUP BY l.label'})
+            self.assertEqual((status, body['status']), (200, 'refused'), body)
+            self.assertIn('Answer reads as label', body['reason'])
+            self.assertIn('3', body['reason'])
