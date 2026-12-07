@@ -231,6 +231,83 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(report['model'], 'recorded')
 
 
+# --- replies cut off at the output limit (the second real-model run: two calls of ten clauses came back as "invalid model response") ---------------------
+
+CUT = json.loads((FIXTURE / 'drafter-reply-cut.json').read_text(encoding='utf-8'))['body']   # recorded: cut in the middle of the third item
+CUT_EMPTY = {'model': 'invented/cut-model-1', 'choices': [{'finish_reason': 'length', 'message': {'role': 'assistant', 'content': None}}],
+             'usage': {'prompt_tokens': 4120, 'completion_tokens': 8192, 'total_tokens': 12312}}
+KEY = 'sk-or-not-a-real-key'
+
+
+def provider(*bodies) -> tuple:
+    """An OpenAI-compatible gateway whose endpoint answers these bodies in turn; the requests it was sent, as sent."""
+    from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
+    from tests.test_model_gateway import FakeResponse
+    sent = []
+
+    def opener(request, timeout):
+        sent.append(json.loads(request.data.decode('utf-8')))
+        return FakeResponse(bodies[len(sent) - 1])
+
+    return OpenAICompatibleGateway(api_base='https://models.example/v1', api_key=KEY, model='invented/cut-model-1', opener=opener, temperature=0), sent
+
+
+class CutReplyTests(Case):
+    def begin_provider(self, *bodies) -> list:
+        gateway, sent = provider(*bodies)
+        with mock.patch('tests.test_rule_items.NoModel', lambda: gateway):
+            DosingCase.start(self)
+        return sent
+
+    def test_a_reply_cut_at_the_output_limit_keeps_the_items_before_the_cut_and_lists_the_rest_as_not_returned(self):
+        self.begin_provider(CUT)
+        body = self.draft(['R1.1', 'R1.2', 'R1.3'], headers=EN)
+        self.assertEqual([d['clause'] for d in body['drafted']], ['R1.1', 'R1.2'])
+        self.assertEqual((body['not_returned'], body['empty'], body['failed']), (['R1.3'], [], []))
+        self.assertEqual(sorted(i['clause'] for i in self.listed()), ['R1.1', 'R1.2'])
+
+    def test_every_call_sets_an_output_limit_the_model_allows(self):
+        from ontology_poc_generator import rule_drafter
+        sent = self.begin_provider(CUT)
+        self.draft(['R1.1', 'R1.2', 'R1.3'])
+        self.assertEqual(sent[0]['max_tokens'], rule_drafter.MAX_OUTPUT_TOKENS)
+        self.assertTrue(0 < rule_drafter.MAX_OUTPUT_TOKENS <= 8192)   # within the output limit of the DeepSeek chat models the service is set up for
+
+    def test_an_empty_reply_cut_at_the_limit_drafts_nothing_and_says_why(self):
+        self.begin_provider(CUT_EMPTY)
+        said = self.draft(['R1.1', 'R1.2'], status=502, headers=EN)
+        self.assertIn('finish_reason: length', said['error'])
+        self.assertEqual(self.listed(), [])
+
+    def test_the_clauses_are_spread_evenly_over_the_calls(self):
+        from ontology_poc_generator import rule_drafter
+        model = self.begin({c: [as_drafted(c)] for c in ('R1.1', 'R1.2')})
+        with mock.patch.object(rule_drafter, 'CLAUSES_PER_CALL', 4):
+            self.draft(['R1.1', 'R1.2', 'R1.3', 'R2.1', 'R2.2'])
+        self.assertEqual([len(r['clauses']) for r in model.requests], [3, 2])   # not 4 and 1: the largest reply is as small as the calls allow
+
+
+class ScorerRawFailureTests(unittest.TestCase):
+    def test_a_failed_call_keeps_the_raw_body_its_finish_reason_and_usage_without_the_key(self):
+        from ontology_poc_generator.recognition import RecognitionError
+        module = scorer()
+        leaky = {**CUT_EMPTY, 'echo': f'Bearer {KEY}'}   # a provider that echoed the key back: it is still not saved
+        gateway, _ = provider(leaky, CUT)
+        kept = module.Kept(gateway)
+        prompt = json.dumps({'clauses': [{'id': 'R1.1', 'text': '...'}]})
+        with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': KEY}):
+            with self.assertRaises(RecognitionError):
+                kept.complete_json(system_prompt='s', user_prompt=prompt)
+            kept.complete_json(system_prompt='s', user_prompt=prompt)
+        failed, cut = kept.replies
+        self.assertIn('invalid model response', failed['error'])
+        self.assertEqual((failed['finish_reason'], failed['usage']), ('length', CUT_EMPTY['usage']))
+        self.assertEqual(json.loads(failed['raw'])['choices'], CUT_EMPTY['choices'])
+        self.assertLessEqual(len(failed['raw']), 20000)
+        self.assertEqual((cut['finish_reason'], cut['usage']), ('length', CUT['usage']))
+        self.assertEqual(cut['content'], CUT['choices'][0]['message']['content'].strip())
+        self.assertNotIn(KEY, json.dumps(kept.replies))
+
 if __name__ == '__main__':
     unittest.main()
 

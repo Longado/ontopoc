@@ -115,5 +115,63 @@ class GatewayTemperatureTest(unittest.TestCase):
         self.assertEqual(self.body(temperature=0.3)["temperature"], 0.3)
 
 
+USAGE = {"prompt_tokens": 4120, "completion_tokens": 8192, "total_tokens": 12312}
+
+
+class ReplyDetailsTest(unittest.TestCase):
+    """The first real-model rule-drafter run: two calls came back as "invalid model response" and nothing was kept to read. A call may now set its own
+    output limit, and the body as received (at most 20,000 characters), the finish reason and the token usage travel with the failure; the reason a person
+    reads stays short."""
+
+    def gateway(self, body: dict, sent: dict | None = None) -> OpenAICompatibleGateway:
+        def opener(request: object, timeout: float) -> FakeResponse:
+            if sent is not None:
+                sent.update(json.loads(request.data.decode("utf-8")))
+            return FakeResponse(body)
+
+        return OpenAICompatibleGateway(api_base="https://models.example/v1", api_key="secret-value", model="m", opener=opener)
+
+    def failure(self, body: dict) -> RecognitionError:
+        with self.assertRaises(RecognitionError) as raised:
+            self.gateway(body).complete_json(system_prompt="s", user_prompt="u")
+        return raised.exception
+
+    def test_max_tokens_is_sent_only_when_a_call_asks_for_it(self) -> None:
+        ok = {"model": "m", "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+        sent: dict = {}
+        self.gateway(ok, sent).complete_json(system_prompt="s", user_prompt="u")
+        self.assertNotIn("max_tokens", sent)
+        self.gateway(ok, sent).complete_json(system_prompt="s", user_prompt="u", max_tokens=8192)
+        self.assertEqual(sent["max_tokens"], 8192)
+
+    def test_an_empty_reply_cut_at_the_token_limit_says_so_and_keeps_the_body(self) -> None:
+        for content in (None, "", "\n" * 300):
+            with self.subTest(content=content):
+                body = {"model": "m", "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": content}}], "usage": USAGE}
+                exc = self.failure(body)
+                self.assertIn("invalid model response", str(exc))
+                self.assertIn("finish_reason: length", str(exc))
+                self.assertLessEqual(len(str(exc)), 200)
+                self.assertEqual((exc.finish_reason, exc.usage), ("length", USAGE))
+                self.assertEqual(json.loads(exc.raw), body)
+                self.assertNotIn("secret-value", exc.raw)
+
+    def test_the_kept_body_is_at_most_20000_characters(self) -> None:
+        exc = self.failure({"model": "m", "choices": [{"finish_reason": "length", "message": {"content": " " * 50000}}], "usage": USAGE})
+        self.assertEqual(len(exc.raw), 20000)
+
+    def test_an_error_object_in_a_200_body_is_named(self) -> None:
+        exc = self.failure({"error": {"message": "Provider returned error", "code": 502}})
+        self.assertIn("invalid model response", str(exc))
+        self.assertIn("Provider returned error", str(exc))
+        self.assertIn("Provider returned error", exc.raw)
+        self.assertIsNone(exc.finish_reason)
+
+    def test_a_completion_carries_its_finish_reason_and_usage(self) -> None:
+        completion = self.gateway({"model": "m", "choices": [{"finish_reason": "length", "message": {"content": '{"items": ['}}], "usage": USAGE}) \
+            .complete_json(system_prompt="s", user_prompt="u")
+        self.assertEqual((completion.content, completion.finish_reason, completion.usage), ('{"items": [', "length", USAGE))
+
+
 if __name__ == "__main__":
     unittest.main()

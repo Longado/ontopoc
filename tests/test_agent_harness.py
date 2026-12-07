@@ -86,5 +86,50 @@ class CallLogTests(unittest.TestCase):
         self.assertTrue(all(r['outcome'] == 'ok' for r in lines))
 
 
+class Detailed:
+    """A gateway whose replies carry a finish reason and usage, as OpenAICompatibleGateway's do; it keeps the limits each call asked for."""
+
+    def __init__(self, reply):
+        self.reply, self.limits, self.records = reply, [], []
+
+    def complete_json(self, *, system_prompt, user_prompt, **limits):
+        self.limits.append(limits)
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+    def log_call(self, record):
+        self.records.append(record)
+
+
+class FailureDetailsTests(unittest.TestCase):
+    """The first real-model rule-drafter run failed twice with only "invalid model response" to go on."""
+
+    def test_a_failed_call_logs_its_finish_reason_and_usage_and_the_reason_stays_short(self):
+        exc = RecognitionError('invalid model response (finish_reason: length)')
+        exc.raw, exc.finish_reason, exc.usage = 'x' * 20000, 'length', {'completion_tokens': 8192}
+        gateway = Detailed(exc)
+        judgement = ask_model(gateway, 'rule_drafter', 'v', 's', {})
+        self.assertEqual((judgement.failure, judgement.finish_reason, judgement.usage), ('request', 'length', {'completion_tokens': 8192}))
+        record = gateway.records[0]
+        self.assertEqual((record['finish_reason'], record['usage']), ('length', {'completion_tokens': 8192}))
+        self.assertEqual(record['error'], 'invalid model response (finish_reason: length)')
+        self.assertNotIn('x' * 201, json.dumps(record))   # the body goes to a scorer's own folder, never into the service's log
+
+    def test_a_reply_cut_off_mid_json_keeps_its_text_and_finish_reason(self):
+        gateway = Detailed(ModelCompletion(provider='fake', model='m', content='{"items": [{"clause": "R1.1"}, {"cla', finish_reason='length'))
+        judgement = ask_model(gateway, 'rule_drafter', 'v', 's', {})
+        self.assertEqual((judgement.failure, judgement.finish_reason), ('not_json', 'length'))
+        self.assertEqual(judgement.content, '{"items": [{"clause": "R1.1"}, {"cla')
+        self.assertEqual(gateway.records[0]['finish_reason'], 'length')
+
+    def test_max_tokens_goes_to_the_gateway_only_when_asked(self):
+        gateway = Detailed(ModelCompletion(provider='fake', model='m', content='{}'))
+        ask_model(gateway, 'rule_drafter', 'v', 's', {})
+        ask_model(gateway, 'rule_drafter', 'v', 's', {}, max_tokens=8192)
+        self.assertEqual(gateway.limits, [{}, {'max_tokens': 8192}])
+        self.assertNotIn('finish_reason', gateway.records[0])   # a gateway that says nothing of it adds nothing to the log line
+
+
 if __name__ == '__main__':
     unittest.main()
