@@ -63,6 +63,7 @@ export function itemCard(item, user) {
     readings,
     picked: item.chosen !== null && item.chosen !== undefined && readings.length && item.proposed_by ? t("documents.rules.picked", { n: item.chosen + 1, by: item.proposed_by }) : "",
     mayPick: canBuild(user) && readings.length > 0,
+    pickLabel: t(item.state === "confirmed" ? "documents.rules.pickConfirmed" : "documents.rules.pick"),   // picking another reading is a change: a confirmed item goes back
   };
 }
 

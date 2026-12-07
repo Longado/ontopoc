@@ -219,4 +219,7 @@ export default {
   "walk.trySend": "Preview the walk",
   "walk.trying": "Working it out…",
   "walk.latest": "Show the latest change",
+  "rules.pickConfirmed": "Pick this reading (sends it back for review)",
+  "form.typesFailed": "The list of object types did not load, so no names are suggested: {error}",
+  "walk.unplaced": "Clause changed: couldn't place it under a clause",
 };

@@ -219,4 +219,7 @@ export default {
   "walk.trySend": "预演改动",
   "walk.trying": "正在算…",
   "walk.latest": "看最近一次改动",
+  "rules.pickConfirmed": "选这种读法（会退回再看）",
+  "form.typesFailed": "对象类型列表没有读到，所以没有名称提示：{error}",
+  "walk.unplaced": "条款改了：没法放到哪一条下面",
 };

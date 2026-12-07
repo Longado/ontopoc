@@ -99,6 +99,7 @@ function Walk({ walk }) {
       {conflicts.added.length > 0 && <><h3 className="section">{t("documents.walk.conflicts.added")}</h3><ul className="ri-walk-items">{conflicts.added.map((c) => <li key={c.key}>{c.text}</li>)}</ul></>}
       {conflicts.removed.length > 0 && <><h3 className="section">{t("documents.walk.conflicts.removed")}</h3><ul className="ri-walk-items">{conflicts.removed.map((c) => <li key={c.key}>{c.text}</li>)}</ul></>}
       {confirmers.length > 0 && <><h3 className="section">{t("documents.walk.confirmers")}</h3><ul className="ri-walk-items">{confirmers.map((p) => <li key={p.person}><strong>{p.person}</strong> <span className="muted small">{p.text}</span></li>)}</ul></>}
+      {view.unplaced.length > 0 && <><h3 className="section">{t("documents.walk.unplaced")}</h3><ul className="ri-walk-items">{view.unplaced.map((i) => <ItemLine key={i.id} item={i} />)}</ul></>}
       {view.rest.length > 0 && <><h3 className="section">{t("documents.walk.rest")}</h3><ul className="ri-walk-items">{view.rest.map((i) => <ItemLine key={i.id} item={i} />)}</ul></>}
     </section>
   );

@@ -44,18 +44,21 @@ function clauseLine(c, n) {
   };
 }
 
-/** {clauses, other, rest}: each changed numbered clause with the items citing it (their label, change, siblings and confirmers), the changes outside numbered
- * clauses, and the items sent back whose clause did not change (the document changed around them). Every item the service sent back is in exactly one place. */
+/** {clauses, other, unplaced, rest}: each changed numbered clause with the items citing it (their label, change, siblings and confirmers), the changes outside
+ * numbered clauses, the items the service labels clause changed that fit no changed clause here (the earlier text was not kept, their sentence was not found
+ * in it, or their clause has a number the item does not carry), and the items the service labels clause unchanged (the document changed around them). Which
+ * group an item is in follows the service's label, never where the page could place it. Every item the service sent back is in exactly one place. */
 export function walkClauses(walk) {
   const clauses = (walk?.changes ?? []).map(clauseLine);
   const other = (walk?.other_text ?? []).map(clauseLine);
+  const unplaced = [];
   const rest = [];
   for (const x of walk?.touched ?? []) {
     const line = itemLine(walk, x);
     const home = clauses.find((c) => c.from !== null && c.from === x.clause);
-    (home ? home.items : rest).push(line);
+    (home ? home.items : line.changed ? unplaced : rest).push(line);
   }
-  return { clauses, other, rest };
+  return { clauses, other, unplaced, rest };
 }
 
 const clauseOfId = (walk, id) => ([...(walk.touched ?? []), ...(walk.referrers ?? [])].find((x) => x.id === id)?.clause) || id;

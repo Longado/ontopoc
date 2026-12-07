@@ -93,7 +93,7 @@ function Readings({ item, card, onDone }) {
           <li key={r.n} className={r.chosen ? "on" : ""}>
             <strong>{r.label}</strong> <span className="muted small">{r.forms}</span>
             <p className="small">{r.says}</p>
-            {card.mayPick && !r.chosen && <button type="button" className="plain" disabled={busy >= 0} onClick={() => pick(r.n)}>{busy === r.n ? t("documents.rules.picking") : t("documents.rules.pick")}</button>}
+            {card.mayPick && !r.chosen && <button type="button" className="plain" disabled={busy >= 0} onClick={() => pick(r.n)}>{busy === r.n ? t("documents.rules.picking") : card.pickLabel}</button>}
           </li>
         ))}
       </ol>
@@ -171,6 +171,7 @@ function ProposeForm({ doc, items, onDone, onClose }) {
     <form className="card ri-form" onSubmit={(e) => { e.preventDefault(); send(proposalPayload(form), t("documents.form.done")); }}>
       <h2 className="section">{t("documents.form.title")}</h2>
       <datalist id="ri-types">{typeNames.map((n) => <option key={n} value={n} />)}</datalist>
+      {types.status === "error" && <p className="error small" role="alert">{t("documents.form.typesFailed", { error: types.error })}</p>}
       <Refused at={said} field="form" />
       <div className="ri-grid">
         <label className="field"><span className="caption">{t("documents.form.passage")}</span>
