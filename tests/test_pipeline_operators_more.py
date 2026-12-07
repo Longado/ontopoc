@@ -5,6 +5,10 @@ time or a row number). Expected values are worked out here, by hand or with plai
 Invented fixtures only."""
 import json
 import multiprocessing
+import os
+import signal
+import subprocess
+import sys
 import time
 import unittest
 from urllib.parse import quote
@@ -12,7 +16,7 @@ from urllib.parse import quote
 from ontology_poc_generator.pipeline_expr import check_pattern, compile_expression
 from ontology_poc_generator.pipeline_funcs import regexp_extract
 from ontology_poc_generator import pipeline_regex
-from ontology_poc_generator.pipeline_regex import PatternTooSlow, pattern_scope
+from ontology_poc_generator.pipeline_regex import PatternFailed, PatternTooSlow, pattern_scope
 from ontology_poc_generator.pipelines import PipelineRunError, check_pipeline, run_pipeline
 from ontology_poc_generator.pipeline_ops import new_context
 from tests.test_object_relations import table_csv
@@ -310,6 +314,120 @@ class RegexCheckTests(unittest.TestCase):
     def test_a_cell_longer_than_the_cap_is_counted_not_cut(self):
         self.assertIsNone(regexp_extract('7' * 1001, '[0-9]+'))
         self.assertEqual(regexp_extract('7' * 1000, '[0-9]+'), '7' * 1000)
+
+
+# a server stand-in: it starts a worker on a slow pattern, prints the worker's pid, and waits on it in the main thread or in a thread of its own (as a request does)
+DRIVER = """
+import sys, threading, time
+from ontology_poc_generator.pipeline_regex import pattern_scope
+where, budget = sys.argv[1], float(sys.argv[2])
+
+def work():
+    with pattern_scope(budget) as scope:
+        scope.run([('x', 0, ['x'])])
+        print(scope.process.pid, flush=True)
+        scope.run([(r'\\w+α+\\w+!', 0, ['α' * 999])])
+
+if where == 'main':
+    work()
+else:
+    threading.Thread(target=work, daemon=(where == 'daemon')).start()
+    try:
+        while True:
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        pass
+"""
+
+
+def alive(pid: int) -> bool:
+    """Running: a process that has ended but whose parent has not yet collected it (a zombie, state Z) is not."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith('Z')
+
+
+class WorkerEndsTests(unittest.TestCase):
+    """The worker does not outlive the server, whatever happens to the server: killed, interrupted, or frozen."""
+
+    def start(self, where='main', budget=10.0):
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join([os.path.abspath('src'), os.path.abspath('.')])}
+        server = subprocess.Popen([sys.executable, '-c', DRIVER, where, str(budget)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        self.addCleanup(lambda: (server.poll() is None and server.kill(), server.wait(), server.stdout.close()))
+        worker = int(server.stdout.readline())
+        time.sleep(0.5)   # the worker is now inside the slow cell
+        self.assertTrue(alive(worker))
+        return server, worker
+
+    def gone_within(self, pid: int, seconds: float) -> float:
+        started = time.monotonic()
+        while alive(pid) and time.monotonic() - started < seconds:
+            time.sleep(0.05)
+        self.assertFalse(alive(pid), f'the worker {pid} is still running after {seconds} s')
+        return time.monotonic() - started
+
+    def test_a_server_killed_with_sigkill_or_sigterm_leaves_no_worker(self):
+        for signum in (signal.SIGKILL, signal.SIGTERM):
+            with self.subTest(signal=signum):
+                server, worker = self.start(budget=10.0)
+                os.kill(server.pid, signum)
+                self.assertLess(self.gone_within(worker, 10.0 + 2.0), 2.0)   # well inside budget + 2 s: it saw its parent go
+
+    def test_ctrl_c_stops_the_server_and_its_worker_promptly(self):
+        for where in ('main', 'daemon', 'thread'):
+            for group in (False, True):   # to the server alone, and to the whole group as a terminal sends it
+                with self.subTest(where=where, group=group):
+                    server, worker = self.start(where, budget=10.0)
+                    (os.killpg if group else os.kill)(server.pid, signal.SIGINT)
+                    self.assertLess(self.gone_within(worker, 10.0 + 2.0), 2.0)
+                    server.wait(timeout=5)
+
+    def test_a_frozen_server_does_not_keep_the_worker_past_its_budget(self):
+        server, worker = self.start(budget=1.0)
+        os.kill(server.pid, signal.SIGSTOP)   # alive but never kills it: the worker's own clock and CPU limit do
+        self.addCleanup(lambda: os.kill(server.pid, signal.SIGCONT) if server.poll() is None else None)
+        self.gone_within(worker, 1.0 + 2.0)
+
+
+class WorkerAnswerTests(unittest.TestCase):
+    def test_the_start_up_counts_inside_the_budget(self):
+        with pattern_scope(0.01) as scope:
+            with self.assertRaises(PatternTooSlow) as caught:
+                scope.run([('[0-9]+', 0, ['12'])])
+        self.assertIn('启动也算在内', str(caught.exception))
+        self.assertEqual(workers(), [])
+
+    def test_an_answer_that_is_not_one_text_or_none_per_cell_fails_the_step(self):
+        class Lying:
+            def __init__(self, answer):
+                self.answer = answer
+
+            def send(self, _):
+                pass
+
+            def poll(self, _):
+                return True
+
+            def recv(self):
+                return self.answer
+
+            def close(self):
+                pass
+
+        for answer in ([[1, None]], [['a']], [['a', None], ['b']], 'a', [('a', None)]):
+            with self.subTest(answer=answer):
+                with pattern_scope(5.0) as scope:
+                    scope.run([('x', 0, ['x'])])
+                    scope.pipe.close()
+                    scope.pipe = Lying(answer)
+                    with self.assertRaises(PatternFailed) as caught:
+                        scope.run([('[0-9]+', 0, ['12', 'ab'])])
+                    self.assertNotIsInstance(caught.exception, PatternTooSlow)
+                    self.assertIn('结果不对', str(caught.exception))
+                self.assertEqual(workers(), [])
 
 
 class PatternWorkerTests(Workspace):
