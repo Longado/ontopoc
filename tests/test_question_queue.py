@@ -23,11 +23,13 @@ from urllib.parse import quote as url_quote
 from ontology_poc_generator import access, rule_items
 from tests.test_case_check import RECORDS_TEXT
 from tests.test_case_reach import ARM2, R11_1_V2, r11_1_v2
+from tests.test_rule_items import FIXTURE
 from tests.test_change_walk import SPEC_V2, ChangeWalkCase
 from tests.test_rule_items import ITEMS_URL, STATES, entry, part
 from tests.test_rule_levels import sentence
 
 URL = '/api/workspace/questions-queue'
+ARM2_V2 = (FIXTURE / 'independent' / 'direct-ai-cases-v2.csv').read_text(encoding='utf-8')   # the direct AI's own update of its set for version 2
 EN = {'Accept-Language': 'en'}
 V1_CONFLICTS = [('R2.2', 'R3.1', 'pump_run_cmd'), ('R2.2', 'R11.2', 'pump_run_cmd'), ('R2.3', 'R6.3', 'pump_state'), ('R2.3', 'R11.1', 'pump_state'),
                 ('R3.1', 'R3.2', 'inlet_valve_cmd')]
@@ -182,6 +184,21 @@ class ReadingTests(QueueCase):
         self.assertTrue(q['statement']['zh'])
 
 
+    def test_a_reading_already_ruled_is_not_ruled_again(self):
+        """Once a reading is picked (and here confirmed by another), ruling it again, even the same way, is refused: the record would name someone other than the
+        picker, the confirmer among them."""
+        self.prepare(check=False)
+        s = sentence('R10.1')
+        made = self.ok(self.ann.post(ITEMS_URL, {'document': self.doc['id'], 'passage': self.passage(s['quote']), 'quote': s['quote'], 'suffix': 'r', 'vocabulary': 'term',
+                                                 'states': STATES, 'readings': s['readings']}))
+        self.rule(by_source(self.listed(), 'reading')[0], '1', who=self.bob)
+        self.confirm(made['id'], who=self.carl)
+        q = by_source(self.listed(), 'reading')[0]
+        self.rule(q, '1', who=self.carl, reason='agree', status=409)
+        q = by_source(self.listed(), 'reading')[0]
+        self.assertEqual((q['status'], q['ruling']['by']), ('ruled', 'Bob'))
+
+
 class VersionTwoTests(QueueCase):
     def test_version_two_raises_the_r9_1_reference_and_r11_1_against_r2_4(self):
         self.prepare()
@@ -203,6 +220,17 @@ class VersionTwoTests(QueueCase):
         tank = conflict(listed, 'R2.4', 'R11.1')
         self.assertIn('tank_level < 5 %', tank['statement']['en'])   # TC-206's conflict: below 5 % in Maintenance
         self.assertEqual(self.model.calls, 0)
+
+    def test_the_direct_ais_own_version_two_set_puts_tc_206_on_r2_4_against_r11_1(self):
+        """The set the direct AI updated for version 2, checked on version 2: TC-206 (tank below 5 % in Maintenance) is on the R2.4/R11.1 question, and TC-085
+        on R9.1's reference to the removed R4.1."""
+        self.prepare(check=False)
+        self.version_two()
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('arm2-cases-v2.csv', ARM2_V2), part('executed-records.csv', RECORDS_TEXT)]}))
+        self.ok(self.ann.post('/api/workspace/case-check/run', {'document': self.doc['id'], 'cases': 'arm2-cases-v2', 'records': 'executed-records'}))
+        listed = self.listed(headers=EN)
+        self.assertIn('TC-206', conflict(listed, 'R2.4', 'R11.1')['cases'])
+        self.assertIn('TC-085', by_source(listed, 'reference')[0]['cases'])
 
     def test_a_case_check_run_on_an_older_version_raises_no_question_and_says_to_run_it_again(self):
         """Questions come from the current version only: a run on version 1 raises none on version 2 (none counted as open); the listing says the check ran on
@@ -263,6 +291,51 @@ class WhoSeesTests(QueueCase):
         self.prepare(check=False)
         self.ok(self.bob.get(f'{URL}?document=document%3A0000000000000000'), 404)
         self.assertEqual(len(self.ok(self.bob.get(f'{URL}?document={url_quote(self.doc["id"], safe="")}'))['questions']), 5)
+
+
+class OwnerTests(QueueCase):
+    def test_an_owner_who_can_no_longer_rule_is_no_owner(self):
+        """The owner is someone who can rule: an active builder or admin. The document's confirmer demoted or disabled, or a named owner disabled, leaves the
+        question with no owner, shown as such, listed for every builder."""
+        self.prepare(check=False)
+        users = {u['username']: u for u in self.ok(self.admin.get('/api/users'))['users']}
+        q = conflict(self.listed(who=self.carl), 'R3.1', 'R3.2')
+        self.assertEqual(q['owner'], 'Bob')
+        self.ok(self.admin.post('/api/users/update', {'id': users['bob']['id'], 'role': 'viewer'}))
+        listed = self.listed(who=self.carl)
+        self.assertEqual({x['owner'] for x in listed['questions']}, {None})
+        self.ok(self.admin.post('/api/users/update', {'id': users['bob']['id'], 'role': 'builder'}))
+        self.ok(self.carl.post(URL + '/rule', {'id': q['id'], 'owner': 'Ann'}))
+        self.assertEqual(conflict(self.listed(who=self.carl), 'R3.1', 'R3.2')['owner'], 'Ann')
+        self.ok(self.admin.post('/api/users/disable', {'id': users['ann']['id'], 'disabled': True}))
+        named = conflict(self.listed(who=self.carl), 'R3.1', 'R3.2')
+        self.assertEqual((named['owner'], named['owner_named']), (None, False))
+        self.ok(self.admin.post('/api/users/disable', {'id': users['bob']['id'], 'disabled': True}))
+        self.assertEqual({x['owner'] for x in self.listed(who=self.carl)['questions']}, {None})
+
+    def test_a_document_nobody_confirmed_has_no_owner(self):
+        self.start(basis=False)
+        self.propose_all()
+        listed = self.listed()
+        self.assertTrue(listed['questions'])
+        self.assertEqual({x['owner'] for x in listed['questions']}, {None})
+
+
+class SupersededTests(QueueCase):
+    def test_a_superseded_question_shows_a_viewer_no_case_ids(self):
+        """A superseded question is rebuilt from what the ruler saw; a reader who may not see the case check sees none of its cases (D-2)."""
+        self.prepare()
+        q = conflict(self.listed(), 'R3.1', 'R3.2')
+        self.assertEqual(q['cases'], ['TC-026', 'TC-031', 'TC-032', 'TC-033', 'TC-068'])
+        self.rule(q, 'a')
+        self.propose('R3.2', when={'all': [{'form': 'threshold', 'term': 'tank_level', 'op': 'gt', 'value': 90, 'unit': '%'}]})
+        self.confirm('R3.2', who=self.carl)
+        mine = next(x for x in self.listed()['questions'] if x['id'] == q['id'])
+        self.assertEqual((mine['status'], mine['cases']), ('superseded', ['TC-026', 'TC-031', 'TC-032', 'TC-033', 'TC-068']))
+        seen = self.listed(who=self.vera)
+        theirs = next(x for x in seen['questions'] if x['id'] == q['id'])
+        self.assertEqual((theirs['status'], theirs['cases']), ('superseded', []))
+        self.assertNotIn('TC-', json.dumps(seen))
 
 
 class ModuleTests(unittest.TestCase):

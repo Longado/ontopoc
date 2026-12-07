@@ -121,6 +121,28 @@ class ArmTwoReachTests(unittest.TestCase):
         self.assertEqual(labels(found), {'X1': 'silent_flip'})
         self.assertEqual([(w['clause'], w['change'], w['was'], w['now']) for w in found['affected'][0]['why']], [('R11.1', 'structural', None, True)])   # unsaid on version 1 (no fault input given), holding on version 2
 
+    def test_a_clause_that_now_sets_another_value_is_found_cited_or_not(self):
+        """The reviewer's probe: R7.2 changed from "shall be 0" to "shall be 1". A case citing R7.2 and one reaching Fault through R11.1 both hold R7.2 on both
+        versions; what it sets differs, so the first is expectation_may_change and the second a silent flip. Read through change_walk.projected, and through an
+        item written again on the new version."""
+        from ontology_poc_generator import case_reach
+        spec2 = SPEC.replace('R7.2 In Fault the pump run command shall be 0', 'R7.2 In Fault the pump run command shall be 1')
+        self.assertNotEqual(spec2, SPEC)
+        old = items()
+        r72 = next(i for i, v in old.items() if v['clause'] == 'R7.2')
+        then = json.loads(json.dumps(old[r72]['content']['then']).replace('"to": "0"', '"to": "1"'))
+        written = {'reqrule:eeeeeeeeeeee-a': {**old[r72], 'content': {**old[r72]['content'], 'then': then}, 'clause': 'R7.2'}}
+        cases = [case('Y4', 'R7.2', 'pump_state=Fault; dose_mode=2', 'pump_run_cmd=0'),
+                 case('Y3', 'R11.1', 'pump_state=Dosing; dose_mode=2; flow_sensor_ok=1->0', 'pump_state=Fault; pump_run_cmd=0'),
+                 case('Y5', 'R2.2', 'pump_state=Dosing; dose_mode=2; tank_level=50', 'pump_run_cmd=1')]
+        for cur in ({}, written):
+            found = case_reach.reach(cases, passages_of(SPEC), passages_of(spec2), old, cur, VOCABULARY, STATE_NAMES)
+            self.assertEqual(labels(found), {'Y4': 'expectation_may_change', 'Y3': 'silent_flip'}, cur)
+            self.assertEqual(found['unaffected'], ['Y5'])
+            by = {a['id']: a for a in found['affected']}
+            self.assertEqual([(w['kind'], w['clause'], w['sets']) for w in by['Y4']['why']], [('changed', 'R7.2', True)])
+            self.assertEqual([(w['kind'], w['clause'], w['was'], w['now'], w['sets']) for w in by['Y3']['why']], [('flip', 'R7.2', True, True, True)])
+
     def test_a_changed_clause_no_item_reads_is_named_with_the_cases_where_its_old_reading_held(self):
         """Without R11.1 written again on version 2, nothing reads its new words: it is listed as unread, with the cases where the old R11.1 held, and a case
         citing it is looked at."""
