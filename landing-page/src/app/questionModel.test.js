@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { byOwner, cannotTellLines, optionsOf, reachLines, rerunLines, rulePayload, rulingLine, statementOf } from "./questionModel.js";
+import { byOwner, cannotTellLines, optionsOf, reachLines, reachWhy, rerunLines, rulePayload, rulingLine, statementOf } from "./questionModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const Q = (over) => ({
@@ -71,4 +71,15 @@ test("cases the reach cannot tell about are listed, before the unaffected ones, 
   setLocale("en");
   assert.deepEqual(cannotTellLines(reach), ["TC-053 · Can't tell: clause R11.1 changed in a way OntoPoc can't read; check by hand"]);
   assert.deepEqual(cannotTellLines({}), []);
+});
+
+test("every reason the reach gives is said in words, an unread clause among them", () => {
+  for (const locale of ["en", "zh"]) {
+    setLocale(locale);
+    for (const kind of ["renumbered", "changed", "removed", "reference", "flip", "unread"]) {
+      const [line] = reachWhy({ why: [{ kind, clause: "R3.1", to: "R3.2", via: ["R4.1"] }] });
+      assert.ok(line.includes("R3.1") && !line.includes("questions."), `${locale} ${kind}: ${line}`);
+    }
+  }
+  setLocale("en");
 });

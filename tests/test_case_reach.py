@@ -165,6 +165,21 @@ class ArmTwoReachTests(unittest.TestCase):
         self.assertEqual(z1['says']['en'], "Can't tell: clause R3.1 changed in a way OntoPoc can't read; check by hand")
         self.assertEqual(z1['says']['zh'], '说不准：条款 R3.1 的改动 OntoPoc 读不出来；请人工核对')
 
+    def test_a_renumbered_citation_does_not_hide_a_clause_no_one_can_read(self):
+        """Version 2 renumbers R2.3 to R2.4; here R3.1's first "0" also becomes "1", which cannot be read. A case citing R2.3 whose steps reach R3.1 is "cannot
+        tell", not "renumber only": the renumber is listed among its reasons, the unread clause decides the label."""
+        from ontology_poc_generator import case_reach
+        spec2 = SPEC_V2.replace('inlet valve command to 0 and the pump run command to 0', 'inlet valve command to 1 and the pump run command to 0')
+        self.assertNotEqual(spec2, SPEC_V2)
+        cases = [case('W1', 'R2.3', 'pump_state=Dosing; dose_mode=6; tank_level=12->8', 'pump_state=Maintenance'),
+                 case('W2', 'R2.3', 'pump_state=Dosing; dose_mode=6; tank_level=50', 'pump_state=Maintenance')]
+        found = case_reach.reach(cases, passages_of(SPEC), passages_of(spec2), items(), current(), VOCABULARY, STATE_NAMES)
+        self.assertIn('R3.1', [u['clause'] for u in found['unread']])
+        self.assertEqual(labels(found), {'W2': 'renumber_only'})
+        self.assertEqual([c['id'] for c in found['cannot_tell']], ['W1'])
+        self.assertEqual(sorted((w['kind'], w['clause']) for w in found['cannot_tell'][0]['why']), [('renumbered', 'R2.3'), ('unread', 'R3.1')])
+        self.assertIn('R3.1', found['cannot_tell'][0]['says']['en'])
+
     def test_a_changed_clause_no_item_reads_is_named_with_the_cases_where_its_old_reading_held(self):
         """Without R11.1 written again on version 2, nothing reads its new words: it is listed as unread, with the cases where the old R11.1 held, and a case
         citing it is looked at."""
