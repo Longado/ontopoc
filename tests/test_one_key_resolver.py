@@ -501,7 +501,10 @@ RESOLVER_SITES: dict[str, str] = {
     'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
     'object_actions._moved': VALUES,
     'object_views.kept_positions': VALUES + ' (the rows a named view keeps)',
-    'answer_checks.column_values': VALUES, 'answer_checks._left_in': VALUES, 'answer_checks.filter_conditions': VALUES, 'answer_checks.choose_rows': VALUES,
+    'answer_checks.column_values': VALUES, 'answer_checks._left_in': VALUES, 'answer_checks.choose_rows': VALUES,
+    # filter_conditions and upstream_problems read a filter's values through it, an identity field's key among them
+    'answer_checks._read_as': "reads a filter's key through key_matcher, the resolver the query it warns about uses (ontology_questions._matcher), so the "
+                              "warning reads the key as the answer did; it reaches no object row, only counts the damaged rows that warning names",
     'answer_checks._key_of': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
     'answer_checks.upstream_problems': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
     'ontology_questions._found_elsewhere': VALUES, 'ontology_questions.flag_unasked_filters': VALUES,
