@@ -35,8 +35,9 @@ class Receiver:
     """An HTTP server on this machine that keeps every request. `statuses`: the status of each answer in turn (the last one repeats); `delay`: seconds before
     answering; `location`: answer 307 with this Location; `echo`: answer with every request header and the body, plain and in base64."""
 
-    def __init__(self, statuses=(200,), delay=0.0, location=None, echo=False):
+    def __init__(self, statuses=(200,), delay=0.0, location=None, echo=False, moved=307, once=False, answer=None):
         self.requests, self.statuses, self.delay, self.location, self.echo = [], list(statuses), delay, location, echo
+        self.moved, self.once, self.answer = moved, once, answer   # the redirect's status; redirect the first request only; a function of the request's headers -> the answer
         receiver = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -50,16 +51,17 @@ class Receiver:
                 if receiver.delay:
                     time.sleep(receiver.delay)
                 status = receiver.statuses.pop(0) if len(receiver.statuses) > 1 else receiver.statuses[0]
-                if receiver.location:
-                    status = 307
-                answer = b'{"ok": true}'
+                moving = receiver.location and not (receiver.once and len(receiver.requests) > 1)
+                if moving:
+                    status = receiver.moved
+                answer = receiver.answer(dict(self.headers.items())) if receiver.answer else b'{"ok": true}'
                 if receiver.echo:
                     said = '\n'.join(f'{k}: {v}' for k, v in self.headers.items()) + '\n' + body.decode('utf-8', 'replace')
                     answer = (said + '\n' + base64.b64encode(said.encode()).decode() + '\n'
                               + '\n'.join(base64.b64encode(v.encode()).decode() for v in self.headers.values())).encode()
                 try:
                     self.send_response(status)
-                    if receiver.location:
+                    if moving:
                         self.send_header('Location', receiver.location)
                     self.send_header('Content-Length', str(len(answer)))
                     self.end_headers()
@@ -412,3 +414,136 @@ class TokenTests(WritebackCase):
             self.assertEqual(len(self.sends(ann)), 1)
             self.assertEqual(len(hook.requests), 1)
 
+
+
+class ReviewTests(WritebackCase):
+    """The fixes after the first review: redirects, a bearer token's bare part, a column hidden after a send, undo, the idempotency key, metadata names."""
+
+    def test_only_307_and_308_are_followed_and_other_redirects_are_final(self):
+        for code, followed in ((301, False), (302, False), (303, False), (307, True), (308, True)):
+            with self.subTest(code=code), Receiver(location='/done', moved=code, once=True) as hook, \
+                    mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+                team = self.ready(base)
+                ann, bob = team['ann'], team['bob']
+                self.set_up(team, config(hook.url))
+                self.assertEqual(self.approve(ann, self.submit(bob))[0], 200)
+                self.settled(out)
+                [sent] = self.sends(ann)
+                if followed:
+                    self.assertEqual([(r['method'], r['path'].split('?')[0]) for r in hook.requests], [('POST', '/hooks/orders'), ('POST', '/done')])
+                    self.assertEqual(hook.requests[1]['body'], hook.requests[0]['body'])
+                    self.assertEqual(sent['state'], 'sent')
+                else:
+                    self.assertEqual(len(hook.requests), 1)   # the body goes once: a 303 after a write must not write again
+                    self.assertEqual((sent['state'], sent['reason'], sent['status']), ('failed', 'redirect_refused', code))
+                    self.assertEqual(len(sent['attempts']), 1)   # final, not retried
+
+    def test_the_bare_token_of_a_bearer_secret_is_masked_in_every_form(self):
+        token = 'wbtok/Kestrel+5521=bare'
+        forms = (token, base64.b64encode(token.encode()).decode(), base64.b64encode(token.encode()).decode().rstrip('='),
+                 base64.urlsafe_b64encode(token.encode()).decode(), quote(token, safe=''))
+
+        def answer(headers):
+            bare = headers.get('Authorization', '').split(' ', 1)[-1]
+            return f'invalid token {bare}; b64 {base64.b64encode(bare.encode()).decode()}; url {quote(bare, safe="")}'.encode()
+        with Receiver(statuses=(401,), answer=answer) as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob = team['ann'], team['bob']
+            self.set_up(team, config(hook.url, headers=[{'name': 'Authorization', 'secret': 'Bearer ' + token}]))
+            self.assertEqual(self.approve(ann, self.submit(bob))[0], 200)
+            self.settled(out)
+            self.assertEqual(hook.requests[0]['headers']['Authorization'], 'Bearer ' + token)
+            [sent] = self.sends(ann)
+            excerpt = sent['attempts'][0]['excerpt']
+            self.assertEqual(excerpt.count('***'), 3, excerpt)
+            for leaked in forms:
+                self.assertNotIn(leaked, json.dumps(self.sends(ann), ensure_ascii=False))
+        self.assertIn(token, source_rest.secret_forms('Token ' + token, ''))   # the same rule where A2's REST source scrubs
+        self.assertNotIn('Token', source_rest.secret_forms('Token ' + token, ''))   # a short part (8 characters or fewer) is not masked on its own
+
+    def test_a_column_hidden_after_a_send_hides_what_was_sent_from_whoever_it_is_kept_from(self):
+        with Receiver() as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.set_up(team, config(hook.url))
+            self.assertEqual(self.approve(ann, self.submit(bob))[0], 200)
+            self.settled(out)
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            [mine] = self.sends(ann)
+            self.assertIn(THE_ORDER['金额'], mine['body'])
+            [theirs] = self.sends(bob)
+            self.assertEqual((theirs['state'], theirs['reason'], theirs['status'], theirs['created_at']), (mine['state'], mine['reason'], mine['status'], mine['created_at']))
+            self.assertEqual((theirs['body'], theirs['url']), (None, None))
+            self.assertEqual([(a['body'], a['excerpt']) for a in theirs['attempts']], [(None, None)])
+            self.assertEqual([(a['status'], a['reason'], a['duration_ms']) for a in theirs['attempts']], [(a['status'], a['reason'], a['duration_ms']) for a in mine['attempts']])
+            self.assertFalse(theirs['can_resend'])
+            self.assertNotIn(THE_ORDER['金额'], json.dumps(bob.get('/api/workspace/writeback?action=' + quote(ACTION['name'])), ensure_ascii=False))
+            self.assertIn(THE_ORDER['金额'], self.sends(admin)[0]['body'])
+
+    def test_an_undo_is_skipped_unless_send_on_undo_is_set_and_a_person_can_resend_it(self):
+        with Receiver() as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob = team['ann'], team['bob']
+            self.set_up(team, config(hook.url))
+            self.assertFalse(ann.get('/api/workspace/writeback?action=' + quote(ACTION['name']))[1]['config']['send_on_undo'])   # off by default
+            record = self.submit(bob)
+            self.assertEqual(self.approve(ann, record)[0], 200)
+            self.settled(out)
+            status, body = bob.post('/api/workspace/actions/undo', {'id': record, 'reason': 'entered twice'})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(self.approve(ann, body['record'])[1]['state'], 'approved')
+            self.settled(out)
+            self.assertEqual(len(hook.requests), 1)   # the undo was not sent
+            skipped = self.sends(ann)[0]
+            self.assertEqual((skipped['state'], skipped['reason'], skipped['record']), ('skipped', 'undo', body['record']))
+            self.assertTrue(skipped['can_resend'])
+            status, again = bob.post('/api/workspace/writeback/resend', {'id': skipped['id']})
+            self.assertEqual(status, 200, again)
+            self.settled(out)
+            self.assertEqual(len(hook.requests), 2)
+            self.assertEqual(hook.requests[1]['body'].decode('utf-8'), skipped['body'])
+            self.set_up(team, config(hook.url, send_on_undo=True))
+            record = self.submit(bob, order=OTHER_ORDER)
+            self.assertEqual(self.approve(ann, record)[0], 200)
+            status, body = bob.post('/api/workspace/actions/undo', {'id': record, 'reason': 'entered twice'})
+            self.assertEqual(self.approve(ann, body['record'])[1]['state'], 'approved')
+            self.settled(out)
+            self.assertEqual(len(hook.requests), 4)   # with the setting on, the undo is sent
+            self.assertEqual(self.sends(ann)[0]['state'], 'sent')
+
+    def test_an_idempotency_key_is_the_same_across_retries_and_resends_of_one_send(self):
+        with Receiver(statuses=(503, 503, 503, 200)) as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob = team['ann'], team['bob']
+            status, body = self.save(ann, config(hook.url, headers=[{'name': 'Idempotency-Key', 'value': 'mine'}]))
+            self.assertEqual(status, 400, body)   # the service sets it
+            self.set_up(team, config(hook.url))
+            self.assertEqual(self.approve(ann, self.submit(bob))[0], 200)
+            self.settled(out)
+            [failed] = self.sends(ann)
+            self.assertEqual(bob.post('/api/workspace/writeback/resend', {'id': failed['id']})[0], 200)
+            self.settled(out)
+            again = self.sends(ann)[0]
+            self.assertEqual(bob.post('/api/workspace/writeback/resend', {'id': again['id']})[0], 200)   # a resend of a resend
+            self.settled(out)
+            self.assertEqual(self.approve(ann, self.submit(bob, order=OTHER_ORDER))[0], 200)
+            self.settled(out)
+            keys = [r['headers'].get('Idempotency-Key') for r in hook.requests]
+            self.assertEqual(len(keys), 6)
+            self.assertTrue(keys[0])
+            self.assertEqual(set(keys[:5]), {keys[0]})   # 3 tries, a resend and a resend of it: one key
+            self.assertNotEqual(keys[5], keys[0])        # another approved change: another key
+            self.assertEqual({s['idempotency_key'] for s in self.sends(ann)[1:]}, {keys[0]})
+
+    def test_a_metadata_name_is_refused_at_save_even_when_listed_and_not_resolving(self):
+        import socket
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann = team['ann']
+            for name in ('metadata.google.internal', 'instance-data.ec2.internal', 'metadata'):
+                with self.subTest(name=name), mock.patch.dict('os.environ', {ENV: name}), \
+                        mock.patch.object(source_rest, 'lookup', side_effect=socket.gaierror('no such name')):
+                    status, body = self.save(ann, config(f'http://{name}'))
+                    self.assertEqual(status, 400, body)
+                    self.assertIn('metadata', body['error'])
