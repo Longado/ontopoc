@@ -18,6 +18,38 @@ export function versionChangeText(v) {
   return `${t("data.n.rows", { count: v.rows })}${sameAs(v)}`;
 }
 
+/** What a new version adds, changes and removes against the one before it (the service's diff), and how the rows were paired. */
+export function diffText(d) {
+  const how = d.by === "key" ? t("data.diff.byKey", { keys: d.key_columns.join(t("data.listSep")) }) : d.key_columns ? t("data.diff.keyUnusable", { keys: d.key_columns.join(t("data.listSep")) }) : t("data.diff.byContent");
+  return t("data.diff.counts", { added: d.added, changed: d.changed, removed: d.removed, unchanged: d.unchanged, how });
+}
+
+/** The rows a diff names, one line for each kind that has some: keys by key, row numbers by content. */
+export function diffRowLines(d) {
+  const sep = t("data.listSep");
+  if (d.by === "key")
+    return [
+      d.added_keys?.length ? t("data.diff.addedKeys", { keys: keyListText(d.added_keys, d.added) }) : null,
+      d.changed_rows?.length ? t("data.diff.changedKeys", { keys: d.changed_rows.map((c) => t("data.diff.changedOne", { key: c.key, columns: c.columns.join(sep) })).join(t("data.semi")) + (d.changed > d.changed_rows.length ? t("data.keysMore", { total: d.changed }) : "") }) : null,
+      d.removed_keys?.length ? t("data.diff.removedKeys", { keys: keyListText(d.removed_keys, d.removed) }) : null,
+    ].filter(Boolean);
+  return [
+    d.added_rows?.length ? t("data.diff.addedRows", { rows: keyListText(d.added_rows.map(String), d.added) }) : null,
+    d.removed_rows?.length ? t("data.diff.removedRows", { rows: keyListText(d.removed_rows.map(String), d.removed) }) : null,
+  ].filter(Boolean);
+}
+
+/** What reading an Excel file did with its formula cells: those read as their formula's text (no value was saved with them), named by sheet, row and
+ * column, and how many kept the value Excel saved. Empty when the file had none. */
+export function formulaLines(changes) {
+  if (!changes) return [];
+  const named = (changes.formula_text ?? []).map((f) => t("data.formula.cell", { sheet: f.sheet, row: f.row, column: f.column, cell: f.cell, formula: f.formula }));
+  return [
+    named.length ? t("data.formula.asText", { count: changes.formula_text_count, cells: named.join(t("data.semi")) + (changes.formula_text_count > named.length ? t("data.formula.more", { total: changes.formula_text_count }) : "") }) : null,
+    changes.formula_values ? t("data.formula.values", { count: changes.formula_values }) : null,
+  ].filter(Boolean);
+}
+
 /** The keys of the rows an update changed or added: the ones kept, and "and more" when there are more than were kept. */
 export const keyListText = (keys, total) => keys.join(t("data.listSep")) + (total > keys.length ? t("data.keysMore", { total }) : "");
 

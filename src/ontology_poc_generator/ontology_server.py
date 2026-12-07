@@ -73,7 +73,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, Gat
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import UploadRefused, dataset_csv, dataset_detail, delete_dataset, list_datasets, upload as upload_datasets
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
@@ -1205,9 +1205,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
         def reply_file(self, body: bytes, content_type: str, filename: str):
-            if model_text.ENABLED:   # tests only: a zip is checked member by member, each member's name as its key
+            if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) is checked member by member, each member's name as its key
                 where = f"{self.command} {urlsplit(self.path).path}"
-                if content_type.startswith('application/zip'):
+                if content_type.startswith('application/zip') or content_type == XLSX_TYPE:
                     with zipfile.ZipFile(io.BytesIO(body)) as z:
                         model_text.check('http', where, {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()})
                 else:
@@ -1255,18 +1255,19 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         self.reply(400, {'error': tr('版本和页码要写成数字', 'The version and page must be numbers')})
                         return
                     name = unquote(url.path[len('/api/workspace/datasets/'):])
-                    if (query.get('format') or [''])[0] == 'csv':
+                    if (query.get('format') or [''])[0] in ('csv', 'xlsx'):   # a download of the rows: a CSV, or an Excel workbook that keeps text as text
                         if dataset_hidden(conn, name, self.user):   # not found, before anything is said about what a viewer may do with it
                             self.reply(404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})
                             return
                         if self.user['role'] == 'viewer':
                             self.reply(403, {'error': tr('查看者读不到数据集的行：数据要通过你能看到的对象类型来读', 'A viewer cannot read the rows of a dataset: read data through the object types you can see')})
                             return
-                        csv_file = dataset_csv(conn, name, int(version) if version else None, self.user)
-                        if csv_file is None:
+                        excel = query['format'][0] == 'xlsx'
+                        made = (dataset_xlsx if excel else dataset_csv)(conn, name, int(version) if version else None, self.user)
+                        if made is None:
                             self.reply(404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})
                         else:
-                            self.reply_file(csv_file[1], 'text/csv; charset=utf-8', csv_file[0])
+                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0])
                         return
                     found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
                     self.reply(*((200, found) if found else (404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})))

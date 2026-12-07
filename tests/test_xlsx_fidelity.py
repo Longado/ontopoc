@@ -81,7 +81,7 @@ class FormulaCellTests(unittest.TestCase):
         self.addCleanup(conn.close)
         [r] = upload(conn, [part('lab.xlsx', data)], '小林')
         self.assertEqual(r['read_changes']['formula_text'][0]['cell'], 'C2')
-        self.assertEqual(dataset_records(conn, current_dataset(conn, '测量'))[0]['测量值'], '=B9*2')
+        self.assertEqual(dataset_records(conn, current_dataset(conn, 'lab'))[0]['测量值'], '=B9*2')   # one sheet: the dataset takes the file's name
 
     def test_a_formula_cell_with_a_cached_value_keeps_the_value_and_is_counted(self):
         data = workbook({'测量': [HEADER, ['S001', 'B1', ('=', '10+2.5', '12.5'), '合格'], ['S002', 'B1', ('=', '6.5*2', '13'), '合格'], ['S003', 'B2', '9.75', '不合格']]})

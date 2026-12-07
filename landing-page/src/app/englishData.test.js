@@ -10,7 +10,7 @@ import { afterUpload, choiceProblem, filesProblem, resultLine, waysFor } from ".
 import { estimateText, runSummary, scheduleProblem, sourceProblem, statusText } from "./sourceModel.js";
 import { taskRow } from "./taskModel.js";
 import { zoneLabel } from "./scheduleTime.js";
-import { keyListText, noChangeText, versionChangeText } from "./versionText.js";
+import { diffText, formulaLines, keyListText, noChangeText, versionChangeText } from "./versionText.js";
 
 setLocale("en");   // the product's default; these pin the English copy of the data pages
 
@@ -68,4 +68,10 @@ test("tasks, users and permissions read in English", () => {
   assert.match(twoPersonBanner({ enabled: true, active: false, builders: 1 }).text, /only 1 person can confirm/);
   assert.equal(ruleText({ column: "region", value: "East", user_ids: [1] }, "Region", "Ann, Bob"), "Ann, Bob can see rows where Region = East");
   assert.equal(ruleText({ column: "" , user_ids: [1] }, "", "Ann"), "Ann can see all rows");
+});
+
+test("a new version's diff and an Excel file's formula cells read in English", () => {
+  assert.equal(diffText({ by: "key", key_columns: ["Sample"], added: 1, changed: 2, removed: 3, unchanged: 4 }), "Against the previous version: +1 added, ~2 changed, −3 removed, 4 unchanged (rows paired by the key Sample)");
+  assert.deepEqual(formulaLines({ formula_text: [{ sheet: "Lab", row: 4, column: "Value", cell: "C4", formula: "=A1+1" }], formula_text_count: 1 }),
+    ["1 formula cell had no saved result and was read as its formula text: sheet \"Lab\", row 4, column \"Value\" (C4) =A1+1"]);
 });

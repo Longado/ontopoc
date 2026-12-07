@@ -9,10 +9,12 @@ from ontology_poc_generator.lang import tr
 import base64
 import binascii
 import csv
+from datetime import datetime
 import io
 import json
 import re
 from pathlib import PurePath
+import zipfile
 
 from ontology_poc_generator.actor import actor_id_for, token_mark
 from ontology_poc_generator.company_sources import TABLE_SUFFIXES, SourceFileError, load_table_file
@@ -20,13 +22,17 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import dataset_readers_of, element_row, one_telling, recheck_after_write
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
-    DELETED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, current_dataset, dataset_records, fan_marks, now_text as _now_text, plan_upload)
+    _DECIMAL, _INTEGER, _LEADING_ZERO, DELETED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, current_dataset, dataset_records, fan_marks, now_text as _now_text,
+    plan_upload)
 
 PREVIEW_ROWS = 50   # rows on one page of the preview
 MAX_NAME = 100
 NEAR_KEY_SHARE = 0.95   # a text or integer column with this share of its filled cells distinct reads as meant to be a key
 NEAR_KEY_TYPES = ('text', 'integer')
 _NUMBER = re.compile(r'[+-]?\d+(\.\d+)?', re.ASCII)
+XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+EXACT_DIGITS = 15   # the digits Excel keeps of a number: a longer one is written as text, so no digit is lost
+_SHEET_NAME = re.compile(r'[\[\]:*?/\\]')   # characters a sheet name may not have
 
 
 def _csv_cell(value):
@@ -91,7 +97,8 @@ def _version_row(conn, row: dict, current_id: int, user: dict | None) -> dict:
             'blank_kept': changes.get('blank_kept'), 'same_as': changes.get('same_as'), 'changed_keys': changes.get('changed_keys') or [], 'added_keys': changes.get('added_keys') or [], 'replaced_rows': changes.get('replaced_rows'), 'file_rows': changes.get('file_rows'), 'key_columns': changes.get('key_columns'), 'action': changes.get('action'),
             'pipeline': shown,   # a version a pipeline run wrote: the pipeline, the run, the definition version and the input versions it read
             'source': changes.get('source'),   # a version a pull from a data source wrote: {name, table, left_out (columns of bytes that were not read)}
-            'current': row['id'] == current_id}
+            'current': row['id'] == current_id,
+            **({'diff': changes['diff']} if changes.get('diff') else {})}   # an upload's new version against the one before it (workspace_store.version_diff)
 
 
 def _key_columns(element_id: str, name: str, known: set[str]) -> list[str]:
@@ -172,15 +179,87 @@ def without_rows(detail: dict) -> dict:
     that quotes a value either (the values of a code column, the keys that repeat or changed): a viewer reads data through the object types they may see."""
     return {**detail, 'rows_hidden': True, 'key_checks': [], 'no_change_updates': [],
             'columns': [{**c, 'key_check': None, 'near_key': None, 'values': None} for c in detail['columns']],
-            'versions': [{**v, 'changed_keys': [], 'added_keys': []} for v in detail['versions']],
+            'versions': [{**v, 'changed_keys': [], 'added_keys': [], **({'diff': diff_counts(v['diff'])} if v.get('diff') else {})} for v in detail['versions']],
             'preview': {'columns': [], 'rows': [], 'limit': detail['preview']['limit'], 'total': detail['preview']['total'], 'page': 1, 'pages': 1}}
+
+
+def diff_counts(diff: dict) -> dict:
+    """A version's diff without the keys and row numbers it names: the counts, how it compared, and by which key columns."""
+    return {k: v for k, v in diff.items() if k not in ('added_keys', 'removed_keys', 'changed_rows', 'added_rows', 'removed_rows')}
+
+
+def _export_version(conn, name: str, version: int | None, user: dict | None) -> dict | None:
+    """The version a download is of: the current one or the one asked for; None when there is none, or the dataset is one this person may not see."""
+    current = None if dataset_hidden(conn, name, user) else current_dataset(conn, name)
+    return None if current is None else current if version is None else (_rows(conn, 'SELECT * FROM dataset WHERE name = ? AND version = ?', (name, version)) or [None])[0]
+
+
+def _xlsx_value(value, kind: str):
+    """A stored cell as the .xlsx holds it. A number column's value is a number when reading it back gives the same text (12.5, 13, -5; not 1.50, 007 or a
+    number of more than EXACT_DIGITS digits); everything else is text, and text that Excel would run (starting with = + - @) is marked as text."""
+    if value is None:
+        return None
+    text = str(value)
+    if kind in ('integer', 'decimal'):
+        if _INTEGER.fullmatch(text) and not _LEADING_ZERO.match(text) and text != '-0' and len(text.lstrip('-')) <= EXACT_DIGITS:
+            return int(text)
+        if _DECIMAL.fullmatch(text) and len(text.replace('-', '').replace('.', '')) <= EXACT_DIGITS and repr(float(text)) == text:
+            return float(text)
+    return text
+
+
+def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None = None) -> tuple[str, bytes] | None:
+    """(file name, bytes) of one version as an Excel workbook: one sheet named after the dataset, the columns' names (as the file that made it wrote them) as
+    its header, every row in stored order. Text stays text: a value that begins with "=" is a text cell (with Excel's text mark), not a formula, so reading the
+    file back gives the same rows (company_sources). The same version gives the same bytes: the file's times are the version's. Characters XML cannot hold
+    (control characters other than tab and line breaks) are left out. None as dataset_csv."""
+    shown = _export_version(conn, name, version, user)
+    if shown is None:
+        return None
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    kinds = dict(conn.execute('SELECT name, inferred_type FROM "column" WHERE dataset_id = ?', (shown['id'],)).fetchall())
+    cursor = conn.execute(f'SELECT * FROM {_quote(shown["table_name"])} ORDER BY rowid')
+    columns = [c[0] for c in cursor.description]
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet(_SHEET_NAME.sub('_', name)[:31] or 'Sheet1')
+
+    def cell(value):
+        if isinstance(value, str):
+            value = ILLEGAL_CHARACTERS_RE.sub('', value)
+            out = WriteOnlyCell(sheet, value)
+            out.data_type = 's'   # never a formula, whatever it starts with
+            if value[:1] in ('=', '+', '-', '@'):
+                out.quotePrefix = True
+            return out
+        return value
+
+    sheet.append([cell(c) for c in columns])
+    for row in cursor:
+        sheet.append([cell(_xlsx_value(v, kinds.get(c, 'text'))) for c, v in zip(columns, row)])
+    try:
+        stamp = datetime.fromisoformat(str(shown['imported_at']).replace('Z', '+00:00')).replace(tzinfo=None, microsecond=0)
+    except ValueError:
+        stamp = datetime(2000, 1, 1)
+    book.properties.created = stamp
+    buffer = io.BytesIO()
+    book.save(buffer)
+    out = io.BytesIO()   # the same bytes every time: each member's time and the "modified" time (which saving sets to now) are the version's
+    when = stamp.strftime('%Y-%m-%dT%H:%M:%SZ')
+    with zipfile.ZipFile(buffer) as made, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as kept:
+        for item in made.infolist():
+            data = made.read(item)
+            if item.filename == 'docProps/core.xml':
+                data = re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), data)
+            kept.writestr(zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6]), data, zipfile.ZIP_DEFLATED)
+    return tr(f'{name}-第{shown["version"]}版.xlsx', f'{name}-v{shown["version"]}.xlsx'), out.getvalue()
 
 
 def dataset_csv(conn, name: str, version: int | None = None, user: dict | None = None) -> tuple[str, bytes] | None:
     """(file name, bytes) of one version as a CSV Excel opens correctly (UTF-8 with a byte-order mark); None when there is no such version, or the dataset is
     one this person may not see (dataset_hidden)."""
-    current = None if dataset_hidden(conn, name, user) else current_dataset(conn, name)
-    shown = None if current is None else current if version is None else (_rows(conn, 'SELECT * FROM dataset WHERE name = ? AND version = ?', (name, version)) or [None])[0]
+    shown = _export_version(conn, name, version, user)
     if shown is None:
         return None
     cursor = conn.execute(f'SELECT * FROM {_quote(shown["table_name"])} ORDER BY rowid')
@@ -245,7 +324,7 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
     if mode == 'update_by_key' and not part.get('key_columns'):
         raise ValueError(tr(f'{label}：按主键更新要先选出主键列（key_columns）', f'{label}: updating by key needs the key columns (key_columns) chosen first'))
     try:
-        sources = load_table_file(filename, data)['sources']
+        sources = load_table_file(filename, data, places=True)['sources']
     except SourceFileError as exc:
         raise ValueError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
     if not sources:
@@ -262,7 +341,7 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
             raise ValueError(tr(f'{label}：没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named "{name}" to write to, and it cannot be created with this name'))
         try:
             plan = plan_upload(conn, name, source['records'], mode=mode, key_columns=part.get('key_columns'),
-                               rows_in=source.get('rows_read'), dropped=source.get('dropped_rows'))
+                               rows_in=source.get('rows_read'), dropped=source.get('dropped_rows'), diff=True, places=source.get('row_numbers'), sheet=sheet)
         except ValueError as exc:
             raise ValueError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
         taken[name] = label   # only a write that will happen takes the name
@@ -288,8 +367,10 @@ def _jobs(conn, parts: list, user: dict | None = None) -> list[dict]:
 
 def _outcome(job: dict, done: dict) -> dict:
     dataset = done['dataset']
+    changes = {k: v for k, v in done['changes'].items() if k != 'diff'}
     return {'file': job['file'], 'name': job['plan']['name'], 'mode': done['mode'], 'version': dataset['version'], 'rows': dataset['rows_stored'],
-            'created_version': done['created'], 'reused': done['reused'], 'same_as': done['changes'].get('same_as'), 'changes': done['changes'],
+            'created_version': done['created'], 'reused': done['reused'], 'same_as': changes.get('same_as'), 'changes': changes,
+            **({'diff': done['changes']['diff']} if done['changes'].get('diff') else {}),   # what the new version adds, changes and removes (workspace_store.version_diff)
             'key_check': done.get('key_check') and {k: done['key_check'][k] for k in ('status', 'columns', 'rows_checked', 'violations', 'null_key_rows', 'samples')},
             **({'read_changes': job['read_changes']} if job.get('read_changes') else {})}
 

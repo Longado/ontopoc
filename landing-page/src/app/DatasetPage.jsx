@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { csvHref, getDataset, getTypes } from "./api.js";
+import { csvHref, getDataset, getTypes, xlsxHref } from "./api.js";
 import { DeleteDialog } from "./DeleteDialog.jsx";
 import { originLink, readerLinks } from "./datasetModel.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -12,7 +12,7 @@ import { UploadDialog } from "./UploadDialog.jsx";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { useLoad } from "./useLoad.js";
-import { keyListText, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
+import { diffRowLines, diffText, keyListText, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
 
 function Fields({ page }) {
   const multi = page.key_checks.filter((c) => c.columns.length > 1);
@@ -67,6 +67,7 @@ function Preview({ page, name }) {
         <span className="muted">
           {t("data.preview.range", { from: (preview.page - 1) * preview.limit + (preview.total ? 1 : 0), to: Math.min(preview.page * preview.limit, preview.total), total: preview.total })}
         </span>
+        <a className="download" href={xlsxHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.downloadXlsx")}</a>
         <a className="download" href={csvHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.download")}</a>
         <span className="muted small">{t("data.preview.csvNote")}</span>
       </div>
@@ -122,7 +123,14 @@ function Versions({ page, name, mayRead }) {
                 <td className="keep">{versionWay(r)}</td>
                 <td>
                   {versionChangeText(r)}
-                  {(r.changed_keys.length > 0 || r.added_keys.length > 0) && (
+                  {r.diff && <span className="block small">{diffText(r.diff)}</span>}
+                  {r.diff && diffRowLines(r.diff).length > 0 && (
+                    <details className="which">
+                      <summary>{t("data.versions.which")}</summary>
+                      {diffRowLines(r.diff).map((line) => <p key={line}>{line}</p>)}
+                    </details>
+                  )}
+                  {!r.diff && (r.changed_keys.length > 0 || r.added_keys.length > 0) && (
                     <details className="which">
                       <summary>{t("data.versions.which")}</summary>
                       {r.changed_keys.length > 0 && <p>{t("data.versions.changedRows", { keys: keyListText(r.changed_keys, r.changed) })}</p>}

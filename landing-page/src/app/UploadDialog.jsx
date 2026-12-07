@@ -5,6 +5,7 @@ import { t, useT } from "./i18n/index.js";
 import { ImpactList } from "./ImpactList.jsx";
 import { impactMatters } from "./impactModel.js";
 import { Select } from "./Select.jsx";
+import { diffRowLines, diffText, formulaLines } from "./versionText.js";
 import { ACCEPT, afterUpload, updateWays, waysFor, changesExisting, firstChoice, movedLines, sizeText, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
 
 const WHO_KEY = "ontopoc.who";
@@ -206,6 +207,9 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
         </>
       )}
       {phase === "done" && <ul className="results">{results.map((r) => <li key={r.name}>{resultLine(r)}{r.recheck_error && <span className="error"> {t("data.upl.recheck", { error: r.recheck_error })}</span>}
+        {r.diff && <span className="block small">{diffText(r.diff)}</span>}
+        {r.diff && diffRowLines(r.diff).map((line) => <span key={line} className="muted small block">{line}</span>)}
+        {formulaLines(r.read_changes).map((line) => <span key={line} className="warn block small">{line}</span>)}
         {r.overwrites_action_rows?.length > 0 && <span className="warn block"> {t("data.upl.overwroteActions", { rows: r.overwrites_action_rows.map((o) => (o.removed ? t("data.upl.rowGone", { key: o.key }) : t("data.upl.rowChanged", { key: o.key, columns: o.columns.join(t("data.listSep")), action: o.action, approver: o.approved_by }))).join(t("data.semi")) })}</span>}</li>)}</ul>}
       </div>
       {phase === "ask" ? (
