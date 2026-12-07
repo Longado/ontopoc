@@ -3,7 +3,7 @@ import { guessDateFormat, previewNode } from "./api.js";
 import { AiBox } from "./AiBox.jsx";
 import { ExpressionEditor } from "./ExpressionEditor.jsx";
 import { typeLabel } from "./format.js";
-import { AGG_LABEL, CAST_LABEL, CLEAN_LABEL, CMP_LABEL, UNMAPPED_LABEL, aggAutoName, extractProblems, retargetAgg, splitRowsProblems } from "./pipelineModel.js";
+import { AGG_LABEL, CAST_LABEL, CLEAN_LABEL, CMP_LABEL, UNMAPPED_LABEL, aggAutoName, extractProblems, retargetAgg, splitColumnsProblems, splitRowsProblems } from "./pipelineModel.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
 
@@ -337,8 +337,147 @@ function SplitRowsForm({ op, cols, onChange }) {
   );
 }
 
+/** The latest row of each group: the key columns and the column that orders the rows. The tie-break (the row later in the table) is said here and counted in the preview. */
+function LatestForm({ op, cols, onChange }) {
+  return (
+    <div className="op-form">
+      <ColChecks cols={cols.filter((c) => c.name !== op.order_by)} value={op.keys ?? []} legend={t("steps.ops.lt.keys")} onChange={(keys) => onChange({ ...op, keys })} />
+      <Row>
+        <ColSelect cols={cols.filter((c) => !(op.keys ?? []).includes(c.name))} value={op.order_by} label={t("steps.ops.lt.orderBy")} blank={t("steps.ops.lt.orderPh")} onChange={(order_by) => onChange({ ...op, order_by })} />
+      </Row>
+      <p className="hint">{t("steps.ops.lt.hint")}</p>
+    </div>
+  );
+}
+
+/** A text column cut into several new columns, on a separator taken as written or at fixed widths (one per new column). Rows with too few or too many parts are counted
+ * in the preview below the form and in the run. */
+function SplitColumnsForm({ op, cols, onChange }) {
+  const into = op.into ?? ["", ""];
+  const byWidth = Array.isArray(op.widths);
+  const problems = splitColumnsProblems(op);
+  const setMode = (mode) => {
+    const { separator, widths, ...rest } = op;
+    onChange(mode === "width" ? { ...rest, widths: into.map((_, i) => widths?.[i] ?? 1) } : { ...rest, separator: separator ?? "" });
+  };
+  const setName = (i, name) => onChange({ ...op, into: into.map((n, k) => (k === i ? name : n)) });
+  const setWidth = (i, w) => onChange({ ...op, widths: op.widths.map((x, k) => (k === i ? (w === "" ? "" : Number(w)) : x)) });
+  const add = () => onChange({ ...op, into: [...into, ""], ...(byWidth ? { widths: [...op.widths, 1] } : {}) });
+  const remove = (i) => onChange({ ...op, into: into.filter((_, k) => k !== i), ...(byWidth ? { widths: op.widths.filter((_, k) => k !== i) } : {}) });
+  return (
+    <div className="op-form">
+      <Row>
+        <ColSelect cols={cols} only={(c) => c.type === "text"} value={op.column} label={t("steps.ops.sc.col")} onChange={(column) => onChange({ ...op, column })} />
+        <Select label={t("steps.ops.sc.mode")} value={byWidth ? "width" : "separator"} onChange={setMode}>
+          <option value="separator">{t("steps.ops.sc.bySep")}</option>
+          <option value="width">{t("steps.ops.sc.byWidth")}</option>
+        </Select>
+        {!byWidth && <label className="field"><span className="caption">{t("steps.ops.sc.separator")}</span>
+          <input type="text" maxLength={10} value={op.separator ?? ""} placeholder={t("steps.ops.sc.separatorPh")} onChange={(e) => onChange({ ...op, separator: e.target.value })} /></label>}
+      </Row>
+      {into.map((name, i) => (
+        <Row key={i}>
+          <label className="field"><span className="caption">{t("steps.ops.sc.name", { n: i + 1 })}</span>
+            <input type="text" value={name ?? ""} onChange={(e) => setName(i, e.target.value)} /></label>
+          {byWidth && <input type="number" min={1} max={1000} step={1} aria-label={t("steps.ops.sc.width", { n: i + 1 })} value={op.widths[i] ?? ""} onChange={(e) => setWidth(i, e.target.value)} />}
+          {into.length > 2 && <button className="plain" onClick={() => remove(i)}>{t("steps.ops.delete")}</button>}
+        </Row>
+      ))}
+      {into.length < 20 && <button className="plain" onClick={add}>{t("steps.ops.sc.add")}</button>}
+      {problems.map((p) => <p key={p} className="error">{p}</p>)}
+      <p className="hint">{t("steps.ops.sc.hint")}</p>
+    </div>
+  );
+}
+
+/** Which columns go on, in what order and under what names. A column left out is gone for every later operator and step; the service refuses one that reads it. */
+function SelectColumnsForm({ op, cols, onChange }) {
+  const kept = op.columns ?? [];
+  const keptNames = new Set(kept.map((c) => c.column));
+  const set = (columns) => onChange({ ...op, columns });
+  const move = (i, by) => {
+    const to = i + by;
+    if (to < 0 || to >= kept.length) return;
+    const next = [...kept];
+    [next[i], next[to]] = [next[to], next[i]];
+    set(next);
+  };
+  return (
+    <div className="op-form">
+      <fieldset className="keys">
+        <legend>{t("steps.ops.sel.kept")}</legend>
+        {kept.map((c, i) => (
+          <Row key={c.column}>
+            <span>{c.column}</span>
+            <input type="text" aria-label={t("steps.ops.sel.rename", { name: c.column })} placeholder={c.column} value={c.as ?? ""}
+              onChange={(e) => set(kept.map((x, k) => (k === i ? (e.target.value ? { column: x.column, as: e.target.value } : { column: x.column }) : x)))} />
+            <button className="plain" aria-label={t("steps.ops.sel.up", { name: c.column })} onClick={() => move(i, -1)}>↑</button>
+            <button className="plain" aria-label={t("steps.ops.sel.down", { name: c.column })} onClick={() => move(i, 1)}>↓</button>
+            <button className="plain" onClick={() => set(kept.filter((_, k) => k !== i))}>{t("steps.ops.delete")}</button>
+          </Row>
+        ))}
+      </fieldset>
+      <fieldset className="keys">
+        <legend>{t("steps.ops.sel.notKept")}</legend>
+        {cols.filter((c) => !keptNames.has(c.name)).map((c) => <button key={c.name} className="plain" onClick={() => set([...kept, { column: c.name }])}>{c.name}</button>)}
+        {kept.length === 0 && <button className="plain" onClick={() => set(cols.map((c) => ({ column: c.name })))}>{t("steps.ops.sel.all")}</button>}
+      </fieldset>
+      <p className="hint">{t("steps.ops.sel.hint")}</p>
+    </div>
+  );
+}
+
+/** One value of the JSON in a text column, found by a path, into a new column. Cells that are not JSON are counted and listed in the preview and the run. */
+function JsonExtractForm({ op, cols, onChange }) {
+  return (
+    <div className="op-form">
+      <Row>
+        <ColSelect cols={cols} only={(c) => c.type === "text"} value={op.column} label={t("steps.ops.je.col")} onChange={(column) => onChange({ ...op, column })} />
+        <label className="field"><span className="caption">{t("steps.ops.je.path")}</span>
+          <input type="text" maxLength={200} value={op.path ?? ""} placeholder={t("steps.ops.je.pathPh")} onChange={(e) => onChange({ ...op, path: e.target.value })} /></label>
+        <label className="field"><span className="caption">{t("steps.ops.je.as")}</span>
+          <input type="text" value={op.as ?? ""} onChange={(e) => onChange({ ...op, as: e.target.value })} /></label>
+      </Row>
+      <label className="check"><input type="checkbox" checked={op.on_failure === "stop"} onChange={(e) => { const { on_failure, ...rest } = op; onChange(e.target.checked ? { ...rest, on_failure: "stop" } : rest); }} />{t("steps.ops.je.stop")}</label>
+      <p className="hint">{t("steps.ops.je.hint")}</p>
+    </div>
+  );
+}
+
+/** One row per item of a JSON array, the other columns copied. The rows added and the cells that are not JSON are in the preview below the form and in the run. */
+function JsonExplodeForm({ op, cols, onChange }) {
+  return (
+    <div className="op-form">
+      <Row>
+        <ColSelect cols={cols} only={(c) => c.type === "text"} value={op.column} label={t("steps.ops.jx.col")} onChange={(column) => onChange({ ...op, column })} />
+        <label className="field"><span className="caption">{t("steps.ops.jx.path")}</span>
+          <input type="text" maxLength={200} value={op.path ?? "$"} placeholder="$" onChange={(e) => onChange({ ...op, path: e.target.value })} /></label>
+      </Row>
+      <p className="hint">{t("steps.ops.jx.hint")}</p>
+    </div>
+  );
+}
+
+/** A new column holding the time of the run (the same on every row; which run is recorded) or the row number. */
+function ConstantForm({ op, onChange }) {
+  return (
+    <div className="op-form">
+      <Row>
+        <Select label={t("steps.ops.ct.value")} value={op.value ?? "run_time"} onChange={(value) => onChange({ ...op, value })}>
+          <option value="run_time">{t("steps.ops.ct.runTime")}</option>
+          <option value="row_number">{t("steps.ops.ct.rowNumber")}</option>
+        </Select>
+        <label className="field"><span className="caption">{t("steps.ops.ct.as")}</span>
+          <input type="text" value={op.as ?? ""} onChange={(e) => onChange({ ...op, as: e.target.value })} /></label>
+      </Row>
+      <p className="hint">{t("steps.ops.ct.hint")}</p>
+    </div>
+  );
+}
+
 const FORMS = { filter: FilterForm, fill_null: FillNullForm, text_clean: TextCleanForm, cast: CastForm, calc: CalcForm, aggregate: AggregateForm, dedupe: DedupeForm, label: LabelForm, extract: ExtractForm,
-  split_rows: SplitRowsForm };
+  split_rows: SplitRowsForm, latest: LatestForm, split_columns: SplitColumnsForm, select_columns: SelectColumnsForm, json_extract: JsonExtractForm, json_explode: JsonExplodeForm,
+  constant: ConstantForm };
 
 /** The form of one operator, over the columns it reads. `where` = {name, spec (the whole draft), stepId, index (of this operator), from (the step the transform reads)}. */
 export function OperatorForm({ op, cols, onChange, where }) {

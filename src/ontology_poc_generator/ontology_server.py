@@ -62,8 +62,9 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
+from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
+from ontology_poc_generator import ask_steps
+from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
 from ontology_poc_generator.ontology_stability import STABILITY_RUNS, stability_of
@@ -75,6 +76,7 @@ from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
+from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
 from ontology_poc_generator.workspace_sources import interrupted_runs
@@ -111,6 +113,7 @@ USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query 
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
+CASE_SETS = '/api/workspace/case-sets'   # case sets the model drafted (case_drafter): the last one, and a new draft
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
@@ -203,6 +206,12 @@ def close_to_others(folder: Path) -> None:
 class _WorkspaceHTTPServer(ThreadingHTTPServer):
     # Python before 3.15 otherwise queues only five connections waiting to be accepted.
     request_queue_size = socket.SOMAXCONN
+    mailer = None   # the notice e-mail sender (notice_email.Sender), stopped with the server
+
+    def server_close(self):
+        super().server_close()
+        if self.mailer is not None:
+            self.mailer.stop()
 
 
 def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontology-runs', code_dir: Path = Path(__file__).parent,
@@ -1883,6 +1892,39 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def case_sets_route(self, method: str):
+            """GET /api/workspace/case-sets[?document=<id>] (the last case set the model drafted, as it was kept); POST /api/workspace/case-sets/draft
+            {document, records, clauses?, vocabulary?, states?, record_columns?}: the case drafter, at most 3 model calls, asked without the lock; the set
+            checked, kept and run through the case check under it (case_drafter.py)."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == CASE_SETS:
+                        body = case_drafter.latest(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'POST' and url.path == CASE_SETS + '/draft':
+                        if gateway is None:
+                            self.reply(503, {'error': no_key()})
+                            return
+                        body = case_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except (case_drafter.DraftRefused, case_check.CaseCheckRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def questions_route(self, method: str):
             """GET /api/workspace/questions-queue[?document=<id>] (the judgement calls this person may see, open first); POST
             /api/workspace/questions-queue/rule {id, basis, option, reason} or {id, owner} (a ruling, or an owner named). No model is asked."""
@@ -1925,12 +1967,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             try:
                 if payload.get('writes', 'json') not in ASK_WRITES:   # said before the budget is spent on a question that would not be asked
-                    raise QaRefused(tr('writes 只能是 "json"（模型写结构化查询，默认）或 "query"（模型写本体查询）', 'writes can only be "json" (the model writes a structured query; the default) or "query" (the model writes an ontology query)'))
+                    raise QaRefused(ASK_WRITES_REFUSED())
+                if payload.get('writes') == 'steps':
+                    ask_steps.clean_conversation(payload.get('conversation'))
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
                     try:
-                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes', 'json'))
+                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes', 'json'), conversation=payload.get('conversation'))
                     except QaRefused as exc:
                         if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
                             ask_budget.give_back(conn, self.user)
@@ -2162,6 +2206,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path in (CASE_CHECK, CHANGE_REACH):
                 self.case_check_route('GET')
+                return
+            if urlsplit(self.path).path == CASE_SETS:
+                self.case_sets_route('GET')
                 return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
@@ -2433,6 +2480,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == CASE_CHECK + '/run':
                 self.case_check_route('POST')
+                return
+            if self.path == CASE_SETS + '/draft':
+                self.case_sets_route('POST')
                 return
             if self.path == QUESTIONS + '/rule':
                 self.questions_route('POST')
@@ -3643,6 +3693,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     threading.Thread(target=settle_at_start, name='value-rules-at-start', daemon=True).start()
     server.run_schedules = run_schedules
     server.gate = gate
+    server.mailer = notice_email.Sender(output_dir / 'workspace.sqlite').start()   # sends what notices queued, outside every request and lock
     gate.origins |= {f'http://{h}:{server.server_port}' for h in LOOPBACK}   # the port is known only now when port=0
     return server
 

@@ -36,6 +36,8 @@ export function originLink(origin) {
   if (origin === "pipeline") return { kind: "pipeline", label: t("data.origin.pipelineHidden"), href: null };
   const p = /^pipeline:(.+?)(?:@run(\d+))?$/.exec(origin ?? "");
   if (p) return { kind: "pipeline", label: t(p[2] ? "data.origin.pipelineRun" : "data.origin.pipeline", { name: p[1], run: p[2] }), href: `#/pipelines/${enc(p[1])}` };
+  const d = /^case_drafter:([^:]+):(.*)$/.exec(origin ?? "");   // a case set the model drafted (case_drafter.py): its cases are the model's words, at level drafted
+  if (d) return { kind: "drafted", label: t("data.origin.drafted", { prompt: d[1], model: d[2] }), href: "#/cases" };
   return { kind: "other", label: t("data.origin.modeling"), href: null };
 }
 

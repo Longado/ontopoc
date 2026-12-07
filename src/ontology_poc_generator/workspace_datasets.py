@@ -22,8 +22,8 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import dataset_readers_of, element_row, one_telling, recheck_after_write
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
-    _DECIMAL, _INTEGER, DELETED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, current_dataset, dataset_records, fan_marks, now_text as _now_text,
-    plan_upload)
+    _DECIMAL, _INTEGER, DELETED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, current_dataset, dataset_records, drafted_by_model, fan_marks,
+    now_text as _now_text, plan_upload)
 
 PREVIEW_ROWS = 50   # rows on one page of the preview
 MAX_NAME = 100
@@ -175,6 +175,8 @@ def dataset_detail(conn, name: str, version: int | None = None, page: int = 1, u
             'no_change_updates': [{'at': r['time'], 'who': r['who'], 'mode': 'update_by_key', **json.loads(r['after_json'])} for r in skipped],
             'preview': {'columns': [c['name'] for c in columns], 'rows': [list(r) for r in cursor], 'limit': PREVIEW_ROWS, 'total': total,
                         'page': page, 'pages': pages}}
+    if drafted_by_model(shown['origin']):
+        detail['drafted_by_model'] = True   # cases the case drafter wrote: the rows are the model's words (model_text.LABELS)
     changed = _xlsx_changes_of(conn, shown)
     if changed['cells']:
         detail['xlsx_changes'] = changed   # what the Excel download of this version changes (dataset_xlsx), said before anyone downloads it

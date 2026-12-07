@@ -1,7 +1,8 @@
 """The one door every model call in the product goes through.
 
-An agent here is one bounded judgement that code checks afterwards: it never calls another agent, and it never decides
-what happens next. The definitions — what each one sees, what it hands back, how code checks it, what it may not do —
+An agent here is one bounded judgement that code checks afterwards: it never calls another agent, and it decides nothing
+that happens next, except that the question writer may plan up to 3 read-only queries in one call, which code checks, runs
+in order and traces (ask_steps; it never writes or confirms anything). The definitions — what each one sees, what it hands back, how code checks it, what it may not do —
 are in docs/AGENTS.md; this module keeps the part code has to enforce: the name a call goes out under, one record per
 call, and telling a failed request from a reply that is not JSON.
 """
@@ -30,6 +31,7 @@ AGENTS = {
     'pipeline_planner': '管道编排员',
     'pipeline_explainer': '管道说明员',
     'rule_drafter': '规则起草员',
+    'case_drafter': '用例起草员',
 }
 
 
