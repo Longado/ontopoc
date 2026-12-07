@@ -30,6 +30,7 @@ from __future__ import annotations
 from ontology_poc_generator import change_walk, document_answers, rule_items, rule_levels
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
+from ontology_poc_generator.workspace_store import drafted_by_model
 
 LABELS = ('silent_flip', 'expectation_may_change', 'obsolete', 'renumber_only')   # in the order affected cases are listed
 CHANGED = ('value', 'structural')
@@ -268,7 +269,8 @@ def change_reach(conn, user: dict | None, document, cases_name) -> dict:
     if vocabulary is None:
         case_check._refuse('这份文档上还没有能读的规则条目', 'The document has no rule items that can be read yet', 409)
     out = reach(cases, old_passages, new_passages, old_items, cur_items, vocabulary, states)
-    return {'document': {'id': doc['element_id'], 'name': _content(doc)['name'], 'state': doc['state']}, 'from': {'n': from_n}, 'to': {'n': now_n},
+    drafted = {'drafted_by_model': True} if drafted_by_model(dataset.get('origin')) else {}   # cases the case drafter wrote: each purpose is the model's
+    return {**drafted, 'document': {'id': doc['element_id'], 'name': _content(doc)['name'], 'state': doc['state']}, 'from': {'n': from_n}, 'to': {'n': now_n},
             'cases_dataset': dataset['name'], 'cases_version': dataset['version'], **out,
             'note': tr('这里只列出和排序；新版本照样把引用这份文档的每条规则条目退回再看（D24），不会因为这里没列就留着确认',
                        'This lists and orders only: every rule item citing the document still went back for another look (D24); nothing stays confirmed because it is not listed here')}

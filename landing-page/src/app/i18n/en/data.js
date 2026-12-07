@@ -15,6 +15,7 @@ export default {
   "origin.pipeline": "Pipeline {name}",
   "origin.pipelineRun": "Pipeline {name} (run {run})",
   "origin.modeling": "Modeling run",
+  "origin.drafted": "Cases drafted by AI ({model}, {prompt}), level: drafted",
   "reader.pipeline": "Pipeline",
   "reader.objectType": "Object type",
   "reader.run": "Run",
