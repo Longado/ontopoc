@@ -160,5 +160,18 @@ class SurrogateTests(unittest.TestCase):
         self.assertEqual(ask_model(Logged('{"term": "\\ud83d\\ude00"}'), 'rule_drafter', 'v', 's', {}).reply, {'term': '\U0001F600'})   # a pair is a character
 
 
+class DepthTests(unittest.TestCase):
+    def test_a_reply_nested_past_the_depth_limit_is_not_json_and_never_raises(self):
+        """Review of the case drafter (4970738f): a reply nested 100000 deep raised RecursionError in json.loads, uncaught, and the route dropped the
+        connection. One nested past MAX_JSON_DEPTH is read as not JSON, however deep."""
+        from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH
+        deep = MAX_JSON_DEPTH
+        self.assertEqual(ask_model(Logged('[' * deep + ']' * deep), 'rule_drafter', 'v', 's', {}).failure, None)
+        for depth in (deep + 1, 100000):
+            with self.subTest(depth=depth):
+                judgement = ask_model(Logged('{"a": ' * depth + '1' + '}' * depth), 'rule_drafter', 'v', 's', {})
+                self.assertEqual((judgement.reply, judgement.failure), (None, 'not_json'))
+
+
 if __name__ == '__main__':
     unittest.main()
