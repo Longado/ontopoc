@@ -481,6 +481,10 @@ RESOLVER_SITES: dict[str, str] = {
     'workspace_store.check_key': 'the key check a type is confirmed against: GROUP BY key_form, as rows_with_key compares (the twin cases)',
     'object_relations._check_relation': 'surface: relation check',
     'object_relations._unmatched_sample': 'surface: relation check',
+    'object_relations._check_many': 'NOT COVERED: the check of a many-to-many relation (C2), per side through _side_numbers with key_form as the relation check '
+                                    'compares; the key table builds single-key relations only',
+    'workspace_questions._shared_pairs': 'NOT COVERED: pairs the rows of a many-to-many relation on a shared key (C2) for a query, read as key_form reads keys '
+                                         '(_canonical); the key table builds no such relation',
     'derived_properties._tables': 'surface: derived statistic walk',
     'public_ontology._build_graph': QUERY,
     'public_ontology.workspace_key': QUERY,
@@ -519,6 +523,8 @@ SQL_SITES: dict[str, str] = {
     'derived_properties._orphans': 'surface: derived statistic walk',
     'relation_checks._side_numbers': 'surface: relation check',   # object_relations.check_relation counts through it
     'object_relations._unmatched_sample': 'surface: relation check',
+    'object_relations._link_both': 'NOT COVERED: a many-to-many link row found at both ends, or neither (C2), in key_form',
+    'object_relations._pair_count': 'NOT COVERED: the pairs a many-to-many relation on a shared key makes (C2), in key_form',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY key_form)',
 }
