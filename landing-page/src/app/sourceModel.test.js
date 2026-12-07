@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { estimateText, keyColumnsFrom, runSummary, scheduleBody, scheduleProblem, sourceBody, sourceOrigin, sourceProblem, tlsDefault } from "./sourceModel.js";
+import { estimateText, keyColumnsFrom, newRestForm, restBody, restProblem, runSummary, scheduleBody, scheduleProblem, sourceBody, sourceOrigin, sourceProblem, tlsDefault } from "./sourceModel.js";
 import { originText } from "./format.js";
 import { parseRoute, hrefFor, NAV } from "./routeModel.js";
 import { setLocale } from "./i18n/index.js";
@@ -86,4 +86,32 @@ test("changing where the password goes needs it typed again; encryption starts o
 test("a run is counted, not named, for a person who may not see the definitions it sent back; a hidden one says only that", () => {
   assert.equal(runSummary({ status: "success", rows: 3, version: 2, changed: true, detail: { flagged_count: 2, left_out: [] } }), "3 行，第 2 版，2 项已确认的内容进了“需要再看”");
   assert.equal(runSummary({ status: "success", hidden: true }), "写进了一个你看不到的数据集");
+});
+
+test("a REST source form says what is missing, keeps a saved token only while the host and the authentication stay, and sends numbers as numbers", () => {
+  const form = { ...newRestForm(), name: "订单接口", url: "https://api.example.com/v1/orders", secret: "tok-12345678", records_path: "data.items", size: "50" };
+  assert.equal(restProblem(form, false), "");
+  assert.equal(restProblem({ ...form, url: "api.example.com/orders" }, false), "填完整的地址，以 http:// 或 https:// 开头");
+  assert.equal(restProblem({ ...form, secret: "" }, false), "要填令牌或密钥");
+  assert.equal(restProblem({ ...form, secret: "short" }, false), "令牌或密钥至少 8 个字符");
+  assert.equal(restProblem({ ...form, auth: "none", secret: "" }, false), "");
+  assert.equal(restProblem({ ...form, mode: "next", next_field: "" }, false), "要填下一页链接所在的字段");
+  assert.equal(restProblem({ ...form, max_pages: "0" }, false), "一次最多读几页要写成 1 到 1000 的整数");
+  const saved = { name: "订单接口", url: "https://api.example.com/v1/orders", auth: "bearer", header_name: null };
+  assert.equal(restProblem({ ...form, secret: "", url: "https://api.example.com/v2/orders" }, true, saved), "");   // same host: the saved token stays
+  assert.equal(restProblem({ ...form, secret: "", url: "https://other.example.com/v1/orders" }, true, saved), "改了主机或认证方式，要重新填令牌：保存的令牌不会自己送到新的地方去");
+  assert.deepEqual(restBody(form), { name: "订单接口", kind: "rest", url: "https://api.example.com/v1/orders", auth: "bearer", secret: "tok-12345678", records_path: "data.items",
+    paging: { mode: "page", page_param: "page", start: 1, size_param: "per_page", size: 50 }, on_cap: "error", timeout_seconds: 20, deadline_seconds: 120, max_bytes: 10485760, max_pages: 100 });
+  assert.equal("secret" in restBody({ ...form, secret: "" }), false);
+  assert.deepEqual(restBody({ ...form, mode: "offset", limit: "25" }).paging, { mode: "offset", offset_param: "offset", limit_param: "limit", limit: 25 });
+});
+
+test("a REST pull says how many pages it read, when the cap stopped it, which fields are lists and how many echoed tokens were replaced", () => {
+  const run = { status: "success", rows: 8, version: 2, changed: true, detail: { flagged_count: 0, fetch: { pages: 2, max_pages: 2, page_cap_reached: true, arrays: { 标签: 8 }, redacted: 3 } } };
+  const text = runSummary(run);
+  assert.match(text, /读了 2 页/);
+  assert.match(text, /到了最多页数（2 页）就停了/);
+  assert.match(text, /标签 \(8\)/);
+  assert.match(text, /3 个值里，已换成 \*\*\*/);
+  assert.equal(runSummary({ status: "failed", error: "第 3 页：服务器回答的不是成功状态（HTTP 500）（http_status）" }), "第 3 页：服务器回答的不是成功状态（HTTP 500）（http_status）");
 });

@@ -9,6 +9,7 @@ import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
 import { ConnectWays, PassiveWay } from "./SourceWays.jsx";
 import { SourceWizard } from "./SourceWizard.jsx";
+import { RestSourceDialog } from "./RestSourceDialog.jsx";
 import { KINDS, TLS_MODES, sourceBody, sourceProblem, statusText, tlsDefault, tlsWarning } from "./sourceModel.js";
 import { useLoad } from "./useLoad.js";
 import { FormDialog } from "./FormDialog.jsx";
@@ -94,11 +95,12 @@ export function SourcesPage() {
   const admin = isAdmin(useAuth().user);
   const [state, reload] = useLoad(getSources, []);
   const [making, setMaking] = useState(false);
+  const [makingRest, setMakingRest] = useState(false);
   const sources = state.data ?? [];
   return (
     <main className="page">
       <PageHeader crumbs={[{ label: t("data.crumb.data") }, { label: t("sources.title") }]} title={t("sources.title")} sub={t("sources.sub")}
-        actions={admin && <button className="primary" onClick={() => setMaking(true)}>{t("sources.connect")}</button>} />
+        actions={admin && <><button className="secondary" onClick={() => setMakingRest(true)}>{t("sources.rest.add")}</button><button className="primary" onClick={() => setMaking(true)}>{t("sources.connect")}</button></>} />
       {state.status === "error" && <p className="error">{state.error} <button className="plain" onClick={reload}>{t("common.retry")}</button></p>}
       {state.status === "loading" && !state.data && <p className="muted">{t("common.loading")}</p>}
       {state.data && !admin && <AskAdmin />}
@@ -113,7 +115,7 @@ export function SourcesPage() {
                 <tr key={s.name}>
                   <td><a href={hrefFor({ page: "source", name: s.name })}>{s.name}</a></td>
                   <td>{s.kind_label}</td>
-                  {admin && <td>{s.host}:{s.port}/{s.database}{s.local && <span className="faint"> {t("sources.local")}</span>}</td>}
+                  {admin && <td>{s.kind === "rest" ? s.url : <>{s.host}:{s.port}/{s.database}{s.local && <span className="faint"> {t("sources.local")}</span>}</>}</td>}
                   <td><SourceState source={s} />{s.status_at && <span className="faint small"> {timeText(s.status_at)}</span>}</td>
                   <td>
                     {s.tables.length ? s.tables.map((tb) => (
@@ -127,6 +129,7 @@ export function SourcesPage() {
         </div>
       )}
       {making && <SourceWizard onClose={() => setMaking(false)} onDone={reload} />}
+      {makingRest && <RestSourceDialog onClose={() => setMakingRest(false)} onDone={reload} />}
     </main>
   );
 }

@@ -21,6 +21,7 @@ export const CONVERTED = [
   "SourcesPage.jsx",
   "SourcePage.jsx",
   "SourceWizard.jsx",
+  "RestSourceDialog.jsx",
   "ConnectFailure.jsx",
   "CopyButton.jsx",
   "SchedulesPage.jsx",

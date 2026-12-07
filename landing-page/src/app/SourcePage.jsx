@@ -13,12 +13,13 @@ import { PageHeader } from "./ui/PageHeader.jsx";
 import { estimateText, keyColumnsFrom, reasonText, runStatusText, runSummary } from "./sourceModel.js";
 import { useLoad } from "./useLoad.js";
 import { FormDialog } from "./FormDialog.jsx";
+import { FirstPage, RestSourceDialog } from "./RestSourceDialog.jsx";
 
 const modeText = (mode) => (mode === "overwrite" || mode === "update_by_key" ? t(`sources.pull.mode.${mode}`) : mode);
 
-function PullDialog({ source, table, onClose, onDone }) {
+function PullDialog({ source, table, defaultName, onClose, onDone }) {
   useT();
-  const [name, setName] = useState(table.split(".").pop());
+  const [name, setName] = useState(defaultName ?? table.split(".").pop());
   const [mode, setMode] = useState("overwrite");
   const [keys, setKeys] = useState("");
   const keyList = keyColumnsFrom(keys);
@@ -45,7 +46,7 @@ function PullDialog({ source, table, onClose, onDone }) {
   );
 }
 
-function Tables({ name, tables, reload }) {
+function Tables({ name, tables, reload, rest }) {
   useT();
   const [pulling, setPulling] = useState(null);
   return (
@@ -68,7 +69,7 @@ function Tables({ name, tables, reload }) {
           ))}
         </tbody>
       </table>
-      {pulling && <PullDialog source={name} table={pulling} onClose={() => setPulling(null)} onDone={reload} />}
+      {pulling && <PullDialog source={name} table={pulling} defaultName={rest ? name : undefined} onClose={() => setPulling(null)} onDone={reload} />}
     </div>
   );
 }
@@ -106,7 +107,9 @@ export function SourcePage({ route }) {
   const [dialog, setDialog] = useState(null);   // "edit" | "delete"
   const [refreshing, setRefreshing] = useState("");
   const [message, setMessage] = useState("");
+  const [fetched, setFetched] = useState(null);   // a REST source's test fetch: the first page's columns
   const source = state.data;
+  const rest = source?.kind === "rest";
 
   const look = async () => {
     setLive({ status: "loading" });
@@ -122,6 +125,7 @@ export function SourcePage({ route }) {
     try {
       const result = await testSource(name);
       setLive(result.status === "ok" ? { status: "ready", tables: result.tables } : { status: "error", error: result.note });
+      setFetched(result.columns ? result : null);
       setMessage(result.status === "ok" ? result.note ?? "" : "");
     } catch (e) {
       setLive({ status: "error", error: e.message });
@@ -151,7 +155,7 @@ export function SourcePage({ route }) {
   };
   // a failed connection is explained once: after a test or a look, what that said; before either, what the last test left on the source
   const failure = live?.status === "error" ? live.error : !live && source?.status === "failed" ? source.status_note : null;
-  const report = source && admin && failure ? errorReport({ source: name, kind: source.kind_label, host: source.host, port: source.port, database: source.database, username: source.username, tls: source.tls, message: failure, at: timeText(new Date().toISOString()) }) : "";
+  const report = source && admin && failure && !rest ? errorReport({ source: name, kind: source.kind_label, host: source.host, port: source.port, database: source.database, username: source.username, tls: source.tls, message: failure, at: timeText(new Date().toISOString()) }) : "";
 
   return (
     <main className="page">
@@ -159,7 +163,7 @@ export function SourcePage({ route }) {
         actions={source && admin && (
           <>
             <button className="secondary" onClick={() => setDialog("edit")}>{t("sources.page.edit")}</button>
-            <button className="primary" onClick={test}>{t("sources.page.test")}</button>
+            <button className="primary" onClick={test}>{rest ? t("sources.rest.page.test") : t("sources.page.test")}</button>
           </>
         )}
         more={source && admin ? [{ label: t("sources.page.delete"), danger: true, confirmText: t("sources.page.deleteConfirm", { name }), onClick: removeSource }] : undefined} />
@@ -169,11 +173,15 @@ export function SourcePage({ route }) {
         <>
           <p className="facts">
             <span>{source.kind_label}</span>
-            {admin && <span>{source.host}:{source.port}/{source.database}{t("sources.page.account", { username: source.username })}</span>}
+            {admin && rest && <span>{source.url}</span>}
+            {admin && rest && <span>{t(`sources.rest.auth.${source.auth}`)}{source.auth === "header" ? ` (${source.header_name})` : ""}</span>}
+            {admin && rest && <span>{t("sources.rest.page.limits", { pages: source.max_pages, timeout: source.timeout_seconds, deadline: source.deadline_seconds })}</span>}
+            {admin && !rest && <span>{source.host}:{source.port}/{source.database}{t("sources.page.account", { username: source.username })}</span>}
             {source.status_at && <span>{t("sources.page.lastTest", { time: timeText(source.status_at) })}</span>}
           </p>
           {admin && source.local && <p className="hint">{t("sources.page.local")}</p>}
-          {failure && admin && (
+          {failure && admin && rest && <p className="error" role="alert">{failure}</p>}
+          {failure && admin && !rest && (
             <ConnectFailure message={failure} report={report}>
               <button className="secondary" onClick={() => setDialog("edit")}>{t("sources.page.edit")}</button>
               <button className="primary" onClick={test}>{t("sources.page.retest")}</button>
@@ -182,12 +190,13 @@ export function SourcePage({ route }) {
           {failure && !admin && <p className="error">{failure}</p>}
           {source.can_write && <p className="warn">{t("sources.page.writable", { note: source.write_note })}</p>}
           {message && <p className="muted">{message}</p>}
+          {fetched && fetched.status === "ok" && <FirstPage result={fetched} />}
 
-          <h2 className="section">{t("sources.page.dbTables")}</h2>
-          {!live && <p><button className="secondary" onClick={look}>{t("sources.page.look")}</button></p>}
+          <h2 className="section">{rest ? t("sources.rest.page.records") : t("sources.page.dbTables")}</h2>
+          {!live && <p><button className="secondary" onClick={look}>{rest ? t("sources.rest.page.look") : t("sources.page.look")}</button></p>}
           {live?.status === "loading" && <p className="muted">{t("sources.page.connecting")}</p>}
           {live?.status === "error" && <p className="muted">{t("sources.page.cannotConnect")} <button className="plain" onClick={look}>{t("common.retry")}</button></p>}
-          {live?.status === "ready" && (live.tables.length ? <Tables name={name} tables={live.tables} reload={afterPull} /> : <p className="muted">{t("sources.page.noTables")}</p>)}
+          {live?.status === "ready" && (live.tables.length ? <Tables name={name} tables={live.tables} reload={afterPull} rest={rest} /> : <p className="muted">{t("sources.page.noTables")}</p>)}
 
           <h2 className="section">{t("sources.page.pulled")}</h2>
           {!source.tables.length ? <p className="muted">{t("sources.page.pulledNone")}</p> : (
@@ -219,7 +228,8 @@ export function SourcePage({ route }) {
           <Runs runs={source.runs} />
         </>
       )}
-      {dialog === "edit" && <SourceForm source={source} onClose={() => setDialog(null)} onDone={reload} />}
+      {dialog === "edit" && !rest && <SourceForm source={source} onClose={() => setDialog(null)} onDone={reload} />}
+      {dialog === "edit" && rest && <RestSourceDialog source={source} onClose={() => setDialog(null)} onDone={reload} />}
     </main>
   );
 }
