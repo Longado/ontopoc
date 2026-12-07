@@ -39,8 +39,8 @@ class QuestionAndRowModel(RowModel):
 
 
 class AiPropertyCase(SigningTestCase):
-    def team(self, base):
-        team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+    def team(self, base, *more):
+        team = self.people(base, 'ann', 'bob', 'vera', *more, roles={'vera': 'viewer'})
         ann, bob = team['ann'], team['bob']
         self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': TICKET_TABLE})[0], 200)
         self.assertEqual(ann.post('/api/workspace/types', TICKET)[0], 200)
@@ -314,6 +314,172 @@ class ModelTextDoorTests(AiPropertyCase):
             places = {(e, w) for e, w, _ in model_text.SEEN_ALLOWED}
             self.assertIn(('http', 'GET /api/workspace/types/ticket/derived'), places)
             self.assertIn(('http', 'GET /api/workspace/types/ticket/objects'), places)
+
+
+URGENCY = {**AI, 'english_name': 'urgency', 'name': '紧急程度', 'prompt': '这张工单有多紧急，1 到 5：$问题描述', 'output': {'kind': 'number', 'min': 1, 'max': 5}}
+urgency = lambda text: 4 if '发热' in text else 2
+
+
+class GroupingModel(RowModel):
+    """The row judge's answers by `answer`, and for a question the count of the tickets grouped by `group`."""
+
+    def __init__(self, group, **more):
+        super().__init__(**more)
+        self.group = group
+
+    def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
+        if system_prompt == SYSTEM_PROMPT:
+            return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt, timeout_seconds=timeout_seconds)
+        asked = json.loads(user_prompt)['asked']
+        query = {'start': 'ticket', 'where': [], 'via': [], 'group_by': self.group, 'share': None, 'measure': None}
+        return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, 'reasoning': 'r', 'query': query, 'definitions_used': []}]}, ensure_ascii=False))
+
+
+class ReviewFollowUpTests(AiPropertyCase):
+    """The independent review of 513fde0c: labelled rows stay inside a person's row rules, model text is not grouped or filtered on where its exit is not
+    declared, and a recompute asks only the rows that have no value yet (failed ones again only on request, once per data version)."""
+
+    def confirmed_as(self, team, payload, answer):
+        """Ann proposes `payload`, labels 20 rows with what `answer` makes of each, reviews and computes it; Bob confirms it."""
+        ann, name = team['ann'], payload['english_name']
+        self.create(ann, payload)
+        status, drawn = ann.post(f'{AI_PATH}/draw', {'type': 'ticket', 'english_name': name, 'n': 20, 'seed': 1})
+        self.assertEqual(status, 200, drawn)
+        labels = [{'fields': r['fields'], 'expected': answer(r['fields']['问题描述'])} for r in drawn['rows']]
+        self.assertEqual(ann.post(f'{AI_PATH}/label', {'type': 'ticket', 'english_name': name, 'labels': labels})[0], 200)
+        status, counted = ann.post(f'{AI_PATH}/review', {'type': 'ticket', 'english_name': name})
+        self.assertEqual((status, counted.get('passed')), (200, True), counted)
+        self.assertEqual(ann.post(f'{AI_PATH}/recompute', {'type': 'ticket', 'english_name': name})[0], 200)
+        status, body = self.confirm(team['bob'], name)
+        self.assertEqual(status, 200, body)
+
+    # --- 1. labelled rows and row rules ---------------------------------------------------------------------------------------------------------------
+
+    def test_a_row_limited_person_reads_only_the_labelled_rows_inside_their_rule(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base, 'carl')
+            self.confirmed(team)
+            admin = team['admin']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            state = TICKETS[0]['处理状态']
+            rule = [{'column': '处理状态', 'value': state, 'user_ids': [ids['vera'], ids['carl']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'ticket', 'rules': rule})[0], 200)
+            inside = {r['问题描述'] for r in TICKETS if r['处理状态'] == state}
+            everyone = self.line(admin)['ai']   # the admin reads every row (ann, named by no rule, now reads none)
+            self.assertEqual((len(everyone['review_rows']), len(everyone['labels']), everyone['rows_hidden']), (20, 20, 0))
+            mine = [r for r in everyone['labels'] if r['fields']['问题描述'] in inside]
+            self.assertTrue(0 < len(mine) < 20, len(mine))
+            for who in ('vera', 'carl'):
+                ai = self.line(team[who])['ai']
+                self.assertEqual(sorted(r['fields']['问题描述'] for r in ai['review_rows']), sorted(r['fields']['问题描述'] for r in mine), who)
+                self.assertEqual(sorted(r['fields']['问题描述'] for r in ai['labels']), sorted(r['fields']['问题描述'] for r in mine), who)
+                self.assertEqual(ai['rows_hidden'], 20 - len(mine), who)   # a number only, as the queue's hidden_by_rules
+                for route in ('draw', 'label', 'review', 'recompute'):   # and none of the actions that return rows of all the data
+                    self.assertEqual(self.act(team[who], route, labels=[])[0], 403, (who, route))
+
+    def test_a_person_kept_from_a_column_the_prompt_reads_is_shown_none_of_its_rows(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base, 'carl')
+            self.confirmed(team)
+            admin = team['admin']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            status, body = admin.post('/api/workspace/column-access', {'type': 'ticket', 'column': '问题描述', 'visible_to': [ids['ann'], ids['bob']]})
+            self.assertEqual(status, 200, body)
+            said = json.dumps(team['carl'].get('/api/workspace/types/ticket/derived')[1], ensure_ascii=False)
+            self.assertFalse([r['问题描述'] for r in TICKETS if r['问题描述'] in said])
+
+    # --- 2. where an AI-generated value may be grouped or filtered --------------------------------------------------------------------------------------
+
+    def test_a_short_text_ai_property_cannot_be_grouped_on_in_qa(self):
+        with self.service(gateway=GroupingModel('问题一句话', answer=lambda text: SAID)) as (base, _):
+            team = self.team(base)
+            self.confirmed_as(team, SUMMARY, lambda text: SAID)
+            status, body = team['bob'].post('/api/workspace/ask', {'question': '按问题一句话分组，工单各有几张？'})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['status'], 'definition_unmet', body)
+            self.assertIn('问题一句话', body['reason'])
+            self.assertIn('不能用来分组或筛选', body['reason'])
+            self.assertNotIn(SAID, json.dumps(body, ensure_ascii=False))
+
+    def test_a_short_text_ai_property_cannot_be_grouped_or_filtered_on_in_the_explorer(self):
+        with self.service(gateway=RowModel(answer=lambda text: SAID)) as (base, _):
+            team = self.team(base)
+            self.confirmed_as(team, SUMMARY, lambda text: SAID)
+            bob = team['bob']
+            status, body = bob.post('/api/workspace/explore/chart', {'query': {'type': 'ticket'}, 'chart': {'kind': 'bar', 'group': 'derived:issue_summary'}})
+            self.assertEqual(status, 400, body)
+            self.assertIn('不能用来分组或筛选', body['error'])
+            status, body = bob.post('/api/workspace/explore/table', {'query': {'type': 'ticket', 'filters': [{'field': 'derived:issue_summary', 'op': 'contains', 'value': '外壳'}]}})
+            self.assertEqual(status, 400, body)
+            self.assertIn('不能用来分组或筛选', body['error'])
+            meta = bob.get('/api/workspace/explore/ticket')[1]
+            field = next(f for f in meta['fields'] if f['key'] == 'derived:issue_summary')
+            self.assertEqual((field['ai_generated'], field['options'], field['groupable']), (True, None, False))
+            self.assertNotIn(SAID, json.dumps(meta, ensure_ascii=False))
+
+    def test_a_category_ai_property_groups_in_qa_and_the_explorer_labelled_ai_generated(self):
+        with self.service(gateway=GroupingModel('工单类别')) as (base, _):
+            team = self.team(base)
+            self.confirmed(team)
+            status, body = team['bob'].post('/api/workspace/ask', {'question': '按工单类别分组，工单各有几张？'})
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            self.assertIn('质量缺陷', json.dumps(body['answer'], ensure_ascii=False))
+            self.assertEqual(body['ai_generated'], ['工单类别'])
+            status, chart = team['bob'].post('/api/workspace/explore/chart', {'query': {'type': 'ticket'}, 'chart': {'kind': 'bar', 'group': 'derived:issue_class'}})
+            self.assertEqual(status, 200, chart)
+            self.assertEqual(chart['ai_generated'], ['工单类别'])
+
+    def test_a_number_ai_property_groups_in_qa_labelled_ai_generated(self):
+        with self.service(gateway=GroupingModel('紧急程度', answer=urgency)) as (base, _):
+            team = self.team(base)
+            self.confirmed_as(team, URGENCY, urgency)
+            status, body = team['bob'].post('/api/workspace/ask', {'question': '按紧急程度分组，工单各有几张？'})
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            self.assertEqual(body['ai_generated'], ['紧急程度'])
+
+    # --- 3. what a recompute asks -------------------------------------------------------------------------------------------------------------------------
+
+    def test_a_recompute_asks_only_rows_with_no_value_and_failed_ones_again_once_on_request(self):
+        model = RowModel(fail={'破损'})
+        broken = {r['问题描述'] for r in TICKETS if '破损' in r['问题描述']}
+        with self.service(gateway=model) as (base, _):
+            team = self.team(base)
+            ann = team['ann']
+            self.create(ann)
+            first = self.line(ann)['ai']['values']
+            self.assertEqual((first['to_ask'], first['to_retry']), (len({r['问题描述'] for r in TICKETS}), 0))   # said before the press
+            status, body = self.act(ann, 'recompute')
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['counts']['failed'], sum(1 for r in TICKETS if '破损' in r['问题描述']))
+            asked = len(model.requests)
+            self.assertEqual(self.line(ann)['ai']['values']['to_ask'], 0)
+            self.assertEqual(self.line(ann)['ai']['values']['to_retry'], len(broken))
+            status, body = self.act(ann, 'recompute')   # nothing new: nothing asked, the failed rows not either
+            self.assertEqual((status, body['counts']['called'], len(model.requests)), (200, 0, asked), body)
+            model.fail = set()
+            status, body = self.act(ann, 'recompute', retry_failed=True)   # asked: the failed rows, once
+            self.assertEqual((status, body['counts']['called'], body['counts']['failed']), (200, len(broken), 0), body)
+            model.fail = {'破损'}
+            self.assertEqual(self.line(ann)['ai']['values']['to_retry'], 0)
+            status, body = self.act(ann, 'recompute', retry_failed=True)
+            self.assertEqual((status, body['counts']['called']), (200, 0), body)
+            self.assertEqual(len(model.requests), asked + len(broken))
+
+    def test_failed_rows_are_retried_at_most_once_per_data_version(self):
+        model = RowModel(fail={'破损'})
+        with self.service(gateway=model) as (base, _):
+            team = self.team(base)
+            ann = team['ann']
+            self.create(ann)
+            self.assertEqual(self.act(ann, 'recompute')[0], 200)
+            asked = len(model.requests)
+            status, body = self.act(ann, 'recompute', retry_failed=True)   # they fail again
+            self.assertEqual(status, 200, body)
+            again = len(model.requests)
+            self.assertGreater(again, asked)
+            self.assertEqual(self.line(ann)['ai']['values']['to_retry'], 0)
+            status, body = self.act(ann, 'recompute', retry_failed=True)
+            self.assertEqual((status, body['counts']['called'], len(model.requests)), (200, 0, again), body)
 
 
 if __name__ == '__main__':

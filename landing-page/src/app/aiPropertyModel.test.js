@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { aiBadge, aiPayload, aiProblem, aiValuesText, emptyAiForm } from "./aiPropertyModel.js";
+import { aiBadge, aiCallsText, aiPayload, aiProblem, aiRowsHiddenText, aiValuesText, emptyAiForm } from "./aiPropertyModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const form = (over = {}) => ({ ...emptyAiForm(), name: "工单类别", english_name: "issue_class", prompt: "这张工单属于哪一类：$问题描述", choices: "质量缺陷\n其他", ...over });
@@ -43,4 +43,20 @@ test("stale values say which version they were worked out on and ask for a recom
   assert.match(aiValuesText({ stale: true, computed_on: { 售后工单: 1 }, now: { 售后工单: 2 } }), /第 1 版.*重新计算/);
   assert.match(aiValuesText({ stale: false, computed_on: null }), /还没有计算/);
   assert.equal(aiValuesText({ stale: false, computed_on: { 售后工单: 2 }, now: { 售后工单: 2 } }), "");
+});
+
+test("before the press, the page says how many model calls a recompute and a retry of the failed rows would make", () => {
+  setLocale("zh");
+  assert.match(aiCallsText({ to_ask: 45, to_retry: 0 }), /问模型 45 次/);
+  assert.match(aiCallsText({ to_ask: 0, to_retry: 0 }), /不会问模型/);
+  assert.equal(aiCallsText({ to_ask: null, to_retry: null }), "");
+  setLocale("en");
+  assert.match(aiCallsText({ to_ask: 3, to_retry: 0 }), /ask the model 3 times/);
+  setLocale("zh");
+});
+
+test("labelled rows a person may not read are a number only", () => {
+  setLocale("zh");
+  assert.match(aiRowsHiddenText(11), /11 行.*看不到/);
+  assert.equal(aiRowsHiddenText(0), "");
 });
