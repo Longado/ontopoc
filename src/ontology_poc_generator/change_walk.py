@@ -5,7 +5,8 @@ No model is asked anywhere here: clauses are found, matched and classed by code,
 - A numbered clause runs from its own number to the next number the walk can read ("R4.1", "4.1.2", "DS-1", "REQ-001", "1.", "1)", "(a)", "§4.2", with an
   optional ":"; _LABEL): every sentence, paragraph, list line and heading after it is part of it, since nothing else ends it (clauses). What a citation stands
   on is the whole clause, up to the next number of its own form at its depth or above, so numbered sub-clauses are inside it; text before the first number is
-  one clause. Unread or ambiguous forms fail toward another look: a wider clause changes more often. A rule item still points at the sentence it quotes (its
+  one clause. A number is read only at the start of a paragraph. Unread or ambiguous forms fail toward another look: a wider clause changes more often, and a
+  citation also needs its clause still followed by the same next clause (by number or words; followed_alike), so a new number right after it sends it back. A rule item still points at the sentence it quotes (its
   anchor, rule_items.anchor), and that sentence, found in the version it was cited from, says which clause it belongs to.
 - A citation stands while its clause is unchanged (D22.6): the whole clause, without its number, is word for word once in the document's current text, and in
   the text last confirmed, under the same number while that number exists (a move is followed only when the old number is gone: if the number is still there
@@ -79,19 +80,26 @@ def _skeleton(body: str) -> str:
     return _NUMBER.sub('#', body)
 
 
+def _starts_paragraph(passage: dict) -> bool:
+    """Whether a passage is the start of a paragraph: a long paragraph is kept in parts, and only its first part starts it."""
+    where = passage.get('where') or ''
+    if 'part' not in where and '部分' not in where:
+        return True
+    found = re.search(r'(\d+)\s*(?:部分)?$', where)
+    return found is None or found.group(1) == '1'
+
+
 def _marks(passages: list[dict]) -> list[tuple[int, int, str]]:
-    """(passage index, offset, number) of every clause number the walk can read: at the start of a passage or of a sentence. Nothing else ends a clause: not a
-    line without a full stop, a list line or a guessed heading."""
+    """(passage index, offset, number) of every clause number the walk can read: only at the start of a paragraph. Nothing else ends a clause: not a sentence
+    that starts like a number ("IP67 pumps ...", "R1.3 overrides ..."), a line without a full stop, a list line or a guessed heading."""
     out = []
     for n, p in enumerate(passages):
-        text, after = p['text'], -1
-        for at in sorted({0, *(m.end() for m in rule_items._CLAUSE_END.finditer(text))}):
-            while at < len(text) and text[at].isspace():
-                at += 1
-            found = _LABEL.match(text, at) if at >= after else None
-            if found:
-                out.append((n, at, found.group(1)))
-                after = found.end()
+        if not _starts_paragraph(p):
+            continue
+        at = len(p['text']) - len(p['text'].lstrip())
+        found = _LABEL.match(p['text'], at)
+        if found:
+            out.append((n, at, found.group(1)))
     return out
 
 
@@ -104,7 +112,7 @@ def _family(label: str) -> tuple[str, int]:
     return re.sub(r'[a-z]+', 'a', re.sub(r'[A-Z]+', 'A', shape)), depth
 
 
-def _cut(passages: list[dict], start: tuple[int, int], end: tuple[int, int] | None, label: str | None) -> dict | None:
+def _cut(passages: list[dict], start: tuple[int, int], end: tuple[int, int] | None, label: str | None, after: dict | None = None) -> dict | None:
     """The text from `start` to `end` (passage index, offset; None: the end of the document) as one clause."""
     pieces, texts = [], []
     last = end[0] if end is not None else len(passages) - 1
@@ -122,7 +130,8 @@ def _cut(passages: list[dict], start: tuple[int, int], end: tuple[int, int] | No
     if not any(ch.isalnum() for ch in joined):
         return None
     where = next(p['where'] for p in passages if p['id'] == pieces[0][0])
-    return {'passage': pieces[0][0], 'where': where, 'label': label, 'start': start, 'text': joined, 'body': _parts(joined)[1], 'pieces': pieces}
+    return {'passage': pieces[0][0], 'where': where, 'label': label, 'start': start, 'end': end, 'text': joined, 'body': _parts(joined)[1], 'pieces': pieces,
+            'next': after}
 
 
 def clauses(passages: list[dict], whole: bool = False) -> list[dict]:
@@ -133,8 +142,11 @@ def clauses(passages: list[dict], whole: bool = False) -> list[dict]:
     paragraphs), 'body' (_parts), 'pieces': [(passage, start, end)]}."""
     marks = _marks(passages)
     out = []
+    plain = None
+    if whole:   # what follows each whole clause: the next clause by number and words (None at the end of the document)
+        plain = {c['start']: {'label': c['label'], 'body': c['body']} for c in clauses(passages)}
     if passages and (not marks or marks[0][:2] != (0, 0)):
-        lead = _cut(passages, (0, 0), marks[0][:2] if marks else None, None)
+        lead = _cut(passages, (0, 0), marks[0][:2] if marks else None, None, plain.get(marks[0][:2]) if plain and marks else None)
         if lead is not None:
             out.append(lead)
     for k, (n, at, label) in enumerate(marks):
@@ -143,7 +155,7 @@ def clauses(passages: list[dict], whole: bool = False) -> list[dict]:
             end = next((m[:2] for m in marks[k + 1:] if _family(m[2])[0] == form and _family(m[2])[1] <= depth), None)
         else:
             end = marks[k + 1][:2] if k + 1 < len(marks) else None
-        found = _cut(passages, (n, at), end, label)
+        found = _cut(passages, (n, at), end, label, plain.get(end) if plain and end is not None else None)
         if found is not None:
             out.append(found)
     return out
@@ -181,10 +193,22 @@ def find(spans: list[dict], label: str | None, body: str) -> dict | None:
     return same[0]
 
 
+def followed_alike(origin: dict, held: dict | None) -> bool:
+    """Whether a whole clause is still followed by the same next clause: the same number or the same words (a renumbered or changed next clause is still
+    it), or the end of the document both times. A new number right after it is a change: what was added may bear on it."""
+    if held is None:
+        return False
+    a, b = origin.get('next'), held.get('next')
+    if a is None or b is None:
+        return a is None and b is None
+    return (a['label'] is not None and a['label'] == b['label']) or a['body'] == b['body']
+
+
 def clause_held(cited: list[dict], now: list[dict], document: str, anchor: str, quote) -> dict | None:
-    """The clause of `now` that still is the whole clause cited from `cited` (span_of, find), or None: then the citation does not stand."""
+    """The clause of `now` that still is the whole clause cited from `cited` (span_of, find, followed_alike), or None: then the citation does not stand."""
     origin = span_of(cited, document, anchor, quote)
-    return find(clauses(now, whole=True), origin['label'], origin['body']) if origin is not None else None
+    held = find(clauses(now, whole=True), origin['label'], origin['body']) if origin is not None else None
+    return held if origin is not None and followed_alike(origin, held) else None
 
 
 def kind_of(old: str | None, new: str | None) -> str:
@@ -315,9 +339,9 @@ def stands(conn, document: str, anchor: str | None, quote, passage=None, sha256=
     if origin is None:
         return row, None, 'changed'
     held = find(_spans(conn, document, current, cache), origin['label'], origin['body'])
-    if held is None:
+    if not followed_alike(origin, held):
         return row, None, 'changed'
-    if basis != current and find(_spans(conn, document, basis, cache) or [], origin['label'], origin['body']) is None:
+    if basis != current and not followed_alike(origin, find(_spans(conn, document, basis, cache) or [], origin['label'], origin['body'])):
         return row, None, 'changed'
     ids = [p for p, _, _ in held['pieces']]
     found = next((p for p in now if p['id'] in ids and quote in p['text']), None)
@@ -615,7 +639,7 @@ def _change_of(changed: list[dict], old: list[dict], now: list[dict], document: 
     if later is None and whole is not None and whole['label'] is not None:
         later = next((c for c in clauses(now, whole=True) if c['label'] == whole['label']), None)
     return next((d for d in changed if (d['old'] is not None and whole is not None and _inside(d['old'], whole))
-                 or (d['old'] is None and later is not None and _inside(d['new'], later))), None)
+                 or (d['old'] is None and later is not None and (_inside(d['new'], later) or d['new']['start'] == later['end']))), None)
 
 
 def _order_of(items: dict[str, dict]):
