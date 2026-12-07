@@ -34,7 +34,7 @@ import time
 
 from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
 from ontology_poc_generator.pipeline_llm import check_llm_step, llm_sql
-from ontology_poc_generator.pipeline_regex import PatternTooSlow, close_scope, open_scope
+from ontology_poc_generator.pipeline_regex import PatternFailed, close_scope, open_scope
 from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.pipeline_expr import WordMap
@@ -859,7 +859,7 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
             nodes.append(node)
             if after:
                 after(conn, node, compiled)
-    except PatternTooSlow as exc:
+    except PatternFailed as exc:
         raise PipelineRunError(tr(f'步骤 {running}：{exc}', f'Step {running}: {exc}')) from None
     except sqlite3.OperationalError:
         if patterns.failed is not None:   # a pattern sent from inside a statement: the statement says only that a function raised

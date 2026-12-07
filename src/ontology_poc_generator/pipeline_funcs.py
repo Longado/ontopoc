@@ -336,7 +336,7 @@ def regexp_in_worker(value, pattern, group=0):
 def prepare_patterns(conn, source: str, calls: list, params=()) -> None:
     """Match, in one batch in the worker, every cell `source` (a table, with what follows FROM: `t ORDER BY rowid LIMIT 100`) gives each regexp_extract of an expression
     (`patterns` in the result of pipeline_expr.compile_expression: (SQL of the text, its parameters, pattern, group)), so the SQL that follows only reads the results.
-    PatternTooSlow past the budget left in the step, with the row of the cell."""
+    PatternTooSlow past the budget left in the step, with the row of the cell; PatternFailed when the worker stops or answers wrongly."""
     scope = pipeline_regex.current()
     if scope is None or not calls:
         return
