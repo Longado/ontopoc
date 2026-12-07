@@ -195,8 +195,9 @@ def open_workspace(path) -> sqlite3.Connection:
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
     _allow_needs_look(conn)
-    conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
-                 '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
+    if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
+        conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
+                     '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
     return conn
 
 
