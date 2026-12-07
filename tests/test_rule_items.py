@@ -74,7 +74,7 @@ class NoModel:
 
 
 VOCABULARY = rule_items.read_vocabulary(VOCABULARY_ROWS)
-STATE_NAMES = rule_items.read_states(STATE_MAP)
+STATE_NAMES = rule_items.read_states(STATE_MAP, VOCABULARY)   # the vocabulary says which terms hold state codes, so says() can name them
 
 
 def check(proposal: dict, targets=frozenset(), self_id=None) -> dict:
