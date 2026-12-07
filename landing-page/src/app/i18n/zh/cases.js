@@ -65,6 +65,8 @@ export default {
   "set.defaultsBy": "（{values}）",
   "set.drafted": "AI 起草（{model}，{prompt}），记在 {by} 名下：留下 {kept} 个用例，拒绝 {refused} 个，调用模型 {calls} 次（最多 {max} 次）。级别：{level}；每一条都由人来裁定。",
   "set.citations": "引用失败：{count}",
+  "set.citationNotes": "无法按名字核对的引用（条款没有写出任何词）：{count}",
+  "set.notReturned": "回复到长度上限被截断，没有写到这些条款：{clauses}",
   "set.open": "AI 留下待确认的事：{count}",
   "set.failed": "这些条款的调用没有带回东西：{clauses}",
   "set.check": "用例核对：{passes} 个通过，{fails} 个不通过；错误 {errors} 个，提示 {notes} 个（见下面的核对结果）",

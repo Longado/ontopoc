@@ -66,6 +66,8 @@ export default {
   "set.defaultsBy": " ({values})",
   "set.drafted": "Drafted by AI ({model}, {prompt}) for {by}: {kept} cases kept, {refused} refused, {calls} of {max} model calls. Level: {level}; a person rules on each.",
   "set.citations": "Citations that fail: {count}",
+  "set.citationNotes": "Citations that can't be checked by name (the clause names no term): {count}",
+  "set.notReturned": "Cut off at the output limit before these clauses: {clauses}",
   "set.open": "Points the AI left to be confirmed: {count}",
   "set.failed": "Calls that brought nothing back, for: {clauses}",
   "set.check": "Case check: {passes} pass, {fails} fail; {errors} errors, {notes} notes (the run below)",

@@ -149,6 +149,7 @@ function DraftedSet({ set }) {
               <p className="nq-line nq-warn">{t("cases.restsOn", { level: levelWord(c.level), ids: c.clauses.join(", ") })}</p>
               {c.steps.map((step, i) => <p key={`s${i}`} className="nq-line muted small">{step}</p>)}
               {c.errors.map((e, i) => <p key={`e${i}`} className="nq-line nq-warn">{e.says}</p>)}
+              {(c.notes ?? []).map((n, i) => <p key={`n${i}`} className="nq-line muted small">{n.says}</p>)}
               {c.expected.map((cell, i) => <p key={`c${i}`} className={cell.label === "default" || !cell.label ? "nq-line nq-warn" : "nq-line"}>{cellLine(cell)}</p>)}
               {c.to_be_confirmed.length > 0 && <p className="nq-line small">{t("cases.set.toConfirm", { said: c.to_be_confirmed.join("; ") })}</p>}
             </div>

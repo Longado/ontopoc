@@ -149,9 +149,10 @@ def prices_from_env() -> tuple[float | None, float | None]:
         return None, None
 
 
-def gateway_from_env():
+def gateway_from_env(model_name: str | None = None):
     """The model the service asks: DeepSeek's own API with DEEPSEEK_API_KEY (or EIP_MODEL_API_KEY), else OpenRouter with OPENROUTER_API_KEY and DeepSeek
-    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model. None without a key."""
+    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model; `model_name` (a script's own choice) names
+    the model before either. None without a key."""
     key = os.environ.get('DEEPSEEK_API_KEY') or os.environ.get('EIP_MODEL_API_KEY')
     base, model = 'https://api.deepseek.com', 'deepseek-flash'
     if not key and os.environ.get('OPENROUTER_API_KEY'):
@@ -159,7 +160,7 @@ def gateway_from_env():
     if not key:
         return None
     return OpenAICompatibleGateway(api_base=os.environ.get('EIP_MODEL_API_BASE') or base, api_key=key,
-                                   model=os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
+                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
 
 
 def model_setting_problem() -> str | None:

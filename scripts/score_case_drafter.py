@@ -6,7 +6,8 @@ Starts the service in this process on a throwaway folder, sets the workspace up,
 3 model calls), and reports what OntoPoc's own checks say of the set it drafted:
   required           required checks of the rule items covered by some case, of 66 (case_check's omissions)
   errors, notes      the case check's errors and notes on the drafted cases, by kind
-  citation_failures  cited sources that do not exist or do not name a term of their case (D25, names only)
+  citation_failures  cited sources that do not exist, or clauses that name terms of the vocabulary but none of their case's (D25, names only)
+  citation_notes     cited clauses that name no term of the vocabulary at all: not checkable by name, so notes, never errors (D26)
   defaults           expected values (and times) the check could not trace to a rule or a passed run, and the most frequent of them
   cases, refused     cases kept, and cases refused with their reason (a term outside the vocabulary, a field of the wrong type)
 Beside it, `reference`: the same numbers for the independent case sets written for the same version (tests/fixtures/dosing/independent/, v1), run through
@@ -14,9 +15,11 @@ the same case check. They were written by a direct AI from the same inputs, so t
 
 The fixture is invented and small: a score here says how the drafter does on this one fixture, nothing about real documents.
 
-Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; EIP_MODEL_NAME names another; temperature 0):
+Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; --model or EIP_MODEL_NAME names another
+on the same endpoint; temperature 0; each call at most 16000 tokens, its thinking capped at 3000 where the endpoint is OpenRouter):
 
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_case_drafter.py --out /tmp/case-drafter-score'
+    hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_case_drafter.py --model anthropic/claude-sonnet-5.5 --out /tmp/case-drafter-sonnet'
 
 Replies written beforehand (no model; what the tests run):
 
@@ -243,9 +246,10 @@ def score(gateway, out: Path | None = None) -> dict:
     numbers = _numbers(run) if run else {'cases': 0, 'passes': 0, 'fails': 0, 'required': {'covered': 0, 'of': 66}, 'errors': {'count': 0, 'by_kind': {}},
                                          'notes': {'count': 0, 'by_kind': {}}, 'defaults': {'count': 0, 'of': 0}}
     reasons = Counter(r['reason']['en'] if isinstance(r.get('reason'), dict) else str(r.get('reason')) for r in made['refused'])
-    report = {'model': made['model'], 'prompt_version': made['prompt_version'], 'calls': made['calls'], 'failed': made['failed'], **numbers,
+    report = {'model': made['model'], 'prompt_version': made['prompt_version'], 'calls': made['calls'], 'settings': made['settings'], 'failed': made['failed'],
+              'not_returned': made['not_returned'], **numbers,
               'cases': len(made['cases']), 'refused': len(made['refused']), 'refused_reasons': [{'reason': r, 'count': n} for r, n in reasons.most_common()],
-              'citation_failures': made['citation_failures'], 'to_be_confirmed': made['to_be_confirmed'],
+              'citation_failures': made['citation_failures'], 'citation_notes': made['citation_notes'], 'to_be_confirmed': made['to_be_confirmed'],
               'defaults': {**numbers['defaults'], 'by_value': made['defaults']['by_value'][:5]},
               'coverage': {k: made['coverage'][k] for k in ('asked', 'covered', 'uncovered', 'differs')},
               'logged_calls': [{k: c.get(k) for k in ('agent', 'prompt_version', 'model', 'ms', 'outcome')} for c in logged],
@@ -268,10 +272,11 @@ def _row(name: str, n: dict, citations='', refused='') -> str:
 
 
 def _markdown(report: dict) -> str:
-    lines = [f'# Case drafter on the dosing fixture ({report["prompt_version"]}, {report["model"]}, {report["calls"]} calls)', '',
+    lines = [f'# Case drafter on the dosing fixture ({report["prompt_version"]}, {report["model"]}, {report["calls"]} calls; settings {json.dumps(report.get("settings"))})', '',
              '| set | cases | refused | required checks covered | errors | notes | citation failures | defaults |', '|---|---|---|---|---|---|---|---|',
              _row('drafted', report, report['citation_failures'], report['refused'])]
     lines += [_row(name, n) for name, n in report['reference'].items()]
+    lines += ['', f'Citations not checkable by name (notes, drafted): {report["citation_notes"]}']
     lines += ['', 'Errors by kind (drafted): ' + (', '.join(f'{k} {n}' for k, n in report['errors']['by_kind'].items()) or 'none')]
     if report['defaults']['by_value']:
         lines.append('Most frequent defaults: ' + ', '.join(f'{d["value"]} x {d["count"]}' for d in report['defaults']['by_value']))
@@ -279,6 +284,8 @@ def _markdown(report: dict) -> str:
         lines += ['', 'Refused: ' + '; '.join(f'{r["reason"]} (x {r["count"]})' for r in report['refused_reasons'])]
     if report['coverage']['uncovered']:
         lines += ['', 'Clauses no case covers (worked out by code): ' + ', '.join(report['coverage']['uncovered'])]
+    if report.get('not_returned'):
+        lines += ['', 'Cut off at the output limit before these clauses: ' + ', '.join(report['not_returned'])]
     if report['failed']:
         lines += ['', 'Calls that brought nothing back: ' + '; '.join(f'{", ".join(f.get("clauses", []))}' for f in report['failed'])]
     return '\n'.join(lines) + '\n'
@@ -288,18 +295,21 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--recorded', type=Path, help='replies written beforehand ({model, by_clause}); without it, the real model from the environment')
     parser.add_argument('--out', type=Path, help='a folder for report.json, report.md and replies.jsonl')
+    parser.add_argument('--model', help='another model on the same endpoint (an OpenRouter name such as anthropic/claude-sonnet-5.5); default as the service')
     args = parser.parse_args(argv)
+    if args.recorded and args.model:
+        parser.error('--model asks a real model; --recorded uses replies written beforehand: give one')
     if args.recorded:
         gateway = Recorded(args.recorded)
     else:
-        gateway = ontology_server.gateway_from_env()
+        gateway = ontology_server.gateway_from_env(args.model)
         if gateway is None:
             print('No model key: set DEEPSEEK_API_KEY or OPENROUTER_API_KEY (for example through hk run), or pass --recorded.', file=sys.stderr)
             return 2
     r = score(gateway, args.out)
     print(f'{r["model"]} ({r["prompt_version"]}), {r["calls"]} calls: {r["cases"]} cases kept, {r["refused"]} refused; required checks covered '
           f'{r["required"]["covered"]} of {r["required"]["of"]}; {r["errors"]["count"]} errors, {r["notes"]["count"]} notes; {r["citation_failures"]} citation '
-          f'failures; {r["defaults"]["count"]} of {r["defaults"]["of"]} expected values on a default')
+          f'failures, {r["citation_notes"]} citation notes; {r["defaults"]["count"]} of {r["defaults"]["of"]} expected values on a default')
     for name, n in r['reference'].items():
         print(f'  {name}: {n["cases"]} cases; required checks covered {n["required"]["covered"]} of {n["required"]["of"]}; {n["errors"]["count"]} errors, '
               f'{n["notes"]["count"]} notes; {n["defaults"]["count"]} of {n["defaults"]["of"]} on a default')

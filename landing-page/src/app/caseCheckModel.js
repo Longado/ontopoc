@@ -77,7 +77,7 @@ export function runPayload(form) {
 const listOf = (xs) => xs.join(t("cases.set.sep"));
 
 /** The lines that head a drafted set, the defaults first (grouped by value, the most frequent first, as the service counted them), then who drafted it with
- * which model and prompt at which level, the citations that fail, the points left to be confirmed, the calls that brought nothing back and the case check's
+ * which model and prompt at which level, the citations that fail and those that cannot be checked by name (notes), the clauses a reply cut off did not reach, the points left to be confirmed, the calls that brought nothing back and the case check's
  * result. Each {key, text, warn}. */
 export function setHeadLines(set) {
   const byValue = set.defaults.by_value ?? [];
@@ -88,6 +88,8 @@ export function setHeadLines(set) {
     { key: "drafted", text: t("cases.set.drafted", { model: set.model, prompt: set.prompt_version, by: set.by, kept: set.cases.length, refused: set.refused.length,
                                                      calls: set.calls, max: set.max_calls, level: levelWord(set.level) }), warn: true },
     { key: "citations", text: t("cases.set.citations", { count: set.citation_failures }), warn: set.citation_failures > 0 },
+    ...(set.citation_notes ? [{ key: "citationNotes", text: t("cases.set.citationNotes", { count: set.citation_notes }) }] : []),
+    ...(set.not_returned?.length ? [{ key: "notReturned", text: t("cases.set.notReturned", { clauses: listOf(set.not_returned) }), warn: true }] : []),
     ...(set.to_be_confirmed ? [{ key: "open", text: t("cases.set.open", { count: set.to_be_confirmed }) }] : []),
     ...(set.failed?.length ? [{ key: "failed", text: t("cases.set.failed", { clauses: listOf(set.failed.flatMap((f) => f.clauses ?? [])) }), warn: true }] : []),
     check.refused ? { key: "check", text: t("cases.set.unchecked", { reason: check.reason }), warn: true }
