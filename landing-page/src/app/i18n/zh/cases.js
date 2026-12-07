@@ -21,6 +21,7 @@ export default {
   "head.notes": "提示：{count} 处，在 {of} 个用例中的 {cases} 个里（供查看，提示从不让用例不通过）",
   "head.omissions": "遗漏：必需的检查中，{part}没有任何用例以正确的预期覆盖",
   "head.required": "必需的检查：每条已确认条目的一个正例，加上它每个必须能失败的条件各一个反例。",
+  "head.order": "覆盖不了：{clauses} 各结果的先后顺序。普通的列写不出顺序，要用能给每个输出写时间或先后的用例格式。",
   "head.limits": "局限：锁存会认它列出的任何一个原因。哪个先出现是用例自己的理解，所以步骤没造成的原因最多是一条提示（先漏液、再 first_fault=no_flow，也会通过）。",
   "head.unsupported": "没有正当依据的值：{part}",
   "head.level": "所依据的最低级别：{level}",

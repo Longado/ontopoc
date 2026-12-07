@@ -331,7 +331,9 @@ class CaseCheckServiceTests(DosingCase):
         self.assertEqual((made['omissions']['count'], made['omissions']['of']), (38, 67))
         order = next(m for m in made['omissions']['missing'] if m['check'] == 'order')
         self.assertEqual(order['clause'], 'R5.1')
-        self.assertIn('the plain columns cannot state an order; it needs a grammar with per-output timing or sequence', order['says'])
+        self.assertIn('普通的列写不出顺序', order['says'])
+        said = next(m for m in self.latest(headers={'Accept-Language': 'en'})['run']['omissions']['missing'] if m['check'] == 'order')['says']
+        self.assertIn('the plain columns cannot state an order; it needs a grammar with per-output timing or sequence', said)
         self.assertEqual(made, self.latest()['run'])   # what was kept is what a read gets
         for v in made['verdicts']:
             self.assertEqual(v['level'], 'confirmed')

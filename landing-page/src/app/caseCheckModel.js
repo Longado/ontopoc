@@ -20,10 +20,17 @@ export function headLines(run) {
     { key: "notes", text: t("cases.head.notes", { count: run.notes.count, cases: run.notes.cases, of: run.notes.of_cases }) + (notes ? ` (${notes})` : ""), muted: true },
     { key: "omissions", text: t("cases.head.omissions", { part: of(run.omissions) }), warn: run.omissions.count > 0 },
     { key: "required", text: t("cases.head.required"), muted: true },
+    ...orderLines(run),
     { key: "limits", text: t("cases.head.limits"), muted: true },
     { key: "unsupported", text: t("cases.head.unsupported", { part: of(run.unsupported) }), warn: run.unsupported.count > 0 },
     { key: "level", text: t("cases.head.level", { level: levelWord(run.level) }), warn: LOW_LEVELS.includes(run.level) },
   ];
+}
+
+/** The order of an item whose results follow in order: a required check no case in the plain columns can cover, said once, with why. None when there is none. */
+function orderLines(run) {
+  const clauses = (run.omissions.missing ?? []).filter((m) => m.check === "order").map((m) => m.clause);
+  return clauses.length ? [{ key: "order", text: t("cases.head.order", { clauses: clauses.join(", ") }), muted: true }] : [];
 }
 
 export const verdictWord = (verdict) => t(`cases.verdict.${verdict}`);

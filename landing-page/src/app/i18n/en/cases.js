@@ -21,6 +21,7 @@ export default {
   "head.notes": "Notes: {count}, in {cases} of {of} cases (shown to look at; a note never fails a case)",
   "head.omissions": "Omissions: {part} required checks that no case covers with a correct expectation",
   "head.required": "A required check is each confirmed item's positive case, plus one negative case for each of its conditions that must be able to fail.",
+  "head.order": "Not coverable: the order of {clauses}'s results. The plain columns cannot state an order; it needs a grammar with per-output timing or sequence.",
   "head.limits": "A limit: a latch excuses any of its causes. Which came first is the case's reading, so a cause the steps never made is a note at most (a leak, then first_fault=no_flow, passes).",
   "head.unsupported": "Values without justified support: {part}",
   "head.level": "Lowest level it rests on: {level}",

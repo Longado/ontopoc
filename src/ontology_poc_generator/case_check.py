@@ -25,8 +25,10 @@ cries wolf misleads as surely as one that hides a defect):
                      state sets) is among the expected cells: error when no case of the set asserts it where the item fired the same way
                      (the same top-level conditions held; in the same state, for an item the case cites), else a note naming the cases
                      that do (a case may test one thing when others cover the rest)                                                  effect_not_asserted
-  order_checked      a cited item whose results follow in order ("ordered"), two or more of them asserted: nothing in this grammar fixes
-                     their order (a "within" counts from the trigger), so the order is not checked: error                          order_not_checked
+  order_checked      a cited item whose results follow in order ("ordered"), two or more of them asserted: the plain columns cannot state an
+                     order (a "within" counts from the trigger), so the case cannot check it: note. Not an error (D27): a case-level error
+                     is only what the author could fix in the case's own grammar. The order is a required check of the set instead, always
+                     missing (why: no_order_grammar)                                                                                 order_not_checked
   agrees             no expected value goes against what the rules give at the end: error; a value two rules give differently, or one a
                      latch or an item the case cites and the steps leave undecided may give, is a conflict to look at: note          contradicts_rule
   purpose_terms      the purpose names the same terms and values as the steps and the expected cells, written exactly as the vocabulary and
@@ -44,7 +46,8 @@ Every expected cell is marked by where its value (and its time, if it has one) c
 number of defaults heads the result.
 
 What a run scores, each with its denominator, so that a case set cannot look good by being small: the errors and the notes, by kind, over the cases; the
-omissions, the required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one) that no case covers
+omissions, the required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one, and the order of an
+item whose results follow in order, which no case in the plain columns can cover) that no case covers
 with a correct expectation (a case covers a check it exercises whatever notes or other errors it carries, unless its error is on that very item);
 and the values without justified support (a step value never seen in a passed record, an expected cell resting on a default) over all values.
 
@@ -544,6 +547,9 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
             continue
         required.append((item_id, 'positive'))
         required += [(item_id, c['key']) for c in checks_of[item_id]['conditions'] if 'negative' in c]
+        then = item['content'].get('then')
+        if isinstance(then, dict) and then.get('ordered'):
+            required.append((item_id, 'order'))   # never covered: the plain columns cannot state an order
     omitted = [r for r in required if r not in covered]
     cells = [c for v in verdicts for c in v['cells']]
     defaults = [c for c in cells if c['source'] == 'default']
@@ -552,7 +558,8 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     return {'defaults': {'count': len(defaults), 'of': len(cells)},
             'cases': len(verdicts), 'passes': sum(v['verdict'] == 'passes' for v in verdicts), 'fails': sum(v['verdict'] == 'fails' for v in verdicts),
             **_tally(verdicts),
-            'omissions': {'count': len(omitted), 'of': len(required), 'missing': [{'item': i, 'clause': items[i]['clause'], 'check': k} for i, k in omitted]},
+            'omissions': {'count': len(omitted), 'of': len(required), 'missing': [{'item': i, 'clause': items[i]['clause'], 'check': k,
+                                                                                    **({'why': 'no_order_grammar'} if k == 'order' else {})} for i, k in omitted]},
             'unsupported': {'count': unseen_steps + len(defaults), 'of': step_values + len(cells)},
             'level': _lower(v['level'] for v in verdicts),
             'verdicts': verdicts}
@@ -796,8 +803,8 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
             else:
                 contradicts.append({'cell': terms.shown(term, w), 'gives': shown_values})
                 erring |= {i for v in values_now for i in by_value[v]}
-    # results in order (R5.1: "in that order"): a case that asserts two or more of them has nothing in this grammar that fixes their order (a "within" counts
-    # from the trigger, for each alike), so it does not check what the item says
+    # results in order (R5.1: "in that order"): a case that asserts two or more of them cannot check their order, which the plain columns cannot state (a
+    # "within" counts from the trigger, for each alike): a note, never an error (D27); the order is an omission of the set
     unordered = []
     for i in cited:
         then = items[i]['content'].get('then')
@@ -806,8 +813,7 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
         pairs = [p for p in _values_of(items[i]['content'], models[i]) if p[1] in expected.get(p[0], [])]
         if len(pairs) > 1:
             unordered.append({'item': items[i]['clause'] or i, 'cells': [terms.shown(*p) for p in pairs]})
-            erring.add(i)
-    checks.append(_check('order_checked', bool(unordered), False, {'items': unordered}))
+    checks.append(_check('order_checked', False, bool(unordered), {'items': unordered}))
     checks.append(_check('agrees', bool(contradicts), bool(conflicts), {'contradicts': contradicts, 'conflicts': conflicts}))
     # the purpose: names only (D25), a note at most
     case_pairs = set(step_pairs) | set(cell_pairs)
@@ -1003,11 +1009,11 @@ def says(check: dict) -> str:
                             f'{_list(f["items"])} {"holds" if len(f["items"]) == 1 else "hold"} here, but other rules change back what it sets, and every expected value comes out the same without it: the case passes whether or not it is built'))
         return _joined(parts)
     if name == 'order_checked':
-        if ok:
-            return tr('没有断言要按顺序出现的几个结果，或者断言了它们的顺序', 'No results that follow in order are asserted without their order')
-        lines = [tr(f'{i["item"]} 要按顺序给出 {_list(i["cells"])}', f'{i["item"]} gives {_list(i["cells"])} in that order') for i in f['items']]
-        return tr(f'用例断言了这些结果，但没有任何东西定下它们的先后（“within”都从触发算起），所以没有核对顺序：{"；".join(lines)}',
-                  f'The case asserts these results with nothing that fixes their order (each "within" counts from the trigger), so it does not check the order: {"; ".join(lines)}')
+        if level is None:
+            return tr('没有断言要按顺序出现的几个结果', 'No results that follow in order are asserted')
+        lines = [tr(f'这个用例核对不了 {i["item"]} 各结果的先后顺序（{_list(i["cells"])}）：普通的列写不出顺序',
+                    f'this case cannot check the order of {i["item"]}\'s results ({_list(i["cells"])}): the plain columns cannot state an order') for i in f['items']]
+        return _joined(lines)
     if name == 'effects_asserted':
         if ok and level is None:
             return tr('这里成立的每条规则的结果都断言了', 'Every result of every rule item that holds here is asserted')
@@ -1257,6 +1263,9 @@ def latest(conn, user: dict | None, document=None) -> dict:
                   needs_look=sum(v['verdict'] == 'needs_look' for v in verdicts))
     for m in result['omissions']['missing']:
         m['clause'] = m['clause'] or m['item']
+        if m.get('why') == 'no_order_grammar':
+            m['says'] = tr(f'{m["clause"]} 各结果的先后顺序：普通的列写不出顺序，要用能给每个输出写时间或先后的用例格式',
+                           f'the order of {m["clause"]}\'s results: the plain columns cannot state an order; it needs a grammar with per-output timing or sequence')
     head = {'defaults': result.pop('defaults')}   # the number of defaults comes first
     return {'run': {**head, **result, 'id': run_id, 'document': doc_id, 'document_name': _content(doc)['name'] if doc else None, 'cases_dataset': cases_name,
                     'cases_version': cases_version, 'records_dataset': records_name, 'records_version': records_version, 'grammar': grammar, 'run_by': run_by,
