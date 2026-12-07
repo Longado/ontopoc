@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { changesExisting, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
+import { changesExisting, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -90,4 +90,12 @@ test("an upload that changes a dataset that exists is the one worth asking about
     { key: "objtype:order", what: "对象类型「订单」", reason: "数据变了" },
     { key: "objview:v", what: "视图「有效订单（订单的视图）」", reason: "新值 3 算不算进来？" },
   ]);
+});
+
+test("an Excel file is read on a copy first, so what reading its formulas did is said before anything is written", () => {
+  assert.equal(hasExcel([{ name: "a.csv" }, { name: "b.XLSX" }]), true);
+  assert.equal(hasExcel([{ name: "a.csv" }]), false);
+  const notes = previewFormulaLines({ lab: { formula_text: [{ sheet: "测量", row: 2, column: "测量值", cell: "C2", formula: "=B9*2" }], formula_text_count: 1 }, plain: { trimmed_cells: { a: 1 } } });
+  assert.deepEqual(notes, ["lab：1 个公式格子没有存下计算结果，按公式原文读入：工作表“测量”第 2 行“测量值”列（C2）=B9*2"]);
+  assert.deepEqual(previewFormulaLines(undefined), []);
 });

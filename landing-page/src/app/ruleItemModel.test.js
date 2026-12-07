@@ -28,5 +28,5 @@ test("a confirmed item has no open questions; one that needs another look says w
   assert.equal(ruleItemLine({ ...ITEM, state: "needs_look", reason: "The document was sent back" }).reason, "The document was sent back");
   assert.equal(ruleItemLine({ ...ITEM, forms: [], clause: null }).forms, "No form yet");
   assert.equal(ruleItemLine({ ...ITEM, clause: null }).clause, "No clause number");
-  assert.deepEqual(DOCUMENT_TABS, ["passages", "rules"]);
+  assert.deepEqual(DOCUMENT_TABS, ["passages", "rules", "changes"]);
 });
