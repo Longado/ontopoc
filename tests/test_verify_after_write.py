@@ -12,6 +12,8 @@ column is unique. An exact round trip, not "close".
                     what the validator made of the input, and proposing the stored item again must pass the same checks and change nothing; the use check
                     written with it (rule_levels) is what a read gets and what running it again gives; a reading picked (/choose) is stored as offered, with
                     the picker as its proposer; who started a confirmation is read back as sent
+  change record     the clauses a new version of a requirement document changed, recorded when the version is approved and read back through GET
+                    /api/workspace/change-walk/history: each clause is word for word in its version, and classing the pair again gives the kind stored
 
 Not done here: the confirmation of a definition (a type, a relation, a view) re-read against its check; Excel uploads; update-by-key uploads.
 A control case (its name says so) must be accepted and published: a control that is refused fails, it does not pass by checking nothing.
@@ -187,6 +189,32 @@ class VerifyAfterWrite(PipelineServerTests):
             status, rewritten = ann.post('/api/workspace/rule-items', again)
             self.assertEqual(status, 200, said)   # the stored item passes the checks the input passed
             self.assertEqual((rewritten['id'], rewritten['version'], rewritten['questions']), (stored['id'], stored['version'], stored['questions']), said)   # and is the same item
+
+    def test_rule_change_record(self):
+        """A change record (change_walk): approving a new version of a requirement document writes one record per changed clause. Read back through the
+        service, each holds clauses that are word for word in the old and the new text, and classing its old and new clause again gives the kind stored."""
+        from urllib.parse import quote
+        from ontology_poc_generator import change_walk
+        from tests.test_change_walk import SPEC_V2
+        from tests.test_rule_items import SPEC, SPEC_NAME, dosing_basis, part
+        with self.service(gateway=None) as (base, out):
+            team = self.people(base, 'ann', 'bob')
+            ann, bob = team['ann'], team['bob']
+            doc = dosing_basis(ann, bob)
+            status, newer = ann.post('/api/workspace/documents/upload', part(SPEC_NAME, SPEC_V2))
+            self.assertEqual(status, 200, newer)
+            status, approved = bob.post('/api/workspace/documents/confirm', {'id': newer['id'], 'version': newer['version']})
+            self.assertEqual(status, 200, approved)
+            status, stored = ann.get('/api/workspace/change-walk/history?document=' + quote(doc['id'], safe=''))
+            self.assertEqual(status, 200, stored)
+            records = stored['records']
+            self.assertEqual(len(records), 5)   # four numbered clauses and the title
+            for r in records:
+                said = f'stored {r}'
+                self.assertEqual((r['approved_by'], r['version'], r['from_n'], r['to_n']), ('Bob', approved['version'], 1, 2), said)
+                self.assertTrue(r['old'] is None or r['old']['text'] in SPEC, said)
+                self.assertTrue(r['new'] is None or r['new']['text'] in SPEC_V2, said)
+                self.assertEqual(change_walk.kind_of(r['old'] and r['old']['text'], r['new'] and r['new']['text']), r['kind'], said)
 
     def dosing(self, base):
         """ann and bob (and carl) with the dosing basis confirmed: (team, the specification)."""
