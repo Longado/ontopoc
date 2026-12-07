@@ -12,8 +12,8 @@ type's key is a warning only. A viewer reads the counts of a check and none of t
 A relation goes to needs_look when either endpoint does (object_types._flag follows element_dep) and when a new upload changes the connected rows
 (recheck_dependents calls relation_problems). One exception: a relation confirmed with every row connected and no repeated key stays confirmed while that is
 still so, whatever the row counts are now; its page shows today's counts beside the ones it was confirmed on. Counts can hold while what is joined moves
-(two keys swapped between rows), so a confirmation also keeps a fingerprint of the object pairs it joins, and a new version that re-pairs objects which are
-there before and after sends it back (_pairing_problems). Saving a relation with a different key, endpoint or cardinality puts it forward again; names and the
+(two keys swapped between rows), so the recheck also compares the object pairs it joins on the versions it was confirmed on (they are kept) with the pairs
+on the current ones, and a new version that re-pairs objects which are there before and after sends it back (_pairing_problems). Saving a relation with a different key, endpoint or cardinality puts it forward again; names and the
 description are edits only.
 
 Several key pairs: `from_column` and `to_column` are each one column, or a list of 2 to MAX_PAIRS columns that pair up in order (site + slot = site + slot); a
@@ -33,7 +33,6 @@ A sum or count grouped across a many-to-many relation puts one object in several
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
-import hashlib
 import json
 import re
 
@@ -50,7 +49,7 @@ from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current
 CARDINALITY = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one'),
                      'many_to_many': ('多对多', 'many to many')})
 MAX_PAIRS = 4   # key pairs one relation joins on at most
-MAX_PAIRING = 200_000   # object pairs a confirmation is compared over at most: past it, a new version sends the relation back
+MAX_PAIRING = 200_000   # object pairs (and objects) the recheck compares at most: past it, a new version sends the relation back
 ROW_SAMPLE = 10   # rows shown for the keys that miss and for the keys that repeat
 SHOWN_COLUMNS = 6
 
@@ -345,7 +344,7 @@ def _pairing(conn, content: dict, versions: dict, objects: bool = False) -> dict
     """The object pairs this relation joins on these dataset versions ({name: version}): a set of (the from object's key, the to object's key), each key as it is
     matched (key_form). For one to many and one to one, a row of each type whose relation columns agree; through a link, the two objects a link row names; on a
     shared key, the two objects whose shared columns agree. With objects, also {end: every key of that type on that version}. None when a version or a column is
-    not there to read, or there are more than MAX_PAIRING pairs (or objects) to compare. Each type's keys go into a temporary table with an index first, so the
+    not there to read; {'over': MAX_PAIRING} when there are more than MAX_PAIRING pairs (or objects) to compare. Each type's keys go into a temporary table with an index first, so the
     cost follows the rows."""
     types = {}
     for end in ('from', 'to'):
@@ -387,7 +386,7 @@ def _pairing(conn, content: dict, versions: dict, objects: bool = False) -> dict
         for name in names.values():
             conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
     if len(rows) > MAX_PAIRING:
-        return None
+        return {'over': MAX_PAIRING}
     n = len(keys['from'])
     out = {'pairs': {(tuple(r[:n]), tuple(r[n:])) for r in rows}}
     if objects:
@@ -395,37 +394,24 @@ def _pairing(conn, content: dict, versions: dict, objects: bool = False) -> dict
         for end in ('from', 'to'):
             found = conn.execute(f'SELECT DISTINCT {", ".join(f"{form}({_quote(c)})" for c in keys[end])} FROM {_quote(tables[end])} LIMIT {MAX_PAIRING + 1}').fetchall()
             if len(found) > MAX_PAIRING:
-                return None
+                return {'over': MAX_PAIRING}
             out['objects'][end] = {tuple(r) for r in found}
     return out
 
 
-def _pairs_hash(pairs: set) -> str:
-    return hashlib.sha256('\n'.join(sorted(json.dumps([list(a), list(b)], ensure_ascii=False) for a, b in pairs)).encode('utf-8')).hexdigest()
-
-
-def pairing_fingerprint(conn, content: dict, versions: dict) -> dict:
-    """What a confirmation keeps of the pairs (see _pairing): {'hash', 'pairs'}, or {'over': MAX_PAIRING} when they cannot be counted."""
-    found = _pairing(conn, content, versions)
-    return {'over': MAX_PAIRING} if found is None else {'hash': _pairs_hash(found['pairs']), 'pairs': len(found['pairs'])}
-
-
 def _pairing_problems(conn, content: dict, was: dict, now_versions: dict) -> list[str]:
-    """After a new version with the counts as they were: whether the relation still joins the same objects. Two keys swapped between rows leave every count the
-    same and change every answer that walks the relation. A pair that is gone while both of its objects are still there, or a new pair between two objects that
-    were both there, sends it back; pairs that came or went with their objects follow the counts (a fully connected relation that grew stays confirmed). When
-    the pairs cannot be compared (too many, or the version it was confirmed on is gone), it goes back: unknown is not unchanged."""
-    unknown = [tr(f'没法比较它连起来的对（超过 {MAX_PAIRING} 对，或确认时那一版已经不在了），要重新确认',
-                  f'The pairs it joins cannot be compared (more than {MAX_PAIRING}, or the version it was confirmed on is gone), so it needs confirming again')]
-    now = _pairing(conn, content, now_versions, objects=True)
-    if now is None:
-        return unknown
-    stored = was.get('pairing') or {}
-    if stored.get('hash') is not None and stored['hash'] == _pairs_hash(now['pairs']):
-        return []
+    """After a new version with the counts as they were: whether the relation still joins the same objects, comparing the pairs on the versions it was confirmed
+    on (kept, was['datasets']) with the pairs on the current ones. Two keys swapped between rows leave every count the same and change every answer that walks
+    the relation. A pair that is gone while both of its objects are still there, or a new pair between two objects that were both there, sends it back; pairs
+    that came or went with their objects follow the counts (a fully connected relation that grew stays confirmed). Nothing new is stored. When the pairs cannot
+    be compared it goes back: unknown is not unchanged."""
     then = _pairing(conn, content, was.get('datasets') or {}, objects=True)
-    if then is None:
-        return unknown
+    now = _pairing(conn, content, now_versions, objects=True) if then is not None and 'over' not in then else then
+    if then is None or now is None:
+        return [tr('确认时的那一版数据已经不在了，没法比较它连起来的对，要重新确认',
+                   'A dataset version it was confirmed on is no longer there, so the pairs it joins cannot be compared and it needs confirming again')]
+    if 'over' in then or 'over' in now:
+        return [tr(f'它连起来的对太多（超过 {MAX_PAIRING} 对），没法比较，要重新确认', f'Too many pairs to compare (more than {MAX_PAIRING}), so it needs confirming again')]
     added, removed = now['pairs'] - then['pairs'], then['pairs'] - now['pairs']
     moved = any(a in now['objects']['from'] and b in now['objects']['to'] for a, b in removed) \
         or any(a in then['objects']['from'] and b in then['objects']['to'] for a, b in added)
@@ -730,8 +716,7 @@ def confirm_relation(conn, payload: dict, who: str | None, user: dict | None) ->
     false = cardinality_false(result)
     if false:   # saving such a relation is allowed (the evidence is what a person comes to read); standing behind it is not
         raise TypeRefused(tr(f'按现在的数据，{CARDINALITY[content["cardinality"]]}不成立，不能确认：{tr("；", "; ").join(false)}', f'On the current data, {CARDINALITY[content["cardinality"]]} does not hold, so it cannot be confirmed: {"; ".join(false)}'), 409)
-    write_confirmation(conn, row['element_id'], content, _evidence(result), who, {'numbers': result['numbers'], 'datasets': result['datasets'],
-                       'pairing': pairing_fingerprint(conn, content, result['datasets'])}, result['datasets'],
+    write_confirmation(conn, row['element_id'], content, _evidence(result), who, {'numbers': result['numbers'], 'datasets': result['datasets']}, result['datasets'],
                        row['version'], _reads(content, result))   # what it reads is taken from its two types as they are now
     return {'state': 'confirmed'}
 
@@ -783,8 +768,6 @@ def relation_detail(conn, english_name: str, user: dict | None) -> dict:
     content = _content(row)
     result = check_relation(conn, content, record=False, user=user)
     anchors = json.loads(row['anchors_json']) if row['anchors_json'] else None
-    if anchors:
-        anchors.pop('pairing', None)   # the fingerprint of the pairs is for the recheck, not the page
     if anchors and any(restriction(conn, type_id(content[e]), user) is not None for e in ('from', 'to')):
         # a row rule limits this person: the numbers kept at confirmation count every row. They get the same check on the rows they may see (check_relation with
         # user, above) while the data is the data it was confirmed on, and nothing once a dataset has moved since (those rows are not recounted).
