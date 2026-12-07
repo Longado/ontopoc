@@ -170,7 +170,7 @@ class ReadingTests(QueueCase):
         """R1.3's two written readings both say "during Priming"; the stored item (as #150 corrects it) does not. Whether Priming is implied is the call."""
         self.prepare(check=False)
         body = self.payload(entry('R1.3'))
-        body.pop('start')
+        body.pop('start', None)   # #150 drops it from the fixture itself
         stored = self.ok(self.ann.post(ITEMS_URL, body))
         s = sentence('R1.3')
         self.assertTrue(all(r.get('start') == 'Priming' for r in s['readings']))
