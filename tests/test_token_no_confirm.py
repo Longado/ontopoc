@@ -24,7 +24,7 @@ COVERED = ('/api/workspace/types/confirm', '/api/workspace/types/views/confirm',
            '/api/workspace/pipelines/confirm', '/api/workspace/actions/confirm', '/api/workspace/actions/decide', '/api/workspace/queue/confirm',
            '/api/workspace/queue/confirm-group', '/api/workspace/checked', '/api/workspace/needed/confirm', '/api/workspace/documents/confirm',
            '/api/workspace/documents/remove', '/api/workspace/types/conflict-note/confirm', '/api/workspace/rule-items/confirm',
-           '/api/workspace/questions-queue/rule')
+           '/api/workspace/questions-queue/rule', '/api/workspace/rule-items/draft')
 # A person-only act that vouches for nothing: removing a document deletes passages that cannot come back (the Leader's ruling, 2026-11-26, doc-answers round 2;
 # sending a document back takes trust away and stays open to a token, as other send-backs). It reaches no confirmation writer, so the test that ties the list to
 # the writers leaves it out.
@@ -34,6 +34,11 @@ TAKES_TRUST_AWAY = ('/api/workspace/documents/remove',)
 RULING = '/api/workspace/questions-queue/rule'
 RULING_ZH = '裁定要由本人登录页面来做'
 RULING_EN = 'A ruling is made by a person signed in to the page'
+# A person-only act that confirms nothing either: drafting rule items with the model puts them forward in the name of the person who pressed the button, and spends
+# model calls (rule_drafter). It reaches no confirmation writer.
+DRAFT = '/api/workspace/rule-items/draft'
+DRAFT_ZH = '用 AI 起草规则条目要由本人登录页面来做'
+DRAFT_EN = 'Drafting rule items with AI is done by a person signed in to the page'
 REMOVE = '/api/workspace/documents/remove'
 REMOVE_ZH = '移除文档要由本人登录页面来做'
 REMOVE_EN = 'Removing a document is done by a person signed in to the page'
@@ -57,6 +62,8 @@ def refusal(path, english=False):
         return REMOVE_EN if english else REMOVE_ZH
     if path == RULING:
         return RULING_EN if english else RULING_ZH
+    if path == DRAFT:
+        return DRAFT_EN if english else DRAFT_ZH
     return REFUSED_EN if english else REFUSED_ZH
 
 
@@ -340,7 +347,7 @@ class EveryVouchingWriteIsPersonOnlyTests(GateTestCase):
                     admin.post(path, {})
                 except OSError:   # a route that does not answer a ValueError as a 400 dropped the connection; what it reached is noted all the same
                     pass
-        self.assertEqual(hit - set(ON_A_COPY), set(access.PERSON_ONLY_POSTS) - set(TAKES_TRUST_AWAY) - {RULING})
+        self.assertEqual(hit - set(ON_A_COPY), set(access.PERSON_ONLY_POSTS) - set(TAKES_TRUST_AWAY) - {RULING, DRAFT})
         self.assertEqual(hit & set(ON_A_COPY), set(ON_A_COPY))   # still on a copy: if impact stops reaching a writer, this line goes
 
 

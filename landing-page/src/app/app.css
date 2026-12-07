@@ -1316,7 +1316,7 @@ td.strong { font-weight: 500; }
   --pl-muted-bg: var(--bg-muted, #e5e8eb);
   --pl-border: var(--border, var(--line, #dce0e5));
   --pl-border-strong: var(--border-strong, #d3d8de);
-  --pl-text: var(--text, var(--ink, #1c2127));
+  --pl-text: var(--ink, #1c2127);   /* not var(--text): that is the font size (13px), which left every --pl-text colour invalid */
   --pl-text-2: var(--text-muted, var(--muted, #5f6b7c));
   --pl-text-3: var(--text-faint, var(--faint, #8f99a8));
   --pl-edge: var(--text-disabled, #abb3bf);
@@ -1432,7 +1432,7 @@ button.primary.pl-btn:hover { background: var(--pl-accent-ink); border-color: va
 .pl-tool { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--pl-border-strong); border-radius: 4px; background: var(--pl-surface); color: var(--pl-text); font-size: 13px; font-weight: 500; }
 .pl-tool:hover { background: var(--pl-subtle); }
 .pl-tool[aria-pressed="true"] { background: var(--pl-accent-bg); border-color: var(--pl-accent-300); color: var(--pl-accent-ink); }
-.pl-tool-note { font-size: 12px; color: var(--pl-text-2); }
+.pl-tool-note { font-size: 12px; color: var(--pl-text-2); white-space: nowrap; }
 .pl-add-menu { min-width: 200px; }
 .pl-add-group + .pl-add-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--pl-border); }
 .pl-add-menu .menu-item { gap: 10px; }
@@ -1478,7 +1478,15 @@ button.primary.pl-btn:hover { background: var(--pl-accent-ink); border-color: va
 .pl-node-sub { font-size: 12px; line-height: 14px; color: var(--pl-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-dot { flex: none; align-self: flex-start; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--pl-text-3); }
 .pl-dot.st-ok { background: var(--pl-ok); } .pl-dot.st-warn { background: var(--pl-warn); } .pl-dot.st-bad { background: var(--pl-bad); }
-.pl-node-foot { display: flex; align-items: center; gap: 6px; flex: 1; min-height: 0; padding: 0 10px 0 12px; border-top: 1px solid var(--pl-border); font-size: 12px; color: var(--pl-text-2); white-space: nowrap; overflow: hidden; }
+.pl-node-foot { display: flex; align-items: center; gap: 6px; flex: none; height: 22px; padding: 0 10px 0 12px; border-top: 1px solid var(--pl-border); font-size: 12px; color: var(--pl-text-2); white-space: nowrap; overflow: hidden; }
+/* the step's own counts (a join's fan-out, a split's branches, rows added or dropped) and why the card is out of date */
+.pl-node-own { display: flex; align-items: center; gap: 4px; flex: 1; min-height: 0; padding: 0 10px 0 12px; font-size: 11px; color: var(--pl-text-2); white-space: nowrap; overflow: hidden; }
+.pl-own { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.pl-own + .pl-own::before { content: "\00b7"; margin-right: 4px; color: var(--pl-text-3); }
+.pl-own.warn { color: var(--pl-warn-ink); font-weight: 600; }
+.pl-stale { display: inline-flex; flex: none; align-items: center; gap: 3px; padding: 0 5px; border-radius: 4px; line-height: 16px; background: var(--pl-warn-bg); color: var(--pl-warn-ink); font-weight: 600; }
+.pl-stale.c-parent, .pl-stale.c-ancestor { background: var(--pl-subtle); color: var(--pl-text-2); font-weight: 500; }
+
 .pl-counts { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .pl-port { position: absolute; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: var(--pl-surface); border: 1.5px solid var(--pl-border-strong); pointer-events: none; transition: border-color 0.1s; }
 .pl-port.in { left: -5px; top: 50%; }
@@ -2427,6 +2435,39 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .doc-passages li p { margin: 0.15rem 0 0; white-space: pre-wrap; }
 .doc-reason { display: grid; gap: 0.35rem; max-width: 28rem; margin-top: 0.35rem; }
 .doc-removed { padding-left: 1.25rem; }
+/* rule items and the change walk on a document's page (RuleItemsPanel, ChangeWalkPanel) */
+.ri-list { padding-left: 1.25rem; }
+.ri-item { margin-bottom: 0.9rem; }
+.ri-item > p { margin: 0.2rem 0 0; }
+.ri-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.ri-checks { margin: 0.2rem 0 0; padding-left: 1.1rem; }
+.ri-readings ol { padding-left: 1.1rem; margin: 0.3rem 0; }
+.ri-readings li.on { border-left: 3px solid var(--green-solid); padding-left: 6px; }
+.ri-readings li p { margin: 0.1rem 0; }
+.ri-confirm { display: grid; gap: 4px; justify-items: start; margin-top: 0.35rem; }
+.ri-form { display: grid; gap: 0.5rem; max-width: 60rem; margin: 0.75rem 0 1rem; }
+.ri-form textarea { width: 100%; }
+.ri-grid { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: flex-start; }
+.ri-grid > .field { flex: 1 1 12rem; margin-bottom: 4px; }
+.ri-set { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px; display: grid; gap: 6px; justify-items: start; }
+.ri-set > legend { font-weight: 600; padding: 0 4px; }
+.ri-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px 8px; width: 100%; padding: 6px 8px; border-left: 3px solid var(--border); }
+.ri-row.refused { border-left-color: var(--red-solid); }
+.ri-row > .error { flex-basis: 100%; margin: 0; }
+.ri-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 8px; }
+.ri-fields > .field, .ri-time > .field { margin-bottom: 4px; }
+.ri-fields input { width: 9rem; }
+.ri-time { display: flex; gap: 0 6px; align-items: flex-end; }
+.ri-time input { width: 5rem; }
+.ri-inner { display: grid; gap: 4px; padding: 4px 8px; border: 1px dashed var(--border); border-radius: var(--radius-md); }
+.ri-actions, .ri-noform, .ri-try { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.ri-noform { border-top: 1px solid var(--border); padding-top: 8px; }
+.ri-noform > .field { flex: 1 1 20rem; margin-bottom: 0; }
+.ri-counts { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0.5rem 0 1rem; }
+.ri-counts li { padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); font-size: var(--small); }
+.ri-diff p { margin: 0.15rem 0; white-space: pre-wrap; }
+.ri-walk-items { padding-left: 1.1rem; margin: 0.3rem 0; }
+.ri-walk-items > li { margin-bottom: 0.3rem; }
 .reason-text { white-space: pre-line; }   /* a service sentence, then on its own line what follows it (document answers) */
 /* Help one click away (ui/Help.jsx): a "?" after a heading or a short line; its text opens inline under it. Same round "?" as .help, sized for a finger. */
 .help-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
@@ -2439,3 +2480,10 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .help-body { max-width: 80ch; margin: 6px 0 12px; padding: 10px 12px; background: var(--bg-app); border-radius: var(--radius-md); color: var(--muted); font-size: var(--small); line-height: 1.5; overflow-wrap: anywhere; }
 .help-body p + p { margin-top: 6px; }
 .ph-title .help-btn { align-self: center; }
+
+/* the steps list: move a step up or down the order the engine reads */
+.pl-step-row { position: relative; }
+.pl-step-move { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: none; gap: 2px; }
+.pl-step-row:hover .pl-step-move, .pl-step-row:focus-within .pl-step-move { display: inline-flex; }
+.pl-step-move .icon-btn { width: 22px; height: 22px; padding: 0; background: var(--pl-surface); border: 1px solid var(--pl-border); border-radius: 4px; }
+.pl-step-move .icon-btn:first-child svg { transform: rotate(180deg); }

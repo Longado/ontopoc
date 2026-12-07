@@ -62,7 +62,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_items
+from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -73,7 +73,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, Gat
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import UploadRefused, dataset_csv, dataset_detail, delete_dataset, list_datasets, upload as upload_datasets
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -95,7 +95,7 @@ from ontology_poc_generator.object_views import confirm_view, create_view, list_
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
 from ontology_poc_generator.row_rules import RuleRefused, set_rules
 from ontology_poc_generator.object_relations import (
-    confirm_relation, create_relation, list_relations, preview_relation, relation_columns, relation_detail, relation_log, update_relation)
+    confirm_relation, create_relation, link_datasets, list_relations, preview_relation, relation_columns, relation_detail, relation_log, update_relation)
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
@@ -149,9 +149,10 @@ def prices_from_env() -> tuple[float | None, float | None]:
         return None, None
 
 
-def gateway_from_env():
+def gateway_from_env(model_name: str | None = None):
     """The model the service asks: DeepSeek's own API with DEEPSEEK_API_KEY (or EIP_MODEL_API_KEY), else OpenRouter with OPENROUTER_API_KEY and DeepSeek
-    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model. None without a key."""
+    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model; `model_name` (a script's own choice) names
+    the model before either. None without a key."""
     key = os.environ.get('DEEPSEEK_API_KEY') or os.environ.get('EIP_MODEL_API_KEY')
     base, model = 'https://api.deepseek.com', 'deepseek-flash'
     if not key and os.environ.get('OPENROUTER_API_KEY'):
@@ -159,7 +160,7 @@ def gateway_from_env():
     if not key:
         return None
     return OpenAICompatibleGateway(api_base=os.environ.get('EIP_MODEL_API_BASE') or base, api_key=key,
-                                   model=os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
+                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
 
 
 def model_setting_problem() -> str | None:
@@ -1211,10 +1212,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     z.writestr(file_name, text.encode('utf-8'))
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
-        def reply_file(self, body: bytes, content_type: str, filename: str):
-            if model_text.ENABLED:   # tests only: a zip is checked member by member, each member's name as its key
+        def reply_file(self, body: bytes, content_type: str, filename: str, headers: dict | None = None):
+            if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) is checked member by member, each member's name as its key
                 where = f"{self.command} {urlsplit(self.path).path}"
-                if content_type.startswith('application/zip'):
+                if content_type.startswith('application/zip') or content_type == XLSX_TYPE:
                     with zipfile.ZipFile(io.BytesIO(body)) as z:
                         model_text.check('http', where, {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()})
                 else:
@@ -1224,6 +1225,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{url_quote(filename)}")
             self.send_header('Cache-Control', 'no-store')
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -1262,18 +1265,21 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         self.reply(400, {'error': tr('版本和页码要写成数字', 'The version and page must be numbers')})
                         return
                     name = unquote(url.path[len('/api/workspace/datasets/'):])
-                    if (query.get('format') or [''])[0] == 'csv':
+                    if (query.get('format') or [''])[0] in ('csv', 'xlsx'):   # a download of the rows: a CSV, or an Excel workbook that keeps text as text
                         if dataset_hidden(conn, name, self.user):   # not found, before anything is said about what a viewer may do with it
                             self.reply(404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})
                             return
                         if self.user['role'] == 'viewer':
                             self.reply(403, {'error': tr('查看者读不到数据集的行：数据要通过你能看到的对象类型来读', 'A viewer cannot read the rows of a dataset: read data through the object types you can see')})
                             return
-                        csv_file = dataset_csv(conn, name, int(version) if version else None, self.user)
-                        if csv_file is None:
+                        excel = query['format'][0] == 'xlsx'
+                        made = (dataset_xlsx if excel else dataset_csv)(conn, name, int(version) if version else None, self.user)
+                        if made is None:
                             self.reply(404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})
                         else:
-                            self.reply_file(csv_file[1], 'text/csv; charset=utf-8', csv_file[0])
+                            changed = xlsx_changes(conn, name, int(version) if version else None, self.user) if excel else None   # the cells the workbook could not hold as they are
+                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], changed and {
+                                'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))})
                         return
                     found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
                     self.reply(*((200, found) if found else (404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})))
@@ -1729,7 +1735,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def rule_items_route(self, method: str):
             """GET /api/workspace/rule-items[?document=<id>] (the rule items this person may see), GET /api/workspace/rule-items/<id> (one); POST
             /api/workspace/rule-items (propose one), /confirm {id, version, answered?, started?} and /choose {id, version, reading} (pick one of its written
-            readings) (see rule_items.py; levels: rule_levels.py). No model is asked. Writes hold runs_lock."""
+            readings) (see rule_items.py; levels: rule_levels.py). No model is asked, but by /draft {document, clause | clauses, vocabulary?, states?}: the
+            rule drafter, at most 3 model calls, asked without the lock and written under it (rule_drafter.py). Writes hold runs_lock."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(RULE_ITEMS):].split('/') if p]
             try:
@@ -1753,12 +1760,17 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     elif method == 'POST' and url.path == RULE_ITEMS + '/choose':
                         with runs_lock:
                             body = rule_items.choose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == RULE_ITEMS + '/draft':
+                        if gateway is None:
+                            self.reply(503, {'error': no_key()})
+                            return
+                        body = rule_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
                     else:
                         self.reply(404, {'error': lang.unknown_endpoint()})
                         return
                 finally:
                     conn.close()
-            except rule_items.RuleItemRefused as exc:
+            except (rule_items.RuleItemRefused, rule_drafter.DraftRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             except (ValueError, UnicodeError) as exc:
@@ -1961,8 +1973,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = relation_detail(conn, parts[1], self.user)
                 elif len(parts) == 3 and parts[0] == 'relations' and parts[2] == 'log':
                     body = {'log': relation_log(conn, parts[1], self.user)}
-                elif parts == ['relation-form']:
-                    body = {'types': relation_columns(conn, self.user)}
+                elif parts == ['relation-form']:   # the types and their columns, and the datasets a many-to-many relation can go through
+                    body = {'types': relation_columns(conn, self.user), 'datasets': link_datasets(conn, self.user)}
                 elif parts == ['queue']:   # ?count=1: only how many this person may confirm, read from the states (the navigation item asks on every page)
                     with derived_time_limit(conn):
                         body = queue_with_groups(conn, self.user, light='count' in parse_qs(url.query))
@@ -2373,7 +2385,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
                 return
-            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose'):
+            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose', RULE_ITEMS + '/draft'):
                 self.rule_items_route('POST')
                 return
             if self.path == CHANGE_WALK:

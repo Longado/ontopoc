@@ -1,10 +1,12 @@
 import React, { useState } from "react";
-import { confirmDocument, fileToBase64, getDocument, getDocuments, getRuleItems, removeDocument, sendBackDocument, uploadDocument } from "./api.js";
+import { confirmDocument, fileToBase64, getDocument, getDocuments, removeDocument, sendBackDocument, uploadDocument } from "./api.js";
+import { ChangeWalkPanel } from "./ChangeWalkPanel.jsx";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { DOC_ACCEPT, docFileProblem, documentLine, limitsText, removedLine } from "./documentModel.js";
 import { useT } from "./i18n/index.js";
-import { DOCUMENT_TABS, ruleItemLine } from "./ruleItemModel.js";
+import { DOCUMENT_TABS } from "./ruleItemModel.js";
+import { RuleItemsPanel } from "./RuleItemsPanel.jsx";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -190,34 +192,8 @@ export function DocumentPage({ route }) {
           </ol>
         </>
       )}
-      {d && tab === "rules" && <RuleItems document={d.id} />}
+      {d && tab === "rules" && <RuleItemsPanel doc={d} />}
+      {d && tab === "changes" && <ChangeWalkPanel doc={d} />}
     </main>
-  );
-}
-
-/** The rule items citing this document, as the service lists them (rule_items.py): clause, what each says, its forms and state, and its open questions. */
-function RuleItems({ document }) {
-  const t = useT();
-  const [state] = useLoad(() => getRuleItems(document), [document]);
-  if (state.status === "error") return <p className="error">{state.error}</p>;
-  if (!state.data) return <p className="muted">{t("documents.rules.loading")}</p>;
-  const items = state.data.items.map(ruleItemLine);
-  return (
-    <>
-      <p className="muted small">{t("documents.rules.hint")}</p>
-      {!items.length && <p className="muted">{t("documents.rules.empty")}</p>}
-      <ol className="doc-passages">
-        {items.map((r) => (
-          <li key={r.id}>
-            <span className="muted small">{r.clause} · {r.forms}</span> <StatusChip state={r.state} />
-            <p>{r.says}</p>
-            <p className="muted small">“{r.quote}”</p>
-            {r.reason && <p className="warn small">{r.reason}</p>}
-            {r.held && <p className="warn small">{t("documents.rules.held", { held: r.held })}</p>}
-            {r.questions.length > 0 && <><p className="small">{t("documents.rules.questions")}</p><ul>{r.questions.map((q) => <li key={q} className="small">{q}</li>)}</ul></>}
-          </li>
-        ))}
-      </ol>
-    </>
   );
 }

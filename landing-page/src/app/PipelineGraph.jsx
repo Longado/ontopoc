@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "./i18n/index.js";
 import { KindChip, PIcon, kindOf } from "./PipelineIcons.jsx";
-import { branchOwners, cardFlags, countsShort, kindLine, layout, linkSteps, numberText, orphans, placed, rowChangeText, rowsText, snap, stepTitle } from "./pipelineModel.js";
+import { canLink, keepPlaces, nodeCounts, placeNode, readPlaces } from "./canvasModel.js";
+import { branchOwners, cardFlags, countsShort, kindLine, layout, numberText, orphans, placed, rowsText, stepTitle } from "./pipelineModel.js";
 
-export const NODE = { w: 200, h: 64, gx: 72, gy: 24 };   // the card: 200 x 64, a gap of 72 between columns and 24 between rows
+export const NODE = { w: 200, h: 84, gx: 72, gy: 24 };   // the card: 200 x 84, a gap of 72 between columns and 24 between rows
 const PAD = 24;
 const MIN = 0.25;
 const MAX = 2;
@@ -34,27 +35,24 @@ function stateOf({ node, flags, todo, lost, result }) {
  * title, a dot for its state, the rows in and out, how many rows it added or dropped, a count of warnings, "Unconfigured" while the step is not set up, and (after a run) the rows the run
  * wrote there. `issues` is {step id: [what is missing]}, `results` {step id: {rows, warn}}. */
 const DRAG_START = 4;   // a press that moves less than this is a click
-const placesKey = (place) => `ontopoc.pipeline.places.${place}`;
-function readPlaces(place) {
-  if (!place) return {};
+const browserStorage = () => {
   try {
-    return JSON.parse(window.localStorage.getItem(placesKey(place)) ?? "{}") ?? {};
+    return window.localStorage;
   } catch {
-    return {};
+    return null;
   }
-}
+};
 
-export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, results = {}, place = null, relayout = 0, onLink = null, onUnlink = null }) {
+export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, results = {}, place = null, relayout = 0, onLink = null, onUnlink = null, counts = null, stale = {}, onDelete = null, onMove = null }) {
   // `onLink(from, to, slot)` given: dragging from a card's out-port to another card draws a link; `onUnlink(from, to)`: a picked edge can be removed
-  // `place` names the pipeline: given, the cards can be dragged and their places are kept in this browser for that pipeline
-  const [moved, setMoved] = useState(() => readPlaces(place));
-  useEffect(() => setMoved(readPlaces(place)), [place]);
+  // `place` names the pipeline: given, the cards can be dragged and their places are kept in this browser for that pipeline (never in the saved definition)
+  // `counts` (countsFrom): whose rows the cards show, a run's or the dry run's; `stale`: {step id: {cause, word, reason}}
+  // `onDelete(id)` / `onMove(id, by)`: the Delete key and Alt+Up / Alt+Down on a focused card; each returns the words of a refusal, or nothing
+  const [moved, setMoved] = useState(() => readPlaces(browserStorage(), place));
+  useEffect(() => setMoved(readPlaces(browserStorage(), place)), [place]);
   const keep = (next) => {
     setMoved(next);
-    try {
-      if (Object.keys(next).length) window.localStorage.setItem(placesKey(place), JSON.stringify(next));
-      else window.localStorage.removeItem(placesKey(place));
-    } catch { /* storage may be off: the places last for this visit */ }
+    keepPlaces(browserStorage(), place, next);
   };
   const firstRelayout = useRef(relayout);
   useEffect(() => {
@@ -150,7 +148,7 @@ export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, r
     if (!d.moving && Math.hypot(dx, dy) * k < DRAG_START) return;
     if (!d.moving) setFitted(false);   // the zoom holds still while a card is dragged, so the card stays under the pointer
     d.moving = true;
-    setMoved((m) => ({ ...m, [d.id]: { x: snap(d.nx + dx), y: snap(d.ny + dy) } }));
+    setMoved((m) => placeNode(m, d.id, d.nx + dx, d.ny + dy));
   };
   const release = (e) => {
     const d = drag.current;
@@ -240,6 +238,16 @@ export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, r
     return () => cancelAnimationFrame(frame);
   }, [selected, reveal]);
   const byId = Object.fromEntries(steps.map((s) => [s.id, s]));
+  const counted = counts?.nodes ?? nodes;   // the run's rows when the cards show a run, else the dry run's
+  const cardKey = (e, id) => {
+    let why = null;
+    if (onDelete && (e.key === "Delete" || e.key === "Backspace")) why = onDelete(id);
+    else if (onMove && e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) why = onMove(id, e.key === "ArrowUp" ? -1 : 1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();   // not also the picked edge's Delete
+    if (why) setRefused(why);
+  };
   const portY = (edge) => {
     const step = byId[edge.to];
     if (step?.type !== "join") return at(edge.to).y + h / 2 + PAD;
@@ -257,7 +265,7 @@ export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, r
       </div>
       {refused && <div className="pl-link-refused" role="status">{refused}</div>}
       <div className={`graph-pane pannable${panning ? " panning" : ""}${link ? " linking" : ""}`} tabIndex={-1}
-        onKeyDown={(ev) => { if (edge && onUnlink && (ev.key === "Delete" || ev.key === "Backspace")) { const [from, to] = edge.split(">"); setEdge(null); onUnlink(from, to); } if (ev.key === "Escape") setEdge(null); }} ref={pane} onPointerDown={panStart} onPointerMove={panMove} onPointerUp={panEnd} onPointerCancel={panEnd} title={t("pipeline.graph.panHint")}>
+        onKeyDown={(ev) => { if (edge && onUnlink && (ev.key === "Delete" || ev.key === "Backspace")) { const [from, to] = edge.split(">"); setEdge(null); onUnlink(from, to); } if (ev.key === "Escape") setEdge(null); }} ref={pane} onPointerDown={panStart} onPointerMove={panMove} onPointerUp={panEnd} onPointerCancel={panEnd} title={onDelete ? `${t("pipeline.graph.panHint")}. ${t("pipeline.canvas.keys")}` : t("pipeline.graph.panHint")}>
         <div className="graph-sizer" style={{ width: full.w * k + slack.x * 2, height: full.h * k + slack.y * 2 }}>
           <div className="graph" ref={graphRef} style={{ width: full.w, height: full.h, transform: `scale(${k})`, transformOrigin: "0 0", left: slack.x, top: slack.y }}>
             <svg width={full.w} height={full.h} aria-hidden="true">
@@ -298,30 +306,31 @@ export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, r
               );
             })()}
             {k >= 0.75 && lay.edges.map((e) => {
-              const rows = nodes[e.from]?.rows_out;
+              const rows = counted[e.from]?.rows_out;
               if (rows == null) return null;
               const x1 = at(e.from).x + w + PAD;
               const x2 = at(e.to).x + PAD;
               return <span key={`${e.from}-${e.to}`} className="pl-edge-label" style={{ left: (x1 + x2) / 2, top: (at(e.from).y + at(e.to).y) / 2 + h / 2 + PAD }}>{rowsText(rows)}</span>;
             })}
             {steps.map((s) => {
-              const node = nodes[s.id];
+              const node = counted[s.id];
               const flags = cardFlags(node);
+              const own = nodeCounts(node).own;
+              const old = stale[s.id];
+              const shownOwn = old ? 1 : 2;   // what the third line has room for; the rest is in the card's title
               const todo = issues[s.id] ?? [];
               const result = results[s.id];
               const trouble = flags.filter((f) => f.level !== "note");
-              const changed = node?.rows_in?.length > 0 && node.rows_out != null && node.rows_out !== node.rows_in[0];
-              const delta = changed ? node.rows_out - node.rows_in[0] : 0;   // "No change" is not worth a badge
               const state = stateOf({ node, flags, todo, lost: lost.has(s.id), result });
               const kind = kindOf(s);
               const isLost = lost.has(s.id);
-              const verdict = link && link.from !== s.id ? (linkSteps(steps, link.from, s.id, link.over?.to === s.id ? link.over.slot : "left").error ? " link-no" : " link-ok") : "";
-              const tip = [trouble.map((f) => f.text).join("; "), todo.length ? todo.join("; ") : ""].filter(Boolean).join(" · ");
+              const verdict = link && link.from !== s.id ? (canLink(steps, link.from, s.id, link.over?.to === s.id ? link.over.slot : "left") ? " link-ok" : " link-no") : "";   // what the drop would do
+              const tip = [old ? `${old.word}: ${old.reason}` : "", trouble.map((f) => f.text).join("; "), todo.length ? todo.join("; ") : "", own.length > shownOwn ? own.map((o) => o.text).join(" · ") : ""].filter(Boolean).join(" · ");
               return (
                 <button key={s.id} ref={selected === s.id ? chosen : null} type="button" title={tip || undefined}
                   className={`pl-node k-${kind} st-${state}${selected === s.id ? " on" : ""}${isLost ? " lost" : ""}${todo.length ? " todo" : ""}${s.type === "input" ? " no-in" : ""}${s.type === "output" ? " no-out" : ""}${verdict}${link?.over?.to === s.id ? " link-over" : ""}`} data-id={s.id}
                   aria-pressed={selected === s.id} style={{ left: at(s.id).x + PAD, top: at(s.id).y + PAD, width: w, height: h, cursor: place ? "grab" : undefined, touchAction: place ? "none" : undefined }}
-                  onClick={() => click(s.id)} onPointerDown={(e) => press(e, s.id)} onPointerMove={move} onPointerUp={release} onPointerCancel={release}>
+                  onClick={() => click(s.id)} onKeyDown={(e) => cardKey(e, s.id)} aria-keyshortcuts={onDelete ? "Delete Alt+ArrowUp Alt+ArrowDown" : undefined} onPointerDown={(e) => press(e, s.id)} onPointerMove={move} onPointerUp={release} onPointerCancel={release}>
                   {s.type !== "input" && (s.type === "join" ? <><i className="pl-port in" style={{ top: "33%" }} /><i className="pl-port in" style={{ top: "67%" }} /></> : <i className="pl-port in" />)}
                   {s.type !== "output" && <i className={`pl-port out${onLink ? " grab" : ""}`} title={onLink ? t("pipeline.graph.linkHint") : undefined} />}
                   <span className="pl-node-top">
@@ -333,11 +342,14 @@ export function PipelineGraph({ steps, nodes, selected, onSelect, issues = {}, r
                     <span className={`pl-dot st-${state}`} aria-hidden="true" />
                   </span>
                   <span className="pl-node-foot">
-                    <span className="pl-counts">{node ? countsShort(node) : "—"}</span>
-                    {delta !== 0 && <span className={`pl-badge ${delta > 0 ? "warn" : "neutral"}`} title={rowChangeText(node)}>{delta > 0 ? "+" : "\u2212"}{numberText(Math.abs(delta))}</span>}
+                    <span className="pl-counts" title={counts ? (counts.from === "run" ? t("pipeline.canvas.counts.runWhy", { id: counts.run }) : t("pipeline.canvas.counts.dryWhy")) : undefined}>{node ? countsShort(node) : "—"}</span>
                     {todo.length > 0 && <span className="pl-badge neutral">{t("pipeline.graph.unconfigured")}</span>}
                     {trouble.length > 0 && <span className={`pl-badge ${trouble.some((f) => f.level === "bad") ? "bad" : "warn"}`}><PIcon name="alert" size={11} />{trouble.length}</span>}
                     {result && <span className={`pl-badge ${result.warn ? "warn" : "ok"}`} title={t("pipeline.graph.ranRows", { rows: rowsText(result.rows) })}><PIcon name="check" size={11} />{numberText(result.rows)}</span>}
+                  </span>
+                  <span className="pl-node-own">
+                    {old && <span className={`pl-stale c-${old.cause}`} title={old.reason}>{(old.cause === "data" || old.cause === "definition") && <PIcon name="clock" size={11} />}{old.word}</span>}
+                    {own.slice(0, shownOwn).map((o) => <span key={o.text} className={`pl-own ${o.level}`}>{o.text}</span>)}
                   </span>
                 </button>
               );

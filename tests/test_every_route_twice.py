@@ -105,6 +105,7 @@ CALLS = [
     ('GET', '/api/workspace/datasets/orders', None),
     ('GET', '/api/workspace/datasets/orders?version=1', None),
     ('GET', '/api/workspace/datasets/orders?format=csv', None),
+    ('GET', '/api/workspace/datasets/orders?format=xlsx', None),
     ('GET', '/api/workspace/datasets/customers', None),
     ('GET', '/api/workspace/datasets/customers?page=2', None),
     ('GET', '/api/workspace/datasets/secrets', None),
@@ -265,6 +266,7 @@ POST_CLASSES = {
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
     '/api/workspace/rule-items(/(confirm|choose))?': WRITES,
+    '/api/workspace/rule-items/draft': WRITES + '; asks the model at most 3 times, started by a person at the page (rule_drafter)',
     '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/questions-queue/rule': WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
@@ -429,7 +431,7 @@ def orders_text(hidden_row: dict | None) -> str:
 
 
 def raw(client, method: str, path: str, payload=None, headers=None) -> tuple[int, str]:
-    """One call as this person, the body as text: JSON as the service wrote it, a CSV or an OWL file as it is, a zip as its members in order."""
+    """One call as this person, the body as text: JSON as the service wrote it, a CSV or an OWL file as it is, a zip (an .xlsx is one) as its members in order."""
     head = {'Content-Type': 'application/json', **(headers or {})}
     if method == 'POST':
         head['Origin'] = client.base
@@ -442,7 +444,7 @@ def raw(client, method: str, path: str, payload=None, headers=None) -> tuple[int
     except HTTPError as exc:
         with exc:
             status, kind, data = exc.code, exc.headers.get('Content-Type', ''), exc.read()
-    if 'zip' in kind:
+    if 'zip' in kind or 'spreadsheetml' in kind:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             return status, json.dumps({i.filename: z.read(i).decode('utf-8', 'replace') for i in z.infolist()}, ensure_ascii=False)
     return status, data.decode('utf-8', 'replace')

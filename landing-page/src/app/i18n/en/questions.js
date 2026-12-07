@@ -25,6 +25,7 @@ export default {
   "source.reference": "Reference to a removed clause",
   "source.conflict": "Rules that disagree",
   "source.case_check": "Case check",
+  "source.no_form": "Fits no form",
   "reach.title": "Change reach",
   "reach.plan": "Which cases a new version of the document affects, and why. It lists and orders only: every rule item citing the document still goes back for another look.",
   "reach.button": "Show the reach",

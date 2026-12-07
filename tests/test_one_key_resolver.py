@@ -481,11 +481,20 @@ RESOLVER_SITES: dict[str, str] = {
     'workspace_store.check_key': 'the key check a type is confirmed against: GROUP BY key_form, as rows_with_key compares (the twin cases)',
     'object_relations._check_relation': 'surface: relation check',
     'object_relations._unmatched_sample': 'surface: relation check',
+    'object_relations._check_many': 'NOT COVERED: the check of a many-to-many relation (C2), per side through _side_numbers with key_form as the relation check '
+                                    'compares; the key table builds single-key relations only',
+    'object_relations.shared_pairs': 'NOT COVERED: counts the pairs of a many-to-many relation on a shared key (C2), in key_form, to refuse a walk over the cap; '
+                                     'no object row is reached',
+    'object_relations._pairing': 'NOT COVERED: the object pairs a relation joins, compared between the versions it was confirmed on and the current ones to decide '
+                                 'whether it goes back (review of f1f0266d); in key_form, as the relation check matches; no object is shown or answered from it',
+    'workspace_questions._shared_pairs': 'NOT COVERED: pairs the rows of a many-to-many relation on a shared key (C2) for a query, read as key_form reads keys '
+                                         '(_canonical); the key table builds no such relation',
     'derived_properties._tables': 'surface: derived statistic walk',
     'public_ontology._build_graph': QUERY,
     'public_ontology.workspace_key': QUERY,
     'public_ontology.key_matcher': QUERY,
     'workspace_store.rows_with_key': 'surface: action submit',
+    'workspace_store.version_diff': "a new version against the previous one, row by row, by the declared key as an update matches it (_key_of): it pairs the rows of two stored versions; no key is supplied to it",
     'workspace_store.keys_made_one': 'a pipeline output: are the keys it checked still apart in the text a dataset keeps; no key is supplied to it',
     'case_check.run': 'the ids of an external case set, read as object keys are (_canonical) so that two spellings of one id are refused as a repeat; no object row is reached',
     'ontology_questions._matcher': QUERY,
@@ -520,6 +529,9 @@ SQL_SITES: dict[str, str] = {
     'derived_properties._orphans': 'surface: derived statistic walk',
     'relation_checks._side_numbers': 'surface: relation check',   # object_relations.check_relation counts through it
     'object_relations._unmatched_sample': 'surface: relation check',
+    'object_relations._link_both': 'NOT COVERED: a many-to-many link row found at both ends, or neither (C2), in key_form',
+    'object_relations._pair_count': 'NOT COVERED: the pairs a many-to-many relation on a shared key makes (C2), in key_form',
+    'object_relations._pairing': 'NOT COVERED: the pairs a relation joins, for the recheck after a new version (review of f1f0266d), in key_form',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY key_form)',
 }
