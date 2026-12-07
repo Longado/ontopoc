@@ -2,7 +2,7 @@
 
 这里的 Agent 是**一次有边界的模型判断，加上代码对它的核验**。它不调用别的 Agent；除了下面“什么时候再加一个”第 1 条写明的查询计划（一次用户动作最多 3 条只读查询），它不决定下一步做什么，谁先谁后由代码写死。这是护栏"模型只做一次判断、代码做所有循环""不做多 Agent 编排"两条的具体样子。
 
-产品里一共十二个（`AGENTS` 里登记的名字）。每次模型调用都从 `src/ontology_poc_generator/agent_harness.py` 的 `ask_model` 这一个入口出去，用这里的名字登记，否则发不出去。
+产品里一共十三个（`AGENTS` 里登记的名字）。每次模型调用都从 `src/ontology_poc_generator/agent_harness.py` 的 `ask_model` 这一个入口出去，用这里的名字登记，否则发不出去。
 
 ## 定义卡
 
@@ -43,7 +43,7 @@
 | 给它看什么 | 建模目的、本体里的对象关系属性、取值不超过 12 种的字段的全部取值、人已确认的派生指标（如金额 = 单价 × 数量 ×（1 − 折扣））。**不给看**：数据行 |
 | 它交出什么 | 每道题的思路、题目、查询（或答不了的原因）；数据里没有现成的列、要按公式算时，提出一个派生指标（`derive`） |
 | 代码怎么核它 | 查询里的每个对象、关系、字段都要在本体里存在；**答案全部由代码在数据上算**，不采信模型给的任何数字。提出的公式由代码在每一行上试算，人确认之前答案标“待确认指标”，不出数 |
-| 错了怎样 | 不重试；查询走不通就标"本体缺"或"问法不支持"，照实写原因 |
+| 错了怎样 | 一次操作写下的数据集版本、核对结果和用例集要么都留下、要么都不留；回复里有落单的代理字符（lone surrogate）算不是 JSON；拒绝原因里重复模型写的东西最多 300 个字。不重试；查询走不通就标"本体缺"或"问法不支持"，照实写原因 |
 | 不许做 | 引用本体里没有的东西；替查询格式做它做不到的事（时间段、数值区间） |
 | 提示词 | `company_questions.v7` |
 
@@ -167,6 +167,38 @@
 | Prompt | `rule_drafter.v1` |
 
 The scorer `scripts/score_rule_drafter.py` runs it on the invented dosing-pump clauses and compares, clause by clause, with the hand-written rule items: matched (form, terms and values), extra, missing, refused, dropped. Tests use hand-written replies; with a model key in the environment it runs the real model.
+
+### 用例起草员（`case_drafter`）
+
+2026-12-07 加的第十三个（C5a），按“什么时候再加一个”的四条过的：一次有边界的判断，结果由代码逐项核验；卡点真实存在（别的平台的默认 Agent 用一段提示从需求文档起草用例，结构和正反、边界的拆分受测试实验室欢迎，但每条用例自报的“来源”没人核，一个 500 ms 的默认值出现 68 次没人标出来）；一次操作最多三次调用；登记在 `AGENTS` 里。形状是“AI 直接起草 → OntoPoc 核 → 人裁定”。
+
+| | |
+|---|---|
+| 判断什么 | 确认过的文档里的条款该有哪些测试用例：正常路径、每个独立条件的真和假、全部满足/任一满足的组合、边界、持续时间、故障恢复；每条用例的步骤、预期值、它验证的条款、设计方法，以及每一步、每个预期值依据哪些条款和词 |
+| 什么时候叫它 | 只在建设者在“用例核对”页点“用 AI 起草用例”时（`POST /api/workspace/case-sets/draft`，只能本人登录页面来做，令牌不行；和用例核对一样，要不受类型名单、列规则、行规则限制）。条款默认是文档上规则条目引用的那些（没有就是全部带编号的条款），也可以给一组编号；每次调用最多 9 个条款（用例比规则条目长：一个条款约 5 个用例、每个约 200 个 token），平均分到最少的调用次数里，一次操作最多 3 次调用、27 个条款，超过就在调用之前拒绝；每次调用的回复长度上限按服务方定（含思考：OpenRouter 16000 个 token，DeepSeek 自己的 API 和其他 8192），思考的设置按服务方和模型定（`model_gateway.reasoning_for`：OpenRouter 上 deepseek/* 用 `effort: low`，因为它不理会 `reasoning.max_tokens`，其他模型上限 3000 个 token；别的服务方不发）；这两项设置记在调用记录和起草的用例集上 |
+| 给它看什么 | 问到的条款原文（它们点名的别的条款作为上下文）；词表的词和种类、取值或范围、单位、说明（标了“不发送”的列不给；term 一列标了就拒绝）；状态表的状态名（不给代码）；通过的执行记录里每个词见过的不同取值和计时（只是取值，只给词表认得的：列出的取值、范围内的数、状态表里的状态；没列取值也没范围的词一个值也不给；标了不发送的列一个值也不给）；设计方法的名单。只用确认过的文档、词表和状态表。**不给看**：任何数据集的任何一行、任何一条执行记录 |
+| 它交出什么 | 要覆盖的和读不了的条款；每条用例的目的、验证的条款、设计方法、步骤、预期值（每个预期值说来自条款、观察到的值还是它自己定的默认值，`within` 时间也说）、每步和每个预期值的 `sources`、待确认的事；最后是覆盖报告：覆盖和没覆盖的条款、输入里看到的矛盾、要人决定的事、不能自动化的步骤 |
+| 代码怎么核它 | 字段类型不对、方法或来源标签不在名单里、词或状态不在词表里（附最多 3 个相近的）、取值不是这个词的、写不进 plain 格式的，整条用例拒绝并写明原因，从不崩。引用只在确定错了时才记错误（D26：标出来的错误不能错）：条款编号文档里没有、来源既不是条款也不是词表里的词、引用或验证的条款没有发给模型。引用的条款没有按原名写出这条用例用到的词或状态（D25，只认名字，不读意思），名字核不出它不支持（R2.2 只写了状态 Dosing），只记提示“引用的来源没有提到……”；一个词都没写出的记提示“无法按名字核对这个引用”。留下的用例按 `plain` 格式存成一个新的数据集版本，名字按文档的编号定（`drafted-cases-<编号>`），来源写明 Agent、提示词版本和模型；这个名字下现在的版本如果不是用例起草员为这份文档起草的，就拒绝，不会盖掉，马上跑用例核对：每个预期值由核对标成规则、通过的执行记录或默认值，和模型自己的说法并排显示；默认值的个数排在最前，同一个默认值按值合计（“within 500 ms × 68”）。“没覆盖的条款”由代码按条款清单算，不信模型的说法，两者不同就都显示 |
+| 错了怎样 | 不重试；某次调用失败或回复不是约定的 JSON，就报那几个条款没起草；回复到长度上限被截断时，留下截断之前完整的用例，没写到的条款列为“没有返回”（`not_returned`），只想了没写的，这次调用的条款全部列为没有返回；账户余额不足不再问后面的；一次都没回来就报错。核对的错误和遗漏进“待裁定的问题”（来源 `case_check`：每条不通过的起草用例问“改好还是删掉”，问到的条款上每条有必需检查没覆盖的规则条目问“再起草还是不需要”）。每次调用照常记进 `model_calls.jsonl` |
+| 不许做 | 编造阈值或时间（不知道的写进“待确认”）；用文档没写的条件；把任何东西标成“已确认”：起草的用例集和每条用例的级别都是“草稿”，记在按按钮的人名下，带上模型和提示词版本 |
+| 提示词 | `case_drafter.v1` |
+
+评分脚本 `scripts/score_case_drafter.py` 在投药泵样例（虚构）上跑它：报 66 项必需检查覆盖了几项、用例核对的错误和提示、引用失败、默认值个数，旁边是 `tests/fixtures/dosing/independent/` 里三套独立用例集用同一个核对跑出的同样几个数；原始回复连同模型停下的原因和 token 用量写进 `--out` 的 `replies.jsonl`（不含密钥）。测试里用手写和录好的回复；给了模型的环境变量就用真实模型，`--model` 换同一个端点上的别的模型，`--reasoning off|low|cap:N` 换这次运行每次调用的思考设置。
+
+**English.** The case drafter (`case_drafter`, prompt `case_drafter.v1`, added 2026-12-07 as the thirteenth, C5a): "a model drafts, OntoPoc checks, a person rules".
+
+| | |
+|---|---|
+| What it judges | Which test cases the clauses of a confirmed document call for: the normal path, each independent condition true and false, all/any combinations, boundaries, durations, recovery after a fault; each case's steps, expected values, the clauses it verifies, its design method, and the clauses and terms each step and expected value relies on |
+| When it is called | Only when a builder presses "Draft cases with AI" on the Case check page (`POST /api/workspace/case-sets/draft`, a person signed in to the page, never a token; like the case check, for a builder no type list, column rule or row rule limits). By default the clauses the document's rule items cite (else every numbered clause), or a list of clause numbers: at most 9 clauses a call (cases are longer than rule items: about 5 cases a clause, about 200 tokens a case), spread evenly over the fewest calls, at most 3 calls and 27 clauses an action, refused before any call when more are needed; each call's reply limit, thinking included, follows the provider (OpenRouter 16000 tokens, DeepSeek's own API and any other 8192) and its thinking setting the provider and model (`model_gateway.reasoning_for`: on OpenRouter `effort: low` for deepseek/*, which ignores `reasoning.max_tokens`, a 3000-token cap for others; none elsewhere); both settings are kept on the call log and on the drafted set |
+| What it sees | The clauses asked about (with the clauses they name, as context); the vocabulary's terms with their kind, values or range, unit and description (a column marked not to be sent is left out; a term column so marked refuses the draft); the state map's state names, not their codes; the distinct values (and timings) each term was observed at in passed executed records, only values the vocabulary takes (a listed value, a number in range, a state of the map; none of a term with neither listed values nor a range), none from a column marked not to be sent; the list of design methods. Only a confirmed document, vocabulary and state map. **Not**: any row of any dataset, any executed record |
+| What it returns | The clauses it will cover and those it cannot read; per case: purpose, clauses verified, design method, steps, expected values (each saying whether it comes from a clause, an observed value or its own default choice, and the same of a `within` time), `sources` for each step and expected value, points to be confirmed; then a coverage report: clauses covered and not, contradictions seen in the inputs, decisions a person must make, steps that cannot be automated |
+| How code checks it | A field of the wrong type, a method or source label not on the list, a term or state outside the vocabulary (with up to 3 near matches), a value the term does not take, or anything the plain grammar cannot write refuses the case with a reason; nothing crashes. A citation is an error only when it is certainly wrong (D26: a flag must not be wrong): a clause id the document does not have, a source that is neither a clause nor a term of the vocabulary, a clause cited or verified that was not sent to the model. A cited clause that does not name the case's terms or states exactly (D25: names only, never meaning) may still support it (R2.2 names only the state Dosing): a note, "cited source ... doesn't mention ..."; one that names no term at all is a note, "can't check this citation by name". The cases kept are stored in the `plain` grammar as a new dataset version named from the document's id (`drafted-cases-<id>`), whose origin names the agent, prompt version and model; when the current version under that name is not one the case drafter drafted for this document, the draft is refused rather than written over it, and the case check runs on it at once: each expected value is labelled rule, evidence (seen in a passed run) or default by the check, beside the model's own claim; the default count heads the set, each default value counted across cases ("within 500 ms × 68"). Uncovered clauses are worked out by code from the clause list, never taken from the model; when its claim differs, both are shown |
+| On error | The dataset version, check run and set of one action are kept or taken back together; a reply holding a lone surrogate is not JSON; a refusal repeats at most 300 characters of what the model wrote. No retry; a failed call or a reply that is not the agreed JSON is reported for its clauses; a reply cut off at the length limit keeps its complete cases before the cut and lists the clauses it did not reach as `not_returned` (all of a call's clauses when it wrote nothing but thinking); an empty account stops the calls after it; nothing back at all is an error. The check's errors and omissions go to the question queue (source `case_check`: each failing drafted case, "fix it or drop it"; each rule item on an asked clause with a required check no case covers, "draft more or not needed"). Every call goes to `model_calls.jsonl` |
+| What it must not do | Invent a threshold or a time (an unknown one goes to "to be confirmed"); use a condition the document does not state; mark anything confirmed: the set and every case stay at level drafted, in the name of the person who pressed the button, with the model and prompt version |
+| Prompt | `case_drafter.v1` |
+
+The scorer `scripts/score_case_drafter.py` runs it on the invented dosing-pump fixture and reports the required checks covered of 66, the case check's errors and notes, citation failures and the default count, beside the same numbers for the three independent case sets in `tests/fixtures/dosing/independent/` held by the same check; the raw replies, with why the model stopped and the token usage, go to `replies.jsonl` in `--out` (no key). Tests use written and recorded replies; with a model key in the environment it runs the real model, `--model` names another on the same endpoint, and `--reasoning off|low|cap:N` sets the thinking of every call in the run.
 
 ### 看板起草员（`board_drafter`）
 

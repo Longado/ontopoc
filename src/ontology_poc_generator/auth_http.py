@@ -57,9 +57,15 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/questions-queue/rule':
         return tr('裁定要由本人登录页面来做，令牌不能做（不论令牌的范围）。请登录团队应用，打开“待裁定的问题”。',
                   'A ruling is made by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and open Questions to rule on.')
+    if path.startswith('/api/workspace/watches') or path == '/api/workspace/actions/notify':
+        return tr('提醒和通知设置要由本人登录页面来写，令牌不能写（不论令牌的范围）：它们会给具名的人发站内通知和邮件。请登录团队应用来设。',
+                  'Watches and notice settings are written by a person signed in to the page, not with a token (whatever its scope): they send in-app notices and e-mail to named people. Sign in to the team app to set them.')
     if path == '/api/workspace/rule-items/draft':
         return tr('用 AI 起草规则条目要由本人登录页面来做，令牌不能做（不论令牌的范围）：起草的条目记在按按钮的人名下。请登录团队应用，在文档的“规则条目”页上点“用 AI 起草”。',
                   'Drafting rule items with AI is done by a person signed in to the page, not with a token (whatever its scope): the drafts are put forward in the name of who pressed the button. Sign in to the team app and choose Draft with AI on the document\'s Rule items tab.')
+    if path == '/api/workspace/case-sets/draft':
+        return tr('用 AI 起草用例要由本人登录页面来做，令牌不能做（不论令牌的范围）：起草的用例记在按按钮的人名下。请登录团队应用，在“用例核对”页上点“用 AI 起草用例”。',
+                  'Drafting cases with AI is done by a person signed in to the page, not with a token (whatever its scope): the set is kept in the name of who pressed the button. Sign in to the team app and choose Draft cases with AI on the Case check page.')
     if path == '/api/workspace/checked':
         return tr('核对过的数要由本人登录页面来记，令牌不能记（不论令牌的范围）。请登录团队应用，在看板卡片上或自己存下的回答上点“核对过”。',
                   'A checked number is recorded by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and choose Mark as checked on the board card or on your saved answer.')
@@ -288,12 +294,19 @@ class Gate:
                 made = accounts.create_user(conn, payload.get('username'), payload.get('display_name'), payload.get('role'), payload.get('password'), user['username'])
             h.reply(200, {'user': made})
         elif path == '/api/settings' and method == 'GET':
-            h.reply(200, {'two_person': accounts.two_person(conn)})
+            from ontology_poc_generator import notice_email   # the mail server for notices: never its password (notice_email.public)
+            h.reply(200, {'two_person': accounts.two_person(conn), 'smtp': notice_email.public(conn)})
         elif path == '/api/settings':
-            if 'two_person' not in payload:
-                raise accounts.AccountError(tr('要写明改什么（two_person）', 'Say what to change (two_person)'))
+            from ontology_poc_generator import notice_email
+            if 'two_person' not in payload and 'smtp' not in payload:
+                raise accounts.AccountError(tr('要写明改什么（two_person 或 smtp）', 'Say what to change (two_person or smtp)'))
             with transaction(conn):
-                h.reply(200, {'two_person': accounts.set_two_person(conn, payload['two_person'], user['username'])})
+                said = {}
+                if 'two_person' in payload:
+                    said['two_person'] = accounts.set_two_person(conn, payload['two_person'], user['username'])
+                if 'smtp' in payload:
+                    said['smtp'] = notice_email.set_smtp(conn, payload['smtp'], user['username'])
+            h.reply(200, said)
         elif path in ('/api/users/update', '/api/users/disable', '/api/users/reset-password'):
             with transaction(conn):
                 h.reply(200, {'user': self._change(conn, user, path, payload)})

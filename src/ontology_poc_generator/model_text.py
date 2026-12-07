@@ -36,6 +36,8 @@ LABELS = {
     'reason_from_model': r'reason|steps\[\d+\]\.text',
     'from_model': r'reason|text|ask|facts\[\d+\]|steps\[\d+\]\.text',
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
+    # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
+    'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*',
 }
 
 # The free-text fields a person types, at the top of an HTTP request body or MCP tool arguments: words there are theirs from then on. The same key nested deeper (a card, a
@@ -95,6 +97,10 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "the explanation goes out with its label: written by AI, the step settings rule"),
     ('http', r'POST /api/workspace/types/suggest|GET /api/workspace/tasks', r'(proposed|tasks\[\d+\]\.proposed)\[\d+\]\.basis',
      "object type suggestions are drafts shown as the model's; applied only with a draft receipt"),
+    ('http', r'POST /api/workspace/case-sets/draft|GET /api/workspace/case-sets',
+     r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
+     "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
+     "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
     ('http', r'POST /api/workspace/dashboards/draft',
      r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query is code's own text of the query it compiled and ran, and nothing is saved until the person presses Apply"),

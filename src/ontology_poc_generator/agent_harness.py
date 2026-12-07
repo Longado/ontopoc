@@ -30,6 +30,7 @@ AGENTS = {
     'pipeline_planner': '管道编排员',
     'pipeline_explainer': '管道说明员',
     'rule_drafter': '规则起草员',
+    'case_drafter': '用例起草员',
     'board_drafter': '看板起草员',
 }
 
