@@ -64,6 +64,9 @@ export const getDataset = (name, version = null, page = 1) => request(datasetPat
 /** The address that downloads one version as a CSV. */
 export const csvHref = (name, version = null) => datasetPath(name, version, "format=csv");
 
+/** The address that downloads one version as an Excel workbook: text stays text, a value beginning with "=" is not run as a formula. */
+export const xlsxHref = (name, version = null) => datasetPath(name, version, "format=xlsx");
+
 /** Removes a dataset with all its versions; refused (409, with `readers`) while something reads it. */
 export const deleteDataset = (name, who) =>
   request("/api/workspace/datasets/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, who: who.trim() }) });

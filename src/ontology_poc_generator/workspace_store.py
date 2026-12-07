@@ -8,6 +8,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -935,14 +936,26 @@ def _shown(key: tuple) -> str:
     return ' + '.join(str(v) for v in key)
 
 
-def merge_by_key(current: list[dict], incoming: list[dict], key_columns: list[str]) -> tuple[list[dict], dict]:
+def _place(sheet: str | None, rows: list[int], column: str | None = None) -> str:
+    """Where in the file, as a refusal names it: ' (sheet "S", row 4, column "C")', in the asker's language; '' when nothing is known."""
+    if sheet is None or not rows:
+        return ''
+    shown = tr('、', ', ').join(str(r) for r in rows[:5]) + (tr(' 等', ' and more') if len(rows) > 5 else '')
+    col = tr(f'“{column}”列', f', column "{column}"') if column else ''
+    return tr(f'（工作表“{sheet}”第 {shown} 行{col}）', f' (sheet "{sheet}", row{"s" if len(rows) > 1 else ""} {shown}{col})')
+
+
+def merge_by_key(current: list[dict], incoming: list[dict], key_columns: list[str], places: list[int] | None = None,
+                 sheet: str | None = None) -> tuple[list[dict], dict]:
     """The rows of a dataset after an update by key, and what the update did: {'changed', 'added', 'unchanged'}.
     A row of the new file whose key is already there replaces the values it carries; a key that is not there is appended after
     the existing rows; a row of the current data that the file does not mention stays, because an update never deletes. Keys are
     matched in their plain form (1.0 is 1). A blank cell in the file leaves the stored value as it is and is not a change
     ('blank_kept' counts the cells that kept a value; 'changed_keys' and 'added_keys' name the first KEY_LIST_LIMIT rows of each); columns the file does not carry keep their values; columns only the file
     carries are added (empty for rows it does not touch).
-    Raises ValueError, with the reason in plain Chinese, when a key cannot be matched without guessing."""
+    Raises ValueError, with the reason in plain Chinese, when a key cannot be matched without guessing; with places (the file's row of each incoming record)
+    and the sheet, the refusal names where in the file."""
+    row_of = (lambda i: places[i]) if places is not None and len(places) == len(incoming) else (lambda i: None)
     if not key_columns:
         raise ValueError(tr('按主键更新要先选出主键列', 'Updating by key needs the key columns chosen first'))
     here = list(dict.fromkeys(k for r in current for k in r))
@@ -952,15 +965,21 @@ def merge_by_key(current: list[dict], incoming: list[dict], key_columns: list[st
             raise ValueError(tr(f'新文件里没有主键列“{column}”，没法按它更新', f'The new file has no key column "{column}", so it cannot update by it'))
         if column not in here:
             raise ValueError(tr(f'现有数据里没有“{column}”这一列，没法按它更新', f'The existing data has no column "{column}", so it cannot update by it'))
-    empty = sum(1 for r in incoming if any(r.get(c) in (None, '') for c in key_columns))
-    if empty:
-        raise ValueError(tr(f'新文件里有 {empty} 行的主键是空的，对不上现有的行，请先补上或删掉这些行', f'{empty} rows in the new file have an empty key and cannot be matched to existing rows. Fill them in or remove them first'))
+    blanks = [(i, next(c for c in key_columns if r.get(c) in (None, ''))) for i, r in enumerate(incoming) if any(r.get(c) in (None, '') for c in key_columns)]
+    if blanks:
+        first = row_of(blanks[0][0])
+        where = _place(sheet, [first], blanks[0][1]) if first is not None else ''
+        where = where and tr(f'，第一处在{where[1:-1]}', f'; the first{where}')
+        empty = len(blanks)
+        raise ValueError(tr(f'新文件里有 {empty} 行的主键是空的{where}，对不上现有的行，请先补上或删掉这些行', f'{empty} rows in the new file have an empty key{where} and cannot be matched to existing rows. Fill them in or remove them first'))
     seen: dict[tuple, int] = {}
     for r in incoming:
         seen[_key_of(r, key_columns)] = seen.get(_key_of(r, key_columns), 0) + 1
     repeated = [k for k, n in seen.items() if n > 1]
     if repeated:
-        raise ValueError(tr(f'新文件里主键“{_shown(repeated[0])}”出现了 {seen[repeated[0]]} 行（共 {len(repeated)} 个主键重复），不知道取哪一行', f'In the new file the key "{_shown(repeated[0])}" appears in {seen[repeated[0]]} rows ({len(repeated)} keys repeat in all), so it is unclear which row to take'))
+        rows = [row_of(i) for i, r in enumerate(incoming) if _key_of(r, key_columns) == repeated[0]]
+        where = _place(sheet, rows) if None not in rows else ''
+        raise ValueError(tr(f'新文件里主键“{_shown(repeated[0])}”出现了 {seen[repeated[0]]} 行{where}（共 {len(repeated)} 个主键重复），不知道取哪一行', f'In the new file the key "{_shown(repeated[0])}" appears in {seen[repeated[0]]} rows{where} ({len(repeated)} keys repeat in all), so it is unclear which row to take'))
     where: dict[tuple, list[int]] = {}
     for i, r in enumerate(current):
         where.setdefault(_key_of(r, key_columns), []).append(i)
@@ -998,9 +1017,12 @@ NO_CHANGE = 'no change'   # the log line of an upload that changed nothing and w
 
 
 def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None, key_columns: list[str] | None = None,
-                rows_in: int | None = None, dropped: dict | None = None) -> dict:
+                rows_in: int | None = None, dropped: dict | None = None, diff: bool = False, places: list[int] | None = None, sheet: str | None = None) -> dict:
     """What saving this file under `name` would do, decided without writing: the records the new version holds, its mode and the
     counts. No mode means a new dataset: refused when the name is taken, because which one is meant is the person's to say.
+    With diff, a new version of a dataset that exists also says, row by row, what it adds, changes and removes against the current one
+    (changes['diff'], version_diff), by the key the upload names or else the key the object types on the dataset declare. places and sheet: where each
+    record is in the file, for a refusal to name (merge_by_key).
     Raises ValueError (plain Chinese) for anything that cannot be done without guessing."""
     current = current_dataset(conn, name)
     if mode not in (None, *UPLOAD_MODES):
@@ -1013,17 +1035,85 @@ def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None
     if current is None:
         raise ValueError(tr(f'没有叫“{name}”的数据集，不能{"按主键更新" if mode == "update_by_key" else "覆盖"}它', f'There is no dataset named "{name}", so it cannot be {"updated by key" if mode == "update_by_key" else "overwritten"}'))
     if mode == 'overwrite':
-        return {'name': name, 'mode': mode, 'records': records, 'rows_in': rows_in, 'dropped': dropped, 'unchanged': False,
-                'changes': {'replaced_rows': current['rows_stored']}}
+        changes = {'replaced_rows': current['rows_stored']}
+        if diff:
+            changes['diff'] = version_diff(dataset_records(conn, current), records, key_columns or declared_key(conn, name))
+        return {'name': name, 'mode': mode, 'records': records, 'rows_in': rows_in, 'dropped': dropped, 'unchanged': False, 'changes': changes}
     if not isinstance(key_columns, list) or not key_columns or not all(isinstance(c, str) and c for c in key_columns):
         raise ValueError(tr('主键列要写成列名的列表，例如 ["订单号"]', 'The key columns must be a list of column names, for example ["Order ID"]'))
     if len(set(key_columns)) != len(key_columns):
         raise ValueError(tr(f'主键列里有重复的列：{tr("、", ", ").join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}', f'The key columns repeat a column: {", ".join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}'))
-    merged, counts = merge_by_key(dataset_records(conn, current), records, key_columns)
+    before = dataset_records(conn, current)
+    merged, counts = merge_by_key(before, records, key_columns, places, sheet)
     file_rows = len(records) + sum((dropped or {}).values())
     return {'name': name, 'mode': mode, 'records': merged, 'rows_in': None, 'dropped': None, 'key_columns': list(key_columns),
             'unchanged': not (counts['changed'] or counts['added']), 'current': current,
-            'changes': {**counts, 'file_rows': rows_in if rows_in is not None else file_rows, 'key_columns': list(key_columns)}}
+            'changes': {**counts, 'file_rows': rows_in if rows_in is not None else file_rows, 'key_columns': list(key_columns),
+                        **({'diff': version_diff(before, merged, key_columns)} if diff else {})}}
+
+
+def declared_key(conn, name: str) -> list[str] | None:
+    """The key the object types reading this dataset declare, when they declare one and agree on it; None otherwise."""
+    keys = {tuple(json.loads(content).get('key') or ()) for (content,) in conn.execute(
+        "SELECT s.content_json FROM element_dep d JOIN element_state s ON s.element_id = d.element_id WHERE d.depends_on = ? AND d.element_id LIKE 'objtype:%'",
+        (f'dataset:{name}',)) if content}
+    keys.discard(())
+    return list(next(iter(keys))) if len(keys) == 1 else None
+
+
+def version_diff(before: list[dict], after: list[dict], key_columns: list[str] | None = None) -> dict:
+    """What a new version adds, changes and removes against the one before it, row by row. By key ('by': 'key') when key columns are given, both versions
+    have them and every row of each has a filled key that no other row of it shares (keys compared in their plain form, as an update matches them): a key only
+    in the new version is added, one only in the old is removed, one in both is changed when any value differs. Otherwise by content ('by': 'content', and
+    'why' when a key was given but could not be used): a row is unchanged when the other version holds the same row, and otherwise added or removed; a change
+    cannot be told from a removal and an addition without a key, so 'changed' is 0. Values are compared as stored (text), a missing column as empty. The first
+    KEY_LIST_LIMIT of each are named: 'added_keys', 'removed_keys', 'changed_rows' ({'key', 'columns'}) by key; 'added_rows' and 'removed_rows' (row numbers in
+    the new and the old version, 1 the first) by content."""
+    columns = list(dict.fromkeys([*(k for r in before for k in r), *(k for r in after for k in r)]))
+    values = lambda r: tuple(r.get(c) for c in columns)
+    why = None
+    if key_columns:
+        have = lambda rows: rows and all(c in rows[0] for c in key_columns)
+        if not (have(before) and have(after)):
+            why = 'key_missing'
+        else:
+            sides = []
+            for rows in (before, after):
+                by = {}
+                for r in rows:
+                    key = _key_of(r, key_columns)
+                    if any(v in (None, '') for v in key) or key in by:
+                        why = 'key_empty' if any(v in (None, '') for v in key) else 'key_not_unique'
+                        break
+                    by[key] = r
+                sides.append(by)
+            if why is None:
+                old, new = sides
+                added = [k for k in new if k not in old]
+                removed = [k for k in old if k not in new]
+                changed = [{'key': _shown(tuple(old[k].get(c) for c in key_columns)), 'columns': [c for c in columns if old[k].get(c) != new[k].get(c)]}
+                           for k in new if k in old and values(old[k]) != values(new[k])]
+                return {'by': 'key', 'key_columns': list(key_columns), 'added': len(added), 'changed': len(changed), 'removed': len(removed),
+                        'unchanged': sum(1 for k in new if k in old) - len(changed),
+                        'added_keys': [_shown(tuple(new[k].get(c) for c in key_columns)) for k in added[:KEY_LIST_LIMIT]],
+                        'removed_keys': [_shown(tuple(old[k].get(c) for c in key_columns)) for k in removed[:KEY_LIST_LIMIT]],
+                        'changed_rows': changed[:KEY_LIST_LIMIT]}
+    old, new = Counter(map(values, before)), Counter(map(values, after))
+    left, gained = Counter(old), Counter(new)
+    added_rows, removed_rows = [], []
+    for i, r in enumerate(after, 1):
+        if left[values(r)] > 0:
+            left[values(r)] -= 1
+        else:
+            added_rows.append(i)
+    for i, r in enumerate(before, 1):
+        if gained[values(r)] > 0:
+            gained[values(r)] -= 1
+        else:
+            removed_rows.append(i)
+    return {'by': 'content', **({'why': why, 'key_columns': list(key_columns)} if why else {}), 'added': len(added_rows), 'changed': 0,
+            'removed': len(removed_rows), 'unchanged': sum((old & new).values()),
+            'added_rows': added_rows[:KEY_LIST_LIMIT], 'removed_rows': removed_rows[:KEY_LIST_LIMIT]}
 
 
 def apply_upload(conn, plan: dict, who: str, origin: str = 'upload') -> dict:
