@@ -7,6 +7,8 @@ export const CONVERTED = [
   "documentModel.js",
   "NeededPage.jsx",
   "neededModel.js",
+  "CaseCheckPage.jsx",
+  "caseCheckModel.js",
   "DatasetPage.jsx",
   "UploadDialog.jsx",
   "ImpactList.jsx",

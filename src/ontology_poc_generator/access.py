@@ -52,6 +52,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/rule-items(/(confirm|choose))?', 'builder'),   # put forward by one builder, confirmed by another; choose: one of its written readings, in the picker's name (rule_items)
     ('GET', r'/api/workspace/change-walk(/history)?', 'viewer'),   # a document's new version, clause by clause, and its recorded changes: for whoever may read the document, with only the rule items they may see (change_walk)
     ('POST', r'/api/workspace/change-walk', 'builder'),   # the walk a new version would make, worked out on a copy of the workspace: nothing is written (change_walk.preview)
+    ('GET', r'/api/workspace/case-check', 'builder'),   # the last case check: verdicts on a case set made elsewhere; refused to a builder a rule limits, and a run resting on a rule item the reader cannot see is not shown (case_check)
+    ('POST', r'/api/workspace/case-check/run', 'builder'),   # run a case check and keep it: no model call (case_check.run)
     ('GET', r'/api/workspace/assistant/turns(/[0-9]+)?', 'builder'),   # a builder's own assistant turns (assistant_history): nobody else's
     ('POST', r'/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?', 'builder'),
     ('POST', r'/api/workspace/query(/text)?', 'viewer'),   # OntoPoc Query: run a text, or read a structured query back as text, within what the person may see (no model)

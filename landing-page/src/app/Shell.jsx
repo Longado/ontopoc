@@ -14,6 +14,7 @@ import { SettingsPage } from "./SettingsPage.jsx";
 import { ConfirmGroupPage } from "./ConfirmGroupPage.jsx";
 import { ConfirmPage } from "./ConfirmPage.jsx";
 import { NeededPage } from "./NeededPage.jsx";
+import { CaseCheckPage } from "./CaseCheckPage.jsx";
 import { DatasetList } from "./DatasetList.jsx";
 import { DatasetPage } from "./DatasetPage.jsx";
 import { DocumentPage, DocumentsPage } from "./DocumentsPage.jsx";
@@ -273,6 +274,7 @@ const VIEWS = {
   relationedit: (route) => <RelationForm key={route.id} id={route.id} />,
   confirm: () => <ConfirmPage />,
   needed: () => <NeededPage />,
+  cases: () => <CaseCheckPage />,
   confirmgroup: (route) => <ConfirmGroupPage key={`${route.dataset}@${route.version}`} route={route} />,
   agents: () => <AgentsPage />,
   boards: () => <BoardsPage />,
