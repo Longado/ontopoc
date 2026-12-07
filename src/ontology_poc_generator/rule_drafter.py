@@ -31,6 +31,7 @@ from contextlib import nullcontext
 from ontology_poc_generator import change_walk, document_answers, rule_items
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, limited_on, type_id, whole_type_row
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import hidden_values
@@ -41,9 +42,10 @@ PROMPT_VERSION = 'rule_drafter.v1'
 MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action)
 CLAUSES_PER_CALL = 10   # at most; the clauses of one action are spread evenly over the calls they need, so no reply is larger than it must be
 MODEL_SECONDS = 180
-OUTPUT_LIMITS = {   # each call's limits by the provider the gateway names (model_gateway.PROVIDER_HOSTS): max_tokens counts the thinking too
-    'openrouter': {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}},   # the thinking capped (in the second real-model run one call thought for all 8192)
-    'deepseek': {'max_tokens': 8192},   # DeepSeek's own API: its older models refuse more than 8192, and it takes no thinking cap
+OUTPUT_LIMITS = {   # each call's max_tokens by the provider the gateway names (model_gateway.PROVIDER_HOSTS); it counts the thinking too. The thinking setting
+                   # itself is model_gateway.reasoning_for, by provider and model (in the second real-model run one call thought for all 8192)
+    'openrouter': {'max_tokens': 16000},
+    'deepseek': {'max_tokens': 8192},   # DeepSeek's own API: its older models refuse more than 8192, and it takes no thinking control
 }
 DEFAULT_LIMITS = {'max_tokens': 8192}   # any other endpoint. A reply cut off at its limit keeps its complete items and names the clauses it did not reach
 MAX_TERMS = 500   # vocabulary terms sent in one call
@@ -373,8 +375,11 @@ class _Action:
 # --- the action ------------------------------------------------------------------------------------------------------------------------------------------
 
 def limits_for(gateway) -> dict:
-    """The limits of each call (max_tokens, and reasoning where the provider takes it) for the provider `gateway` names; DEFAULT_LIMITS when it names none."""
-    return OUTPUT_LIMITS.get(getattr(gateway, 'provider', None), DEFAULT_LIMITS)
+    """The limits of each call for the provider and model `gateway` names: max_tokens from OUTPUT_LIMITS (DEFAULT_LIMITS when it names no provider), and
+    reasoning from model_gateway.reasoning_for where the provider takes one."""
+    provider = getattr(gateway, 'provider', None)
+    reasoning = reasoning_for(provider, getattr(gateway, 'model', None))
+    return {**OUTPUT_LIMITS.get(provider, DEFAULT_LIMITS), **({'reasoning': reasoning} if reasoning else {})}
 
 
 def _spread(clauses: list) -> list[list]:

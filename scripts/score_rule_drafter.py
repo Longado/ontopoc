@@ -15,11 +15,12 @@ For a missing item, `close` says whether an extra one on the clause at least has
 The sample is invented and small (27 clauses, written by the team): a score here says how the drafter does on this one fixture, nothing about real documents.
 
 Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; --model or EIP_MODEL_NAME names another
-on the same endpoint; temperature 0; each call's limits by provider, rule_drafter.OUTPUT_LIMITS: OpenRouter 16000 with the thinking capped at
-3000, DeepSeek direct 8192):
+on the same endpoint; temperature 0; max_tokens by provider (rule_drafter.OUTPUT_LIMITS: OpenRouter 16000, DeepSeek direct 8192); the thinking setting by
+provider and model (model_gateway.reasoning_for: on OpenRouter effort low for deepseek/*, a 3000-token cap for others), or --reasoning off|low|cap:N):
 
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --out /tmp/rule-drafter-score'
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --model anthropic/claude-sonnet-5.5 --out /tmp/rule-drafter-sonnet'
+    hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_rule_drafter.py --reasoning off --out /tmp/rule-drafter-off'
 
 Replies written beforehand (no model; what the tests run):
 
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import json
 import os
 import sys
@@ -75,10 +77,11 @@ KEY_VARIABLES = ('DEEPSEEK_API_KEY', 'EIP_MODEL_API_KEY', 'OPENROUTER_API_KEY') 
 class Kept:
     """The model as the service asks it, with each raw reply kept for replies.jsonl: call number, clauses asked, model, the reply's text, finish reason and
     token usage; for a failed call the error, and the body as received (at most 20,000 characters) with its finish reason and usage. Only the reply is
-    kept: never the gateway itself, its settings or its key (a key that comes back inside a body is blanked)."""
+    kept: never the gateway itself, its settings or its key (a key that comes back inside a body is blanked). Each entry also says what the call went out
+    with (`sent`: max_tokens, reasoning). `reasoning` (from --reasoning) replaces the thinking setting of every call for this run."""
 
-    def __init__(self, gateway):
-        self._gateway, self.replies = gateway, []
+    def __init__(self, gateway, reasoning: dict | None = None):
+        self._gateway, self.replies, self._reasoning = gateway, [], reasoning
 
     @property
     def model(self):
@@ -95,15 +98,34 @@ class Kept:
             clauses = []
         entry = {'call': len(self.replies) + 1, 'clauses': clauses}
         self.replies.append(entry)
+        if self._reasoning is not None:
+            limits = {**limits, 'reasoning': self._reasoning}
+        asked = {k: limits[k] for k in ('max_tokens', 'reasoning') if k in limits}   # what a gateway that does not say what it sent was asked for
         try:
             completion = self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
         except Exception as exc:
+            if getattr(exc, 'sent', None) is None:
+                exc.sent = asked
             entry.update(error=_blank(str(exc)[:500]), raw=_blank(getattr(exc, 'raw', None)), finish_reason=getattr(exc, 'finish_reason', None),
-                         usage=getattr(exc, 'usage', None))
+                         usage=getattr(exc, 'usage', None), sent=exc.sent)
             raise
+        if getattr(completion, 'sent', None) is None:
+            completion = dataclasses.replace(completion, sent=asked)
         entry.update(model=completion.model, content=_blank(completion.content), finish_reason=getattr(completion, 'finish_reason', None),
-                     usage=getattr(completion, 'usage', None))
+                     usage=getattr(completion, 'usage', None), sent=completion.sent)
         return completion
+
+
+def reasoning_flag(text: str) -> dict:
+    """--reasoning as the call sends it: off ({"enabled": false}), low ({"effort": "low"}) or cap:N ({"max_tokens": N}), in OpenRouter's documented form."""
+    given = (text or '').strip().lower()
+    if given == 'off':
+        return {'enabled': False}
+    if given == 'low':
+        return {'effort': 'low'}
+    if given.startswith('cap:') and given[4:].isdigit() and int(given[4:]) > 0:
+        return {'max_tokens': int(given[4:])}
+    raise ValueError(f'--reasoning is off, low or cap:N (N above 0), not {text!r}')
 
 
 def _blank(text):
@@ -252,10 +274,10 @@ def compare(expected: list[dict], drafted: list[dict], body: dict) -> dict:
 
 # --- the run --------------------------------------------------------------------------------------------------------------------------------------------
 
-def score(gateway, out: Path | None = None) -> dict:
+def score(gateway, out: Path | None = None, reasoning: dict | None = None) -> dict:
     """Run the drafter once on every labelled clause, through the service, and compare. `gateway`: a real model or Recorded."""
     expected = _expected()
-    kept = Kept(gateway)
+    kept = Kept(gateway, reasoning)
     with tempfile.TemporaryDirectory() as folder:
         data = Path(folder)
         server = ontology_server.make_server(port=0, gateway=kept, output_dir=data)
@@ -280,7 +302,7 @@ def score(gateway, out: Path | None = None) -> dict:
             server.shutdown()
             server.server_close()
             thread.join()
-    report = {'model': body['model'], 'prompt_version': body['prompt_version'], 'calls': body['calls'], 'failed': body['failed'],
+    report = {'model': body['model'], 'prompt_version': body['prompt_version'], 'calls': body['calls'], 'failed': body['failed'], 'reasoning_override': reasoning,
               'not_returned': body.get('not_returned', []), 'settings': body.get('settings'),
               'refused': [{'clause': r['clause'], 'reason': r['reason'], **({'near': r['near']} if r.get('near') else {}), 'wrote': _wrote(kept.replies, r['clause'])}
                           for r in body['refused']],
@@ -321,6 +343,8 @@ def _markdown(report: dict) -> str:
         lines += ['', 'Calls that brought nothing back: ' + '; '.join(f'{", ".join(f["clauses"])}: {f["reason"]}' for f in report['failed'])]
     if report.get('settings'):
         lines[0] += f'; settings {json.dumps(report["settings"])}'
+    if report.get('reasoning_override') is not None:
+        lines[0] += f' (reasoning override {json.dumps(report["reasoning_override"])}, from --reasoning)'
     if report.get('refused'):
         lines += ['', '## Refused', '', 'Each item the validator refused: its reason, then what the model wrote for the clause.']
         for r in report['refused']:
@@ -335,6 +359,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--recorded', type=Path, help='replies written beforehand ({model, by_clause}); without it, the real model from the environment')
     parser.add_argument('--out', type=Path, help='a folder for report.json and report.md')
+    parser.add_argument('--reasoning', type=reasoning_flag, help='off, low or cap:N: the thinking setting of every call in this run, in place of the table '
+                        '(model_gateway.reasoning_for); sent only where the endpoint takes one (OpenRouter)')
     parser.add_argument('--model', help='another model on the same endpoint (an OpenRouter name such as anthropic/claude-sonnet-5.5); default as the service')
     args = parser.parse_args(argv)
     if args.recorded and args.model:
@@ -346,7 +372,7 @@ def main(argv=None) -> int:
         if gateway is None:
             print('No model key: set DEEPSEEK_API_KEY or OPENROUTER_API_KEY (for example through hk run), or pass --recorded.', file=sys.stderr)
             return 2
-    report = score(gateway, args.out)
+    report = score(gateway, args.out, reasoning=args.reasoning)
     t = report['totals']
     print(f'{report["model"]} ({report["prompt_version"]}), {report["calls"]} calls: {t["matched"]} of {t["expected"]} matched, {t["extra"]} extra, '
           f'{t["missing"]} missing, {t["refused"]} refused, {t["dropped"]} dropped')
