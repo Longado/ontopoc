@@ -305,7 +305,7 @@ class _Action:
         quote = given.get('quote')
         passage = _passage_of(clause, self.passages, quote) if isinstance(quote, str) and quote.strip() else None
         if passage is None:
-            self.out['dropped'].append({'clause': label, 'said': quote if isinstance(quote, str) else None, 'quotes_model': True,
+            self.out['dropped'].append({'clause': label, 'said': rule_items.shown(quote) if isinstance(quote, str) else None, 'quotes_model': True,
                                         'reason': tr(f'引用在 {label} 的原文里找不到：要一字不差', f'The quote is not in {label}: it must be word for word in the clause')})
             return
         item = _resolved(given, clause['text'], self.ids)
