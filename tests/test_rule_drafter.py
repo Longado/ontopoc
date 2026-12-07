@@ -69,9 +69,9 @@ class Case(DosingCase):
         self.drafter = started(self, by_clause)
         return self.drafter
 
-    def draft(self, clauses, who=None, status=200, **more):
+    def draft(self, clauses, who=None, status=200, headers=None, **more):
         body = {'document': self.doc['id'], **({'clause': clauses} if isinstance(clauses, str) else {'clauses': clauses}), 'vocabulary': 'term', 'states': STATES, **more}
-        return self.ok((who or self.ann).post(DRAFT_URL, body), status)
+        return self.ok((who or self.ann).post(DRAFT_URL, body, headers=headers), status)
 
     def listed(self, who=None):
         return self.ok((who or self.bob).get(f'{ITEMS_URL}?document={url_quote(self.doc["id"], safe="")}'))['items']
@@ -173,8 +173,9 @@ class LimitsTests(Case):
         self.draft('R1.2')
         request = model.requests[1]
         sent = json.dumps(request, ensure_ascii=False)
-        for word in ('Measured flow', 'The dose mode selected by the operator', 'L/h'):
+        for word in ('Measured flow', 'The dose mode selected by the operator'):
             self.assertNotIn(word, sent)
+        self.assertNotIn('L/h', json.dumps(request['vocabulary']))   # the clause itself says "5 L/h": only the vocabulary's unit column is held back
         self.assertTrue(all('description' not in t and 'unit' not in t for t in request['vocabulary']))
         self.assertTrue(any(t['term'] == 'flow_rate' for t in request['vocabulary']))
         rows = (FIXTURE / 'pump-states.csv').read_text(encoding='utf-8').splitlines()
