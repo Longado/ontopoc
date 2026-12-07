@@ -4,26 +4,39 @@ a verdict up.
 The case set and the executed records are datasets (uploaded like any table), read through an artefact grammar (grammars.plain: a column mapping). A builder
 whom no rule limits runs the check on one document; the run is stored with what it read (the column mappings too: each field reads its own column,
 so observed can never be read from the steps), and read back as it was written. Each case gets a verdict with its
-reasons, from these checks (CHECKS), each failing as one kind of defect (KINDS):
-  version            the case names the version of the document's text the rule items stand on                                        wrong_version
-  requirements       every requirement id names a rule item in a form, and the steps decide whether it holds                          requirement_not_exercised
-  readable           every step and expected cell is in the grammar                                                                  unreadable
-  values_seen        every step value was given in a passed executed record, and every expected value observed in one (a step does not
-                     count for an expected value; a failed record counts for neither)                                                value_never_seen
-  negatives_fail     a cited item that does not hold here has one condition that, changed alone to the use check's positive (rule_levels), makes it hold:
-                     otherwise the case would pass whether or not that condition is built                                            negative_cannot_fail
-  effects_asserted   every rule item the steps decide to hold (cited or not) has each of its results among the expected cells        effect_not_asserted
-  purpose_terms      the purpose names the same terms and values as the steps and the expected cells: every term, value and state it names,
-                     written exactly as the vocabulary and the state map write them, is in one of them. Names only: it does not read the
-                     sentence, so "pump_run_cmd is not 0" names pump_run_cmd=0 (D25: no negation parsing)                            purpose_terms_differ
-  no_default         no expected cell rests on a default                                                                              rests_on_default
+reasons, from these checks (CHECKS), each found as one kind (KINDS), at one of two severities (SEVERITIES): an error fails the case, a note is shown and never
+fails it (the precision fix: on an independent case set, tests/test_check_precision.py, most flags of the first version were false alarms, and a checker that
+cries wolf misleads as surely as one that hides a defect):
+  version            the case names the version of the document's text the rule items stand on: error                                 wrong_version
+  requirements       every requirement id names a rule item in a form, and the steps decide whether it holds; a case that expects what a
+                     cited item gives (and no other rule gives) has steps that make it hold: error. Undecided only because the steps
+                     never mention a value it reads (left as the bench leaves it): note                                              requirement_not_exercised
+  readable           every step and expected cell is in the grammar (what cannot be read cannot be checked): error                  unreadable
+  values_seen        an expected value no rule gives and no passed run observed: error; a step value no passed run gave, or an
+                     expected value a rule gives that no passed run observed yet, is coverage: note (a boundary is new by design)    value_never_seen
+  negatives_fail     a cited item that never holds here, in a case that does not expect what it gives, has one condition that, changed
+                     alone at some step to the use check's positive (rule_levels), makes it hold: otherwise the case would pass whether
+                     or not that condition is built: error                                                                           negative_cannot_fail
+  effects_asserted   every result that stands at the end (what an event rule or a transition set, what a state rule that holds in the end
+                     state sets) is among the expected cells: error when no case of the set asserts it either, else a note naming the
+                     cases that do (a case may test one thing when others cover the rest)                                            effect_not_asserted
+  agrees             no expected value goes against what the rules give at the end: error; a value two rules give differently, or one a
+                     latch or an item the steps leave undecided may give, is a conflict to look at: note                             contradicts_rule
+  purpose_terms      the purpose names the same terms and values as the steps and the expected cells, written exactly as the vocabulary and
+                     the state map write them. Names only: it does not read the sentence, so "pump_run_cmd is not 0" names
+                     pump_run_cmd=0 (D25: no negation parsing): a note at most, "the purpose names X; the case uses Y"              purpose_terms_differ
+  no_default         no expected cell rests on a default: error; a value a latch that holds names among its causes is a note (which cause
+                     came first is the case's reading)                                                                               rests_on_default
+The steps are walked one at a time (_Trace): a rule item is judged at the moment it can hold, the states and outputs the rules set are read by the next, and a
+state rule's results are required only if it holds in the case's end state (the state the case asserts, else the one its steps reach), not its start.
 Every expected cell is marked by where its value (and its time, if it has one) comes from: rule (a rule item that holds here gives it), evidence, shown as
 "seen in a passed run" (no rule does, and a passed record observed it, within that time; a value only given as a step was never observed) or default
 (neither); the weaker of the value and the time. A default is never counted as evidence, and says which part, the value or the time, has no support. The
 number of defaults heads the result.
 
-What a run scores, each with its denominator, so that a case set cannot look good by being small: the defects, by kind, over the cases; the omissions, the
-required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one) that no passing case covers;
+What a run scores, each with its denominator, so that a case set cannot look good by being small: the errors and the notes, by kind, over the cases; the
+omissions, the required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one) that no case covers
+with a correct expectation (a case covers a check it exercises whatever notes or other errors it carries, unless its error is on that very item);
 and the values without justified support (a step value never seen in a passed record, an expected cell resting on a default) over all values.
 
 Each verdict carries the level of what it rests on (rule_levels: the lowest over the items it read), so one resting on a drafted item says so, and one
@@ -47,9 +60,11 @@ from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
 from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, now_text
 
-CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'effects_asserted', 'purpose_terms', 'no_default')
+CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'effects_asserted', 'agrees', 'purpose_terms', 'no_default')
 KINDS = {'version': 'wrong_version', 'requirements': 'requirement_not_exercised', 'readable': 'unreadable', 'values_seen': 'value_never_seen',
-         'negatives_fail': 'negative_cannot_fail', 'effects_asserted': 'effect_not_asserted', 'purpose_terms': 'purpose_terms_differ', 'no_default': 'rests_on_default'}
+         'negatives_fail': 'negative_cannot_fail', 'effects_asserted': 'effect_not_asserted', 'agrees': 'contradicts_rule', 'purpose_terms': 'purpose_terms_differ',
+         'no_default': 'rests_on_default'}
+SEVERITIES = ('error', 'note')   # a case fails on an error; a note is shown and never fails it
 SOURCES = ('rule', 'evidence', 'default')   # strongest first; evidence is shown as "seen in a passed run"
 NO_LEVEL = 'none'   # a verdict that rests on no rule item: below drafted, never "confirmed"
 VERDICTS = ('passes', 'fails', 'needs_look')
@@ -177,11 +192,15 @@ def _fill(model, values: dict, held: dict, edges: list) -> dict:
     return world
 
 
-def _truth(model, world: dict):
-    """The item's conditions over this world, three-valued: True, False, or None when the steps leave what decides it unsaid."""
+def _truth(model, world: dict, still: frozenset = frozenset()):
+    """The item's conditions over this world, three-valued: True, False, or None when the steps leave what decides it unsaid. An edge on a term in `still`
+    (one nothing in the case gives or sets) did not happen, and no time has passed since it: those conditions are false, not unsaid."""
     truths = []
     for n, atom in enumerate(model.atoms):
-        if any(world.get(v) is None for v in model.vars[n]):
+        edge = atom if atom['form'] == 'edge' else atom.get('after') if atom['form'] in ('derived', 'timer') else None
+        if edge is not None and edge.get('term') in still:
+            truths.append(False)
+        elif any(world.get(v) is None for v in model.vars[n]):
             truths.append(None)
         else:
             truths.append(model.holds(atom, world))
@@ -206,6 +225,158 @@ def _results(item: dict, model, world: dict, steps: tuple) -> list[dict]:
             own = rule_levels._Model({'kind': 'state', 'when': {'all': [r['when']]}, 'then': then}, model.vocabulary, model.states)
             if _truth(own, _fill(own, *steps)) is True:
                 out.append({'term': r['term'], 'value': str(r['to']), **extra})
+    return out
+
+
+def _guard_model(guard: dict, model):
+    """A condition inside a result (the until of a hold, the when of a set_when) as a model of its own, over the same vocabulary and states."""
+    when = guard if ('all' in guard or 'any' in guard) else {'all': [guard]}
+    return rule_levels._Model({'kind': 'state', 'when': when, 'then': {'results': []}}, model.vocabulary, model.states)
+
+
+class _Trace:
+    """A case's steps walked one at a time, so that a rule item is judged at the moment it can hold, not only at the end (P0.7: the case's end state is not
+    its start state, and an edge happens at its step). After each step, every item that starts to hold sets what it sets (a state reached, an output) and the
+    items are read again, until nothing changes (at most SETTLE rounds): a start edge enters Priming, and R1.3 then reads Priming. What a rule sets is
+    known from then on, with the time it was set; a change a rule makes is marked for timers and durations (a timer counts from an output's edge), and is
+    not an edge another event rule fires on (an event fires on a change a step makes).
+
+    The simplifications, each on the side of saying "unsaid" rather than guessing: a value a step gives with nothing said before has an unknown value
+    before it (an edge on it is unsaid); "x=v for N s" holds v for N s and moves the clock N s, as "wait N s" does; an edge counts at its own step (and
+    in the rounds after it), not at later steps; a state rule takes effect when it starts to hold, and an event or a step can change the value after; two
+    rules setting one term to two values in one round leave it unknown; a hold (hold_until) ends when its until holds, and the term then takes its other
+    value only when its vocabulary has exactly two (an inference, used to read conditions, never shown as what a rule gives)."""
+
+    SETTLE = 8
+
+    def __init__(self, steps: list[dict], terms: _Terms, items: dict, models: dict):
+        self.terms, self.items, self.models = terms, items, models
+        self.vals: dict = {}
+        self.prov: dict = {}   # term -> [(item, within_ms, form)] for the rules that set its value now; [] when a step or an inference did
+        self.by_rule: dict = {}   # term -> True when a rule set the value it has now
+        self.held: dict = {}
+        self.marks: list = []   # (term, from, to, clock) for every edge whose value before is known
+        self.fresh: dict = {}   # term -> its value before (None: unknown) for an edge at this step
+        self.holds: list = []   # (item, term, value, until model)
+        self.clock = 0.0
+        self.on: set = set()
+        self.ever: set = set()   # the items that held at some moment
+        self.frames: list = []   # the world at every round of every step: where a negative is looked for (before a transition too)
+        for step in steps:
+            self.fresh = {}
+            if 'wait_ms' in step:
+                self._pass(step['wait_ms'])
+            else:
+                term = step['term']
+                value = terms.value(term, step['value'])
+                before = terms.value(term, step['from']) if 'from' in step else self.vals.get(term)
+                self._change(term, value, before, known='from' in step or term in self.vals)
+                self.prov[term], self.by_rule[term] = [], False
+                if 'held_ms' in step:
+                    self.held[term] = 0.0
+                    self._pass(step['held_ms'])
+            self._settle()
+        self.truth = self._truths(self.world())   # at the end
+
+    def _pass(self, ms: float):
+        self.clock += ms
+        for t in self.held:
+            self.held[t] += ms
+
+    def _change(self, term, value, before, known: bool, step: bool = True):
+        """A step's change is an edge at this step; a rule's change is marked for timers and durations, and is not an edge an event fires on."""
+        if known and before is not None and value is not None and before != value:
+            self.marks.append((term, before, value, self.clock))
+            if step:
+                self.fresh[term] = before
+            self.held[term] = 0.0
+        elif not known or before is None:
+            if step:
+                self.fresh[term] = None
+            self.held.pop(term, None)
+        if not step:
+            self.fresh.pop(term, None)
+        self.vals[term] = value
+
+    def world(self) -> tuple[dict, dict, list]:
+        values = dict(self.vals)
+        for t, v in self.vals.items():
+            values[t + '@before'] = self.fresh[t] if t in self.fresh else v
+        return values, dict(self.held), [(t, a, b, self.clock - at) for t, a, b, at in self.marks]
+
+    def still(self) -> frozenset:
+        """The terms nothing in the case has given or set: an edge on one did not happen."""
+        return frozenset(self.terms.vocabulary) - set(self.vals)
+
+    def _truths(self, world) -> dict:
+        still = self.still()
+        return {i: _truth(m, _fill(m, *world), still) for i, m in self.models.items()}
+
+    def _settle(self):
+        for _ in range(self.SETTLE):
+            world = self.world()
+            truths = self._truths(world)
+            self.frames.append(world)
+            newly = [i for i, t in truths.items() if t is True and i not in self.on]
+            self.on = {i for i, t in truths.items() if t is True}
+            self.ever |= self.on
+            writes: dict = {}   # term -> {value: [(item, within, form)]}, state rules first, an event's write replacing theirs
+            for kind in ('state', 'event'):
+                for item_id in newly:
+                    content = self.items[item_id]['content']
+                    if content.get('kind') != kind:
+                        continue
+                    for r in _results(content, self.models[item_id], world, world):
+                        mine = writes.setdefault(r['term'], {})
+                        if kind == 'event' and any(f != 'event' for vs in mine.values() for _, _, f in vs):
+                            mine.clear()
+                        mine.setdefault(r['value'], []).append((item_id, r.get('within_ms'), kind))
+                    for r in _then(content):
+                        if r['form'] == 'hold_until':
+                            self.holds.append((item_id, r['term'], str(r['to']), _guard_model(r['until'], self.models[item_id])))
+            released = []
+            for hold in self.holds:
+                item_id, term, value, until = hold
+                if _truth(until, _fill(until, *world)) is True:
+                    released.append(hold)
+                    others = [v for v in (self.terms.vocabulary.get(term) or {}).get('values') or [] if v != value]
+                    if term not in writes and self.vals.get(term) == value:
+                        writes[term] = {(others[0] if len(others) == 1 else None): [(item_id, None, 'release')]}
+            self.holds = [h for h in self.holds if h not in released]
+            changed = False
+            for term, by_value in writes.items():
+                value = next(iter(by_value)) if len(by_value) == 1 else None   # two values in one round: unknown
+                if self.vals.get(term) != value or term not in self.vals:
+                    changed = True
+                self._change(term, value, self.vals.get(term), known=term in self.vals, step=False)
+                rules = [b for vs in by_value.values() for b in vs if b[2] != 'release']
+                self.prov[term] = rules if value is not None else []
+                self.by_rule[term] = bool(rules) and value is not None
+            if not changed and not newly:
+                break
+
+
+def _edge_terms(condition: dict, model) -> list[str]:
+    """The terms of the edges a condition of the use check reads (a negative that makes one happen gives that term a value)."""
+    return [v[:-len('@before')] for v in condition['reads'] if v.endswith('@before')] + \
+           [a['after']['term'] for a in model.atoms if a['form'] in ('derived', 'timer') and f'since_ms({rule_levels._short(a["after"])})' in condition['reads']]
+
+
+def _then(content: dict) -> list[dict]:
+    then = content.get('then') or {}
+    return then.get('results', []) if isinstance(then, dict) else then
+
+
+def _values_of(content: dict, model) -> list[tuple[str, str]]:
+    """The (term, value) pairs an item's results name, whatever its conditions: set, hold_until and set_when as written, reach as the state's code."""
+    out = []
+    state_term = model.state_var if model.state_var != '@state' else None
+    codes = (model.states or {}).get('codes', {})
+    for r in _then(content):
+        if r['form'] in ('set', 'hold_until', 'set_when'):
+            out.append((r['term'], str(r['to'])))
+        elif r['form'] == 'reach' and state_term and r['state'] in codes:
+            out.append((state_term, codes[r['state']]))
     return out
 
 
@@ -283,13 +454,16 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     for item_id, item in items.items():
         if item['clause']:
             by_clause.setdefault(_fold(item['clause']), []).append(item_id)
-    covered: set[tuple[str, str]] = set()
-    verdicts = []
-    for case in cases:
-        verdict, covers = _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version)
+    found = [_judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version) for case in cases]
+    asserted: dict[tuple[str, str, str], list[str]] = {}   # (item, term, value) -> the cases that assert that result where it stands at the end
+    for verdict, part in zip((f[0] for f in found), (f[1] for f in found)):
+        for key in part['asserted']:
+            asserted.setdefault(key, []).append(verdict['id'])
+    verdicts, covered = [], set()
+    for verdict, part in found:
+        _finish(verdict, part, asserted, items)
         verdicts.append(verdict)
-        if verdict['verdict'] == 'passes':
-            covered |= covers
+        covered |= {c for c in part['covers'] if c[0] not in part['erring']}
     required = []
     for item_id, item in items.items():
         if not item['confirmed'] or item_id not in models:
@@ -301,23 +475,40 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     defaults = [c for c in cells if c['source'] == 'default']
     unseen_steps = sum(len(next(ch for ch in v['checks'] if ch['check'] == 'values_seen')['facts'].get('steps', [])) for v in verdicts)
     step_values = sum(v['step_values'] for v in verdicts)
-    defects: dict[str, int] = {}
-    for v in verdicts:
-        for ch in v['checks']:
-            if not ch['ok']:
-                defects[KINDS[ch['check']]] = defects.get(KINDS[ch['check']], 0) + 1
     return {'defaults': {'count': len(defaults), 'of': len(cells)},
             'cases': len(verdicts), 'passes': sum(v['verdict'] == 'passes' for v in verdicts), 'fails': sum(v['verdict'] == 'fails' for v in verdicts),
-            'defects': {'count': sum(defects.values()), 'cases_with_defects': sum(v['verdict'] == 'fails' for v in verdicts), 'of_cases': len(verdicts),
-                        'by_kind': {KINDS[c]: defects.get(KINDS[c], 0) for c in CHECKS}},
+            **_tally(verdicts),
             'omissions': {'count': len(omitted), 'of': len(required), 'missing': [{'item': i, 'clause': items[i]['clause'], 'check': k} for i, k in omitted]},
             'unsupported': {'count': unseen_steps + len(defaults), 'of': step_values + len(cells)},
             'level': _lower(v['level'] for v in verdicts),
             'verdicts': verdicts}
 
 
+def severity(check: dict) -> str | None:
+    """'error' (the case fails on it), 'note' (shown, never failing the case) or None. A run kept before severities were stored has only ok: a check
+    that failed then is read as an error."""
+    if 'severity' in check:
+        return check['severity']
+    return None if check['ok'] else 'error'
+
+
+def _tally(verdicts: list[dict]) -> dict:
+    """The errors and the notes, by kind, over the verdicts given (each kind counted once per case)."""
+    out = {}
+    for level, name in (('error', 'errors'), ('note', 'notes')):
+        by_kind = {KINDS[c]: sum(any(ch['check'] == c and severity(ch) == level for ch in v['checks']) for v in verdicts) for c in CHECKS}
+        out[name] = {'count': sum(by_kind.values()), 'cases': sum(any(severity(ch) == level for ch in v['checks']) for v in verdicts),
+                     'of_cases': len(verdicts), 'by_kind': by_kind}
+    return out
+
+
+def _check(name: str, errors: bool, notes: bool, facts: dict) -> dict:
+    return {'check': name, 'ok': not errors, 'severity': 'error' if errors else 'note' if notes else None, 'facts': facts}
+
+
 def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed, timed, version):
-    values, held, edges = _world(case['steps'], terms)
+    """One case's verdict, before the effects it leaves out are held against the rest of the set (_finish)."""
+    trace = _Trace(case['steps'], terms, items, models)
     cited, unknown = [], []
     for given in case['requirements']:
         rid = rule_items.resolve_id(given) if _fold(given).startswith(rule_items.RULE_PREFIX) else None
@@ -325,76 +516,160 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
         if not found:
             unknown.append(given)
         cited += [i for i in found if i not in cited]
-    truth, worlds = {}, {}
-    for item_id, model in models.items():
-        worlds[item_id] = _fill(model, values, held, edges)
-        truth[item_id] = _truth(model, worlds[item_id])
-    checks = []
+    state_term = terms.states['terms'][0] if len(terms.states['terms']) == 1 else None
+    expected: dict[str, list[str]] = {}
+    for c in case['expected']:
+        expected.setdefault(c['term'], []).append(terms.value(c['term'], c['value']))
+    step_given = {s['term']: terms.value(s['term'], s['value']) for s in case['steps'] if 'term' in s}   # the last value each step term was given
+    # the end: the state the case asserts it ends in (else the one the steps reach), every other value as the steps and the rules left it
+    values, held, edges = trace.world()
+    end_values = {**values, **{k + '@before': v for k, v in values.items() if not k.endswith('@before')}}
+    if state_term and state_term in expected:
+        end_values[state_term] = end_values[state_term + '@before'] = expected[state_term][-1]
+    end = (end_values, held, edges)
+    still = trace.still()
+    at_end = {i: _truth(m, _fill(m, *end), still) for i, m in models.items()}
+    # what the rules give at the end: what they set and still stands, and what every state rule that holds at the end sets
+    given: dict[tuple[str, str], list] = {}   # (term, value) -> [(item, within)]: where an expected cell's value comes from
+    required: dict[str, dict[str, list]] = {}   # term -> {value: [items]}: what the case is to assert
+    for term, by in trace.prov.items():
+        value = trace.vals.get(term)
+        if value is None or not trace.by_rule.get(term):
+            continue
+        for item_id, within, kind in by:
+            given.setdefault((term, value), []).append((item_id, within))
+            reach = term == state_term
+            if kind == 'event' or reach or at_end.get(item_id) is True:   # a state rule's output stands only while the rule holds
+                required.setdefault(term, {}).setdefault(value, []).append(item_id)
+    for item_id, truth in at_end.items():
+        if truth is not True or items[item_id]['content'].get('kind') != 'state':
+            continue
+        for r in _results(items[item_id]['content'], models[item_id], end, end):
+            given.setdefault((r['term'], r['value']), []).append((item_id, r.get('within_ms')))
+            required.setdefault(r['term'], {}).setdefault(r['value'], [])
+            if item_id not in required[r['term']][r['value']]:
+                required[r['term']][r['value']].append(item_id)
+    latched: dict[tuple[str, str], list[str]] = {}   # a latch (first_cause) that holds names these values of its term: which comes first is the case's reading
+    for item_id, truth in at_end.items():
+        if truth is True:
+            for r in _then(items[item_id]['content']):
+                if r['form'] == 'first_cause':
+                    for v in r['of']:
+                        latched.setdefault((r['term'], str(v)), []).append(item_id)
+    doubted: dict[tuple[str, str], list[str]] = {}   # what an item the steps leave undecided at the end could give: a value against a rule is then not certain
+    for item_id, truth in trace.truth.items():
+        if truth is None and item_id not in trace.ever:
+            for pair in _values_of(items[item_id]['content'], models[item_id]):
+                doubted.setdefault(pair, []).append(item_id)
+    checks, erring = [], set()
     # version
     named = case['version']
     said = _VERSION.fullmatch(named or '')
-    checks.append({'check': 'version', 'ok': said is not None and version is not None and int(said[1]) == version,
-                   'facts': {'case': named, 'document': version}})
-    # requirements: every id names an item in a form, and the steps decide it
+    good = said is not None and version is not None and int(said[1]) == version
+    checks.append(_check('version', not good, False, {'case': named, 'document': version}))
+    # requirements: every id names an item in a form, and the steps decide it; a case that expects what a cited item gives has steps that make it hold
     no_form = [i for i in cited if i not in models]
-    undecided = [i for i in cited if i in models and truth[i] is None]
-    checks.append({'check': 'requirements', 'ok': bool(case['requirements']) and not unknown and not no_form and not undecided,
-                   'facts': {'unknown': unknown, 'no_form': [items[i]['clause'] or i for i in no_form], 'undecided': [items[i]['clause'] or i for i in undecided],
-                             'none': not case['requirements']}})
-    checks.append({'check': 'readable', 'ok': not case['problems'], 'facts': {'parts': case['problems']}})
-    # values seen in a passed record
-    step_pairs = list(dict.fromkeys((k[:-len('@before')] if k.endswith('@before') else k, v) for k, v in values.items()))
+    undecided, unheld = [], []
+    for i in cited:
+        if i not in models or i in trace.ever:
+            continue
+        if trace.truth[i] is None:
+            model = models[i]
+            world = _fill(model, *trace.world())
+            unsaid = list(dict.fromkeys(v for n in range(len(model.atoms)) for v in model.vars[n] if world.get(v) is None))
+            # a level written where the item needs a change ("start_cmd=1", nothing before it) is ambiguous on a bench: an error. A value the steps never
+            # mention rests on what the bench leaves it at: a note
+            level = 'error' if any(v.endswith('@before') and v[:-len('@before')] in step_given for v in unsaid) else 'note'
+            undecided.append({'item': items[i]['clause'] or i, 'unsaid': unsaid, 'level': level})
+            if level == 'error':
+                erring.add(i)
+            continue
+        claims = [(t, v) for t, v in _values_of(items[i]['content'], models[i])
+                  if v in expected.get(t, []) and step_given.get(t) != v and not any(j != i for j, _ in given.get((t, v), []))]   # another rule gives it: no claim on i
+        if claims:
+            unheld.append({'item': items[i]['clause'] or i, 'value': terms.shown(*claims[0])})
+            erring.add(i)
+    checks.append(_check('requirements', not case['requirements'] or unknown or no_form or unheld or any(u['level'] == 'error' for u in undecided), bool(undecided),
+                         {'unknown': unknown, 'no_form': [items[i]['clause'] or i for i in no_form], 'undecided': undecided, 'unheld': unheld,
+                          'none': not case['requirements']}))
+    checks.append(_check('readable', bool(case['problems']), False, {'parts': case['problems']}))
+    # values seen in a passed record: a step value never seen is coverage, not a defect (a boundary is new by design); an expected value never observed is an
+    # error only when no rule gives it either
+    step_pairs = list(dict.fromkeys((k[:-len('@before')] if k.endswith('@before') else k, v) for k, v in _world(case['steps'], terms)[0].items()))
     cell_pairs = [(c['term'], terms.value(c['term'], c['value'])) for c in case['expected']]
     unseen_steps = [p for p in step_pairs if p not in seen]
     unseen_cells = [p for p in dict.fromkeys(cell_pairs) if p not in observed]
-    checks.append({'check': 'values_seen', 'ok': not unseen_steps and not unseen_cells,
-                   'facts': {'steps': [terms.shown(*p) for p in unseen_steps], 'expected': [terms.shown(*p) for p in unseen_cells]}})
-    # negatives that can fail
+    ruled = [p for p in unseen_cells if p in given or p in latched]
+    bare = [p for p in unseen_cells if p not in ruled]
+    checks.append(_check('values_seen', bool(bare), bool(unseen_steps or ruled),
+                         {'steps': [terms.shown(*p) for p in unseen_steps], 'expected': [terms.shown(*p) for p in bare],
+                          'expected_given': [terms.shown(*p) for p in ruled]}))
+    # negatives that can fail: a cited item that never holds, in a case that does not expect what it gives; one condition changed alone, at some step, makes it
+    # hold. Any item whose result term the case asserts with another value covers the negatives it isolates.
     covers = set()
     stuck = []
-    for item_id in cited:
-        if item_id not in models:
+    for item_id, model in models.items():
+        if item_id in trace.ever:
+            if item_id in cited:
+                covers.add((item_id, 'positive'))
             continue
-        if truth[item_id] is True:
-            covers.add((item_id, 'positive'))
+        if trace.truth[item_id] is not False or item_id in erring:
             continue
-        if truth[item_id] is not False:
+        results = _values_of(items[item_id]['content'], model)
+        contrasted = any(t in expected and v not in expected[t] for t, v in results)
+        if item_id not in cited and not contrasted:
             continue
         isolates = []
         for c in checks_of[item_id]['conditions']:
             if 'positive' not in c:
                 continue
-            if _truth(models[item_id], {**worlds[item_id], **{v: c['positive'][v] for v in c['reads']}}) is True:
-                isolates.append(c['key'])
-        if isolates:
-            covers |= {(item_id, k) for k in isolates}
-        else:
+            for frame in trace.frames:
+                world = _fill(model, *frame)
+                if _truth(model, {**world, **{v: c['positive'][v] for v in c['reads']}}, still - set(_edge_terms(c, model))) is True:
+                    isolates.append(c['key'])
+                    break
+        covers |= {(item_id, k) for k in isolates}
+        if item_id in cited and not isolates:
             stuck.append(items[item_id]['clause'] or item_id)
-    checks.append({'check': 'negatives_fail', 'ok': not stuck, 'facts': {'items': stuck}})
-    # effects asserted, and where each expected cell comes from
-    holding = [i for i in models if truth[i] is True]
-    given: dict[tuple[str, str], list] = {}
-    missing = []
-    expected = {}
-    for c in case['expected']:
-        expected.setdefault(c['term'], set()).add(terms.value(c['term'], c['value']))
-    asserting = []   # the items that hold here and set a value: what the expected cells are held against
-    for item_id in holding:
-        results = _results(items[item_id]['content'], models[item_id], worlds[item_id], (values, held, edges))
-        if results:
-            asserting.append(item_id)
-        for r in results:
-            given.setdefault((r['term'], r['value']), []).append((item_id, r.get('within_ms')))
-            if r['value'] not in expected.get(r['term'], set()):
-                missing.append({'item': items[item_id]['clause'] or item_id, 'cited': item_id in cited, 'value': terms.shown(r['term'], r['value'])})
-    checks.append({'check': 'effects_asserted', 'ok': not missing, 'facts': {'missing': missing}})
-    # the purpose
+            erring.add(item_id)
+    checks.append(_check('negatives_fail', bool(stuck), False, {'items': stuck}))
+    # effects asserted, and values that agree with the rules
+    missing, conflicts, contradicts = [], [], []
+    holds_here = set(trace.ever) | {i for i, t in at_end.items() if t is True}
+    for term, by_value in required.items():
+        values_now = list(by_value)
+        shown_values = [{'value': terms.shown(term, v), 'items': [items[i]['clause'] or i for i in by_value[v]]} for v in values_now]
+        if term not in expected:
+            if len(values_now) == 1:
+                missing.append({'term': term, 'value': values_now[0], 'shown': terms.shown(term, values_now[0]), 'items': by_value[values_now[0]],
+                                'cited': any(i in cited for i in by_value[values_now[0]])})
+            else:
+                conflicts.append({'term': term, 'gives': shown_values, 'asserted': None})
+            continue
+        for w in dict.fromkeys(expected[term]):
+            if w in by_value:
+                if len(values_now) > 1:
+                    conflicts.append({'term': term, 'gives': shown_values, 'asserted': terms.shown(term, w)})
+            elif (term, w) in doubted:
+                conflicts.append({'term': term, 'gives': shown_values + [{'value': terms.shown(term, w), 'items': [items[i]['clause'] or i for i in doubted[(term, w)]],
+                                                                          'undecided': True}], 'asserted': terms.shown(term, w)})
+            elif (term, w) in latched:
+                conflicts.append({'term': term, 'gives': shown_values + [{'value': terms.shown(term, w), 'items': [items[i]['clause'] or i for i in latched[(term, w)]],
+                                                                          'latch': True}], 'asserted': terms.shown(term, w)})
+            else:
+                contradicts.append({'cell': terms.shown(term, w), 'gives': shown_values})
+                erring |= {i for v in values_now for i in by_value[v]}
+    checks.append(_check('agrees', bool(contradicts), bool(conflicts), {'contradicts': contradicts, 'conflicts': conflicts}))
+    # the purpose: names only (D25), a note at most
     case_pairs = set(step_pairs) | set(cell_pairs)
     case_terms = {t for t, _ in case_pairs}
     named_here = purpose_names(case['purpose'], terms)
-    apart = [n for n in named_here if (n['value'] is None and n['term'] not in case_terms) or (n['value'] is not None and (n['term'], n['value']) not in case_pairs)]
-    checks.append({'check': 'purpose_terms', 'ok': bool(named_here) and not apart,
-                   'facts': {'apart': [terms.shown(n['term'], n['value']) if n['value'] is not None else n['term'] for n in apart], 'nothing_named': not named_here}})
+    apart = []
+    for n in named_here:
+        if (n['value'] is None and n['term'] not in case_terms) or (n['value'] is not None and (n['term'], n['value']) not in case_pairs):
+            uses = sorted({terms.shown(t, v) for t, v in case_pairs if t == n['term']})
+            apart.append({'named': terms.shown(n['term'], n['value']) if n['value'] is not None else n['term'], 'case': uses})
+    checks.append(_check('purpose_terms', False, bool(apart) or not named_here, {'apart': apart, 'nothing_named': not named_here}))
     # sources of the expected cells
     cells, rests = [], set(cited)
     for c, pair in zip(case['expected'], cell_pairs):
@@ -411,18 +686,44 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, observed,
             by = timed_by if source == 'rule' else [i for i, _ in rules]
         if source == 'rule':
             rests |= set(by)
+        by = list(dict.fromkeys(by))
         cells.append({'cell': c['text'], 'source': source, 'by': [items[i]['clause'] or i for i in by] if source == 'rule' else [],
-                      'value_source': value_source, 'time_source': time_source, 'value_by': [items[i]['clause'] or i for i, _ in rules]})
-    rests |= set(asserting)
-    defaulted = [c['cell'] for c in cells if c['source'] == 'default']
+                      'value_source': value_source, 'time_source': time_source, 'value_by': list(dict.fromkeys(items[i]['clause'] or i for i, _ in rules)),
+                      'latch': [items[i]['clause'] or i for i in latched.get(pair, [])]})
+    rests |= {i for i in holds_here if any(i in vs for by_value in required.values() for vs in by_value.values())}
     parts = [{'cell': c['cell'], 'value': c['value_source'], 'time': c['time_source'], 'value_by': c['value_by']} for c in cells if c['source'] == 'default']
-    checks.append({'check': 'no_default', 'ok': not defaulted, 'facts': {'cells': defaulted, 'parts': parts}})
+    # a default invents what no rule or run gives; a value a latch that holds names among its causes is a note: which cause came first is the case's reading
+    named_by_latch = [{'cell': c['cell'], 'by': c['latch']} for c in cells if c['source'] == 'default' and c['latch'] and c['time_source'] in (None, 'rule', 'evidence')]
+    invented = [p for p in parts if p['cell'] not in {n['cell'] for n in named_by_latch}]
+    checks.append(_check('no_default', bool(invented), bool(named_by_latch),
+                         {'cells': [p['cell'] for p in invented], 'parts': invented, 'named': named_by_latch}))
     for c in cells:
-        del c['value_source'], c['time_source'], c['value_by']
+        del c['value_source'], c['time_source'], c['value_by'], c['latch']
+    asserted_here = {(i, t, v) for t, by_value in required.items() for v, ids in by_value.items() if v in expected.get(t, []) for i in ids}
+    for t, by_value in required.items():   # what a case asserts where it stands covers that item's positive too
+        for v, ids in by_value.items():
+            if v in expected.get(t, []):
+                covers |= {(i, 'positive') for i in ids if i in trace.ever or at_end.get(i) is True}
     rests = sorted(i for i in rests if i in items)
-    return ({'id': case['id'], 'purpose': case['purpose'], 'requirements': case['requirements'], 'version': case['version'],
-             'verdict': 'passes' if all(ch['ok'] for ch in checks) else 'fails', 'checks': checks, 'cells': cells,
-             'defaults': len(defaulted), 'step_values': len(step_pairs), 'rests_on': rests, 'level': _lower(items[i]['level'] for i in rests)}, covers)
+    verdict = {'id': case['id'], 'purpose': case['purpose'], 'requirements': case['requirements'], 'version': case['version'], 'checks': checks, 'cells': cells,
+               'defaults': len(parts), 'step_values': len(step_pairs), 'rests_on': rests, 'level': _lower(items[i]['level'] for i in rests)}
+    return verdict, {'missing': missing, 'asserted': asserted_here, 'covers': covers, 'erring': erring, 'cited': cited}
+
+
+def _finish(verdict: dict, part: dict, asserted: dict, items: dict) -> None:
+    """The effects a case leaves out, held against the set: one another case asserts, where it stands there too, is a note naming that case (a case may test
+    one thing when others cover the rest); one no case asserts is an error. Then the verdict: fails on an error, passes otherwise (notes never fail a case)."""
+    missing, elsewhere = [], []
+    for m in part['missing']:
+        by = sorted({c for i in m['items'] for c in asserted.get((i, m['term'], m['value']), []) if c != verdict['id']})
+        entry = {'items': [items[i]['clause'] or i for i in m['items']], 'cited': m['cited'], 'value': m['shown']}
+        if by:
+            elsewhere.append({**entry, 'by': by[:3], 'more': max(len(by) - 3, 0)})
+        else:
+            missing.append(entry)
+            part['erring'] |= set(m['items'])
+    verdict['checks'].insert(5, _check('effects_asserted', bool(missing), bool(elsewhere), {'missing': missing, 'elsewhere': elsewhere}))
+    verdict['verdict'] = 'fails' if any(severity(c) == 'error' for c in verdict['checks']) else 'passes'
 
 
 # --- what a check says ----------------------------------------------------------------------------------------------------------------------------------
@@ -446,9 +747,38 @@ def _list(xs) -> str:
     return ', '.join(str(x) for x in xs)
 
 
+def _unsaid(var: str) -> str:
+    """A variable the steps leave unsaid, in words: a term, its value before a change, how long a condition has held, how long since an edge."""
+    if var.endswith('@before'):
+        return tr(f'{var[:-7]} 变化之前的值', f'{var[:-7]} before it changes')
+    for head, zh, en in (('held_ms(', '{} 持续了多久', 'how long {} has held'), ('since_ms(', '{} 之后过了多久', 'how long since {}'), ('holds(', '{} 成立不成立', 'whether {} holds')):
+        if var.startswith(head) and var.endswith(')'):
+            inner = var[len(head):-1]
+            return tr(zh.format(inner), en.format(inner))
+    return var
+
+
+def _joined(parts: list[str]) -> str:
+    text = tr('；'.join(parts), '; '.join(parts))
+    return text[:1].upper() + text[1:]
+
+
+def _gives(g: dict) -> str:
+    if g.get('undecided'):
+        return tr(f'{_list(g["items"])} 可能给出 {g["value"]}，但步骤没给全，定不了它成立不成立', f'{_list(g["items"])} may give {g["value"]}, but the steps leave unsaid whether it holds')
+    if g.get('latch'):
+        return tr(f'{_list(g["items"])} 锁存最先出现的原因（{g["value"]} 是其中之一）', f'{_list(g["items"])} latches the first cause ({g["value"]} is one)')
+    return tr(f'{_list(g["items"])} 给出 {g["value"]}', f'{_list(g["items"])} {_verb(g["items"])} {g["value"]}')
+
+
+def _verb(items) -> str:
+    return 'gives' if len(items) == 1 else 'give'
+
+
 def says(check: dict) -> str:
-    """One sentence for a check, in the reader's language, from the facts stored with it."""
-    f, ok, name = check['facts'], check['ok'], check['check']
+    """One sentence for a check, in the reader's language, from the facts stored with it: what is wrong (an error), then what is shown only (a note)."""
+    f, name, level = check['facts'], check['check'], severity(check)
+    ok = level is None
     if name == 'version':
         if ok:
             return tr(f'写给第 {f["document"]} 版：和规则条目依据的版本一致', f'Written for version {f["document"]}, the version the rule items stand on')
@@ -464,45 +794,92 @@ def says(check: dict) -> str:
         if f['unknown']:
             parts.append(tr(f'没有这些需求的规则条目：{_list(f["unknown"])}', f'no rule item for {_list(f["unknown"])}'))
         if f['no_form']:
-            parts.append(tr(f'这些没写成目录里的形式：{_list(f["no_form"])}', f'in no form of the catalogue: {_list(f["no_form"])}'))
-        if f['undecided']:
-            parts.append(tr(f'步骤没给全，定不了这些成立不成立：{_list(f["undecided"])}', f'the steps leave unsaid whether these hold: {_list(f["undecided"])}'))
-        text = tr('；'.join(parts), '; '.join(parts))
-        return text[:1].upper() + text[1:]
+            parts.append(tr(f'这些没写成目录里的形式，核对不了：{_list(f["no_form"])}（在需求写清楚之前，这个用例应标为受阻）',
+                            f'in no form of the catalogue, so it cannot be checked: {_list(f["no_form"])} (the case is blocked until the requirement is written out)'))
+        for u in f['undecided']:
+            if isinstance(u, str):   # a run kept before the unsaid parts were stored
+                parts.append(tr(f'步骤没给全，定不了 {u} 成立不成立', f'the steps leave unsaid whether {u} holds'))
+            else:
+                parts.append(tr(f'步骤没给全，定不了 {u["item"]} 成立不成立（没说：{_list(_unsaid(v) for v in u["unsaid"])}）',
+                                f'the steps leave unsaid whether {u["item"]} holds (unsaid: {_list(_unsaid(v) for v in u["unsaid"])})'))
+        for u in f.get('unheld', []):
+            parts.append(tr(f'用例预期 {u["item"]} 给出的 {u["value"]}，但步骤从来没有让 {u["item"]} 成立', f'the case expects what {u["item"]} gives ({u["value"]}), but its steps never make {u["item"]} hold'))
+        return _joined(parts)
     if name == 'readable':
-        return tr('每一格都读得懂', 'Every cell reads in the grammar') if ok else tr(f'读不懂：{_list(p["text"] for p in f["parts"])}', f'Cannot be read: {_list(p["text"] for p in f["parts"])}')
+        return tr('每一格都读得懂', 'Every cell reads in the grammar') if ok else tr(f'读不懂，核对不了：{_list(p["text"] for p in f["parts"])}', f'Cannot be read, so it cannot be checked: {_list(p["text"] for p in f["parts"])}')
     if name == 'values_seen':
-        if ok:
+        if ok and level is None:
             return tr('每个步骤值都在通过的执行记录里给过，每个预期值都在通过的执行记录里观察到过', 'Every step value was given, and every expected value observed, in a passed run')
         parts = []
-        if f['steps']:
-            parts.append(tr(f'这些步骤值没有在任何通过的执行记录里给过：{_list(f["steps"])}', f'never given in a passed run: {_list(f["steps"])} (steps)'))
         if f['expected']:
-            parts.append(tr(f'这些预期值没有在任何通过的执行记录里观察到过（只在步骤里给过不算）：{_list(f["expected"])}',
-                            f'never observed in a passed run: {_list(f["expected"])} (expected; given only as a step does not count)'))
-        text = tr('；'.join(parts), '; '.join(parts))
-        return text[:1].upper() + text[1:]
+            parts.append(tr(f'这些预期值没有规则给出，也没有在任何通过的执行记录里观察到过（只在步骤里给过不算）：{_list(f["expected"])}',
+                            f'no rule gives these, and no passed run observed them: {_list(f["expected"])} (expected; given only as a step does not count)'))
+        if f.get('expected_given'):
+            parts.append(tr(f'规则给出、但还没有在通过的执行记录里观察到过（覆盖情况，不是缺陷）：{_list(f["expected_given"])}',
+                            f'a rule gives these, not yet observed in a passed run (coverage, not a defect): {_list(f["expected_given"])}'))
+        if f['steps']:
+            parts.append(tr(f'这些步骤值还没有在通过的执行记录里给过（覆盖情况，不是缺陷：边界值本来就是新的）：{_list(f["steps"])}',
+                            f'not yet given in a passed run: {_list(f["steps"])} (steps; coverage, not a defect: a boundary value is new by design)'))
+        return _joined(parts)
     if name == 'negatives_fail':
         if ok:
             return tr('每个反例都只让一个条件不成立，能失败', 'Each negative makes one condition false alone, so it can fail')
         return tr(f'{_list(f["items"])} 在这里不成立，但只改其中任何一个条件都不会让它成立：这个用例无论那个条件做没做都会通过',
                   f'{_list(f["items"])} does not hold here, and no one of its conditions changed alone makes it hold: the case passes whether or not that condition is built')
     if name == 'effects_asserted':
-        if ok:
+        if ok and level is None:
             return tr('这里成立的每条规则的结果都断言了', 'Every result of every rule item that holds here is asserted')
-        lines = [tr(f'{m["item"]}{"" if m["cited"] else "（另一条需求）"} 给出 {m["value"]}', f'{m["item"]}{"" if m["cited"] else " (another requirement)"} gives {m["value"]}') for m in f['missing']]
-        return tr(f'这些结果在这里也成立，用例没有断言：{"；".join(lines)}', f'These also follow here and the case does not assert them: {"; ".join(lines)}')
+        parts = []
+        if f['missing']:
+            lines = []
+            for m in f['missing']:
+                named = m.get('items') or [m['item']]   # a run kept before several items could give one value names one
+                lines.append(tr(f'{_list(named)}{"" if m["cited"] else "（另一条需求）"} 给出 {m["value"]}', f'{_list(named)}{"" if m["cited"] else " (another requirement)"} {_verb(named)} {m["value"]}'))
+            parts.append(tr(f'这些结果在这里也成立，用例没有断言，这套用例里也没有别的用例断言：{"；".join(lines)}',
+                            f'these also follow here, the case does not assert them, and no other case in the set does: {"; ".join(lines)}'))
+        if f.get('elsewhere'):
+            lines = []
+            for m in f['elsewhere']:
+                more_zh = f' 等 {m["more"] + len(m["by"])} 个用例' if m['more'] else ''
+                more_en = f' and {m["more"]} more' if m['more'] else ''
+                lines.append(tr(f'{_list(m["items"])} 给出 {m["value"]}（{_list(m["by"])}{more_zh} 断言了）', f'{_list(m["items"])} {_verb(m["items"])} {m["value"]} (asserted in {_list(m["by"])}{more_en})'))
+            parts.append(tr(f'这些结果在这里也成立，由别的用例断言：{"；".join(lines)}', f'these also follow here and other cases assert them: {"; ".join(lines)}'))
+        return _joined(parts)
+    if name == 'agrees':
+        if ok and level is None:
+            return tr('预期值和这里成立的规则给出的值一致', 'The expected values agree with what the rules that hold here give')
+        parts = []
+        for c in f['contradicts']:
+            parts.append(tr(f'预期 {c["cell"]}，但{"、".join(_gives(g) for g in c["gives"])}', f'it expects {c["cell"]}, but {"; ".join(_gives(g) for g in c["gives"])}'))
+        for c in f['conflicts']:
+            asserted = (tr(f'用例断言了 {c["asserted"]}', f'the case asserts {c["asserted"]}') if c['asserted'] else tr('用例两个都没断言', 'the case asserts neither'))
+            parts.append(tr(f'要看一下的冲突：{"、".join(_gives(g) for g in c["gives"])}；{asserted}', f'a conflict to look at: {"; ".join(_gives(g) for g in c["gives"])}; {asserted}'))
+        return _joined(parts)
     if name == 'purpose_terms':
-        if ok:
+        if ok and level is None:
             return tr('目的和步骤、预期写的是同样的项和值（只比对名字，不读句子：“不是 0”也算写了 0）',
                       'The purpose names the same terms and values as the steps and the expected cells (names only, the sentence is not read: "is not 0" still names 0)')
         if f['nothing_named']:
-            return tr('目的里没有写词表里的任何项或状态，没法比对', 'The purpose names no term or state of the vocabulary, so there is nothing to compare')
-        return tr(f'目的写了 {_list(f["apart"])}，步骤和预期里都没有这个项或值', f'The purpose names {_list(f["apart"])}, a term or value neither the steps nor the expected cells name')
+            return tr('目的里没有写词表里的任何项或状态，没法比对名字（只比对名字，不读句子）', 'The purpose names no term or state of the vocabulary, so there are no names to compare (names only, the sentence is not read)')
+        lines = []
+        for a in f['apart']:
+            if isinstance(a, str):   # a run kept before what the case uses was stored
+                lines.append(tr(f'目的写了 {a}，步骤和预期里都没有', f'the purpose names {a}, which neither the steps nor the expected cells name'))
+            elif a['case']:
+                lines.append(tr(f'目的写的是 {a["named"]}；用例用的是 {_list(a["case"])}', f'the purpose names {a["named"]}; the case uses {_list(a["case"])}'))
+            else:
+                lines.append(tr(f'目的写的是 {a["named"]}；用例没有写这个项', f'the purpose names {a["named"]}; the case does not name that term'))
+        return _joined(lines + [tr('只比对名字，不读句子', 'names only, the sentence is not read')])
     if name == 'no_default':
-        if ok:
+        if ok and level is None:
             return tr('没有一格靠默认值', 'No expected cell rests on a default')
-        return tr(f'靠默认值：{"；".join(_default_says(p) for p in f["parts"])}', f'Resting on a default: {"; ".join(_default_says(p) for p in f["parts"])}')
+        parts = []
+        if f['parts']:
+            parts.append(tr(f'靠默认值：{"；".join(_default_says(p) for p in f["parts"])}', f'resting on a default: {"; ".join(_default_says(p) for p in f["parts"])}'))
+        for n in f.get('named', []):
+            parts.append(tr(f'{n["cell"]} 没有规则直接给出，但 {_list(n["by"])} 把它列为要锁存的原因之一：哪个先出现是用例自己的理解，要请需求负责人确认',
+                            f'{n["cell"]}: no rule gives it as such, but {_list(n["by"])} names it among the causes it latches; which came first is the case\'s reading, for the spec owner to confirm'))
+        return _joined(parts)
     raise AssertionError(name)
 
 
@@ -685,15 +1062,15 @@ def latest(conn, user: dict | None, document=None) -> dict:
         why = [_moved_says(moved[i], clauses[i]) for i in v['rests_on'] if i in moved]
         why += [items_moved] if items_moved and not why else []
         why += [tr(f'数据集“{n}”换了版本', f'The dataset "{n}" has a new version') for n in sets_moved]
-        checks = [{**c, 'kind': KINDS[c['check']], 'says': says(c)} for c in v['checks']]
+        checks = [{**c, 'kind': KINDS[c['check']], 'severity': severity(c), 'says': says(c)} for c in v['checks']]
         shown = {**v, 'checks': checks, 'found_then': v['verdict'], 'rests_on': [{'id': i, 'clause': clauses.get(i, i)} for i in v['rests_on']],
                  'drafted': v['level'] in ('drafted', NO_LEVEL)}
         if why:
             shown.update(verdict='needs_look', why=why)
         verdicts.append(shown)
     live = [v for v in verdicts if v['verdict'] != 'needs_look']
-    by_kind = {KINDS[c]: sum(any(ch['check'] == c and not ch['ok'] for ch in v['checks']) for v in live) for c in CHECKS}
-    result['defects'] = {**result['defects'], 'count': sum(by_kind.values()), 'cases_with_defects': sum(v['verdict'] == 'fails' for v in live), 'by_kind': by_kind}
+    result.pop('defects', None)   # a run kept before errors and notes were told apart
+    result.update({k: {**t, 'of_cases': len(verdicts)} for k, t in _tally(live).items()})   # a verdict that needs another look is counted in neither
     result.update(passes=sum(v['verdict'] == 'passes' for v in verdicts), fails=sum(v['verdict'] == 'fails' for v in verdicts),
                   needs_look=sum(v['verdict'] == 'needs_look' for v in verdicts))
     for m in result['omissions']['missing']:

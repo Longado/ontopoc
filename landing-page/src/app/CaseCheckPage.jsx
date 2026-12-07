@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { getCaseCheck, getDatasets, getDocuments, runCaseCheck } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { headLines, levelWord, mappingLines, reasonLines, runPayload, sourceWord, verdictWord } from "./caseCheckModel.js";
+import { headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, sourceWord, verdictWord } from "./caseCheckModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -76,7 +76,7 @@ function RunBox({ onDone }) {
   );
 }
 
-/** The last run: the head lines (defaults first), then every case with its verdict, the level it rests on, its reasons and where each expected cell comes from. */
+/** The last run: the head lines (defaults first), then every case with its verdict, the level it rests on, its errors, its notes apart from them, and where each expected cell comes from. */
 function Run({ run }) {
   const t = useT();
   return (
@@ -97,6 +97,7 @@ function Run({ run }) {
               <span className={`nq-chip nq-${v.verdict === "fails" ? "differs" : v.verdict}`}>{verdictWord(v.verdict)}</span>
               <p className={v.drafted ? "nq-line nq-warn" : "nq-line"}>{t("cases.restsOn", { level: levelWord(v.level), ids: v.rests_on.map((r) => r.clause).join(", ") || "—" })}</p>
               {reasonLines(v).map((line, i) => <p key={i} className="nq-line">{line}</p>)}
+              {noteLines(v).map((line, i) => <p key={`n${i}`} className="nq-line muted small">{line}</p>)}
               {v.cells.map((c, i) => <p key={`c${i}`} className={c.source === "default" ? "nq-line nq-warn" : "nq-line"}>{c.cell} · {sourceWord(c.source)}{c.by.length ? ` (${c.by.join(", ")})` : ""}</p>)}
             </div>
           </li>
