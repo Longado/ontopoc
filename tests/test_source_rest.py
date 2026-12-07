@@ -264,11 +264,12 @@ class PortAndQueryTests(RestCase):
     def test_a_key_in_the_query_string_is_refused_and_the_query_option_seals_it(self):
         with self.service() as (base, out):
             admin = self.people(base, 'ann')['admin']
-            for name in ('api_key', 'Token', 'access_token', 'SIG', 'secret', 'password', 'key', 'X-Api-Key'):
+            for name in ('api_key', 'Token', 'access_token', 'SIG', 'secret', 'password', 'key', 'X-Api-Key', 'appkey', 'app_key', 'AppKey', 'sessionid', 'session', 'jwt',
+                         'auth', 'signature', 'mytoken', 'clientSecret', 'apikeyv2'):
                 status, body = self.ask(admin, 'post', '/api/workspace/sources', self.rest(url=f'{self.api.base}/orders?{name}={TOKEN}&a=1', auth='none'))
                 self.assertEqual(status, 400, (name, body))
                 self.assertIn('query', body['error'])
-            status, body = self.ask(admin, 'post', '/api/workspace/sources', self.rest(auth='query', query_param='api_key', paging={'mode': 'none'}))
+            status, body = self.ask(admin, 'post', '/api/workspace/sources', self.rest(url=f'{self.api.base}/orders?sort=id&format=json', auth='query', query_param='api_key', paging={'mode': 'none'}))
             self.assertEqual(status, 200, body)
             self.assertEqual((body['auth'], body['query_param'], body['has_secret']), ('query', 'api_key', True))
             run = self.pull_rest(admin)
@@ -468,11 +469,21 @@ class TokenTests(RestCase):
                 self.assertEqual((status, body.get('needs_person')), (403, True), body)
             status, made = self.ask(ann, 'post', '/api/workspace/schedules', {**schedule, 'name': '人设的调度'})
             self.assertEqual(status, 200, made)
+            self.assertEqual(self.ask(ann, 'post', '/api/workspace/schedules/update', {'id': made['id'], 'enabled': False})[0], 200)   # paused by its maker
             for token in (admin_token, ann_token):
                 status, body = agent.post('/api/workspace/schedules/update', {'id': made['id'], 'enabled': True}, **bearer(token))
                 self.assertEqual((status, body.get('needs_person')), (403, True), body)
                 status, body = agent.post('/api/workspace/schedules/update', {'id': made['id'], 'minute': 5}, **bearer(token))
                 self.assertEqual((status, body.get('needs_person')), (403, True), body)
+                for spelled in (str(made['id']), float(made['id']), f' {made["id"]}'):   # an id spelled another way finds no other door
+                    for change in ({'enabled': True}, {'minute': 7}):
+                        status, body = agent.post('/api/workspace/schedules/update', {'id': spelled, **change}, **bearer(token))
+                        self.assertIn(status, (400, 403), (spelled, change, body))
+                status, body = ann.post('/api/workspace/schedules/update', {'id': str(made['id']), 'enabled': True})
+                self.assertEqual(status, 400, body)   # a person's request with an id that is not a whole number is refused too
+            listed = self.ask(admin, 'get', '/api/workspace/schedules')[1]['schedules'][0]
+            self.assertEqual((listed['enabled'], listed['minute']), (False, 0))
+            self.assertEqual(self.ask(ann, 'post', '/api/workspace/schedules/update', {'id': made['id'], 'enabled': True})[0], 200)
             self.api.orders = [order(i, (i + 2) % 3) for i in range(12)]
             self.server.run_schedules(datetime.now(timezone.utc) + timedelta(hours=2))   # the person's schedule runs; nothing a token made does
             self.assertEqual(self.held(out)[2], 2)
