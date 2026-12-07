@@ -814,7 +814,7 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
     held = column_values(bundle, bundle['meanings'], ontology, graph)   # what a filter that leaves codes out lets through
 
     def answer(query, asked, used=None, check=True, told=None, instead=None, page=1, today_word=True, within=None, capture=None):
-        """`within` ({table: positions from 1}): only these rows, as a view keeps rows (a step of a plan in steps keeps the objects an earlier step found);
+        """`within` (a step of a plan in steps, ask_steps.held_graph): the nodes its list conditions hold, each with the earlier step's objects;
         `capture` (a dict): given the start objects the answer counts ('objects') and the graph they were read on ('graph')."""
         listing, today = None, None
         if instead is None:
@@ -859,15 +859,16 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
             return {**refusal(checked['unmet']), 'understood': checked['understood']}
         read_views = checked['apply'] if instead is None else instead   # `instead`: other views than the ones checked, for a number beside the answer
         reading, reading_graph = scoped, graph
-        if read_views or within:   # the rows the views keep, in every table they are about (a row all of them keep), and the rows `within` keeps
+        if read_views:   # the rows the views keep, in every table they are about (a row all of them keep)
             kept = {}
             for v in read_views:
                 kept[v['source']] = set(v['positions']) if v['source'] not in kept else kept[v['source']] & set(v['positions'])
-            for source, positions in (within or {}).items():
-                kept[source] = set(positions) if source not in kept else kept[source] & set(positions)
             chosen = choose_rows(ontology, bundle, kept)
             reading = {**scoped, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
             reading_graph = build_graph(ontology, reading)
+        if within:   # a step of a plan in steps: the nodes its list conditions hold, held to an earlier step's objects
+            from ontology_poc_generator.ask_steps import held_graph   # ask_steps reads this module
+            reading_graph = held_graph(reading_graph, query, within)
         if instead is None:
             applied[:] = checked['apply']
         objects = [] if listing is not None or capture is not None else None   # a list: the objects the count below counts, in the order the data has them
@@ -881,8 +882,15 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
             now = {**now, 'path': tr(f'{now.get("path") or ""}，列出这些对象', f'{now.get("path") or ""}, listing them'),
                    'answer': {**now['answer'], 'objects': _objects_page(sc, parts, reading, reading_graph, query['start'], objects, listing, page)}}
         return {**now, 'understood': checked['understood']} if checked['understood'] else now
+    def check(query, asked, used):
+        """The definition check worked_out gives a query (a list is checked as the count it is), without running it: for a plan in steps."""
+        query = {k: v for k, v in query.items() if k != 'list'}
+        scoped = _query_bundle(parts, query)
+        return definition_check(asked, query, ontology, parts['views'], scoped['meanings'], used, None, values=held, derived=parts['derived'],
+                                picks=picks_objects(query, ontology, scoped, graph), also=parts['also'])
     answer.applied = applied
     answer.ran = lambda: ran[0]
+    answer.check = check
     return answer
 
 

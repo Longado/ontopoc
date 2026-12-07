@@ -71,6 +71,9 @@ CHAINED = [   # (question, truth as hand-written SQL, its parameters)
     ('合肥的客户买过的产品里，有几种是电机？',
      '''SELECT count(DISTINCT p."产品编号") FROM "产品" p JOIN "订单" o ON o."产品编号" = p."产品编号" JOIN "客户" c ON c."客户编号" = o."客户编号"
         WHERE p."品类" = ? AND c."城市" = ?''', ('电机', '合肥')),
+    ('宁波的客户买过的电机类产品有几种？',   # the products step 1 found, held at the end of a walk that starts from the customers
+     '''SELECT count(DISTINCT p."产品编号") FROM "客户" c JOIN "订单" o ON o."客户编号" = c."客户编号" JOIN "产品" p ON p."产品编号" = o."产品编号"
+        WHERE c."城市" = ? AND p."品类" = ?''', ('宁波', '电机')),
 ]
 
 
@@ -80,6 +83,15 @@ def chained_truths() -> list[int]:
         return [db.execute(sql, params).fetchone()[0] for _, sql, params in CHAINED]
     finally:
         db.close()
+
+
+def judge(case: dict, status: int | None, body: dict | None) -> str:
+    """real_model_check.judge, with a group label the answer shows as "CODE · name" (an object named with its key) read by its name."""
+    if case['expect'] == 'groups' and isinstance(body, dict) and isinstance(body.get('answer'), dict) and isinstance(body['answer'].get('groups'), list):
+        named = lambda label: label.rpartition(' · ')[2] if isinstance(label, str) else label
+        groups = [[named(g[0]), *g[1:]] if isinstance(g, list) and g else g for g in body['answer']['groups']]
+        body = {**body, 'answer': {**body['answer'], 'groups': groups}}
+    return _real_model_check().judge(case, status, body)
 
 
 def replies_line(question: str, kind: str, verdict: str, truth, seconds: float, body: dict | None) -> dict:
@@ -151,7 +163,7 @@ def main(argv=None) -> int:
         for question, kind, case in cases:
             for _ in range(args.repeat):
                 status, body, seconds = rmc.ask(ann, question, 'steps')
-                verdict = rmc.judge(case, status, body)
+                verdict = judge(case, status, body)
                 results.append({'question': question, 'writes': kind, 'verdict': verdict, 'seconds': seconds, 'http': status, 'truth': case['truth'], 'got': rmc.summary(body)})
                 lines.append(replies_line(question, kind, verdict, case['truth'], seconds, body))
     finally:

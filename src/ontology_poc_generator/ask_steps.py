@@ -11,12 +11,16 @@ any node of its FROM, so the condition crosses confirmed relations, many-to-many
     (ontology_questions._matcher): exact, partial or absent. An absent one stops the chain ("not in the data"), with the closest values the asker may read; an
     intermediate step that finds nothing stops it too. Neither is passed on as 0.
   - Each step runs through the Q&A engine on the rows this person may read (row rules and hidden columns, workspace_questions._inputs), with the views it
-    names; a list condition keeps the start objects that reach one of the earlier step's objects, as a view keeps rows.
+    names. A list condition holds its own node, wherever it stands in the path, to the earlier step's objects, as `WHERE x.id IN (...)` does in a SQL join
+    (held_graph): the start, a node the walk or a grouping passes, and a node off the walk that only decides which start objects stay. A held node whose type
+    the walk meets at another node too cannot be held alone, so that step is sent back for repair, never guessed.
+  - With more than one step, a meaning or view the question names must be applied by some step (the check a single query gets, over the steps together);
+    when none applies it, the answer is refused with the words a single query is refused with, and nothing runs.
   - Each step is traced, failed ones too: the query code compiled, its count, the definitions it stood on and who confirmed them, the data versions, the time
     it took. Every number of the answer names the step and the query that gave it.
 
-A follow-up carries the last FOLLOW_UP_TURNS turns of this person's conversation (question, plan, each step's count, the answer's numbers; never a row) into
-the call, read from the answers they kept. One model call per question, plus at most one repair: within the three a user action may make (docs/AGENTS.md)."""
+A follow-up carries the last FOLLOW_UP_TURNS turns of this person's conversation (question, plan, each step's status and count; never a row, never a number
+the answer showed: an amount may be of a column marked not to be sent) into the call, read from the answers they kept. One model call per question, plus at most one repair: within the three a user action may make (docs/AGENTS.md)."""
 from __future__ import annotations
 
 import difflib
@@ -25,15 +29,16 @@ import re
 import time
 
 from ontology_poc_generator.agent_harness import ask_model
-from ontology_poc_generator.code_meanings import code_spelling, codes_for_label
+from ontology_poc_generator.answer_checks import refusal as unmet_refusal
+from ontology_poc_generator.code_meanings import codes_for_label
 from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.ontopoc_query import MAX_STEPS, QueryError, compile_query, is_graph, parse as parse_query, to_text
-from ontology_poc_generator.public_ontology import build_graph, key_matcher, normalize_value
+from ontology_poc_generator.ontology_questions import condition_normalizer, _types as _ontology_types
+from ontology_poc_generator.public_ontology import normalize_proposal
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator import workspace_questions as wq
 
 STEPS_PROMPT_VERSION = 'workspace_query_text.v2'
-CALL_CAP = 3   # model calls one user action may make (docs/AGENTS.md, rule 3): this path makes at most 2
 FOLLOW_UP_TURNS = 3
 CLOSEST = 5   # stored values shown beside a value that is not in the data
 CONVERSATION = re.compile(r'[A-Za-z0-9_-]{1,64}')
@@ -89,8 +94,8 @@ Rules:
 - Dates: quoted, '2026-01-02'; a month '2026-02' means the whole month. A date range bound may be the bare word today.
 - SELECT LIST: one node, no relation, no GROUP BY; LIMIT at most 50. You never see the objects.
 - `definitions` lists the meanings and views a person confirmed. When a step asks for a view by name, list it in that step's "views".
-- `earlier` (when present) is this conversation's previous turns, oldest first: the question, the plan, how many objects each step found and
-  the numbers of the answer. Read a follow-up ("those customers", "and last month?") against them and write a full plan again: code keeps
+- `earlier` (when present) is this conversation's previous turns, oldest first: the question, the plan, and how many objects each step found.
+  Read a follow-up ("those customers", "and last month?") against them and write a full plan again: code keeps
   nothing between turns.
 - When the question cannot be written, set "steps" to [], say why in reasoning and set "missing": "ontology" when the objects, relations or
   properties are not listed, "query_language" when they are but the grammar cannot say it.
@@ -118,8 +123,8 @@ def clean_conversation(conversation) -> str | None:
 # --- the follow-up --------------------------------------------------------------------------------------------------------------------------------------
 
 def earlier(conn, user: dict | None, conversation: str | None) -> list[dict]:
-    """The last FOLLOW_UP_TURNS turns this person kept in this conversation, oldest first: the question, the plan as written, each step's status and count,
-    and the answer's numbers. Never a row: a list kept no rows, and nothing else of a step is read here."""
+    """The last FOLLOW_UP_TURNS turns this person kept in this conversation, oldest first: the question, the plan as written, each step's status and count.
+    Never a row (a list kept no rows) and never a number the answer showed (a sum or a group's value may be of a column marked not to be sent)."""
     if not conversation:
         return []
     where, args = wq._mine(user)
@@ -131,8 +136,7 @@ def earlier(conn, user: dict | None, conversation: str | None) -> list[dict]:
         trace = record.get('trace') or []
         out.append({'asked': question, 'status': record.get('status'),
                     'plan': [{'step': s['step'], 'query': s.get('written')} for s in trace],
-                    'results': [{'step': s['step'], 'status': s.get('status'), **({'count': s['count']} if isinstance(s.get('count'), int) else {})} for s in trace],
-                    'numbers': [n['value'] for n in record.get('numbers') or [] if n.get('step') == len(trace)]})
+                    'results': [{'step': s['step'], 'status': s.get('status'), **({'count': s['count']} if isinstance(s.get('count'), int) else {})} for s in trace]})
     return out
 
 
@@ -199,8 +203,83 @@ def _plan(conn, user, sc: dict, reply, known_views: set) -> tuple[list[dict], st
             if _object_type(out[k - 1]['query'], catalog) != w['type']:
                 return [], tr(f'第 {k} 步给出的是{catalog["types"][_object_type(out[k - 1]["query"], catalog)]["name"]}，第 {n} 步拿它当{catalog["types"][w["type"]]["name"]}用',
                               f'Step {k} gives {catalog["types"][_object_type(out[k - 1]["query"], catalog)]["name"]}, but step {n} uses it as {catalog["types"][w["type"]]["name"]}')
+        twice = _held_twice(sc, query)
+        if twice:
+            return [], tr(f'第 {n} 步做不到：{twice}', f'Step {n} cannot be run: {twice}')
         out.append({'n': n, 'purpose': str(s.get('purpose') or ''), 'written': text, 'views': [v for v in dict.fromkeys(views) if v in known_views], 'query': query})
     return out, None
+
+
+# --- holding a node to an earlier step's objects --------------------------------------------------------------------------------------------------------
+
+def _walked(query: dict) -> set[tuple]:
+    """The nodes the engine walks, each as the relation keys from the start to it: the start, and every node of the counted walk and of each grouping's."""
+    out = {()}
+    for via in [query.get('via') or [], *((d.get('via') or []) for d in query.get('group_by') or [] if isinstance(d, dict))]:
+        out |= {tuple(via[:i]) for i in range(1, len(via) + 1)}
+    return out
+
+
+def _tree(within: list[dict]) -> set[tuple]:
+    """The nodes on the way from the start to each list condition's node, the start included."""
+    return {tuple(w['via'][:i]) for w in within for i in range(len(w['via']) + 1)}
+
+
+def _held_twice(sc: dict, query: dict) -> str | None:
+    """Why a node a list condition holds cannot be held alone, or None. The engine walks objects by type, so a node is held by keeping its type to the objects
+    allowed there; a type the walk meets at another node too would be held there as well, which the query does not say."""
+    within = query.get('within') or []
+    if not within:
+        return None
+    walked = _walked(query)
+    held = walked & _tree(within)
+    type_at = lambda node: _types_on(sc, query['start'], list(node))[-1]
+    for node in sorted(held, key=len):
+        others = [o for o in walked | held if o != node and type_at(o) == type_at(node)]
+        if others:
+            name = sc['types'][type_at(node)]['content']['name']
+            return tr(f'「{name}」在这条查询里出现在不止一个节点上，按前一步的结果只限定其中一个，代码做不到；请换一种写法（比如把这一步拆成两步）',
+                      f'"{name}" stands at more than one node of this query, and code cannot hold only one of them to an earlier step\'s objects; write it another way '
+                      f'(for example, split this step in two)')
+    return None
+
+
+def _hop(graph: dict, key: str) -> dict:
+    out = {}
+    for a, b, _ in graph['edges'].get(key, ()):
+        out.setdefault(a, set()).add(b)
+        out.setdefault(b, set()).add(a)
+    return out
+
+
+def held_graph(graph: dict, query: dict, within: list[dict]) -> dict:
+    """The graph a step with list conditions is worked out on: `within` is [{'via': relation keys from the start to the node, 'types': the types along it,
+    the start's first, 'objects': the earlier step's objects}]. Each node on the way to a held node keeps only the objects that reach, along the rest of the
+    way, an allowed object of every held node beyond it (worked from the far end back); then each such node the engine walks (the start, and the nodes of
+    the counted walk and of the groupings) has its type kept to those objects, so the walk and the groups pass only through them. The same as a SQL join
+    with `x.id IN (...)` on each held node. _held_twice has refused a type the walk meets at two nodes."""
+    nodes = _tree(within)
+    type_at = {tuple(w['via'][:i]): w['types'][i] for w in within for i in range(len(w['via']) + 1)}
+    allowed = {}
+    for node in sorted(nodes, key=len, reverse=True):
+        keep = {i for i in graph['sources_of'] if i[0] == type_at[node]}
+        for w in within:
+            if tuple(w['via']) == node:
+                keep &= set(w['objects'])
+        for child in (c for c in nodes if len(c) == len(node) + 1 and c[:len(node)] == node):
+            hop = _hop(graph, child[-1])
+            keep = {i for i in keep if hop.get(i, set()) & allowed[child]}
+        allowed[node] = keep
+    held = {}
+    for node in _walked(query) & nodes:
+        held[type_at[node]] = allowed[node] if type_at[node] not in held else held[type_at[node]] & allowed[node]
+    ok = lambda inst: inst[0] not in held or inst in held[inst[0]]
+    return {**graph, 'sources_of': {i: v for i, v in graph['sources_of'].items() if ok(i)},
+            'records_of': {i: v for i, v in graph['records_of'].items() if ok(i)},
+            'edges': {k: {e for e in es if ok(e[0]) and ok(e[1])} for k, es in graph['edges'].items()},
+            'adjacent': {i: {n for n in ns if ok(n)} for i, ns in graph['adjacent'].items() if ok(i)},
+            'per_record': {r: {t: [i for i in insts if ok(i)] for t, insts in by.items()} for r, by in graph['per_record'].items()},
+            'part_of': {(a, b) for a, b in graph['part_of'] if ok(a) and ok(b)}}
 
 
 def _refused(steps: list, reason: str, refusal: dict, failed: int | None = None) -> dict:
@@ -226,10 +305,10 @@ def anchors(sc: dict, parts: dict, query: dict) -> list[dict]:
     looked up by its codes. A range bound and a derived property are not looked up."""
     t = sc['types'][query['start']]
     source = parts['alias'][t['dataset']['name']]
-    records = parts['bundle']['sources'][source]['records']
-    meanings = parts['bundle']['meanings_by_type'].get(query['start'], {})
+    bundle = wq._query_bundle(parts, query)   # the meanings the engine reads this query with
+    records = bundle['sources'][source]['records']
     columns = {p['column'] for p in t['content']['properties']} | set(t['content']['key'])
-    key_value = key_matcher(parts['bundle'])
+    normalizer = condition_normalizer(_ontology_types(normalize_proposal(parts['ontology'])), bundle)
     out = []
     for w in query.get('where') or []:
         if not isinstance(w, dict) or not ('equals' in w or 'not_equals' in w):
@@ -239,13 +318,13 @@ def anchors(sc: dict, parts: dict, query: dict) -> list[dict]:
             continue
         given = w['equals'] if 'equals' in w else w['not_equals']
         field = f'{source}.{column}'
-        code = meanings.get(field)
-        normalize = key_value if column in t['content']['key'] else code_spelling if code else normalize_value
+        code = (bundle.get('meanings_by_type', {}).get(query['start'], bundle.get('meanings') or {})).get(field)
+        normalize = normalizer(query['start'], field)   # the engine's own (ontology_questions._matcher): a key, a confirmed code, any other value
         stored = sorted({str(r[column]) for r in records if r.get(column) not in (None, '')})
         normed = {normalize(v) for v in stored}
         for value in (given if isinstance(given, list) else [given]):
             value = str(value)
-            codes = [str(c) for c in codes_for_label({field: code} if code else {}, field, value)]
+            codes = [str(c) for c in codes_for_label(bundle.get('meanings'), field, value)]
             folded = value.casefold().strip()
             if any(normalize(c) in normed for c in codes):
                 mark = 'exact'
@@ -263,32 +342,11 @@ def anchors(sc: dict, parts: dict, query: dict) -> list[dict]:
 
 # --- running the steps ----------------------------------------------------------------------------------------------------------------------------------
 
-def _neighbours(graph: dict, key: str) -> dict:
-    out = {}
-    for a, b, _ in graph['edges'].get(key, ()):
-        out.setdefault(a, set()).add(b)
-        out.setdefault(b, set()).add(a)
-    return out
-
-
 def _walk(graph: dict, nodes: set, via: list) -> set:
     for key in via:
-        hop = _neighbours(graph, key)
+        hop = _hop(graph, key)
         nodes = {n for f in nodes for n in hop.get(f, ())}
     return nodes
-
-
-def _kept_rows(sc: dict, parts: dict, graph: dict, query: dict, found: dict) -> dict:
-    """{table: positions from 1}: the rows of the start type's table whose object reaches, along each list condition's path, one of the objects the step it
-    names found (all of them, when there are several)."""
-    start = query['start']
-    source = parts['alias'][sc['types'][start]['dataset']['name']]
-    allowed = None
-    for w in query['within']:
-        reached = _walk(graph, set(found[w['step']]), list(reversed(w['via'])))   # back from the objects found to the start objects that reach them
-        reached = {i for i in reached if i[0] == start}
-        allowed = reached if allowed is None else allowed & reached
-    return {source: {index + 1 for inst in allowed or () for src, index in graph['records_of'].get(inst, []) if src == source}}
 
 
 def _stuck(sc: dict, query: dict) -> list[tuple[str, str]]:
@@ -315,7 +373,30 @@ def _numbers(n: int, text: str | None, result: dict) -> list[dict]:
     return [{**x, 'step': n, 'query_text': text} for x in out]
 
 
-def _run(conn, user, sc: dict, parts: dict, engine, graph: dict, relations, step: dict, asked: str, found: dict) -> tuple[dict, dict | None]:
+def _used(parts: dict, step: dict, run: dict) -> list[dict]:
+    """The definitions a step says it uses: the meanings its conditions read, and the views the model named for it."""
+    return [*wq._query_used(parts, run), *({'id': v, 'direction': 'include', 'basis': tr('模型说这一步要这个视图', 'The model said this step needs this view')} for v in step['views'])]
+
+
+def _unapplied(engine, parts: dict, plan: list[dict], question: str) -> list[dict]:
+    """The meanings and views the question names that no step of the plan applies: each step gets the check a single query gets (definition_check, against
+    the question), and what one step leaves out counts as applied when another step applies it (uses it, and is not refused for it)."""
+    unmet, applied = {}, set()
+    for step in plan:
+        run = {k: v for k, v in step['query'].items() if k != 'within'}
+        if run.get('lookup'):   # one object by its key applies no meaning
+            continue
+        used = _used(parts, step, run)
+        missed = engine.check(run, question, used)['unmet']
+        refused = {(u['definition'], u['kind']) for u in missed}
+        for u in missed:
+            unmet.setdefault((u['definition'], u['kind']), u)
+        said = {(u['id'].partition('=')[2], 'meaning') for u in used if '=' in u['id']} | {(v, 'view') for v in step['views']}
+        applied |= said - refused
+    return [u for key, u in unmet.items() if key not in applied]
+
+
+def _run(conn, user, sc: dict, parts: dict, engine, relations, step: dict, asked: str, found: dict) -> tuple[dict, dict | None]:
     """(the step's answer as _finish gives it, plus 'within' definitions; the objects it gives a later step, or None)."""
     query = step['query']
     stuck = _stuck(sc, query)
@@ -324,9 +405,9 @@ def _run(conn, user, sc: dict, parts: dict, engine, graph: dict, relations, step
         return {'status': 'refused', 'reason': tr(f'没有计算：{reason}', f'Not calculated: {reason}'), 'refusal': {'kind': 'unwalkable', 'definitions': [d for d in wq._unwalkable(sc) if d['id'] in {wq.relation_id(k) for k, _ in stuck}]},
                 'definitions': [], 'types': [], 'datasets': {}}, None
     run = {k: v for k, v in query.items() if k != 'within'}
-    used = [*wq._query_used(parts, run), *({'id': v, 'direction': 'include', 'basis': tr('模型说这一步要这个视图', 'The model said this step needs this view')} for v in step['views'])]
+    used = _used(parts, step, run)
     capture = {}
-    within = _kept_rows(sc, parts, graph, query, found) if query.get('within') else None
+    within = [{'via': w['via'], 'types': _types_on(sc, query['start'], w['via']), 'objects': set(found[w['step']])} for w in query.get('within') or []] or None
     item = {**engine(run, asked, used, page=1, within=within, capture=capture), 'query': run, 'definitions_used': used}
     result = wq._finish(conn, user, sc, parts, item, engine.applied)
     if query.get('within'):   # the types and relations a list condition walked are definitions the step stood on too
@@ -383,10 +464,8 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     said = {'writes': 'steps', **({'conversation': conversation} if conversation else {})}
     calls, reply, plan, problem, model = 0, None, [], None, None
     try:
-        while calls < 2:   # the plan, and one repair when it cannot be read
+        while calls < 2:   # the plan, and one repair when it cannot be read: within the three calls a user action may make (docs/AGENTS.md)
             calls += 1
-            if calls > CALL_CAP:
-                break
             judgement = ask_model(gateway, 'question_writer', STEPS_PROMPT_VERSION, system,
                                   request if calls == 1 else {**request, 'problem': problem, **({'previous_reply': reply} if reply is not None else {})})
             if judgement.failure == 'request':
@@ -414,8 +493,14 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     query_catalog = wq.query_catalog(sc)
     relations = wq._checked_relations(conn, sc, parts)
     engine = wq._engine(sc, parts, relations, conn)
-    graph = build_graph(parts['ontology'], parts['bundle'])
-    asked = question if len(plan) == 1 else ''   # one step is checked against the question as one query is; a step of several, against its own text
+    asked = question if len(plan) == 1 else ''   # one step is checked against the question as one query is; several, together, by _unapplied below
+    missing = _unapplied(engine, parts, plan, question) if len(plan) > 1 else []
+    if missing:
+        refused = unmet_refusal(missing)
+        reason = tr('没有回答：计划里没有哪一步用到问题里说的定义，哪一步都没有执行。', 'Not answered: no step of the plan applies a definition the question names, so no step was run. ') + refused['reason']
+        result = _refused([{'purpose': s['purpose'], 'query': s['written']} for s in plan], reason, {'kind': 'definition_unmet', 'unmet': missing})
+        return {**result, **said, 'definitions': [], 'types': [], 'datasets': {}, 'numbers': [],
+                'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': reason, 'failed': True}]}
     trace, found, last = [], {}, None
     stop = None
     for step in plan:
@@ -430,7 +515,7 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
             trace.append({**_traced(step, {'status': 'stopped', 'reason': reason}, int((time.monotonic() - started) * 1000), query_catalog, final), 'anchors': marks, 'quotes_model': True})
             stop = {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'not_in_data', 'step': step['n'], 'anchors': absent}, 'quotes_model': True}   # the reason quotes the value the model wrote
             break
-        result, objects = _run(conn, user, sc, parts, engine, graph, relations, step, asked, found)
+        result, objects = _run(conn, user, sc, parts, engine, relations, step, asked, found)
         ms = int((time.monotonic() - started) * 1000)
         entry = {**_traced(step, result, ms, query_catalog, final), **({'anchors': marks} if marks else {})}
         if result['status'] not in ('answered', 'no_data'):

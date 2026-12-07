@@ -308,7 +308,7 @@ class AskInStepsTests(StepsCase):
         kept = {'reasoning': '电机客户的已取消订单', 'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS},
                                                       {'purpose': '订单', 'query': "SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE o.状态码 = '已取消' AND c IN (STEP 2)"}]}
         single = {'reasoning': '订单', 'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]}
-        model = PlanModel(dropped, dropped, single, single, kept)
+        model = PlanModel(dropped, single, kept)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             status, body = self.ask(team['ann'], question)
@@ -317,11 +317,12 @@ class AskInStepsTests(StepsCase):
             self.assertIn('问题里提到「已取消」', body['reason'])
             self.assertEqual({s['status'] for s in body['trace']}, {'not_run'})
             status, one = self.ask(team['ann'], '有多少已取消的订单？')
+            self.assertEqual((one['status'], len(one['trace'])), ('refused', 1), one)
             said = one['reason'].partition('没有按你确认过的定义回答')[2]
             self.assertTrue(said and said in body['reason'], (one['reason'], body['reason']))   # the same words as a single query's refusal
             status, body = self.ask(team['ann'], question)
             truth = planted_sql().execute(f'''SELECT count(*) FROM "订单" WHERE "状态码" = '2' AND "客户编号" IN ({MOTOR_CUSTOMERS_SQL})''').fetchone()[0]
-            self.assertEqual((body['status'], body['answer']['total']), ('answered', truth), body)
+            self.assertEqual((body['status'], (body.get('answer') or {}).get('total')), ('answered', truth), body)
 
 
 class BoundNodeTests(StepsCase):
