@@ -979,6 +979,7 @@ def _label(conn, element_id: str) -> str:
             else tr(f'“{content["name"]}”视图', f'the view "{content["name"]}"') if element_id.startswith(VIEW_PREFIX) else tr(f'“{content["name"]}”行为', f'the action "{content["name"]}"') if element_id.startswith(ACTION_PREFIX)
             else tr(f'“{content["name"]}”管道', f'the pipeline "{content["name"]}"') if element_id.startswith(PIPELINE_PREFIX) else tr(f'“{content["name"]}”派生属性', f'the derived property "{content["name"]}"') if element_id.startswith(DERIVED_PREFIX)
             else tr(f'文档《{content["name"]}》', f'the document "{content["name"]}"') if element_id.startswith('document:')   # what a type's cited rules read (cited_rules)
+            else tr(f'规则条目 {content.get("clause") or element_id}', f'the rule item {content.get("clause") or element_id}') if element_id.startswith('reqrule:')   # rule_items
             else tr(f'“{content["column"]}”的含义', f'the meanings of "{content["column"]}"'))
 
 
@@ -1068,7 +1069,7 @@ def _flag(conn, element_id: str, reason: str, caused_by: str | None, moved: list
     if pending is not None:
         pending.append(element_id)
     for (reader,) in conn.execute('SELECT element_id FROM element_dep WHERE depends_on = ?', (element_id,)).fetchall():
-        _flag(conn, reader, tr(f'它用的{_label(conn, element_id)}需要再看（原因见{"那一组含义" if element_id.startswith(ENUM_PREFIX) else "那条管道" if element_id.startswith(PIPELINE_PREFIX) else "那个对象类型"}）', f'It uses {_label(conn, element_id)}, which needs review (see the reason on {"that set of meanings" if element_id.startswith(ENUM_PREFIX) else "that pipeline" if element_id.startswith(PIPELINE_PREFIX) else "that object type"})'),
+        _flag(conn, reader, tr(f'它用的{_label(conn, element_id)}需要再看（原因见{"那一组含义" if element_id.startswith(ENUM_PREFIX) else "那条管道" if element_id.startswith(PIPELINE_PREFIX) else "那条规则条目" if element_id.startswith("reqrule:") else "那个对象类型"}）', f'It uses {_label(conn, element_id)}, which needs review (see the reason on {"that set of meanings" if element_id.startswith(ENUM_PREFIX) else "that pipeline" if element_id.startswith(PIPELINE_PREFIX) else "that rule item" if element_id.startswith("reqrule:") else "that object type"})'),
               caused_by, moved, cause, 'parent' if via == 'self' else 'ancestor', False)
     if top and pending is None:
         tell_safely(conn, moved[start:])
@@ -1287,6 +1288,8 @@ def _types_read(row: dict) -> list[str]:
     content = _content(row) if row['content_json'] else {}
     if row['element_id'].startswith(DERIVED_PREFIX):
         return [type_id(t) for t in content['types']]
+    if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map
+        return [type_id(content['vocabulary']), *([type_id(content['states']['type'])] if content.get('states') else [])]
     return ([type_id(content[e]) for e in ('from', 'to')] if row['element_id'].startswith(RELATION_PREFIX) else [type_id(content['type'])] if row['element_id'].startswith((ENUM_PREFIX, VIEW_PREFIX, ACTION_PREFIX))
             else [row['element_id']])
 
