@@ -402,6 +402,30 @@ class BoundNodeTests(StepsCase):
             self.assertEqual(len(model.requests), 2)   # a plan code cannot run exactly is sent back once for repair
 
 
+    def test_a_list_cut_by_limit_that_a_later_step_uses_is_refused_not_answered(self):
+        """LIMIT on a list sets its page, not its objects: a later step would read every one. A step whose list is used later is never cut."""
+        cut = {'reasoning': '先找一种电机，再数买过的客户', 'steps': [{'purpose': '电机', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' LIMIT 1"},
+                                                          {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(cut)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'], '买过第一种电机的客户有多少？')
+            self.assertEqual(status, 200, body)
+            self.assertNotEqual(body['status'], 'answered', body)
+            self.assertNotIn('answer', body)
+            self.assertIn('第 1 步', body['reason'])
+            self.assertIn('不能截断', body['reason'])
+            self.assertEqual(len(model.requests), 2)   # sent back once with the reason, as any plan code cannot run
+            self.assertIn('不能截断', model.requests[1]['problem'])
+            self.assertIn('LIMIT', model.prompts[0])
+        # the same list at the end of a plan, used by no later step, is a page of objects as before
+        model = PlanModel({'reasoning': '列出', 'steps': [{'purpose': '电机', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' LIMIT 1"}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.ask(team['ann'], '列出一种电机')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+
+
 class ManyToManyStepTests(StepsCase):
     def test_a_list_condition_across_a_many_to_many_relation_equals_the_sql_count(self):
         plan = {'reasoning': '先找标签，再数带这些标签的文章',
