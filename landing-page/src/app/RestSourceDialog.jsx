@@ -27,6 +27,7 @@ function RestFields({ f, setF, editing, savedSecret }) {
         </Select>
       </div>
       {f.auth === "header" && text("header_name", t("sources.rest.form.headerName"), null, { placeholder: "X-Api-Key" })}
+      {f.auth === "query" && text("query_param", t("sources.rest.form.queryParam"), t("sources.rest.form.queryParamHint"), { placeholder: "api_key" })}
       {f.auth !== "none" && (
         <label className="field">
           <span className="caption">{editing && savedSecret ? t("sources.rest.form.secretEdit") : t("sources.rest.form.secret")}</span>
@@ -72,6 +73,7 @@ function RestFields({ f, setF, editing, savedSecret }) {
         {text("timeout_seconds", t("sources.rest.form.timeout"), null, { inputMode: "numeric" })}
         {text("deadline_seconds", t("sources.rest.form.deadline"), null, { inputMode: "numeric" })}
         {text("max_bytes", t("sources.rest.form.maxBytes"), null, { inputMode: "numeric" })}
+        {text("max_total_bytes", t("sources.rest.form.maxTotalBytes"), null, { inputMode: "numeric" })}
       </div>
       <p className="hint">{t("sources.rest.form.allowNote")}</p>
       <p className="hint">{t("sources.rest.form.secretNote")}</p>

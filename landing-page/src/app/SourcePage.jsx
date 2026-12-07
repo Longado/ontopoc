@@ -174,7 +174,7 @@ export function SourcePage({ route }) {
           <p className="facts">
             <span>{source.kind_label}</span>
             {admin && rest && <span>{source.url}</span>}
-            {admin && rest && <span>{t(`sources.rest.auth.${source.auth}`)}{source.auth === "header" ? ` (${source.header_name})` : ""}</span>}
+            {admin && rest && <span>{t(`sources.rest.auth.${source.auth}`)}{source.auth === "header" ? ` (${source.header_name})` : source.auth === "query" ? ` (${source.query_param})` : ""}</span>}
             {admin && rest && <span>{t("sources.rest.page.limits", { pages: source.max_pages, timeout: source.timeout_seconds, deadline: source.deadline_seconds })}</span>}
             {admin && !rest && <span>{source.host}:{source.port}/{source.database}{t("sources.page.account", { username: source.username })}</span>}
             {source.status_at && <span>{t("sources.page.lastTest", { time: timeText(source.status_at) })}</span>}

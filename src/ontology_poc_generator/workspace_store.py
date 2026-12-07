@@ -259,10 +259,15 @@ def _allow_rest_sources(conn) -> None:
         conn.execute('BEGIN IMMEDIATE')
         try:
             if "'rest'" not in conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]:   # another opener may have done it
+                # the id counter: dropping the table drops its sqlite_sequence row, and the copy would start again from the highest id still there; an id once
+                # given out (to a source since deleted) is never given out again
+                counter = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'data_source'), 0), COALESCE((SELECT MAX(id) FROM data_source), 0))").fetchone()[0]
                 conn.execute(re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?data_source"?', 'CREATE TABLE data_source_rebuilt', rebuilt, count=1))
                 conn.execute(f'INSERT INTO data_source_rebuilt({columns}) SELECT {columns} FROM data_source')
                 conn.execute('DROP TABLE data_source')
                 conn.execute('ALTER TABLE data_source_rebuilt RENAME TO data_source')
+                conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('data_source', 'data_source_rebuilt')")
+                conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('data_source', ?)", (counter,))
             conn.execute('COMMIT')
         except BaseException:
             conn.execute('ROLLBACK')

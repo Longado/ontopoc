@@ -302,12 +302,12 @@ class TotalSizeTests(RestCase):
     def test_the_total_size_cap_is_50_mb_by_default_and_is_reported_or_stops_the_pull_as_configured(self):
         from ontology_poc_generator import source_rest
         self.assertEqual(source_rest.clean_config({'url': 'https://api.example.com/x'})['max_total_bytes'], 50 * 1024 * 1024)
-        page = lambda n: len(json.dumps({'data': {'items': self.api.orders[(n - 1) * 4:n * 4]}, 'meta': {'page': n}}, ensure_ascii=False).encode())
-        cap = page(1) + page(2) // 2   # page 2 would cross it
+        page = lambda n: len(json.dumps({'data': {'items': self.api.orders[(n - 1) * 8:n * 8]}, 'meta': {'page': n}}, ensure_ascii=False).encode())
+        cap = page(1) + page(2) // 2   # page 2 would cross it (and the cap stays above the lowest allowed, 1024)
         with self.service() as (base, out):
-            admin = self.rest_team(base, max_total_bytes=cap, on_cap='report')['admin']
+            admin = self.rest_team(base, max_total_bytes=cap, on_cap='report', paging={'mode': 'page', 'size_param': 'per_page', 'size': 8})['admin']
             run = self.pull_rest(admin)
-            self.assertEqual((run['status'], run['rows']), ('success', 4), run)
+            self.assertEqual((run['status'], run['rows']), ('success', 8), run)
             self.assertEqual((run['detail']['fetch']['size_cap_reached'], run['detail']['fetch']['pages']), (True, 1))
             before = self.held(out)
             self.assertEqual(self.ask(admin, 'post', '/api/workspace/sources/update', {'name': '订单接口', 'on_cap': 'error'})[0], 200)

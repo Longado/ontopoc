@@ -101,17 +101,23 @@ test("a REST source form says what is missing, keeps a saved token only while th
   assert.equal(restProblem({ ...form, secret: "", url: "https://api.example.com/v2/orders" }, true, saved), "");   // same host: the saved token stays
   assert.equal(restProblem({ ...form, secret: "", url: "https://other.example.com/v1/orders" }, true, saved), "改了主机或认证方式，要重新填令牌：保存的令牌不会自己送到新的地方去");
   assert.deepEqual(restBody(form), { name: "订单接口", kind: "rest", url: "https://api.example.com/v1/orders", auth: "bearer", secret: "tok-12345678", records_path: "data.items",
-    paging: { mode: "page", page_param: "page", start: 1, size_param: "per_page", size: 50 }, on_cap: "error", timeout_seconds: 20, deadline_seconds: 120, max_bytes: 10485760, max_pages: 100 });
+    paging: { mode: "page", page_param: "page", start: 1, size_param: "per_page", size: 50 }, on_cap: "error", timeout_seconds: 20, deadline_seconds: 120, max_bytes: 10485760, max_pages: 100,
+    max_total_bytes: 52428800 });
+  assert.equal(restProblem({ ...form, url: "https://api.example.com/v1/orders?Access_Token=x&page=1" }, false), "地址里有像密钥的参数（Access_Token）：把它从地址里拿掉，认证选“查询参数里的密钥”，密钥会加密保存");
+  assert.equal(restProblem({ ...form, url: "https://api.example.com/v1/orders?sort=id" }, false), "");
+  assert.deepEqual(restBody({ ...form, auth: "query", query_param: "api_key" }).query_param, "api_key");
+  assert.equal(restProblem({ ...form, secret: "", auth: "query", query_param: "k2" }, true, saved), "改了主机或认证方式，要重新填令牌：保存的令牌不会自己送到新的地方去");
   assert.equal("secret" in restBody({ ...form, secret: "" }), false);
   assert.deepEqual(restBody({ ...form, mode: "offset", limit: "25" }).paging, { mode: "offset", offset_param: "offset", limit_param: "limit", limit: 25 });
 });
 
 test("a REST pull says how many pages it read, when the cap stopped it, which fields are lists and how many echoed tokens were replaced", () => {
-  const run = { status: "success", rows: 8, version: 2, changed: true, detail: { flagged_count: 0, fetch: { pages: 2, max_pages: 2, page_cap_reached: true, arrays: { 标签: 8 }, redacted: 3 } } };
+  const run = { status: "success", rows: 8, version: 2, changed: true, detail: { flagged_count: 0, fetch: { pages: 2, max_pages: 2, page_cap_reached: true, size_cap_reached: true, max_total_bytes: 2048, arrays: { 标签: 8 }, redacted: 3 } } };
   const text = runSummary(run);
   assert.match(text, /读了 2 页/);
   assert.match(text, /到了最多页数（2 页）就停了/);
   assert.match(text, /标签 \(8\)/);
+  assert.match(text, /到了大小上限（所有页共 2,048 字节）就停了/);
   assert.match(text, /3 个值里，已换成 \*\*\*/);
   assert.equal(runSummary({ status: "failed", error: "第 3 页：服务器回答的不是成功状态（HTTP 500）（http_status）" }), "第 3 页：服务器回答的不是成功状态（HTTP 500）（http_status）");
 });

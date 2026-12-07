@@ -73,8 +73,25 @@ def schedules_get(conn, parts: list[str], user: dict | None) -> Reply:
     return not_found()
 
 
+def _token_source_schedule(conn, route: str, payload: dict, user: dict | None) -> bool:
+    """Whether a token asks to make, change or switch on a schedule that pulls a source: a schedule is a pull later, and a token may not pull (access.SOURCE_POSTS).
+    Deleting one stays open: it takes a pull away."""
+    if user is None or user.get('token_id') is None or route not in ('', '/update'):
+        return False
+    if payload.get('kind') == 'source':
+        return True
+    if route == '/update':
+        found = conn.execute('SELECT kind FROM schedule WHERE id = ?', (payload.get('id') if isinstance(payload.get('id'), int) else -1,)).fetchone()
+        return found is not None and found[0] == 'source'
+    return False
+
+
 def schedules_post(conn, route: str, payload: dict, who: str | None, user: dict | None) -> Reply:
-    """POST /api/workspace/schedules (create), /update (change it, or switch it on or off), /delete. Another person's schedule is theirs or an admin's to change (403)."""
+    """POST /api/workspace/schedules (create), /update (change it, or switch it on or off), /delete. Another person's schedule is theirs or an admin's to change (403).
+    A token may not make or change a source's schedule (403, needs_person), as it may not pull."""
+    if _token_source_schedule(conn, route, payload, user):
+        from ontology_poc_generator.auth_http import person_only   # the gate's sentence for the source routes
+        return 403, {'error': person_only('/api/workspace/sources'), 'needs_person': True}
     try:
         if route == '':
             return 200, create_schedule(conn, payload, who, user)

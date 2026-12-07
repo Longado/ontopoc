@@ -1,12 +1,13 @@
 """The outbound side of a REST API source: which hosts may be asked (the operator's allow list), one JSON endpoint read page by page, and its records flattened
 into rows of text. Nothing here knows about datasets or the workspace file; workspace_sources turns the rows into a dataset version like a database pull.
 
-The allow list is ONTOPOC_REST_HOSTS on the host (comma separated: host names, IP addresses, CIDR networks), read at every request. A host must be named on it;
+The allow list is ONTOPOC_REST_HOSTS on the host (comma separated: host names, IP addresses, CIDR networks, each with an optional :port; an entry without one
+allows ports 80 and 443 only), read at every request. A host must be named on it with the port;
 every address it resolves to is checked, and a private, loopback or link-local address must be named on it as well (an address or a network), so 127.0.0.1 is
 allowed only when the list says 127.0.0.1. The cloud metadata addresses are refused whatever the list says. The checked address is the one dialled. Each redirect
 and each next-page link is checked the same way; the credential goes only to the origin that was configured.
 
-The credential (a bearer token or a header key) is never put in a message: every failure is one of the reason codes below, said in our own words with the page
+The credential (a bearer token, a header key or a query parameter) is never put in a message: every failure is one of the reason codes below, said in our own words with the page
 number, never the server's text. A server that writes the credential back into what it answers gets it replaced by *** in every cell and field name, plain or
 base64, and the count is reported.
 """
@@ -21,14 +22,15 @@ import os
 import re
 import socket
 import ssl
+import threading
 import time
-from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urljoin, urlsplit, urlunsplit
 
 from ontology_poc_generator.source_connect import MAX_PULL_BYTES, Connection, SourceError, _check_address, _embedded, text_of
 
 ALLOW_ENV = 'ONTOPOC_REST_HOSTS'
 TABLE = 'records'   # a REST source has one table: the records of its endpoint
-AUTH_MODES = ('none', 'bearer', 'header')
+AUTH_MODES = ('none', 'bearer', 'header', 'query')
 PAGING_MODES = ('none', 'page', 'offset', 'next')
 CAP_MODES = ('error', 'report')
 LIMITS = {   # field -> (default, lowest, highest)
@@ -36,7 +38,9 @@ LIMITS = {   # field -> (default, lowest, highest)
     'deadline_seconds': (120, 1, 600),
     'max_bytes': (10 * 1024 * 1024, 1024, 50 * 1024 * 1024),
     'max_pages': (100, 1, 1000),
+    'max_total_bytes': (50 * 1024 * 1024, 1024, MAX_PULL_BYTES),   # every page of one pull together: past it, the size cap is reached (stop or report, like the page cap)
 }
+_KEY_WORDS = {'key', 'token', 'secret', 'password', 'passwd', 'pwd', 'sig', 'signature', 'apikey', 'api_key', 'access_token', 'auth', 'credential', 'credentials'}
 MAX_REDIRECTS = 5
 MAX_FIELDS = 500
 SECRET_MIN = 8
@@ -56,7 +60,7 @@ _REASONS = {   # code -> (Chinese, English): what happened, never what the serve
     'deadline': ('整次拉取超过了总时限', 'The whole pull ran past its total time limit'),
     'http_status': ('服务器回答的不是成功状态', 'The server did not answer with a success status'),
     'too_large': ('回答超过了大小上限', 'The answer is over the size limit'),
-    'total_too_large': (f'所有页加起来超过约 {MAX_PULL_BYTES // 1024 // 1024} MB', f'All pages together are over about {MAX_PULL_BYTES // 1024 // 1024} MB'),
+    'size_cap': ('所有页加起来到了大小上限，后面还有', 'All pages together reached the size cap and there is more'),
     'not_json': ('回答不是 JSON', 'The answer is not JSON'),
     'no_records': ('在记录路径上找不到记录数组', 'No records array at the records path'),
     'not_objects': ('记录数组里有不是 JSON 对象的项', 'The records array holds items that are not JSON objects'),
@@ -71,6 +75,10 @@ _REASONS = {   # code -> (Chinese, English): what happened, never what the serve
     'page_cap': ('到了最多页数，后面还有页', 'The page cap was reached and there are more pages'),
     'bad_response': ('回答的格式读不了', 'The answer could not be read as HTTP'),
 }
+
+
+class _SizeCap(Exception):
+    """The next answer would take the pull past its total size cap (max_total_bytes): pages() decides whether that stops the pull or ends it there."""
 
 
 class RestError(SourceError):
@@ -91,32 +99,51 @@ class RestError(SourceError):
 
 # --- the allow list -------------------------------------------------------------------------------------------------------------------------------
 
-def allow_list() -> tuple[set, list]:
-    """(the host names and addresses named, the networks named), from ONTOPOC_REST_HOSTS now."""
-    names, networks = set(), []
+def _entry(item: str) -> tuple[str, int | None] | None:
+    """One entry of the list as (host, address or network; its port or None). None for an entry that cannot be read (it allows nothing)."""
+    found = re.fullmatch(r'\[([0-9a-f:.]+)\](?::(\d{1,5}))?', item)   # [::1] or [::1]:8443
+    if found:
+        return found.group(1), int(found.group(2)) if found.group(2) else None
+    if '/' in item:
+        found = re.fullmatch(r'(.+/\d{1,3}):(\d{1,5})', item)
+        return (found.group(1), int(found.group(2))) if found else (item, None)
+    if item.count(':') == 1:
+        host, port = item.split(':')
+        return (host.rstrip('.'), int(port)) if port.isdigit() and host else None
+    return item.rstrip('.'), None
+
+
+def allow_list() -> tuple[dict, list]:
+    """({host name or address: the ports named, None for 80 and 443}, [(network, port or None)]), from ONTOPOC_REST_HOSTS now."""
+    names, networks = {}, []
     for item in os.environ.get(ALLOW_ENV, '').replace(';', ',').split(','):
-        item = item.strip().lower().rstrip('.').strip('[]')
-        if not item:
+        entry = _entry(item.strip().lower())
+        if not entry or not entry[0]:
             continue
-        if '/' in item:
+        text, port = entry
+        if '/' in text:
             try:
-                networks.append(ipaddress.ip_network(item, strict=False))
+                networks.append((ipaddress.ip_network(text, strict=False), port))
             except ValueError:
                 pass
             continue
-        names.add(item)
+        names.setdefault(text, set()).add(port)
     return names, networks
 
 
-def _named(address, names: set, networks: list) -> bool:
-    return str(address) in names or any(address.version == n.version and address in n for n in networks)
+def _port_ok(listed: int | None, port: int) -> bool:
+    return port in (80, 443) if listed is None else port == listed
 
 
-def _host_listed(host: str, names: set, networks: list) -> bool:
-    if host in names:
+def _named(address, port: int, names: dict, networks: list) -> bool:
+    return any(_port_ok(p, port) for p in names.get(str(address), ())) or any(address.version == n.version and address in n and _port_ok(p, port) for n, p in networks)
+
+
+def _host_listed(host: str, port: int, names: dict, networks: list) -> bool:
+    if any(_port_ok(p, port) for p in names.get(host, ())):
         return True
     try:
-        return _named(ipaddress.ip_address(host), names, networks)
+        return _named(ipaddress.ip_address(host), port, names, networks)
     except ValueError:
         return False
 
@@ -144,7 +171,7 @@ def _checked(host: str, port: int, page: int | None, *, redirect: bool = False, 
     """The address to dial for this host: on the list, resolved, every answer checked. None only when allow_unresolved and the name does not resolve yet.
     show_host: the host is named in the message only when an admin typed it (a redirect's or a next link's host is the server's text)."""
     names, networks = allow_list()
-    if not _host_listed(host, names, networks):
+    if not _host_listed(host, port, names, networks):
         raise RestError('redirect_off_list' if redirect else 'not_listed', page, host=host if show_host and not redirect else None)
     try:
         found = [ipaddress.ip_address(a) for a in lookup(host, port)]
@@ -160,7 +187,7 @@ def _checked(host: str, port: int, page: int | None, *, redirect: bool = False, 
         except SourceError:
             raise RestError('metadata', page) from None
         for each in _embedded(address):
-            if not each.is_global and not _named(each, names, networks) and not _named(address, names, networks):
+            if not each.is_global and not _named(each, port, names, networks) and not _named(address, port, names, networks):
                 raise RestError('private_address', page)
     return str(min(found, key=lambda a: a.version))
 
@@ -207,9 +234,14 @@ def clean_config(payload: dict, current: dict | None = None) -> dict:
     pick = lambda key: payload[key] if key in payload else base.get(key)
     url = pick('url')
     _split(url)   # RestError (a SourceError) is turned into a ValueError by the caller
+    keyish = [k for k, _ in parse_qsl(urlsplit(str(url).strip()).query, keep_blank_values=True) if _key_like(k)]
+    if keyish:   # a key in the address would be kept in plain text and shown to admins: it goes in the sealed query parameter option instead
+        raise ValueError(tr(f'地址的查询串里有像密钥的参数（{keyish[0]}）：不要把密钥写进地址，改用“查询参数”认证（auth: query），密钥会加密保存',
+                            f'The address has a parameter that looks like a key in its query string ({keyish[0]}): do not put a key in the address; use query parameter authentication (auth: query), which keeps the key sealed'))
     auth = pick('auth') or 'none'
     if auth not in AUTH_MODES:
-        raise ValueError(tr('认证只能选：无、Bearer 令牌、请求头密钥', 'Authentication can only be none, a bearer token or a header key'))
+        raise ValueError(tr('认证只能选：无、Bearer 令牌、请求头密钥、查询参数', 'Authentication can only be none, a bearer token, a header key or a query parameter'))
+    query_param = _param(pick('query_param'), 'api_key', tr('查询参数名', 'The query parameter name')) if auth == 'query' else None
     header_name = pick('header_name') if auth == 'header' else None
     if auth == 'header' and (not isinstance(header_name, str) or not _HEADER_NAME.fullmatch(header_name) or header_name.lower() in _RESERVED_HEADERS):
         raise ValueError(tr('请求头名只能用字母、数字和 -，例如 X-Api-Key，不能是 Host、Cookie 这类', 'The header name may use only letters, digits and -, for example X-Api-Key; not Host, Cookie and the like'))
@@ -242,8 +274,13 @@ def clean_config(payload: dict, current: dict | None = None) -> dict:
     on_cap = pick('on_cap') or 'error'
     if on_cap not in CAP_MODES:
         raise ValueError(tr('到了最多页数时只能选：报错停下，或照读并在记录里说明', 'At the page cap the choice is to stop with an error, or to keep what was read and say so'))
-    return {'url': str(url).strip(), 'auth': auth, 'header_name': header_name, 'records_path': (pick('records_path') or '').strip(), 'paging': paging,
+    return {'url': str(url).strip(), 'auth': auth, 'header_name': header_name, 'query_param': query_param, 'records_path': (pick('records_path') or '').strip(), 'paging': paging,
             'on_cap': on_cap, **{field: _int(pick(field), field) for field in LIMITS}}
+
+
+def _key_like(name: str) -> bool:
+    low = name.lower()
+    return low in _KEY_WORDS or any(part in _KEY_WORDS for part in re.split(r'[^a-z0-9]+', low))
 
 
 def check_secret(secret) -> None:
@@ -265,7 +302,7 @@ def secret_forms(secret: str, header_value: str) -> list[str]:
     for text in {secret, header_value}:
         if not text:
             continue
-        out.add(text)
+        out |= {text, quote(text, safe=''), quote_plus(text, safe='')}
         for encoded in (base64.b64encode(text.encode()).decode(), base64.urlsafe_b64encode(text.encode()).decode()):
             out |= {encoded, encoded.rstrip('=')}
     return sorted((f for f in out if len(f) >= 3), key=len, reverse=True)
@@ -286,8 +323,8 @@ class _Https(http.client.HTTPSConnection):
         self._address = address
 
     def connect(self):   # dial the checked address; the certificate is checked against the host name
-        sock = socket.create_connection((self._address, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        self.sock = socket.create_connection((self._address, self.port), self.timeout)   # on the connection before the handshake: the watchdog can cut a slow one
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
 
 
 def _walk(body, steps: list[str]):
@@ -320,7 +357,8 @@ class RestSource(Connection):
             self.header = (config['header_name'], self.secret)
         else:
             self.header = None
-        self.forms = secret_forms(self.secret, self.header[1]) if self.header else []
+        self.query = (config['query_param'], self.secret) if auth == 'query' and self.secret else None
+        self.forms = secret_forms(self.secret, self.header[1] if self.header else self.secret) if self.secret and auth != 'none' else []
         self.home = origin(config['url'])
         self.report = None
         self._started = None
@@ -344,28 +382,53 @@ class RestSource(Connection):
             out = out.replace(form, '***')
         return out, out != text
 
+    def limit(self, field: str) -> int:
+        return self.config.get(field, LIMITS[field][0])   # a source saved before a limit existed has its default
+
     # one request
     def _left(self) -> float:
-        return self.config['deadline_seconds'] - (time.monotonic() - self._started)
+        return self.limit('deadline_seconds') - (time.monotonic() - self._started)
 
     def _get(self, url: str, page: int) -> bytes:
-        """The body of one 2xx answer to this URL, redirects followed (each checked), within the time and size limits."""
+        """The body of one 2xx answer to this URL, redirects followed (each checked), within the time and size limits. A watchdog closes the socket when the
+        time is up, so a server that drips its headers or its body a byte at a time is cut off at the limit, not when it stops."""
         for hop in range(MAX_REDIRECTS + 1):
             scheme, host, port, target = _split(url)
             address = _checked(host, port, page, redirect=hop > 0, show_host=(scheme, host, port) == self.home)
             left = self._left()
             if left <= 0:
                 raise RestError('deadline', page)
-            limit = min(self.config['timeout_seconds'], left)
-            by_deadline = left < self.config['timeout_seconds']
+            limit = min(self.limit('timeout_seconds'), left)
+            stalled = 'deadline' if left < self.limit('timeout_seconds') else 'timeout'
             headers = {'Accept': 'application/json', 'User-Agent': 'ontopoc-rest-source', 'Accept-Encoding': 'identity'}
-            if self.header and (scheme, host, port) == self.home:   # the credential goes only to the origin it was configured for
+            home = (scheme, host, port) == self.home   # the credential goes only to the origin it was configured for
+            if self.header and home:
                 headers[self.header[0]] = self.header[1]
+            if self.query and home:
+                path, _, query = target.partition('?')
+                target = path + '?' + urlencode([(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != self.query[0]] + [self.query])
+            budget_total = self.limit('max_total_bytes') - self._bytes
+            budget = min(self.limit('max_bytes'), budget_total)
+            over = (lambda: _SizeCap()) if budget_total < self.limit('max_bytes') else (lambda: RestError('too_large', page))
             conn = (_Https if scheme == 'https' else _Http)(host, port, address, limit)
-            begun = time.monotonic()
+            fired = threading.Event()
+
+            def cut(conn=conn, fired=fired):
+                fired.set()
+                sock = conn.sock
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            watchdog = threading.Timer(limit, cut)
+            watchdog.daemon = True
+            watchdog.start()
             try:
                 conn.request('GET', target, headers=headers)
                 answer = conn.getresponse()
+                if fired.is_set():
+                    raise RestError(stalled, page)
                 if 300 <= answer.status < 400 and answer.getheader('Location'):
                     following = urljoin(url, answer.getheader('Location'))
                     try:
@@ -379,34 +442,35 @@ class RestSource(Connection):
                 if not 200 <= answer.status < 300:
                     raise RestError('http_status', page, status=answer.status)
                 declared = answer.getheader('Content-Length')
-                if declared and declared.isdigit() and int(declared) > self.config['max_bytes']:
-                    raise RestError('too_large', page)
+                if declared and declared.isdigit() and int(declared) > budget:
+                    raise over()
                 chunks, size = [], 0
                 while True:
-                    chunk = answer.read(65536)
+                    chunk = answer.read1(65536)   # what has arrived, not a full 64 KB: the time is checked between pieces
+                    if fired.is_set():
+                        raise RestError(stalled, page)
                     if not chunk:
                         break
                     size += len(chunk)
-                    if size > self.config['max_bytes']:
-                        raise RestError('too_large', page)
-                    if time.monotonic() - begun > limit:
-                        raise RestError('deadline' if by_deadline else 'timeout', page)
+                    if size > budget:
+                        raise over()
                     chunks.append(chunk)
                 self._bytes += size
-                if self._bytes > MAX_PULL_BYTES:
-                    raise RestError('total_too_large', page)
                 return b''.join(chunks)
-            except RestError:
+            except (RestError, _SizeCap):
                 raise
-            except (TimeoutError, socket.timeout):
-                raise RestError('deadline' if by_deadline else 'timeout', page) from None
-            except ssl.SSLError:
-                raise RestError('tls', page) from None
-            except (http.client.HTTPException, ValueError, UnicodeError):
+            except Exception as exc:   # nothing of it travels on: its text could be the server's
+                if fired.is_set() or isinstance(exc, (TimeoutError, socket.timeout)):
+                    raise RestError(stalled, page) from None
+                if isinstance(exc, ssl.SSLError):
+                    raise RestError('tls', page) from None
+                if isinstance(exc, (http.client.HTTPException, ValueError, UnicodeError)):
+                    raise RestError('bad_response', page) from None
+                if isinstance(exc, OSError):
+                    raise RestError('connect', page) from None
                 raise RestError('bad_response', page) from None
-            except OSError:
-                raise RestError('connect', page) from None
             finally:
+                watchdog.cancel()
                 conn.close()
         raise RestError('too_many_redirects', page)
 
@@ -437,9 +501,9 @@ class RestSource(Connection):
         return at
 
     def pages(self, limit_records: int | None = None, only_first: bool = False):
-        """Read the pages: (records of every page in order, pages read, whether the cap was reached with more to come)."""
+        """Read the pages: (records of every page in order, pages read, whether the page cap was reached with more to come, whether the size cap was)."""
         self._started, self._bytes = time.monotonic(), 0
-        paging, cap = self.config['paging'], self.config['max_pages']
+        paging, cap = self.config['paging'], self.limit('max_pages')
         at = self._page_urls() if paging['mode'] in ('page', 'offset') else None
         url, seen, every, page = self.config['url'], set(), [], 0
         while True:
@@ -447,10 +511,16 @@ class RestSource(Connection):
             if at is not None:
                 url = at(page)
             seen.add(url)
-            records, body = self._records(self._get(url, page), page)
+            try:
+                raw = self._get(url, page)
+            except _SizeCap:   # page `page` would go past the size cap: nothing of it is kept
+                if self.config['on_cap'] == 'error' or page == 1:
+                    raise RestError('size_cap', page) from None
+                return every, page - 1, False, True
+            records, body = self._records(raw, page)
             every.extend(records)
             if only_first or (limit_records is not None and len(every) >= limit_records):
-                return every, page, False
+                return every, page, False, False
             mode = paging['mode']
             if mode == 'none':
                 more = False
@@ -472,11 +542,11 @@ class RestSource(Connection):
                     if following in seen:
                         raise RestError('next_loop', page)
             if not more:
-                return every, page, False
+                return every, page, False, False
             if page >= cap:
                 if self.config['on_cap'] == 'error':
                     raise RestError('page_cap', page)
-                return every, page, True
+                return every, page, True, False
             if mode == 'next':
                 url = following
 
@@ -523,7 +593,7 @@ class RestSource(Connection):
 
     def first_page(self) -> dict:
         """The test fetch: page 1 only. {columns, records, arrays}."""
-        records, _, _ = self.pages(only_first=True)
+        records = self.pages(only_first=True)[0]
         try:
             columns, _, arrays, _ = self.flatten(records)
         except RecursionError:
@@ -533,10 +603,11 @@ class RestSource(Connection):
     def read(self, table: str, limit: int) -> tuple[list[str], list[tuple]]:
         if table != TABLE:
             raise SourceError(tr(f'REST 数据源只有一张表“{TABLE}”', f'A REST source has one table, "{TABLE}"'))
-        records, pages, capped = self.pages(limit_records=limit)
+        records, pages, capped, sized = self.pages(limit_records=limit)
         try:
             columns, rows, arrays, redacted = self.flatten(records)
         except RecursionError:
             raise RestError('not_json', pages) from None
-        self.report = {'pages': pages, 'max_pages': self.config['max_pages'], 'page_cap_reached': capped, 'arrays': arrays, 'redacted': redacted}
+        self.report = {'pages': pages, 'max_pages': self.limit('max_pages'), 'page_cap_reached': capped, 'max_total_bytes': self.limit('max_total_bytes'),
+                       'size_cap_reached': sized, 'bytes': self._bytes, 'arrays': arrays, 'redacted': redacted}
         return columns, rows

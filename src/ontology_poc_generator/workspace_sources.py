@@ -124,9 +124,9 @@ def public_source(conn, row: dict, user: dict | None) -> dict:
            'can_write': None if row['can_write'] is None else bool(row['can_write']), 'tls': row['tls'] or 'required', 'tables': bound_for(conn, row['id'], user)}
     if admin and rest:   # the settings, and whether a token or key is kept: never the token
         config = json.loads(row['rest_json'])
-        out |= {'url': config['url'], 'host': row['host'], 'port': row['port'], 'auth': config['auth'], 'header_name': config.get('header_name'),
+        out |= {'url': config['url'], 'host': row['host'], 'port': row['port'], 'auth': config['auth'], 'header_name': config.get('header_name'), 'query_param': config.get('query_param'),
                 'has_secret': config['auth'] != 'none', 'records_path': config['records_path'], 'paging': config['paging'], 'on_cap': config['on_cap'],
-                **{field: config[field] for field in source_rest.LIMITS}, 'created_by': row['created_by'], 'created_at': row['created_at']}
+                **{field: config.get(field, default) for field, (default, _, _) in source_rest.LIMITS.items()}, 'created_by': row['created_by'], 'created_at': row['created_at']}
     elif admin:
         out |= {'write_note': row['write_note'], 'host': row['host'], 'port': row['port'], 'database': row['database'], 'username': row['username'], 'has_password': True,
                 'local': row['host'].strip('[]').lower() in LOCAL_HOSTS, 'created_by': row['created_by'], 'created_at': row['created_at'],
@@ -286,7 +286,7 @@ def _update_rest(conn, row: dict, payload: dict, who: str | None) -> dict:
     secret = payload.get('secret')
     if secret not in (None, ''):
         source_rest.check_secret(secret)
-    moved = source_rest.origin(current['url']) != (scheme, host, port) or (config['auth'], config.get('header_name')) != (current['auth'], current.get('header_name'))
+    moved = source_rest.origin(current['url']) != (scheme, host, port) or (config['auth'], config.get('header_name'), config.get('query_param')) != (current['auth'], current.get('header_name'), current.get('query_param'))
     if config['auth'] == 'none':
         sealed = seal(_directory(conn), '')
     elif secret:
