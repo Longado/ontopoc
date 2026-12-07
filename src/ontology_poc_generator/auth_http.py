@@ -72,6 +72,9 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/checked':
         return tr('核对过的数要由本人登录页面来记，令牌不能记（不论令牌的范围）。请登录团队应用，在看板卡片上或自己存下的回答上点“核对过”。',
                   'A checked number is recorded by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and choose Mark as checked on the board card or on your saved answer.')
+    if path.startswith('/api/workspace/writeback'):
+        return tr('写回由本人登录页面来设置、试发和重发，令牌不能做（不论令牌的范围）：它会用保存的密钥把团队的数据发到外部系统。请登录团队应用，在行为页的“写回”里做。',
+                  'Write-back is set up, test-sent and resent by a person signed in to the page, not with a token (whatever its scope): it sends the team\'s data to an outside system with the saved secret. Sign in to the team app and use Write-back on the action\'s page.')
     return tr('确认和批准要由本人登录页面来做，令牌不能做（不论令牌的范围）。请登录团队应用，在“待确认”里或这一项自己的页面上确认。',
               'Confirming and approving are done by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and confirm it in the Review queue or on the item\'s own page.')
 

@@ -63,7 +63,8 @@ from ontology_poc_generator.ontology_library import import_definition, library_c
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
+from ontology_poc_generator import ask_steps
+from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
 from ontology_poc_generator.ontology_stability import STABILITY_RUNS, stability_of
@@ -90,6 +91,7 @@ from ontology_poc_generator.workspace_pipelines import (
     preview as pipeline_preview, review as pipeline_review, run_detail, run_list, fill_answers as fill_pipeline_answers, run_now as run_pipeline_now, trial_expression, update_pipeline)
 from ontology_poc_generator.object_actions import (
     action_detail, action_form, confirm_action, create_action, decide as decide_record, list_actions, submit as submit_action, undo as undo_record, update_action, withdraw as withdraw_record)
+from ontology_poc_generator import writeback
 from ontology_poc_generator.derived_properties import time_limit as derived_time_limit, check_expression as check_derived_expression, confirm_derived, create_derived, derived_form, derived_log, derived_shape, list_derived, trial_payload, update_derived
 from ontology_poc_generator.object_views import confirm_view, create_view, list_views, update_view, view_form
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
@@ -1513,6 +1515,49 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
+            if route == '/decide' and body.get('state') == 'approved':
+                writeback.wake(output_dir / 'workspace.sqlite')   # an approved write may have queued a write-back: the sender sends it, not this request
+            self.reply(200, body)
+
+        def writeback_route(self, method: str):
+            """GET /api/workspace/writeback?action=<name> (the settings and the sends); POST /api/workspace/writeback (save the settings), /writeback/preview (what a
+            test send from a row would send), /writeback/test (send it, once), /writeback/resend: see writeback.py. Saving takes the lock action edits take; nothing
+            here sends: the service's sender does, after the request."""
+            url = urlsplit(self.path)
+            try:
+                if method == 'GET':
+                    payload, who = None, None
+                else:
+                    payload = self.read_json()
+                    if payload is None:
+                        return
+                    who = self.signer(payload, 'who')
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET':
+                        body = writeback.detail(conn, (parse_qs(url.query).get('action') or [''])[0], self.user)
+                    elif url.path == '/api/workspace/writeback':
+                        with runs_lock:
+                            body = writeback.save(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/preview':
+                        body = writeback.preview(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/test':
+                        body = writeback.test_send(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/resend':
+                        body = writeback.resend(conn, payload, who, self.user)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except TypeRefused as exc:
+                self.reply(exc.status, {'error': str(exc), **(exc.detail or {})})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if method == 'POST' and url.path in ('/api/workspace/writeback/test', '/api/workspace/writeback/resend'):
+                writeback.wake(output_dir / 'workspace.sqlite')
             self.reply(200, body)
 
         def pipelines_get(self):
@@ -1922,12 +1967,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             try:
                 if payload.get('writes', 'json') not in ASK_WRITES:   # said before the budget is spent on a question that would not be asked
-                    raise QaRefused(tr('writes 只能是 "json"（模型写结构化查询，默认）或 "query"（模型写本体查询）', 'writes can only be "json" (the model writes a structured query; the default) or "query" (the model writes an ontology query)'))
+                    raise QaRefused(ASK_WRITES_REFUSED())
+                if payload.get('writes') == 'steps':
+                    ask_steps.clean_conversation(payload.get('conversation'))
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
                     try:
-                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes', 'json'))
+                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes', 'json'), conversation=payload.get('conversation'))
                     except QaRefused as exc:
                         if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
                             ask_budget.give_back(conn, self.user)
@@ -2199,6 +2246,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == '/api/workspace/needed':
                 self.needed_route('GET')
+                return
+            if urlsplit(self.path).path == '/api/workspace/writeback':
+                self.writeback_route('GET')
                 return
             if self.path.split('?')[0] == '/api/workspace/actions' or self.path.startswith('/api/workspace/actions/'):
                 self.actions_get()
@@ -2483,6 +2533,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/pipelines' or self.path.startswith('/api/workspace/pipelines/'):
                 self.pipelines_post()
+                return
+            if urlsplit(self.path).path in ('/api/workspace/writeback', '/api/workspace/writeback/preview', '/api/workspace/writeback/test', '/api/workspace/writeback/resend'):
+                self.writeback_route('POST')
                 return
             if self.path == '/api/workspace/actions' or self.path.startswith('/api/workspace/actions/'):
                 self.actions_post()
@@ -3646,6 +3699,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             startup.close()
     server = _WorkspaceHTTPServer(('127.0.0.1', port), Handler)
     server.settled = threading.Event()   # set once the start-up judgement of value rules is done
+    server.writeback = writeback.Sender(output_dir / 'workspace.sqlite').start()   # sends approved write-backs, outside every request and lock
+    close_server = server.server_close
+
+    def server_close():
+        close_server()
+        server.writeback.stop()
+    server.server_close = server_close
 
     def settle_at_start():
         """A confirmed type whose value rules are not known to hold on its data (an older version confirmed it, or took an upload) is judged once the port is

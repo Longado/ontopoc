@@ -121,4 +121,6 @@ export const CONVERTED = [
   "TwinMap.jsx",
   "TwinControls.jsx",
   "lineageModel.js",
+  "WritebackPanel.jsx",
+  "writebackModel.js",
 ];
