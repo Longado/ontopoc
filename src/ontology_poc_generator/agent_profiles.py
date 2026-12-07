@@ -67,7 +67,7 @@ def _builder(user: dict | None) -> bool:
 # Characters drawn as a dash or an equals sign besides '-' and '=' themselves (NFKC already folds the full-width and small forms): every dash punctuation
 # (category Pd: en and em dashes, the horizontal bar ...), minus signs, the hyphen bullet, and the box-drawing lines.
 _DASHLIKE = re.compile('[\u2043\u2212\u2796\u2500-\u257f\u2e3a\u2e3b]')
-_MARKER_RUN = re.compile(r'[-=]{3,}')
+_MARKER_RUN = re.compile(r'[-=]{5,}')   # the markers' own length: '---', '==' and '-->' are fine
 
 
 def _folded(text: str) -> str:
@@ -80,7 +80,7 @@ def _folded(text: str) -> str:
 
 def _plain(text: str, zh: str, en: str, newlines: bool) -> str:
     """A person's words as the prompt may carry them: no control character, line or paragraph separator (\r, \u2028, \u2029, \x85, \x0b, \x0c ...) but the
-    instructions' own newlines and tabs, and nothing that looks like a marker line (three or more dashes or equals signs in a row, counting lookalikes and
+    instructions' own newlines and tabs, and nothing that looks like a marker line (five or more dashes or equals signs in a row, counting lookalikes and
     whatever whitespace or zero-width characters sit between them, or the markers' words)."""
     allowed = '\n\t' if newlines else ''
     if any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') and c not in allowed for c in text):
@@ -88,8 +88,8 @@ def _plain(text: str, zh: str, en: str, newlines: bool) -> str:
                 f'{en} may not hold control characters or line breaks' + (' (break lines with a plain newline)' if newlines else ''))
     folded = _folded(text)
     if _MARKER_RUN.search(folded) or any(_folded(m) in folded for m in ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS')):
-        _refuse(f'{zh}里不能有像标记行的写法：三个以上连着的 - 或 =（包括看着像的字符），或者标记行里的字',
-                f'{en} may not hold anything like a marker line: three or more dashes or equals signs in a row (lookalikes too), or the marker lines\' words')
+        _refuse(f'{zh}里不能有像标记行的写法：五个以上连着的 - 或 =（包括看着像的字符），或者标记行里的字',
+                f'{en} may not hold anything like a marker line: five or more dashes or equals signs in a row (lookalikes too), or the marker lines\' words')
     return text
 
 
