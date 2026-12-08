@@ -195,8 +195,8 @@ class TokenMayNotConfirmTests(GateTestCase):
                         self.assertEqual(status, 403, (path, body))
                         if token == admin_token:   # a builder's token is refused by the role first
                             self.assertEqual((body.get('needs_person'), words in body.get('error', '')), (True, True), (path, body))
-                status, body = team['admin'].post(path, {})   # an admin signed in reaches the route's own checks
-                self.assertEqual(status, 400, (path, body))
+                status, body = team['admin'].post(path, {})   # an admin signed in reaches the route's own checks: no name, or no such server
+                self.assertIn(status, (400, 404), (path, body))
                 self.assertFalse(body.get('needs_person'), path)
 
     def test_the_refusal_of_a_checked_number_says_where_a_person_records_one(self):

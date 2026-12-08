@@ -260,7 +260,8 @@ class AdminConfigTests(OutsideCase):
             admin = team['admin']
             self.register(admin)
             agent = Client(base)
-            full = self.bearer(admin, self.user_id(admin, 'root'), scope='all')
+            token = admin.post('/api/auth/tokens', {'label': 'admin agent', 'scope': 'all'})[1]['token']   # an admin's own token: refused for being a token, not for the role
+            full = {'headers': {'Authorization': f'Bearer {token}'}, 'origin': None}
             for path, payload in (('/api/workspace/mcp-servers', self.server_fields(name='other')), ('/api/workspace/mcp-servers/test', {'name': 'depot'}),
                                   ('/api/workspace/mcp-servers/update', {'name': 'depot', 'read_only': ['open_ticket']}), ('/api/workspace/mcp-servers/delete', {'name': 'depot'})):
                 self.assertIn(path, access.SIGNED_IN_POSTS)
@@ -293,7 +294,6 @@ class ProfileToolTests(OutsideCase):
             self.assertEqual((status, body.get('needs_person')), (403, True), body)
 
     def test_a_tool_whose_description_changed_since_the_profile_was_confirmed_is_not_offered(self):
-        model = mock.MagicMock()
         from tests.test_ask_in_steps import PlanModel
         model = PlanModel(calling(('depot:depot_note', {'line': 'motor'})), PRODUCTS)
         with self.service(gateway=model) as (base, out):
@@ -324,7 +324,6 @@ class AskTests(OutsideCase):
             self.assertEqual((status, body['status']), (200, 'answered'), body)
             self.assertEqual(len(model.requests), 2)
             self.assertIn('depot:depot_note', model.prompts[0])
-            self.assertIn(outside_mcp.PROMPT_VERSION, json.dumps(body, ensure_ascii=False) + model.prompts[0]) if False else None
             block = model.requests[1]['outside']
             self.assertIn(outside_mcp.OUTSIDE_START, block)
             self.assertIn(NOTE, block)
