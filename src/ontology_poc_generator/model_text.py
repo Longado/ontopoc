@@ -125,6 +125,9 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
      "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
      "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
+    ('http', r'GET /api/workspace/case-sets/export', r'xl/(sharedStrings\.xml|worksheets/sheet\d+\.xml)',
+     "a drafted case set written into a lab's template (case_template): its note sheet says it is at level drafted, by which model and prompt, and its "
+     "provenance sheet labels every cell the model wrote as drafted"),
     ('http', r'POST /api/workspace/dashboards/draft',
      r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query is code's own text of the query it compiled and ran, and nothing is saved until the person presses Apply"),

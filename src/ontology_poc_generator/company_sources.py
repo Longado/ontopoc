@@ -74,9 +74,7 @@ def _records(all_rows: list[list], formulas: dict | None = None, sheet: str | No
     rows = [all_rows[i] for i in at]
     if not rows:
         return [], {}
-    widest = max(_width(r) for r in rows[:10])
-    needed = max(2, (widest + 1) // 2) if widest >= 2 else 1
-    start = next(i for i, r in enumerate(rows) if _width(r) >= needed)
+    start = _start(rows)
     skipped = [' '.join(str(_cell(c)) for c in r if _cell(c) is not None) for r in rows[:start]]
     header_row, data = rows[start], rows[start + 1:]
     width = max(len(r) for r in [header_row, *data])
@@ -91,6 +89,20 @@ def _records(all_rows: list[list], formulas: dict | None = None, sheet: str | No
     return records, {'rows_read': len(all_rows) - 1, **({'dropped_rows': {k: n for k, n in dropped.items() if n}} if any(dropped.values()) else {}),
                      **({'skipped_rows': skipped} if skipped else {}), **({'read_changes': changes} if changes else {}),
                      **({'row_numbers': [i + 1 for i in at[start + 1:]]} if places else {})}
+
+
+def _start(rows: list[list]) -> int:
+    """Which of these rows (none blank) is the header: the first with at least half as many filled cells as the widest of the first ten; the rows above it
+    are title lines."""
+    widest = max(_width(r) for r in rows[:10])
+    needed = max(2, (widest + 1) // 2) if widest >= 2 else 1
+    return next(i for i, r in enumerate(rows) if _width(r) >= needed)
+
+
+def header_at(all_rows: list[list]) -> int | None:
+    """The index in all_rows of the row _records reads as the header (title lines and blank rows above it skipped); None when every row is blank."""
+    at = [i for i, r in enumerate(all_rows) if _width(r) > 0]
+    return at[_start([all_rows[i] for i in at])] if at else None
 
 
 def _column_letter(index: int) -> str:

@@ -64,7 +64,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
+from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -126,6 +126,8 @@ PROFILE_LINKS = '/api/workspace/profile-links'   # agent links (profile_links): 
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
 CASE_SETS = '/api/workspace/case-sets'   # case sets the model drafted (case_drafter): the last one, and a new draft
+CASE_SET_HISTORY, CASE_SET_CHOICES, CASE_SET_EXPORT = CASE_SETS + '/history', CASE_SETS + '/choices', CASE_SETS + '/export'   # past sets, a draft's picks, a set in a lab's template
+CASE_TEMPLATES = '/api/workspace/case-templates'   # a lab's Excel template for drafted case sets, its column mapping a confirmed convention (case_template)
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
@@ -2075,10 +2077,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.reply(200, body)
 
         def case_sets_route(self, method: str):
-            """GET /api/workspace/case-sets[?document=<id>] (the last case set the model drafted, as it was kept); POST /api/workspace/case-sets/draft
-            {document, records, clauses?, vocabulary?, states?, record_columns?}: the case drafter, at most 3 model calls, asked without the lock; the set
-            checked, kept and run through the case check under it (case_drafter.py)."""
+            """GET /api/workspace/case-sets[?document=<id>|?id=<n>] (the last case set the model drafted, or a past one, as it was kept); GET
+            /api/workspace/case-sets/history (the past sets, counts only); GET /api/workspace/case-sets/choices?document=<id> (the clauses, vocabularies and
+            state maps a draft may pick); GET /api/workspace/case-sets/export?set=<n>&template=<name> (the set in a lab's template, an .xlsx: case_template;
+            nothing is written); POST /api/workspace/case-sets/draft {document, records, clauses?, vocabulary?, states?, record_columns?}: the case drafter,
+            at most 3 model calls, asked without the lock; the set checked, kept and run through the case check under it (case_drafter.py)."""
             url = urlsplit(self.path)
+            query = parse_qs(url.query)
             try:
                 payload = self.read_json(USE_BODY) if method == 'POST' else {}
                 if payload is None:
@@ -2088,7 +2093,15 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
                     if method == 'GET' and url.path == CASE_SETS:
-                        body = case_drafter.latest(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                        body = case_drafter.latest(conn, self.user, (query.get('document') or [None])[0], (query.get('id') or [None])[0])
+                    elif method == 'GET' and url.path == CASE_SET_HISTORY:
+                        body = case_drafter.history(conn, self.user)
+                    elif method == 'GET' and url.path == CASE_SET_CHOICES:
+                        body = case_drafter.choices(conn, self.user, (query.get('document') or [None])[0])
+                    elif method == 'GET' and url.path == CASE_SET_EXPORT:
+                        filename, data = case_template.export(conn, self.user, (query.get('set') or [None])[0], (query.get('template') or [None])[0])
+                        self.reply_file(data, XLSX_TYPE, filename)
+                        return
                     elif method == 'POST' and url.path == CASE_SETS + '/draft':
                         if model_missing(gateway):
                             self.reply(503, {'error': no_key()})
@@ -2099,7 +2112,44 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         return
                 finally:
                     conn.close()
-            except (case_drafter.DraftRefused, case_check.CaseCheckRefused) as exc:
+            except (case_drafter.DraftRefused, case_check.CaseCheckRefused, case_template.TemplateRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        def case_templates_route(self, method: str):
+            """GET /api/workspace/case-templates (the lab templates and their column mappings); POST /api/workspace/case-templates {english_name, name?,
+            filename, content_base64} (a demo .xlsx read and its mapping proposed, put forward), /update {id, version, sheets} and /confirm {id, version}
+            (case_template.py). No model is asked."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(MAX_BODY if url.path == CASE_TEMPLATES else USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == CASE_TEMPLATES:
+                        body = case_template.listing(conn, self.user)
+                    elif method == 'POST' and url.path == CASE_TEMPLATES:
+                        with runs_lock:
+                            body = case_template.upload(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == CASE_TEMPLATES + '/update':
+                        with runs_lock:
+                            body = case_template.update(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == CASE_TEMPLATES + '/confirm':
+                        with runs_lock:
+                            body = case_template.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except (case_template.TemplateRefused, case_check.CaseCheckRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             except (ValueError, UnicodeError) as exc:
@@ -2439,8 +2489,11 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path in (CASE_CHECK, CHANGE_REACH):
                 self.case_check_route('GET')
                 return
-            if urlsplit(self.path).path == CASE_SETS:
+            if urlsplit(self.path).path in (CASE_SETS, CASE_SET_HISTORY, CASE_SET_CHOICES, CASE_SET_EXPORT):
                 self.case_sets_route('GET')
+                return
+            if urlsplit(self.path).path == CASE_TEMPLATES:
+                self.case_templates_route('GET')
                 return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
@@ -2738,6 +2791,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == CASE_SETS + '/draft':
                 self.case_sets_route('POST')
+                return
+            if self.path in (CASE_TEMPLATES, CASE_TEMPLATES + '/update', CASE_TEMPLATES + '/confirm'):
+                self.case_templates_route('POST')
                 return
             if self.path == QUESTIONS + '/rule':
                 self.questions_route('POST')

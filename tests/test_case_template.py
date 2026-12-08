@@ -276,7 +276,7 @@ class PickAndReopenTests(TemplateCase):
         self.begin()
         got = self.ok(self.bob.get(f'{CHOICES}?document={url_quote(self.doc["id"], safe="")}'))
         ids = [c['id'] for c in got['clauses']]
-        self.assertEqual(ids[:3], ['R1.1', 'R1.2', 'R1.3'])
+        self.assertEqual([i for i in ids if i.startswith('R1.')], ['R1.1', 'R1.2', 'R1.3'])   # every label the drafter takes, in the document's order
         self.assertIn('R12.2', ids)
         self.assertTrue(all(c['text'] for c in got['clauses']))
         cited = list(dict.fromkeys(e['clause'] for e in ITEMS))
