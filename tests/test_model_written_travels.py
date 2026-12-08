@@ -397,6 +397,25 @@ class DraftedCasesTravelTests(Case):
             [(_, line)] = self.log(name, change)
             self.assertEqual(line['reasons'], {'my_refs': 'inherited by match'}, change)
 
+    def test_the_model_s_own_column_renamed_and_moved_is_still_its_output_and_needs_a_changed_cell_to_own(self):
+        """Renaming and moving purpose and steps, no cell changed, tagged them inherited by match: a request and a confirmation took the mark off with no edit.
+        A column is inherited only when the column it matched is still in the upload beside it (a copy); with that column gone it is the model's column itself."""
+        name = self.drafted(self.REPEATED)
+
+        def change(rows):
+            head = rows[0]
+            col = {h: [r[head.index(h)] for r in rows[1:]] for h in head}
+            fresh = {**{h: v for h, v in col.items() if h not in ('purpose', 'steps')}, 'goal': col['purpose'], 'procedure': col['steps']}
+            return [list(fresh), *[[fresh[h][i] for h in fresh] for i in range(len(rows) - 1)]]
+        self.edited_upload(name, change)
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertTrue({'goal', 'procedure'} <= set(marked(detail['columns'])))
+        self.assertEqual(detail['model_matched'], [])
+        for column in ('goal', 'procedure'):
+            self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': [column]}), 409)
+        self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 409)   # nothing was asked, so nothing to confirm
+        self.assertTrue({'goal', 'procedure'} <= set(marked(self.get(self.bob, f'/api/workspace/datasets/{name}')['columns'])))
+
     def test_full_width_letters_and_commas_keep_the_mark(self):
         wide = lambda text: ''.join(chr(ord(c) + 0xFEE0) if '!' <= c <= '~' else '\u3000' if c == ' ' else c for c in text)
         detail = self.reshaped(lambda col: {**col, 'purpose': [wide(v) for v in col['purpose']], 'commas': [v.replace(' ', ', ') for v in col['purpose']]})
