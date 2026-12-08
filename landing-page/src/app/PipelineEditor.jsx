@@ -15,7 +15,7 @@ import { StepEditor } from "./StepEditors.jsx";
 import { useSettled } from "./useSettled.js";
 import { usePopover } from "./ui/MoreMenu.jsx";
 
-const ADDABLE_GROUPS = [["input", ["input"]], ["transform", ["join", "transform", "union", "split"]], ["ai", ["llm"]], ["output", ["output"]]];
+const ADDABLE_GROUPS = [["input", ["input"]], ["transform", ["join", "transform", "union", "split"]], ["ai", ["llm"]], ["code", ["python"]], ["output", ["output"]]];
 const TOAST_MS = 5000;
 
 /** While there are unsaved changes: closing or reloading the tab asks, and so does following a link to another page of the app. (The browser's back button cannot be stopped from here.) */
@@ -358,7 +358,7 @@ export function PipelineEditor({ detail, reload }) {
               <span className="pl-tool-sep" aria-hidden="true" />
               <AddData datasets={datasets} onPick={addData} />
               <span className="pl-quick" role="group" aria-label={t("pipeline.editor.addStep")}>
-                {["transform", "join", "union", "split", "llm", "output"].map((k) => (
+                {["transform", "join", "union", "split", "llm", "python", "output"].map((k) => (
                   <button key={k} type="button" className="pl-tool icon" title={t("pipeline.editor.addKind", { kind: KIND_LABEL[k] })} aria-label={t("pipeline.editor.addKind", { kind: KIND_LABEL[k] })} onClick={() => add(k)}><KindChip step={{ type: k }} /></button>
                 ))}
               </span>

@@ -98,6 +98,7 @@ git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/onto
 ```bash
 git clone https://github.com/Longado/ontopoc.git && cd ontopoc
 python3 -m pip install -e '.[sources]'   # 系统 Python 不允许时，先 python3 -m venv .venv && . .venv/bin/activate
+# 可选：管道里的 Python 步骤（管理员打开前不运行），见 docs/DEPLOY.zh.md 的“管道里的 Python 步骤”
 (cd landing-page && npm ci)
 
 # 第一次：建管理员（问账号和密码，密码至少 12 个字符）

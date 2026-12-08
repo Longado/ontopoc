@@ -4,6 +4,7 @@ import argparse
 import base64
 import binascii
 from collections import OrderedDict
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,7 +89,9 @@ from ontology_poc_generator.type_meaning_draft import draft_type_meanings
 from ontology_poc_generator.pipeline_llm import LlmService
 from ontology_poc_generator.workspace_ai import draft as ai_draft, explain_steps as ai_explain, parse as ai_parse
 from ontology_poc_generator.workspace_llm import clear_cache as llm_clear_cache, label as llm_label, review_rerun as llm_review_rerun, state as llm_state, trial as llm_trial
+from ontology_poc_generator import pipeline_python
 from ontology_poc_generator.workspace_pipelines import (
+    python_drift,
     check_expression, columns_at as pipeline_columns, confirm_pipeline, create_pipeline, format_guess, summary as pipeline_summary, list_pipelines, options as pipeline_options, pipeline_detail, pipeline_log, pipeline_versions,
     preview as pipeline_preview, review as pipeline_review, run_detail, run_list, fill_answers as fill_pipeline_answers, run_now as run_pipeline_now, trial_expression, update_pipeline)
 from ontology_poc_generator.object_actions import (
@@ -236,6 +239,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     if gateway is not None:   # every model call, from any agent, leaves one line beside the runs
         gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl')
     llm = LlmService(gateway, *prices_from_env())   # the model's part of a pipeline: the one the questions use
+    pipeline_python.set_server_off(tr('公开演示站不运行 Python 步骤', 'the public demo never runs Python steps') if demo else None)
+    if (output_dir / 'workspace.sqlite').exists():   # a Python step whose runtime changed since it was confirmed goes back for another look before anyone reads its output
+        with closing(open_workspace(output_dir / 'workspace.sqlite')) as start_conn:
+            python_drift(start_conn)
     jobs, jobs_lock = {}, threading.Lock()
     # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other
     runs_lock = threading.Lock()
@@ -1594,7 +1601,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 if not parts:
                     body = {'pipelines': list_pipelines(conn, self.user)}
                 elif parts == ['options']:
-                    body = pipeline_options(llm)
+                    body = {**pipeline_options(llm), 'python': pipeline_python.gate(conn, self.user)}
                 elif len(parts) == 1:
                     body = pipeline_detail(conn, parts[0], self.user, llm)
                 elif parts[1:] == ['versions']:

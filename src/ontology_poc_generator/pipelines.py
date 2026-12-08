@@ -27,6 +27,7 @@ Steps stay plain data and a run changes nothing in the workspace; the engine is 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import copy
 import re
 import sqlite3
@@ -34,6 +35,7 @@ import time
 
 from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
 from ontology_poc_generator.pipeline_llm import check_llm_step, llm_sql
+from ontology_poc_generator import pipeline_python
 from ontology_poc_generator.pipeline_regex import PatternFailed, close_scope, open_scope
 from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
@@ -43,7 +45,7 @@ NUMERIC = ('integer', 'decimal')
 HOWS = ('inner', 'left', 'anti', 'semi')
 NULL_KEYS = ('no_match', 'equal')
 EXAMPLES = 3
-STEP_TYPES = ('input', 'join', 'transform', 'llm', 'union', 'split', 'output')
+STEP_TYPES = ('input', 'join', 'transform', 'llm', 'python', 'union', 'split', 'output')
 MAX_UNION, MAX_BRANCHES = 10, 10   # inputs of one union, branches of one split
 MISSING = ('error', 'empty')
 TYPE_WORD = WordMap({'integer': ('整数', 'whole number'), 'decimal': ('小数', 'decimal'), 'text': ('文本', 'text'), 'date': ('日期', 'date'), 'month': ('月份', 'month'), 'datetime': ('日期时间', 'date and time'), 'boolean': ('是否', 'yes/no')})
@@ -58,6 +60,9 @@ _ENGINE_LIMIT = re.compile(r'interrupted|too large|too many|too complex|too deep
 
 class PipelineRunError(ValueError):
     """A run that stopped for a reason a person asked for (a conversion set to stop on failure), or that was too much for the engine."""
+
+
+_LEASE: ContextVar = ContextVar('pipeline_lease', default=None)   # the Lease of the `deadline` block a run is in: a Python step gives back the time it spent outside the engine
 
 
 class Lease:
@@ -78,6 +83,7 @@ def deadline(engine, seconds: float, advice: str | None = None):
     advice = advice or tr('数据多的时候，先在前面加过滤，或把步骤拆开分别试', 'When there is a lot of data, add a filter earlier on, or split the steps and try them one by one')
     lease = Lease(seconds)
     engine.set_progress_handler(lambda: 1 if time.monotonic() > lease.end else 0, 1000)
+    token = _LEASE.set(lease)
     try:
         yield lease
     except sqlite3.OperationalError as exc:
@@ -87,6 +93,7 @@ def deadline(engine, seconds: float, advice: str | None = None):
             raise PipelineRunError(tr(f'算了超过 {seconds:g} 秒，已经停下。{advice}', f'Ran for more than {seconds:g} seconds and stopped. {advice}')) from None
         raise PipelineRunError(tr(f'数据库算不了这一步：{exc}。表达式、条件或步骤太大，请拆小', f'The database could not work out this step: {exc}. The expression, condition or step is too big; split it up')) from None
     finally:
+        _LEASE.reset(token)
         engine.set_progress_handler(None, 0)
 
 
@@ -380,6 +387,7 @@ def check_pipeline(spec, datasets: dict, views: dict | None = None, ctx: dict | 
         raise ValueError(tr('管道要有 steps：一组按顺序写的步骤', 'A pipeline needs steps: a list of steps written in order'))
     if len(steps) > MAX_STEPS:
         raise ValueError(tr(f'一条管道最多 {MAX_STEPS} 个步骤', f'A pipeline can have at most {MAX_STEPS} steps'))
+    pipeline_python.count_steps(spec)
     columns: dict[str, list[dict]] = {}
     outputs: set[str] = set()
     splits: set[str] = set()   # a split is read through its branches, not by its own id
@@ -423,6 +431,8 @@ def check_pipeline(spec, datasets: dict, views: dict | None = None, ctx: dict | 
                 raise ValueError(str(exc)) from None
         elif kind == 'llm':
             columns[sid] = check_llm_step(step, sid, read(step.get('from'), tr('来源', 'source')))
+        elif kind == 'python':
+            columns[sid] = pipeline_python.check_python_step(step, sid, read(step.get('from'), tr('来源', 'source')))
         elif kind == 'union':
             refs = step.get('inputs')
             if not isinstance(refs, list) or len(refs) < 2 or len(refs) > MAX_UNION or not all(isinstance(r, str) for r in refs) or len(set(refs)) != len(refs):
@@ -457,7 +467,7 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
     steps, kept = [], {}
     for index, step in enumerate(spec['steps']):
         sid, table = step['id'], f'pl_{index}'
-        stages, output, params, llm, split = [], None, [], None, None
+        stages, output, params, llm, split, python = [], None, [], None, None, None
         if step['type'] == 'input':
             data = _input_of(step, sid, datasets, views)[1]
             columns = _input_columns(step, sid, datasets, views, ctx)
@@ -497,6 +507,11 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
             columns = check_llm_step(step, sid, source_columns)
             llm = {'answers': f'{table}_ans', 'source': src, 'source_columns': source_columns}
             sql = llm_sql(table, src, source_columns, columns[len(source_columns):], llm['answers'])
+        elif step['type'] == 'python':
+            src, source_columns = kept[step['from']]
+            columns = pipeline_python.check_python_step(step, sid, source_columns)
+            python = {'answers': f'{table}_py', 'source': src, 'source_columns': source_columns}
+            sql = pipeline_python.python_sql(table, src, source_columns, columns[len(source_columns):], python['answers'])
         else:
             src, source_columns = kept[step['from']]
             output = _output(step, sid, source_columns)
@@ -508,7 +523,7 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
             else:
                 table, sql = src, ''
         kept[sid] = (table, columns)
-        steps.append({'id': sid, 'type': step['type'], 'table': table, 'columns': columns, 'sql': sql, 'params': params, 'stages': stages, 'output': output, 'llm': llm,
+        steps.append({'id': sid, 'type': step['type'], 'table': table, 'columns': columns, 'sql': sql, 'params': params, 'stages': stages, 'output': output, 'llm': llm, 'python': python,
                       'split': split, **({'settle': settle} if step['type'] == 'union' and settle else {})})
     return steps
 
@@ -801,6 +816,9 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
             if compiled['llm']:
                 made.append(compiled['llm']['answers'])
                 report = prepare_llm(conn, ctx, step, compiled)
+            if compiled.get('python'):
+                made.append(compiled['python']['answers'])
+                report = pipeline_python.prepare(conn, ctx, step, compiled['python']['source'], compiled['python']['source_columns'], compiled['python']['answers'], _LEASE.get())
             if compiled['sql']:
                 made.append(compiled['table'])
                 conn.execute(f'DROP TABLE IF EXISTS temp.{compiled["table"]}')
@@ -842,7 +860,9 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
             if step['type'] == 'transform':
                 node['operators'] = operators
                 node['failures'] = _failures(operators)
-            if report is not None:
+            if report is not None and step['type'] == 'python':
+                node['python'] = report
+            elif report is not None:
                 node['llm'] = report
                 node['failures'] = report['failures']
             if step['type'] == 'output':

@@ -99,6 +99,7 @@ Install and run OntoPoc (https://github.com/Longado/ontopoc) on this machine:
 ```bash
 git clone https://github.com/Longado/ontopoc.git && cd ontopoc
 python3 -m pip install -e '.[sources]'   # if the system Python refuses: python3 -m venv .venv && . .venv/bin/activate first
+# optional, Python steps in pipelines (off until an admin turns them on): see docs/DEPLOY.md, "Python steps in pipelines"
 (cd landing-page && npm ci)
 
 # first time: create the admin (asks for a name and a password of at least 12 characters)

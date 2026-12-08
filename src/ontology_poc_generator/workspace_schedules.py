@@ -353,7 +353,8 @@ def _run_source(conn, s: dict, reason: str, lock, user: dict) -> list[dict]:
 
 
 def _run_pipeline(conn, s: dict, reason: str, lock, engine, llm, user: dict) -> list[dict]:
-    from ontology_poc_generator.workspace_pipelines import fill_answers, pipeline_visible, run_now   # workspace_pipelines reads datasets, not schedules
+    from ontology_poc_generator.workspace_pipelines import fill_answers, pipeline_visible, python_drift, run_now   # workspace_pipelines reads datasets, not schedules
+    python_drift(conn)   # a Python step whose code, runtime or limits are not the ones confirmed is not run with nobody watching
     row = element_row(conn, f'{PIPELINE_PREFIX}{s["target"]}')
     if row is None:
         return [_skip(conn, s, reason, tr('这条管道已经不在了', 'This pipeline no longer exists'))]

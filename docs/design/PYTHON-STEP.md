@@ -1,0 +1,164 @@
+# Design: a Python step in pipelines (A6)
+
+Status: built in v1 after the security review. Written 2026-12-08 on main 845911b3 (design 2ec3dea2) and revised to match
+the build after the review's rulings and required changes. Code: `pipeline_python.py` (service side), `python_runner.py`
+(child process), `tests/test_pipeline_python.py`.
+
+A builder writes `def process(rows): ... return rows` and it runs over one step's input table. What makes it worth
+having here, and not in a notebook: its output passes the same checks as any step's (types, the don't-send mark, two-person
+confirmation), the run record holds the step's hash, a changed step or runtime sends the pipeline back to "needs another
+look", and a timeout or failure fails the run with the previous output untouched.
+
+## 0. What the code did before (grounding)
+
+- A pipeline is plain data compiled to SQL and run in SQLite temp tables (`pipelines.py`); time is bounded by SQLite's
+  progress handler (`deadline`, `RUN_SECONDS = 20`), output by `OUTPUT_CAP = 200_000` rows per run.
+- The AI step (`pipeline_llm.py`) was the one step whose values come from outside SQL, and is the template: declared new
+  columns, marks inherited through `carry`, answers joined back by `rowid`.
+- `run_now` writes outputs only after every step and output check passed, in one transaction; any `ValueError` records the
+  run as failed and writes nothing.
+- Preview and the confirmation's dry run execute steps too, so unconfirmed code runs while editing. **Two-person
+  confirmation is a correctness control, not a security control**: the sandbox must hold against any builder's code.
+
+## 1. Threat model
+
+| Actor | Trusted to | Not trusted to |
+|---|---|---|
+| Builder (author) | Shape data in pipelines they may see | Reach the host, the data dir (`workspace.sqlite`, `sources.key`), env secrets (the model key), the network (incl. 127.0.0.1:8767 and Caddy, which share a namespace on the demo), other processes |
+| Input data | Nothing | Anything: cells may be crafted to trip the author's code. The author's script is the parser of hostile data |
+| Guest output | Nothing | Its stdout and stderr are hostile text: parsed under caps, never put into messages, logs or model prompts |
+| Confirmer | Judge what the code does to the data | Vouch for its safety |
+| Tokens, agents, the AI assistant | Nothing here | Write, change, draft, explain the code of, or run a Python step (§5) |
+
+Out of scope: a malicious admin; a compromised host; side channels across tenants of the cloud provider.
+
+## 2. Isolation
+
+Measured on the demo host (2026-12-08): Docker with runc only, cgroup v2, seccomp and AppArmor on; inside the container
+uid 10001, no capabilities, `unshare` fails with EPERM, no memory limit, Python 3.11. Namespaces, bwrap and nsjail are
+therefore out; restricted builtins or AST filtering are not a sandbox and are never used.
+
+**Chosen: CPython built for WASI (stdlib only), executed by the `wasmtime` Python package, in a fresh child process per
+step run.** Inside the guest no syscall exists except the WASI imports granted:
+
+- stdin: the rows (a file the service wrote in the job dir); stdout: through `stdout_custom`, a callback that counts bytes
+  and stops at the output cap; stderr: through `stderr_custom` into a 4 KiB tail. No `inherit_*` call is made, so nothing of
+  the runner's environment, argv, stdio or files is passed. `set_wasi_http` is never called.
+- Two preopens, both `fs_mutable=False` (and the job files chmod 0400/0500): `/lib` (the pinned stdlib) and `/code`
+  (bootstrap, `step.py`, `columns.json`). A symlink placed inside `/code` pointing outside is not followed (tested).
+- No environment, no sockets, no threads (`wasm_threads=False`, `shared_memory=False`), clocks and random only.
+- Fuel for CPU, an epoch deadline for wall time (a timer thread increments the epoch), `Store.set_limits` for memory
+  (256 MiB, one instance, one memory, four tables).
+
+Second layer, the runner process (`python -I python_runner.py`, `env={}`, `close_fds`, `start_new_session`, cwd the job
+dir). The runner applies its own limits before it imports wasmtime: `RLIMIT_AS` 1536 MiB (Linux; macOS does not enforce
+it and the record says so), `RLIMIT_CPU` = CPU limit + 20 s, `RLIMIT_FSIZE` 0, `RLIMIT_CORE` 0, `RLIMIT_NOFILE` 64, and
+`oom_score_adj` 1000 on Linux so the kernel kills the runner before the service. `memory_init_cow` is off because its memfd
+conflicts with `RLIMIT_FSIZE = 0`; `memory_reservation` equals the guest cap with no growth reservation and a 64 KiB guard,
+which is what lets `RLIMIT_AS` stay at 1.5 GiB (512 and 768 MiB failed, 1024 worked). The runner checks `python.wasm`
+against its pinned sha256 again and compiles it from those bytes on every run: **there is no compiled-module cache**.
+
+**Pinned artefacts** (ruling 2): `brettcannon/cpython-wasi-build` v3.15.2 (`python-3.15.2-wasi_sdk-33.zip`, sha256
+`b8a63559…6888`); inside it `python.wasm` `dd076791…f636` and a tree hash of `lib/` `61183b27…b1f1`. They are downloaded
+(or copied from a given zip) by `python -m ontology_poc_generator.pipeline_python install` into
+`~/.cache/ontopoc/python-wasi` or `$ONTOPOC_PYTHON_RUNTIME`, outside git, extracted only as `python.wasm`, `LICENSE` and
+`lib/` (no links, no paths outside), and checked again at every use. `wasmtime==48.0.0` (the 48.x LTS line) is an optional
+extra, installed with `pip install --require-hashes -r requirements/python-step.txt` (wheels for macOS arm64, Linux x86_64,
+Linux aarch64; no source archive).
+
+**Available only when** the server is not the demo, the installed wasmtime is exactly the pinned version, the runtime files
+match their hashes, and a self-test in the real sandbox finds every probe blocked (network, files, env, processes, writes,
+ctypes). The self-test runs once per process; the hash checks run on every call. Otherwise every Python step is
+**unavailable**: saving works, preview, dry run and run refuse with the reason. There is no weaker mode, no switch to force
+it and no plain-subprocess path.
+
+## 3. Data path in and out
+
+```json
+{"id": "py", "type": "python", "from": "clean", "mode": "map", "reads": ["order_no", "note"],
+ "code": "def process(rows):\n    ...", "columns": [{"name": "model", "type": "text"}, {"name": "qty", "type": "integer"}]}
+```
+
+- `map` only (ruling 4). Only the columns in `reads` go in; never hidden lineage columns or `rowid`. Types of new columns:
+  text, integer, decimal, boolean, date, datetime.
+- **In**: one JSON object per row in a stdin file, capped at 64 MiB before the runner starts. Our bootstrap reads it, calls
+  `process`, redirects `sys.stdout` to stderr while user code runs, and writes one line per row holding exactly the
+  declared columns.
+- **Out, parsed by the service line by line** (required change 2): each line at most 1 MiB, read with a bounded
+  `readline`; one JSON object of scalars only (a nested value is refused); duplicate keys refused (`object_pairs_hook`);
+  integers at most 18 digits (`parse_int`); floats finite only (`parse_float`, so `1e400` is refused, not `inf`);
+  `NaN`/`Infinity` refused (`parse_constant`); `RecursionError` and `MemoryError` become a `ValueError`; keys exactly the
+  declared columns; each value fits its type; text at most 100,000 characters and encodable as UTF-8 (a JSON-escaped lone
+  surrogate is `not text`; a NUL is kept, as every other step keeps it). Any error while writing the rows becomes a fixed
+  message and a `bad_output` record, never the exception's words.
+- **Output checks**: in a pipeline with a Python step, a repeated output key and keys that become one once stored are
+  refused by counts only; the values are not quoted in the run error or the log (other pipelines keep naming them). Rows are inserted in batches of 1,000
+  beside the input `rowid`; nothing is held in memory as a whole. A wrong row count fails the run.
+- **Marks**: every new column inherits `carry(*reads)`, so `unsent`, `ai` and `rep` follow as for the AI step.
+
+## 4. Limits (measured)
+
+| Limit | Value | Enforced by |
+|---|---|---|
+| Wall time per step | 10 s (preview the same) | Epoch deadline; the service also kills the process group at 10 s + 20 s grace |
+| CPU | 5 s of guest work = 5 × 2.3e10 fuel | Fuel trap; `RLIMIT_CPU` 25 s on the runner |
+| Guest memory | 256 MiB | Store limits → `MemoryError` (exit 3) or trap |
+| Runner address space | 1536 MiB (Linux) | `RLIMIT_AS`; `oom_score_adj` 1000 |
+| Output | 64 MiB, a line ≤ 1 MiB, ≤ 200,000 rows | `stdout_custom` counter; bounded readline |
+| Code, steps, reads, columns | 20,000 characters; 5 steps; 50 reads; 20 columns | Definition check |
+| Concurrency | one Python step at a time per service | Semaphore |
+| Per run | 30 s of Python time in total | Run budget in the context; time spent is given back to the SQLite lease |
+
+Fuel rate: measured 2.3e10 fuel/s on Linux aarch64 (a VM on the Mac), about 2e10/s on the Mac. Interpreter start and
+compile: 0.6–0.7 s on the Mac, about 1.9 s in that VM. The demo's x86_64 rate is not measured (the demo never runs it).
+The demo container gets `mem_limit: 1500m` as defence in depth (ruling 3); store limits stay the primary cap.
+
+## 5. Who may write and run it
+
+- **Switch**: off by default; an admin at the page turns it on in Settings (`python_steps` in `/api/settings`, logged as
+  `setting:python_steps`). A token cannot switch it. **The demo never runs it** (`set_server_off` at start).
+- **Write**: a builder at the page. The token rule compares the whole Python step (`id`, `from`, `mode`, `reads`,
+  `columns`, `code`) before and after: a token or agent that creates, changes or removes one is refused with 403. AI
+  drafts (`pipeline_assist`) never propose one.
+- **Run**: a person at the page (preview, dry run, run) and schedules (which run as their maker). A token never runs one,
+  not even one a builder wrote, and a run with no user at all is refused: the gate fails closed before anything starts.
+- **Explain**: `explain_steps` sends the step's settings (that it is Python, what it reads and writes) and never its code.
+- **Confirm**: the existing two-person rule; the confirm screen shows the code line by line.
+
+## 6. Run record, provenance, drift
+
+One `step_sha256` (required change 5) over the code, the bootstrap, `python.wasm`, the stdlib tree, the wasmtime version,
+the limits, `mode`, `reads` and `columns`. Confirmation anchors it per step; at service start and before every run and
+scheduled run `python_drift` compares the anchors with the current hashes and sends a drifted confirmed pipeline to
+"needs another look" (cause: definition). So a new Python, wasmtime or limit sends outputs back without an edit.
+
+Per Python node in `nodes_json` (also for failed runs, where it is the one node kept):
+`step_sha256`, `code_sha256`, `mode`, `reads`, `columns`, `runtime` (kind, python, wasm and stdlib hashes, wasmtime,
+bootstrap hash), `limits`, `outcome` (ok, error, memory, cpu, timeout, output, bad_output, bad_runtime, killed, input),
+`exit`, `fuel_used`, `wall_ms`, `stdout_bytes`, `limits_applied`, `rows_in`, `rows_out`, `stderr_tail`.
+
+**Guest text stays in the record** (required change 3): the run's error, `log_line`, server logs and anything sent to a
+model hold only fixed messages chosen by outcome; `stderr_tail` (4 KiB) is kept in the record and in a failed preview's
+409 body, and the page shows it as React text in a `<pre>` (no HTML is interpreted).
+
+## 7. Tests (`tests/test_pipeline_python.py`)
+
+The sandbox tests run where the pinned wasmtime and runtime are installed and skip with the reason otherwise; parsing,
+hashes, the token rule, the explainer and "unavailable" always run. Run on the Mac and in a Linux container.
+
+| Area | Covered |
+|---|---|
+| Escapes | network (socket, urllib), files (`/etc/passwd`, the data dir, `..` paths, a symlink in `/code` to outside), env, processes (system, subprocess, fork, spawn), threads, ctypes, writes to `/code`, `/lib`, `/`, signals |
+| Resources | memory bomb, `while True`, regex backtracking, wall timeout, deep recursion, output flood, an over-long line, wrong row counts |
+| Parsing | duplicate keys, nested values, extra or missing keys, `__` keys, NaN, `1e400`, a 23-digit integer, wrong type, a forged line written past the bootstrap |
+| Input | hostile cells (100k text, lone surrogate, NUL, U+2028, JSON-looking and SQL-looking text) come back unchanged; two runs share no state |
+| Runner | `RLIMIT_AS`, `RLIMIT_FSIZE`, `RLIMIT_CORE`, `oom_score_adj` read back on Linux; `fs_mutable=False` |
+| Service | tokens creating, changing (incl. only `reads`) or removing a step; tokens running one; admin-only switch; unavailable with the reason; demo off; the explainer never sends code; a guest marker never reaches the error, log, server output or model; a failing step keeps the previous output; a changed runtime sends a confirmed pipeline back |
+
+## 8. Decisions taken and what is left
+
+Rulings: stdlib only; pinned published build; demo memory limit as defence in depth; `map` only. Unsent columns may go
+in and the mark follows. A runtime change sends outputs back (through `step_sha256`).
+
+Left for later: measure the fuel rate on the x86_64 server before enabling it anywhere but a laptop; moving the runner into
+a sidecar container (no network, no `/data`) as a further layer; whether pilots need more than 10 s or 256 MiB.

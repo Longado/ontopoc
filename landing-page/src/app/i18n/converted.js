@@ -92,6 +92,7 @@ export const CONVERTED = [
   "OperatorForms.jsx",
   "ExpressionEditor.jsx",
   "LlmEditor.jsx",
+  "PythonEditor.jsx",
   "pipelineModel.js",
   "PipelinesPage.jsx",
   "PipelinePage.jsx",

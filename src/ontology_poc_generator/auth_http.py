@@ -320,11 +320,16 @@ class Gate:
         elif path == '/api/settings' and method == 'GET':
             from ontology_poc_generator import notice_email   # the mail server for notices: never its password (notice_email.public)
             from ontology_poc_generator import agent_requests   # how many requests of one agent token may wait at once
-            h.reply(200, {'two_person': accounts.two_person(conn), 'smtp': notice_email.public(conn), 'agent_requests_waiting': agent_requests.waiting_limit(conn)})
+            from ontology_poc_generator import pipeline_python   # whether Python steps may run here, and why not
+            h.reply(200, {'two_person': accounts.two_person(conn), 'smtp': notice_email.public(conn), 'agent_requests_waiting': agent_requests.waiting_limit(conn),
+                          'python_steps': pipeline_python.gate(conn, user)})
         elif path == '/api/settings':
-            from ontology_poc_generator import agent_requests, notice_email
-            if 'two_person' not in payload and 'smtp' not in payload and agent_requests.SETTING not in payload:
-                raise accounts.AccountError(tr('要写明改什么（two_person、smtp 或 agent_requests_waiting）', 'Say what to change (two_person, smtp or agent_requests_waiting)'))
+            from ontology_poc_generator import agent_requests, notice_email, pipeline_python
+            if 'two_person' not in payload and 'smtp' not in payload and agent_requests.SETTING not in payload and pipeline_python.SETTING not in payload:
+                raise accounts.AccountError(tr('要写明改什么（two_person、smtp、agent_requests_waiting 或 python_steps）', 'Say what to change (two_person, smtp, agent_requests_waiting or python_steps)'))
+            if pipeline_python.SETTING in payload and user.get('token_id') is not None:   # running builders' code is switched on by an admin at the page only
+                h.reply(403, {'error': person_only(path), 'needs_person': True})
+                return
             with transaction(conn):
                 said = {}
                 if 'two_person' in payload:
@@ -333,6 +338,8 @@ class Gate:
                     said['smtp'] = notice_email.set_smtp(conn, payload['smtp'], user['username'])
                 if agent_requests.SETTING in payload:
                     said[agent_requests.SETTING] = agent_requests.set_waiting_limit(conn, payload[agent_requests.SETTING], user['username'])
+                if pipeline_python.SETTING in payload:
+                    said[pipeline_python.SETTING] = pipeline_python.set_enabled(conn, payload[pipeline_python.SETTING], user)
             h.reply(200, said)
         elif path in ('/api/users/update', '/api/users/disable', '/api/users/reset-password'):
             with transaction(conn):

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { getAsk, getHealth, getSettings, setSmtp } from "./api.js";
+import { getAsk, getHealth, getSettings, setPythonSteps, setSmtp } from "./api.js";
+import { pythonLimitLines } from "./pipelineModel.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
 import { BACKUP_FILES, SMTP_TLS, smtpForm, smtpPayload, smtpProblem, smtpStatus, workspaceRows } from "./settingsModel.js";
@@ -15,7 +16,7 @@ const BACKUP_COMMAND = 'sqlite3 workspace.sqlite ".backup /path/backup.sqlite"';
 async function loadSettings() {
   const ok = (p) => p.then((v) => v, () => null);
   const [ask, settings, health] = await Promise.all([ok(getAsk()), ok(getSettings()), ok(getHealth())]);
-  return { modelReady: typeof ask?.model_ready === "boolean" ? ask.model_ready : null, twoPerson: settings?.two_person ?? null, health, smtp: settings?.smtp ?? null, smtpKnown: Boolean(settings) };
+  return { modelReady: typeof ask?.model_ready === "boolean" ? ask.model_ready : null, twoPerson: settings?.two_person ?? null, health, smtp: settings?.smtp ?? null, smtpKnown: Boolean(settings), python: settings?.python_steps ?? null };
 }
 
 /** The mail server notices by e-mail go out through (admin). The password is write-only: blank keeps the stored one, "remove" deletes it, and it never comes back. */
@@ -77,6 +78,40 @@ function SmtpSection({ smtp, onSaved }) {
   );
 }
 
+/** Python steps in pipelines (admin): off unless turned on here. Shown with whether this server can run them at all and, when not, the service's reason; the switch
+ * can be on while the server cannot run them, and the steps then stay unavailable. */
+function PythonSection({ python, onSaved }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const flip = async (on) => {
+    setBusy(true);
+    setError("");
+    try {
+      await setPythonSteps(on);
+      onSaved();
+    } catch (e) {
+      setError(e.message);
+    }
+    setBusy(false);
+  };
+  const state = python.enabled ? "ok" : python.switched_on || python.available ? "warn" : "unknown";
+  return (
+    <section className="card" aria-labelledby="py-title">
+      <h2 id="py-title">{t("settings.python.title")}</h2>
+      <p className="muted">{t("settings.python.intro")}</p>
+      <div className="setting-name"><StatusChip state={CHIP[state]} label={t(`settings.chip.${state}`)} />
+        <span className="muted">{python.enabled ? t("settings.python.on") : python.reason ? t("settings.python.off", { reason: python.reason }) : t("settings.python.offPlain")}</span></div>
+      {pythonLimitLines(python.limits).map((l) => <p key={l} className="muted small">{l}</p>)}
+      <div className="inline">
+        {python.switched_on
+          ? <button className="secondary" disabled={busy} onClick={() => flip(false)}>{t("settings.python.switchOff")}</button>
+          : <button className="primary" disabled={busy} onClick={() => flip(true)}>{t("settings.python.switchOn")}</button>}
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
 /** Settings · Workspace (admin): whether questions can be answered, the two-person rule, the running build, the mail server for notices by e-mail, and what to
  * back up. The mail server is set here; each other setting changes where it lives. */
 export function SettingsPage() {
@@ -99,6 +134,7 @@ export function SettingsPage() {
         )}
       </section>
       {state.data?.smtpKnown && <SmtpSection smtp={state.data.smtp} onSaved={reload} />}
+      {state.data?.python && <PythonSection python={state.data.python} onSaved={reload} />}
       <section className="card" aria-labelledby="backup-title">
         <h2 id="backup-title">{t("settings.backup.title")}</h2>
         <p className="muted">{t("settings.backup.intro")}</p>

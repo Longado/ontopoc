@@ -20,7 +20,7 @@ import hashlib
 import json
 import time
 
-from ontology_poc_generator import pipeline_llm, pipeline_regex
+from ontology_poc_generator import pipeline_llm, pipeline_python, pipeline_regex
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
 from ontology_poc_generator.draft_receipts import spend as spend_receipt
@@ -121,7 +121,7 @@ def drop_temporary(engine, resolved: dict) -> None:
         engine.execute(f'DROP TABLE IF EXISTS temp.{table}')
 
 
-def build_context(conn) -> tuple[dict, dict]:
+def build_context(conn, user: dict | None = None) -> tuple[dict, dict]:
     """(the context the operators read, {"dataset.column": the id of the element holding its meanings}): meanings that are confirmed, and the columns that are code
     lists in any state (a type says so, or someone wrote meanings for them), which a sum or average refuses."""
     meanings, ids, codes = {}, {}, set()
@@ -146,7 +146,9 @@ def build_context(conn) -> tuple[dict, dict]:
         codes |= {f'{c["dataset"]}.{p["column"]}' for p in c['properties'] if p['enum']}
     fan = {f'{name}.{column}': origin for dataset_id, name in conn.execute('SELECT DISTINCT c.dataset_id, c.name FROM current_dataset c JOIN column_fan f ON f.dataset_id = c.dataset_id')
            for column, origin in fan_origins(conn, dataset_id).items()}   # the current version only: a later clean run takes the mark off
-    return new_context(meanings, codes, unsent, ai, fan), ids
+    ctx = new_context(meanings, codes, unsent, ai, fan)
+    ctx['python_gate'] = lambda: pipeline_python.gate(conn, user)   # asked only when a Python step is about to run: the runtime check is not paid by pipelines without one
+    return ctx, ids
 
 
 # --- who may see and what is allowed ------------------------------------------------------------------------------------------------------------------
@@ -236,7 +238,7 @@ def check_definition(conn, engine, payload: dict, user: dict | None, name: str |
         raise TypeRefused(tr('管道要写成 {"steps": […]}，不能太大', 'A pipeline must be written as {"steps": [...]} and cannot be too big'))
     resolved = resolve_inputs(conn, engine, spec, user)
     try:
-        ctx, meaning_ids = build_context(conn)
+        ctx, meaning_ids = build_context(conn, user)
         checked = check_pipeline(spec, resolved['datasets'], resolved['views'], ctx)
         if outputs_free:
             _check_outputs(conn, checked, own or pipeline_id(name), user)
@@ -288,9 +290,22 @@ def _saved_steps(payload: dict) -> list:
     return spec.get('steps') or [] if isinstance(spec, dict) else []
 
 
+def _python_steps(spec) -> set:
+    steps = spec.get('steps') if isinstance(spec, dict) else None
+    return {json.dumps(pipeline_python.step_fields(s), ensure_ascii=False, sort_keys=True) for s in steps or [] if isinstance(s, dict) and s.get('type') == 'python'}
+
+
+def refuse_token_python(user: dict | None, old_spec, new_spec) -> None:
+    """A token (an agent, a script) never creates, changes or removes a Python step: the whole step counts (where it reads from, what it reads, what it writes,
+    its code), not only the code. 403 before anything is checked or written."""
+    if user is not None and user.get('token_id') is not None and _python_steps(old_spec) != _python_steps(new_spec):
+        raise TypeRefused(tr('Python 步骤只能由建设者在页面上写或改，令牌和智能体不行', 'Only a builder at the page can write or change a Python step, not a token or an agent'), 403)
+
+
 def create_pipeline(conn, payload: dict, who: str | None, user: dict | None, engine=None) -> dict:
     """Put a pipeline forward (state checked, the person who wrote it its proposer): {'id', 'definition_version'}."""
     engine = engine or conn
+    refuse_token_python(user, None, payload.get('spec'))
     found = check_definition(conn, engine, payload, user)
     if mark := drafted_mark(conn, payload, who, user, 'pipeline', _saved_steps(payload), None, found['content']['name']):
         found['content'] = {**found['content'], 'drafted': mark}
@@ -320,6 +335,7 @@ def update_pipeline(conn, payload: dict, who: str | None, user: dict | None, eng
     if payload.get('version') != row['version']:
         raise TypeRefused(tr('这条管道在你打开之后被改了，请刷新后再改', 'This pipeline was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
+    refuse_token_python(user, old['spec'], payload.get('spec', old['spec']))
     found = check_definition(conn, engine, keep_unsaid({**payload, 'spec': payload.get('spec', old['spec'])}, old), user, old['name'], row['element_id'])   # what is not sent stays
     try:
         new, element_id = found['content'], row['element_id']
@@ -421,7 +437,7 @@ def preview(conn, engine, payload: dict, user: dict | None, llm: LlmService | No
         register(engine)
         result = _execute(engine, found['content']['spec'], found['resolved'], found['ctx'], needed_steps(found['content']['spec'], [node]), take, llm_run(conn, llm, llm_scope(name, user, spec), 'cache'))
     except (ValueError, PipelineRunError) as exc:
-        raise TypeRefused(str(exc), 409) from None
+        raise TypeRefused(str(exc), 409, python_detail(exc)) from None
     finally:
         drop_temporary(engine, found['resolved'])
     report = next(n for n in result['nodes'] if n['id'] == node)
@@ -563,7 +579,7 @@ def _dry_run(conn, engine, row: dict, user: dict | None, llm: LlmService | None 
     engine = engine or conn
     content = _content(row)
     resolved = resolve_inputs(conn, engine, content['spec'], user)
-    ctx, _ = build_context(conn)
+    ctx, _ = build_context(conn, user)
     stats = {}
     try:
         register(engine)
@@ -585,7 +601,7 @@ def _dry_run(conn, engine, row: dict, user: dict | None, llm: LlmService | None 
 
 def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
     """What stops each output being written: a column the dataset already has is missing, a key that repeats (the keys listed) or is empty, no rows."""
-    problems = []
+    problems, guest = [], _python_steps(spec)   # with a Python step, key values may be the guest's text: counts only, never the values
     for n in nodes:
         if n['type'] != 'output' or n.get('skipped'):
             continue
@@ -593,7 +609,10 @@ def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
         status = output_status(conn, out, _output_step(spec, n['id']))
         if status['state'] == 'error':
             problems.append(tr(f'输出“{name}”{status["text"]}', f'Output "{name}" {status["text"]}'))
-        if out['duplicate_keys']:
+        if out['duplicate_keys'] and guest:
+            problems.append(tr(f'输出“{name}”的主键有 {out["duplicate_keys"]["count"]} 个重复，多出 {out["duplicate_keys"]["extra_rows"]} 行；管道里有 Python 步骤，所以这里不列出重复的值，在预览里看',
+                               f'The key of the output "{name}" has {out["duplicate_keys"]["count"]} repeats, {out["duplicate_keys"]["extra_rows"]} extra rows; the pipeline has a Python step, so the repeated values are not listed here: see them in the preview'))
+        elif out['duplicate_keys']:
             shown = '、'.join(tr(f'{" + ".join(map(str, e["key"]))}（{e["rows"]} 行）', f'{" + ".join(map(str, e["key"]))} ({e["rows"]} rows)') for e in out['duplicate_keys']['examples'][:10])
             problems.append(tr(f'输出“{name}”的主键有 {out["duplicate_keys"]["count"]} 个重复：{shown}', f'The key of the output "{name}" has {out["duplicate_keys"]["count"]} repeats: {shown}') + (tr('等', 'etc.') if out['duplicate_keys']['count'] > 10 else ''))
         if out['empty_keys']:
@@ -606,11 +625,15 @@ def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
 def _keys_made_one_problems(spec: dict, made_one: dict) -> list[str]:
     """An output whose distinct keys would be stored as one key (keys_made_one): refused, naming the keys, rather than written with a key that repeats under a run
     that said it does not."""
-    problems = []
+    problems, guest = [], _python_steps(spec)
     for step_id, merged in made_one.items():
         if not merged:
             continue
         name = _output_step(spec, step_id)['name']
+        if guest:   # a Python step's values may be the guest's text: the count only
+            problems.append(tr(f'输出“{name}”有 {len(merged)} 个主键存进数据集后会变成同一个（数据集里的数字只保留到小数点后 10 位）；管道里有 Python 步骤，所以这里不列出这些值；先取整或换一个主键',
+                               f'In the output "{name}", {len(merged)} keys would become one key once stored (a dataset keeps a number to 10 decimal places); the pipeline has a Python step, so the values are not listed here; round it first or pick another key'))
+            continue
         shown = tr('、', ', ').join(tr(f'{m["from"][0]} 和 {m["from"][1]} 都存成 {m["stored"]}', f'{m["from"][0]} and {m["from"][1]} are both stored as {m["stored"]}') for m in merged[:5])
         problems.append(tr(f'输出“{name}”有 {len(merged)} 个主键存进数据集后会变成同一个：{shown}。数据集里的数字只保留到小数点后 10 位，一个主键写成 3 和 3.00 也是同一个；先取整或换一个主键',
                            f'In the output "{name}", {len(merged)} keys would become one key once stored: {shown}. A dataset keeps a number to 10 decimal places, and a key written 3 and 3.00 is one key; round it first or pick another key'))
@@ -623,6 +646,11 @@ def _as_text(value, kind: str) -> str | None:
     if kind == 'boolean':
         return 'true' if str(value).lower() in ('1', 'true') else 'false'
     return number_text(value) if isinstance(value, (int, float)) else str(value)
+
+
+def python_detail(exc) -> dict | None:
+    """What the page shows of a Python step that failed (its record, with the guest's stderr tail, which the page escapes); None for any other failure."""
+    return {'python': exc.detail} if isinstance(exc, pipeline_python.PythonStepFailed) else None
 
 
 def _record(conn, run_id: int, **fields) -> None:
@@ -642,7 +670,7 @@ def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService
     _check_outputs(conn, content['spec'], element_id, user)   # a run that cannot be written is not paid for
     resolved = resolve_inputs(conn, engine, content['spec'], user)
     try:
-        ctx, _ = build_context(conn)
+        ctx, _ = build_context(conn, user)
         register(engine)
         with deadline(engine, RUN_SECONDS) as lease:
             run = llm_run(conn, llm, element_id, 'run', lease, limit=pipeline_llm.MAX_RUN_CALLS)
@@ -664,6 +692,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     run and the input versions, and what reads it is checked again (recheck_after_write). The run is kept either way: status, who, when, how long, rows and failures per
     node, the versions read, what was written. Returns the run (see run_detail)."""
     engine = engine or conn
+    python_drift(conn)
     row = _pipeline_row(conn, payload.get('id'), user)
     content, element_id = _content(row), row['element_id']
     started, started_at = time.monotonic(), now_text()
@@ -672,7 +701,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     resolved = None
     try:
         resolved = resolve_inputs(conn, engine, content['spec'], user)
-        ctx, _ = build_context(conn)
+        ctx, _ = build_context(conn, user)
         ctx['run'] = {'id': run_id, 'at': started_at}   # what a constant of the run's time writes, on every row: when this run started, and which run it was
         _record(conn, run_id, input_versions_json=resolved['versions'])
         _check_outputs(conn, content['spec'], element_id, user)
@@ -701,7 +730,8 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
             raise PipelineRunError('；'.join(problems))
         written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {})
     except (TypeRefused, ValueError) as exc:   # PipelineRunError is a ValueError
-        _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000))
+        _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000),
+                **({'nodes_json': [{'id': exc.detail.get('id'), 'type': 'python', 'python': exc.detail}]} if isinstance(exc, pipeline_python.PythonStepFailed) else {}))   # the guest's words stay in the record, never in the error
         log_line(conn, who or '未署名', element_id, 'run_failed', after={'run': run_id, 'error': str(exc)})
         return run_detail(conn, content['name'], run_id, user)
     except BaseException as exc:   # something not ours (the database): the run is not left "running"
@@ -817,10 +847,36 @@ def confirm_pipeline(conn, payload: dict, who: str | None, user: dict | None, en
         read = '、'.join(tr(f'{k} 第 {v} 版', f'{k} version {v}') for k, v in now.items())
         raise TypeRefused(tr(f'数据在你看过之后变了：现在读的是 {read}，和你看到的不一样，请刷新后重新看一遍', f'The data changed after you looked: what it reads now is {read}, which is not what you saw. Refresh and look again'), 409)
     dry = _dry_run(conn, engine, row, user, llm)
-    anchors = {'definition_version': content['definition_version'], 'inputs': dry['inputs']}
+    anchors = {'definition_version': content['definition_version'], 'inputs': dry['inputs'], **({'python': hashes} if (hashes := pipeline_python.step_hashes(content['spec'])) else {})}
     write_confirmation(conn, element_id, content, f'pipeline:{content["name"]}@d{content["definition_version"]}', who, anchors, dry['inputs'], row['version'],
                        snapshot={'stats': dry['stats'], 'rows': dry['rows'], 'inputs': dry['inputs']})
     return {'state': 'confirmed'}
+
+
+def python_drift(conn) -> list[str]:
+    """Confirmed pipelines whose Python steps are not, hash for hash, the ones confirmed (pipeline_python.step_sha256: the code, what it reads and writes, the
+    bootstrap, the runtime and wasmtime, the limits) go to needs_look, and what reads them with them. A new runtime version therefore sends the outputs back
+    for another look even when nobody edited the pipeline. Called before a run (manual or scheduled) and when the service starts. Returns what moved."""
+    rows = conn.execute("SELECT element_id, content_json, anchors_json FROM element_state WHERE element_id LIKE 'pipeline:%' AND state = 'confirmed' AND content_json IS NOT NULL").fetchall()
+    drifted = []
+    for element_id, content_json, anchors_json in rows:
+        now = pipeline_python.step_hashes(json.loads(content_json).get('spec') or {})
+        if now and (json.loads(anchors_json) if anchors_json else {}).get('python') != now:
+            drifted.append(element_id)
+    moved: list[str] = []
+    if not drifted:
+        return moved
+    with one_telling(conn):
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            for element_id in drifted:
+                _flag(conn, element_id, tr('Python 步骤的代码、运行环境或限制和确认时不一样了，要再看一遍', 'The Python step\'s code, runtime or limits are not the ones confirmed; it needs another look'),
+                      None, moved, 'definition', 'self')
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
+    return moved
 
 
 def pipeline_problems(conn, row: dict) -> list[str]:

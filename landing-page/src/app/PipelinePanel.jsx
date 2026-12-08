@@ -2,6 +2,7 @@ import React from "react";
 import { getPipelineLog } from "./api.js";
 import { formatDateTime, t } from "./i18n/index.js";
 import { KindChip, PIcon, TypeMark } from "./PipelineIcons.jsx";
+import { PythonTail } from "./PythonEditor.jsx";
 import { columnFrom, doubledGroupLines, exampleLines, failureLines, friendlyError, joinVerdictLines, kindLine, numberText, operatorTitle, splitLines, stepTitle, unionLines } from "./pipelineModel.js";
 import { logText } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
@@ -151,7 +152,7 @@ export function PipelinePanel({ tab, setTab, preview, upto, onClearUpto, name, s
         {step && tab !== "log" && preview.status === "loading" && !preview.data && <div className="pl-skeleton" aria-label={t("pipeline.loading")}><i /><i /><i /><i /></div>}
         {step && tab !== "log" && todo.length > 0 && <p className="pl-note neutral"><PIcon name="info" size={14} /><span><strong>{t("pipeline.graph.unconfigured")}.</strong> {todo.join("; ")}</span></p>}
         {step && tab !== "log" && !todo.length && preview.status === "error" && (
-          <div className="pl-errcard" role="alert"><PIcon name="alert" size={16} /><div><strong>{t("pipeline.panel.errorTitle")}</strong><p>{friendlyError(preview.error, steps)}</p></div></div>
+          <div className="pl-errcard" role="alert"><PIcon name="alert" size={16} /><div><strong>{t("pipeline.panel.errorTitle")}</strong><p>{friendlyError(preview.error, steps)}</p>{preview.python && <PythonTail record={preview.python} />}</div></div>
         )}
         {step && tab !== "log" && !todo.length && preview.data && (
           <>
