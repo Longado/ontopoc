@@ -97,11 +97,13 @@ _GIVEN = """the vocabulary (each term with its kind: state, input or output; its
 _FIELDS = """Rules for the fields:
 - Write every term exactly as the vocabulary spells it, and every value as text exactly as the vocabulary lists it ("0", "1"), a number inside the term's range ("8.5"), or a state's name ("Standby"). A value has no spaces.
 - A step sets an input (or the state the case starts in); "from" makes it a change from one value to another (an edge); "for" says it has held that long; "wait" lets time pass and is a step of its own, never a term. Steps run in the order written.
-- An expected value is what a term ends at; "within" is how soon after the last step. Leave "within" out unless the document or an observed run gives the time.
+- An expected value is what a term ends at; "within" is how soon after the last step. Leave "within" out unless the document gives the time: how fast a passed run was is what one bench did, not a limit.
 - "within" and "to_be_confirmed" are optional; everything else is required. Write nothing the document does not say.
 - Write the JSON compactly, with no indentation."""
 
-_INVENT = """Use only the conditions the document states. Never invent a threshold or a time: when a case needs one the document does not give, write the case without it if you can, and say in "to_be_confirmed" what is to be confirmed."""
+_INVENT = """Use only the conditions the document states. Never invent a threshold or a time: when a case needs one the document does not give, write the case without it if you can, and say in "to_be_confirmed" what is to be confirmed. When a case needs a state the document gives no way into, start the case in that state and say so in "to_be_confirmed"."""
+
+_CAN_FAIL = """Make every expected value able to fail: when another clause already forces the same value in the case's setup (a mode that holds an output, an input that keeps a fault active), change the setup so that only the clauses under test decide it; when a clause changes a value, start the case with that value at the other one. List in "clauses" only the clauses the case exercises."""
 
 _SOURCES = """For each step and each expected value give the clause ids and vocabulary terms it relies on ("sources"). For each expected value say where it comes from: "clause" (a clause states it), "observed" (a passed run observed it) or "default" (your own choice); a "within" time says the same of itself."""
 
@@ -113,7 +115,7 @@ Work like this:
 1. First list the clause ids you will cover, and the ones you cannot read as a testable requirement, each with why.
 2. Go deep on each clause: the normal path; each independent condition true and false; AND/OR combinations of its conditions; boundaries (just below, at, just above every threshold); durations (just short of, at, past every time, and a condition that drops out part-way and must hold again from the start); and recovery after a fault. Most clauses need 3 to 6 cases. A clause that acts only in a state or mode needs a case that starts in it and one that shows it does not act outside it. Cases where clauses act together are drafted in a separate call that sees every clause; here, a case verifies the clause it is written for.
 3. {_INVENT}
-4. Every case carries the clause ids it verifies and one design method. {_SOURCES}
+4. {_CAN_FAIL} Every case carries the clause ids it verifies and one design method. {_SOURCES}
 5. End with a coverage report: the clauses covered and not covered, contradictions you saw in the inputs, decisions a person must make, and steps that cannot be automated.
 
 Answer with JSON only:
@@ -127,7 +129,7 @@ INTERACTION_PROMPT = f"""You draft test cases for a controller from the clauses 
 
 You are given: every clause to cover (an id and the clause's text) and, as context only, clauses they name; {_GIVEN}
 
-Read all the clauses together first, then draft a case wherever they meet:
+Read all the clauses together first. Go through every pair of clauses that share a term, a state, a mode or a timer, and every path through the states (into each state, out of it, and back to the start), and draft a case wherever they meet; a document of twenty clauses or more usually has 30 to 60 such cases:
 1. Order and timing: one clause's effect starts another clause's condition or its timer; a sequence through several clauses end to end; effects a clause requires in an order, checked in that order.
 2. Preconditions: a clause that acts only in a state or mode that another clause leads into. Reach that state through the other clause's steps, and show that the clause does not act before it.
 3. Combined conditions: the conditions of two clauses true at once, and each true while the other is false.
@@ -135,6 +137,7 @@ Read all the clauses together first, then draft a case wherever they meet:
 5. Recovery after a fault: what a reset clears and what it leaves, what blocks a reset, the ways out of a fault state that are allowed and those that must not happen, how the controller recovers to a working state, and whether it trips again after a reset.
 6. Failure attribution: which fault is blamed when two faults or causes occur, in each order, and which cause maps to which recorded fault.
 {_INVENT}
+{_CAN_FAIL}
 
 Every case verifies two clauses or more: "clauses" lists every clause it relies on, the clauses that set up its starting state included. Give it one design method. {_SOURCES}
 End with a report: contradictions you saw between clauses, decisions a person must make, and steps that cannot be automated.
