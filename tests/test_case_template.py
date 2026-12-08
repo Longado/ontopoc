@@ -19,14 +19,14 @@ import unittest
 import zipfile
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.parse import quote as url_quote
+from urllib.parse import quote as url_quote, unquote
 from urllib.request import Request, urlopen
 
 import openpyxl
 
-from ontology_poc_generator import access
+from ontology_poc_generator import access, model_text
 from ontology_poc_generator.workspace_store import open_workspace
-from tests.test_case_drafter import EN, R11_NEGATIVE, R11_POSITIVE, Case, slow
+from tests.test_case_drafter import EN, R11_NEGATIVE, R11_POSITIVE, STOP_THEN_CLOSE, Case, slow
 from tests.test_rule_items import ITEMS, STATES
 
 TEMPLATES = '/api/workspace/case-templates'
@@ -37,6 +37,7 @@ SETS = '/api/workspace/case-sets'
 HEADERS = ['Case ID', 'Title', 'Requirement', 'Preconditions', 'Test steps', 'Expected result', 'Priority', 'Actual result', 'Defaults']
 ZH_HEADERS = ['用例编号', '用例名称', '需求编号', '前置条件', '测试步骤', '预期结果', '优先级', '实际结果']
 SHEETS = ['Cover', 'Test cases', 'Revision history']
+XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 
 def module():
@@ -460,6 +461,106 @@ class ExportTests(TemplateCase):
         self.assertEqual((replaced[('Cover', 'C3')], replaced[('Revision history', 'E1')]), ('formula, saved value kept', 'formula, removed'))
         note = {r[0]: r[1] for r in rows_of(book['OntoPoc note']) if r and r[0]}
         self.assertEqual(note['Formulas'], '2 replaced by their saved value or removed; 1 external link removed')
+
+    def test_the_export_says_it_is_the_models_as_a_drafted_download_does(self):
+        """Review of W3 (D-1): #191 made every download of a drafted set say it is the model's: an AI-drafted file name and the X-OntoPoc-Drafted-By-Model
+        header (the set's origin), from one helper. The export into a lab's template said neither; it carries both, from the same helper as the dataset's
+        own download of the same set."""
+        made = self.draft_set()
+        self.ready()
+        status, headers, data = self.export(made['id'])
+        self.assertEqual(status, 200, data)
+        self.assertEqual(headers['X-OntoPoc-Drafted-By-Model'], made['origin'])
+        self.assertTrue(made['origin'].startswith('case_drafter:'), made['origin'])
+        named = unquote(headers['Content-Disposition'])
+        self.assertIn('-AI-drafted.xlsx', named)
+        request = Request(self.bob.base + f'/api/workspace/datasets/{url_quote(made["dataset"], safe="")}?format=xlsx', headers={'Cookie': f'{self.bob.cookie_name}={self.bob.cookie}', **EN})
+        with urlopen(request, timeout=30) as response:   # the dataset's own download of the same set: the same header, the same mark in its name
+            self.assertEqual(response.headers['X-OntoPoc-Drafted-By-Model'], headers['X-OntoPoc-Drafted-By-Model'])
+            self.assertIn('-AI-drafted.xlsx', unquote(response.headers['Content-Disposition']))
+        status, headers, _ = self.export(made['id'], english=False)
+        self.assertEqual(status, 200)
+        self.assertIn('-AI起草.xlsx', unquote(headers['Content-Disposition']))
+
+    def test_model_text_goes_out_only_in_the_cells_the_drafter_wrote_and_the_ontopoc_sheets(self):
+        """Review of W3 (D-1): the check let model text through anywhere in the export (every sheet and the shared strings). Now it is accounted for cell by
+        cell, as #191's download is labelled by its header: a cell the provenance sheet says the drafter wrote, and the note and provenance sheets, may hold
+        it; a template cell, a header from the lab's file and a cell code wrote are checked like any other output."""
+        made = self.draft_set()
+        self.ready()
+        status, headers, data = self.export(made['id'])   # checked at the exit as it went out
+        self.assertEqual(status, 200, data)
+        where = f'GET {EXPORT}'
+        for key in ('xl/sharedStrings.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml'):
+            self.assertFalse(model_text.allowed('http', where, key), key)   # no blanket allowance
+        said = R11_POSITIVE['purpose']
+        self.assertIn(said, [c['purpose'] for c in made['cases']])
+        sent = dict(headers.items())
+
+        def checked(sheet=None, cell=None, label=True):
+            book = openpyxl.load_workbook(io.BytesIO(data))
+            if sheet:
+                book[sheet][cell] = said
+            out = io.BytesIO()
+            book.save(out)
+            model_text.check('http', where, model_text.file_payload(XLSX, out.getvalue(), sent if label else {}))
+
+        checked()
+        written = rows_of(openpyxl.load_workbook(io.BytesIO(data))['Test cases'])[3:]
+        at = 4 + [r[0] for r in written].index(next(c['id'] for c in made['cases'] if c['purpose'] == said))
+        self.assertEqual(openpyxl.load_workbook(io.BytesIO(data))['Test cases'][f'B{at}'].value, said)   # the drafter wrote it there: it passes
+        for sheet, cell in (('OntoPoc note', 'B2'), ('OntoPoc provenance', 'F2')):
+            checked(sheet, cell)   # OntoPoc's own sheets quote it beside its labels
+        before = len(model_text.LEAKS)
+        try:
+            for sheet, cell in (('Cover', 'A1'), ('Test cases', 'A1'), ('Test cases', 'B3'), ('Revision history', 'D2'), ('Test cases', f'A{at}'),
+                                ('Test cases', f'I{at}'), ('Test cases', f'G{at}')):   # the lab's cells, a header, the case id, the default count, a column left empty
+                with self.subTest(sheet=sheet, cell=cell):
+                    with self.assertRaises(model_text.ModelTextLeak):
+                        checked(sheet, cell)
+            with self.assertRaises(model_text.ModelTextLeak):
+                checked(label=False)   # without the header the file does not say it is the model's: no cell is cleared
+        finally:
+            del model_text.LEAKS[before:]   # the leaks made here on purpose are not the suite's
+
+    def test_an_interaction_case_exports_only_the_clauses_it_cites_as_coverage_counts_them(self):
+        """Review of W3 (case drafter v2): a case that lists R1.1 among the clauses it verifies but cites it in no step or expected value exported it in the
+        column labelled "cited clause", while coverage counts R1.1 as uncovered. The column holds only the clauses code accepted as cited (the ones coverage
+        counts); one claimed but not cited is left out of it (this template has one requirements column) and recorded in the provenance sheet as "claimed,
+        not cited". A set kept before the accepted clauses were kept with each case exports the same."""
+        listed = {**STOP_THEN_CLOSE, 'purpose': 'A stop closes the valve 30 s later, and it lists R1.1 without citing it', 'clauses': ['R10.1', 'R6.1', 'R1.1']}
+        self.begin({}, interactions=[listed])
+        made = self.draft(['R1.1', 'R6.1', 'R10.1'], headers=EN)['set']
+        self.assertEqual([c['purpose'] for c in made['cases']], [listed['purpose']])
+        self.assertEqual((made['coverage']['covered'], made['coverage']['uncovered']), (['R6.1', 'R10.1'], ['R1.1']))
+        self.ready()
+
+        def exported():
+            status, _, data = self.export(made['id'])
+            self.assertEqual(status, 200, data)
+            book = openpyxl.load_workbook(io.BytesIO(data))
+            sheet = book['Test cases']
+            cells = {r[0]: r[2] for r in rows_of(sheet)[3:]}
+            provenance = {(r[1], r[4]): r[5] for r in rows_of(book['OntoPoc provenance'])[1:] if r[0] == 'Test cases' and r[3] == 'Requirement'}
+            return cells, provenance
+
+        cells, provenance = exported()
+        case_id = made['cases'][0]['id']
+        self.assertEqual(cells[case_id], 'R10.1, R6.1')
+        self.assertIn('claimed, not cited: R1.1', provenance[('C4', 'cited clause')])
+        shown = {c.strip() for value in cells.values() if value for c in value.split(',')}
+        self.assertEqual(shown, set(made['coverage']['covered']))   # the export agrees with coverage
+        self.assertFalse(shown & set(made['coverage']['uncovered']))
+        conn = open_workspace(self.out / 'workspace.sqlite')
+        try:   # a set kept before: its cases carry no list of accepted clauses, and the export works them out the way the drafter does
+            stored = json.loads(conn.execute('SELECT set_json FROM case_draft_set WHERE id = ?', (made['id'],)).fetchone()[0])
+            for one in stored['cases']:
+                one.pop('backed', None)
+            conn.execute('UPDATE case_draft_set SET set_json = ? WHERE id = ?', (json.dumps(stored), made['id']))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(exported(), (cells, provenance))
 
     def test_a_set_number_too_long_is_not_found_not_a_server_error(self):
         made = self.draft_set()

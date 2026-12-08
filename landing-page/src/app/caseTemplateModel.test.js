@@ -78,3 +78,23 @@ test("upload and export say exactly what the service takes", () => {
   assert.deepEqual(uploadPayload("clearwater", "Clearwater cases", "t.xlsx", "QUJD"), { english_name: "clearwater", name: "Clearwater cases", filename: "t.xlsx", content_base64: "QUJD" });
   assert.equal(exportHref(7, "clear water"), "/api/workspace/case-sets/export?set=7&template=clear%20water");
 });
+
+// Review of W3 (D-1): #191 put a line beside a drafted set's download links saying the file is the model's draft; the export into a lab's template had none.
+test("the export link of a drafted set carries the drafted download's own note, from the same helper; a set the drafter did not write carries none", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { downloadNote } = await import("./datasetModel.js");
+  const { exportNote } = await import("./caseTemplateModel.js");
+  const before = "en";
+  for (const language of ["zh", "en"]) {
+    setLocale(language);
+    assert.equal(exportNote({ id: 7, origin: "case_drafter:case_drafter.v2:fake" }), downloadNote({ drafted_by_model: true }));
+    assert.notEqual(exportNote({ id: 7, origin: "case_drafter:case_drafter.v2:fake" }), null);
+    assert.equal(exportNote({ id: 7, origin: "upload" }), null);
+    assert.equal(exportNote(null), null);
+  }
+  setLocale(before);
+  const page = readFileSync(new URL("./CaseCheckPage.jsx", import.meta.url), "utf8");
+  const at = page.indexOf("exportHref(set.id, template.id)");
+  assert.ok(at > 0);
+  assert.match(page.slice(at, at + 400), /exportNote\(set\)/);
+});
