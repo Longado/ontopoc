@@ -203,6 +203,49 @@ class RefusalTests(LinkCase):
             self.assertNotIn('sales_desk', json.dumps(nothing))
 
 
+class LifeTests(LinkCase):
+    def test_extending_never_takes_a_link_past_a_year_from_when_it_was_published(self):
+        with self.service(gateway=PlanModel(TWO_STEPS)) as (base, out):
+            team = self.planted_team(base)
+            made = self.confirmed(team)
+            link = self.published(team, made, 'vera')
+            conn = self.db(out)
+            try:
+                conn.execute("UPDATE profile_link SET published_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-300 days') WHERE id = ?", (link['link']['id'],))
+                conn.commit()
+            finally:
+                conn.close()
+            status, body = team['ann'].post(LINKS, {'link': link['link']['id'], 'days': 90}, headers={'Accept-Language': 'en'})
+            self.assertEqual(status, 400, body)
+            self.assertIn('365 days', body['error'])   # the ceiling, said
+            self.assertIn('publish a new link', body['error'])   # and the way on
+            status, body = team['ann'].post(LINKS, {'link': link['link']['id'], 'days': 30})
+            self.assertEqual(status, 200, body)
+
+
+class GoneProfileTests(LinkCase):
+    def test_a_link_to_a_profile_that_is_gone_is_refused_as_gone_and_listed_as_deleted(self):
+        """No route deletes a profile today; should its row ever go, its links say so instead of waiting for a confirmation that cannot come."""
+        model = PlanModel(TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            made = self.confirmed(team)
+            link = self.published(team, made, 'vera')
+            conn = self.db(out)
+            try:
+                conn.execute("DELETE FROM element_state WHERE element_id = 'agentprofile:sales_desk'")
+                conn.commit()
+            finally:
+                conn.close()
+            status, body = self.ask_link(team['vera'], link['token'], headers={'Accept-Language': 'en'})
+            self.assertEqual(status, 410, body)
+            self.assertIn('deleted', body['error'])
+            self.assertEqual(len(model.requests), 0)
+            self.assertEqual(team['vera'].get(LINKS)[1]['shared_with_me'][0]['state'], 'deleted')
+            self.assertEqual(team['ann'].get(LINKS)[1]['links'][0]['state'], 'deleted')
+            self.assertEqual(team['ann'].post(LINKS, {'link': link['link']['id'], 'days': 3})[0], 409)   # nothing left to extend
+
+
 class TokenTests(LinkCase):
     def test_an_api_token_cannot_publish_extend_or_revoke_nor_ask_through_a_link(self):
         model = PlanModel(TWO_STEPS)

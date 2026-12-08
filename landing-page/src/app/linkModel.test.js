@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { setLocale } from "./i18n/index.js";
-import { expiryText, extendPayload, linkAskPayload, linkIdOf, linkLine, linksOf, linkUrl, publishPayload, revokePayload, sharedEntry, stateText } from "./linkModel.js";
+import { boundaryNote, expiryText, extendPayload, linkAskPayload, linkIdOf, linkLine, linksOf, linkUrl, publishPayload, revokePayload, sharedEntry, stateText } from "./linkModel.js";
 
 test("a link's address carries its token after the #, so the browser never sends it to the service, and the reader's view finds the link by its number", () => {
   const where = { origin: "https://ontopoc.example.com", pathname: "/app/" };
@@ -39,5 +39,15 @@ test("a link's state and the line an answer through it carries are said in the p
   assert.equal(stateText("revoked"), "已撤回");
   assert.equal(linkLine({ id: 4 }), "通过分享链接 #4 提问");
   assert.equal(expiryText({ state: "expired", expires_at: "2026-12-14T10:00:00+00:00" }), "2026-12-14 已过期");
+  setLocale("en");
+});
+
+test("the Share section says a link is not an access boundary, and a link to a deleted agent says so", () => {
+  setLocale("en");
+  assert.equal(boundaryNote(), "A link is not an access boundary: anyone who may ask can still pick this confirmed agent by name. Revoking or letting a link expire stops that link only.");
+  assert.equal(stateText("deleted"), "Agent deleted");
+  setLocale("zh");
+  assert.equal(boundaryNote(), "链接不是访问边界：能提问的人仍可以按名字选这个已确认的智能体。撤回链接或让它过期，只停掉这一个链接。");
+  assert.equal(stateText("deleted"), "智能体已删除");
   setLocale("en");
 });
