@@ -411,7 +411,7 @@ def _withheld_markers() -> set:
     from ontology_poc_generator import ask_threads, lang
     marks = {'<absent>', 'hidden'}   # True only on a turn's own .hidden flag (withheld): any other flag that turns true still fails
     for code in ('zh', 'en'):
-        with lang.use(code):
+        with lang.speaking(code):
             marks |= {ask_threads.QUESTION_HIDDEN(), ask_threads.HIDDEN()}
     return marks
 
