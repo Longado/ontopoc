@@ -331,6 +331,13 @@ def board_unreadable() -> str:
     return tr('这个看板存的内容读不出来（可能被手工改过）：它读哪些定义，这里画不出', "This board's stored spec cannot be read (it may have been edited by hand), so what it reads cannot be drawn")
 
 
+_UNREADABLE = (ValueError, TypeError, KeyError, AttributeError, RecursionError)   # a stored record that is not what its page writes (nested too deep, too)
+
+
+def watch_unreadable() -> str:
+    return tr('这个提醒存的内容读不出来（可能被手工改过）：它读哪些定义，这里画不出', "This watch's stored spec cannot be read (it may have been edited by hand), so what it reads cannot be drawn")
+
+
 def _board_reads(conn, spec: dict) -> tuple[set[str], list[dict]]:
     """What a board's stored spec reads (each card's query and chart: group, measure; and the board's filter bar), and its cards written as an OntoPoc Query."""
     reads, cant = set(), []
@@ -360,7 +367,7 @@ def _board_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], li
             cards = len(record['spec']['components'])
         except dashboards.DashboardRefused:   # not theirs to open (or expired): not drawn, as the boards page does not list it
             continue
-        except (ValueError, TypeError, KeyError, AttributeError):   # its stored record is not what the boards page writes
+        except _UNREADABLE:   # its stored record is not what the boards page writes
             if user is None or user['role'] == 'admin' or user.get('id') == owner_id:
                 nodes.append({'id': bid, 'kind': 'board', 'key': board_id, 'name': name, 'cards': 0, 'owner': owner, 'state': None, 'stale': None,
                               'cant_trace': [{'card': name, 'reason': board_unreadable()}]})
@@ -372,22 +379,131 @@ def _board_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], li
 
 def _watch_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], list[dict]]:
     """The watches this person may read (watches.readable, as the watches page lists them), each with a line from the type, the view and the derived property its
-    number reads, from its stored spec. Its state is the watches page's: waiting while a definition it reads is not confirmed."""
+    number reads, from its stored spec. Its state is the watches page's: waiting while a definition it reads is not confirmed. Read one by one: a watch whose
+    stored spec does not read is drawn alone, as "can't trace", for its owner and an admin, and the rest still is."""
     from ontology_poc_generator import watches   # it reads the explorer, which reads this module's neighbours
     from ontology_poc_generator.derived_properties import derived_id
     from ontology_poc_generator.object_views import view_id
     nodes, edges = [], []
-    for w in watches._rows(conn):
-        spec = w['spec']
-        if not watches.readable(conn, spec, user):
-            continue
+    if not watches.has_schema(conn):   # no watch was ever made here
+        return nodes, edges
+    cursor = conn.execute('SELECT * FROM watch ORDER BY id')
+    names = [c[0] for c in cursor.description]
+    for w in [dict(zip(names, r)) for r in cursor.fetchall()]:
         wid = f'watch:{w["id"]}'
-        nodes.append({'id': wid, 'kind': 'watch', 'key': w['id'], 'name': w['name'], 'owner': w['owner'], 'type': spec['type'], 'fn': spec['fn'],
-                      'when_text': watches.when_text(spec['when']), 'state': 'waiting' if watches._waiting(conn, spec) else 'confirmed', 'stale': None})
-        reads = [type_id(spec['type'])] + ([view_id(spec['view'])] if spec['view'] else [])
-        if spec['measure'] and spec['measure'].startswith('derived:'):
-            reads.append(derived_id(spec['type'], spec['measure'][len('derived:'):]))
+        try:
+            spec = json.loads(w['spec_json'])
+            if not watches.readable(conn, spec, user):
+                continue
+            made = {'id': wid, 'kind': 'watch', 'key': w['id'], 'name': w['name'], 'owner': w['owner'], 'type': spec['type'], 'fn': spec['fn'],
+                    'when_text': watches.when_text(spec['when']), 'state': 'waiting' if watches._waiting(conn, spec) else 'confirmed', 'stale': None, 'cant_trace': []}
+            reads = [type_id(spec['type'])] + ([view_id(spec['view'])] if spec['view'] else [])
+            if spec['measure'] and spec['measure'].startswith('derived:'):
+                reads.append(derived_id(spec['type'], spec['measure'][len('derived:'):]))
+        except _UNREADABLE:
+            if user is None or user['role'] == 'admin' or user.get('id') == w['owner_id']:
+                nodes.append({'id': wid, 'kind': 'watch', 'key': w['id'], 'name': w['name'], 'owner': w['owner'], 'when_text': '', 'state': None, 'stale': None,
+                              'cant_trace': [{'card': w['name'], 'reason': watch_unreadable()}]})
+            continue
+        nodes.append(made)
         edges += [{'from': r, 'to': wid} for r in reads if r in ids]
+    return nodes, edges
+
+
+def page_unreadable() -> str:
+    return tr('这个页面存的内容读不出来（可能被手工改过）：它用到什么，这里画不出', "This page's stored spec cannot be read (it may have been edited by hand), so what it uses cannot be drawn")
+
+
+def profile_unreadable() -> str:
+    return tr('这个智能体配置存的内容读不出来（可能被手工改过）：它用到什么，这里画不出',
+              "This agent profile's stored record cannot be read (it may have been edited by hand), so what it uses cannot be drawn")
+
+
+
+def _page_reads(conn, spec: dict, ids: set[str]) -> tuple[set[str], dict[str, list[str]], list[dict]]:
+    """What a page's parts use, read from its stored spec: the board of each card it holds (when the card is still on it), the type, view and the derived
+    properties and relations the filters of each object view read, and the action of each button. And, of each board, the drawn definitions the cards the page
+    holds read: a change reaches the page through a board only when one of those cards reads what changed (touched). And each card it holds that is written as
+    an OntoPoc Query, listed as "can't trace" as on its board."""
+    from ontology_poc_generator import app_pages
+    reads, cards, cant = set(), {}, []
+    for part in spec['components']:
+        if part['kind'] == 'board':
+            bid = f'board:{part["board"]}'
+            board = app_pages._board(conn, part['board']) if bid in ids else None
+            spec_of = board['spec'] if board is not None and isinstance(board['spec'], dict) else {}
+            card = next((c for c in spec_of.get('components') or [] if isinstance(c, dict) and c.get('id') == part['component']), None)
+            if card is None:   # a board this person may not open, or the card is gone from it: closed on the page, nothing drawn
+                continue
+            reads.add(bid)
+            card_reads, card_cant = _board_reads(conn, {'components': [card]})   # the page shows the card without the board's bar
+            cards.setdefault(bid, set()).update(r for r in card_reads if r in ids)
+            cant += card_cant
+        elif part['kind'] == 'object':
+            reads |= _query_reads(conn, {'type': part['type'], 'view': part['view'], 'filters': part['filters']}, [])
+        else:
+            reads.add(f'{ACTION_PREFIX}{part["action"]}')
+    return reads, {b: sorted(r) for b, r in cards.items()}, cant
+
+
+def _page_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], list[dict]]:
+    """The low-code pages this person finds on the pages list (app_pages: one they may open with a part that opens for them; its owner and an admin find every
+    one of theirs), each with a line from every drawn board, type, view, derived property, relation and action its parts use. A part that does not read is
+    listed as "can't trace" with the page's own reason; a page whose stored record does not read is drawn alone, as "can't trace", for whoever may change it."""
+    from ontology_poc_generator import app_pages, dashboards
+    nodes, edges = [], []
+    if not app_pages._made(conn):   # no page was ever made here: nothing to draw, and nothing made (this is a read)
+        return nodes, edges
+    for row in conn.execute(f'SELECT {app_pages.COLUMNS} FROM app_page ORDER BY id').fetchall():
+        record = app_pages._record(row)
+        pid = f'page:{record["id"]}'
+        base = {'id': pid, 'kind': 'page', 'key': record['id'], 'name': record['name'], 'owner': record['owner'], 'state': None, 'stale': None}
+        try:
+            if not dashboards._may_open(user, record) or app_pages._reads_nothing(conn, user, record):
+                continue
+            spec, skipped = app_pages.read_spec(record['spec_json'])
+            reads, cards, held = _page_reads(conn, spec, ids)
+        except (*_UNREADABLE, dashboards.DashboardRefused, TypeRefused):
+            if app_pages._may_change(user, record):
+                nodes.append({**base, 'parts': 0, 'card_reads': {}, 'cant_trace': [{'card': record['name'], 'reason': page_unreadable()}]})
+            continue
+        cant = held + [{'card': s['id'] or (tr(f'第 {s["position"]} 个部件', f'Part {s["position"]}') if s['position'] else record['name']), 'reason': s['reason']} for s in skipped]
+        nodes.append({**base, 'parts': len(spec['components']), 'card_reads': cards, 'cant_trace': cant})
+        edges += [{'from': r, 'to': pid} for r in sorted(reads) if r in ids]
+    return nodes, edges
+
+
+def _profile_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], list[dict]]:
+    """The agent profiles this person finds on the profiles page (agent_profiles.visible: every one for a builder, a confirmed one for a viewer), each with a line
+    from every drawn type, relation, view and measure (derived property) of its scope. It names its skills and counts its imported skills and outside tools: what
+    those say is outside text, which stays on the profiles page, labelled. A profile whose stored record does not read is drawn alone, as "can't trace", for a
+    builder, who may mend it."""
+    from ontology_poc_generator import agent_profiles
+    from ontology_poc_generator.derived_properties import derived_id
+    from ontology_poc_generator.object_relations import relation_id
+    from ontology_poc_generator.object_types import PROFILE_PREFIX
+    from ontology_poc_generator.object_views import view_id
+    nodes, edges = [], []
+    for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ? ORDER BY element_id', (len(PROFILE_PREFIX), PROFILE_PREFIX)).fetchall():
+        row = element_row(conn, element_id)
+        if not agent_profiles.visible(row, user):
+            continue
+        english = element_id[len(PROFILE_PREFIX):]
+        base = {'id': element_id, 'kind': 'profile', 'key': english, 'state': row['state'], 'stale': None}
+        try:
+            content = _content(row)
+            scope = content['scope']
+            reads = ([type_id(t) for t in scope['types']] + [relation_id(r) for r in scope['relations']] + [view_id(v) for v in scope['views']]
+                     + [derived_id(*m.split(':', 1)) for m in scope['measures'] if ':' in m])
+            made = {**base, 'name': str(content['name']), 'skills': [s for s in agent_profiles.SKILLS if s in content['skills']],
+                    'imported_skills': len(content.get('imported') or []), 'tools': len(content.get('tools') or []), 'cant_trace': []}
+        except _UNREADABLE:
+            if agent_profiles._builder(user):
+                name = tr('读不出来的智能体配置', 'An agent profile that cannot be read')
+                nodes.append({**base, 'name': name, 'skills': [], 'imported_skills': 0, 'tools': 0, 'cant_trace': [{'card': name, 'reason': profile_unreadable()}]})
+            continue
+        nodes.append(made)
+        edges += [{'from': r, 'to': element_id} for r in dict.fromkeys(reads) if r in ids]
     return nodes, edges
 
 
@@ -404,7 +520,8 @@ def _lineage_graph(conn, user: dict | None) -> dict:
     element_dep and the answers' own record. A derived property comes after every type and relation it walks; its data comes in through those types. A dataset is drawn when a type this person may see reads it (a builder also sees one nothing reads); a hidden type is not there at all. A pipeline is
     drawn for the people who may see it, between what it reads (datasets, views) and what it writes. Then what stands on the types and is not one of their own definitions:
     the boards whose cards read them, the watches whose number reads them, and the requirement side (lineage_rules: documents -> clauses -> rule items, with the vocabulary terms they use, -> the case sets
-    whose cases cite them)."""
+    whose cases cite them). Last, what is built on all that: the low-code pages (the boards whose cards they hold, the types and views they show, the actions
+    their buttons submit) and the agent profiles (the types, relations, views and measures of their scope)."""
     drawn_relations = relation_graph(conn, user)
     types = drawn_relations['nodes']
     nodes: list[dict] = list(types)
@@ -454,9 +571,10 @@ def _lineage_graph(conn, user: dict | None) -> dict:
     for made in (_board_nodes(conn, user, ids), _watch_nodes(conn, user, ids), lineage_rules.rule_nodes(conn, user, ids)):
         nodes += made[0]
         edges += made[1]
-    made = lineage_rules.case_set_nodes(conn, user, {n['id'] for n in nodes})
-    nodes += made[0]
-    edges += made[1]
+    ids = {n['id'] for n in nodes}
+    for made in (_page_nodes(conn, user, ids), _profile_nodes(conn, user, ids), lineage_rules.case_set_nodes(conn, user, ids)):
+        nodes += made[0]
+        edges += made[1]
     return {'nodes': nodes, 'edges': list({(e['from'], e['to']): e for e in edges}.values()), 'rows_limited': any(n['rows_limited'] for n in types), 'hidden_types': drawn_relations['hidden_types']}
 
 
@@ -467,8 +585,9 @@ def no_such_node() -> str:
 def touched(conn, user: dict | None, node_id) -> dict:
     """What a change to one node of the lineage would touch, for POST /api/workspace/impact {touches}: everything that reads it, all the way down the lines the
     lineage draws for this person (each read from what is stored), and of each case set the cases that cite a touched rule item. Nothing is worked out on a copy
-    and nothing is written; what the person may not see is not on their lineage, so it is neither touched nor counted. A node not on it is refused (404), whether
-    it does not exist or is kept from them. {'touches', 'touched': [ids], 'cases': {case set: [case ids]}, 'cant_trace': [what a touched case set or board could
+    and nothing is written; what the person may not see is not on their lineage, so it is neither touched nor counted. A page is reached through a board only
+    by way of the cards it holds (or a change to the board itself), not through the board's other cards. A node not on it is refused (404), whether
+    it does not exist or is kept from them. {'touches', 'touched': [ids], 'cases': {case set: [case ids]}, 'cant_trace': [what a touched case set, board, watch, page or profile could
     not trace]}."""
     from ontology_poc_generator import lineage_rules
     graph = lineage_graph(conn, user)
@@ -476,8 +595,10 @@ def touched(conn, user: dict | None, node_id) -> dict:
     if not isinstance(node_id, str) or node_id not in by_id:
         raise TypeRefused(no_such_node(), 404)
     readers: dict[str, list[str]] = {}
+    kind = lambda i: by_id[i]['kind'] if i in by_id else None
     for e in graph['edges']:
-        readers.setdefault(e['from'], []).append(e['to'])
+        if not (kind(e['from']) == 'board' and kind(e['to']) == 'page'):   # a page holds some cards of a board: reached through them, below
+            readers.setdefault(e['from'], []).append(e['to'])
     found, todo = set(), [node_id]
     while todo:
         for reader in readers.get(todo.pop(), []):
@@ -485,8 +606,11 @@ def touched(conn, user: dict | None, node_id) -> dict:
                 found.add(reader)
                 todo.append(reader)
     hit = found | {node_id}
+    for page in graph['nodes']:   # nothing reads a page: it is touched through a board when the board itself changes or a card it holds reads what is touched
+        if page['kind'] == 'page' and page['id'] not in hit and any(b == node_id or b in found and set(reads) & hit for b, reads in page['card_reads'].items()):
+            found.add(page['id'])
     cases = {by_id[i]['key']: lineage_rules.cases_touched(by_id[i], hit) for i in sorted(found) if by_id[i]['kind'] == 'case_set'}
-    cant = [{**c, 'at': i} for i in sorted(found) if by_id[i]['kind'] in ('case_set', 'board') for c in by_id[i].get('cant_trace') or []]
+    cant = [{**c, 'at': i} for i in sorted(found) if by_id[i]['kind'] in ('case_set', 'board', 'watch', 'page', 'profile') for c in by_id[i].get('cant_trace') or []]
     return {'touches': node_id, 'touched': sorted(found), 'cases': {k: v for k, v in cases.items() if v}, 'cant_trace': cant}
 
 
