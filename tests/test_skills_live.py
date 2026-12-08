@@ -76,6 +76,21 @@ class LivePackTests(LiveCase):
             self.assertEqual([v['id'] for v in body['definitions']['views']], ['有效订单'])
             self.assertGreaterEqual(len(body['definitions']['rules']), 5)
 
+    def test_a_current_answer_carries_only_the_definitions_the_pack_pinned(self):
+        with self.service(gateway=AskModel(cancelled())) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            pins = self.pins(team['bob'])
+            self.assertIn('enum:order:状态码', [p['id'] for p in pins['definitions']])
+            only = {**pins, 'definitions': [p for p in pins['definitions'] if p['id'] == 'objtype:order']}   # a pack that rests on the order type alone
+            status, body = self.check(team['bob'], only)
+            self.assertEqual((status, body['status'], body['checked']), (200, 'current', 1), body)
+            found = body['definitions']
+            self.assertEqual([t['id'] for t in found['types']], ['order'])
+            self.assertEqual(found['types'][0]['meanings'], {})   # its code meanings were not pinned: not given
+            self.assertEqual((found['relations'], found['views'], found['derived']), ([], [], []))
+            self.assertNotIn('已交付', json.dumps(found, ensure_ascii=False))
+
     def test_a_definition_that_went_back_for_another_look_refuses_naming_it_and_who_can_confirm_it(self):
         with self.service(gateway=AskModel(cancelled())) as (base, out):
             team = self.team(base)
