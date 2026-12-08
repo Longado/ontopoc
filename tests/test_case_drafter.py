@@ -132,7 +132,7 @@ class Case(DosingCase):
     """The dosing workspace on a service whose model is a fake case drafter: every rule item proposed by ann and confirmed by bob (R12.2, which fits no
     form, stays a question), and the executed records uploaded as a dataset."""
 
-    def begin(self, by_clause=None, report=None, raw=None, items=True, cut=None, provider=None, model=None, interactions=None) -> CaseModel:
+    def begin(self, by_clause=None, report=None, raw=None, items=True, cut=None, provider=None, model=None, interactions=None, records=True) -> CaseModel:
         self.model_ = CaseModel(by_clause, report, raw, cut, provider, model, interactions)
         with mock.patch('tests.test_rule_items.NoModel', lambda: self.model_):
             DosingCase.start(self)
@@ -141,7 +141,8 @@ class Case(DosingCase):
                 self.propose(e['clause'])
                 if e['clause'] != NO_FORM:
                     self.confirm(e['clause'])
-        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('executed-records.csv', RECORDS_TEXT)]}))
+        if records:
+            self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('executed-records.csv', RECORDS_TEXT)]}))
         return self.model_
 
     def draft(self, clauses=None, who=None, status=200, headers=None, **more) -> dict:
@@ -731,6 +732,87 @@ class CoverageTests(Case):
         self.assertTrue(coverage['differs'])
         self.assertEqual(coverage['contradictions'], ['R1.3 and R4.1 both reach Fault'])
         self.assertEqual(coverage['decisions'], ['How fast must Priming follow the start edge?'])
+
+
+class NoRecordsTests(Case):
+    """The first-hour walk's wall (2026-12-08): a lab with only a requirements document could not draft cases, because the action asked for executed records.
+    The drafter never needed them for its words: the terms and states come from the confirmed vocabulary type and state map the rule items name. Without
+    records nothing is sent as observed, the model is offered no "observed" source, a value it still says a run observed counts as a default (with a note),
+    the case check runs on no run, and the set says that no run evidence was used."""
+
+    def draft_alone(self, clauses, status=200, headers=EN) -> dict:
+        return self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': clauses}, headers=headers), status)
+
+    def test_cases_are_drafted_from_confirmed_clauses_alone_and_no_value_is_seen_in_a_run(self):
+        model = self.begin({'R1.1': [R11_POSITIVE, R11_NEGATIVE, slow('Priming within 500 ms of the start edge')]}, records=False)
+        body = self.draft_alone(['R1.1'])
+        made, run = body['set'], body['run']
+        self.assertEqual((made['records'], made['records_version']), (None, None))
+        request = model.requests[0]
+        self.assertEqual(request['observed'], [])
+        self.assertEqual(request['comes_from'], ['clause', 'default'])   # no "observed" source is offered
+        cells = [c for x in made['cases'] for c in x['expected']]
+        self.assertEqual(len(made['cases']), 3)
+        self.assertTrue(cells)
+        for c in cells:
+            self.assertIn(c['label'], ('rule', 'default'), c)
+            self.assertNotEqual(c['claimed'], 'evidence', c)
+            self.assertNotEqual(c['claimed_value'], 'evidence', c)
+        negative = by_purpose(made, R11_NEGATIVE['purpose'])   # the model said "observed": with no run, it counts as a default, and a note says why
+        self.assertEqual(negative['expected'][0]['claimed'], 'default')
+        self.assertEqual([n['kind'] for n in negative['notes'] if n['kind'] == 'no_runs'], ['no_runs'])
+        self.assertIn('no executed records were used', next(n['says'] for n in negative['notes'] if n['kind'] == 'no_runs'))
+        self.assertEqual(made['citation_notes'], sum(len([n for n in x['notes'] if n['kind'] != 'no_runs']) for x in made['cases']))
+        self.assertEqual(made['defaults']['basis'], 'checked')   # labelled by the case check, which ran on no run
+        self.assertGreaterEqual(made['defaults']['count'], 1)
+        self.assertEqual(made['check']['run'], run['id'])
+        self.assertEqual(made['coverage']['required'], {'covered': run['omissions']['of'] - run['omissions']['count'], 'of': 66})   # computed by code
+        self.assertEqual((run['records_dataset'], run['records_version'], run['record_columns'], run['moved']), (None, None, None, False))
+        self.assertFalse([c for v in run['verdicts'] for c in v['cells'] if c['source'] == 'evidence'])
+        self.assertEqual(made, self.latest_set(headers=EN)['set'])
+        self.assertEqual(self.ok(self.bob.get(f'/api/workspace/case-check?document={url_quote(self.doc["id"], safe="")}', headers=EN))['run']['records_dataset'], None)
+
+    def test_an_empty_records_field_is_no_records_and_a_named_one_that_is_missing_is_still_refused(self):
+        model = self.begin({'R1.1': [R11_POSITIVE]}, records=False)
+        self.assertIsNone(self.draft(['R1.1'], records='', headers=EN)['set']['records'])
+        said = self.draft(['R1.1'], records='no-such-runs', status=404, headers=EN)
+        self.assertIn('no-such-runs', said['error'])
+        said = self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': ['R1.1'], 'record_columns': {'id': 'run'}}, headers=EN), 400)
+        self.assertIn('records', said['error'])
+        self.assertEqual(model.calls, 2)
+
+    def test_with_records_the_observed_source_is_still_offered(self):
+        model = self.begin({'R1.1': [R11_POSITIVE]})
+        made = self.draft(['R1.1'])['set']
+        self.assertEqual(made['records'], 'executed-records')
+        self.assertEqual(model.requests[0]['comes_from'], ['clause', 'observed', 'default'])
+        self.assertTrue(model.requests[0]['observed'])
+        self.assertFalse([n for x in made['cases'] for n in x['notes'] if n['kind'] == 'no_runs'])
+
+    def test_the_case_check_route_itself_still_needs_the_executed_records(self):
+        self.begin({'R1.1': [R11_POSITIVE]}, records=False)
+        made = self.draft_alone(['R1.1'])['set']
+        said = self.ok(self.ann.post('/api/workspace/case-check/run', {'document': self.doc['id'], 'cases': made['dataset']}, headers=EN), 404)
+        self.assertIn('executed records', said['error'])
+
+    def test_with_no_rule_items_and_no_vocabulary_named_the_refusal_names_what_is_missing_and_links_to_it(self):
+        model = self.begin(items=False, records=False)
+        said = self.draft_alone(['R1.1'], status=409)
+        self.assertIn('no rule items', said['error'])
+        self.assertIn('vocabulary', said['error'])
+        self.assertIn(self.doc['name'], said['error'])
+        self.assertEqual(said['next'], f'#/documents/{url_quote(self.doc["id"], safe="")}')
+        self.assertEqual(model.calls, 0)
+        zh = self.draft_alone(['R1.1'], status=409, headers={'Accept-Language': 'zh-CN'})
+        self.assertIn('规则条目', zh['error'])
+
+    def test_an_unconfirmed_vocabulary_named_links_to_its_type(self):
+        self.begin(items=False, records=False)
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'draft_terms', 'name': 'Draft terms', 'dataset': 'vocabulary', 'key': ['term'],
+                                                       'properties': [{'column': 'term'}]}))
+        said = self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': ['R1.1'], 'vocabulary': 'draft_terms'}, headers=EN), 409)
+        self.assertIn('not confirmed', said['error'])
+        self.assertEqual(said['next'], '#/types/draft_terms')
 
 
 class RegisteredTests(unittest.TestCase):

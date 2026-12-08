@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cellLine, coverageLines, draftPayload, headLines, kindWord, levelWord, mappingLines, noteLines, reasonLines, runPayload, setHeadLines, sourceWord } from "./caseCheckModel.js";
+import { cellLine, coverageLines, draftPayload, headLines, kindWord, levelWord, mappingLines, noteLines, reasonLines, runPayload, runTitle, setHeadLines, sourceWord } from "./caseCheckModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const RUN = {
@@ -164,8 +164,34 @@ test("each expected cell says where its value comes from, and the AI's own claim
   assert.equal(cellLine({ cell: "leak_alarm=1", label: null, by: [], claimed: "evidence", differs: false }), "leak_alarm=1 · not checked (the AI said: seen in a passed run)");
 });
 
-test("drafting needs a document and the executed records, not a case set", () => {
+test("drafting needs a document; the executed records are optional, and a case set is not needed", () => {
   assert.equal(draftPayload({ document: "", cases: "", records: "runs" }), null);
-  assert.equal(draftPayload({ document: "document:x", cases: "", records: "" }), null);
+  assert.deepEqual(draftPayload({ document: "document:x", cases: "", records: "" }), { document: "document:x" });
   assert.deepEqual(draftPayload({ document: "document:x", cases: "c", records: "runs" }), { document: "document:x", records: "runs" });
+});
+
+test("a set drafted with no executed records says so plainly, and what adding them would add, in both languages", () => {
+  setLocale("en");
+  const alone = setHeadLines({ ...DRAFTED, records: null });
+  const line = alone.find((l) => l.key === "noRecords");
+  assert.equal(line.text, "No run evidence was used: no executed records were picked, so every expected value rests on a cited clause's rule item or counts as a default, and none is \"seen in a passed run\". Adding executed records would let a value seen in a passed run count as evidence (fewer defaults) and show the AI the values each term was observed at.");
+  assert.equal(line.warn, true);
+  assert.equal(alone.indexOf(line), 1);   // right under the defaults
+  assert.ok(!setHeadLines(DRAFTED).some((l) => l.key === "noRecords"));   // a set kept before records were optional, or drafted with them: no line
+  assert.ok(!setHeadLines({ ...DRAFTED, records: "runs" }).some((l) => l.key === "noRecords"));
+  const run = headLines({ ...RUN, records_dataset: null });
+  assert.equal(run[1].key, "noRecords");
+  assert.ok(!headLines({ ...RUN, records_dataset: "runs" }).some((l) => l.key === "noRecords"));
+  setLocale("zh");
+  assert.equal(setHeadLines({ ...DRAFTED, records: null })[1].text, "没有用运行证据：没有选执行记录，所以每个预期值要么来自所引条款的规则条目，要么算作默认值，没有一个是“通过的运行里见过”。加上执行记录后，通过的运行里见过的值可以算作证据（默认值会少一些），AI 也能看到每个词实际观察到的取值。");
+  setLocale("en");
+});
+
+test("the title of a run with no executed records says so instead of naming none", () => {
+  setLocale("en");
+  assert.equal(runTitle({ document_name: "spec.md", cases_dataset: "drafted", records_dataset: null }), "spec.md: drafted, with no executed records");
+  assert.equal(runTitle({ document_name: "spec.md", cases_dataset: "drafted", records_dataset: "runs" }), "spec.md: drafted against runs");
+  setLocale("zh");
+  assert.equal(runTitle({ document_name: "spec.md", cases_dataset: "drafted", records_dataset: null }), "《spec.md》：drafted，没有执行记录");
+  setLocale("en");
 });
