@@ -933,13 +933,13 @@ class ServiceTests(SigningTestCase):
 # --- table mode: up to 3 named input tables in, one table of any row count out --------------------------------------------------------------------------
 
 TABLE_CODE = ('def process(tables):\n'
-              '    out = [{"order": r["note"], "n": len(tables["r"])} for r in tables["i"]]\n'
-              '    out.append({"order": "total", "n": len(tables["i"])})\n'
+              '    out = [{"order": r["note"], "size": len(tables["r"])} for r in tables["i"]]\n'
+              '    out.append({"order": "total", "size": len(tables["i"])})\n'
               '    return out\n')
 RATES = 'code,rate\nA,1.5\nB,2\n'
 
 
-def table_step(code=TABLE_CODE, inputs=('i', 'r'), columns=(('order', 'text'), ('n', 'integer')), **more):
+def table_step(code=TABLE_CODE, inputs=('i', 'r'), columns=(('order', 'text'), ('size', 'integer')), **more):   # not 'n': the output's key report counts AS n
     return {'id': 'py', 'type': 'python', 'mode': 'table', 'inputs': list(inputs), 'code': code, 'columns': [{'name': n, 'type': t} for n, t in columns], **more}
 
 
@@ -1005,7 +1005,7 @@ class TableStepCheckTests(unittest.TestCase):
 
     def test_the_step_hash_covers_the_mode_and_the_input_names_and_leaves_map_hashes_where_they_were(self):
         base = pipeline_python.step_sha256(table_step())
-        for other in (table_step(inputs=('r', 'i')), table_step(inputs=('i',)), table_step(code=TABLE_CODE + '# x\n'), table_step(columns=(('order', 'text'), ('n', 'decimal')))):
+        for other in (table_step(inputs=('r', 'i')), table_step(inputs=('i',)), table_step(code=TABLE_CODE + '# x\n'), table_step(columns=(('order', 'text'), ('size', 'decimal')))):
             with self.subTest(other=str(other)[:60]):
                 self.assertNotEqual(pipeline_python.step_sha256(other), base)
         self.assertNotEqual(_with({'target': pipeline_python.TABLE_LIMITS, 'values': {'rows_out': 10}}, lambda: pipeline_python.step_sha256(table_step())), base)
@@ -1248,7 +1248,7 @@ class TableServiceTests(SigningTestCase):
             self.assertEqual(record['runtime']['bootstrap_sha256'], pipeline_python.TABLE_BOOTSTRAP_SHA256)
             conn = self.db(out)
             table = conn.execute("SELECT table_name FROM dataset WHERE name = 'orders_table' ORDER BY version DESC").fetchone()[0]
-            self.assertEqual(conn.execute(f'SELECT "order", "n" FROM "{table}" ORDER BY "order"').fetchall(), [('first', '2'), ('second', '2'), ('third', '2'), ('total', '3')])
+            self.assertEqual(conn.execute(f'SELECT "order", "size" FROM "{table}" ORDER BY "order"').fetchall(), [('first', '2'), ('second', '2'), ('third', '2'), ('total', '3')])
             conn.close()
 
     @NEEDS_SANDBOX
@@ -1292,7 +1292,7 @@ class TableServiceTests(SigningTestCase):
             team = self.team(base)
             ServiceTests.switch(self, team['admin'])
             ann = team['ann']
-            code = 'def process(tables):\n    return [{"order": "GUEST" + "SAYS", "n": 1}] * 2\n'
+            code = 'def process(tables):\n    return [{"order": "GUEST" + "SAYS", "size": 1}] * 2\n'
             self.assertEqual(ann.post(PIPELINES, {'name': 'tbl', 'spec': table_spec(table_step(code=code))})[0], 200)
             run = ann.post(f'{PIPELINES}/run', {'id': 'tbl'})[1]
             self.assertEqual(run['status'], 'failed', run)
