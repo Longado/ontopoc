@@ -126,6 +126,5 @@ export default {
   "link.sub": "You ask as yourself: the answer reads only the rows, columns and object types you may see.",
   "link.placeholder": "Ask a question through this agent",
   "share.notBoundary": "A link is not an access boundary: anyone who may ask can still pick this confirmed agent by name. Revoking or letting a link expire stops that link only.",
-  "link.state.deleted": "Agent deleted",
-  "link.state.gone": "No longer open to you"
+  "link.state.deleted": "Agent deleted"
 };

@@ -295,8 +295,9 @@ def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, 
     """(the aggregate over the relation for this object of `english`, why it could not be worked out, the doubled-sum flag of the statistic or None). Worked out
     by the derived statistics' walk (derived_properties.evaluate, over every row: a notice condition is about the data, and who may hear of it is decided per
     person after), on confirmed relations only: a many-to-many relation (through its link table or a shared key) and one on several column pairs too. A sum
-    or an average across a many-to-many relation carries the flag (derived_properties._doubled). The object is found again in the type's current data by its key."""
-    from ontology_poc_generator.derived_properties import _output_type, _walk, evaluate
+    or an average across a many-to-many relation carries the flag when this object's own value counted one far object more than once (derived_properties.
+    doubled_over over this one object: the flag follows the rows a value is worked out over). The object is found again in the type's current data by its key."""
+    from ontology_poc_generator.derived_properties import _output_type, _walk, doubled_over, evaluate
     from ontology_poc_generator.object_types import dataset_columns
     from ontology_poc_generator.workspace_store import _key_of
     hops, problems = _walk(conn, english, [aggregate['relation']], None, confirmed_only=True)
@@ -321,7 +322,7 @@ def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, 
     at = [i for i, r in enumerate(dataset_records(conn, mine), 1) if _key_of(r, owner['key']) == wanted] if mine else []
     if len(at) != 1:
         return None, tr('在现在的数据里找不到这个对象', 'This object cannot be found in the data now'), None
-    return result['values'].get(at[0]), None, result.get('doubled')
+    return result['values'].get(at[0]), None, doubled_over(result.get('doubled_rows'), [at[0]])
 
 
 def _condition_holds(conn, english: str, props: dict, cond: dict, row: dict, flags: list | None = None) -> tuple[bool | None, str | None]:

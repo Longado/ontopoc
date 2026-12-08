@@ -22,7 +22,10 @@ relation on several column pairs (a row finds the other side when every pair hol
 side, and a pair the link table names twice is one pair. A sum or an average (and a count that reaches one object more than once for one owner) worked out across
 a many-to-many relation carries the doubled-sum flag (`doubled`: the relations, how many measured objects went into more than one owner's value, and how many
 owners counted one object more than once): each value is right on its own, but adding the values up counts those objects twice. A count of distinct objects on
-the far side is not flagged. The flag travels with the values: the explorer's charts and the boards that add them up, and a notice condition over the relation.
+the far side is not flagged. The flag travels with the values: the explorer's charts and the boards that add them up (counted again over the rows they chart:
+_doubled, doubled_over), and a notice condition over the relation. A path that fans out twice with a many-to-many relation among those steps reaches one far
+object through several middle objects of one owner: a sum, an average, a median or a plain count over it is refused (_refusals) and a distinct count of the
+far objects offered.
 
 What is counted and shown, never dropped quietly: the objects with no value (no related rows, nothing the aggregation can read, an expression that is empty
 although its inputs are not, a lookup that finds two different values), the rows a statistic used, and the objects that share the join key of another object.
@@ -473,25 +476,51 @@ def _evaluate_statistic(conn, content: dict, chain: dict, tables: dict) -> dict:
         cs = ', '.join(_q(c) for c in hops[0]['from_columns'])
         filled = ' AND '.join(f"{_q(c)} <> ''" for c in hops[0]['from_columns'])
         shared = conn.execute(f"SELECT COUNT(*) FROM {owner_table} WHERE {filled} AND ({cs}) IN (SELECT {cs} FROM {owner_table} WHERE {filled} GROUP BY {cs} HAVING COUNT(*) > 1)").fetchone()[0]
-    doubled = _doubled(conn, chain, fn, f'SELECT t0.{owner_id} AS o, {last}.{last_id} AS m FROM {joined}', params)
+    doubled, reach = _doubled(conn, chain, fn, f'SELECT t0.{owner_id} AS o, {last}.{last_id} AS m FROM {joined}', params)
     return {'values': values, 'objects': objects, 'failed': unreadable + ambiguous, 'rows_used': rows_used, 'shared_keys': shared, 'orphans': _orphans(conn, chain, tables),
-            'no_value': {'no_rows': no_rows, 'unreadable': unreadable, 'ambiguous': ambiguous}, **({'doubled': doubled} if doubled else {})}
+            'no_value': {'no_rows': no_rows, 'unreadable': unreadable, 'ambiguous': ambiguous}, **({'doubled': doubled} if doubled else {}), **({'doubled_rows': reach} if reach else {})}
 
 
-def _doubled(conn, chain: dict, fn: str, pairs: str, params: list) -> dict | None:
-    """The doubled-sum flag of a statistic whose path crosses a many-to-many relation: {'relations': their names, 'shared': the measured objects that went into more
-    than one owner's value, 'repeated': the owners whose value counted one measured object more than once}; None when the path crosses none, when the aggregation
-    is not one that adds or averages (a distinct count, the extremes, the latest, a lookup), or when nothing was counted twice. A plain count is flagged only when
-    an owner counted one object more than once: else it is the count of distinct objects on the far side. `pairs`: (o: an owner, m: a measured row) for every
-    joined row, over the rows this person may read."""
+def _doubled(conn, chain: dict, fn: str, pairs: str, params: list) -> tuple[dict | None, dict | None]:
+    """(the doubled-sum flag of a statistic whose path crosses a many-to-many relation, what doubled_over needs to count it again over some of the owners).
+    The flag: {'relations': their names, 'shared': the measured objects that went into more than one owner's value, 'repeated': the owners whose value counted
+    one measured object more than once}; None when the path crosses none, when the aggregation is not one that adds or averages (a distinct count, the extremes,
+    the latest, a lookup), or when nothing was counted twice. A plain count is flagged only when an owner counted one object more than once: else it is the
+    count of distinct objects on the far side. The second: {'relations', 'shared': {owner: the measured objects it reached that another owner reached too},
+    'repeats': the owners that counted one more than once, 'count': whether the aggregation is a plain count}, or None. `pairs`: (o: an owner, m: a measured
+    row) for every joined row, over the rows this person may read."""
     crossing = [h['name'] for h in chain['hops'] if h['many_to_many']]
     if not crossing or fn not in (*DOUBLED_FNS, 'count'):
+        return None, None
+    reached: dict = {}
+    owners_of: dict = {}
+    repeats = set()
+    for o, m, n in conn.execute(f'SELECT o, m, COUNT(*) FROM ({pairs}) GROUP BY o, m', params):
+        reached.setdefault(o, set()).add(m)
+        owners_of[m] = owners_of.get(m, 0) + 1
+        if n > 1:
+            repeats.add(o)
+    names = list(dict.fromkeys(crossing))
+    rows = {'relations': names, 'shared': {o: {m for m in ms if owners_of[m] > 1} for o, ms in reached.items() if any(owners_of[m] > 1 for m in ms)},
+            'repeats': repeats, 'count': fn == 'count'}
+    return doubled_over(rows, None), rows
+
+
+def doubled_over(rows: dict | None, owners) -> dict | None:
+    """The doubled-sum flag over these owners only (None: every owner): {'relations', 'shared': the measured objects more than one of them reached, 'repeated':
+    those of them that counted one more than once}, or None when adding up their values counts nothing twice. `rows`: what _doubled kept."""
+    if not rows:
         return None
-    shared = conn.execute(f'SELECT COUNT(*) FROM (SELECT m FROM (SELECT DISTINCT o, m FROM ({pairs})) GROUP BY m HAVING COUNT(*) > 1)', params).fetchone()[0]
-    repeated = conn.execute(f'SELECT COUNT(DISTINCT o) FROM (SELECT o FROM ({pairs}) GROUP BY o, m HAVING COUNT(*) > 1)', params).fetchone()[0]
-    if not repeated and (fn == 'count' or not shared):
+    picked = rows['shared'] if owners is None else {o: rows['shared'][o] for o in owners if o in rows['shared']}
+    seen: dict = {}
+    for ms in picked.values():
+        for m in ms:
+            seen[m] = seen.get(m, 0) + 1
+    shared = sum(1 for n in seen.values() if n > 1)
+    repeated = len(rows['repeats'] if owners is None else rows['repeats'] & set(owners))
+    if not repeated and (rows['count'] or not shared):
         return None
-    return {'relations': list(dict.fromkeys(crossing)), 'shared': shared, 'repeated': repeated}
+    return {'relations': rows['relations'], 'shared': shared, 'repeated': repeated}
 
 
 def doubled_line(doubled: dict, measured: str, owner: str) -> str:
@@ -502,6 +531,9 @@ def doubled_line(doubled: dict, measured: str, owner: str) -> str:
         parts.append(tr(f'{doubled["shared"]} 个{measured}算进了不止一个{owner}的值', f'{doubled["shared"]} {measured} objects went into the values of more than one {owner}'))
     if doubled['repeated']:
         parts.append(tr(f'{doubled["repeated"]} 个{owner}把同一个{measured}算了不止一次', f'{doubled["repeated"]} {owner} objects counted one {measured} more than once'))
+    if doubled['repeated']:   # a value that counted one object twice is itself too large: never called right
+        return tr(f'经过多对多关系{names}：{"；".join(parts)}。这些{owner}的值把同一个{measured}算了几次，偏大；把值加起来也会重复算',
+                  f'Across the many-to-many relation {names}: {"; ".join(parts)}. Those values count one {measured} several times and are too large, and adding values up counts them twice')
     return tr(f'经过多对多关系{names}：{"；".join(parts)}。每个值单看是对的，把它们加起来会重复算', f'Across the many-to-many relation {names}: {"; ".join(parts)}. Each value is right on its own, but adding them up counts those twice')
 
 
@@ -721,6 +753,18 @@ def _refusals(conn, content: dict, chain: dict) -> None:
                               detail={'offer': [{'fn': 'latest', 'order': layer['column']}, {'fn': 'count_distinct', 'column': hops[i]['to_columns'][0]}], 'layer': layer})
         if fn == 'latest' and content['latest']['order'] != layer['column']:
             raise TypeRefused(tr(f'“{t["name"]}”是按“{layer["column"]}”存的{word}，“取最新”要按“{layer["column"]}”比先后，不能按“{content["latest"]["order"]}”', f'"{t["name"]}" stores the {word} by "{layer["column"]}", so "Latest" must compare by "{layer["column"]}", not by "{content["latest"]["order"]}"'), detail={'offer': [{'fn': 'latest', 'order': layer['column']}]})
+    crossing = [hops[i] for i in many_at if hops[i]['many_to_many']]
+    if len(many_at) > 1 and crossing and fn not in TRUE_ON_REPEATS:   # one far object reached through several middle objects of one owner
+        measured = chain['types'][chain['measured']]
+        key = measured['content']['key']
+        owner, middle = chain['types'][chain['owner']]['name'], chain['types'][hops[many_at[1]]['from_type']]['name']
+        names = tr('、', ', ').join(tr(f'“{h["name"]}”', f'"{h["name"]}"') for h in crossing)
+        offer = [{'fn': 'count_distinct', 'column': key[0]}] if len(key) == 1 else []
+        instead = tr(f'可以选“去重计数”数“{key[0]}”，每个{measured["name"]}只数一次；或者选“最小”、“最大”、“取最新”', f'Choose "Count distinct" of "{key[0]}" to count each {measured["name"]} once, or "Min", "Max" or "Latest"') if offer \
+            else tr('可以选“去重计数”、“最小”、“最大”或“取最新”', 'Choose "Count distinct", "Min", "Max" or "Latest"')
+        raise TypeRefused(tr(f'路径往“多”的一边走了两次，其中经过多对多关系{names}：同一个{measured["name"]}会经由一个{owner}的好几个{middle}被走到，“{STAT_FNS[fn]}”会把它算好几次。{instead}',
+                             f'The path fans out twice, once through the many-to-many relation {names}: one {measured["name"]} can be reached through several {middle} objects of one {owner}, '
+                             f'so "{STAT_FNS[fn]}" would count it several times. {instead}'), detail={'offer': offer + [{'fn': f} for f in ('min', 'max', 'latest')]})
     first_many = next(iter(many_at), None)
     if first_many is not None and any(h['toward'] == 'one' for h in hops[first_many + 1:]) and fn not in TRUE_ON_REPEATS:
         crossed = tr('、', ', ').join(chain['types'][h['to_type']]['name'] for h in hops[first_many + 1:] if h['toward'] == 'one')
@@ -1276,5 +1320,5 @@ def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
         out.append({'id': element_id, 'english_name': content['english_name'], 'name': content['name'], 'output_type': result['output_type'], 'says': describe(conn, content),
                     **({'ai_generated': True} if ai_properties.is_ai(content) else {}), **({'ai_text': True} if ai_properties.is_text(content) else {}),   # a short text: not grouped or filtered on
                     'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()}, 'outside': result.get('outside', set()),
-                    **({'doubled': result['doubled']} if result.get('doubled') else {})})
+                    **({'doubled_rows': result['doubled_rows']} if result.get('doubled_rows') else {})})   # the flag, counted again over the rows a chart reads (doubled_over)
     return out

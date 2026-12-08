@@ -126,6 +126,5 @@ export default {
   "link.sub": "你以自己的身份提问：回答只读你自己能看的行、列和对象类型。",
   "link.placeholder": "通过这个智能体问一个问题",
   "share.notBoundary": "链接不是访问边界：能提问的人仍可以按名字选这个已确认的智能体。撤回链接或让它过期，只停掉这一个链接。",
-  "link.state.deleted": "智能体已删除",
-  "link.state.gone": "已不对你开放"
+  "link.state.deleted": "智能体已删除"
 };

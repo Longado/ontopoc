@@ -20,7 +20,7 @@ import sqlite3
 
 from ontology_poc_generator.caliber import grey_reasons, lines_of, root_reason
 from ontology_poc_generator.ai_properties import text_only_refusal
-from ontology_poc_generator.derived_properties import DOUBLED_FNS, confirmed_columns
+from ontology_poc_generator.derived_properties import DOUBLED_FNS, confirmed_columns, doubled_over
 from ontology_poc_generator.entity_names import matches_name
 from ontology_poc_generator.named_views import ORDERED_TEXT
 from ontology_poc_generator.object_relations import _relation_visible, as_list, name_from, relation_id
@@ -76,7 +76,7 @@ def _load(conn, user: dict | None, english: str) -> dict:
              'outside': {f'derived:{d["english_name"]}' for d in derived if pos in d['outside']}} for n, (pos, rec) in enumerate(kept, 1)]
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
                'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
-               **({'doubled': d['doubled']} if d.get('doubled') else {})} for d in derived]
+               **({'doubled_rows': d['doubled_rows']} if d.get('doubled_rows') else {})} for d in derived]
     for p in content['properties']:
         held = element_row(conn, enum_id(english, p['column'])) if p['enum'] else None
         fields.append({'key': p['column'], 'column': p['column'], 'name': p['name'], 'type': p['type'], 'code': p['enum'], 'derived': False, 'is_key': p['column'] in content['key'],
@@ -356,6 +356,27 @@ def _standing(conn, used: list[str], notes: list[str] = ()) -> dict:
     shown = [l for l in lines if l['kind'] != 'type' or not l['confirmed']]
     return {'confirmed': all(l['confirmed'] for l in lines), 'reasons': grey_reasons(lines), 'why': root_reason(conn, lines),
             'lines': [*shown, *({'id': f'note:{n}', 'kind': 'note', 'name': n, 'confirmed': True, 'line': n} for n in notes)]}
+
+
+def _doubled_groups(rows: list[dict], group: dict, measure: dict) -> dict:
+    """{a group's key: the doubled-sum flag over its own rows} for the groups that count an object twice."""
+    members: dict = {}
+    for r in rows:
+        members.setdefault(_row_text(_value(r, group)), []).append(r['pos'])
+    return {k: d for k, owners in members.items() if (d := doubled_over(measure['doubled_rows'], owners))}
+
+
+def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict | None, doubled: dict | None, by_group: dict | None, drawn: list[dict] | None) -> dict:
+    """The chart with its standing and the doubled-sum flag over the rows it charts: one value's over all of them; each drawn group's (bar, slice or table row)
+    over its own, and the chart's as a whole (the groups' together) only when a drawn group carries one."""
+    if by_group is not None and drawn is not None:
+        flagged = [i for i in drawn if i['key'] in by_group]
+        for i in flagged:
+            i['doubled'] = by_group[i['key']]
+        if flagged:
+            doubled = {'relations': flagged[0]['doubled']['relations'], 'shared': sum(i['doubled']['shared'] for i in flagged), 'repeated': sum(i['doubled']['repeated'] for i in flagged)}
+    notes = [*notes, *([_doubled_note(measure['name'], doubled)] if doubled else [])]
+    return {**body, 'standing': _standing(conn, used, notes), **({'doubled': doubled} if doubled else {})}
 
 
 def _doubled_note(name: str, doubled: dict) -> str:
@@ -638,13 +659,15 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     fanned, pipeline = _fan_of(conn, user, table, measure) if distorted and measure is not None else (False, None)
     if fanned:
         raise TypeRefused(fan_refusal(measure['name'], pipeline, chart['fn'] if kind in ('number', 'bar', 'pie') else 'table'))
-    doubled = measure.get('doubled') if measure is not None and (kind == 'table' or (kind in ('number', 'bar', 'pie') and chart['fn'] in DOUBLED_FNS)) else None   # adding up values that share objects
-    notes = [*_fan_notes(conn, table, [group, measure]), *([_doubled_note(measure['name'], doubled)] if doubled else [])]
-    out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': _standing(conn, used, notes), **({'doubled': doubled} if doubled else {}), 'group': group and group['name'], 'measure': measure and measure['name'],
+    adds = measure is not None and measure.get('doubled_rows') and (kind == 'table' or (kind in ('number', 'bar', 'pie') and chart['fn'] in DOUBLED_FNS))   # adding up values that may share objects
+    by_group = _doubled_groups(rows, group, measure) if adds and group is not None else None   # each bar over its own rows
+    doubled = doubled_over(measure['doubled_rows'], [r['pos'] for r in rows]) if adds and group is None else None   # one value over the rows charted
+    out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': None, 'group': group and group['name'], 'measure': measure and measure['name'],   # the standing: once the flag is counted (_flagged)
            'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': got['pivot']} if 'pivot' in got else {}),
            **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {})}   # a category or number the model gave each row
     if kind == 'histogram':
-        return {**out, **_histogram(rows, measure, chart['bins'])}
+        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), **_histogram(rows, measure, chart['bins'])}
+    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn)
     if reached is not None:
         out = {**out, **_unplaced(reached, measure, chart)}
     mem = _memory(rows, group, measure)
@@ -652,7 +675,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
         if kind == 'number':
             sql, params, _ = _aggregate_sql(chart['fn'], {'name': 'm', 'type': measure['type']} if measure else None)
             value = mem.execute(f'SELECT {sql} FROM t', params).fetchone()[0]
-            return {**out, 'value': value}
+            return finish({'value': value})
         if kind == 'table':
             col = {'name': 'm', 'type': measure['type']}
             aggs = [_aggregate_sql(fn, col) for fn in STAT_COLUMNS]
@@ -664,12 +687,12 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
             shown, left = _arranged(group, found, chart) if group else (found, [])
             for item in shown:
                 item.pop('value', None)
-            return {**out, 'columns': [{'fn': fn, 'name': name} for fn, name in STAT_COLUMNS.items()], 'table': shown, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left),
-                    'hidden_groups': _named(left, False)}
+            return finish({'columns': [{'fn': fn, 'name': name} for fn, name in STAT_COLUMNS.items()], 'table': shown, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left),
+                           'hidden_groups': _named(left, False)}, shown)
         items, left = _arranged(group, _grouped(mem, group, measure, chart['fn'], meaning), chart)
         if kind == 'pie' and any(isinstance(i['value'], (int, float)) and i['value'] < 0 for i in items):
             raise TypeRefused(tr('这一列有负数，不能画成饼图（份额不能是负的）', 'This column has negative numbers and cannot be drawn as a pie chart (a share cannot be negative)'))
-        return {**out, 'groups': items, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left), 'hidden_groups': _named(left, measure is not None)}
+        return finish({'groups': items, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left), 'hidden_groups': _named(left, measure is not None)}, items)
     finally:
         mem.close()
 

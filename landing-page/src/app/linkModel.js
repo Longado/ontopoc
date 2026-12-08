@@ -28,7 +28,7 @@ export const revokePayload = (link) => ({ link: link.id });
 /** A question asked through a link: the token names the agent, so no profile is sent with it. */
 export const linkAskPayload = (question, token) => ({ question, link: token });
 
-const ORDER = { active: 0, waiting: 1, expired: 2, deleted: 3, gone: 3, revoked: 4 };
+const ORDER = { active: 0, waiting: 1, expired: 2, deleted: 3, revoked: 4 };
 
 /** The links of one agent, the live ones first, newest first within each state. */
 export const linksOf = (listing, profileId) => (listing?.links ?? []).filter((l) => l.profile === profileId)

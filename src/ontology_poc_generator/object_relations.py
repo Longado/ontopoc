@@ -30,7 +30,7 @@ reads a key, are counted too):
     many pairs the join makes. A key repeating is what this form is about, so it never makes the cardinality false.
 A sum or count grouped across a many-to-many relation puts one object in several groups: the answer says so (ontology_questions, evidence.overlap).
 Statistics and derived properties (derived_properties), notice conditions over a relation (notices) and the explorer's pivot follow every relation, many to
-many and several column pairs too; a sum or an average across a many-to-many relation carries the doubled-sum flag (derived_properties.doubled_flag).
+many and several column pairs too; a sum or an average across a many-to-many relation carries the doubled-sum flag (derived_properties._doubled).
 
 A relation may carry a reverse name (`reverse_name`): how it reads from its far end (Tag -> "Tagged articles" for Article -> "Article has tag"). It is shown
 from the far side wherever a relation is listed by one of its types (the type page, an object's page, the explorer) and only where the relation itself is
