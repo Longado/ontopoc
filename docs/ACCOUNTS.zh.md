@@ -2,10 +2,10 @@
 
 [English](ACCOUNTS.md) · 从 [README](../README.zh.md) 搬来。
 
-服务默认要登录，没有默认账号和默认密码。第一次用先在服务所在的机器上建管理员：
+服务默认要登录，没有默认账号和默认密码。第一次用，在页面上用服务打在日志里的一次性设置码建管理员（还没有账号时才有，见 [DEPLOY.zh.md](DEPLOY.zh.md#1-账号)），或在服务所在的机器上建：
 
 ```bash
-PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin     # 问账号和密码（至少 12 个字符）；忘了密码用同一个工具的 reset-password
+PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin     # 问账号和密码（至少 12 个字符）；忘了密码用同一个工具的 reset-password；--lang en|zh
 PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178   # --origin：页面所在的地址（这里是开发服务器）；可重复
 ```
 

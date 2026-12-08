@@ -301,7 +301,7 @@ EARLY = 'early screen, for an unlimited builder only: refused to every reader fr
 DRAFT = ('also a builder\'s preview or trial of a definition still being written (its input is the draft): reads, but not run twice here; a limit, see the '
          'docstring')
 POST_CLASSES = {
-    '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
+    '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/setup': SESSION + ' (the first admin, made with the setup code before any account exists; once one does, it answers 404 to everyone)', '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
     '/api/workspace/ask/threads/delete': WRITES + ' (a shared thread and its kept answers, deleted by the person who started it or an admin: ask_threads)',
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE, '/api/workspace/agent/skill/live': RUN_TWICE,
