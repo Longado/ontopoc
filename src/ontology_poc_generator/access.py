@@ -17,6 +17,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/ontology/health', PUBLIC),   # the service answers {ok} to a stranger and the code fingerprint only to a signed-in person
     ('POST', r'/api/auth/login', PUBLIC),
     ('POST', r'/api/auth/demo', PUBLIC),   # demo mode only: a guest viewer account for a visitor
+    # the first admin, made from the page before any account exists: unauthenticated by design, guarded by the one-time setup code the service writes to its log and
+    # to first-admin-code in the data folder (never served), counted like sign-in tries, Origin-checked like every POST; once any account exists it answers 404 (auth_http)
+    ('POST', r'/api/auth/setup', PUBLIC),
     ('GET', r'/api/auth/me', SESSION),
     ('POST', r'/api/auth/(logout|password)', SESSION),
     ('GET', r'/api/auth/tokens', SESSION),

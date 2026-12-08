@@ -24,6 +24,8 @@ docker compose --env-file demo.env up -d --build
 docker compose --env-file demo.env logs ontopoc | grep -i password   # the demo admin's password, printed once on the first start
 ```
 
+The seed makes this admin before the service starts, so the page's first-admin setup (the one-time setup code, [DEPLOY.md](../../docs/DEPLOY.md#1-accounts)) is never offered on the demo.
+
 Every `docker compose` command in this folder needs `--env-file demo.env`: the file names the domain, and Compose stops without it.
 
 Caddy fetches the HTTPS certificate itself. If another proxy sits in front of Caddy (a CDN or a tunnel), make Caddy trust it (`trusted_proxies`), or every visitor counts as that proxy's one address. Open `https://<domain>/`.

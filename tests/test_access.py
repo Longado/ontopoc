@@ -71,7 +71,7 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/case-sets/history', 'builder'), ('GET', '/api/workspace/case-sets/choices', 'builder'), ('GET', '/api/workspace/case-sets/export', 'builder'),
                 ('GET', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates/update', 'builder'),
                 ('POST', '/api/workspace/case-templates/confirm', 'builder'),
-                ('POST', '/api/auth/login', PUBLIC), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
+                ('POST', '/api/auth/login', PUBLIC), ('POST', '/api/auth/setup', PUBLIC), ('GET', '/api/auth/setup', 'admin'), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
             self.assertEqual(required_role(method, path), role, (method, path))
 
     def test_checked_numbers_are_recorded_and_read_in_full_by_builders(self):

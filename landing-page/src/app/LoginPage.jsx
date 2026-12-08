@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { getHealth, signIn, startDemo } from "./api.js";
 import { accessUrl } from "./authModel.js";
 import { readAgain } from "./demoModel.js";
+import { FirstAdminSetup } from "./FirstAdminSetup.jsx";
 import { useT } from "./i18n/index.js";
 import { LanguageSwitch } from "./ui/LanguageSwitch.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import "./landing.css";
 
-/** Account and password, one sentence when it fails. Before the first admin exists it says how to make one (on the machine, not here). */
+/** Account and password, one sentence when it fails. Before the first admin exists it is the setup screen: the one-time setup code, a name and a password. */
 export function LoginPage({ setup, ended, onSignedIn, feedbackUrl }) {
   const t = useT();
   const [username, setUsername] = useState("");
@@ -62,9 +63,7 @@ export function LoginPage({ setup, ended, onSignedIn, feedbackUrl }) {
       setSending(false);
     }
   };
-  const form = setup ? (
-    <p className="error">{setup}</p>
-  ) : (
+  const form = (
     <form onSubmit={submit}>
       {ended && !error && <p className="muted">{t("auth.login.ended")}</p>}
       <label className="field">
@@ -79,6 +78,20 @@ export function LoginPage({ setup, ended, onSignedIn, feedbackUrl }) {
       <button className={demo ? "secondary block" : "primary block"} type="submit" disabled={sending || !username || !password}>{sending ? t("auth.login.sending") : t("auth.login.submit")}</button>
     </form>
   );
+  if (setup) {   // no account yet: nothing to sign in to, so neither the sign-in form nor the demo's landing page
+    return (
+      <main className="login login-page">
+        <div className="login-intro">
+          <span className="brand brand-lg"><span className="brand-mark" aria-hidden="true" />OntoPoc</span>
+          <p className="login-line">{t("auth.login.tagline")}</p>
+        </div>
+        <div className="card login-card">
+          <FirstAdminSetup onDone={onSignedIn} />
+          <LanguageSwitch variant="inline" />
+        </div>
+      </main>
+    );
+  }
   if (!ready) return <main className="login login-page" aria-busy="true" />;
   if (!demo) {
     return (

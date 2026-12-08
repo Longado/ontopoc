@@ -386,7 +386,7 @@ export function StepEditor({ step, draft, setDraft, nodes, datasets, name, catal
       {step.type === "join" && <JoinEditor step={step} draft={draft} setDraft={setDraft} nodes={nodes} />}
       {step.type === "transform" && <TransformEditor step={step} draft={draft} setDraft={setDraft} nodes={nodes} name={name} catalog={catalog} onPreviewTo={onPreviewTo} />}
       {step.type === "llm" && <LlmEditor key={step.id} step={step} draft={draft} setDraft={setDraft} nodes={nodes} name={name} options={options} dirty={dirty} />}
-      {step.type === "python" && <PythonEditor key={step.id} step={step} draft={draft} setDraft={setDraft} nodes={nodes} options={options} />}
+      {step.type === "python" && <PythonEditor key={step.id} step={step} draft={draft} setDraft={setDraft} nodes={nodes} options={options} datasets={datasets} />}
       {step.type === "union" && <UnionEditor step={step} draft={draft} setDraft={setDraft} nodes={nodes} />}
       {step.type === "split" && <SplitEditor key={step.id} step={step} draft={draft} setDraft={setDraft} nodes={nodes} name={name} />}
       {step.type === "output" && <OutputEditor step={step} draft={draft} setDraft={setDraft} nodes={nodes} />}

@@ -431,6 +431,8 @@ def check_pipeline(spec, datasets: dict, views: dict | None = None, ctx: dict | 
                 raise ValueError(str(exc)) from None
         elif kind == 'llm':
             columns[sid] = check_llm_step(step, sid, read(step.get('from'), tr('来源', 'source')))
+        elif kind == 'python' and step.get('mode') == 'table':   # whole tables in by step id (an input step reads a dataset), one table out
+            columns[sid] = pipeline_python.check_table_step(step, sid, lambda ref: read(ref, tr('来源', 'source')))
         elif kind == 'python':
             columns[sid] = pipeline_python.check_python_step(step, sid, read(step.get('from'), tr('来源', 'source')))
         elif kind == 'union':
@@ -507,6 +509,10 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
             columns = check_llm_step(step, sid, source_columns)
             llm = {'answers': f'{table}_ans', 'source': src, 'source_columns': source_columns}
             sql = llm_sql(table, src, source_columns, columns[len(source_columns):], llm['answers'])
+        elif step['type'] == 'python' and step.get('mode') == 'table':
+            columns = pipeline_python.check_table_step(step, sid, lambda ref: kept[ref][1])
+            python = {'mode': 'table', 'answers': table, 'sources': [(ref, kept[ref][0], [c['name'] for c in visible(kept[ref][1])]) for ref in step['inputs']]}
+            sql = ''   # the step makes its table itself (pipeline_python.prepare_table)
         elif step['type'] == 'python':
             src, source_columns = kept[step['from']]
             columns = pipeline_python.check_python_step(step, sid, source_columns)
@@ -529,7 +535,8 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
 
 
 def step_inputs(step: dict) -> list[str]:
-    """The ids a step reads: a join's two sides, the one step a transform, LLM, split or output reads, a union's inputs (a branch id stands for its split)."""
+    """The ids a step reads: a join's two sides, the one step a transform, LLM, map Python step, split or output reads, a union's or a table Python step's inputs
+    (a branch id stands for its split)."""
     refs = [step[k] for k in ('left', 'right', 'from') if isinstance(step.get(k), str)]
     return refs + [r for r in step.get('inputs') or [] if isinstance(r, str)] if isinstance(step.get('inputs'), list) else refs
 
@@ -561,9 +568,10 @@ def _filled(keys: list[str]) -> str:
 def _key_counts(conn, table: str, keys: list[str], name: str, equal: bool = False) -> None:
     """One row per distinct filled key of this input, with how many rows have it (columns k0, k1…, n), indexed. With `equal`, empty keys are keys too (an empty
     one is the same as a missing one)."""
-    aliases = ', '.join((f"COALESCE({_q(k)}, '')" if equal else _q(k)) + f' AS k{i}' for i, k in enumerate(keys))
+    forms = [f"COALESCE({_q(k)}, '')" if equal else _q(k) for k in keys]
+    aliases = ', '.join(f'{f} AS k{i}' for i, f in enumerate(forms))
     where = '' if equal else f' WHERE {_filled(keys)}'
-    conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {aliases}, COUNT(*) AS n FROM {table}{where} GROUP BY {", ".join(f"k{i}" for i in range(len(keys)))}')
+    conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {aliases}, COUNT(*) AS n FROM {table}{where} GROUP BY {", ".join(forms)}')   # by the key itself: GROUP BY k0 would read a column called k0
     conn.execute(f'CREATE INDEX temp.{name}_k ON {name}({", ".join(f"k{i}" for i in range(len(keys)))})')
 
 
@@ -676,11 +684,12 @@ def _output_report(conn, table: str, output: dict) -> dict:
         keys = ', '.join(_q(k) for k in output['key'])
         blank = ' OR '.join(f"({_q(k)} IS NULL OR TRIM(CAST({_q(k)} AS TEXT)) = '')" for k in output['key'])
         report['empty_keys'] = conn.execute(f'SELECT COUNT(*) FROM {table} WHERE {blank}').fetchone()[0]
-        repeated = f'SELECT {keys}, COUNT(*) AS n FROM {table} WHERE NOT ({blank}) GROUP BY {keys} HAVING n > 1'
-        count, extra = conn.execute(f'SELECT COUNT(*), COALESCE(SUM(n - 1), 0) FROM ({repeated})').fetchone()
+        # no alias beside the key columns: a column called n would be read in HAVING instead of the count
+        grouped = f'FROM {table} WHERE NOT ({blank}) GROUP BY {keys} HAVING COUNT(*) > 1'
+        count, extra = conn.execute(f'SELECT COUNT(*), COALESCE(SUM(rows_here - 1), 0) FROM (SELECT COUNT(*) AS rows_here {grouped})').fetchone()
         if count:
             report['duplicate_keys'] = {'count': count, 'extra_rows': extra, 'examples': [{'key': list(r[:-1]), 'rows': r[-1]} for r in
-                                                                                         conn.execute(f'{repeated} ORDER BY n DESC, {keys} LIMIT {KEY_EXAMPLES}')]}
+                                                                                         conn.execute(f'SELECT {keys}, COUNT(*) {grouped} ORDER BY COUNT(*) DESC, {keys} LIMIT {KEY_EXAMPLES}')]}
     return report
 
 
@@ -818,7 +827,10 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                 report = prepare_llm(conn, ctx, step, compiled)
             if compiled.get('python'):
                 made.append(compiled['python']['answers'])
-                report = pipeline_python.prepare(conn, ctx, step, compiled['python']['source'], compiled['python']['source_columns'], compiled['python']['answers'], _LEASE.get())
+                if compiled['python'].get('mode') == 'table':
+                    report = pipeline_python.prepare_table(conn, ctx, step, compiled['python']['sources'], compiled['python']['answers'], _LEASE.get())
+                else:
+                    report = pipeline_python.prepare(conn, ctx, step, compiled['python']['source'], compiled['python']['source_columns'], compiled['python']['answers'], _LEASE.get())
             if compiled['sql']:
                 made.append(compiled['table'])
                 conn.execute(f'DROP TABLE IF EXISTS temp.{compiled["table"]}')
