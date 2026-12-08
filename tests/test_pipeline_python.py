@@ -268,6 +268,27 @@ class UnavailableTests(unittest.TestCase):
 # --- the compiled module: once per boot, private, loaded only after its hash (no sandbox needed) ---------------------------------------------------
 
 FAKE_MODULE = b'compiled module bytes of this boot'
+SECOND_SERVICE = r"""
+import os, sys
+from unittest import mock
+os.environ['ONTOPOC_PYTHON_COMPILED'] = sys.argv[1]
+from ontology_poc_generator import pipeline_python as pp
+def fake(boot):
+    fd = os.open(boot / 'module.cwasm', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, b'compiled module bytes of the second service')
+    os.close(fd)
+    return {'outcome': 'ok', 'wall_ms': 1, 'cpu_s': 0.0, 'bytes': 1}
+pp._run_compiler = fake
+pp._open_to_others = lambda path: None
+sys.stderr = open(os.devnull, 'w')
+print(pp.module_for_run()['dir'], flush=True)
+for line in sys.stdin:
+    try:
+        pp.module_for_run()
+        print('ok', flush=True)
+    except pp.ModuleProblem as exc:
+        print(exc.code, flush=True)
+"""
 REAL_OPEN_TO_OTHERS = getattr(pipeline_python, '_open_to_others', None)
 
 
@@ -323,6 +344,45 @@ class CompiledModuleTests(unittest.TestCase):
         self.assertNotEqual(Path(made['path']).parent, old)
         self.assertFalse(old.exists())   # removed, not reused
         self.assertEqual(self.compiles, 1)
+
+    def test_two_services_under_one_user_leave_each_others_directory_alone(self):
+        """A runs, B starts on the same folder and runs, A runs again: both keep working. B here is a real second process."""
+        a = pipeline_python.module_for_run()
+        other = subprocess.Popen([sys.executable, '-c', SECOND_SERVICE, str(self.root)], env={'PYTHONPATH': str(Path(pipeline_python.__file__).parents[1])},
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            b_dir = Path(other.stdout.readline().strip())   # B has compiled; its boot cleaned the folder
+            self.assertTrue(b_dir.is_dir(), b_dir)
+            self.assertNotEqual(b_dir, Path(a['path']).parent)
+            self.assertEqual(pipeline_python.module_for_run()['path'], a['path'])   # A's directory survived B's boot
+            self.assertEqual(self.compiles, 1)
+            pipeline_python.discard_module()
+            pipeline_python.module_for_run()   # A compiles again (a new boot of A, in effect): B's live directory is not touched
+            self.assertTrue(b_dir.is_dir())
+            other.stdin.write('check\n')
+            other.stdin.flush()
+            self.assertEqual(other.stdout.readline().strip(), 'ok')   # B's next run would still find its module
+        finally:
+            other.stdin.close()
+            other.wait(30)
+        self.assertFalse(b_dir.exists())   # B removed its own at exit
+
+    def test_a_directory_whose_process_is_gone_or_whose_pid_was_reused_is_removed(self):
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+        gone.wait()
+        start = pipeline_python._process_start(os.getpid())
+        self.assertTrue(start)
+        stale = {'gone': f'boot-{gone.pid}-{pipeline_python._start_token("whenever")}-abc',
+                 'reused': f'boot-{os.getpid()}-{pipeline_python._start_token(start + " but earlier")}-abc',   # a live pid, started at another time
+                 'old_name': 'boot-x1y2z3'}
+        live = self.root / f'boot-{os.getpid()}-{pipeline_python._start_token(start)}-live'   # this process, as it started: kept
+        for name in [*stale.values(), live.name]:
+            (self.root / name).mkdir(parents=True, mode=0o700)
+        pipeline_python.module_for_run()
+        for why, name in stale.items():
+            with self.subTest(why=why):
+                self.assertFalse((self.root / name).exists())
+        self.assertTrue(live.exists())
 
     def test_a_directory_put_in_place_of_this_boots_one_is_refused_and_left_alone(self):
         made = pipeline_python.module_for_run()
@@ -398,14 +458,17 @@ class CompiledModuleTests(unittest.TestCase):
         for code, module in cases.items():
             with self.subTest(code=code), tempfile.TemporaryDirectory() as job:
                 pipeline_python._write_job(Path(job), {'code': 'def process(rows):\n    return rows\n', 'columns': [{'name': 'y', 'type': 'text'}]}, [(1, {'x': 1})], module)
-                done = subprocess.run([sys.executable, '-I', str(pipeline_python.RUNNER), str(pipeline_python.runtime_dir()), job], env={}, capture_output=True, timeout=60)
+                self.assertNotIn(module['sha256'], Path(job, 'limits.json').read_text())   # the hash is not on disk beside the job: the runner gets it on stdin
+                done = subprocess.run([sys.executable, '-I', str(pipeline_python.RUNNER), str(pipeline_python.runtime_dir()), job], env={}, capture_output=True,
+                                      input=(module['sha256'] + '\n').encode(), timeout=60)
                 status = pipeline_python._status(done.stderr)
                 self.assertEqual((status['outcome'], status.get('module_problem')), ('bad_module', code))
                 self.assertNotIn(b'Traceback', done.stderr)
 
     def test_the_runner_gets_the_path_and_the_hash_and_no_python_wasm_to_compile(self):
         limits = pipeline_python._limits_for_runner({'path': Path('/x/module.cwasm'), 'sha256': 'ab' * 32})
-        self.assertEqual((limits['module_path'], limits['module_sha256']), ('/x/module.cwasm', 'ab' * 32))
+        self.assertEqual(limits['module_path'], '/x/module.cwasm')
+        self.assertNotIn('ab' * 32, json.dumps(limits))   # the expected hash stays in the service's memory and the runner's stdin
         self.assertNotIn('wasm_sha256', limits)
 
 
@@ -501,12 +564,12 @@ class EscapeTests(unittest.TestCase):
             job = Path(base) / 'job'
             job.mkdir()
             pipeline_python._write_job(job, {'code': 'def process(rows):\n    return [{"y": open("/code/link").read()} for r in rows]\n', 'columns': [{'name': 'y', 'type': 'text'}]},
-                                       [(1, {'x': None})], pipeline_python.module_for_run())
+                                       [(1, {'x': None})], module := pipeline_python.module_for_run())
             os.chmod(job / 'code', 0o700)
             (job / 'code' / 'link').symlink_to(secret)
             os.chmod(job / 'code', 0o500)
             done = subprocess.run([sys.executable, '-I', str(pipeline_python.RUNNER), str(pipeline_python.runtime_dir()), str(job)], env={}, cwd=str(job),
-                                  capture_output=True, timeout=120)
+                                  capture_output=True, input=(module['sha256'] + '\n').encode(), timeout=120)
             pipeline_python._remove(job)
         self.assertNotIn(SECRET.encode(), done.stdout)
         status = pipeline_python._status(done.stderr)
