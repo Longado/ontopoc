@@ -9,8 +9,8 @@ The re-upload rule goes by content, not by header: a column of a version a perso
 least half of its filled cells match the prose of one marked column (the same sentence, a D-1 run of one, or a piece of 3 words or 6 CJK characters, all in
 D-1's normal form), whatever its name or place, merged or split, with "edited by <person>" beside it. Numbers, ids and short values never carry it by
 similarity; a marked column with no prose (steps, expected values) keeps its mark by header or by place. The mark comes
-off only by two people: the uploader asks to own named columns whose cells they changed (POST /api/workspace/datasets/own), another builder or an admin
-confirms (POST /api/workspace/datasets/own/confirm). The log keeps both.
+off only by two people, and only from a column whose content is not what a model wrote: the uploader asks (POST /api/workspace/datasets/own), another
+builder or an admin confirms (POST /api/workspace/datasets/own/confirm), and both steps check the content again. The log keeps both.
 
 The fake models here are invented: they prove the mechanics only."""
 import csv
@@ -392,7 +392,7 @@ class DraftedCasesTravelTests(Case):
 
     def test_the_model_s_own_column_renamed_and_moved_is_still_its_output_and_needs_a_changed_cell_to_own(self):
         """Renaming and moving purpose and steps, no cell changed, tagged them inherited by match: a request and a confirmation took the mark off with no edit.
-        A column is inherited only when the column it matched is still in the upload beside it (a copy); with that column gone it is the model's column itself."""
+        Owning goes by content now: a column holding what the model wrote cannot be owned, whatever its name, place or history."""
         name = self.drafted(self.REPEATED)
 
         def change(rows):

@@ -141,7 +141,7 @@ export default {
   "preview.modelWritten": "标着 AI 写的列里是模型写的文字{edited}：下载的文件名里写着 含AI生成，X-OntoPoc-Model-Written-Columns 头里列出了这些列",
   "preview.editedBy": "，{who} 改过",
   "preview.ownAsk": "申请把我改过的列认作自己的文字",
-  "preview.ownColumn": "{column}（改了 {n} 格）",
+  "preview.ownColumn": "{column}（{n} 格不是模型写的）",
   "preview.ownPending": "{who} 申请把 {columns} 认作自己的文字，等另一位建设者或管理员确认",
   "preview.ownConfirm": "确认是他写的",
   "modelWritten.groups": "分组的值是模型写的（AI 写的），数是代码算的",

@@ -41,13 +41,12 @@ export function downloadNote(page) {
  * AI-generated property, whose own badge says so already. */
 export const modelWrittenBadge = (column) => (column?.model_written === true && !column.ai_generated ? t("data.modelWritten.badge") : null);
 
-/** The columns whose model-written words the uploader may ask to own: on a person's upload (never the drafter's or a pipeline's own version), the marked columns
- * with at least one cell they changed (model_changed), or marked only by matching another column on this upload (model_matched), with the count. Empty while a
- * request waits. The service decides who may; this only offers the choice. */
+/** The columns whose model-written mark the uploader may ask to take off: on a person's upload (never the drafter's or a pipeline's own version), the marked
+ * columns whose content is not what the model wrote (model_ownable: at least half their cells hold no model content), with how many cells differ. Empty while a
+ * request waits. The service checks it again on every request and confirmation; this only offers the choice. */
 export function ownableColumns(page) {
   if (page?.model_written !== true || page.drafted_by_model === true || page.origin !== "upload" || page.own_request) return [];
-  const matched = new Set(page.model_matched ?? []);
-  return Object.entries(page.model_changed ?? {}).filter(([column, n]) => n > 0 || matched.has(column)).map(([column, changed]) => ({ column, changed }));
+  return Object.entries(page.model_ownable ?? {}).map(([column, changed]) => ({ column, changed }));
 }
 
 /** A request to own named columns, waiting for a second person: the line the page shows; null when none waits. */

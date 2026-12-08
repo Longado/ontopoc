@@ -920,13 +920,6 @@ def model_edited_by(conn, dataset_id: int) -> list[str]:
     return list(_carried(conn, dataset_id).get('edited_by') or [])
 
 
-def model_matched(conn, dataset_id: int) -> list[str]:
-    """The marked columns of this version whose mark an upload gave them by matching a model-written column that is still in the upload beside them (a copy,
-    carry_model_marks), not the model's own output: owning one needs no changed cell (own_words), only the two people."""
-    marked = set(model_written_columns(conn, dataset_id))
-    return [c for c, v in (_carried(conn, dataset_id).get('columns') or {}).items() if v.get('matched') and c in marked]
-
-
 def model_changed(conn, dataset_id: int) -> dict[str, int]:
     """{column: cells the uploader changed} for each column of this version that still carries the mark it kept from the version it was uploaded over: its filled
     cells that are not a cell of that column (carry_model_marks). Only such a column, with at least one changed cell, may be owned (own_words)."""
@@ -1053,15 +1046,6 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
         return []
     places = {(b['version'], c): p for b in before if b for c, p in conn.execute('SELECT name, position FROM "column" WHERE dataset_id = ?', (b['id'],))}
     plain = {key for key, m in sources.items() if not m.cells}   # marked columns with no prose (steps, values, clause ids): no similarity can carry them
-    inherited = {(b['version'], c) for b in before if b for c in model_matched(conn, b['id'])}
-
-    headers = {n.casefold() for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (dataset['id'],))}
-
-    def matched(key, name) -> bool:
-        """Whether the mark came to this column by matching a column that is still in the upload beside it under its own header: a copy, which the person may
-        own with no cell changed, by two people (own_words); or from a column that itself had it that way. With that column gone this one is the model's
-        column itself, renamed or moved (however many columns match it), and owning it still needs a changed cell."""
-        return key in inherited or (key[1].casefold() != name.casefold() and key[1].casefold() in headers)
     kept = {}
     for name, position in conn.execute('SELECT name, position FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)).fetchall():
         cells = _cells(conn, dataset, name)
@@ -1074,16 +1058,14 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
             next((key for key in sorted(plain) if places[key] == position and _in_place(_column_cells(conn, dataset, name), _column_cells(conn, of(key), key[1]))), None) or \
             next((key for key in sorted(plain) if _unchanged_share(conn, dataset, name, cells, of(key), key[1])), None)
         if same:
-            kept[name] = {'version': same[0], 'column': same[1], 'changed': sum(normal(c) not in sources[same].every for c in cells),
-                          **({'matched': True} if matched(same, name) else {})}
+            kept[name] = {'version': same[0], 'column': same[1], 'changed': sum(normal(c) not in sources[same].every for c in cells)}
             continue
         flat = [normal(c) for c in cells]
         windows = [text_runs(c) for c in flat]
         (version, column), seen = max(((key, sum(m.matches(c, w) for c, w in zip(flat, windows))) for key, m in sources.items() if key not in plain),
                                       key=lambda kv: kv[1], default=((None, None), 0))
         if seen and seen >= MATCH_SHARE * len(cells):
-            kept[name] = {'version': version, 'column': column, 'changed': sum(c not in sources[(version, column)].every for c in flat),
-                          **({'matched': True} if matched((version, column), name) else {})}
+            kept[name] = {'version': version, 'column': column, 'changed': sum(c not in sources[(version, column)].every for c in flat)}
     if not kept:
         return []
     conn.executemany("INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, 'ai')", [(dataset['id'], c) for c in kept])
@@ -1096,6 +1078,41 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
     _log(conn, who, f'dataset:{dataset["name"]}', MODEL_TEXT_KEPT, after={'version': dataset['version'], 'from_version': from_version, 'columns': list(kept),
                                                                           'came_from': {c: v['column'] for c, v in kept.items() if v['column'] != c}})
     return list(kept)
+
+
+class ModelContent:
+    """What a model wrote under a dataset's name: the model-written columns of every version a model produced (the case drafter's, a pipeline's), read from the
+    stored versions themselves, not from names, places or what an upload carried. A cell holds model content when it equals one of those cells (in D-1's normal
+    form) or matches one by the carry's prose rules (_Marked: a D-1 run, a piece of 3 words or 6 CJK characters)."""
+    def __init__(self, conn, name: str):
+        cells = []
+        for (dataset_id, table) in conn.execute("SELECT id, table_name FROM dataset WHERE name = ? AND (substr(origin, 1, ?) = ? OR origin LIKE 'pipeline:%')",
+                                                (name, len(DRAFTED_BY_MODEL), DRAFTED_BY_MODEL)).fetchall():
+            cells += [c for column in model_written_columns(conn, dataset_id) for c in _cells(conn, {'id': dataset_id}, column)]
+        self.every = {normal(c) for c in cells}
+        self.prose = _Marked(cells)
+
+    def holds(self, cell: str) -> bool:
+        flat = normal(cell)
+        return flat in self.every or self.prose.matches(flat, text_runs(flat))
+
+    def differing(self, cells: list[str]) -> int:
+        """How many of these filled cells hold no model content."""
+        return sum(not self.holds(c) for c in cells if c)
+
+
+def model_ownable(conn, dataset: dict, content: ModelContent | None = None) -> dict[str, int]:
+    """{column: cells that differ from model content} for each marked column of this version whose content is not what a model wrote: at least MATCH_SHARE of
+    its filled cells hold no model content (ModelContent). Only those may be owned (own_words), whatever the column's name or history, checked again on every
+    request and confirmation. A column whose content is the model's (a person's own column of R1.1 included) stays marked: the person edits it, or it stays."""
+    content = content or ModelContent(conn, dataset['name'])
+    out = {}
+    for column in model_written_columns(conn, dataset['id']):
+        cells = _cells(conn, dataset, column)
+        differ = content.differing(cells)
+        if cells and differ >= MATCH_SHARE * len(cells):
+            out[column] = differ
+    return out
 
 
 def own_request(conn, dataset_id: int) -> dict | None:

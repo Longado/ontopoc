@@ -141,7 +141,7 @@ export default {
   "preview.modelWritten": "Columns marked AI-written hold text a model wrote{edited}: the file name says AI-written, and the X-OntoPoc-Model-Written-Columns header names them",
   "preview.editedBy": ", edited by {who}",
   "preview.ownAsk": "Ask to own the words of the columns I changed",
-  "preview.ownColumn": "{column} ({n} cells changed)",
+  "preview.ownColumn": "{column} ({n} cells not the model's)",
   "preview.ownPending": "{who} asked to own the words of {columns}: waiting for another builder or an admin to confirm",
   "preview.ownConfirm": "Confirm they are theirs",
   "modelWritten.groups": "The groups are values a model wrote (AI-written); the numbers are worked out by code",
