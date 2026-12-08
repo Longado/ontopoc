@@ -4,12 +4,12 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import derived_properties
+from ontology_poc_generator import derived_properties, sql_names
 from ontology_poc_generator.object_relations import _pair_count
 from ontology_poc_generator.pipeline_ops import new_context
 from ontology_poc_generator.pipelines import _key_counts, run_pipeline
 from ontology_poc_generator.relation_checks import _side_numbers
-from ontology_poc_generator.workspace_store import key_form
+from ontology_poc_generator.workspace_store import current_dataset, dataset_records, import_records, key_form, open_workspace, records_sha256
 
 
 def engine(rows, columns=('who', 'n', 'id')):
@@ -183,18 +183,55 @@ class RowCopyAliasTests(unittest.TestCase):
                 self.assertEqual(got, [(1, 'x', 'a'), (3, 'z', 'c')])
 
 
+class RowNameTests(unittest.TestCase):
+    """A column called rowid, _rowid_ or oid (any case) takes that name from the row's number. Each query that orders or picks rows by their number reads it under
+    the first of the three no column of its table has; a table with all three has none left, which an upload never makes (the third is stored as oid_2 and so on)
+    and an older one is refused in words, not read wrong."""
+
+    def test_the_row_number_is_read_under_a_name_no_column_has(self):
+        for taken, expected in (((), 'rowid'), (('ROWID',), '_rowid_'), (('rowid', '_rowid_'), 'oid'), (('_rowid_', 'oid'), 'rowid')):
+            with self.subTest(taken=taken):
+                self.assertEqual(sql_names.row_name(['who', *taken]), expected)
+
+    def test_a_table_with_all_three_is_refused_in_words(self):
+        with self.assertRaises(ValueError) as caught:
+            sql_names.row_name(['rowid', '_ROWID_', 'oid'])
+        self.assertIn('rowid', str(caught.exception))
+
+    def test_an_upload_with_all_three_keeps_a_name_for_the_row_number(self):
+        conn = open_workspace(':memory:')
+        rows = [{'rowid': '9', '_rowid_': '8', 'oid': '7', 'who': 'a'}, {'rowid': '1', '_rowid_': '2', 'oid': '3', 'who': 'b'}]
+        made = import_records(conn, 'odd', rows, 'test', records_sha256(rows))
+        names = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (made['id'],))]
+        self.assertEqual(names, ['rowid', '_rowid_', 'oid_2', 'who'])
+        self.assertEqual(dataset_records(conn, current_dataset(conn, 'odd')), [{'rowid': '9', '_rowid_': '8', 'oid_2': '7', 'who': 'a'}, {'rowid': '1', '_rowid_': '2', 'oid_2': '3', 'who': 'b'}])
+
+    def test_dedupe_and_latest_keep_the_row_order_beside_a_column_called_rowid(self):
+        for name in ROW_NAMES:
+            with self.subTest(name=name):
+                got = rows_of([('b', 1, 9), ('b', 1, 1), ('c', 1, 5)], ('who', 'id', name),
+                              [{'id': 'first', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'dedupe', 'keys': ['who'], 'order_by': 'id', 'keep': 'first'}]},
+                               {'id': 'last', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'latest', 'keys': ['who'], 'order_by': 'id'}]}])
+                self.assertEqual(got['first'], [('b', 1, 9), ('c', 1, 5)])   # a tie is broken by the order of the rows, not by the column
+                self.assertEqual(got['last'], [('b', 1, 1), ('c', 1, 5)])
+
+
 # --- the sweep ----------------------------------------------------------------------------------------------------------------------------------------
 
 # Every name generated SQL in src/ gives a value of its own (a count, a key, a row number, a rank, a marker) in a query that also reads a person's columns:
 # relation_checks (k0.., n, nk, c), object_relations (k0.., p0.., n), pipelines (k0.., n, rows_here, __branch), pipeline_ops (g0.., v, x, d, k, __rn, __blank,
 # __latest_at, __latest_rn, __r, __n), derived_properties (_src, r, k0.., f0.., owner, v, rn, __v, o, m), value_rules (r, k0.., c0.., v0..),
-# workspace_datasets (n, hit), workspace_store (n). An upload may name a column any of them.
-ALIASES = ('n', 'k0', 'k1', 'k', 'nk', 'c', 'c0', 'v', 'v0', 'x', 'd', 'g0', 'r', 'f0', 'p0', 'rn', 'o', 'm', 'owner', 'hit', 'rows_here',
-           '__n', '__r', '__rn', '__blank', '__latest_at', '__latest_rn', '__branch', '__v', '_src')
+# workspace_datasets (n, hit), workspace_store (n); and the three names SQLite reads as a row's number (rowid, _rowid_, oid), which a column of that name takes
+# over. An upload may name a column any of them. The three row names sit apart, so that no world has all three: with all three taken a table's row number has no
+# name left (see RowNameTests).
+ALIASES = ('n', 'rowid', 'k0', 'k1', 'k', 'nk', 'c', 'c0', 'v', 'v0', 'x', 'd', 'g0', 'r', '_rowid_', 'f0', 'p0', 'rn', 'o', 'm', 'owner', 'hit', 'rows_here',
+           '__n', '__r', '__rn', '__blank', 'oid', '__latest_at', '__latest_rn', '__branch', '__v', '_src')
+ROW_NAMES = ('rowid', '_rowid_', 'oid')
 ROLES = ('key', 'ord', 'val', 'label')
 ROWS = [('A1', 1, 10), ('A1', 2, 20), ('B2', 3, 5), ('B2', 3, 7), ('C3', 1, 1), ('', 4, 3), (None, 2, 2), ('D4', None, 4)]
 LOOKUP = [('A1', 'L-1'), ('B2', 'L-2'), ('B2', 'L-3'), ('E5', 'L-4')]
-FILLER = 5   # what every other column holds: read in place of a count, a rank, a row number or a key, it changes the answers below
+FILLER = 5   # what every other column holds, less the row's place (8 on the first row down to 1): read in place of a count, a rank, a row number or a key, it
+# changes the answers below; read in place of the row number it turns the order round
 DROPPED = {'sql', 'text', 'params', 'missing_sql', 'repeated_sql'}   # the SQL and the sentences name the columns; their numbers are compared
 
 
@@ -203,7 +240,8 @@ def naming(offset: int | None) -> dict:
     if offset is None:
         return {**{r: r for r in ROLES}, 'fillers': [f'filler_{i}' for i in range(len(ALIASES) - len(ROLES))]}
     picked = [ALIASES[(offset + i) % len(ALIASES)] for i in range(len(ROLES))]
-    return {**dict(zip(ROLES, picked)), 'fillers': [a for a in ALIASES if a not in picked]}
+    spare = next(ROW_NAMES[(offset + i) % 3] for i in range(3) if ROW_NAMES[(offset + i) % 3] not in picked)   # one row name left out, a neutral column in its place
+    return {**dict(zip(ROLES, picked)), 'fillers': ['spare' if a == spare else a for a in ALIASES if a not in picked]}
 
 
 def answers(names: dict) -> dict:
@@ -214,9 +252,9 @@ def answers(names: dict) -> dict:
     form = key_form(conn)
     quoted = lambda cols: ', '.join(f'"{c}"' for c in cols)
     conn.execute(f'CREATE TABLE t ({quoted([K, O, V, *fill])})')
-    conn.executemany(f'INSERT INTO t VALUES ({", ".join("?" * (3 + len(fill)))})', [(*r, *[FILLER] * len(fill)) for r in ROWS])
+    conn.executemany(f'INSERT INTO t VALUES ({", ".join("?" * (3 + len(fill)))})', [(*r, *[FILLER + len(ROWS) - i] * len(fill)) for i, r in enumerate(ROWS)])
     conn.execute(f'CREATE TABLE l ({quoted([K, L, *fill])})')
-    conn.executemany(f'INSERT INTO l VALUES ({", ".join("?" * (2 + len(fill)))})', [(*r, *[FILLER] * len(fill)) for r in LOOKUP])
+    conn.executemany(f'INSERT INTO l VALUES ({", ".join("?" * (2 + len(fill)))})', [(*r, *[FILLER + len(LOOKUP) - i] * len(fill)) for i, r in enumerate(LOOKUP)])
     types = {K: 'text', O: 'integer', V: 'integer', L: 'text', **{f: 'integer' for f in fill}}
     datasets = {name: {'table': name, 'rows': len(rows), 'columns': [{'name': c, 'type': types[c]} for c in cols]}
                 for name, rows, cols in (('t', ROWS, [K, O, V, *fill]), ('l', LOOKUP, [K, L, *fill]))}
@@ -238,6 +276,13 @@ def answers(names: dict) -> dict:
         'dedupe last': [transform({'op': 'dedupe', 'keys': [K], 'order_by': O, 'keep': 'last'})],
         'dedupe rows': [transform({'op': 'dedupe'})],
         'latest': [transform({'op': 'latest', 'keys': [K], 'order_by': O})],
+        'by row order': [transform({'op': 'constant', 'value': 'row_number', 'as': 'num'},
+                                   {'op': 'extract', 'column': K, 'separator': '1', 'part': 2, 'as': 'after_one'},
+                                   {'op': 'split_columns', 'column': K, 'separator': '1', 'into': ['part_a', 'part_b']},
+                                   {'op': 'json_extract', 'column': K, 'path': '$.a', 'as': 'from_json'},
+                                   {'op': 'calc', 'name': 'per_ord', 'expression': f'{V} / {O}'}, {'op': 'cast', 'column': K, 'to': 'integer', 'as': 'as_number'})],
+        'split rows': [transform({'op': 'split_rows', 'column': K, 'separator': '1'})],
+        'explode': [transform({'op': 'json_explode', 'column': K})],
         'split': [{'id': 's', 'type': 'split', 'from': 'i', 'branches': [{'id': 'big', 'where': {'all': [{'column': V, 'cmp': 'ge', 'value': '5'}]}}, {'id': 'rest', 'rest': True}]},
                   {'id': 'u', 'type': 'union', 'inputs': ['big', 'rest']}],
         'join and sum': [{'id': 'b', 'type': 'input', 'dataset': 'l'},
