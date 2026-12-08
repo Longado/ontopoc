@@ -230,16 +230,14 @@ def _kept_in_workspace(conn, user: dict | None, memo: dict) -> frozenset:
 
 def _question_shown(conn, user: dict | None, user_id, record: dict, question: str, memo: dict | None = None) -> bool:
     """Whether this reader may read a turn's words (and so its thread's title, its list line, and the turn carried into a follow-up). Its asker and an admin
-    always may. Anyone else only when both hold, failing closed: nothing in the workspace is kept from them that is not kept from the asker now (object types
-    and columns, compared whole, never by scanning the words: a name has synonyms, paraphrases and other languages); and the kept record passes: they may see
-    every type, relation, definition and column the turn names or reads, and it holds an answer worked out on types (a refused, failed or query-less turn is
-    its asker's alone). A scan of the words for a kept name is kept only as an extra check, never as the gate."""
+    always may. Anyone else only when both hold, failing closed: nothing in the whole workspace is kept from them (an object type they may not open, or a
+    column of one they may), whatever the asker may see, then or now: row rules hide no names, so they do not count; and the kept record passes: they may
+    see every type, relation, definition and column the turn names or reads, and it holds an answer worked out on types (a refused, failed or query-less
+    turn is its asker's alone). The words are never scanned to decide (a name has synonyms, paraphrases and other languages); a scan for a kept name stays
+    only as an extra check."""
     if user is None or user.get('role') == 'admin' or _own(user, user_id):
         return True
-    from ontology_poc_generator.accounts import get_user   # the asker as they stand now
-    asker = get_user(conn, user_id) if user_id is not None else None
-    memo = {} if memo is None else memo
-    if asker is None or not _kept_in_workspace(conn, user, memo) <= _kept_in_workspace(conn, asker, memo):
+    if _kept_in_workspace(conn, user, {} if memo is None else memo):
         return False
     if not _readable(conn, user, record):
         return False
