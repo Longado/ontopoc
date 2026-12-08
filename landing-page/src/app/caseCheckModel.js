@@ -15,6 +15,7 @@ export function headLines(run) {
   const notes = byKind(run.notes);
   return [
     { key: "defaults", text: t("cases.head.defaults", { part: of(run.defaults) }), warn: run.defaults.count > 0 },
+    ...noRecordsLines(run.records_dataset),
     { key: "verdicts", text: t("cases.head.verdicts", { passes: run.passes, fails: run.fails, needs_look: run.needs_look, cases: run.cases }) },
     { key: "errors", text: t("cases.head.errors", { count: run.errors.count, cases: run.errors.cases, of: run.errors.of_cases }) + (errors ? ` (${errors})` : ""), warn: run.errors.count > 0 },
     { key: "notes", text: t("cases.head.notes", { count: run.notes.count, cases: run.notes.cases, of: run.notes.of_cases }) + (notes ? ` (${notes})` : ""), muted: true },
@@ -25,6 +26,18 @@ export function headLines(run) {
     { key: "unsupported", text: t("cases.head.unsupported", { part: of(run.unsupported) }), warn: run.unsupported.count > 0 },
     { key: "level", text: t("cases.head.level", { level: levelWord(run.level) }), warn: LOW_LEVELS.includes(run.level) },
   ];
+}
+
+/** A run or a set with no executed records (the service keeps null; a run or set kept before records were optional has a name): one line saying no run
+ * evidence was used and what adding records would add. None otherwise. */
+function noRecordsLines(records) {
+  return records === null ? [{ key: "noRecords", text: t("cases.noRecords"), warn: true }] : [];
+}
+
+/** The title of a run: the document, the case set and the executed records, or that there were none. */
+export function runTitle(run) {
+  const name = run.document_name ?? run.document;
+  return run.records_dataset === null ? t("cases.head.titleNoRecords", { name, cases: run.cases_dataset }) : t("cases.head.title", { name, cases: run.cases_dataset, records: run.records_dataset });
 }
 
 /** The order of an item whose results follow in order: a required check no case in the plain columns can cover, said once, with why. None when there is none. */
@@ -76,7 +89,8 @@ export function runPayload(form) {
 
 const listOf = (xs) => xs.join(t("cases.set.sep"));
 
-/** The lines that head a drafted set, the defaults first (grouped by value, the most frequent first, as the service counted them), then who drafted it with
+/** The lines that head a drafted set, the defaults first (grouped by value, the most frequent first, as the service counted them), then, when it was drafted
+ * with no executed records, that no run evidence was used, then who drafted it with
  * which model and prompt at which level, the citations that fail and those that cannot be checked by name (notes), the clauses a reply cut off did not reach, the points left to be confirmed, the calls that brought nothing back and the case check's
  * result. Each {key, text, warn}. */
 export function setHeadLines(set) {
@@ -86,6 +100,7 @@ export function setHeadLines(set) {
   const failedClauses = (set.failed ?? []).filter((f) => f.pass !== "interactions").flatMap((f) => f.clauses ?? []);
   return [
     { key: "defaults", text: t("cases.head.defaults", { part: of(set.defaults) }) + values, warn: set.defaults.count > 0 },
+    ...noRecordsLines(set.records),
     { key: "drafted", text: t("cases.set.drafted", { model: set.model, prompt: set.prompt_version, by: set.by, kept: set.cases.length, refused: set.refused.length,
                                                      calls: set.calls, max: set.max_calls, level: levelWord(set.level) }), warn: true },
     { key: "citations", text: t("cases.set.citations", { count: set.citation_failures }), warn: set.citation_failures > 0 },
@@ -129,8 +144,9 @@ export function cellLine(cell) {
   return `${cell.cell} · ${sourceWord(cell.label)}${cell.by?.length ? ` (${cell.by.join(", ")})` : ""}${claim}`;
 }
 
-/** The draft's request: the document and the executed records picked (the case set picked is not needed: the AI writes it). */
+/** The draft's request: the document picked, and the executed records when picked (optional: without them the cases are drafted from the confirmed
+ * clauses alone). The case set picked is not needed: the AI writes it. */
 export function draftPayload(form) {
-  if (!form.document || !form.records) return null;
-  return { document: form.document, records: form.records };
+  if (!form.document) return null;
+  return form.records ? { document: form.document, records: form.records } : { document: form.document };
 }

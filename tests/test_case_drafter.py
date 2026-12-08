@@ -779,7 +779,7 @@ class NoRecordsTests(Case):
         self.assertIn('no-such-runs', said['error'])
         said = self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': ['R1.1'], 'record_columns': {'id': 'run'}}, headers=EN), 400)
         self.assertIn('records', said['error'])
-        self.assertEqual(model.calls, 2)
+        self.assertEqual(model.calls, 1)   # both refused before any call
 
     def test_with_records_the_observed_source_is_still_offered(self):
         model = self.begin({'R1.1': [R11_POSITIVE]})

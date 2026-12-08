@@ -17,6 +17,12 @@ unit and description, leaving out any column marked not to be sent and refusing 
 and the distinct values each term was observed at in passed executed records (and how fast, when a record timed it), never a record, a row or a step, and
 nothing of a column marked not to be sent on any type over the records. Only a confirmed document, vocabulary and state map are drafted from.
 
+Executed records are optional (the first-hour walk of 2026-12-08 found them a wall for a lab with only its requirements). The drafter never needed them for
+its words: the terms and states come from the confirmed vocabulary type and state map the rule items name (or the request does). Without records nothing
+is sent as observed, the model is offered only "clause" and "default" as sources, a value it still says a run observed counts as a default (with a note,
+no_runs), the case check runs on no run (so no value is ever "seen in a passed run"), and the set keeps records None, which the page says in words. With no
+rule item and no vocabulary named there is nothing to write a case in: the refusal says so and links (next) to the document, where rule items are drafted.
+
 What code does with a reply, case by case:
 - a field of the wrong type, a method, a source label or a field nobody listed, a term or a state outside the vocabulary (with up to 3 near matches), a value
   the term does not take, or anything the plain columns cannot write, refuses the case with a reason (as the model's words: quotes_model); nothing crashes;
@@ -37,6 +43,7 @@ import json
 import math
 import re
 from contextlib import nullcontext
+from urllib.parse import quote
 
 from ontology_poc_generator import case_check, change_walk, document_answers, rule_items
 from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, text_depth
@@ -74,6 +81,7 @@ MAX_LINES = 30   # lines of each list of the report, per call
 MAX_SETS = 50   # sets kept; older ones are dropped
 METHODS = ('decision_table', 'equivalence_class', 'boundary', 'state_transition', 'fault_injection', 'recovery')
 COMES_FROM = {'clause': 'rule', 'observed': 'evidence', 'default': 'default'}   # the model's word -> the case check's label
+NO_RUNS = 'no_runs'   # the note on a case whose model said a run observed a value when no executed records were used (counted as a default)
 CASE_FIELDS = ('purpose', 'clauses', 'method', 'steps', 'expected', 'to_be_confirmed')
 IGNORED_FIELDS = ('id', 'basis', 'note')   # a model's own number or note: not kept
 STEP_FIELDS = ('term', 'value', 'from', 'for', 'sources')
@@ -154,15 +162,16 @@ Answer with JSON only:
 
 
 class DraftRefused(ValueError):
-    """A draft request that cannot be served: str() says why, in the asker's language; `status` is the HTTP status."""
+    """A draft request that cannot be served: str() says why, in the asker's language; `status` is the HTTP status; `next` (or None) the page where what is
+    missing is made, as a hash link (#/documents/<id>, #/types/<name>)."""
 
-    def __init__(self, message: str, status: int = 400):
+    def __init__(self, message: str, status: int = 400, next: str | None = None):
         super().__init__(message)
-        self.status = status
+        self.status, self.next = status, next
 
 
-def _refuse(zh: str, en: str, status: int = 400):
-    raise DraftRefused(tr(zh, en), status)
+def _refuse(zh: str, en: str, status: int = 400, next: str | None = None):
+    raise DraftRefused(tr(zh, en), status, next)
 
 
 class _Refused(Exception):
@@ -363,9 +372,18 @@ def _batches(asked: list[str], per: int | None = None) -> list[list[str]]:
     return [asked[i:i + per] for i in range(0, len(asked), per)]
 
 
-def _basis_named(payload: dict, items: list[dict]) -> tuple[str, dict | None]:
+def _basis_named(payload: dict, items: list[dict], doc: dict) -> tuple[str, dict | None]:
+    """(the vocabulary's name, the state map's reference): as the request names them, else the one the document's rule items share. With neither there is
+    no term to write a case in: refused, naming what is missing and linking to the document, where rule items (which name a vocabulary) are drafted."""
     if 'vocabulary' in payload:
         return payload['vocabulary'], payload.get('states')
+    if not items:
+        name = _content(doc)['name']
+        _refuse(f'《{name}》上还没有规则条目，请求里也没有写明词表：AI 不知道用哪些词写用例。先在这份文档的“规则条目”里起草并确认规则条目（规则条目写明了词表和状态表），'
+                f'或者写明一张确认过的词表（vocabulary）',
+                f'"{name}" has no rule items yet and no vocabulary is named, so there are no terms to write cases in. Draft and confirm rule items on the '
+                f'document first (under Rule items: they name the vocabulary and the state map), or name a confirmed vocabulary type (vocabulary)',
+                409, f'#/documents/{quote(doc["element_id"], safe="")}')
     used = {(_content(r)['vocabulary'], json.dumps(_content(r).get('states'), sort_keys=True)) for r in items}
     if len(used) != 1:
         _refuse('写明词表（vocabulary）和状态表（states）：这份文档上的规则条目没有用同一个', 'Name the vocabulary (vocabulary) and the state map (states): the rule items on this document do not share one')
@@ -383,15 +401,22 @@ def _basis(conn, user, name, states_ref) -> tuple[dict, dict, dict | None, dict 
     except rule_items.RuleItemRefused as exc:
         raise DraftRefused(str(exc), exc.status)
     if row['state'] != 'confirmed':
-        _refuse(f'词表“{name}”还没有确认：只用确认过的词表起草', f'The vocabulary "{name}" is not confirmed: only a confirmed vocabulary is drafted with', 409)
+        _refuse(f'词表“{name}”还没有确认：只用确认过的词表起草', f'The vocabulary "{name}" is not confirmed: only a confirmed vocabulary is drafted with', 409,
+                f'#/types/{quote(name, safe="")}')
     if states_row is not None and states_row['state'] != 'confirmed':
-        _refuse('状态表的含义还没有确认：只用确认过的含义起草', 'The state map\'s meanings are not confirmed: only confirmed meanings are drafted with', 409)
+        _refuse('状态表的含义还没有确认：只用确认过的含义起草', 'The state map\'s meanings are not confirmed: only confirmed meanings are drafted with', 409,
+                f'#/types/{quote(states_ref["type"], safe="")}')
     return dataset, vocabulary, states_row, states
 
 
-def _records(conn, payload: dict) -> tuple[dict, dict, list[dict], set[str]]:
-    """(the records dataset, the record column mapping, the records as plain reads them, the columns not to be sent)."""
+def _records(conn, payload: dict) -> tuple[dict | None, dict | None, list[dict], set[str]]:
+    """(the records dataset, the record column mapping, the records as plain reads them, the columns not to be sent); (None, None, [], set()) when no
+    records are named (absent, null or empty): the cases are drafted from the clauses alone."""
     name = payload.get('records')
+    if name is None or (isinstance(name, str) and not name.strip()):
+        if payload.get('record_columns') is not None:
+            _refuse('record_columns 是执行记录的列对应：要同时写明执行记录（records）', 'record_columns maps the columns of the executed records: name them (records) too')
+        return None, None, [], set()
     found = current_dataset(conn, name) if isinstance(name, str) and name.strip() else None
     if found is None:
         _refuse(f'没有叫“{name}”的数据集（执行记录）', f'There is no dataset "{name}" (executed records)', 404)
@@ -430,8 +455,15 @@ def _num(x) -> str:
 class _Reader:
     """Reads one case of a reply against the vocabulary and the state map, into a plain row and what the set keeps of it."""
 
-    def __init__(self, vocabulary: dict, states: dict | None, clauses: dict, terms: case_check._Terms):
+    def __init__(self, vocabulary: dict, states: dict | None, clauses: dict, terms: case_check._Terms, runs: bool = True):
         self.vocabulary, self.states, self.clauses, self.terms = vocabulary, states, clauses, terms
+        self.runs = runs   # False: no executed records were used, so a value or time the model says a run observed is its own choice (a default)
+
+    def _source(self, said: str) -> tuple[str, bool]:
+        """(the case check's label for the model's word, whether it was "observed" with no run to observe it: then it counts as a default)."""
+        if said == 'observed' and not self.runs:
+            return 'default', True
+        return COMES_FROM[said], False
 
     def term(self, given, where: tuple[str, str]) -> str:
         if not isinstance(given, str) or not given.strip():
@@ -531,7 +563,7 @@ class _Reader:
                     text += f' for {self.time(s["for"], where)[0]}'
                 steps.append(text)
             cited.append((where, self.sources(s.get('sources'), where)))
-        cells = []
+        cells, no_runs = [], []
         for n, c in enumerate(cells_given, 1):
             where = (f'第 {n} 个预期值', f'expected value {n}')
             self.fields(c, CELL_FIELDS, where)
@@ -539,11 +571,15 @@ class _Reader:
             value = self.value(term, c.get('value'), where)
             if c.get('comes_from') not in COMES_FROM:
                 _no(f'{where[0]}：comes_from 写 clause、observed 或 default', f'{where[1]}: comes_from is clause, observed or default')
-            claimed = COMES_FROM[c['comes_from']]
+            claimed, unrun = self._source(c['comes_from'])
             cell = {'cell': f'{term}={value}', 'term': term, 'value': value, 'within': None, 'claimed_value': claimed, 'claimed_time': None}
             if 'within' in c:
                 within, comes = self.time(c['within'], where, label=True)
-                cell.update(cell=f'{term}={value} within {within}', within=within, claimed_time=COMES_FROM[comes])
+                timed, unrun_time = self._source(comes)
+                unrun = unrun or unrun_time
+                cell.update(cell=f'{term}={value} within {within}', within=within, claimed_time=timed)
+            if unrun:
+                no_runs.append(cell['cell'])
             cell['claimed'] = max((claimed, cell['claimed_time'] or claimed), key=case_check.SOURCES.index)   # the weaker of the value and the time
             cells.append(cell)
             cited.append((where, self.sources(c.get('sources'), where)))
@@ -555,13 +591,20 @@ class _Reader:
         read = plain.read_case({**row, 'id': 'x'})
         if read['problems'] or len(read['steps']) != len(steps) or len(read['expected']) != len(cells):   # written as plain reads it, or not at all
             _no('这个用例写不进用例的列', 'This case cannot be written in the plain columns')
-        return {'purpose': purpose, 'clauses': clauses, 'method': given['method'], 'steps': steps, 'expected': cells, 'cited': cited, 'to_be_confirmed': tbc}
+        return {'purpose': purpose, 'clauses': clauses, 'method': given['method'], 'steps': steps, 'expected': cells, 'cited': cited, 'to_be_confirmed': tbc,
+                'no_runs': no_runs}
 
     def backed(self, read: dict, sent: set) -> list[str]:
         """The clauses that back a case read: those it verifies that are clauses of the document, were sent to the call that wrote it, and are cited by
         some step or expected value of it. Only these count as covered, and an interaction case needs two."""
         cited = {s for _, sources in read['cited'] for s in sources}
         return [c for c in read['clauses'] if c in self.clauses and c in sent and c in cited]
+
+    def unrun(self, read: dict) -> list[dict]:
+        """A note for each expected value the model said a run observed when no executed records were used: it is counted as a default."""
+        return [{'kind': NO_RUNS, 'source': None, 'says': _both(lambda cell=cell: tr(
+            f'AI 说 {cell} 是通过的运行里见过的，但没有用执行记录：算作默认值', f'the AI says a passed run observed {cell}, but no executed records were used: '
+            f'it counts as a default'))} for cell in read['no_runs']]
 
     def citations(self, read: dict, sent: set) -> tuple[list[dict], list[dict]]:
         """The citation errors and notes of a case read; `sent`: the clauses the call that wrote it was sent. An error only for what is certainly wrong
@@ -875,7 +918,7 @@ def latest(conn, user: dict | None, document=None) -> dict:
 # --- the action ------------------------------------------------------------------------------------------------------------------------------------------
 
 def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock=None) -> dict:
-    """POST /api/workspace/case-sets/draft {document, records, clauses?, vocabulary?, states?, record_columns?}: cases drafted by the model for the clauses, at
+    """POST /api/workspace/case-sets/draft {document, records?, clauses?, vocabulary?, states?, record_columns?}: cases drafted by the model for the clauses, at
     most MAX_CALLS calls; each case checked, the set kept as a model-drafted dataset version in the plain grammar and checked by case_check at once, in `who`'s
     name. Returns {'set': the set as GET returns it, 'run': the case check as case_check.latest returns it, or None}. The model is asked without `lock`; what
     it handed back is checked and written under it."""
@@ -891,20 +934,20 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     asked = _asked(payload.get('clauses'), clauses, items)
     limits = limits_for(gateway)
     batches = _batches(asked, clauses_per_call(limits))
-    vocabulary_name, states_ref = _basis_named(payload, items)
+    vocabulary_name, states_ref = _basis_named(payload, items, doc)
     vocab_dataset, vocabulary, states_row, states = _basis(conn, user, vocabulary_name, states_ref)
     unsent = hidden_values(conn, type_id(vocabulary_name))
     if 'term' in unsent:
         _refuse(f'词表“{vocabulary_name}”的 term 一列标了不发送给模型：不能起草', f'The term column of the vocabulary "{vocabulary_name}" is marked not to be sent to the model, so nothing can be drafted', 409)
     _name_free(conn, _dataset_name(doc), doc)   # before any model call
     records_set, record_columns, records, records_unsent = _records(conn, payload)
-    withheld = bool({record_columns['observed'], record_columns['outcome']} & records_unsent)
+    withheld = records_set is not None and bool({record_columns['observed'], record_columns['outcome']} & records_unsent)
     version = document_answers.version_number(conn, doc['element_id'], _content(doc).get('sha256'))
     base = {'document': {'name': _content(doc)['name'], 'version': version},
             'vocabulary': vocabulary_sent(dataset_records(conn, vocab_dataset) if vocab_dataset else [], unsent),
             'states': states_sent(_content(states_row)['values'] if states_row else None),
             'observed': [] if withheld else observed_sent(records, case_check._Terms(vocabulary, states)), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
-            'comes_from': list(COMES_FROM)}
+            'comes_from': list(COMES_FROM) if records_set else [k for k in COMES_FROM if k != 'observed']}   # no run, no "observed"
     calls, replies, failed, model, settings, not_returned, cut_calls = Calls(), [], [], None, None, [], []
     plan = [(False, batch) for batch in batches] + ([(True, asked)] if len(asked) >= 2 else [])   # the interaction call last, over every clause asked
     interactions = {'asked': False, 'cases': 0, 'refused': 0, 'returned': None}
@@ -961,7 +1004,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     if not replies:
         first = failed[0]['reason'] if failed else _both(lambda: tr('没有起草任何条款', 'No clause was drafted'))
         raise DraftRefused(first['en' if english() else 'zh'], 502)
-    reader = _Reader(vocabulary, states, clauses, case_check._Terms(vocabulary, states))
+    reader = _Reader(vocabulary, states, clauses, case_check._Terms(vocabulary, states), runs=records_set is not None)
     report = _Report()
     kept, refused = [], []
     for call, (sent, reply, _served, together) in enumerate(replies, 1):
@@ -986,6 +1029,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                                 'near': [], 'quotes_model': True})
                 continue
             read['errors'], read['notes'] = reader.citations(read, sent)
+            read['notes'] += reader.unrun(read)
             kept.append(read)
             interactions['cases'] += together
         if len(given) > MAX_CASES_PER_REPLY:
@@ -1009,10 +1053,10 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                          'steps': '; '.join(c['steps']), 'expected': '; '.join(x['cell'] for x in c['expected'])} for c in cases]
                 _name_free(conn, _dataset_name(doc), doc)   # again under the write lock: someone may have uploaded one while the model answered
                 dataset = import_records(conn, _dataset_name(doc), rows, origin, records_sha256(rows), who=who or 'system', reuse=False)
-                check_payload = {'document': doc['element_id'], 'cases': dataset['name'], 'records': records_set['name'],
+                check_payload = {'document': doc['element_id'], 'cases': dataset['name'], **({'records': records_set['name']} if records_set else {}),
                                  **({'record_columns': payload['record_columns']} if payload.get('record_columns') is not None else {})}
                 try:
-                    run = case_check.run(conn, user, check_payload, who)['run']
+                    run = case_check.run(conn, user, check_payload, who, records_optional=True)['run']
                     check = {'run': run['id'], 'passes': run['passes'], 'fails': run['fails'], 'errors': run['errors']['count'], 'notes': run['notes']['count']}
                     coverage['required'] = {'covered': run['omissions']['of'] - run['omissions']['count'], 'of': run['omissions']['of']}
                 except case_check.CaseCheckRefused as exc:
@@ -1021,12 +1065,13 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             _label(cases, run)
             the_set = {'defaults': _defaults(cases, run is not None), 'level': LEVEL, 'document': doc['element_id'], 'document_name': _content(doc)['name'],
                        'document_version': version, 'dataset': dataset['name'] if dataset else None, 'dataset_version': dataset['version'] if dataset else None,
-                       'records': records_set['name'], 'records_version': records_set['version'], 'origin': origin, 'model': model, 'prompt_version': PROMPT_VERSION,
+                       'records': records_set['name'] if records_set else None, 'records_version': records_set['version'] if records_set else None,
+                       'origin': origin, 'model': model, 'prompt_version': PROMPT_VERSION,
                        'by': who, 'at': now_text(), 'calls': calls.made, 'max_calls': MAX_CALLS, 'observed_withheld': withheld, 'cases': cases, 'refused': refused,
                        'interactions': interactions, 'cut': cut_calls,
                        'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'not_returned': not_returned, 'settings': settings,
                        'coverage': coverage, 'check': check, 'citation_failures': sum(len(c['errors']) for c in cases),
-                       'citation_notes': sum(len(c['notes']) for c in cases), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases)}
+                       'citation_notes': sum(n['kind'] != NO_RUNS for c in cases for n in c['notes']), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases)}
             for c in cases:
                 for cell in c['expected']:
                     cell.pop('default_parts', None)

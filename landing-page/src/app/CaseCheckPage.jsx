@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { draftCaseSet, getCaseCheck, getCaseSet, getChangeReach, getDatasets, getDocuments, runCaseCheck } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { cellLine, coverageLines, draftPayload, headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, setHeadLines, sourceWord, verdictWord } from "./caseCheckModel.js";
+import { cellLine, coverageLines, draftPayload, headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, runTitle, setHeadLines, sourceWord, verdictWord } from "./caseCheckModel.js";
 import { cannotTellLines, reachLines, reachWhy, reachWord } from "./questionModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
@@ -38,24 +38,25 @@ export function CaseCheckPage() {
   );
 }
 
-/** Which document, which case set and which records; the button that runs the check, and the one that lets AI draft the set (document and records only). */
+/** Which document, which case set and which records; the button that runs the check, and the one that lets AI draft the set (the document; the records
+ * when picked). A refusal that names what is missing links to the page where it is made (the service's `next`). */
 function RunBox({ onDone }) {
   const t = useT();
   const [docs] = useLoad(getDocuments, []);
   const [sets] = useLoad(getDatasets, []);
   const [form, setForm] = useState({ document: "", cases: "", records: "" });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
   const payload = runPayload(form);
   const toDraft = draftPayload(form);
   const start = async (drafting) => {
     setBusy(drafting ? "draft" : "run");
-    setError("");
+    setError(null);
     try {
       await (drafting ? draftCaseSet(toDraft) : runCaseCheck(payload));
       onDone();
     } catch (e) {
-      setError(e.message);
+      setError({ message: e.message, next: e.next });
     } finally {
       setBusy(false);
     }
@@ -83,7 +84,7 @@ function RunBox({ onDone }) {
       <p className="nq-plan">{t("cases.draft.plan")}</p>
       <button type="button" onClick={() => start(true)} disabled={Boolean(busy) || !toDraft}>{t("cases.draft.button")}</button>
       {busy && <p className="muted small" role="status">{t(busy === "draft" ? "cases.draft.running" : "cases.run.running")}</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <p className="error" role="alert">{error.message}{error.next && <> <a href={error.next}>{t("cases.draft.next")}</a></>}</p>}
     </section>
   );
 }
@@ -94,7 +95,7 @@ function Run({ run }) {
   return (
     <>
       <section className="card nq-run" aria-labelledby="cc-head">
-        <h2 id="cc-head">{t("cases.head.title", { name: run.document_name ?? run.document, cases: run.cases_dataset, records: run.records_dataset })}</h2>
+        <h2 id="cc-head">{runTitle(run)}</h2>
         {headLines(run).map((line) => <p key={line.key} className={line.warn ? "small nq-warn" : line.muted ? "muted small" : "small"}>{line.text}</p>)}
         {run.moved && <p className="small nq-warn">{t("cases.moved")}</p>}
         {mappingLines(run).map((line) => <p key={line.key} className={line.warn ? "small nq-warn" : "muted small"}>{line.text}</p>)}

@@ -52,7 +52,8 @@ Every expected cell is marked by where its value (and its time, if it has one) c
 condition of the items the case cites; a value only given as a step was never observed. A time counts only from a passed record with the case's trigger
 edges, so a case with no edge has none) or default (neither); the weaker of the value and the time. A run of other steps is never evidence for a case: a
 value observed only there is a default. A default is never counted as evidence, and says which part, the value or the time, has no support. The number of
-defaults heads the result.
+defaults heads the result. A run on no executed records (only the case drafter's, for a set drafted from the clauses alone) has no evidence at all: every
+value is rule or default, and it is kept with no records dataset.
 
 What a run scores, each with its denominator, so that a case set cannot look good by being small: the errors and the notes, by kind, over the cases; the
 omissions, the required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one, and the order of an
@@ -95,6 +96,7 @@ GRAMMARS = {plain.NAME: plain}
 MAX_CASES = 500
 MAX_RECORDS = 5000
 MAX_RUNS = 50   # runs kept; older ones are dropped
+NO_RECORDS = ''   # the records column of a run on no executed records (the case drafter's, from the clauses alone): read back as records_dataset None
 _TABLE = '''CREATE TABLE IF NOT EXISTS case_check_run (
     id INTEGER PRIMARY KEY AUTOINCREMENT, document TEXT NOT NULL, cases TEXT NOT NULL, cases_version INTEGER NOT NULL, records TEXT NOT NULL,
     records_version INTEGER NOT NULL, grammar TEXT NOT NULL, run_by TEXT, run_by_user_id INTEGER, run_at TEXT NOT NULL, result_json TEXT NOT NULL)'''
@@ -1274,9 +1276,11 @@ def _read_rows(conn, dataset: dict, read, columns: dict, most: int, what: tuple[
     return [read(r, columns) for r in rows]
 
 
-def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
+def run(conn, user: dict | None, payload: dict, who: str | None, records_optional: bool = False) -> dict:
     """POST /api/workspace/case-check {document, cases, records, grammar?, columns?, record_columns?}: the cases of dataset `cases` held against the rule items
-    on `document`, with dataset `records` as the executed records; stored with what it read, read back, and returned as GET returns it."""
+    on `document`, with dataset `records` as the executed records; stored with what it read, read back, and returned as GET returns it.
+    `records_optional` (the case drafter only, for a set drafted from the clauses alone; the route always names the records): with no `records` in the
+    payload, the check runs on no run at all, so no value is ever seen in a passed run; it is kept with no records dataset (records_dataset None)."""
     _may(conn, user)
     extra = sorted(set(payload) - {'document', 'cases', 'records', 'grammar', 'columns', 'record_columns', 'who'})
     if extra:
@@ -1298,9 +1302,12 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     if not document_answers.may_read(conn, user, doc):
         _refuse('没有这份文档', 'There is no such document', 404)
     cases_set = _dataset(conn, payload.get('cases'), ('用例', 'cases'))
-    records_set = _dataset(conn, payload.get('records'), ('执行记录', 'executed records'))
+    alone = records_optional and payload.get('records') is None   # no executed records: no run is evidence for any value
+    records_set = None if alone else _dataset(conn, payload.get('records'), ('执行记录', 'executed records'))
     cases = _read_rows(conn, cases_set, grammar.read_case, columns, MAX_CASES, ('用例', 'cases'))
-    records = _read_rows(conn, records_set, grammar.read_record, record_columns, MAX_RECORDS, ('执行记录', 'executed records'))
+    records = [] if alone else _read_rows(conn, records_set, grammar.read_record, record_columns, MAX_RECORDS, ('执行记录', 'executed records'))
+    if alone:
+        record_columns = None
     ids: dict = {}
     for case in cases:   # a case id is read as an object key is (workspace_store._canonical): 7 and 7.0 are one case, 007 is another
         ids.setdefault(_canonical(case['id']), []).append(case['id'])
@@ -1323,7 +1330,7 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     result['document_version'] = version
     result['columns'], result['record_columns'] = columns, record_columns   # what the cases and the records were read with, shown with the run
     # fields that each read the other's usual column (steps and observed swapped): allowed, as each reads its own column, but shown with a warning
-    result['crossed'] = {'columns': plain.crossed(columns, grammar.COLUMNS), 'record_columns': plain.crossed(record_columns, grammar.RECORD_COLUMNS)}
+    result['crossed'] = {'columns': plain.crossed(columns, grammar.COLUMNS), 'record_columns': plain.crossed(record_columns, grammar.RECORD_COLUMNS) if record_columns else []}
     stored = json.dumps(result, ensure_ascii=False, sort_keys=True)
     if not _table(conn):
         conn.execute(_TABLE)
@@ -1332,8 +1339,8 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         conn.execute('BEGIN IMMEDIATE')
     try:
         made = conn.execute('INSERT INTO case_check_run(document, cases, cases_version, records, records_version, grammar, run_by, run_by_user_id, run_at, result_json) '
-                            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (doc['element_id'], cases_set['name'], cases_set['version'], records_set['name'], records_set['version'],
-                                                                      grammar.NAME, who, (user or {}).get('id'), now_text(), stored)).lastrowid
+                            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (doc['element_id'], cases_set['name'], cases_set['version'], records_set['name'] if records_set else NO_RECORDS,
+                                                                      records_set['version'] if records_set else 0, grammar.NAME, who, (user or {}).get('id'), now_text(), stored)).lastrowid
         back = conn.execute('SELECT result_json FROM case_check_run WHERE id = ?', (made,)).fetchone()
         if back is None or back[0] != stored or json.loads(back[0]) != json.loads(stored):
             raise CaseCheckRefused(tr('核对结果读回来和写进去的不一样，没有保存', 'The check did not read back as written, so it was not kept'), 500)
@@ -1402,6 +1409,8 @@ def latest(conn, user: dict | None, document=None) -> dict:
                      f'The rule items of the document changed since this run ({"; ".join(any_moved)}), and any of them can change this verdict') if any_moved else None
     sets_moved = []
     for name, version in ((cases_name, cases_version), (records_name, records_version)):
+        if name == NO_RECORDS:
+            continue   # a run on no executed records: nothing there can move
         now = current_dataset(conn, name)
         if now is None or now['version'] != version:
             sets_moved.append(name)
@@ -1430,6 +1439,7 @@ def latest(conn, user: dict | None, document=None) -> dict:
     if drafted_by_model(dataset_origin(conn, cases_name, cases_version)):
         head['drafted_by_model'] = True   # the cases are the case drafter's: each purpose is the model's words (model_text.LABELS)
     return {'run': {**head, **result, 'id': run_id, 'document': doc_id, 'document_name': _content(doc)['name'] if doc else None, 'cases_dataset': cases_name,
-                    'cases_version': cases_version, 'records_dataset': records_name, 'records_version': records_version, 'grammar': grammar, 'run_by': run_by,
+                    'cases_version': cases_version, 'records_dataset': records_name if records_name != NO_RECORDS else None,
+                    'records_version': records_version if records_name != NO_RECORDS else None, 'grammar': grammar, 'run_by': run_by,
                     'run_at': run_at, 'moved': bool(any_moved or sets_moved), 'verdicts': verdicts},
             'checks': list(CHECKS), 'kinds': KINDS, 'grammars': list(GRAMMARS)}
