@@ -937,6 +937,34 @@ def _cells(conn, dataset: dict, column: str) -> list[str]:
     return [c for c in _column_cells(conn, dataset, column) if c]
 
 
+def _repetitive(cells: list[str]) -> bool:
+    """A column whose values repeat so much that equal cells say nothing of where it came from: one value, one value in more than half its filled cells, or
+    (from 6 filled cells) fewer than 3 values. Such a column keeps a mark only by header or place, never by its cells."""
+    counts = Counter(normal(c) for c in cells if c)
+    filled = sum(counts.values())
+    return len(counts) <= 1 or 2 * counts.most_common(1)[0][1] > filled or (filled >= 6 and len(counts) < 3)
+
+
+def _unchanged_share(conn, dataset: dict, name: str, cells: list[str], old: dict, column: str) -> bool:
+    """Whether at least MATCH_SHARE of a column's filled cells equal, in normal form, the cells of a marked column of the version it was uploaded over: row by
+    row by the upload's key when both versions have it, else as a multiset (each old cell used once)."""
+    key = (json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0] or '{}').get('key_columns') or [])
+    names = lambda d: {n for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (d['id'],))}
+    filled = [c for c in cells if c]
+    if key and set(key) <= names(dataset) and set(key) <= names(old):
+        keyed = lambda d, c: zip(zip(*(_column_cells(conn, d, k) for k in key)), _column_cells(conn, d, c))
+        before = {k: normal(v) for k, v in keyed(old, column)}
+        same = sum(1 for k, v in keyed(dataset, name) if v and before.get(k) == normal(v))
+    else:
+        left = Counter(normal(c) for c in _cells(conn, old, column))
+        same = 0
+        for c in filled:
+            if left[normal(c)] > 0:
+                left[normal(c)] -= 1
+                same += 1
+    return bool(filled) and same >= MATCH_SHARE * len(filled)
+
+
 def _in_place(new: list[str], old: list[str]) -> bool:
     """Whether at least MATCH_SHARE of a column's filled cells equal, unchanged, the cells of the column that stood in its place, row by row."""
     filled = [i for i, c in enumerate(new) if c]
@@ -996,7 +1024,8 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
     header. A column of the new version keeps it when at least MATCH_SHARE of its filled cells match the prose of one marked column of that version (_Marked:
     the same cell, a D-1 run of one, or a piece of one, in D-1's normal form), whatever its name or place now: a renamed, moved, edited, merged or split column stays marked, a column
     the person wrote anew does not, and a column left out goes. A marked column with no prose (steps, expected values, clause ids) cannot be matched by
-    similarity: it keeps its mark when a column has its header (any case), or stands in its place with at least MATCH_SHARE of its cells unchanged. The version says who edited it and, for each column, which column it came from and how many of
+    similarity: it keeps its mark when a column has its header (any case), stands in its place with at least MATCH_SHARE of its cells unchanged, or, under
+    any header and in any place, has at least MATCH_SHARE of its cells unchanged (by key, or as a multiset), unless the values repeat (_repetitive). The version says who edited it and, for each column, which column it came from and how many of
     its cells are not that column's own (changes.model_written); the log keeps a line. Only a person who asks, and another who confirms, take the mark off
     (own_words). Run inside the upload's transaction. Returns the columns marked."""
     sources = {(b['version'], c): _Marked(_cells(conn, b, c)) for b in before if b for c in model_written_columns(conn, b['id'])}
@@ -1009,10 +1038,13 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
         cells = _cells(conn, dataset, name)
         if not cells:
             continue
-        # a marked column without prose keeps its mark by its header (any case), or in its place with at least half its cells unchanged; never from another column
+        # a marked column without prose keeps its mark by its header (any case), in its place with at least half its cells unchanged, or anywhere under any
+        # header with at least half its cells unchanged (by key, or as a multiset) unless either side repeats its values; a person's own column never takes it
+        of = lambda key: next(b for b in before if b and b['version'] == key[0])
         same = next((key for key in sorted(plain) if key[1].casefold() == name.casefold()), None) or \
-            next((key for key in sorted(plain) if places[key] == position
-                  and _in_place(_column_cells(conn, dataset, name), _column_cells(conn, next(b for b in before if b and b['version'] == key[0]), key[1]))), None)
+            next((key for key in sorted(plain) if places[key] == position and _in_place(_column_cells(conn, dataset, name), _column_cells(conn, of(key), key[1]))), None) or \
+            next((key for key in sorted(plain) if not _repetitive(cells) and not _repetitive(_cells(conn, of(key), key[1]))
+                  and _unchanged_share(conn, dataset, name, cells, of(key), key[1])), None)
         if same:
             kept[name] = {'version': same[0], 'column': same[1], 'changed': sum(normal(c) not in sources[same].every for c in cells)}
             continue

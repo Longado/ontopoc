@@ -275,18 +275,18 @@ class DraftedCasesTravelTests(Case):
             return [list(fresh), *[[fresh[h][i] for h in fresh] for i in range(len(rows) - 1)]]
         self.edited_upload(name, change)
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
-        # goal by its prose; expected by its header; the steps, renamed and moved, are not prose and lose it; note and the rewrite were never the model's
-        self.assertEqual(marked(detail['columns']), ['goal', 'expected'])
+        # goal by its prose; how (the steps renamed and moved) by its unchanged cells; expected by its header; note and the rewrite were never the model's
+        self.assertEqual(marked(detail['columns']), ['goal', 'how', 'expected'])
         self.assertEqual(detail['model_edited_by'], ['Ann'])
-        self.assertEqual(detail['model_changed'], {'goal': 0, 'expected': 1})
+        self.assertEqual(detail['model_changed'], {'goal': 0, 'how': 0, 'expected': 1})
         conn = sqlite3.connect(self.out / 'workspace.sqlite')
         try:
             line = json.loads(conn.execute("SELECT after_json FROM log WHERE element_id = ? AND change = 'model_text_kept'", (f'dataset:{name}',)).fetchone()[0])
         finally:
             conn.close()
-        self.assertEqual(line['came_from'], {'goal': 'purpose'})
+        self.assertEqual(line['came_from'], {'goal': 'purpose', 'how': 'steps'})
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
-        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), ['goal', 'expected'])
+        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), ['goal', 'how', 'expected'])
 
     def reshaped(self, change) -> dict:
         """A drafted set downloaded, reshaped by `change` ({header: [cells]} -> {header: [cells]}) and uploaded over itself: the new version's page."""
@@ -331,7 +331,7 @@ class DraftedCasesTravelTests(Case):
                    'state': ['Priming' for _ in col['purpose']], 'steps_again': col['steps']}
             return {('score' if h == 'requirements' else h): (['1', '2'][:len(v)] if h == 'requirements' else v) for h, v in out.items()}   # a person's numbers where the clauses were
         detail = self.reshaped(change)
-        self.assertEqual(marked(detail['columns']), ['purpose', 'steps', 'expected'])
+        self.assertEqual(marked(detail['columns']), ['purpose', 'steps', 'expected', 'steps_again'])   # a copy of the model's steps is still the model's
 
     def test_a_drafted_set_marks_its_steps_and_expected_values_in_the_page_and_the_download(self):
         """The model wrote the steps and the expected values too, in the case grammar (and chose values the defaults count shows): they are marked; the id and
