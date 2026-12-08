@@ -217,20 +217,35 @@ def _names_kept_type(conn, user: dict | None, question: str) -> bool:
     return False
 
 
-def _question_shown(conn, user: dict | None, user_id, record: dict, question: str) -> bool:
-    """Whether this reader may read a turn's question (and so its thread's title, its list line, and the turn carried into a follow-up). Fails closed, judged
-    from the kept record alone, with nothing run: an admin may; anyone else only when they may see every type, relation, definition and column the turn
-    names or reads, and no column kept from them is named in the question; and, for a turn that holds no answer worked out on types (refused, failed, no
-    query), only its asker. The asker too loses the text once something it names is kept from them."""
-    if user is None or user.get('role') == 'admin':
+def _kept_in_workspace(conn, user: dict | None, memo: dict) -> frozenset:
+    """Every object type, and every column of a type they may see, kept from this person anywhere in the workspace. Row rules hide no names: not counted."""
+    key = None if user is None else (user.get('id'), user.get('role'))
+    if key not in memo:
+        types = [e for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%'").fetchall()]
+        kept = {('type', e) for e in types if not wq._may_see(conn, user, e)}
+        kept |= {('column', e, c) for e in types if ('type', e) not in kept for c in hidden_columns(conn, e, user)}
+        memo[key] = frozenset(kept)
+    return memo[key]
+
+
+def _question_shown(conn, user: dict | None, user_id, record: dict, question: str, memo: dict | None = None) -> bool:
+    """Whether this reader may read a turn's words (and so its thread's title, its list line, and the turn carried into a follow-up). Its asker and an admin
+    always may. Anyone else only when both hold, failing closed: nothing in the workspace is kept from them that is not kept from the asker now (object types
+    and columns, compared whole, never by scanning the words: a name has synonyms, paraphrases and other languages); and the kept record passes: they may see
+    every type, relation, definition and column the turn names or reads, and it holds an answer worked out on types (a refused, failed or query-less turn is
+    its asker's alone). A scan of the words for a kept name is kept only as an extra check, never as the gate."""
+    if user is None or user.get('role') == 'admin' or _own(user, user_id):
         return True
+    from ontology_poc_generator.accounts import get_user   # the asker as they stand now
+    asker = get_user(conn, user_id) if user_id is not None else None
+    memo = {} if memo is None else memo
+    if asker is None or not _kept_in_workspace(conn, user, memo) <= _kept_in_workspace(conn, asker, memo):
+        return False
     if not _readable(conn, user, record):
         return False
-    if any(c in question for t in record.get('types', []) for c in hidden_columns(conn, type_id(t['id']), user)):
+    if any(c in question for t in record.get('types', []) for c in hidden_columns(conn, type_id(t['id']), user)) or _names_kept_type(conn, user, question):
         return False
-    if _names_kept_type(conn, user, question):   # a type the plan never read, kept from them, named in the words themselves
-        return False
-    return _own(user, user_id) or (record.get('status') in TYPED and bool(record.get('types')))
+    return record.get('status') in TYPED and bool(record.get('types'))
 
 
 def _unchanged(conn, user: dict | None, record: dict) -> bool:
@@ -253,10 +268,10 @@ def earlier(conn, user: dict | None, thread: int) -> list[dict]:
         return []
     rows = conn.execute(f'SELECT q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? '
                         f'ORDER BY t.n DESC LIMIT {FOLLOW_UP_TURNS}', (thread,)).fetchall()
-    out = []
+    out, memo = [], {}
     for user_id, question, kept_json in reversed(rows):
         record = json.loads(kept_json)
-        if not _question_shown(conn, user, user_id, record, question):   # not carried at all: the follow-up has no earlier turn for it
+        if not _question_shown(conn, user, user_id, record, question, memo):   # not carried at all: the follow-up has no earlier turn for it
             continue
         trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
         line = {'asked': question}
@@ -319,9 +334,9 @@ def _profile(conn, user: dict | None, record: dict) -> dict | None:
     return {k: said[k] for k in ('id', 'name', 'version') if k in said} if agent_profiles.visible(row, user) else None
 
 
-def _turn(conn, user: dict | None, n: int, question_id: int, user_id, token_id, asked_by, question: str, asked_at: str, kept_json: str) -> dict:
+def _turn(conn, user: dict | None, n: int, question_id: int, user_id, token_id, asked_by, question: str, asked_at: str, kept_json: str, memo: dict | None = None) -> dict:
     record = json.loads(kept_json)
-    shown = _question_shown(conn, user, user_id, record, question)
+    shown = _question_shown(conn, user, user_id, record, question, memo)
     base = {'n': n, 'question_id': question_id, 'question': question if shown else QUESTION_HIDDEN(), 'asked_by': asked_by, 'asked_at': asked_at, **({'via_token': True} if token_id is not None else {})}
     profile = _profile(conn, user, record)
     if profile is not None:
@@ -339,11 +354,11 @@ def _turn(conn, user: dict | None, n: int, question_id: int, user_id, token_id, 
 
 # --- reading ------------------------------------------------------------------------------------------------------------------------------------------
 
-def _line(conn, row: tuple, user: dict | None) -> dict:
+def _line(conn, row: tuple, user: dict | None, memo: dict | None = None) -> dict:
     """A thread's line: its first question only when this reader may read it (_question_shown), else the fixed words."""
     i, started_at, started_by, user_id, token_id, last_at, turns, first = row
     asked = conn.execute('SELECT user_id, question, answer_json FROM qa_question WHERE id = ?', (first,)).fetchone() if first is not None else None
-    question = asked[1] if asked is not None and _question_shown(conn, user, asked[0], json.loads(asked[2]), asked[1]) else QUESTION_HIDDEN()
+    question = asked[1] if asked is not None and _question_shown(conn, user, asked[0], json.loads(asked[2]), asked[1], memo) else QUESTION_HIDDEN()
     return {'id': i, 'question': question, 'started_by': started_by, 'started_at': started_at, 'last_at': last_at, 'turns': turns,
             'mine': _own(user, user_id), 'may_delete': _may_delete(user, {'user_id': user_id}), **({'via_token': True} if token_id is not None else {})}
 
@@ -361,7 +376,8 @@ def listing(conn, user: dict | None) -> dict:
         where, args = _whose(user)
         rows = conn.execute(f'{_LINE} WHERE {where} ORDER BY (SELECT MAX(t.question_id) FROM qa_thread_turn t WHERE t.thread_id = th.id) DESC, th.id DESC '   # the latest turn first:
                             f'LIMIT {LISTED}', args).fetchall()   # question ids are never reused and only grow, where a time ties within its second
-        return {'threads': [_line(conn, r, user) for r in rows]}
+        memo = {}
+        return {'threads': [_line(conn, r, user, memo) for r in rows]}
 
 
 def read(conn, user: dict | None, thread: int) -> dict:
@@ -369,10 +385,11 @@ def read(conn, user: dict | None, thread: int) -> dict:
     with _one_moment(conn):
         if _row(conn, user, thread) is None:
             raise _missing()
-        line = _line(conn, conn.execute(f'{_LINE} WHERE th.id = ?', (thread,)).fetchone(), user)
+        memo = {}
+        line = _line(conn, conn.execute(f'{_LINE} WHERE th.id = ?', (thread,)).fetchone(), user, memo)
         rows = conn.execute('SELECT t.n, t.question_id, q.user_id, t.token_id, q.asked_by, q.question, q.asked_at, q.answer_json FROM qa_thread_turn t '
                             'JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? ORDER BY t.n', (thread,)).fetchall()
-        turns = [_turn(conn, user, *r) for r in rows]
+        turns = [_turn(conn, user, *r, memo) for r in rows]
     return {**line, 'turns': turns}
 
 
