@@ -20,6 +20,7 @@ FOLLOW = {'reasoning': '上一轮的客户', 'steps': [{'purpose': '电机类产
 AMOUNT = {'reasoning': '全部订单的金额', 'steps': [{'purpose': '金额合计', 'query': 'SELECT sum(o.金额) FROM (o:订单)'}]}
 AMOUNT_QUESTION = '订单一共多少钱？'
 UNREADABLE = {'reasoning': '读不出', 'steps': [{'purpose': '没有这个', 'query': 'SELECT count(x) FROM (x:没有这个类型)'}]}
+ONLY_MOTOR = {'reasoning': '只读产品', 'steps': [{'purpose': '电机类产品', 'query': MOTOR}]}
 NOT_VISIBLE = {'你看不到这个问题', 'Question not visible to you'}   # what a question kept from the reader reads as (either language)
 
 
@@ -39,6 +40,10 @@ class ThreadCase(StepsCase):
         rules = [{'column': '城市', 'value': city, 'user_ids': [users[name]]} for name, city in cities.items()]
         rules.append({'column': '', 'value': '', 'user_ids': [users[n] for n in ('ann', 'bob', 'carl') if n in users]})
         self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)
+
+    def ticket_columns(self, admin):
+        """The ticket type's columns, as its page lists them."""
+        return [p['column'] for p in admin.get('/api/workspace/types/ticket')[1]['properties']]
 
     def truth(self, city=None):
         db = planted_sql(customer_city=city)
@@ -201,7 +206,7 @@ class ThreadTests(ThreadCase):
             for person in (ann, admin):
                 self.assertEqual(self.thread(person, thread)[1]['turns'][0]['question'], QUESTION)
                 self.assertEqual(person.get('/api/workspace/ask/threads')[1]['threads'][0]['question'], QUESTION)
-            # the asker herself, once the type is kept from her, as her token reads it over MCP: fail closed
+            # the asker herself, once the type is kept from her, as her token reads it over MCP: her words, not the answer
             everyone = [self.user_id(admin, n) for n in ('ann', 'bob', 'vera')]
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': everyone})[0], 200)
             token = vera.post('/api/auth/tokens', {'label': 'reader', 'scope': 'read'})[1]['token']
@@ -214,9 +219,8 @@ class ThreadTests(ThreadCase):
             call = lambda name, arguments: json.loads(mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}}, service)['result']['content'][0]['text'])
             listed, read = call('list_threads', {}), call('read_thread', {'id': mine})
             self.assertEqual([t['id'] for t in listed['threads']], [mine])
-            self.assertIn(listed['threads'][0]['question'], NOT_VISIBLE)
-            self.assertIn(read['turns'][0]['question'], NOT_VISIBLE)
-            self.assertNotIn('售后工单', json.dumps([listed, read], ensure_ascii=False))
+            self.assertEqual((listed['threads'][0]['question'], read['turns'][0]['question']), (QUESTION, QUESTION))   # her own words are always hers
+            self.assertEqual((read['turns'][0]['shown'], read['turns'][0].get('answer')), ('kept', None))   # the answer is re-checked: withheld now
 
     def test_a_refused_turn_shows_its_question_only_to_its_asker_and_an_admin(self):
         model = PlanModel(UNREADABLE, UNREADABLE, CHAIN)
@@ -363,3 +367,65 @@ class ThreadTests(ThreadCase):
             self.assertEqual(status, 200, body)
             self.assertNotIn('thread', body)
             self.assertEqual(ann.get('/api/workspace/ask/threads')[1]['threads'], [])
+
+
+class QuestionTextTests(ThreadCase):
+    """Another member reads a question's words only when nothing in the workspace is kept from them that is not kept from its asker (types and columns; row rules
+    hide no names), and the turn's own record passes. Its asker and an admin always read them."""
+
+    def seen_by(self, person, thread):
+        listed = person.get('/api/workspace/ask/threads')[1]['threads']
+        return next(t['question'] for t in listed if t['id'] == thread), self.thread(person, thread)[1]['turns'][0]['question']
+
+    def test_the_review_repro_a_column_kept_from_the_reader_on_a_type_the_plan_never_read(self):
+        question = '电机类产品有哪些？它们订单的金额是多少？'
+        model = PlanModel(ONLY_MOTOR, FOLLOW)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            status, body = self.start(ann, question)
+            self.assertEqual((status, [t['id'] for t in body['types']]), (200, ['product']), body)
+            thread = body['thread']['id']
+            for words in self.seen_by(vera, thread):
+                self.assertIn(words, NOT_VISIBLE)
+            self.assertEqual(self.follow(vera, thread)[0], 200)
+            self.assertNotIn('earlier', model.requests[-1])
+            self.assertNotIn(question, json.dumps(model.requests[-1], ensure_ascii=False))
+            for person in (ann, admin):
+                self.assertEqual(self.seen_by(person, thread), (question, question))
+
+    def test_a_column_kept_on_a_type_neither_the_words_nor_the_plan_name_still_keeps_the_words(self):
+        model = PlanModel(ONLY_MOTOR)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'ticket', 'column': list(self.ticket_columns(admin))[0], 'visible_to': [self.user_id(admin, 'ann')]})[0], 200)
+            thread = self.start(ann, '电机类产品有哪些？')[1]['thread']['id']
+            for words in self.seen_by(vera, thread):
+                self.assertIn(words, NOT_VISIBLE)
+
+    def test_a_reader_kept_only_from_rows_reads_the_words(self):
+        model = PlanModel(CHAIN, FOLLOW)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            self.rules(admin, {'vera': '宁波'})
+            thread = self.start(ann)[1]['thread']['id']
+            self.assertEqual(self.seen_by(vera, thread), (QUESTION, QUESTION))
+            self.assertEqual(self.follow(vera, thread)[0], 200)
+            self.assertEqual([e['asked'] for e in model.requests[-1]['earlier']], [QUESTION])
+
+    def test_a_reader_kept_from_a_type_does_not_read_words_about_something_else_but_reads_their_own(self):
+        model = PlanModel(ONLY_MOTOR, ONLY_MOTOR)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            thread = self.start(ann, '电机类产品有哪些？')[1]['thread']['id']
+            for words in self.seen_by(vera, thread):
+                self.assertIn(words, NOT_VISIBLE)
+            hers = self.start(vera, '电机类产品有几种？')[1]['thread']['id']
+            self.assertEqual(self.seen_by(vera, hers), ('电机类产品有几种？', '电机类产品有几种？'))
+            self.assertEqual(self.seen_by(ann, hers), ('电机类产品有几种？', '电机类产品有几种？'))   # nothing is kept from Ann that is not kept from Vera
+
