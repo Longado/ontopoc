@@ -19,6 +19,8 @@ from tests.test_ask_in_steps import CHAIN, MOTOR, MOTOR_CUSTOMERS, MOTOR_CUSTOME
 FOLLOW = {'reasoning': '上一轮的客户', 'steps': [{'purpose': '电机类产品', 'query': MOTOR}, {'purpose': '买过的客户', 'query': MOTOR_CUSTOMERS}]}
 AMOUNT = {'reasoning': '全部订单的金额', 'steps': [{'purpose': '金额合计', 'query': 'SELECT sum(o.金额) FROM (o:订单)'}]}
 AMOUNT_QUESTION = '订单一共多少钱？'
+UNREADABLE = {'reasoning': '读不出', 'steps': [{'purpose': '没有这个', 'query': 'SELECT count(x) FROM (x:没有这个类型)'}]}
+NOT_VISIBLE = {'你看不到这个问题', 'Question not visible to you'}   # what a question kept from the reader reads as (either language)
 
 
 class ThreadCase(StepsCase):
@@ -129,10 +131,18 @@ class ThreadTests(ThreadCase):
             text = json.dumps(seen, ensure_ascii=False)
             self.assertNotIn(str(total), text)
             self.assertNotIn('金额', text)   # not even the column's name
-            self.assertEqual(turn['question'], AMOUNT_QUESTION)
+            self.assertIn(turn['question'], NOT_VISIBLE)   # the question about it is the turn's too: not shown, listed or carried
+            self.assertNotIn(AMOUNT_QUESTION, text)
+            (line,) = vera.get('/api/workspace/ask/threads')[1]['threads']
+            self.assertIn(line['question'], NOT_VISIBLE)
+            status, body = self.follow(vera, body['thread']['id'], '订单有多少？')
+            self.assertEqual(status, 200, body)
+            self.assertEqual(model.requests[-1]['earlier'], [])
+            self.assertNotIn(AMOUNT_QUESTION, json.dumps(model.requests[-1], ensure_ascii=False))
+            status, body = self.thread(vera, body['thread']['id'])
             # bob may see the column: worked out again for him, the same number on the same rows
             status, seen = self.thread(bob, body['thread']['id'])
-            self.assertEqual((seen['turns'][0]['shown'], seen['turns'][0]['answer']['measure']['value']), ('again', total))
+            self.assertEqual((seen['turns'][0]['shown'], seen['turns'][0]['answer']['measure']['value'], seen['turns'][0]['question']), ('again', total, AMOUNT_QUESTION))
 
     def test_a_continuer_with_less_access_follows_on_under_their_own_access_and_is_never_told_the_askers_counts(self):
         model = PlanModel(CHAIN, FOLLOW, FOLLOW)
@@ -161,19 +171,68 @@ class ThreadTests(ThreadCase):
             self.assertEqual(turns[0]['answer']['total'], 11)
             self.assertEqual(turns[2]['answer']['total'], 4)
 
-    def test_a_continuer_who_may_not_see_a_type_the_earlier_plan_read_gets_only_the_question(self):
-        model = PlanModel(CHAIN, FOLLOW)
+    def test_a_question_about_a_type_kept_from_the_reader_is_not_listed_shown_or_carried_into_their_follow_up(self):
+        model = PlanModel(CHAIN, FOLLOW, FOLLOW)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, ann, vera = team['admin'], team['ann'], team['vera']
-            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
             thread = self.start(ann)[1]['thread']['id']
-            (turn,) = self.thread(vera, thread)[1]['turns']
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            # the list (its line is the thread's title on the page)
+            status, listed = vera.get('/api/workspace/ask/threads')
+            self.assertEqual(status, 200, listed)
+            (line,) = listed['threads']
+            self.assertIn(line['question'], NOT_VISIBLE)
+            self.assertNotIn('售后工单', json.dumps(listed, ensure_ascii=False))
+            # the thread
+            status, seen = self.thread(vera, thread)
+            (turn,) = seen['turns']
             self.assertEqual((turn['shown'], turn['hidden']), ('hidden', True))
-            self.assertNotIn('售后工单', json.dumps(turn, ensure_ascii=False).replace(QUESTION, ''))
+            self.assertIn(turn['question'], NOT_VISIBLE)
+            self.assertIn(seen['question'], NOT_VISIBLE)
+            self.assertNotIn('售后工单', json.dumps(seen, ensure_ascii=False))
+            # her follow-up: the turn is not carried at all, not even as its question
             status, body = self.follow(vera, thread)
             self.assertEqual(status, 200, body)
-            self.assertEqual(model.requests[1]['earlier'], [{'asked': QUESTION}])
+            self.assertEqual(model.requests[1]['earlier'], [])
+            self.assertNotIn('售后工单', json.dumps(model.requests[1], ensure_ascii=False))
+            # her own turn is hers; Ann and an admin read the first question
+            self.assertEqual([t['question'] for t in self.thread(vera, thread)[1]['turns']][1], '那这些客户有多少个？')
+            for person in (ann, admin):
+                self.assertEqual(self.thread(person, thread)[1]['turns'][0]['question'], QUESTION)
+                self.assertEqual(person.get('/api/workspace/ask/threads')[1]['threads'][0]['question'], QUESTION)
+            # the asker herself, once the type is kept from her too, as a token reads it over MCP: fail closed
+            token = ann.post('/api/auth/tokens', {'label': 'reader', 'scope': 'read'})[1]['token']
+            script = Client(base)
+            mine = self.start(script, headers={'Authorization': f'Bearer {token}'}, origin=None)[1]['thread']['id']
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            service = mcp_server.LocalService(base, token=token)
+            call = lambda name, arguments: json.loads(mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}}, service)['result']['content'][0]['text'])
+            listed, read = call('list_threads', {}), call('read_thread', {'id': mine})
+            self.assertEqual([t['id'] for t in listed['threads']], [mine])
+            self.assertIn(listed['threads'][0]['question'], NOT_VISIBLE)
+            self.assertIn(read['turns'][0]['question'], NOT_VISIBLE)
+            self.assertNotIn('售后工单', json.dumps([listed, read], ensure_ascii=False))
+
+    def test_a_refused_turn_shows_its_question_only_to_its_asker_and_an_admin(self):
+        model = PlanModel(UNREADABLE, UNREADABLE, CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
+            status, body = self.start(ann, '没有这个类型的东西有多少？')
+            self.assertEqual(status, 200, body)
+            self.assertNotEqual(body['status'], 'answered', body)
+            thread = body['thread']['id']
+            for person in (bob, vera):
+                (turn,) = self.thread(person, thread)[1]['turns']
+                self.assertIn(turn['question'], NOT_VISIBLE)
+                self.assertIn(person.get('/api/workspace/ask/threads')[1]['threads'][0]['question'], NOT_VISIBLE)
+                self.assertNotIn('没有这个类型的东西', json.dumps(self.thread(person, thread)[1], ensure_ascii=False))
+            for person in (ann, admin):
+                self.assertEqual(self.thread(person, thread)[1]['turns'][0]['question'], '没有这个类型的东西有多少？')
+            status, body = self.follow(bob, thread)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(model.requests[-1]['earlier'], [])
 
     def test_a_definition_changed_since_shows_stale_with_its_cause_and_continuing_works_out_on_the_current_definitions(self):
         model = PlanModel(CHAIN, FOLLOW)
@@ -237,7 +296,11 @@ class ThreadTests(ThreadCase):
             self.assertEqual((who, change), ('Ann', 'qa_thread_deleted'))
             self.assertNotIn(QUESTION, json.dumps([before, after], ensure_ascii=False))
             self.assertNotIn('那这些客户', json.dumps([before, after], ensure_ascii=False))
+            db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
             db.close()
+            for name in ('workspace.sqlite', 'workspace.sqlite-wal'):   # nothing of the deleted text lingers in the file's free pages
+                if (out / name).exists():
+                    self.assertNotIn(QUESTION.encode(), (out / name).read_bytes(), name)
             self.assertEqual(ann.post('/api/workspace/ask/threads/delete', {'id': thread})[0], 404)
             # an admin deletes another person's thread
             other = self.start(ann)[1]['thread']['id']

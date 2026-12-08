@@ -29,9 +29,16 @@ test("a hidden turn becomes a withheld card with only its reason and question, n
   assert.equal(shown.record.id, 10);
 });
 
-test("a definition that went back is said with its cause; one confirmed again is left to the answer's own note", () => {
-  const causes = staleCauses({ changed: [{ name: "Order", state: "needs_look", stale_word: "definition changed" }, { name: "Customer", state: "confirmed" }, { name: "View", state: "needs_look" }] });
-  assert.deepEqual(causes, ["Stale: Order changed (definition changed)", "Stale: View changed"]);
+test("every change since a turn is said: a definition gone back with its cause, one confirmed again at a new version, one gone, and newer or gone data", () => {
+  const causes = staleCauses({
+    changed: [{ name: "Order", state: "needs_look", stale_word: "definition changed" }, { name: "Customer", state: "confirmed" }, { name: "View", state: "needs_look" }, { name: "Old", state: null }],
+    stale: [{ dataset: "orders", read: 1, now: 2 }, { dataset: "returns", read: 3, now: null }],
+  });
+  assert.deepEqual(causes, [
+    "Stale: Order changed (definition changed)", "Changed since: Customer confirmed again at a new version", "Stale: View changed", "Stale: Old removed",
+    "Stale: orders has newer data (read version 1, now 2)", "Stale: returns removed (read version 3)",
+  ]);
+  assert.deepEqual(staleCauses({}), []);
 });
 
 test("an ask in a thread starts one or continues it", () => {
