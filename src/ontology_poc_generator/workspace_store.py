@@ -878,10 +878,10 @@ def fan_refusal(column: str, pipeline: str | None, fn: str) -> str:
 DRAFTED_BY_MODEL = 'case_drafter:'   # the origin of a dataset version the case drafter wrote: case_drafter:<prompt version>:<model>
 
 
-# The columns of a case set the case drafter wrote whose values are the model's own words. The others are not, though the model chose some of them: the id,
-# the specification's version and the clause ids are code's or checked against the specification, and the steps and expected values are written by code
-# from terms and values checked against the vocabulary (case_drafter: term=value), the short codes D-1 leaves to the feature's own check.
-DRAFTED_MODEL_COLUMNS = ('purpose',)
+# The columns of a case set the case drafter wrote that the model wrote: its purpose, the clauses it chose to cite, and its steps and expected values (in the
+# case grammar, but the model's choice; the defaults count shows it chose values). The id and the specification's version are code's and are not marked.
+# Which of them a re-upload can match by similarity is another question (_Marked: prose only); the others keep their mark by header or place.
+DRAFTED_MODEL_COLUMNS = ('purpose', 'requirements', 'steps', 'expected')
 
 
 def drafted_by_model(origin) -> bool:
@@ -926,10 +926,21 @@ def model_changed(conn, dataset_id: int) -> dict[str, int]:
     return {c: v['changed'] for c, v in (_carried(conn, dataset_id).get('columns') or {}).items() if c in marked}
 
 
+def _column_cells(conn, dataset: dict, column: str) -> list[str]:
+    """Every cell of a column in row order, trimmed ('' for an empty one)."""
+    table = conn.execute('SELECT table_name FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0]
+    return [str(v).strip() if v is not None else '' for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)} ORDER BY rowid')]
+
+
 def _cells(conn, dataset: dict, column: str) -> list[str]:
     """The filled cells of a column, as stored."""
-    table = conn.execute('SELECT table_name FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0]
-    return [t for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)}') if (t := str(v).strip() if v is not None else '')]
+    return [c for c in _column_cells(conn, dataset, column) if c]
+
+
+def _in_place(new: list[str], old: list[str]) -> bool:
+    """Whether at least MATCH_SHARE of a column's filled cells equal, unchanged, the cells of the column that stood in its place, row by row."""
+    filled = [i for i, c in enumerate(new) if c]
+    return bool(filled) and sum(i < len(old) and new[i] == old[i] for i in filled) >= MATCH_SHARE * len(filled)
 
 
 def _cjk_text(text: str) -> bool:
@@ -984,20 +995,31 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
     """A person's upload over a version with model-written columns (the current one, or the older one whose content it repeats): the mark goes by content, not by
     header. A column of the new version keeps it when at least MATCH_SHARE of its filled cells match the prose of one marked column of that version (_Marked:
     the same cell, a D-1 run of one, or a piece of one, in D-1's normal form), whatever its name or place now: a renamed, moved, edited, merged or split column stays marked, a column
-    the person wrote anew does not, and a column left out goes. The version says who edited it and, for each column, which column it came from and how many of
+    the person wrote anew does not, and a column left out goes. A marked column with no prose (steps, expected values, clause ids) cannot be matched by
+    similarity: it keeps its mark when a column has its header (any case), or stands in its place with at least MATCH_SHARE of its cells unchanged. The version says who edited it and, for each column, which column it came from and how many of
     its cells are not that column's own (changes.model_written); the log keeps a line. Only a person who asks, and another who confirms, take the mark off
     (own_words). Run inside the upload's transaction. Returns the columns marked."""
     sources = {(b['version'], c): _Marked(_cells(conn, b, c)) for b in before if b for c in model_written_columns(conn, b['id'])}
     if not sources:
         return []
+    places = {(b['version'], c): p for b in before if b for c, p in conn.execute('SELECT name, position FROM "column" WHERE dataset_id = ?', (b['id'],))}
+    plain = {key for key, m in sources.items() if not m.cells}   # marked columns with no prose (steps, values, clause ids): no similarity can carry them
     kept = {}
-    for (name,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)).fetchall():
+    for name, position in conn.execute('SELECT name, position FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)).fetchall():
         cells = _cells(conn, dataset, name)
         if not cells:
             continue
+        # a marked column without prose keeps its mark by its header (any case), or in its place with at least half its cells unchanged; never from another column
+        same = next((key for key in sorted(plain) if key[1].casefold() == name.casefold()), None) or \
+            next((key for key in sorted(plain) if places[key] == position
+                  and _in_place(_column_cells(conn, dataset, name), _column_cells(conn, next(b for b in before if b and b['version'] == key[0]), key[1]))), None)
+        if same:
+            kept[name] = {'version': same[0], 'column': same[1], 'changed': sum(normal(c) not in sources[same].every for c in cells)}
+            continue
         flat = [normal(c) for c in cells]
         windows = [text_runs(c) for c in flat]
-        (version, column), seen = max(((key, sum(m.matches(c, w) for c, w in zip(flat, windows))) for key, m in sources.items()), key=lambda kv: kv[1])
+        (version, column), seen = max(((key, sum(m.matches(c, w) for c, w in zip(flat, windows))) for key, m in sources.items() if key not in plain),
+                                      key=lambda kv: kv[1], default=((None, None), 0))
         if seen and seen >= MATCH_SHARE * len(cells):
             kept[name] = {'version': version, 'column': column, 'changed': sum(c not in sources[(version, column)].every for c in flat)}
     if not kept:
