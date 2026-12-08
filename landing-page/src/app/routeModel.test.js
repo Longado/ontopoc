@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readFileSync } from "node:fs";
-import { ADMIN_NAV, NAV, PAGES, PLANNED, afterSignIn, hrefFor, mayOpen, navFor, navKeyOf, navLabelOf, parseRoute } from "./routeModel.js";
+import { ADMIN_NAV, NAV, PAGES, PLANNED, afterSignIn, hrefFor, keptInRecents, mayOpen, navFor, navKeyOf, navLabelOf, parseRoute } from "./routeModel.js";
 import { setLocale, t } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -184,7 +184,7 @@ test("the screen that confirms what one dataset version moved has an address und
 
 const ADDRESSES = ["#/home", "#/qa", "#/qa/3", "#/datasets", "#/datasets/x", "#/tasks", "#/notices", "#/types", "#/types/new", "#/types/x/edit", "#/types/x/props", "#/types/x/objects/2",
   "#/relations", "#/relations/new", "#/relations/x", "#/relations/x/edit", "#/lineage", "#/confirm", "#/confirm/group/x/2", "#/pipelines", "#/pipelines/new",
-  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/agents", "#/profiles", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3"];
+  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/agents", "#/profiles", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3", "#/agent-link/3.abc"];
 
 test("every page an address can open has one entry in the page table, and the table has no page no address opens", () => {
   const opened = new Set(ADDRESSES.map((a) => parseRoute(a).page));
@@ -229,6 +229,16 @@ test("a fresh sign-in lands on the home page; an expired session returns to wher
   for (const hash of ["", "#/", "#/qa", "#/types/order/props", "#/home"]) assert.equal(afterSignIn(hash, false), "#/home", hash);
   assert.equal(afterSignIn("#/qa/3", true), "#/qa/3");
   assert.equal(afterSignIn("", true), "#/home");
+  assert.equal(afterSignIn("#/agent-link/3.abc", false), "#/agent-link/3.abc");   // a shared agent opened before signing in: the reader lands on it after
+});
+
+test("a shared agent's link opens the reader's view for anyone signed in, and its address (which holds the secret) is never kept in the recent list", () => {
+  assert.deepEqual(parseRoute("#/agent-link/12.abc_DEF-9"), { page: "agentlink", token: "12.abc_DEF-9" });
+  assert.deepEqual(parseRoute(hrefFor({ page: "agentlink", token: "12.abc" })), { page: "agentlink", token: "12.abc" });
+  for (const hash of ["#/agent-link", "#/agent-link/12.abc/more"]) assert.deepEqual(parseRoute(hash), { page: "notfound" }, hash);
+  assert.ok(mayOpen("agentlink", { role: "viewer" }));
+  assert.equal(keptInRecents({ page: "agentlink", token: "12.abc" }), false);
+  assert.equal(keptInRecents({ page: "qa", id: 3 }), true);
 });
 
 test("a viewer cannot open the pages that make or change definitions, nor the task list: refused at the address, not after filling a form", () => {

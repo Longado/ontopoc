@@ -56,6 +56,11 @@ CHECKED_EN = 'A checked number is recorded by a person signed in to the page'
 NEEDED = '/api/workspace/needed/confirm'   # an expected answer on the list of questions we need: its own sentence, which names the list
 NEEDED_ZH = '要回答的问题由本人登录页面来写、确认和运行'
 NEEDED_EN = 'Questions we need are written, confirmed and run by a person signed in to the page'
+# Not a confirmation either, but a person's at the page (access.SIGNED_IN_POSTS): publishing an agent profile to named people, extending a link and revoking one
+# decide who may ask through the agent (profile_links). Their own sentence names where a person does it.
+LINKS = ('/api/workspace/profile-links', '/api/workspace/profile-links/revoke')
+LINKS_ZH = '把智能体分享给具名的人要由本人登录页面来做'
+LINKS_EN = 'Sharing an agent with named people is done by a person signed in to the page'
 
 
 def refusal(path, english=False):
@@ -153,6 +158,22 @@ class TokenMayNotConfirmTests(GateTestCase):
                     self.assertEqual((status, refusal(path, english=True) in body['error']), (403, True), (path, body))
                 status, body = team['builder'].post(path, {})   # a session reaches the route's own checks: an empty body is refused there, not for the token
                 self.assertNotIn(refusal(path), body.get('error', ''), path)
+                self.assertFalse(body.get('needs_person'), path)
+
+    def test_publishing_extending_and_revoking_an_agent_link_are_refused_to_any_token_and_say_where_a_person_does_it(self):
+        with self.service() as (base, _):
+            team, full, read = self.workspace(base)
+            admin_token = team['admin'].post('/api/auth/tokens', {'label': 'admin agent'})[1]['token']
+            agent = Client(base)
+            for path in LINKS:
+                self.assertIn(path, access.SIGNED_IN_POSTS)
+                for token in (full, admin_token):
+                    for english, words in ((False, LINKS_ZH), (True, LINKS_EN)):
+                        status, body = agent.post(path, {}, **bearer(token, english))
+                        self.assertEqual((status, body.get('needs_person'), words in body.get('error', '')), (403, True, True), (path, body))
+                self.assertEqual(agent.post(path, {}, **bearer(read))[0], 403)
+                status, body = team['builder'].post(path, {})   # a session reaches the route's own checks
+                self.assertEqual(status, 400, (path, body))
                 self.assertFalse(body.get('needs_person'), path)
 
     def test_the_refusal_of_a_checked_number_says_where_a_person_records_one(self):
