@@ -548,18 +548,21 @@ _RESERVED = frozenset((   # T-SQL's reserved keywords
     'SEMANTICKEYPHRASETABLE SEMANTICSIMILARITYDETAILSTABLE SEMANTICSIMILARITYTABLE SESSION_USER SET SETUSER SHUTDOWN SOME STATISTICS SYSTEM_USER TABLE '
     'TABLESAMPLE TEXTSIZE THEN TO TOP TRAN TRANSACTION TRIGGER TRUNCATE TRY_CONVERT TSEQUAL UNION UNIQUE UNPIVOT UPDATE UPDATETEXT USE USER VALUES VARYING VIEW '
     'WAITFOR WHEN WHERE WHILE WITH WITHIN WRITETEXT').split())
-_TOKEN = re.compile(r"(?P<space>\s+)|(?P<name>\[(?:[^\]]|\]\])*\]|\"(?:[^\"]|\"\")*\")|(?P<text>N?'(?:[^']|'')*')|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+_VALUE_WORDS = frozenset('NULL ASC DESC END COALESCE NULLIF CONVERT TRY_CONVERT LEFT RIGHT'.split())   # reserved words after which a value is complete (a function word
+# is followed by its "(", which a value may be)
+_STAR_AFTER = frozenset({'SELECT', 'DISTINCT', 'PERCENT', '(', ',', '.', 'TOP)'})   # what a select-all * follows; after anything else * is a product
+_TOKEN = re.compile(r"(?P<space>\s+)|(?P<name>\[(?:[^\]]|\]\])*\]|\"(?:[^\"]|\"\")*\")|(?P<text>N?'(?:[^']|'')*')|(?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
                     r"|(?P<word>[A-Za-z_]\w*)|(?P<mark>[(),.*=<>!+\-/%])")
 
 
 def one_select(sql: str) -> str:
     """The statement, unchanged, when it is one SELECT that writes nothing; SourceError otherwise, and it is not sent. Defence in depth: the boundary is what the
     login may do. Read token by token outside [names], "names" and 'text': the first word is SELECT; a reserved word must be one a single SELECT uses (not INTO,
-    WITH, UNION, FOR, SET, EXEC, OPENROWSET, WAITFOR …); another SELECT only inside brackets (a subquery); a name right after a complete value is refused, since
+    WITH, UNION, FOR, SET, EXEC, OPENROWSET, WAITFOR …); another SELECT only inside brackets (a subquery); a name right after a complete value (a name, a number, text, NULL, ASC, DESC, END, a function word, a closing bracket, a select-all *) is refused, since
     T-SQL needs no semicolon between statements (SELECT 1 DISABLE TRIGGER …, SELECT 1 RECEIVE …) and an alias needs AS here. A semicolon, a comment, a @variable,
     a #temp table, an unclosed quote or bracket refuses it too."""
     refused = SourceError(tr('发给 SQL Server 的只能是一条只读的 SELECT：这条不是，没有发出去', 'Only one read-only SELECT may be sent to SQL Server; this statement is not one and was not sent'))
-    at, depth, words, after_value, after_open = 0, 0, 0, False, False
+    at, words, after_value, after_open, last, opened = 0, 0, False, False, '', []   # opened: what each open bracket followed
     while at < len(sql):
         if sql.startswith(('--', '/*'), at):
             raise refused
@@ -571,23 +574,30 @@ def one_select(sql: str) -> str:
             continue
         if kind == 'word' and text.upper() in _RESERVED:
             word = text.upper()
-            if word not in _SELECT_WORDS or (word == 'SELECT' and (words if depth == 0 else not after_open)) or (words == 0 and word != 'SELECT'):
+            if word not in _SELECT_WORDS or (word == 'SELECT' and (words if not opened else not after_open)) or (words == 0 and word != 'SELECT'):
                 raise refused
-            after_value = word == 'END'   # END closes a CASE: what follows it is what follows a value
+            after_value, last = word in _VALUE_WORDS, word
         elif kind == 'mark':
             if words == 0:
                 raise refused
-            depth += {'(': 1, ')': -1}.get(text, 0)
-            if depth < 0:
-                raise refused
-            after_value = text == ')'
+            if text == '(':
+                opened.append(last)
+                after_value, last = False, '('
+            elif text == ')':
+                if not opened:
+                    raise refused
+                after_value, last = True, 'TOP)' if opened.pop() == 'TOP' else ')'
+            elif text == '*' and last in _STAR_AFTER:   # select-all: a complete value
+                after_value, last = True, '*'
+            else:
+                after_value, last = False, text
         else:   # a name, a number, a text: a value. Two values in a row are two statements, or an alias without AS
             if words == 0 or after_value:
                 raise refused
-            after_value = True
+            after_value, last = True, 'value'
         after_open = kind == 'mark' and text == '('
         words += 1
-    if words == 0 or depth != 0:
+    if words == 0 or opened:
         raise refused
     return sql
 
