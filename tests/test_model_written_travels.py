@@ -274,6 +274,41 @@ class DraftedCasesTravelTests(Case):
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), ['goal', 'id', 'how', 'expected'])
 
+    def reshaped(self, change) -> dict:
+        """A drafted set downloaded, reshaped by `change` ({header: [cells]} -> {header: [cells]}) and uploaded over itself: the new version's page."""
+        name = self.drafted()
+
+        def apply(rows):
+            head = rows[0]
+            fresh = change({h: [r[head.index(h)] for r in rows[1:]] for h in head})
+            return [list(fresh), *[[fresh[h][i] for h in fresh] for i in range(len(rows) - 1)]]
+        self.edited_upload(name, apply)
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertEqual(detail['version'], 2)
+        return detail
+
+    def test_a_few_words_added_to_every_cell_keep_the_mark(self):
+        """Every purpose cell with " (ok)" added matched no cell of the marked column whole, so the mark came off with no request, no log and no second person.
+        A cell now matches when it shares a run with the column (D-1's own: 6 words or 12 CJK characters) or is a piece of one of its cells, or holds one."""
+        detail = self.reshaped(lambda col: {**col, 'purpose': [v + ' (ok)' for v in col['purpose']]})
+        self.assertIn('purpose', marked(detail['columns']))
+        self.assertEqual(detail['model_changed']['purpose'], 2)   # every cell changed: the uploader may ask to own it, and a second person decides
+
+    def test_two_columns_merged_into_one_keep_the_mark(self):
+        def merge(col):
+            rest = {h: v for h, v in col.items() if h not in ('purpose', 'steps')}
+            return {**rest, 'what_and_how': [f'{p} | {s}' for p, s in zip(col['purpose'], col['steps'])]}
+        self.assertIn('what_and_how', marked(self.reshaped(merge)['columns']))
+
+    def test_both_halves_of_a_split_column_keep_the_mark(self):
+        """Three-word halves are shorter than a D-1 run: each half is a piece of a marked cell, which is enough here."""
+        def split(col):
+            rest = {h: v for h, v in col.items() if h != 'purpose'}
+            words = [v.split(' ') for v in col['purpose']]
+            return {**rest, 'first_half': [' '.join(w[:3]) for w in words], 'second_half': [' '.join(w[3:]) for w in words]}
+        detail = self.reshaped(split)
+        self.assertEqual([c for c in marked(detail['columns']) if c.endswith('_half')], ['first_half', 'second_half'])
+
     def log(self, name, change):
         conn = sqlite3.connect(self.out / 'workspace.sqlite')
         try:
