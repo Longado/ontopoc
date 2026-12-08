@@ -86,3 +86,30 @@ test("a pivot's counts per side and its overlap, and a grey line while its relat
   assert.equal(waiting.length, 2);
   assert.deepEqual(pivotLines(null), []);
 });
+
+test("a watch is drawn with the uses, in its own shape, and says when it tells", () => {
+  assert.ok(KIND_STYLE.watch?.colour && KIND_STYLE.watch?.icon);
+  assert.equal(KIND_LABEL.watch, "Watch");
+  const outlines = new Set([...NEW_KINDS, "watch"].map((k) => cardOutline(k, 192, 64)));
+  assert.equal(outlines.size, NEW_KINDS.length + 1);
+  const nodes = [node("objtype:a", "type"), node("derived:a:d", "derived", { type_name: "A" }), node("watch:1", "watch", { when_text: "above 1000" }), node("board:1", "board", { cards: 1 })];
+  const edges = [{ from: "objtype:a", to: "derived:a:d" }, { from: "derived:a:d", to: "watch:1" }, { from: "derived:a:d", to: "board:1" }];
+  const { positions } = mapLayout(nodes, edges);
+  assert.equal(positions["watch:1"].x, positions["board:1"].x);   // the same column as the boards
+  assert.equal(cardFacts(nodes[2]).sub, "above 1000");
+  assert.deepEqual(touchLines({ touches: "derived:a:d", touched: ["watch:1"] }, { "watch:1": nodes[2] }), ["A change here touches 1: 1 watch"]);
+  setLocale("zh");
+  assert.equal(KIND_LABEL.watch, "提醒");
+  setLocale("en");
+});
+
+test("an AI-generated derived property is drawn as derived and labelled AI", () => {
+  const ai = node("derived:t:c", "derived", { type_name: "Ticket", derived_kind: "ai", ai_generated: true, state: "confirmed" });
+  const plain = node("derived:t:n", "derived", { type_name: "Ticket", derived_kind: "function", state: "confirmed" });
+  assert.equal(cardFacts(ai).sub, "Ticket · AI-generated");
+  assert.equal(cardFacts(plain).sub, "Ticket");
+  assert.equal(cardOutline(ai.kind, 192, 64), cardOutline(plain.kind, 192, 64));
+  setLocale("zh");
+  assert.match(cardFacts(ai).sub, /AI 生成/);
+  setLocale("en");
+});
