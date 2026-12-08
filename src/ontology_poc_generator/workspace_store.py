@@ -937,7 +937,7 @@ def model_changed(conn, dataset_id: int) -> dict[str, int]:
 def _column_cells(conn, dataset: dict, column: str) -> list[str]:
     """Every cell of a column in row order, trimmed ('' for an empty one)."""
     table = conn.execute('SELECT table_name FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0]
-    return [str(v).strip() if v is not None else '' for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)} ORDER BY rowid')]
+    return [str(v).strip() if v is not None else '' for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)} ORDER BY {table_row(conn, _quote(table))}')]   # rowid, or its other name (sql_names)
 
 
 def _cells(conn, dataset: dict, column: str) -> list[str]:
