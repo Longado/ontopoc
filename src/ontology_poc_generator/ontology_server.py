@@ -2361,6 +2361,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == AGENT_REQUESTS or self.path.startswith(AGENT_REQUESTS + '/'):
                 self.agent_requests_route('GET')
+                return
             if urlsplit(self.path).path == PROFILE_LINKS:
                 self.profile_links_route('GET')
                 return
@@ -2646,6 +2647,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == AGENT_REQUESTS:
                 self.agent_requests_route('POST')
+                return
             if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
                 self.profile_links_route('POST')
                 return
