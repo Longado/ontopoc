@@ -568,9 +568,10 @@ def _filled(keys: list[str]) -> str:
 def _key_counts(conn, table: str, keys: list[str], name: str, equal: bool = False) -> None:
     """One row per distinct filled key of this input, with how many rows have it (columns k0, k1…, n), indexed. With `equal`, empty keys are keys too (an empty
     one is the same as a missing one)."""
-    aliases = ', '.join((f"COALESCE({_q(k)}, '')" if equal else _q(k)) + f' AS k{i}' for i, k in enumerate(keys))
+    forms = [f"COALESCE({_q(k)}, '')" if equal else _q(k) for k in keys]
+    aliases = ', '.join(f'{f} AS k{i}' for i, f in enumerate(forms))
     where = '' if equal else f' WHERE {_filled(keys)}'
-    conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {aliases}, COUNT(*) AS n FROM {table}{where} GROUP BY {", ".join(f"k{i}" for i in range(len(keys)))}')
+    conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {aliases}, COUNT(*) AS n FROM {table}{where} GROUP BY {", ".join(forms)}')   # by the key itself: GROUP BY k0 would read a column called k0
     conn.execute(f'CREATE INDEX temp.{name}_k ON {name}({", ".join(f"k{i}" for i in range(len(keys)))})')
 
 
@@ -683,11 +684,12 @@ def _output_report(conn, table: str, output: dict) -> dict:
         keys = ', '.join(_q(k) for k in output['key'])
         blank = ' OR '.join(f"({_q(k)} IS NULL OR TRIM(CAST({_q(k)} AS TEXT)) = '')" for k in output['key'])
         report['empty_keys'] = conn.execute(f'SELECT COUNT(*) FROM {table} WHERE {blank}').fetchone()[0]
-        repeated = f'SELECT {keys}, COUNT(*) AS n FROM {table} WHERE NOT ({blank}) GROUP BY {keys} HAVING n > 1'
-        count, extra = conn.execute(f'SELECT COUNT(*), COALESCE(SUM(n - 1), 0) FROM ({repeated})').fetchone()
+        # no alias beside the key columns: a column called n would be read in HAVING instead of the count
+        grouped = f'FROM {table} WHERE NOT ({blank}) GROUP BY {keys} HAVING COUNT(*) > 1'
+        count, extra = conn.execute(f'SELECT COUNT(*), COALESCE(SUM(rows_here - 1), 0) FROM (SELECT COUNT(*) AS rows_here {grouped})').fetchone()
         if count:
             report['duplicate_keys'] = {'count': count, 'extra_rows': extra, 'examples': [{'key': list(r[:-1]), 'rows': r[-1]} for r in
-                                                                                         conn.execute(f'{repeated} ORDER BY n DESC, {keys} LIMIT {KEY_EXAMPLES}')]}
+                                                                                         conn.execute(f'SELECT {keys}, COUNT(*) {grouped} ORDER BY COUNT(*) DESC, {keys} LIMIT {KEY_EXAMPLES}')]}
     return report
 
 

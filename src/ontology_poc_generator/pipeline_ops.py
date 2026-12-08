@@ -644,7 +644,7 @@ def _dedupe(op, src, columns, ctx, label):
 
     def measure(conn, src, out):
         total, kept = _count(conn, src), _count(conn, out)
-        repeated = conn.execute(f'SELECT {part}, COUNT(*) AS n FROM {src} WHERE {filled} GROUP BY {part} HAVING n > 1 ORDER BY n DESC, {part} LIMIT 3').fetchall()
+        repeated = conn.execute(f'SELECT {part}, COUNT(*) FROM {src} WHERE {filled} GROUP BY {part} HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC, {part} LIMIT 3').fetchall()   # no alias: HAVING n would read a column called n
         blank_rows = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {blank}').fetchone()[0]
         return {'dropped': total - kept, 'affected': total - kept, 'blank_key_rows_kept': blank_rows,
                 'examples': [{'key': dict(zip([c["name"] for c in keys], r[:-1])), 'rows': r[-1]} for r in repeated],

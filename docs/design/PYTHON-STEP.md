@@ -272,7 +272,8 @@ the same runner, preopens, limits, compiled module, gate, token rule, explainer,
   for byte; tested for an error and a timeout.
 - **`run_table(conn, user, tables, code, columns, limits=None)`.** The same gate (`gate()`: switch, availability, a person, never a token
   or nobody), the same one-at-a-time lock, sandbox, caps and parsing, for tables held in memory (`{name: [{column: scalar}]}`, 1 to 3).
-  `limits` may only lower `rows_in`, `input_mib` and `rows_out`. It writes nothing and returns `{'rows', 'record'}`. Nothing calls it yet
+  It holds every row it returns in memory (about 277 MiB for a 48 MiB output), so its own `rows_out` is 20,000, not 200,000; `limits` may
+  only lower `rows_in`, `input_mib` and `rows_out`, and a caller needing more must stream the rows. It writes nothing and returns `{'rows', 'record'}`. Nothing calls it yet
   (W2, Q&A attachments, will).
 
 Tests (`TableStepCheckTests`, `TableFramingTests`, `RunTableTests`, `TableSandboxTests`, `TableServiceTests`): each escape probe of §7

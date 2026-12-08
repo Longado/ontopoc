@@ -77,6 +77,7 @@ LIMITS = {'wall_seconds': 10, 'cpu_seconds': 5, 'guest_memory_mib': 256, 'runner
 ROW_CAP = 200_000   # pipelines.OUTPUT_CAP: the most rows that go in
 # Table mode's own caps, apart from LIMITS so that a map step's hash stays what it was: input tables, rows and MB in over all inputs together, rows out.
 TABLE_LIMITS = {'inputs': 3, 'rows_in': ROW_CAP, 'input_mib': 64, 'rows_out': ROW_CAP}
+RUN_TABLE_ROWS_OUT = 20_000   # run_table keeps every row it returns in memory (a 48 MiB output came to about 277 MiB): its own cap, lower than a step's
 BATCH = 1000
 GRACE_SECONDS = 20   # what the child gets on top of the guest's wall time to start, load the module and stop, before it is killed
 COMPILE = {'cpu_seconds': 120, 'wall_seconds': 300, 'as_mib': 4096, 'file_mib': 512}   # the once-per-boot compile's own limits (§4: ~30 CPU s on a small host)
@@ -1129,14 +1130,16 @@ def prepare_table(engine, ctx: dict, step: dict, sources: list, target: str, lea
 
 
 def _tightened(limits) -> dict:
-    """TABLE_LIMITS with what a caller asked to lower (rows_in, input_mib, rows_out): never higher than the step's own, never another limit."""
-    caps = dict(TABLE_LIMITS)
+    """run_table's caps: TABLE_LIMITS with rows_out at RUN_TABLE_ROWS_OUT, and what a caller asked to lower (rows_in, input_mib, rows_out): never higher than
+    these, never another limit."""
+    own = {**TABLE_LIMITS, 'rows_out': min(RUN_TABLE_ROWS_OUT, TABLE_LIMITS['rows_out'])}
+    caps = dict(own)
     if limits is None:
         return caps
     if not isinstance(limits, dict):
         raise ValueError(tr('limits 要写成 {名字: 数}', 'limits must be written as {name: number}'))
     for key, value in limits.items():
-        if key not in ('rows_in', 'input_mib', 'rows_out') or isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= TABLE_LIMITS[key]:
+        if key not in ('rows_in', 'input_mib', 'rows_out') or isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= own[key]:
             raise ValueError(tr(f'limits 只能把 rows_in、input_mib、rows_out 调低（1 到 Python 步骤自己的上限）：{key}', f'limits can only lower rows_in, input_mib or rows_out (1 up to the step\'s own limit): {key}'))
         caps[key] = value
     return caps
@@ -1163,7 +1166,10 @@ def run_table(conn, user: dict | None, tables: dict, code: str, columns: list[di
     """Table-mode code run over tables held in memory ({name: [{column: value}, ...]}, up to TABLE_LIMITS['inputs']), for a caller that is not a pipeline. The
     same gate as a step (the admin's switch, the runtime and self-test, a person and never a token or nobody), the same sandbox, limits and output checks;
     `limits` may only lower rows_in, input_mib and rows_out. Writes nothing: {'rows': [{column: value as a dataset keeps it}], 'record': the run record}.
-    ValueError before anything runs; PythonStepFailed (a ValueError, its message ours, the guest's words in `detail`) when the run fails."""
+    ValueError before anything runs; PythonStepFailed (a ValueError, its message ours, the guest's words in `detail`) when the run fails.
+
+    It holds every row it returns in memory, as Python objects: about 277 MiB for a 48 MiB output. So its own rows_out is RUN_TABLE_ROWS_OUT (20,000), not a
+    step's 200,000; a future caller that needs more must stream the rows (an on_row like prepare_table's) or keep rows_out low, never raise it."""
     state = gate(conn, user)
     if not state['enabled']:
         raise ValueError(tr(f'这里不能运行 Python 步骤：{state["reason"]}', f'Python steps cannot run here: {state["reason"]}'))
