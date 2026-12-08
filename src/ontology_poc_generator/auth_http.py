@@ -72,6 +72,9 @@ def person_only(path: str) -> str:
     if path in ('/api/workspace/profiles', '/api/workspace/profiles/update'):
         return tr('智能体配置由本人登录页面来写和改，令牌不能做（不论令牌的范围）：它的说明会进每个通过它提问的人的提示词。请登录团队应用，打开“智能体”。',
                   'An agent profile is written and edited by a person signed in to the page, not with a token (whatever its scope): its instructions go into the prompt of everyone who asks through it. Sign in to the team app and open Agents.')
+    if path in ('/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete'):
+        return tr('导入、替换和删除智能体的技能要由本人登录页面来做，令牌不能做（不论令牌的范围）：导入的文字会进每个通过这个智能体提问的人的提示词，要另一位读过再确认。请登录团队应用，打开“智能体”，在它的“导入的技能”里做。',
+                  "Importing, replacing and deleting an agent's skills is done by a person signed in to the page, not with a token (whatever its scope): the imported text goes into the prompt of everyone who asks through the agent, and another person reads it before confirming. Sign in to the team app, open Agents and use Imported skills on the agent.")
     if path in ('/api/workspace/profile-links', '/api/workspace/profile-links/revoke'):
         return tr('把智能体分享给具名的人要由本人登录页面来做（发布、延长、撤回链接），令牌不能做（不论令牌的范围）：链接决定谁能通过这个智能体提问。请登录团队应用，打开“智能体”，在它的“分享”里做。',
                   'Sharing an agent with named people is done by a person signed in to the page (publishing, extending and revoking its links), not with a token (whatever its scope): a link decides who may ask through the agent. Sign in to the team app, open Agents and use Share on the agent.')

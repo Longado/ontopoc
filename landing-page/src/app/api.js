@@ -319,6 +319,8 @@ export const getProfiles = () => request("/api/workspace/profiles");
 export const proposeProfile = (fields) => send("/api/workspace/profiles", fields);   // profileModel.profilePayload
 export const updateProfile = (fields) => send("/api/workspace/profiles/update", fields);   // profileModel.editPayload
 export const confirmProfile = (profile) => send("/api/workspace/profiles/confirm", { id: profile.id, version: profile.version });
+export const importProfileSkill = (body) => send("/api/workspace/profiles/skills", body);   // profileModel.skillImportPayload
+export const deleteProfileSkill = (body) => send("/api/workspace/profiles/skills/delete", body);   // profileModel.skillDeletePayload
 // agent links (profile_links.py): a confirmed agent published to named people until a day; the token is shown once, and asked through with askQuestion(q, linkModel.linkAskPayload)
 export const getProfileLinks = () => request("/api/workspace/profile-links");
 export const publishProfileLink = (body) => send("/api/workspace/profile-links", body);   // linkModel.publishPayload, or extendPayload
@@ -337,6 +339,8 @@ export const ruleQuestion = (payload) => send("/api/workspace/questions-queue/ru
 export const getAgentInfo = () => request("/api/workspace/agent");
 /** The address that downloads the skill folder (a zip) as the signed-in person. */
 export const SKILL_HREF = "/api/workspace/agent/skill";
+/** The live skill folder: no definition in it, only what it rests on (ids and versions), checked against the standing before every answer; it refuses when one moved. */
+export const SKILL_LIVE_HREF = "/api/workspace/agent/skill?mode=live";
 /** The confirmed definitions the signed-in person may see, with who confirmed each and on which data, as a CSV (the live standing, not a snapshot). */
 export const STANDING_CSV_HREF = "/api/workspace/agent/standing?format=csv";
 export const SCHEMA_HREF = "/api/workspace/agent/schema";   // the same confirmed definitions as OWL and SHACL files (zip), schema only

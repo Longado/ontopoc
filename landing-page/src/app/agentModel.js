@@ -1,4 +1,5 @@
 // The agent page: what an outside agent is told to run, as plain functions of what the service sends.
+import { SKILL_HREF, SKILL_LIVE_HREF } from "./api.js";
 import { t } from "./i18n/index.js";
 
 /** The placeholder shown in the connect block until a token has been made. */
@@ -24,6 +25,12 @@ export const firstSentence = (text) => text.split(/[\u3002\n]|\.\s/)[0].replace(
 /** What the skill folder holds, in one line. */
 export const skillText = (skill) => t("agents.skill", skill);
 
+/** The two ways the skill folder downloads, live first: each its address, file name, one line on what it does and its button label. */
+export const skillModes = (skill) => [
+  { mode: "live", href: SKILL_LIVE_HREF, file: skill.live_file, text: t("agents.skill.liveShort"), label: t("agents.skill.liveDownload") },
+  { mode: "snapshot", href: SKILL_HREF, file: skill.file, text: t("agents.skill.snapshotShort"), label: t("agents.skill.download") },
+];
+
 /** The permissions a token can be given: [[key, text]]. */
 export const scopes = () => [["read", t("agents.scope.read")], ["all", t("agents.scope.all")]];
 export const EXPIRY_DAYS = [7, 30, 90, 365];
@@ -42,7 +49,7 @@ export const TOOL_GROUPS = ["read", "ask", "model", "confirm", "export", "other"
 // The group each tool sits in: read reads what the team confirmed or the data, ask asks a question of it, model builds, confirm records a person's judgement, export hands files out.
 // The line that says what a tool does is the dictionary's agents.tool.<name>.
 const TOOLS = {
-  describe_definitions: "read", list_unconfirmed: "read", read_derived_property: "read", definition_standing: "read", ontopoc_query: "ask", ask: "ask", health: "other", list_runs: "other", run_overview: "other",
+  describe_definitions: "read", list_unconfirmed: "read", read_derived_property: "read", definition_standing: "read", use_live_skill: "read", ontopoc_query: "ask", ask: "ask", health: "other", list_runs: "other", run_overview: "other",
   preview_upload: "model", build_ontology: "model", list_objects: "read", object_fields: "read", object_rows: "read", list_relations: "read", suggest_relations: "model",
   find_instances: "read", instance_neighbourhood: "read", list_rules: "read", set_rules: "confirm", draft_form: "model", save_form: "model", export_forms: "export",
   export_mermaid: "export", export_ttl: "export", export_pipeline_spec: "export", data_layout: "read", data_check: "read", ask_question: "ask", list_questions: "ask",

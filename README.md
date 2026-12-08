@@ -122,7 +122,7 @@ An agent connects as a named person, with a personal token an admin makes on the
 claude mcp add ontopoc -- env ONTOPOC_TOKEN=<your token> ONTOPOC_TOOLSET=read PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server
 ```
 
-With `ONTOPOC_TOOLSET=read` the agent gets six read-only tools, limited to what that person may see:
+With `ONTOPOC_TOOLSET=read` the agent gets seven read-only tools, limited to what that person may see:
 
 | Tool | What it does |
 |---|---|
@@ -132,6 +132,7 @@ With `ONTOPOC_TOOLSET=read` the agent gets six read-only tools, limited to what 
 | `list_unconfirmed` | Lists what cannot be used yet, and why |
 | `read_derived_property` | Reads a confirmed derived property |
 | `definition_standing` | Shows whether each definition is confirmed now, by whom, on which data version |
+| `use_live_skill` | Checks a live skill pack before an answer; refuses when a definition it rests on moved |
 
 Anything that rests on an unconfirmed definition is refused, and the refusal is passed on with its reason. Keep `ONTOPOC_TOOLSET=read` set: without it, a token with the scope "all" also exposes the older screen's write tools. Claude Desktop, Cursor and other clients: the AI tool access page gives a JSON block. Full list: [docs/MCP.md](docs/MCP.md).
 

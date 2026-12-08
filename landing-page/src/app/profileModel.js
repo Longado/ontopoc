@@ -84,3 +84,25 @@ export function profileLine(said) {
 
 /** A skill, in words. */
 export const skillText = (skill) => t(`profiles.skill.${skill}`);
+
+/** What imports a skill folder onto `profile` (skill_import.py), against the version read: a zip ({zip}: its base64) or a folder's files ({files}: [{path, base64}]).
+ * `replace` lets it take the place of an imported skill of the same name. */
+export const skillImportPayload = (profile, { zip, files }, replace) => ({
+  profile: profile.id, version: profile.version,
+  ...(zip !== undefined ? { zip_base64: zip } : { files: files.map((f) => ({ path: f.path, content_base64: f.base64 })) }),
+  ...(replace ? { replace: true } : {}),
+});
+
+/** What takes the imported skill `name` off `profile`. */
+export const skillDeletePayload = (profile, name) => ({ profile: profile.id, version: profile.version, name });
+
+/** An ArrayBuffer as base64, a chunk at a time (one call per byte would overflow the stack on a large file). */
+export function toBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+/** The skills imported onto a profile, each with the label that says it is outside text; none when it has none. */
+export const importedSkills = (profile) => (profile.imported_skills ?? []).map((s) => ({ ...s, files: s.files ?? [], label: t("profiles.imported.label") }));

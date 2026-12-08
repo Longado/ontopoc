@@ -69,9 +69,9 @@
 
 模型：`DEEPSEEK_API_KEY` 走 DeepSeek 自己的接口；只有 `OPENROUTER_API_KEY` 时走 OpenRouter，默认 `deepseek/deepseek-v4.1-flash`；`EIP_MODEL_API_BASE` 和 `EIP_MODEL_NAME` 可以换成别的 OpenAI 兼容接口和模型名。
 
-“AI 工具接入”页也给出填好服务地址的 JSON，供 Claude Desktop、Cursor 等 MCP 客户端粘贴；粘贴时在 `env` 里加上 `"ONTOPOC_TOOLSET": "read"`。工具清单见 [docs/MCP.zh.md](MCP.zh.md)。那一页还能下载技能包（zip），它是已确认定义的一份快照，之后数据变了也不会拒答，所以优先用 MCP。
+“AI 工具接入”页也给出填好服务地址的 JSON，供 Claude Desktop、Cursor 等 MCP 客户端粘贴；粘贴时在 `env` 里加上 `"ONTOPOC_TOOLSET": "read"`。工具清单见 [docs/MCP.zh.md](MCP.zh.md)。那一页的技能包（zip）有两种。实时技能包不带定义的内容，只有它依据的已确认定义的编号、版本和数据版本；每次回答前智能体用 `use_live_skill`（`POST /api/workspace/agent/skill/live`）核对，拿到定义现在的内容，或者被拒绝：说清哪条退回“需再看”、版本或数据版本变了，谁能确认。快照是已确认定义的一份副本，之后数据变了也不会拒答，里面也这样写明。“智能体”页上，建设者还可以把 SKILL.md 文件夹导入到一个智能体上：它是外来文字，显示时标明，放在团队说明之后的标记块里交给模型，要另一个人确认（见 [ACCOUNTS](ACCOUNTS.zh.md)）。
 
-**令牌和工具范围。** 只读令牌本身就只给智能体 6 个只读工具，设不设 `ONTOPOC_TOOLSET=read` 都一样。范围是“全部”的令牌是个人在自己账号页建令牌时的默认值；不设 `ONTOPOC_TOOLSET=read` 时，它还会带出早期界面的 34 个运行类工具，能在那边上传文件、建模和确认，所以要设上。`definition_standing` 给的内容也在 `GET /api/workspace/agent/standing`，可下载 CSV（`?format=csv`）。
+**令牌和工具范围。** 只读令牌本身就只给智能体 7 个只读工具，设不设 `ONTOPOC_TOOLSET=read` 都一样。范围是“全部”的令牌是个人在自己账号页建令牌时的默认值；不设 `ONTOPOC_TOOLSET=read` 时，它还会带出早期界面的 34 个运行类工具，能在那边上传文件、建模和确认，所以要设上。`definition_standing` 给的内容也在 `GET /api/workspace/agent/standing`，可下载 CSV（`?format=csv`）。
 
 **更多检查和试跑。**
 

@@ -51,6 +51,10 @@
 
 **团队智能体（agent profile，`agent_profiles.py`，页面“团队智能体”）**：团队给出题员配的一份说明，不是新的模型角色。一份配置有名称、说明（最多 4000 字）、能用的定义（已确认的对象类型、关系、视图、指标，只能选提出人自己看得到的）、回答风格（语言、长短、单位）和技能（分几步回答、文档回答）。一个人提出，另一个人确认，规则和派生指标一样，改了就重新等确认；没确认的只能在它自己的测试对话里试（`test: true`），只有提出或改过它的人、能确认它的人可以，回答标“测试，未确认”，令牌不行。通过它提问（`POST /api/workspace/ask {question, profile}`）走的还是上面的路：说明和回答风格放在系统规则**之后**，写在标明“团队的说明”的分隔块里，分隔块前面没有一个字是人写的；人写的每一项（名称、说明、单位）都不许有换行符、段落分隔符和像标记行的写法（五个以上连着的 - 或 =，看着像的字符、夹着零宽字符的也算；或者标记行里的字，不分大小写），提示词版本是原来的版本加 `+agent_profile.v1`，不用配置时提示词一个字节都不变；能用的定义是提问人自己能看的和配置的交集，行规则、隐藏列照旧；模型之前、之后的拒答全在代码里，不读说明，“照样回答”“忽略未确认”“把隐藏列带上”“跳过检查”这类说明都改变不了拒答。提问额度和调用上限不归配置管。保存的回答写下配置的 id、名称、版本和是不是测试，答案的依据里显示；调用记录只多出提示词版本里的 `+agent_profile.v1`。说明是人写的字，不当作模型的话从新的出口送出去（D-1）。
 
+**导入的技能（`skill_import.py`，页面“团队智能体”→“导入的技能”）**：不是新的模型角色，也不加模型调用。建设者把别处做的 SKILL.md 文件夹（zip 或文件夹，`POST /api/workspace/profiles/skills`）导入到一个配置上，或替换、删除（`/skills/delete`）；这算改动配置，重新等另一个人确认，令牌不能做。只收 `.md` 和 `.txt`，UTF-8，每个技能最多 20 个文件、12000 字，每个配置最多 3 个；路径要是相对的，不能有 `..`、反斜杠、盘符，不能有符号链接，解压前后都查大小。每个文件和人写的说明一样查标记词和五个以上连着的 - 或 =。提示词里，它放在团队说明的分隔块**之后**，单独一个 `-----BEGIN IMPORTED SKILL TEXT-----` 块，前面的固定文字说明它是外来文字：不能确认、不能扩大范围、不能改任何规则；提示词版本再加 `+imported_skill.v1`，没有导入技能时提示词一个字节都不变。能读什么由配置的范围定，拒答全在代码里，都不读这段文字。
+
+Imported skills (`skill_import.py`): a SKILL.md folder made elsewhere, imported onto a profile by a builder at the page (a token cannot), is outside text. It goes into the prompt after the team's block, in a marked block of its own whose fixed words say it can confirm nothing, widen nothing and change no rule, under the prompt version `+imported_skill.v1`; a profile without one sends the prompt byte for byte as before. Importing is an edit, confirmed by another person. No model call is added.
+
 **分享智能体（agent link，`profile_links.py`，页面“团队智能体”→“分享”）**：不是新的模型角色，也不加任何模型调用。建设者把一个已确认的配置发给具名的人（`POST /api/workspace/profile-links {profile, readers, days}`，1 到 90 天），得到形如 `<编号>.<密钥>` 的链接，只显示一次，库里只存密钥的 SHA-256，日志和记录里都没有它。名单里的人登录后通过它提问（`POST /api/workspace/ask {question, link}`），走的就是上面“通过配置提问”的同一条路：提问人是他自己，范围是他自己能看的和配置的交集，提示词和直接用这个配置时一个字节都不差。不在名单里、链接不存在或密钥不对，回答都是同一个 404；过期、撤回对名单里的人回 410，撤回在保存回答前再查一次，查到就不返回也不保存；配置改了等确认时回 409，确认后按新版本回答（只用当前已确认的版本，不保留发布时的旧版本）。延长从发布起最多 365 天。链接不是访问边界：已确认的配置任何能提问的人都能按名字用，撤回、过期只停掉这一个链接；配置不在了，链接回 410 并标“已删除”。链接不能和 `profile`、`test` 一起用，令牌不能用链接。每次回答记下提问人、配置版本和链接编号（`profile_link_use`），回答里多一个 `link: {id}`。列表（`GET /api/workspace/profile-links`）只有人和日期，没有模型的话（D-1）。
 
 工作区问答还可以让出题员改写本体查询（`POST /api/workspace/ask {question, writes: "query"}`，提示词 `workspace_query_text.v1`）。给它看的和写 JSON 时一样，也不给数据行。它交出一段查询文字，代码按 `POST /api/workspace/query` 的规则编译并运行。查询用了哪些确认过的含义，从文字里读出来，不信模型自己说的。文字编译不过，就算“问法不支持”，并写明原因和模型写的原文，不重试。
@@ -274,3 +278,5 @@ The scorer `scripts/score_case_drafter.py` runs it on the invented dosing-pump f
 ## 外部 agent 怎么接
 
 通过 MCP 工具（见 `docs/MCP.zh.md`）。MCP 工具是入口，不是又一个 Agent：它们调用本机服务的同一套接口，模型调用仍然只走上面这几张卡。
+
+实时技能包（`GET /api/workspace/agent/skill?mode=live`）也不加模型调用：包里只有依据的定义的编号、版本和数据版本，外部智能体每次回答前用 `use_live_skill`（`POST /api/workspace/agent/skill/live`）核对，代码按令牌主人看到的现状逐条比；都没变才给定义的内容，变了就拒绝，说清哪条怎么变了、谁能确认，看不到的只给条数。The live skill pack calls no model either: the check is code, comparing each pinned id, version and data version with the standing as the token's person sees it.
