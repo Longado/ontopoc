@@ -86,7 +86,7 @@ class ImportTests(SkillCase):
             self.assertIn('outside', block.lower())
             self.assertNotIn('Name the customer first.', json.dumps(model.requests[-1], ensure_ascii=False))   # in the system prompt only
             lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
-            self.assertEqual(lines[-1]['prompt_version'], 'workspace_query_text.v2+agent_profile.v1+imported_skill.v1')
+            self.assertEqual(lines[-1]['prompt_version'], 'workspace_query_text.v3+agent_profile.v1+imported_skill.v1')
             listed = team['vera'].get('/api/workspace/profiles')[1]
             self.assertEqual(listed['profiles'][0]['imported_skills'][0]['name'], 'order-desk-tone')
 

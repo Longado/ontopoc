@@ -34,7 +34,7 @@ test("a new profile is posted with its English name; an edit carries the version
 test("the assistant offers confirmed profiles only, sends the one picked, and a test chat marks its question a test", () => {
   assert.deepEqual(pickable({ profiles: [{ id: "a", state: "confirmed" }, { id: "b", state: "checked" }] }).map((p) => p.id), ["a"]);
   assert.deepEqual(askPayload("how many?", { profile: "a" }), { question: "how many?", profile: "a" });
-  assert.deepEqual(askPayload("how many?", { profile: "a", steps: true, conversation: "c1" }), { question: "how many?", profile: "a", writes: "steps", conversation: "c1" });
+  assert.deepEqual(askPayload("how many?", { profile: "a", steps: true, conversation: "c1" }), { question: "how many?", profile: "a", conversation: "c1" });   // its skills say whether it answers in steps
   assert.deepEqual(askPayload("how many?"), { question: "how many?" });
   assert.deepEqual(testPayload("how many?", { id: "b" }), { question: "how many?", profile: "b", test: true });
   assert.deepEqual(testPayload("and of those?", { id: "b" }, "t1"), { question: "and of those?", profile: "b", test: true, conversation: "t1" });   // the test chat carries its conversation (W5)
