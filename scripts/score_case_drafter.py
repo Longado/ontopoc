@@ -66,7 +66,9 @@ DRAFT_URL = '/api/workspace/case-sets/draft'
 class Recorded:
     """A model whose replies were written beforehand: for each call, the cases listed in the file ({model, by_clause, interactions?}) for the clauses it asks
     about, and a coverage report that claims every asked clause covered; the interaction call (case_drafter.INTERACTION_PROMPT) gets the file's
-    `interactions` (none when it has none)."""
+    `interactions` (none when it has none). It is replayed at OpenRouter's limits (case_drafter.OUTPUT_LIMITS), the endpoint the recording stands for:
+    at the default 8192 tokens a call takes 3 clauses, and the 27 clauses would not fit the 2 clause calls."""
+    provider = 'openrouter'
 
     def __init__(self, path: Path):
         data = json.loads(Path(path).read_text(encoding='utf-8'))

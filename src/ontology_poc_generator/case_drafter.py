@@ -2,11 +2,13 @@
 every field, every citation and where every expected value comes from; the case check runs on the set at once; a person rules on what it leaves open.
 
 One action (POST /api/workspace/case-sets/draft, by a person at the page) asks about a list of clauses (by default those the document's rule items cite, else
-every numbered clause), split over at most MAX_CLAUSE_CALLS calls of at most MAX_CLAUSES_PER_CALL clauses each, a section's clauses (R6.1, R6.2, R6.3) kept in
-one call where they fit, refused before any call when it does not fit. With two clauses or more, one more call (the last: MAX_CALLS in all) sees every clause
+every numbered clause), split over at most MAX_CLAUSE_CALLS calls of as many clauses as the provider's output limit holds (clauses_per_call: about
+TOKENS_PER_CLAUSE each, at most MAX_CLAUSES_PER_CALL), a section's clauses (R6.1, R6.2, R6.3) kept in one call where they fit, refused before any call when
+it does not fit. With two clauses or more, one more call (the last: MAX_CALLS in all) sees every clause
 asked together and drafts only the cases where clauses act together (INTERACTION_PROMPT): order and timing between clauses, preconditions one clause sets up
 for another, combined conditions, conflicts and precedence, recovery after a fault, which fault is blamed. Each such case verifies two clauses or more and
-may cite any of them; one that verifies a single clause is refused. (The G2 measurement of 2026-12-08: drafted 9 clauses a call with no such call, the set
+may cite any of them; one backed by fewer than two clauses is refused (a clause backs a case when it is a clause of the document, sent to the call, and some
+step or expected value of the case cites it; only such clauses count as covered, for any case). (The G2 measurement of 2026-12-08: drafted 9 clauses a call with no such call, the set
 covered 53 and 54 of 96 required behaviours against 89 for the same model asked once, missing nearly every cross-clause one: a call could not cite a clause
 it was not sent.) The calls are not chained: none reads another's reply, and none is retried. Temperature 0 is the gateway's (ontology_server.gateway_from_env).
 
@@ -51,6 +53,8 @@ PROMPT_VERSION = 'case_drafter.v2'   # v2 (2026-12-08): the interaction call and
 LEVEL = 'drafted'   # a drafted set never rises above this here: a person rules on each case
 MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action): MAX_CLAUSE_CALLS for the clauses, one for their interactions
 MAX_CLAUSE_CALLS = 2
+TOKENS_PER_CLAUSE = 2250   # of a call's max_tokens, thinking included: 14 clauses at OpenRouter's 32000, 3 at the 8192 of DeepSeek's own API and any other
+                           # endpoint. Measured (breadth-1, Sonnet 5.5): 14 clauses wrote 20k to 32k tokens, 7k to 18k of them thinking; 4 of 15 calls hit 32000
 MAX_CLAUSES_PER_CALL = 14   # 28 clauses an action. A case written compactly is about 250 tokens and a clause takes about 5 (normal path, each condition
                             # true and false, a boundary, a recovery): 14 clauses, about 17500 tokens and the report, fit the 32000 a call has on OpenRouter
                             # after the thinking (Sonnet 5.5 thought for 4600 to 7800 tokens a call under a 3000 cap, G2 2026-12-08)
@@ -323,15 +327,21 @@ def _section(label: str) -> str:
     return label.rsplit('.', 1)[0] if '.' in label else label
 
 
-def _batches(asked: list[str]) -> list[list[str]]:
-    """The clauses in as few calls as hold them at MAX_CLAUSES_PER_CALL each; refused before any call when that is more than MAX_CLAUSE_CALLS. The clauses
-    stay in the order asked and a section's clauses (one after another) in one call: of the ways to cut between sections, the one whose biggest call is
-    smallest; when no cut between sections fits, split evenly by count."""
-    calls = math.ceil(len(asked) / MAX_CLAUSES_PER_CALL)
+def clauses_per_call(limits: dict) -> int:
+    """How many clauses one call takes at these limits (limits_for): its max_tokens over TOKENS_PER_CLAUSE, at least 1, at most MAX_CLAUSES_PER_CALL."""
+    return max(1, min(MAX_CLAUSES_PER_CALL, int(limits.get('max_tokens') or 0) // TOKENS_PER_CLAUSE))
+
+
+def _batches(asked: list[str], per: int | None = None) -> list[list[str]]:
+    """The clauses in as few calls as hold them at `per` each (MAX_CLAUSES_PER_CALL when not given); refused before any call when that is more than
+    MAX_CLAUSE_CALLS. The clauses stay in the order asked and a section's clauses (one after another) in one call: of the ways to cut between sections, the
+    one whose biggest call is smallest; when no cut between sections fits, split evenly by count."""
+    per = MAX_CLAUSES_PER_CALL if per is None else per
+    calls = math.ceil(len(asked) / per)
     if calls > MAX_CLAUSE_CALLS:
-        most = MAX_CLAUSE_CALLS * MAX_CLAUSES_PER_CALL
-        _refuse(f'一次最多 {most} 个条款（{MAX_CLAUSE_CALLS} 次调用起草条款，每次 {MAX_CLAUSES_PER_CALL} 个，再一次起草条款之间的配合：最多调用模型 {MAX_CALLS} 次）：分几次起草',
-                f'At most {most} clauses in one action ({MAX_CLAUSE_CALLS} calls of {MAX_CLAUSES_PER_CALL} clauses and one for how they act together: at most {MAX_CALLS} model calls): draft them in parts')
+        most = MAX_CLAUSE_CALLS * per
+        _refuse(f'按这个模型的回复长度上限，一次最多 {most} 个条款（{MAX_CLAUSE_CALLS} 次调用起草条款，每次 {per} 个，再一次起草条款之间的配合：最多调用模型 {MAX_CALLS} 次）：分几次起草',
+                f'At most {most} clauses in one action at this model\'s output limit ({MAX_CLAUSE_CALLS} calls of {per} clauses and one for how they act together: at most {MAX_CALLS} model calls): draft them in parts')
     if calls <= 1:
         return [list(asked)]
     runs: list[list[str]] = []
@@ -345,7 +355,7 @@ def _batches(asked: list[str]) -> list[list[str]]:
         bounds = (0, *cuts, len(runs))
         parts = [[c for run in runs[a:b] for c in run] for a, b in zip(bounds, bounds[1:])]
         biggest = max(len(p) for p in parts)
-        if biggest <= MAX_CLAUSES_PER_CALL and (best is None or biggest < best[0]):
+        if biggest <= per and (best is None or biggest < best[0]):
             best = (biggest, parts)
     if best is not None:
         return best[1]
@@ -547,6 +557,12 @@ class _Reader:
             _no('这个用例写不进用例的列', 'This case cannot be written in the plain columns')
         return {'purpose': purpose, 'clauses': clauses, 'method': given['method'], 'steps': steps, 'expected': cells, 'cited': cited, 'to_be_confirmed': tbc}
 
+    def backed(self, read: dict, sent: set) -> list[str]:
+        """The clauses that back a case read: those it verifies that are clauses of the document, were sent to the call that wrote it, and are cited by
+        some step or expected value of it. Only these count as covered, and an interaction case needs two."""
+        cited = {s for _, sources in read['cited'] for s in sources}
+        return [c for c in read['clauses'] if c in self.clauses and c in sent and c in cited]
+
     def citations(self, read: dict, sent: set) -> tuple[list[dict], list[dict]]:
         """The citation errors and notes of a case read; `sent`: the clauses the call that wrote it was sent. An error only for what is certainly wrong
         (D26: a flag must not be wrong): a clause id the document does not have, a source that is neither a clause nor a term of the vocabulary, a clause the
@@ -556,7 +572,11 @@ class _Reader:
         out: list[dict] = []
         notes: list[dict] = []
         uses = sorted({c['term'] for c in read['expected']} | {s.split('=', 1)[0] for s in read['steps'] if '=' in s})
+        cited = {s for _, sources in read['cited'] for s in sources}
         for clause in read['clauses']:
+            if clause in self.clauses and clause in sent and clause not in cited:
+                notes.append({'kind': 'not_cited', 'source': clause, 'says': _both(lambda clause=clause: tr(
+                    f'验证的条款 {clause} 没有被任何一步或预期值引用', f'verifies {clause}, but no step or expected value cites it'))})
             if clause not in self.clauses:
                 out.append({'kind': 'no_such_clause', 'source': clause, 'says': _both(lambda clause=clause: tr(
                     f'验证的条款 {clause} 不在文档里', f'verifies {clause}, which the document does not have'))})
@@ -869,7 +889,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     items = _items_on(conn, user, doc['element_id'])
     clauses = _clauses_of(conn, doc['element_id'])
     asked = _asked(payload.get('clauses'), clauses, items)
-    batches = _batches(asked)
+    limits = limits_for(gateway)
+    batches = _batches(asked, clauses_per_call(limits))
     vocabulary_name, states_ref = _basis_named(payload, items)
     vocab_dataset, vocabulary, states_row, states = _basis(conn, user, vocabulary_name, states_ref)
     unsent = hidden_values(conn, type_id(vocabulary_name))
@@ -884,7 +905,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             'states': states_sent(_content(states_row)['values'] if states_row else None),
             'observed': [] if withheld else observed_sent(records, case_check._Terms(vocabulary, states)), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
             'comes_from': list(COMES_FROM)}
-    calls, replies, failed, model, settings, not_returned, limits = Calls(), [], [], None, None, [], limits_for(gateway)
+    calls, replies, failed, model, settings, not_returned, cut_calls = Calls(), [], [], None, None, [], []
     plan = [(False, batch) for batch in batches] + ([(True, asked)] if len(asked) >= 2 else [])   # the interaction call last, over every clause asked
     interactions = {'asked': False, 'cases': 0, 'refused': 0, 'returned': None}
     for together, batch in plan:
@@ -914,9 +935,11 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}), 'reason': _both(lambda: tr(
                 '模型的回复嵌套太深，读不了：这几个条款什么都没留下', "The model's reply nests too deep to read: nothing of it was kept for these clauses"))})
         elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
+            cut_calls.append({'pass': 'interactions' if together else 'clauses', 'clauses': list(batch)})
             replies.append((sent, {'cases': []}, judgement.model, together))
             not_returned += whose
         elif cut is not None:
+            cut_calls.append({'pass': 'interactions' if together else 'clauses', 'clauses': list(batch)})
             replies.append((sent, cut, judgement.model, together))
             reached = _reached(cut['cases'])
             not_returned += [c for c in whose if c not in reached]
@@ -945,9 +968,12 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         for n, one in enumerate(given[:MAX_CASES_PER_REPLY], 1):
             try:
                 read = reader.case(one)
-                if together and len(read['clauses']) < 2:
-                    only = _shown(', '.join(read['clauses']))
-                    _no(f'条款之间配合的用例要验证两个或更多条款，这一条只验证 {only}', f'An interaction case verifies two clauses or more; this one verifies {only} only')
+                read['backed'] = reader.backed(read, sent)
+                if together and len(read['backed']) < 2:
+                    only = _shown(', '.join(read['backed'])) if read['backed'] else tr('没有', 'none')
+                    _no(f'条款之间配合的用例要验证两个或更多条款，每个都是文档里、发给了 AI、且被某一步或某个预期值引用的条款；这一条只有：{only}',
+                        f'An interaction case verifies two clauses or more, each a clause of the document, sent to the AI and cited by one of its steps or expected '
+                        f'values; this one has: {only}')
             except _Refused as exc:
                 interactions['refused'] += together
                 refused.append({'call': call, 'case': n, 'reason': exc.reason, 'near': exc.near, 'quotes_model': True})
@@ -969,7 +995,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         cases.append({'id': f'AI-{n:03d}', 'purpose': read['purpose'], 'clauses': read['clauses'], 'method': read['method'], 'level': LEVEL, 'steps': read['steps'],
                       'expected': read['expected'], 'sources': list(dict.fromkeys(s for _, ss in read['cited'] for s in ss)), 'errors': read['errors'],
                       'notes': read['notes'], 'to_be_confirmed': read['to_be_confirmed']})
-    covered = [c for c in asked if any(c in case['clauses'] for case in cases)]
+    covered = [c for c in asked if any(c in read['backed'] for read in kept)]   # only a clause some step or expected value of the case cites
     coverage = report.shown(asked, covered)
     origin = f'{AGENT}:{PROMPT_VERSION}:{model}'
     with lock or nullcontext():
@@ -995,7 +1021,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                        'document_version': version, 'dataset': dataset['name'] if dataset else None, 'dataset_version': dataset['version'] if dataset else None,
                        'records': records_set['name'], 'records_version': records_set['version'], 'origin': origin, 'model': model, 'prompt_version': PROMPT_VERSION,
                        'by': who, 'at': now_text(), 'calls': calls.made, 'max_calls': MAX_CALLS, 'observed_withheld': withheld, 'cases': cases, 'refused': refused,
-                       'interactions': interactions,
+                       'interactions': interactions, 'cut': cut_calls,
                        'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'not_returned': not_returned, 'settings': settings,
                        'coverage': coverage, 'check': check, 'citation_failures': sum(len(c['errors']) for c in cases),
                        'citation_notes': sum(len(c['notes']) for c in cases), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases)}
