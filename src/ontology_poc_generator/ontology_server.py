@@ -168,15 +168,16 @@ def prices_from_env() -> tuple[float | None, float | None]:
 def gateway_from_env(model_name: str | None = None):
     """The model the service asks: DeepSeek's own API with DEEPSEEK_API_KEY (or EIP_MODEL_API_KEY), else OpenRouter with OPENROUTER_API_KEY and DeepSeek
     V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model; `model_name` (a script's own choice) names
-    the model before either. None without a key."""
+    the model before either; EIP_MODEL_IMAGES (1 or 0) says whether it reads images, else model_gateway.IMAGES_BY_MODEL does. None without a key."""
     key = os.environ.get('DEEPSEEK_API_KEY') or os.environ.get('EIP_MODEL_API_KEY')
     base, model = 'https://api.deepseek.com', 'deepseek-flash'
     if not key and os.environ.get('OPENROUTER_API_KEY'):
         key, base, model = os.environ['OPENROUTER_API_KEY'], 'https://openrouter.ai/api/v1', 'deepseek/deepseek-v4.1-flash'
     if not key:
         return None
+    images = {'1': True, '0': False}.get((os.environ.get('EIP_MODEL_IMAGES') or '').strip())   # whether the model reads images; unset: by model (model_gateway)
     return OpenAICompatibleGateway(api_base=os.environ.get('EIP_MODEL_API_BASE') or base, api_key=key,
-                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
+                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0, reads_images=images)
 
 
 def model_setting_problem() -> str | None:
@@ -1784,7 +1785,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def documents_route(self, method: str):
             """GET /api/workspace/documents (the documents this person may read, whether the feature is on, its limits), GET /api/workspace/documents/<id> (one, with
-            its passages); POST /api/workspace/documents/upload {filename, content_base64, builders_only?} and /confirm {id, version} (see document_answers.py).
+            its passages and figures), GET /api/workspace/documents/<id>/figures/<figure> (a figure's image, with its document's access); POST /api/workspace/documents/upload {filename, content_base64, builders_only?} and /confirm {id, version} (see document_answers.py).
             Writes hold runs_lock, as an upload of data does."""
             parts = [unquote(p) for p in urlsplit(self.path).path[len('/api/workspace/documents'):].split('/') if p]
             try:
@@ -1794,11 +1795,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 if not isinstance(payload, dict):
                     raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
                 conn = open_workspace(output_dir / 'workspace.sqlite')
+                image = None
                 try:
                     if method == 'GET' and not parts:
                         body = document_answers.listing(conn, self.user)
                     elif method == 'GET' and len(parts) == 1:
                         body = document_answers.document(conn, self.user, parts[0])
+                    elif method == 'GET' and len(parts) == 3 and parts[1] == 'figures':
+                        image = document_answers.figure(conn, self.user, parts[0], parts[2])
                     elif method == 'POST' and parts in (['upload'], ['confirm'], ['send-back'], ['remove']):
                         with runs_lock:
                             act = {'upload': document_answers.upload, 'confirm': document_answers.confirm, 'send-back': document_answers.send_back, 'remove': document_answers.remove}[parts[0]]
@@ -1813,6 +1817,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
+                return
+            if image is not None:
+                self.reply_file(image[1], image[0], f'{parts[2]}.{"png" if image[0] == "image/png" else "jpg"}', {'X-Content-Type-Options': 'nosniff'})
                 return
             self.reply(200, body)
 

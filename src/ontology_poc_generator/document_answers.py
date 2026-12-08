@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import json
 import re
 import sqlite3
 import unicodedata
 
-from ontology_poc_generator.company_documents import DocumentFileError, load_document_file
+from ontology_poc_generator.company_documents import MAX_FIGURE_BYTES, MAX_FIGURES, DocumentFileError, load_document_file
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, held_note, one_telling, write_confirmation
 from ontology_poc_generator.workspace_store import SelfConfirmation, drop_was, element_state_writes, log_line, may_confirm, now_text
@@ -66,6 +67,11 @@ CREATE TABLE IF NOT EXISTS doc_passage_kept (
     element_id TEXT NOT NULL, sha256 TEXT NOT NULL, n INTEGER NOT NULL, position INTEGER NOT NULL, paragraph INTEGER NOT NULL, part INTEGER NOT NULL, text TEXT NOT NULL,
     PRIMARY KEY (element_id, sha256, position));
 -- a removed document: its id is never given out again (its name may come back as a new document), so an answer that quoted it can say it was removed
+-- the figures (PNG, JPEG) of a Word document's current version (company_documents), each with its own id in the document (fig-1, ...) and its place in the
+-- text ("[fig-1]" in a passage, so it belongs to the clause that holds it); a new version replaces them, and they leave with a removed document
+CREATE TABLE IF NOT EXISTS doc_figure (
+    element_id TEXT NOT NULL, figure TEXT NOT NULL, position INTEGER NOT NULL, paragraph INTEGER, mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+    data BLOB NOT NULL, PRIMARY KEY (element_id, figure));
 CREATE TABLE IF NOT EXISTS doc_removed (element_id TEXT PRIMARY KEY, name TEXT NOT NULL, removed_by TEXT, removed_at TEXT NOT NULL, reason TEXT NOT NULL);
 '''
 _CJK = '㐀-䶿一-鿿豈-﫿'
@@ -222,7 +228,7 @@ def _shaped(rows) -> list[dict]:
 def _shown(conn, user: dict | None, row: dict) -> dict:
     content = _content(row)
     out = {'id': row['element_id'], 'name': content['name'], 'kind': content['kind'], 'state': row['state'], 'version': row['version'], 'builders_only': content['builders_only'],
-           'passages': content['passages'], 'chars': content['chars'], 'proposed_by': row['proposed_by'],
+           'passages': content['passages'], 'chars': content['chars'], **({'figures': content['figures']} if content.get('figures') else {}), 'proposed_by': row['proposed_by'],
            'confirmed_by': row['confirmed_by'] if row['state'] == 'confirmed' else None, 'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None}
     if _builder(user) and row['state'] != 'confirmed':
         if row['state'] == 'needs_look' and row.get('reason'):   # sent back: why
@@ -246,11 +252,86 @@ def listing(conn, user: dict | None) -> dict:
 
 def document(conn, user: dict | None, element_id: str) -> dict:
     """GET /api/workspace/documents/<id>: one document with its passages; 404 when this person may not read it (as for one that is not there)."""
-    row = element_row(conn, element_id) if isinstance(element_id, str) and element_id.startswith(DOCUMENT_PREFIX) else None
-    if not may_read(conn, user, row):
-        raise DocumentRefused(tr('没有这份文档', 'There is no such document'), 404)
-    shown = _shown(conn, user, row)
-    return {**shown, 'passage_count': shown['passages'], 'passages': _passages(conn, element_id)}   # here the passages themselves, and their count beside them
+    with _one_read(conn):   # the document, its passages and its figures as of one moment
+        row = element_row(conn, element_id) if isinstance(element_id, str) and element_id.startswith(DOCUMENT_PREFIX) else None
+        if not may_read(conn, user, row):
+            raise DocumentRefused(tr('没有这份文档', 'There is no such document'), 404)
+        shown = _shown(conn, user, row)
+        out = {**shown, 'passage_count': shown['passages'], 'passages': _passages(conn, element_id)}   # here the passages themselves, and their count beside them
+        figures = figures_of(conn, element_id)
+    if figures:
+        out['figures'] = [{k: f[k] for k in ('id', 'clause', 'passage', 'mime', 'bytes')} for f in figures]
+    skipped = _content(row).get('figures_skipped')
+    if skipped:
+        out.update(figures_skipped=skipped, figures_note=skipped_text(skipped))
+    return out
+
+
+# --- figures ------------------------------------------------------------------------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _one_read(conn):
+    """Reads of several things as one moment of the file (a deferred read transaction); inside a caller's transaction, that one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute('BEGIN')
+    try:
+        yield
+    finally:
+        conn.execute('COMMIT')
+
+
+_SKIPPED = {'emf_wmf': ('EMF 或 WMF 矢量图', 'EMF or WMF vector pictures'), 'other_format': ('不是 PNG 或 JPEG', 'neither PNG nor JPEG'),
+            'too_large': (f'一张超过 {MAX_FIGURE_BYTES // 1_000_000} MB', f'over {MAX_FIGURE_BYTES // 1_000_000} MB each'),
+            'too_many': (f'超过 {MAX_FIGURES} 张或总量上限', f'past {MAX_FIGURES} figures or the total size limit'),
+            'linked': ('链接到文件之外', 'linked from outside the file'), 'missing': ('文件里找不到', 'missing from the file')}
+
+
+def skipped_text(skipped: dict) -> str:
+    """The figures of a Word file that were not read, in a sentence: how many, and why."""
+    parts = [(n, _SKIPPED.get(k, (k, k))) for k, n in skipped.items()]
+    total = sum(n for n, _ in parts)
+    return tr(f'有 {total} 张图没有读：' + '，'.join(f'{why[0]} {n} 张' for n, why in parts),
+              f'{total} figure{"s" if total != 1 else ""} not read: ' + ', '.join(f'{why[1]} ({n})' for n, why in parts))
+
+
+def _figure_table(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'doc_figure'").fetchone() is not None
+
+
+def figures_of(conn, element_id: str, data: bool = False) -> list[dict]:
+    """The figures of the document's current version, in their order: {id, mime, bytes, passage (the passage holding "[fig-n]"), clause (the number of the
+    clause holding it, change_walk.clauses; None outside a numbered clause)}, and the image itself with `data`. The caller has checked who may read the
+    document: a figure is read only with its document."""
+    if not _figure_table(conn):
+        return []
+    from ontology_poc_generator import change_walk   # it reads this module
+    with _one_read(conn):   # the figures and the passages that place them, as of one moment
+        rows = conn.execute(f'SELECT figure, mime, size{", data" if data else ""} FROM doc_figure WHERE element_id = ? ORDER BY position', (element_id,)).fetchall()
+        passages = _passages(conn, element_id) if rows else []
+    if not rows:
+        return []
+    clauses = change_walk.clauses(passages)
+    out = []
+    for found in rows:
+        mark = f'[{found[0]}]'
+        out.append({'id': found[0], 'mime': found[1], 'bytes': found[2], 'passage': next((p['id'] for p in passages if mark in p['text']), None),
+                    'clause': next((c['label'] for c in clauses if mark in c['text']), None), **({'data': found[3]} if data else {})})
+    return out
+
+
+def figure(conn, user: dict | None, element_id: str, figure_id: str) -> tuple[str, bytes]:
+    """GET /api/workspace/documents/<id>/figures/<figure>: (its type, its bytes), for whoever may read the document. A figure of a document they may not
+    read, of one that is not there, and one the document does not have are all the same 404."""
+    found = None
+    with _one_read(conn):   # who may read it and the figure, as of one moment
+        row = element_row(conn, element_id) if isinstance(element_id, str) and element_id.startswith(DOCUMENT_PREFIX) else None
+        if may_read(conn, user, row) and _figure_table(conn):
+            found = conn.execute('SELECT mime, data FROM doc_figure WHERE element_id = ? AND figure = ?', (element_id, figure_id)).fetchone()
+    if found is None:
+        raise DocumentRefused(tr('没有这张图', 'There is no such figure'), 404)
+    return found[0], found[1]
 
 
 # --- upload and confirm -------------------------------------------------------------------------------------------------------------------------------
@@ -272,7 +353,7 @@ def upload(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     except (binascii.Error, ValueError):
         raise DocumentRefused(tr('content_base64 不是 base64', 'content_base64 is not base64')) from None
     try:
-        bundle = load_document_file(filename.strip(), raw)
+        bundle = load_document_file(filename.strip(), raw, keep_figures=True)
     except DocumentFileError as exc:
         raise DocumentRefused(str(exc)) from None
     chars = sum(len(p) for p in bundle['paragraphs'])
@@ -282,7 +363,8 @@ def upload(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     conn.executescript(_SCHEMA)
     element_id = _id_for(conn, name)
     pieces = [(i, k, text) for i, paragraph in enumerate(bundle['paragraphs'], start=1) for k, text in enumerate(_pieces(paragraph), start=1)]
-    content = {'name': name, 'kind': name.rpartition('.')[2].lower(), 'sha256': bundle['file']['sha256'], 'chars': chars, 'passages': len(pieces), 'builders_only': builders_only}
+    content = {'name': name, 'kind': name.rpartition('.')[2].lower(), 'sha256': bundle['file']['sha256'], 'chars': chars, 'passages': len(pieces), 'builders_only': builders_only,
+               **({'figures': len(bundle['figures'])} if bundle.get('figures') else {}), **({'figures_skipped': bundle['figures_skipped']} if bundle.get('figures_skipped') else {})}
     conn.executescript(_SCHEMA)
     row = element_row(conn, element_id)
     if row is not None and _content(row) == content:   # the document as it stands: nothing to put forward again
@@ -296,6 +378,10 @@ def upload(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         conn.execute('DELETE FROM doc_passage WHERE element_id = ?', (element_id,))
         for position, (paragraph, part, text) in enumerate(pieces, start=1):
             conn.execute('INSERT INTO doc_passage(element_id, position, paragraph, part, text) VALUES (?, ?, ?, ?, ?)', (element_id, position, paragraph, part, text))
+        conn.execute('DELETE FROM doc_figure WHERE element_id = ?', (element_id,))   # the new version's figures, or none
+        for position, f in enumerate(bundle.get('figures') or [], start=1):
+            conn.execute('INSERT INTO doc_figure(element_id, figure, position, paragraph, mime, size, sha256, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                         (element_id, f['id'], position, f['paragraph'], f['mime'], f['bytes'], f['sha256'], f['data']))
         _keep(conn, element_id, content['sha256'])
         if row is not None:   # a new version: everything that cites it needs another look (D24), and each confirmer is told once, with the walk (change_walk)
             from ontology_poc_generator import change_walk   # it reads this module
@@ -741,6 +827,8 @@ def _remove(conn, row: dict, reason: str, name: str, who: str | None) -> None:
         _unindex(conn, row['element_id'])
         conn.execute('DELETE FROM doc_passage WHERE element_id = ?', (row['element_id'],))
         conn.execute('DELETE FROM doc_passage_kept WHERE element_id = ?', (row['element_id'],))   # every version of its text leaves with it
+        if _figure_table(conn):
+            conn.execute('DELETE FROM doc_figure WHERE element_id = ?', (row['element_id'],))   # and its figures
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'doc_clause_change'").fetchone():
             conn.execute('DELETE FROM doc_clause_change WHERE document = ?', (row['element_id'],))
         if conn.execute('DELETE FROM element_state WHERE element_id = ? AND version = ?', (row['element_id'], row['version'])).rowcount != 1:

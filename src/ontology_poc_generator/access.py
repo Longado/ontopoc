@@ -69,7 +69,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/profiles/skills(/delete)?', 'builder'),   # a SKILL.md folder imported onto a profile, replaced or deleted: an edit of it, by a person at the page (skill_import; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/profile-links', 'viewer'),   # agent links: the ones that name the reader; for a builder every link, its readers and uses, never a secret (profile_links)
     ('POST', r'/api/workspace/profile-links(/revoke)?', 'builder'),   # publish a confirmed profile to named people or extend a link (its publisher or an admin), revoke one: a person at the page (SIGNED_IN_POSTS)
-    ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
+    ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),
+    ('GET', r'/api/workspace/documents/[^/]+/figures/[^/]+', 'viewer'),   # a Word document's figure, read only with its document: any other is the same 404 (document_answers.figure)   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
     ('POST', r'/api/workspace/documents/(upload|confirm|send-back|remove)', 'builder'),   # send back or remove one that turned out wrong (with a reason, logged)   # a document is put forward by one builder and confirmed by another (document_answers)
     ('GET', r'/api/workspace/rule-items/vocabularies', 'builder'),   # the confirmed vocabulary types the rule drafter may use, the draft form's pick list (rule_drafter.vocabularies)
     ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible); each with its level (rule_levels)
