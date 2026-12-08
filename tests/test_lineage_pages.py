@@ -15,9 +15,12 @@ import sqlite3
 import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
 from tests.test_agent_profiles import PROFILE, ProfileCase
 from tests.test_app_pages import ACTION, CANCELLED_VIEW, PAGES, PageCase, page_spec
+from tests.test_board_query import WHO, card as query_card, spec as query_spec
 from tests.test_lineage_more import IMPACT, LINEAGE, no_writes_in_lineage
 
-STRIP = ('id', 'key', 'name', 'version')   # what differs between two pages or profiles by construction
+STRIP = ('id', 'key', 'name', 'version')
+DEEP = '{"components": [' + '[' * 200000 + ']' * 200000 + ']}'   # nested deeper than the JSON reader goes
+EN = {'headers': {'Accept-Language': 'en'}}   # what differs between two pages or profiles by construction
 
 
 def node(graph, node_id):
@@ -116,6 +119,56 @@ class PageLineageTests(PageCase):
             self.assertIn(f'page:{made["id"]}', touched['touched'])
             self.assertEqual(len([c for c in touched['cant_trace'] if c['at'] == f'page:{made["id"]}']), 3)
 
+    def test_a_board_or_watch_whose_stored_spec_nests_too_deep_is_skipped_and_the_rest_is_drawn(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            made = self.setting(team)
+            board = made['spec']['components'][0]['board']
+            watch = self.ok(ann.post('/api/workspace/watches', {'name': '订单数', 'type': 'order', 'fn': 'count', 'when': {'op': 'gt', 'value': 1},
+                                                                'channel': 'in_app', 'recipients': []}))
+            bad_watch = self.ok(ann.post('/api/workspace/watches', {'name': '坏的提醒', 'type': 'order', 'fn': 'count', 'when': {'op': 'gt', 'value': 1},
+                                                                    'channel': 'in_app', 'recipients': []}))
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            with conn:
+                conn.execute('UPDATE dashboard SET spec_json = ? WHERE id = ?', (DEEP, board))
+                conn.execute('UPDATE watch SET spec_json = ? WHERE id = ?', (DEEP, bad_watch['id']))
+            conn.close()
+            with no_writes_in_lineage(self):
+                graph = self.ok(bob.get(LINEAGE))
+            drawn = {n['id'] for n in graph['nodes']}
+            self.assertNotIn(f'board:{board}', drawn)   # someone else cannot be told who may open it
+            self.assertNotIn(f'watch:{bad_watch["id"]}', drawn)
+            self.assertIn(f'watch:{watch["id"]}', drawn)
+            self.assertEqual(into(graph, f'page:{made["id"]}'), {'objtype:order', f'objaction:{ACTION}'})   # the card of the board that does not read is closed
+            mine = self.ok(ann.get(LINEAGE))   # its owner sees each is there and could not be read
+            for nid in (f'board:{board}', f'watch:{bad_watch["id"]}'):
+                alone = node(mine, nid)
+                self.assertEqual((len(alone['cant_trace']), into(mine, nid)), (1, set()), nid)
+            self.assertIn(f'page:{made["id"]}', self.ok(ann.post(IMPACT, {'touches': 'objtype:order'}))['touched'])
+
+    def test_a_query_card_held_on_a_page_and_a_skipped_part_are_listed_as_cant_trace_on_the_page_in_the_readers_language(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.world(team)
+            board = self.make(ann, spec=query_spec(query_card('who', WHO, title='某客户的订单')), scope='everyone')
+            made = self.page(ann, {'columns': 1, 'components': [{'id': 'q', 'kind': 'board', 'board': board['id'], 'component': 'who', 'span': 1},
+                                                               {'id': 'c0', 'kind': 'object', 'title': '订单', 'type': 'order', 'span': 1}]}, scope='everyone')
+            spec = self.stored(out, made['id'])
+            spec['components'].append('not a part')
+            self.hand_edit(out, made['id'], json.dumps(spec, ensure_ascii=False))
+            for more, part in (({}, '第 3 个部件'), (EN, 'Part 3')):
+                graph = self.ok(bob.get(LINEAGE, **more))
+                page = node(graph, f'page:{made["id"]}')
+                self.assertEqual([c['card'] for c in page['cant_trace']], ['某客户的订单', part])
+                held = node(graph, f'board:{board["id"]}')['cant_trace'][0]['reason']
+                self.assertEqual(page['cant_trace'][0]['reason'], held)   # the board's own words for its query card
+                self.assertIn(f'board:{board["id"]}', into(graph, page['id']))
+                touched = self.ok(bob.post(IMPACT, {'touches': f'board:{board["id"]}'}, **more))
+                self.assertIn(page['id'], touched['touched'])
+                self.assertIn('某客户的订单', [c['card'] for c in touched['cant_trace'] if c['at'] == page['id']])
+
     def test_the_lineage_makes_no_page_table(self):
         with self.service() as (base, out):
             team = self.team(base)
@@ -190,5 +243,7 @@ class ProfileLineageTests(ProfileCase):
                 graph = self.ok(team['bob'].get(LINEAGE))
             self.assertIn('objtype:order', into(graph, f'agentprofile:{good["id"]}'))
             broken = node(graph, f'agentprofile:{bad["id"]}')   # a builder, who may mend it, sees it is there and could not be read
-            self.assertEqual((broken['kind'], len(broken['cant_trace']), into(graph, broken['id'])), ('profile', 1, set()))
+            self.assertEqual((broken['kind'], broken['key'], len(broken['cant_trace']), into(graph, broken['id'])), ('profile', 'parts_desk', 1, set()))
+            self.assertEqual(broken['name'], '读不出来的智能体配置')   # named in the reader's language, not by its English id
+            self.assertEqual(node(self.ok(team['bob'].get(LINEAGE, **EN)), broken['id'])['name'], 'An agent profile that cannot be read')
             self.assertIsNone(node(self.ok(team['vera'].get(LINEAGE)), f'agentprofile:{bad["id"]}'))
