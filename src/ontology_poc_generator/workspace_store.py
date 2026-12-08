@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS check_result (
 -- live sources (workspace_sources): a database connection or a REST endpoint (the password or token sealed, see source_vault; a REST source's settings in
 -- rest_json), the tables read as datasets, and every pull
 CREATE TABLE IF NOT EXISTS data_source (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('postgresql', 'mysql', 'rest')),
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('postgresql', 'mysql', 'rest', 'sqlserver')),
     host TEXT NOT NULL, port INTEGER NOT NULL, database TEXT NOT NULL, username TEXT NOT NULL, secret TEXT NOT NULL,
     tls TEXT NOT NULL DEFAULT 'required', ca_pem TEXT, status TEXT NOT NULL DEFAULT 'untested' CHECK (status IN ('untested', 'ok', 'failed')), status_at TEXT, status_note TEXT, can_write INTEGER, write_note TEXT,
     created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rest_json TEXT);
@@ -196,7 +196,7 @@ def open_workspace(path) -> sqlite3.Connection:
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
     _allow_needs_look(conn)
-    _allow_rest_sources(conn)
+    _allow_newer_source_kinds(conn)
     if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
@@ -248,18 +248,22 @@ def _plain_rename(conn):
         conn.execute('PRAGMA legacy_alter_table = OFF')
 
 
-def _allow_rest_sources(conn) -> None:
-    """A file made before REST sources has a CHECK on data_source.kind that refuses 'rest': rebuild data_source with the same rows (ids kept) and the wider CHECK."""
+SOURCE_KINDS_CHECK = "kind IN ('postgresql', 'mysql', 'rest', 'sqlserver')"
+
+
+def _allow_newer_source_kinds(conn) -> None:
+    """A file made before REST or SQL Server sources has a CHECK on data_source.kind that refuses them: rebuild data_source with the same rows (ids kept) and the
+    wider CHECK."""
     sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]
-    if "'rest'" in sql:
+    if SOURCE_KINDS_CHECK in sql:
         return
-    rebuilt = sql.replace("kind IN ('postgresql', 'mysql')", "kind IN ('postgresql', 'mysql', 'rest')")
+    rebuilt = re.sub(r"kind IN \('postgresql', 'mysql'[^)]*\)", SOURCE_KINDS_CHECK, sql, count=1)
     assert rebuilt != sql, 'data_source: its kind CHECK is not the one this migration knows'
     columns = ', '.join(r[1] for r in conn.execute('PRAGMA table_info(data_source)'))
     with _plain_rename(conn):
         conn.execute('BEGIN IMMEDIATE')
         try:
-            if "'rest'" not in conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]:   # another opener may have done it
+            if SOURCE_KINDS_CHECK not in conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]:   # another opener may have done it
                 # the id counter: dropping the table drops its sqlite_sequence row, and the copy would start again from the highest id still there; an id once
                 # given out (to a source since deleted) is never given out again
                 counter = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'data_source'), 0), COALESCE((SELECT MAX(id) FROM data_source), 0))").fetchone()[0]

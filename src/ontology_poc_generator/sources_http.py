@@ -6,7 +6,7 @@ from __future__ import annotations
 from ontology_poc_generator.lang import tr, unknown_endpoint
 import re
 
-from ontology_poc_generator.source_connect import SourceError
+from ontology_poc_generator.source_connect import SourceError, kinds
 from ontology_poc_generator.workspace_schedules import (
     Forbidden, NeedsPerson, create_schedule, delete_schedule, list_schedules, schedule_runs, update_schedule)
 from ontology_poc_generator.workspace_sources import (
@@ -19,9 +19,10 @@ def not_found() -> Reply:
 
 
 def sources_get(conn, parts: list[str], user: dict | None) -> Reply:
-    """/api/workspace/sources (the list), /sources/<name> (one, with its pulls and schedules), /sources/<name>/tables (the tables in the database now, over a live connection)."""
+    """/api/workspace/sources (the list; for an admin, who sets sources up, also the database types and whether this server has the driver for each),
+    /sources/<name> (one, with its pulls and schedules), /sources/<name>/tables (the tables in the database now, over a live connection)."""
     if not parts:
-        return 200, {'sources': list_sources(conn, user)}
+        return 200, {'sources': list_sources(conn, user), **({'kinds': kinds()} if is_admin(user) else {})}
     detail = source_detail(conn, parts[0], user)
     if detail is None:
         return 404, {'error': tr('没有这个数据源', 'There is no such source')}
