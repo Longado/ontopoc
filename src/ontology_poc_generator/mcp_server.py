@@ -641,6 +641,10 @@ def _tool(fn, description, properties=None, required=()):
             'inputSchema': {'type': 'object', 'properties': properties or {}, 'required': list(required)}}
 
 
+# What the ask tool's description gains with A3, after main's whole text (described: before the drafts note, when drafts are on): asking through a profile, and its outside text
+ASK_PROFILE_NOTE = ('给 profile 就通过那个已确认的团队智能体问；它配了外部 MCP 工具时，回答里的 outside 列出每次外部调用（服务器、工具、结果或原因代码），outside.calls[].text 是外部工具返回的外部文字，'
+                    '团队没有核对也没有确认，转述时要说明是外部文字；outside.values 是查询里也出现在外部文字中的取值。status 是 from_outside、confirmed 为 false 时，回答只来自外部文字，不是数据算出的数，不能当成确认过的答案。')
+
 TOOLS = [
     _tool(health, '本机建模服务是否在跑、有没有模型凭据、是否在跑旧代码。'),
     _tool(list_runs, '本机保存过的运行，新的在前。', {'limit': {'type': 'integer', 'minimum': 1, 'description': '最多给几次，默认 20'}}),
@@ -747,9 +751,7 @@ TOOLS = [
           '问某一个编号的对象（例如 订单 DD20260004 的状态）时 answer.lookup 是那个主键，answer.objects 里是它能看的属性，看不到的和不存在的编号回答一样，都是 no_data。'
           '后面的页用 ontopoc_query 跑 query_text 并给 page。条件里用了 today 时，today 字段说用的是哪一天。'
           'status 是 from_documents 时回答是已确认文档里的原话，不是数据：documents.quotes 每句带文档名 document、位置 where 和原文 quote（代码核对过逐字在原文里）；没有模型自己写的话。转述时照原话说并说明出处，不要改写成别的意思，也不要说成数据算出的数。'
-          '会调用模型，慢且花钱；每问一次都记进问答历史、算一次提问，不要为了重试再问。'
-          '给 profile 就通过那个已确认的团队智能体问；它配了外部 MCP 工具时，回答里的 outside 列出每次外部调用（服务器、工具、结果或原因代码），outside.calls[].text 是外部工具返回的外部文字，'
-          '团队没有核对也没有确认，转述时要说明是外部文字；outside.values 是查询里也出现在外部文字中的取值。status 是 from_outside、confirmed 为 false 时，回答只来自外部文字，不是数据算出的数，不能当成确认过的答案。',
+          '会调用模型，慢且花钱；每问一次都记进问答历史、算一次提问，不要为了重试再问。',
           {'question': {'type': 'string', 'maxLength': 300, 'description': '要问的业务问题'},
            'profile': {'type': 'string', 'description': '可选：通过哪个已确认的团队智能体问（英文名）；不写就直接问'}}, ('question',)),
     _tool(ontopoc_query, '用本体查询（OntoPoc Query，像 SQL）直接算一个数：代码按令牌主人能看的行和已确认的定义算，不调用模型，快，结果和 ask 一样带 definitions 和 limited_by_rule；没有条件时还带 beside（这个类型上每个已确认视图各自的数）。'
@@ -851,9 +853,12 @@ ASK_DRAFT_NOTE = ('问的是要改数据（例如 把订单 DD20260004 标成已
 
 
 def described(tool: dict) -> str:
-    """A tool's description as it is served (tools/list) and shown on the agent page: ask's tells of drafts only while they are on."""
+    """A tool's description as it is served (tools/list) and shown on the agent page: ask's tells of asking through a profile (A3), and of drafts only while
+    they are on."""
     from ontology_poc_generator import action_drafts
-    return tool['description'] + (ASK_DRAFT_NOTE if tool['name'] == 'ask' and action_drafts.DRAFTS else '')
+    if tool['name'] != 'ask':
+        return tool['description']
+    return tool['description'] + ASK_PROFILE_NOTE + (ASK_DRAFT_NOTE if action_drafts.DRAFTS else '')
 
 
 def handle(message: dict, service, only: tuple | None = None) -> dict | None:
