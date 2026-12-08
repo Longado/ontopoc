@@ -22,10 +22,13 @@ none: `ENABLED` is False, every hook is one attribute read, nothing is noted and
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
 import threading
+import zipfile
 
 _MODE = os.environ.get('ONTOPOC_MODEL_TEXT_CHECK')
 ENABLED = _MODE in ('1', 'collect')   # collect: note leaks in LEAKS without raising, to survey a suite run
@@ -37,7 +40,8 @@ LABELS = {
     'from_model': r'reason|text|ask|facts\[\d+\]|steps\[\d+\]\.text',
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
     # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
-    'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*',
+    'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*|file(\[\d+\]\[\d+\]|\..+)',
+    # ...and a download of such a version (file_payload): its file name and its X-OntoPoc-Drafted-By-Model header say so, so every cell of it is the model's
     # what an outside MCP tool returned or says of itself (outside_mcp, A3): a call's text, a tool's description, a value a step wrote that the outside text
     # also says. Marked at its own door (outside_mcp.run) like the model's words, and shown only where this label says it is outside text
     'outside_text': r'text|description|value',
@@ -298,6 +302,25 @@ def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
     elif isinstance(value, (list, tuple)):
         for i, v in enumerate(value):
             yield from _hits(v, whole, runs, f'{path}[{i}]', labels)
+
+
+DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # a download of a dataset version the case drafter wrote carries its origin here (workspace_datasets.drafted_header)
+_TAG = re.compile(r'<[^>]*>')
+
+
+def file_payload(content_type: str, body: bytes, headers: dict | None = None):
+    """A downloaded file as the check reads it: a zip (an .xlsx is one) member by member, each member's name as its key and an XML tag read as a line break (a
+    cell's text is not run into the tag before it); a CSV cell by cell ([row][column]); anything else as its text. A file whose headers carry DRAFTED_HEADER
+    is read as {drafted_by_model: true, file: ...}: the file says it is the model's, and only its contents are cleared by that (LABELS)."""
+    if content_type.startswith('application/zip') or content_type == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            read = {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()}
+        read = {n: _TAG.sub('\n', t) if n.endswith('.xml') else t for n, t in read.items()}
+    elif content_type.startswith('text/csv'):
+        read = [list(row) for row in csv.reader(io.StringIO(body.decode('utf-8-sig', 'replace')))]
+    else:
+        read = body
+    return {'drafted_by_model': True, 'file': read} if (headers or {}).get(DRAFTED_HEADER) else read
 
 
 def allowed(exit: str, where: str, key: str) -> bool:
