@@ -5,7 +5,7 @@ import {
 } from "./api.js";
 import { useT } from "./i18n/index.js";
 import { cellLine, coverageLines, draftPayload, headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, setHeadLines, sourceWord, verdictWord } from "./caseCheckModel.js";
-import { casesSheet, clauseOptions, exportHref, fieldOptions, fieldValue, historyLine, mappingPayload, picked, stateKey, templateLines, uploadPayload } from "./caseTemplateModel.js";
+import { casesSheet, clauseOptions, exportHref, exportNote, fieldOptions, fieldValue, historyLine, mappingPayload, picked, stateKey, templateLines, uploadPayload } from "./caseTemplateModel.js";
 import { toBase64 } from "./profileModel.js";
 import { cannotTellLines, reachLines, reachWhy, reachWord } from "./questionModel.js";
 import { useLoad } from "./useLoad.js";
@@ -243,6 +243,7 @@ function Template({ template, fields, set, run, busy }) {
           <button className="primary" type="button" onClick={() => run(() => confirmCaseTemplate(template.id, template.version))} disabled={busy || changed}>{t("cases.template.confirm")}</button>
         )}
         {template.may_export && set && <a className="button primary" href={exportHref(set.id, template.id)} download>{t("cases.template.export", { id: set.id })}</a>}
+        {template.may_export && set && exportNote(set) && <span className="warn small">{exportNote(set)}</span>}
       </div>
     </div>
   );

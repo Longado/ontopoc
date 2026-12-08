@@ -2108,8 +2108,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     elif method == 'GET' and url.path == CASE_SET_CHOICES:
                         body = case_drafter.choices(conn, self.user, (query.get('document') or [None])[0])
                     elif method == 'GET' and url.path == CASE_SET_EXPORT:
-                        filename, data = case_template.export(conn, self.user, (query.get('set') or [None])[0], (query.get('template') or [None])[0])
-                        self.reply_file(data, XLSX_TYPE, filename)
+                        filename, data, headers = case_template.export(conn, self.user, (query.get('set') or [None])[0], (query.get('template') or [None])[0])
+                        self.reply_file(data, XLSX_TYPE, filename, headers or None)   # a drafted set: said in its name and in a header, as its dataset's download
                         return
                     elif method == 'POST' and url.path == CASE_SETS + '/draft':
                         if model_missing(gateway):

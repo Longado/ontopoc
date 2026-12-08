@@ -308,17 +308,28 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
 DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a version the case drafter wrote carries: its origin (model_text.DRAFTED_HEADER)
 
 
+def drafted_file_name(zh: str, en: str, origin, suffix: str) -> str:
+    """A download's file name from its stem in each language: for a file whose origin says the case drafter wrote it, marked that the AI drafted it (its
+    cells are the model's). One helper for every download of a drafted set: a dataset version's (_file_name) and a set in a lab's template (case_template)."""
+    drafted = drafted_by_model(origin)
+    return tr(f'{zh}{"-AI起草" if drafted else ""}.{suffix}', f'{en}{"-AI-drafted" if drafted else ""}.{suffix}')
+
+
+def drafted_headers(origin) -> dict:
+    """The headers a download carries besides the file: for one the case drafter wrote, DRAFTED_HEADER with its origin (the model and the prompt version), so
+    an agent or a script reading the file is told the cells are the model's words; otherwise none."""
+    return {DRAFTED_HEADER: origin} if drafted_by_model(origin) else {}
+
+
 def _file_name(name: str, shown: dict, suffix: str) -> str:
-    """A download's file name: the dataset and the version, and for a version the case drafter wrote, that the AI drafted it (its cells are the model's)."""
-    drafted = drafted_by_model(shown['origin'])
-    return tr(f'{name}-第{shown["version"]}版{"-AI起草" if drafted else ""}.{suffix}', f'{name}-v{shown["version"]}{"-AI-drafted" if drafted else ""}.{suffix}')
+    """A download's file name: the dataset and the version (drafted_file_name)."""
+    return drafted_file_name(f'{name}-第{shown["version"]}版', f'{name}-v{shown["version"]}', shown['origin'], suffix)
 
 
 def download_headers(conn, name: str, version: int | None = None, user: dict | None = None) -> dict:
-    """The headers a download of this version carries besides the file: for a version the case drafter wrote, DRAFTED_HEADER with its origin (the model and
-    the prompt version), so an agent or a script reading the file is told the cells are the model's words; otherwise none."""
+    """The headers a download of this version carries besides the file (drafted_headers)."""
     shown = _export_version(conn, name, version, user)
-    return {DRAFTED_HEADER: shown['origin']} if shown is not None and drafted_by_model(shown['origin']) else {}
+    return {} if shown is None else drafted_headers(shown['origin'])
 
 
 def dataset_csv(conn, name: str, version: int | None = None, user: dict | None = None) -> tuple[str, bytes] | None:

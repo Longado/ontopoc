@@ -868,6 +868,17 @@ def _reading(conn):
         conn.execute('COMMIT')
 
 
+def cited_clauses(case: dict) -> list[str]:
+    """The clauses of a kept case that code accepted as cited (_Reader.backed: a clause of the document, sent to the call that wrote it, that a step or an
+    expected value cites), the only ones coverage counts. Kept with the case as `backed`; for a set kept before that, worked out the same way from what the
+    case cites and its citation errors (a clause the document does not have, or one the call was not sent)."""
+    if isinstance(case.get('backed'), list):
+        return list(case['backed'])
+    wrong = {e.get('source') for e in case.get('errors') or [] if e.get('kind') in ('no_such_clause', 'not_sent')}
+    cited = set(case.get('sources') or [])
+    return [c for c in case['clauses'] if c in cited and c not in wrong]
+
+
 def _current(conn, the_set: dict) -> bool:
     now = current_dataset(conn, the_set['dataset']) if the_set.get('dataset') else None
     return bool(now and now['version'] == the_set['dataset_version'])
@@ -1084,8 +1095,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     kept = kept[:case_check.MAX_CASES]
     cases = []
     for n, read in enumerate(kept, 1):
-        cases.append({'id': f'AI-{n:03d}', 'purpose': read['purpose'], 'clauses': read['clauses'], 'method': read['method'], 'level': LEVEL, 'steps': read['steps'],
-                      'expected': read['expected'], 'sources': list(dict.fromkeys(s for _, ss in read['cited'] for s in ss)), 'errors': read['errors'],
+        cases.append({'id': f'AI-{n:03d}', 'purpose': read['purpose'], 'clauses': read['clauses'], 'backed': read['backed'], 'method': read['method'], 'level': LEVEL,
+                      'steps': read['steps'], 'expected': read['expected'], 'sources': list(dict.fromkeys(s for _, ss in read['cited'] for s in ss)), 'errors': read['errors'],
                       'notes': read['notes'], 'to_be_confirmed': read['to_be_confirmed']})
     covered = [c for c in asked if any(c in read['backed'] for read in kept)]   # only a clause some step or expected value of the case cites
     coverage = report.shown(asked, covered)

@@ -24,9 +24,11 @@ none was saved, and the provenance sheet lists it with its formula. Nothing else
 conditional formats, defined names, links to other workbooks, comments, hyperlinks, custom XML, controls); the upload lists each kind found (LEFT_OUT) and the
 provenance sheet counts them. Text is always written as text: a value that begins with "=" is not a formula. Two sheets are added: a note (the set, its
 document, model and level, the default count grouped by value as the case check counted it, the convention and who confirmed it, what was left out) and the
-provenance of every cell written: drafted (the model wrote it), cited clause (the clauses it cites; an expected value a rule item backs), observed run (an
+provenance of every cell written: drafted (the model wrote it), cited clause (the clauses code accepted as cited, the ones coverage counts, a clause the case
+lists but never cites named beside it as claimed, not cited; an expected value a rule item backs), observed run (an
 expected value a passed run showed), default (an expected value that rests on a default), code (the case id, a count or a name code put there) or left empty;
-each formula replaced, with its formula; and each kind left out, with its count."""
+each formula replaced, with its formula; and each kind left out, with its count. Like any download of a drafted set, the file name says AI-drafted and the
+X-OntoPoc-Drafted-By-Model header carries the set's origin (workspace_datasets.drafted_file_name, drafted_headers)."""
 from __future__ import annotations
 
 import base64
@@ -43,6 +45,7 @@ from pathlib import PurePath
 from ontology_poc_generator import case_check, company_sources
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import ENGLISH_NAME, TypeRefused, _confirmers, _content, element_row, held_note, write_confirmation
+from ontology_poc_generator.workspace_datasets import drafted_file_name, drafted_headers
 from ontology_poc_generator.workspace_store import SelfConfirmation, StaleElement, element_ids, element_state_writes, now_text
 
 PREFIX = 'convention:'
@@ -475,7 +478,16 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 
 PROVENANCE = {'drafted': ('起草', 'drafted'), 'clause': ('引用条款', 'cited clause'), 'observed': ('执行记录', 'observed run'), 'default': ('默认值', 'default'),
               'code': ('代码', 'code'), 'empty': ('留空', 'left empty'), 'saved': ('公式，保留保存的值', 'formula, saved value kept'),
-              'removed': ('公式，已去掉', 'formula, removed'), 'left_out': ('没有带上', 'left out')}
+              'removed': ('公式，已去掉', 'formula, removed'), 'left_out': ('没有带上', 'left out'), 'claimed': ('列为验证、没有引用', 'claimed, not cited')}
+DRAFTER = ('drafted', 'clause', 'observed', 'default')   # the provenance of a case cell the drafter wrote, checked by code or not; code's own and empty ones aside
+
+
+def drafter_cells(book) -> set[tuple[str, str]]:
+    """(sheet, cell) of each case cell an export's provenance sheet says the drafter wrote (DRAFTER, in either language): where the model's words are, and
+    are labelled so. Check D-1 reads the export with it (model_text.file_payload)."""
+    said = {name for key in DRAFTER for name in PROVENANCE[key]}
+    return {(line[0], line[1]) for line in book[PROVENANCE_SHEET].iter_rows(min_row=2, values_only=True)
+            if len(line) >= 5 and line[0] and line[1] and line[2] and line[4] in said}
 
 
 def _said(key: str) -> str:
@@ -510,15 +522,26 @@ def _expected(case: dict, checked: bool) -> tuple[str, str]:
     return 'clause', ', '.join(dict.fromkeys(b for c in cells for b in c.get('by') or []))
 
 
+def _clauses(case: dict) -> tuple[str, str, str]:
+    """The clauses cell: only those code accepted as cited, the ones coverage counts (case_drafter.cited_clauses); a clause the case lists but cites in no
+    step or expected value is left out of it and named in the detail, claimed, not cited, with the citation errors."""
+    from ontology_poc_generator import case_drafter   # it reads this module's neighbours; not at the top
+    cited = case_drafter.cited_clauses(case)
+    claimed = [c for c in case['clauses'] if c not in cited]
+    errors = len(case.get('errors') or [])
+    detail = [tr(f'{errors} 处引用错误', f'{errors} citation errors') if errors else '',
+              tr(f'{_said("claimed")}：{"、".join(claimed)}', f'{_said("claimed")}: {", ".join(claimed)}') if claimed else '']
+    return ', '.join(cited), 'clause', '; '.join(d for d in detail if d)
+
+
 def _parts(case: dict, the_set: dict, split: bool) -> dict[str, tuple]:
     """Each field of one case as a cell: (value, provenance, detail)."""
     checked = the_set['defaults'].get('basis') == 'checked'
     pre, steps = _split(case['steps']) if split else ([], case['steps'])
-    errors = len(case.get('errors') or [])
     document = f'{the_set.get("document_name") or the_set["document"]}' + (f' v{the_set["document_version"]}' if the_set.get('document_version') else '')
     return {'id': (case['id'], 'code', ''), 'title': (case['purpose'], 'drafted', ''), 'preconditions': ('\n'.join(pre), 'drafted', ''),
             'steps': ('\n'.join(steps), 'drafted', ''), 'expected': ('\n'.join(c['cell'] for c in case['expected']), *_expected(case, checked)),
-            'clauses': (', '.join(case['clauses']), 'clause', tr(f'{errors} 处引用错误', f'{errors} citation errors') if errors else ''),
+            'clauses': _clauses(case),
             'sources': (', '.join(case.get('sources') or []), 'clause', ''), 'method': (case['method'], 'drafted', ''),
             'to_be_confirmed': ('\n'.join(case.get('to_be_confirmed') or []), 'drafted', ''),
             'defaults': (len(_defaults_of(case, checked)), 'code', tr('用例核对数的', 'counted by the case check') if checked else tr('AI 自己说的', "the AI's own claim")),
@@ -659,8 +682,9 @@ def _workbook(data: bytes, content: dict, row: dict, the_set: dict, set_id: int)
     return _bare(out.getvalue())
 
 
-def export(conn, user: dict | None, set_id, template) -> tuple[str, bytes]:
-    """GET /api/workspace/case-sets/export?set=<id>&template=<English name>: (file name, bytes) of the drafted set in the template; 404 for a set or a template
+def export(conn, user: dict | None, set_id, template) -> tuple[str, bytes, dict]:
+    """GET /api/workspace/case-sets/export?set=<id>&template=<English name>: (file name, bytes, headers) of the drafted set in the template, its name and
+    headers saying the AI drafted it as a download of its dataset does (workspace_datasets.drafted_file_name, drafted_headers); 404 for a set or a template
     that is not there, 409 naming every column with no mapping and an unconfirmed mapping. One read; nothing is written."""
     from ontology_poc_generator import case_drafter   # it reads this module's neighbours; not at the top
     _gate(conn, user)
@@ -679,7 +703,7 @@ def export(conn, user: dict | None, set_id, template) -> tuple[str, bytes]:
     if found is None or hashlib.sha256(found[0]).hexdigest() != content['file']['sha256']:
         _refuse('模板文件不在了，请重新上传', 'The template file is missing; upload it again', 409)
     name = re.sub(r'[^A-Za-z0-9_.-]+', '-', f'{content["english_name"]}-{the_set.get("dataset") or set_id}')
-    return f'{name}.xlsx', _workbook(found[0], content, row, the_set, int(set_id))
+    return drafted_file_name(name, name, the_set.get('origin'), 'xlsx'), _workbook(found[0], content, row, the_set, int(set_id)), drafted_headers(the_set.get('origin'))
 
 
 def _has_files(conn) -> bool:

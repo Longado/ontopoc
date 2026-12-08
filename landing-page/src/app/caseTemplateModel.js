@@ -1,5 +1,6 @@
 // What a case draft picks (case_drafter.choices), the past sets (case_drafter.history) and a lab's Excel template with its column mapping (case_template.py).
 // The service reads the template, proposes the mapping, decides what blocks an export and labels every cell; this only says it and sends what a person picked.
+import { downloadNote } from "./datasetModel.js";
 import { formatDateTime, t } from "./i18n/index.js";
 
 /** The fields a template column may take, as the service lists them (case_template.FIELDS); the page uses the list the service sends when it has it. */
@@ -70,3 +71,6 @@ export const uploadPayload = (englishName, name, filename, contentBase64) => ({ 
 
 /** The address that downloads a drafted set in a template. */
 export const exportHref = (setId, templateId) => `/api/workspace/case-sets/export?set=${encodeURIComponent(setId)}&template=${encodeURIComponent(templateId)}`;
+
+/** The line beside a set's export link: the drafted download's own note (datasetModel.downloadNote) for a set the case drafter wrote, as its origin says; null otherwise. */
+export const exportNote = (set) => downloadNote({ drafted_by_model: /^case_drafter:/.test(set?.origin ?? "") });
