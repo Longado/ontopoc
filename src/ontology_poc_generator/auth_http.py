@@ -54,6 +54,9 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/dashboards/draft':
         return tr('用一句话起草看板要由本人登录页面来做，令牌不能做（不论令牌的范围）：它会调用模型，草稿由提问的人看过再应用。请登录团队应用，在“看板”页上描述想要的看板。',
                   'Drafting a board from a sentence is done by a person signed in to the page, not with a token (whatever its scope): it calls the model, and the person who asked reads the draft before applying it. Sign in to the team app and describe the board on the Boards page.')
+    if path.startswith('/api/workspace/pages'):
+        return tr('页面由本人登录页面来做、改和删，页面上的按钮也由本人来按，令牌不能做（不论令牌的范围）：按钮提交的改动要另一位批准。令牌可以按它的人读页面。请登录团队应用，打开“页面”。',
+                  'Pages are made, changed and deleted by a person signed in to the page, and their buttons pressed by one, not with a token (whatever its scope): a button submits a change for another person to approve. A token may read a page as its person. Sign in to the team app and open Pages.')
     if path.startswith('/api/workspace/sources'):
         return tr('数据源由本人登录页面来设置、测试和拉取，令牌不能做（不论令牌的范围）：它要用保存的密码或令牌向外连接，拉取会写新的数据版本。请登录团队应用，打开“数据源”。',
                   'Data sources are set up, tested and pulled by a person signed in to the page, not with a token (whatever its scope): each uses the saved password or token to connect out, and a pull writes a new data version. Sign in to the team app and open Sources.')

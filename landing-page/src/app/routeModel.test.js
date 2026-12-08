@@ -82,7 +82,7 @@ test("a page not built yet has an address of its own and says what it will do", 
 
 test("the sidebar groups what the product has, and marks what is built: the gate's daily work (定义) before the data that feeds it", () => {
   assert.deepEqual(NAV.map((g) => g.label ?? null), [null, "定义", "数据", "智能体"]);
-  assert.deepEqual(NAV.flatMap((g) => g.items.map((i) => i.label)), ["首页", "助手", "看板", "关注", "消息", "待确认", "要回答的问题", "用例核对", "待裁定的问题", "对象类型", "关系", "血缘", "数据集", "文档", "数据源", "管道", "调度", "团队智能体", "AI 工具接入"]);
+  assert.deepEqual(NAV.flatMap((g) => g.items.map((i) => i.label)), ["首页", "助手", "看板", "应用页面", "关注", "消息", "待确认", "要回答的问题", "用例核对", "待裁定的问题", "对象类型", "关系", "血缘", "数据集", "文档", "数据源", "管道", "调度", "团队智能体", "AI 工具接入"]);
   for (const g of [...NAV, ...ADMIN_NAV].filter((g) => g.label)) assert.ok(g.hint && g.icon, g.label);   // a one-line grey explainer and an icon under each group
   for (const i of [...NAV, ...ADMIN_NAV].flatMap((g) => g.items)) assert.ok(i.icon, i.key);
   assert.equal(navKeyOf({ page: "dataset", name: "x" }), "datasets");
@@ -90,7 +90,7 @@ test("the sidebar groups what the product has, and marks what is built: the gate
 
 test("a viewer sees the main line and the definitions they may read, a builder the review queue first, the data and the agents, an admin settings too", () => {
   const names = (user, has) => navFor(user, has).map((g) => [g.label ?? null, g.items.map((i) => i.label)]);
-  assert.deepEqual(names({ role: "viewer" }), [[null, ["首页", "助手", "看板", "关注"]], ["定义", ["对象类型", "关系", "血缘"]], ["数据", ["数据集", "文档"]]]);   // read-only pages the service serves a viewer; 数据集 stays, as it shipped for viewers; 文档: the confirmed documents a viewer may read
+  assert.deepEqual(names({ role: "viewer" }), [[null, ["首页", "助手", "看板", "应用页面", "关注"]], ["定义", ["对象类型", "关系", "血缘"]], ["数据", ["数据集", "文档"]]]);   // read-only pages the service serves a viewer; 数据集 stays, as it shipped for viewers; 文档: the confirmed documents a viewer may read
   assert.deepEqual(names({ role: "builder" }).map((g) => g[0]), [null, "定义", "数据", "智能体"]);
   assert.deepEqual(names({ role: "admin" }).map((g) => g[0]), [null, "定义", "数据", "智能体", "设置"]);
   assert.deepEqual(names({ role: "admin" })[4][1], ["工作区", "用户", "权限"]);
@@ -104,8 +104,8 @@ test("a viewer sees the main line and the definitions they may read, a builder t
 test("消息 is in the sidebar only for someone who has received a notice; the page stays at its address and in the top bar", () => {
   const main = (user, has) => navFor(user, has)[0].items.map((i) => i.key);
   for (const role of ["viewer", "builder", "admin"]) {
-    assert.deepEqual(main({ role }), ["home", "qa", "boards", "watches"], role);
-    assert.deepEqual(main({ role }, { notices: true }), ["home", "qa", "boards", "watches", "notices"], role);
+    assert.deepEqual(main({ role }), ["home", "qa", "boards", "pages", "watches"], role);
+    assert.deepEqual(main({ role }, { notices: true }), ["home", "qa", "boards", "pages", "watches", "notices"], role);
   }
   assert.equal(mayOpen("notices", { role: "viewer" }), true);
   assert.deepEqual(parseRoute("#/notices"), { page: "notices" });
@@ -184,7 +184,7 @@ test("the screen that confirms what one dataset version moved has an address und
 
 const ADDRESSES = ["#/home", "#/qa", "#/qa/3", "#/datasets", "#/datasets/x", "#/tasks", "#/notices", "#/types", "#/types/new", "#/types/x/edit", "#/types/x/props", "#/types/x/objects/2",
   "#/relations", "#/relations/new", "#/relations/x", "#/relations/x/edit", "#/lineage", "#/confirm", "#/confirm/group/x/2", "#/pipelines", "#/pipelines/new",
-  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/agents", "#/profiles", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3", "#/agent-link/3.abc"];
+  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/pages", "#/pages/new", "#/pages/3", "#/pages/3/edit", "#/agents", "#/profiles", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3", "#/agent-link/3.abc"];
 
 test("every page an address can open has one entry in the page table, and the table has no page no address opens", () => {
   const opened = new Set(ADDRESSES.map((a) => parseRoute(a).page));
@@ -194,8 +194,8 @@ test("every page an address can open has one entry in the page table, and the ta
 
 test("who may open which page comes from the table", () => {
   const viewer = { role: "viewer" }, builder = { role: "builder" }, admin = { role: "admin" };
-  for (const page of ["qa", "datasets", "types", "type", "relations", "lineage", "boards", "board", "account"]) assert.ok(mayOpen(page, viewer), page);
-  for (const page of ["boardnew", "boardedit", "agents", "confirm", "confirmgroup", "pipelines", "pipelinenew", "pipeline", "sources", "source", "schedules", "needed", "cases"]) {
+  for (const page of ["qa", "datasets", "types", "type", "relations", "lineage", "boards", "board", "apppages", "apppage", "account"]) assert.ok(mayOpen(page, viewer), page);
+  for (const page of ["boardnew", "boardedit", "apppagenew", "apppageedit", "agents", "confirm", "confirmgroup", "pipelines", "pipelinenew", "pipeline", "sources", "source", "schedules", "needed", "cases"]) {
     assert.ok(!mayOpen(page, viewer), page);
     assert.ok(mayOpen(page, builder), page);
   }
@@ -303,5 +303,17 @@ test("the watches have an address, one watch has its own under it, and every sig
   for (const role of ["viewer", "builder", "admin"]) {
     assert.equal(mayOpen("watches", { role }) && mayOpen("watch", { role }), true, role);   // the service decides who may make and change one
     assert.ok(navFor({ role }).flatMap((g) => g.items).some((i) => i.key === "watches"), role);
+  }
+});
+
+test("a low-code page has an address of its own: the list, a new one, one by its number, and its editor", () => {
+  assert.deepEqual(parseRoute("#/pages"), { page: "apppages" });
+  assert.deepEqual(parseRoute("#/pages/new"), { page: "apppagenew" });
+  assert.deepEqual(parseRoute("#/pages/3"), { page: "apppage", id: 3 });
+  assert.deepEqual(parseRoute("#/pages/3/edit"), { page: "apppageedit", id: 3 });
+  for (const hash of ["#/pages/0", "#/pages/x", "#/pages/3/other"]) assert.deepEqual(parseRoute(hash), { page: "notfound" }, hash);
+  for (const route of [{ page: "apppages" }, { page: "apppagenew" }, { page: "apppage", id: 3 }, { page: "apppageedit", id: 3 }]) {
+    assert.deepEqual(parseRoute(hrefFor(route)), route);
+    assert.equal(navKeyOf(route), "pages");
   }
 });

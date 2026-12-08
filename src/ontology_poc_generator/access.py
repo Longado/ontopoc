@@ -40,6 +40,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/dashboards/data', 'viewer'),   # a board worked out for whoever opens it, over what they may see
     ('POST', r'/api/workspace/dashboards(/(update|delete|preview))?', 'builder'),
     ('POST', r'/api/workspace/dashboards/draft', 'builder'),   # a board drafted from one sentence: at most 3 model calls, nothing saved; a person at the page only (board_drafter; SIGNED_IN_POSTS)
+    ('GET', r'/api/workspace/pages/parts', 'builder'),   # what a page is composed from: the boards the builder opens, the confirmed actions they may see (app_pages.parts)
+    ('GET', r'/api/workspace/pages(/[^/]+)?', 'viewer'),   # low-code pages: which a person may open follows the page's scope; each part worked out for them, over what they may read (app_pages)
+    ('POST', r'/api/workspace/pages(/(update|delete|submit))?', 'builder'),   # compose a page, and press its button (a pending action record): a person at the page (SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/agent/(definitions|unconfirmed)', 'viewer'),   # what an outside agent reads, as the token's person (agent_access)
     ('GET', r'/api/workspace/agent/standing', 'viewer'),   # whether each definition the person may see is confirmed, by whom, on which data; ?id= one, ?format=csv the confirmed ones (agent_access.standing)
     ('GET', r'/api/workspace/agent/schema', 'viewer'),   # the same confirmed definitions as OWL and SHACL files, schema only; ?file=ontology or shapes for one (owl_export)
@@ -189,7 +192,9 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
                    '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
-                   '/api/workspace/profile-links', '/api/workspace/profile-links/revoke') + SOURCE_POSTS   # who may ask through an agent, until when: a named person at the page (profile_links)
+                   '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
+                   # a low-code page is composed by a person at the page, and its button pressed by one: the submit it makes waits for another person's approval (app_pages)
+                   '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit') + SOURCE_POSTS
 
 
 def token_allows(method: str, path: str) -> bool:

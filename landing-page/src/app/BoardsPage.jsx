@@ -76,11 +76,14 @@ function BasisLines({ result }) {
 /** The components of a board as cards: title (small, muted), the number or chart (grey with the reason when what it stands on is not confirmed), one short line, and the caliber behind "Show basis".
  *  A number the team checked carries its mark; `check` ({board, onDone}) lets a builder mark a number as checked, on a board read with no filter and the default parameters. */
 export function BoardCards({ data, check }) {
+  return <div className="board-grid">{data.components.map((c) => <BoardCard key={c.id} c={c} check={check} />)}</div>;
+}
+
+/** One card of a board (also a board card or an object view on a low-code page): `style` places it on a grid of the caller's. */
+export function BoardCard({ c, check, style }) {
   const t = useT();
   return (
-    <div className="board-grid">
-      {data.components.map((c) => (
-        <section key={c.id} className={`board-card kind-${c.chart?.kind}`}>
+        <section className={`board-card kind-${c.chart?.kind}`} style={style}>
           <h2 className="item-title">{c.title}</h2>
           {c.status === "waiting" ? (
             <>
@@ -110,8 +113,6 @@ export function BoardCards({ data, check }) {
           {c.check && <CheckMark check={c.check} reasonShown={c.status === "ok" && c.chart?.kind !== "query" && !c.result.standing.confirmed} />}
           {check && cardNumber(c) != null && <CheckForm number={cardNumber(c)} target={{ board: check.board, component: c.id }} again={Boolean(c.check)} onDone={check.onDone} />}
         </section>
-      ))}
-    </div>
   );
 }
 
