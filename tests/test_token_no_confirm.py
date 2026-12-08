@@ -61,6 +61,11 @@ NEEDED_EN = 'Questions we need are written, confirmed and run by a person signed
 LINKS = ('/api/workspace/profile-links', '/api/workspace/profile-links/revoke')
 LINKS_ZH = '把智能体分享给具名的人要由本人登录页面来做'
 LINKS_EN = 'Sharing an agent with named people is done by a person signed in to the page'
+# Registering, changing, testing and deleting an outside MCP server (outside_mcp) are an admin's at the page: each opens an outbound connection with a sealed secret,
+# and a server's tool list is what an agent profile may call. Their own sentence names where a person does it.
+MCP_SERVERS = ('/api/workspace/mcp-servers', '/api/workspace/mcp-servers/update', '/api/workspace/mcp-servers/delete', '/api/workspace/mcp-servers/test')
+MCP_ZH = '外部 MCP 服务器由管理员本人登录页面来登记'
+MCP_EN = 'Outside MCP servers are registered, changed, tested and deleted by an admin signed in to the page'
 
 
 def refusal(path, english=False):
@@ -173,6 +178,24 @@ class TokenMayNotConfirmTests(GateTestCase):
                         self.assertEqual((status, body.get('needs_person'), words in body.get('error', '')), (403, True, True), (path, body))
                 self.assertEqual(agent.post(path, {}, **bearer(read))[0], 403)
                 status, body = team['builder'].post(path, {})   # a session reaches the route's own checks
+                self.assertEqual(status, 400, (path, body))
+                self.assertFalse(body.get('needs_person'), path)
+
+    def test_registering_changing_testing_and_deleting_an_outside_mcp_server_are_refused_to_any_token(self):
+        with self.service() as (base, _):
+            team, full, read = self.workspace(base)
+            admin_token = team['admin'].post('/api/auth/tokens', {'label': 'admin agent'})[1]['token']
+            agent = Client(base)
+            for path in MCP_SERVERS:
+                self.assertIn(path, access.SIGNED_IN_POSTS)
+                self.assertEqual(access.required_role('POST', path), 'admin', path)
+                for token in (full, admin_token, read):
+                    for english, words in ((False, MCP_ZH), (True, MCP_EN)):
+                        status, body = agent.post(path, {}, **bearer(token, english))
+                        self.assertEqual(status, 403, (path, body))
+                        if token == admin_token:   # a builder's token is refused by the role first
+                            self.assertEqual((body.get('needs_person'), words in body.get('error', '')), (True, True), (path, body))
+                status, body = team['admin'].post(path, {})   # an admin signed in reaches the route's own checks
                 self.assertEqual(status, 400, (path, body))
                 self.assertFalse(body.get('needs_person'), path)
 

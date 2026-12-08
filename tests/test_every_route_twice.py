@@ -195,6 +195,9 @@ CALLS = [
     ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
     ('GET', '/api/workspace/agent-requests/1', None),
     ('GET', '/api/workspace/agent-requests/999', None),
+    ('GET', '/api/workspace/mcp-servers', None),   # outside MCP servers (outside_mcp): their tools for a builder, the connection details for an admin only
+    ('GET', '/api/workspace/mcp-servers/nothing', None),
+    ('GET', '/api/workspace/outside-calls', None),   # the log of outside tool calls: a viewer's own, every line for a builder (inputs only to one no rule limits)
     ('GET', '/api/workspace/profile-links', None),   # agent links (profile_links): the ones shared with the reader, and for a builder every link with its readers and uses
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'link': '{link}'}),   # through the link the profile was published with, to both readers: their own ask through it
     ('GET', '/api/workspace/ask', None),
@@ -291,6 +294,7 @@ POST_CLASSES = {
     '/api/workspace/rule-items/draft': WRITES + '; asks the model at most 3 times, started by a person at the page (rule_drafter)',
     '/api/workspace/profiles(/(update|confirm))?': WRITES + ' (an agent profile, put forward by a person at the page and confirmed by another: agent_profiles)',
     '/api/workspace/profile-links(/revoke)?': WRITES + ' (an agent link published, extended or revoked by a person at the page: profile_links)',
+    '/api/workspace/mcp-servers(/(update|delete|test))?': WRITES + '; test reaches an outside MCP server (an admin at the page: outside_mcp)',
     '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
@@ -386,14 +390,15 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 24, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
-                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1}
+                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
+                 'outside_route': 3}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
                    'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items',
                    'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
                    'profiles_route': '/api/workspace/profiles', 'agent_requests_route': '/api/workspace/agent-requests',
-                   'profile_links_route': '/api/workspace/profile-links'}
+                   'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
@@ -843,6 +848,11 @@ class OneReplyTests(_Harness):
                       ('GET', '/api/workspace/agent-requests', None, {'Authorization': f'Bearer {token}'}),
                       ('POST', '/api/workspace/agent-requests', {'action': 'none'}, {'Authorization': f'Bearer {token}'}),
                       ('POST', '/api/workspace/actions/undo', {'id': 1}, {'Authorization': f'Bearer {token}'})]
+            # the POSTs of low-code pages (app_pages, A13) and of outside MCP servers (outside_mcp, A3), as a person and with a token (refused before the body is read)
+            for path in ('/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit',
+                         '/api/workspace/mcp-servers', '/api/workspace/mcp-servers/update', '/api/workspace/mcp-servers/delete', '/api/workspace/mcp-servers/test'):
+                calls += [('POST', path, {'name': 'none'}, cookie), ('POST', path, {'name': 'none'}, {'Authorization': f'Bearer {token}'})]
+            calls += [('GET', '/api/workspace/outside-calls', None, {'Authorization': f'Bearer {token}'})]
             for method, path, payload, headers in calls:
                 statuses = replies(base, method, path, payload, headers)
                 self.assertEqual(len(statuses), 1, (method, path, statuses))

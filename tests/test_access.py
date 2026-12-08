@@ -65,6 +65,9 @@ class RouteTableTests(unittest.TestCase):
                 ('POST', '/api/workspace/pipelines', 'builder'), ('POST', '/api/workspace/pipelines/run', 'builder'), ('POST', '/api/workspace/pipelines/expression/trial', 'builder'),
                 ('POST', '/api/workspace/pipelines/delete', 'admin'), ('POST', '/api/workspace/actions/undo', 'builder'),
                 ('GET', '/api/users', 'admin'), ('POST', '/api/users/disable', 'admin'),
+                ('GET', '/api/workspace/mcp-servers', 'builder'), ('GET', '/api/workspace/mcp-servers/depot', 'builder'), ('GET', '/api/workspace/outside-calls', 'viewer'),
+                ('POST', '/api/workspace/mcp-servers', 'admin'), ('POST', '/api/workspace/mcp-servers/test', 'admin'), ('POST', '/api/workspace/mcp-servers/update', 'admin'),
+                ('POST', '/api/workspace/mcp-servers/delete', 'admin'),
                 ('POST', '/api/auth/login', PUBLIC), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
             self.assertEqual(required_role(method, path), role, (method, path))
 
