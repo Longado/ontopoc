@@ -143,7 +143,8 @@ function ElementBody({ node }) {
   );
 }
 
-/** A rule item, its clause, its document, a vocabulary term, a case set, a board or a watch: what the lineage knows of it, and what could not be traced. */
+/** A rule item, its clause, its document, a vocabulary term, a case set, a board, a watch, a page or an agent: what the lineage knows of it, and what could not be traced.
+ * Of an agent it gives its skills and how many imported skills and outside tools it holds; what those say is outside text, read on the agents page. */
 function RequirementBody({ node }) {
   const t = useT();
   const doc = node.document && node.document_name ? <a href={hrefFor({ page: "document", id: node.document })}>{node.document_name}</a> : node.document_name;
@@ -162,6 +163,10 @@ function RequirementBody({ node }) {
           [t("lineage.drawer.records"), ran(node.records)],
           [t("lineage.drawer.cards"), node.kind === "board" ? String(node.cards) : ""],
           [t("lineage.drawer.when"), node.kind === "watch" ? node.when_text : ""],
+          [t("lineage.drawer.parts"), node.kind === "page" ? String(node.parts) : ""],
+          [t("lineage.drawer.skills"), node.kind === "profile" ? (node.skills ?? []).map((s) => t(`lineage.skill.${s}`)).join(t("lineage.touch.join")) : ""],
+          [t("lineage.drawer.imported_skills"), node.kind === "profile" && node.imported_skills ? String(node.imported_skills) : ""],
+          [t("lineage.drawer.tools"), node.kind === "profile" && node.tools ? String(node.tools) : ""],
           [t("lineage.drawer.owner"), node.owner],
         ]} />
       </Section>
@@ -169,7 +174,7 @@ function RequirementBody({ node }) {
       {node.kind === "rule_item" && <List title={t("lineage.drawer.terms")} empty={t("lineage.drawer.terms_empty")} items={(node.terms ?? []).map((term) => ({ key: term, name: term }))} />}
       {node.kind === "case_set" && <List title={t("lineage.drawer.runs")} empty="" items={node.runs.map((r) => ({ key: r.id, name: t("lineage.drawer.run_value", { document: r.document_name, passes: r.passes, fails: r.fails, cases: r.cases }) }))} />}
       {node.kind === "case_set" && <List title={t("lineage.drawer.cites")} empty={t("lineage.drawer.cites_empty")} items={node.cites.map((c) => ({ key: c.item, name: c.clause ?? c.item, note: t("lineage.drawer.cites_value", { count: c.cases.length }) }))} />}
-      {(node.kind === "case_set" || node.kind === "board") && (
+      {(node.kind === "case_set" || node.kind === "board" || (["watch", "page", "profile"].includes(node.kind) && cant.length > 0)) && (
         <List title={t("lineage.drawer.cant_trace")} empty={t("lineage.drawer.cant_trace_empty")}
           items={cant.map((c, i) => ({ key: `${c.case ?? c.card}-${i}`, name: c.case ? `${c.case} → ${c.cited}` : c.card, note: c.reason }))} />
       )}
@@ -177,13 +182,15 @@ function RequirementBody({ node }) {
       {node.kind === "case_set" && <OpenLink href={hrefFor({ page: "cases" })}>{t("lineage.drawer.open_cases")}</OpenLink>}
       {node.kind === "board" && <OpenLink href={hrefFor({ page: "board", id: node.key })}>{t("lineage.drawer.open", { name: node.name })}</OpenLink>}
       {node.kind === "watch" && <OpenLink href={hrefFor({ page: "watch", id: node.key })}>{t("lineage.drawer.open", { name: node.name })}</OpenLink>}
+      {node.kind === "page" && <OpenLink href={hrefFor({ page: "apppage", id: node.key })}>{t("lineage.drawer.open", { name: node.name })}</OpenLink>}
+      {node.kind === "profile" && <OpenLink href={hrefFor({ page: "profiles" })}>{t("lineage.drawer.open_agents")}</OpenLink>}
       {(node.kind === "document" || ((node.kind === "rule_item" || node.kind === "clause") && node.document_name)) && <OpenLink href={hrefFor({ page: "document", id: node.document ?? node.id })}>{t("lineage.drawer.open_it")}</OpenLink>}
       {node.kind === "term" && <OpenLink href={hrefFor({ page: "type", id: node.vocabulary, tab: "objects" })}>{t("lineage.drawer.open", { name: node.type_name })}</OpenLink>}
     </>
   );
 }
 
-const REQUIREMENT_KINDS = new Set(["document", "clause", "term", "rule_item", "case_set", "board", "watch"]);
+const REQUIREMENT_KINDS = new Set(["document", "clause", "term", "rule_item", "case_set", "board", "watch", "page", "profile"]);
 
 /** The right-hand panel for a picked node of either graph: the kind's chip, the name and the state, then what the service knows about it in sections, and the way to its page. */
 export function NodeDrawer({ node, onClose }) {

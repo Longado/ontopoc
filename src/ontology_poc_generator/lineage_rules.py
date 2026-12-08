@@ -125,7 +125,12 @@ def case_set_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], 
         doc = element_row(conn, document)
         if doc is not None and not document_answers.may_read(conn, user, doc):
             continue
-        result = json.loads(stored)
+        try:
+            result = json.loads(stored)
+        except (ValueError, TypeError, RecursionError):   # a run record that does not read (edited by hand): left out, the rest still drawn
+            continue
+        if not isinstance(result, dict):
+            continue
         basis = result.get('basis') or {}
         if any((r := element_row(conn, i)) is not None and not rule_items.visible(conn, r, user) for i in basis):   # fail closed, as the case check page
             continue
