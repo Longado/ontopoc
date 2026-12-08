@@ -721,6 +721,23 @@ class CheckAndQueueTests(Case):
         self.assertTrue(all(q['statement']['en'] and q['statement']['zh'] for q in mine))
 
 
+    def test_a_drafted_case_that_needs_a_look_lands_in_the_queue(self):
+        """Review of 99af8df8: C15's case (R3.2 opening the valve in Dosing, where the runs show it at 1 already) was an error and a question; since D37 it
+        needs a look, and is still a question: exactly what a person should look at."""
+        c15 = case('Refill request below 15 % opens the valve', ['R3.2'], 'boundary',
+                   [step('pump_state', 'Dosing', ['R3.2']), step('dose_mode', '3', ['dose_mode']), edge('tank_level', '20', '12', ['R3.2'])],
+                   [expect('inlet_valve_cmd', '1', 'clause', ['R3.2']), expect('pump_run_cmd', '1', 'clause', ['R3.2'])])
+        self.begin({'R3.2': [c15]})
+        made = self.draft(['R3.2'], headers=EN)['set']
+        drafted = by_purpose(made, c15['purpose'])
+        self.assertEqual(drafted['verdict'], 'needs_runs')
+        queue = self.ok(self.bob.get(f'{QUEUE_URL}?document={url_quote(self.doc["id"], safe="")}', headers=EN))
+        looks = [q for q in queue['questions'] if q['source'] == 'case_check' and q.get('check') == 'drafted_case_look']
+        self.assertEqual([q['cases'] for q in looks], [[drafted['id']]])
+        self.assertIn('may not be able to fail', looks[0]['statement']['en'])
+        self.assertTrue(looks[0]['statement']['zh'])
+
+
 class CoverageTests(Case):
     def test_uncovered_clauses_are_computed_by_code_and_a_different_claim_is_shown_beside(self):
         self.begin({'R1.1': [R11_POSITIVE]}, report={'covered': ['R1.1', 'R1.2', 'R2.1'], 'uncovered': [], 'contradictions': ['R1.3 and R4.1 both reach Fault'],

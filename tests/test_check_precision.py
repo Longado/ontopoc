@@ -456,7 +456,8 @@ class D26Tests(unittest.TestCase):
     def test_a_run_from_another_start_state_is_no_evidence_against_a_value(self):
         """P AI-022 holds 8.5 bar for 1.9 s in Standby and keeps Standby; T15 held 8.5 bar for 1 s in Dosing and observed Dosing. J AI-008 holds 5.1 L/h
         for 5 s in Standby; T16 starts in Dosing (where R4.2 tripped Fault). Neither run shares the case's start state and preconditions, so neither goes
-        against the Standby the steps leave: the case's reading, a note (D26: 23 such errors, all on clean cases)."""
+        against the Standby the steps leave: not an error (D26: 23 such errors, all on clean cases). But no run with this setup could show it wrong either:
+        the check cannot be made, so the case needs a look, never passes (review of 99af8df8)."""
         for case_id, requirements, steps in (('AI-022', 'R4.1', 'pump_state=Standby; line_pressure=8.5 for 1900 ms'),
                                              ('AI-008', 'R1.2', 'pump_state=Standby; dose_mode=2; tank_level=50; line_pressure=5; leak_sensor=0; flow_sensor_ok=1; '
                                                                 'flow_setpoint=10; start_cmd=0; flow_rate=5.1 for 5 s')):
@@ -465,7 +466,30 @@ class D26Tests(unittest.TestCase):
             self.assertEqual((seen['severity'], seen['facts']['expected'], seen['facts']['against']), ('note', [], []), case_id)
             self.assertEqual([(r['value'], r['why']) for r in seen['facts']['expected_read']], [('pump_state=Standby', 'kept')], case_id)
             self.assertEqual(check_of(v, 'no_default')['severity'], 'note', case_id)
-            self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('needs_runs', []), case_id)
+            self.assertEqual(v['no_runs'], [{'check': 'values_seen', 'cell': 'pump_state=Standby', 'why': 'kept', 'setup': True}], case_id)
+            with speaking('en'):
+                self.assertIn('no passed run with this setup', case_check._no_runs_says(v['no_runs'][0]), case_id)
+            with speaking('zh'):
+                self.assertIn('pump_state=Standby', case_check._no_runs_says(v['no_runs'][0]), case_id)
+
+    def test_a_level_no_cited_rule_reads_or_one_in_the_same_class_still_meets_the_run(self):
+        """Review of 99af8df8: exact matching let a case escape its run. A level the cited items never read (tank_level for R4.1 and R8.2) is left out of
+        the match, and a level they read matches by the classes the confirmed rule items tell apart (8.5 and 8.6 bar are both above R4.1's 8 and below
+        R11.1's 9). Each case still meets T15 or T25, which saw the valve at 1: an error naming the run."""
+        for requirements, steps, run_id in (('R4.1', 'pump_state=Dosing; line_pressure=8.5 for 1 s; tank_level=50', 'T15'),
+                                            ('R4.1', 'pump_state=Dosing; line_pressure=8.6 for 1 s', 'T15'),
+                                            ('R8.2', 'pump_state=Fault; leak_alarm=0; tank_level=50; fault_reset=0->1', 'T25')):
+            v = verdict(judged(case('X', requirements, steps, 'inlet_valve_cmd=0')), 'X')
+            seen = check_of(v, 'values_seen')
+            self.assertEqual((v['verdict'], seen['severity']), ('fails', 'error'), steps)
+            self.assertEqual(seen['facts']['against'], [{'value': 'inlet_valve_cmd=0', 'observed': 'inlet_valve_cmd=1', 'runs': [run_id]}], steps)
+
+    def test_a_level_in_another_class_is_another_setup(self):
+        """9.5 bar is above R11.1's 9: not T15's setup. No run shares it, so the case needs a look rather than passing or failing on T15."""
+        v = verdict(judged(case('X', 'R4.1', 'pump_state=Dosing; line_pressure=9.5 for 1 s', 'inlet_valve_cmd=0')), 'X')
+        self.assertEqual(check_of(v, 'values_seen')['facts']['against'], [])
+        self.assertNotEqual(v['verdict'], 'passes')
 
     def test_a_run_from_the_same_start_state_and_preconditions_still_goes_against_a_value(self):
         """T15's own steps, expecting the valve at 0 where T15 saw it at 1: the run shares the case's start state and preconditions, an error naming it.
