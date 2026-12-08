@@ -1,17 +1,16 @@
 import React, { useState } from "react";
-import { createSchedule, createSource, pullTable, testSource, updateSource } from "./api.js";
+import { createSchedule, createSource, getSourceKinds, pullTable, testSource, updateSource } from "./api.js";
 import { ConnectFailure } from "./ConnectFailure.jsx";
 import { STEPS, errorReport, portAfterKind } from "./connectModel.js";
 import { t, useT } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
 import { WhenFields, newScheduleForm } from "./SchedulesPage.jsx";
-import { KINDS, TLS_MODES, estimateText, scheduleBody, scheduleProblem, sourceBody, sourceProblem, tlsDefault, tlsWarning } from "./sourceModel.js";
+import { KINDS, TLS_MODES, estimateText, kindChoices, scheduleBody, scheduleProblem, sourceBody, sourceProblem, tlsDefault, tlsWarning } from "./sourceModel.js";
 import { Drawer } from "./ui/Drawer.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { hrefFor } from "./routeModel.js";
 import { timeText } from "./format.js";
-
-const kindHint = (kind) => t(`sources.wiz.kindHint.${kind}`);
+import { useLoad } from "./useLoad.js";
 
 function Stepper({ at, reached }) {
   return (
@@ -25,16 +24,16 @@ function Stepper({ at, reached }) {
   );
 }
 
-function TypeStep({ f, setF }) {
+function TypeStep({ f, setF, choices }) {
   return (
     <>
       <p className="wiz-lead">{t("sources.wiz.typeLead")}</p>
       <div className="radio-cards" role="radiogroup" aria-label={t("sources.form.kind")}>
-        {KINDS.map((k) => (
-          <label key={k.key} className={`radio-card${f.kind === k.key ? " on" : ""}`}>
-            <input type="radio" name="kind" checked={f.kind === k.key} onChange={() => setF({ ...f, kind: k.key, port: portAfterKind(k.key) })} />
+        {choices.map((k) => (
+          <label key={k.key} className={`radio-card${f.kind === k.key ? " on" : ""}${k.available ? "" : " off"}`}>
+            <input type="radio" name="kind" checked={f.kind === k.key} disabled={!k.available} onChange={() => setF({ ...f, kind: k.key, port: portAfterKind(k.key) })} />
             <span className="radio-card-title">{k.label}</span>
-            <span className="radio-card-text">{kindHint(k.key)}</span>
+            <span className="radio-card-text">{k.hint}</span>
           </label>
         ))}
       </div>
@@ -169,6 +168,9 @@ export function SourceWizard({ onClose, onDone }) {
   const [form, setForm] = useState(() => newScheduleForm());
   const [scheduled, setScheduled] = useState("");
   const [reached, setReached] = useState(0);
+  const [kindsState] = useLoad(getSourceKinds, []);
+  const choices = kindChoices(kindsState.data);
+  const kindReady = choices.find((k) => k.key === f.kind)?.available !== false;
 
   const kindLabel = KINDS.find((k) => k.key === f.kind)?.label ?? f.kind;
   const tls = f.tls ?? tlsDefault(f.host);
@@ -243,7 +245,7 @@ export function SourceWizard({ onClose, onDone }) {
   const tablesProblem = !chosen.length && !pulled.length ? t("sources.wiz.pickOne") : chosen.some((tb) => !names[tb.name]?.trim()) ? t("sources.wiz.nameEmpty") : duplicateName ? t("sources.wiz.nameDuplicate") : "";
 
   let footer;
-  if (step === 0) footer = <><button className="plain" onClick={onClose}>{t("common.cancel")}</button><button className="primary" onClick={() => go(1)}>{t("sources.wiz.next")}</button></>;
+  if (step === 0) footer = <><button className="plain" onClick={onClose}>{t("common.cancel")}</button><button className="primary" disabled={!kindReady} onClick={() => go(1)}>{t("sources.wiz.next")}</button></>;
   else if (step === 1) footer = <><span className="foot-note">{saved ? t("sources.wiz.footSaved") : t("sources.wiz.footNew")}</span><button className="plain" onClick={() => (saved ? onClose() : go(0))}>{saved ? t("common.close") : t("sources.wiz.back")}</button><button className="primary" disabled={!!problem || busy} onClick={connect}>{busy ? t("sources.wiz.busy") : saved ? t("sources.wiz.saveRetest") : t("sources.wiz.createTest")}</button></>;
   else if (step === 2) footer = result?.status === "ok"
     ? <><button className="plain" onClick={onClose}>{t("sources.wiz.stopHere")}</button><button className="primary" onClick={() => go(3)}>{t("sources.wiz.nextTables")}</button></>
@@ -260,7 +262,7 @@ export function SourceWizard({ onClose, onDone }) {
   return (
     <Drawer open title={t("sources.connect")} onClose={onClose} width={620} footer={footer}>
       <Stepper at={step} reached={reached} />
-      {step === 0 && <TypeStep f={f} setF={setF} />}
+      {step === 0 && <TypeStep f={f} setF={setF} choices={choices} />}
       {step === 1 && <ConnectStep f={f} setF={setF} problem={problem} error={error} locked={!!saved} />}
       {step === 2 && <TestStep f={f} kindLabel={kindLabel} result={result} onRetry={test} onBack={() => go(1)} />}
       {step === 3 && <TablesStep tables={tables} picked={picked} setPicked={setPicked} names={names} setNames={setNames} outcome={outcome} />}

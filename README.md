@@ -86,7 +86,7 @@ Paste this into Claude Code or Codex:
 Install and run OntoPoc (https://github.com/Longado/ontopoc) on this machine:
 1. Read the repository's README.md and follow "Quick start".
 2. Check python3 --version ≥ 3.11 and node --version ≥ 22; if not, tell me how to install them and stop.
-3. Clone the repository, run python3 -m pip install -e '.[sources]' in the repository root ([sources] adds the PostgreSQL and MySQL drivers; if the system Python does not allow a direct install, create a virtual environment first), and run npm ci in landing-page.
+3. Clone the repository, run python3 -m pip install -e '.[sources]' in the repository root ([sources] adds the PostgreSQL, MySQL and SQL Server drivers; if the system Python does not allow a direct install, create a virtual environment first), and run npm ci in landing-page.
 4. Ask me for a model key (DeepSeek or OpenRouter) and put it only in this terminal's DEEPSEEK_API_KEY or OPENROUTER_API_KEY; do not write it to any file.
 5. From the repository root, first make the admin: PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin (I type the name and password myself).
 6. Then start the service: PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178
@@ -139,7 +139,7 @@ Anything that rests on an unconfirmed definition is refused, and the refusal is 
 ## What it does
 
 - Accounts with three roles: admin, builder, viewer.
-- Data from CSV, Excel, or read-only PostgreSQL and MySQL. Tables are copied in, at most 500,000 rows and about 200 MB per pull. Every upload is a new version.
+- Data from CSV, Excel, or read-only PostgreSQL, MySQL and SQL Server. Tables are copied in, at most 500,000 rows and about 200 MB per pull. Every upload is a new version.
 - Definitions: object types and keys, code meanings, relations, views, derived properties, value rules.
 - Value rules that cite a passage of a confirmed document, and a check that lists pairs of rules no value can meet together.
 - Actions: a person proposes a change to one object, another approves it, and it is written as a new data version.

@@ -1,8 +1,9 @@
-"""The outbound side of a data source: which addresses may be dialled, the PostgreSQL and MySQL connections (read-only sessions, TLS by default), the table list,
-the privilege check and one table's rows as text. Nothing here knows about datasets or the workspace file.
+"""The outbound side of a data source: which addresses may be dialled, the PostgreSQL, MySQL and SQL Server connections (read-only, TLS by default), the table
+list, the privilege check and one table's rows as text. Nothing here knows about datasets or the workspace file.
 
-The drivers (pg8000 for PostgreSQL, PyMySQL for MySQL) are pure Python (PyMySQL also takes `cryptography` for MySQL 8 logins without TLS) and optional: `pip install "ontopoc[sources]"`. They are imported when a connection is
-opened, so a service without them runs and the source page says which package is missing.
+The drivers (pg8000 for PostgreSQL, PyMySQL for MySQL, python-tds for SQL Server) are pure Python (PyMySQL also takes `cryptography` for MySQL 8 logins without
+TLS) and optional: `pip install "ontopoc[sources]"`. They are imported when a connection is opened, so a service without them runs; kinds() says which are missing
+(looked for, not imported) and the source page offers those types as unavailable, with the package to install.
 
 Passwords: every message that leaves this module (and so reaches a page, a refresh log or a log line) has the password taken out of it first (scrub); the
 connection arguments are never put in a message or kept in an exception.
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
 import importlib
+import importlib.util
 import ipaddress
 import json
 import re
@@ -23,8 +25,9 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
-KINDS = {'postgresql': 'PostgreSQL', 'mysql': 'MySQL'}
-DEFAULT_PORTS = {'postgresql': 5432, 'mysql': 3306}
+KINDS = {'postgresql': 'PostgreSQL', 'mysql': 'MySQL', 'sqlserver': 'SQL Server'}
+DEFAULT_PORTS = {'postgresql': 5432, 'mysql': 3306, 'sqlserver': 1433}
+DRIVERS = {'postgresql': ('pg8000', 'pg8000'), 'mysql': ('pymysql', 'PyMySQL'), 'sqlserver': ('pytds', 'python-tds')}   # (the module imported, the package to install)
 TLS_MODES = ('required', 'none')
 CONNECT_SECONDS = 10
 LIST_SECONDS = 10   # the whole table list: the database stops it after this
@@ -133,11 +136,29 @@ def scrub(text: object, *secrets: str) -> str:
     return out
 
 
+def _missing(kind: str, package: str) -> str:
+    return tr(f"这台服务器还连不了 {KINDS[kind]}：少了连接它用的程序包 {package}。请运维人员在服务器上执行 pip install 'ontopoc[sources]'（或单独 pip install {package}），装好后重启服务", f"This server cannot reach {KINDS[kind]} yet: the driver package {package} is missing. Ask your operator to run pip install 'ontopoc[sources]' (or pip install {package} alone) on the server, then restart the service")
+
+
 def _driver(module: str, package: str, kind: str):
     try:
         return importlib.import_module(module)
     except ImportError:
-        raise SourceError(tr(f"这台服务器还连不了 {KINDS[kind]}：少了连接它用的程序包 {package}。请运维人员在服务器上执行 pip install 'ontopoc[sources]'（或单独 pip install {package}），装好后重启服务", f"This server cannot reach {KINDS[kind]} yet: the driver package {package} is missing. Ask your operator to run pip install 'ontopoc[sources]' (or pip install {package} alone) on the server, then restart the service")) from None
+        raise SourceError(_missing(kind, package)) from None
+
+
+def kinds() -> list[dict]:
+    """[{kind, label, port, available, note}] for every database type: whether this server has its driver (looked for, not imported: nothing of it runs) and, when
+    it does not, the sentence that says what an operator installs."""
+    out = []
+    for kind, label in KINDS.items():
+        module, package = DRIVERS[kind]
+        try:
+            here = importlib.util.find_spec(module) is not None
+        except (ImportError, ValueError):
+            here = False
+        out.append({'kind': kind, 'label': label, 'port': DEFAULT_PORTS[kind], 'available': here, 'note': None if here else _missing(kind, package)})
+    return out
 
 
 def describe(exc: BaseException, password: str) -> str:
@@ -145,6 +166,9 @@ def describe(exc: BaseException, password: str) -> str:
     driver's text, scrubbed."""
     if isinstance(exc, SourceError):
         return str(exc)
+    told = _tds_message(exc)
+    if told is not None:
+        return _tds_words(*told, password)
     cause = exc
     while (cause.__cause__ or cause.__context__) is not None:   # pg8000 chains the socket error to its own InterfaceError (cause), PyMySQL to its OperationalError (context)
         cause = cause.__cause__ or cause.__context__
@@ -179,9 +203,38 @@ def describe(exc: BaseException, password: str) -> str:
             return tr('查询超过时限，已被数据库停掉', 'The query ran past the time limit and the database stopped it')
         return tr(f'数据库说：{scrub(exc.args[1], password)}', f'The database said: {scrub(exc.args[1], password)}')
     text = scrub(cause, password)
+    if 'required by server' in text:   # pytds, encryption off and a SQL Server that insists on it
+        return _encryption_required()
+    if 'not supported by server' in text:   # pytds, encryption required and a SQL Server with none
+        return tr('数据库不支持 TLS：让 DBA 开启它，或把这个数据源的加密改成“不用”（密码和数据会明文过网络）', 'The database does not support TLS: ask your DBA to turn it on, or set this source\'s encryption to "Off" (the password and data would cross the network in clear text)')
     if 'cryptography' in text:
         return tr('这个账号用 caching_sha2_password 认证，PyMySQL 在不加密的连接上需要 cryptography 包才能登录：把加密设成“必须”，或 pip install cryptography，或让 DBA 给这个账号改用 mysql_native_password', 'This account uses caching_sha2_password authentication, and PyMySQL needs the cryptography package to sign in over an unencrypted connection: set encryption to "Required", or pip install cryptography, or ask your DBA to switch the account to mysql_native_password')
     return tr(f'{type(cause).__name__}：{text}', f'{type(cause).__name__}: {text}')
+
+
+def _encryption_required() -> str:
+    return tr('数据库要求加密：把这个数据源的加密改成“必须”', 'The database requires encryption: set this source\'s encryption to "Required"')
+
+
+def _tds_message(exc: BaseException) -> tuple[int, str] | None:
+    """(number, text) of the first SQL Server message in the chain: pytds's errors carry them as msg_no and text, and its retry wraps a failed login in a TimeoutError."""
+    seen = exc
+    while seen is not None:
+        number = getattr(seen, 'msg_no', None)
+        if isinstance(number, int) and not isinstance(number, bool) and number:
+            return number, str(getattr(seen, 'text', '') or '')
+        seen = seen.__cause__ or seen.__context__
+    return None
+
+
+def _tds_words(number: int, text: str, password: str) -> str:
+    if number in (18456, 18452):   # login failed; login from a domain the server does not trust
+        return tr('用户名或密码不对，或这个账号不让从这台机器登录', 'Wrong username or password, or this account may not sign in from this machine')
+    if number in (18470, 18486, 18487, 18488):   # disabled, locked out, password expired, password must change
+        return tr('这个账号被停用或锁定，或它的密码过期了：让 DBA 看一下', 'This account is disabled or locked, or its password has expired: ask your DBA')
+    if number == 4060:   # cannot open the database the login asked for: it is not there, or the account has no way in
+        return tr('没有这个数据库，或这个账号进不去它', 'No such database, or this account cannot open it')
+    return tr(f'数据库说：{scrub(text, password)}', f'The database said: {scrub(text, password)}')
 
 
 def text_of(value) -> str | None:
@@ -247,7 +300,7 @@ class Connection:
 
 
 class _Sql(Connection):
-    """Shared by the two drivers: the cursor work. A subclass says how to list, estimate, quote, stream and check privileges."""
+    """Shared by the drivers: the cursor work. A subclass says how to list, estimate, quote, stream and check privileges."""
 
     def __init__(self, raw, password: str):
         self.raw, self.password = raw, password
@@ -268,6 +321,9 @@ class _Sql(Connection):
 
     def _quoted(self, parts: tuple) -> str:
         raise NotImplementedError
+
+    def _select(self, quoted: str, limit: int) -> str:
+        return f'SELECT * FROM {quoted} LIMIT {limit}'
 
     def _batches(self, sql: str):
         """(column names, an iterator of lists of rows): the rows as they come, never the whole result at once. Closing the iterator ends the statement."""
@@ -293,7 +349,7 @@ class _Sql(Connection):
         found = next((t for t in self._listed() if t['name'] == table), None)   # only a name the database itself listed is ever put into SQL
         if found is None or not self._supported(found['parts']):
             raise SourceError(tr(f'数据源里没有“{table}”这张表，或这个账号读不了它，或它的名字里有点或引号，不支持读取', f'The source has no table "{table}", or this account cannot read it, or its name has a dot or a quote, which is not supported'))
-        columns, batches = self._batches(f'SELECT * FROM {self._quoted(found["parts"])} LIMIT {int(limit)}')
+        columns, batches = self._batches(self._select(self._quoted(found['parts']), int(limit)))
         rows, weight = [], 0
         try:
             for batch in batches:
@@ -469,13 +525,228 @@ class MySql(_Sql):
         return bool(write), tr('、', ', ').join(write)
 
 
-OPENERS = {'postgresql': Postgres.open, 'mysql': MySql.open}   # a test replaces an entry with a function that returns its own Connection
+# --- SQL Server ----------------------------------------------------------------------------------------------------------------------------------------
+# SQL Server has no read-only session a connection can ask for. What keeps it read-only here: every statement SqlServer sends is first checked to be one SELECT
+# that writes nothing (one_select); the login asks for read-only intent (ApplicationIntent=ReadOnly); autocommit is off, so whatever ran sits in a transaction that
+# is never committed and ends with the connection. The account should still be one with SELECT only: the source test says when it is not.
+
+_NOT_READ = re.compile(r"\b(INTO|INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|DENY|EXEC|EXECUTE|BULK|BACKUP|RESTORE|DBCC|KILL|SHUTDOWN|"
+                       r"RECONFIGURE|USE|SET|DECLARE|BEGIN|COMMIT|ROLLBACK|SAVE|WAITFOR|OPENROWSET|OPENQUERY|OPENDATASOURCE|OPENXML|NEXT)\b", re.IGNORECASE)
+_QUOTED = re.compile(r"\[(?:[^\]]|\]\])*\]|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")   # a [name], a 'text' or a "name", with their doubled closing marks
+
+
+def one_select(sql: str) -> str:
+    """The statement, unchanged, when it is one SELECT that writes nothing; SourceError otherwise, and it is not sent. Names in [brackets] or "quotes" and text in
+    'quotes' are read past; anywhere else a semicolon, a comment, an unclosed quote or a word that writes or runs something else (SELECT … INTO, EXEC, OPENROWSET,
+    WAITFOR, SET, NEXT VALUE FOR …) refuses it."""
+    bare = _QUOTED.sub(' x ', sql)
+    if not re.match(r'\s*SELECT\b', bare, re.IGNORECASE) or re.search(r";|--|/\*|\[|\]|'|\"", bare) or _NOT_READ.search(bare):
+        raise SourceError(tr('发给 SQL Server 的只能是一条只读的 SELECT：这条不是，没有发出去', 'Only one read-only SELECT may be sent to SQL Server; this statement is not one and was not sent'))
+    return sql
+
+
+class _NoDial:
+    """The socket module as pytds sees it: everything but dialling. connect() hands pytds the socket it dialled to the checked address; pytds dials by itself only
+    when the server answers the login with a route to another server (read-only routing, a redirect), and that address was never checked, so the password is not
+    sent there."""
+
+    def __getattr__(self, name):
+        return getattr(socket, name)
+
+    @staticmethod
+    def create_connection(*args, **kwargs):
+        raise SourceError(tr('数据库要把连接转到另一台服务器（只读路由或重定向）。OntoPoc 不跟着转：那个地址没有核对过。请直接连那台服务器的地址',
+                             'The database asked to move the connection to another server (read-only routing or a redirect). OntoPoc does not follow it, since that address was never checked. Connect to that server\'s address directly'))
+
+
+def _tds_tls_context(ca_pem: str | None = None) -> ssl.SSLContext:
+    """The context the other engines use (_tls_context: the certificate and the host name checked), held to TLS 1.2: TDS 7.4 carries the handshake inside its own
+    packets, and SQL Server speaks TLS 1.3 only over TDS 8."""
+    context = _tls_context(ca_pem)
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+class _TdsTls:
+    """The connection's socket once TLS is up: what pytds writes is encrypted on its way out, what arrives is decrypted on its way in (the standard library's
+    ssl, over memory buffers)."""
+
+    def __init__(self, transport, tls: ssl.SSLObject, incoming: ssl.MemoryBIO, outgoing: ssl.MemoryBIO):
+        self.transport, self.tls, self.incoming, self.outgoing = transport, tls, incoming, outgoing
+
+    def gettimeout(self):
+        return self.transport.gettimeout()
+
+    def settimeout(self, seconds) -> None:
+        self.transport.settimeout(seconds)
+
+    def sendall(self, data, flags: int = 0) -> None:
+        self.tls.write(bytes(data))
+        self.transport.sendall(self.outgoing.read())
+
+    def recv(self, size: int, flags: int = 0) -> bytes:
+        while True:
+            try:
+                data = self.tls.read(size)
+            except ssl.SSLWantReadError:
+                more = self.transport.recv(65536)
+                if not more:
+                    return b''
+                self.incoming.write(more)
+                continue
+            except ssl.SSLZeroReturnError:
+                return b''
+            if self.outgoing.pending:   # what reading made TLS want to say back
+                self.transport.sendall(self.outgoing.read())
+            return data
+
+    def recv_into(self, buffer, size: int = 0, flags: int = 0) -> int:
+        data = self.recv(size or len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+    def close(self) -> None:
+        self.transport.close()
+
+    def shutdown(self, how: int = 0) -> None:
+        pass
+
+
+_PRELOGIN = 18   # the TDS packet type the TLS handshake travels in
+
+
+def _tds_channel(session) -> None:
+    """pytds's TLS step (pytds.tls.establish_channel), done with the standard library instead of pyOpenSSL: the handshake goes back and forth inside PRELOGIN
+    packets, then the connection's socket is swapped for one that encrypts. The context is the one SqlServer.open made (_tds_tls_context), handed to pytds as its CA.
+    A source set to no encryption has no context: a server that wants the login encrypted all the same is told to turn it on."""
+    login = session.conn._login
+    context = login.tls_ctx
+    if not isinstance(context, ssl.SSLContext):
+        raise SourceError(_encryption_required())
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = context.wrap_bio(incoming, outgoing, server_hostname=login.server_name)
+    writer, reader = session._writer, session._reader
+
+    def send(data: bytes) -> None:
+        writer.begin_packet(_PRELOGIN)
+        writer.write(data)
+        writer.flush()
+    while True:
+        try:
+            tls.do_handshake()
+            break
+        except ssl.SSLWantReadError:
+            pending = outgoing.read()
+            if pending:
+                send(pending)
+            answer = reader.begin_response()
+            if answer.type != _PRELOGIN:
+                raise SourceError(tr(f'TLS 握手时数据库回的包不对（类型 {answer.type}）', f'The database answered the TLS handshake with the wrong packet (type {answer.type})'))
+            while not reader.stream_finished():
+                incoming.write(reader.recv(4096))
+    if outgoing.pending:   # TLS 1.2 ends on the server's message; anything left goes out the same way
+        send(outgoing.read())
+    wrapped = _TdsTls(session.conn.sock, tls, incoming, outgoing)
+    session.conn.sock = wrapped
+    writer._transport = wrapped
+    reader._transport = wrapped
+
+
+def _tds_driver():
+    """pytds, held to this module's rules (once per process; nothing else here uses it): it dials nothing by itself (_NoDial), and its TLS step is _tds_channel,
+    so it needs no pyOpenSSL and takes the context SqlServer.open passes as its CA."""
+    driver = _driver('pytds', 'python-tds', 'sqlserver')
+    if not getattr(driver, '_ontopoc_guarded', False):
+        driver.socket = _NoDial()
+        driver.tls.OPENSSL_AVAILABLE = True
+        driver.tls.create_context = lambda context: context
+        driver.tls.establish_channel = _tds_channel
+        driver._ontopoc_guarded = True
+    return driver
+
+
+class SqlServer(_Sql):
+    @classmethod
+    def open(cls, host: str, address: str, port: int, database: str, user: str, password: str, tls: str, ca_pem: str | None = None) -> 'SqlServer':
+        driver = _tds_driver()
+        context = _tds_tls_context(ca_pem) if tls == 'required' else None
+        sock = _dial(address, port)   # the checked address is dialled; the name is only what the certificate is checked against
+        try:
+            raw = driver.connect(dsn=host, port=port, database=database, user=user, password=password, sock=sock, cafile=context, login_timeout=CONNECT_SECONDS,
+                                 timeout=STATEMENT_SECONDS, autocommit=False, readonly=True, appname='ontopoc', disable_connect_retry=True)
+        except BaseException:
+            sock.close()
+            raise
+        conn = cls(raw, password)
+        conn._within(STATEMENT_SECONDS)
+        return conn
+
+    def _query(self, sql: str) -> tuple[list[str], list[tuple]]:
+        return super()._query(one_select(sql))
+
+    def _within(self, seconds: int) -> None:
+        """SQL Server has no time limit a session can set on itself: the limit is the driver's. When it runs out pytds stops waiting and sends the server a
+        cancel (attention) for the statement."""
+        tds = getattr(self.raw, '_tds_socket', None)
+        if tds is not None:
+            tds.query_timeout = seconds
+            tds.sock.settimeout(seconds)
+
+    def _listed(self) -> list[dict]:
+        rows = self._query(
+            "SELECT s.name, o.name, CASE WHEN o.type = 'V' THEN 'VIEW' ELSE 'TABLE' END, "
+            "(SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)) "
+            "FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 ORDER BY 1, 2")[1]
+        return [{'name': f'{schema}.{name}', 'parts': (str(schema), str(name)), 'kind': 'VIEW' if kind == 'VIEW' else 'TABLE',
+                 'rows': None if kind == 'VIEW' or estimate is None else int(estimate)} for schema, name, kind, estimate in rows]
+
+    def _supported(self, parts: tuple) -> bool:
+        return super()._supported(parts) and not any('[' in p or ']' in p for p in parts)
+
+    def _quoted(self, parts: tuple) -> str:
+        return '.'.join('[' + p.replace(']', ']]') + ']' for p in parts)
+
+    def _select(self, quoted: str, limit: int) -> str:
+        return f'SELECT TOP ({limit}) * FROM {quoted}'
+
+    def _batches(self, sql: str):
+        sql = one_select(sql)
+        cursor = self.raw.cursor()
+        cursor.execute(sql)
+        columns = [d[0] for d in cursor.description]
+
+        def batches():
+            try:
+                while True:
+                    batch = list(cursor.fetchmany(FETCH_ROWS))
+                    if not batch:
+                        return
+                    yield batch
+            finally:
+                self.raw.close()   # rows still unread are not drained: closing ends the statement, and the transaction with it, never committed
+        return columns, batches()
+
+    def writes(self) -> tuple[bool, str]:
+        found = self._query(
+            "SELECT IS_SRVROLEMEMBER('sysadmin'), "
+            "CASE WHEN EXISTS (SELECT 1 FROM sys.tables t WHERE HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(t.schema_id)) + '.' + QUOTENAME(t.name), 'OBJECT', 'INSERT') = 1 "
+            "OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(t.schema_id)) + '.' + QUOTENAME(t.name), 'OBJECT', 'UPDATE') = 1 "
+            "OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(t.schema_id)) + '.' + QUOTENAME(t.name), 'OBJECT', 'DELETE') = 1) THEN 1 ELSE 0 END, "
+            "CASE WHEN EXISTS (SELECT 1 FROM fn_my_permissions(NULL, 'DATABASE') WHERE permission_name IN ('CONTROL', 'ALTER', 'CREATE TABLE', 'ALTER ANY SCHEMA', 'TAKE OWNERSHIP')) "
+            "THEN 1 ELSE 0 END")[1][0]
+        sysadmin, on_tables, on_structure = (bool(v) for v in found)
+        reasons = [r for r, on in ((tr('是超级用户（sysadmin）', 'it is a superuser (sysadmin)'), sysadmin), (tr('能改某些表的数据', 'it can change data in some tables'), on_tables),
+                                   (tr('能建表或改表结构', 'it can create tables or change their structure'), on_structure)) if on]
+        return bool(reasons), tr('、', ', ').join(reasons)
+
+
+OPENERS = {'postgresql': Postgres.open, 'mysql': MySql.open, 'sqlserver': SqlServer.open}   # a test replaces an entry with a function that returns its own Connection
 
 
 def connect(kind: str, host: str, port: int, database: str, user: str, password: str, tls: str = 'required', ca_pem: str | None = None) -> Connection:
     """An open, read-only connection; SourceError (a safe sentence, and a public one) for anything that stops it."""
     if kind not in OPENERS:
-        raise SourceError(tr(f'不认识的数据库类型“{kind}”，只有 PostgreSQL 和 MySQL', f'Unknown database type "{kind}"; only PostgreSQL and MySQL are supported'))
+        raise SourceError(tr(f'不认识的数据库类型“{kind}”，只有 PostgreSQL、MySQL 和 SQL Server', f'Unknown database type "{kind}"; only PostgreSQL, MySQL and SQL Server are supported'))
     if tls not in TLS_MODES:
         raise SourceError(tr('加密只能选“必须”或“不用”', 'Encryption can only be "Required" or "Off"'))
     address = resolve(host, port)

@@ -85,7 +85,7 @@ git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/onto
 请在本机安装并运行 OntoPoc（https://github.com/Longado/ontopoc）：
 1. 阅读仓库的 README.zh.md，按"快速开始"操作。
 2. 检查 python3 --version ≥ 3.11、node --version ≥ 22；不满足时告诉我安装方法，并暂停后续步骤。
-3. 克隆仓库，在仓库根目录执行 python3 -m pip install -e '.[sources]'（[sources] 另装连 PostgreSQL / MySQL 的驱动；系统 Python 不允许直接安装时，先建虚拟环境），在 landing-page 目录执行 npm ci。
+3. 克隆仓库，在仓库根目录执行 python3 -m pip install -e '.[sources]'（[sources] 另装连 PostgreSQL / MySQL / SQL Server 的驱动；系统 Python 不允许直接安装时，先建虚拟环境），在 landing-page 目录执行 npm ci。
 4. 向我索取模型 key（DeepSeek 或 OpenRouter），仅写入当前终端的环境变量 DEEPSEEK_API_KEY 或 OPENROUTER_API_KEY，不要写入任何文件。
 5. 在仓库根目录先建管理员：PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin（账号和密码由我自己输入）。
 6. 再启动服务：PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178
@@ -138,7 +138,7 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 ## 它做什么
 
 - 账号，三种角色：管理员、建设者、查看者。
-- 数据来自 CSV、Excel，或只读连接的 PostgreSQL 和 MySQL。表是复制进来的，每次拉取最多 50 万行、约 200 MB。每次上传都是一个新版本。
+- 数据来自 CSV、Excel，或只读连接的 PostgreSQL、MySQL 和 SQL Server。表是复制进来的，每次拉取最多 50 万行、约 200 MB。每次上传都是一个新版本。
 - 定义：对象类型和主键、代码含义、关系、视图、派生属性、值规则。
 - 值规则可以引用已确认文档里的一段原话；有一项检查会列出没有任何值能同时满足的成对规则。
 - 动作：一个人提出改某一个对象，另一个人批准，改动写成数据的一个新版本。
