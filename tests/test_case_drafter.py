@@ -383,6 +383,14 @@ class BudgetTests(Case):
         clean = self.begin({'R1.1': [R11_POSITIVE]})
         self.assertEqual(self.draft(['R1.1'])['set']['cut'], [])
 
+    def test_a_reply_that_parses_but_stopped_at_the_length_limit_is_named_as_cut(self):
+        """Measured (breadth-final): 3 of 6 live calls stopped with finish_reason length yet came back as JSON that parses, and `cut` stayed empty. The
+        stop reason decides, not whether the text parses."""
+        self.begin({'R1.1': [R11_POSITIVE]}, cut={1: 10 ** 9})   # the whole reply, finish_reason length
+        made = self.draft(['R1.1'], headers=EN)['set']
+        self.assertEqual([c['purpose'] for c in made['cases']], [R11_POSITIVE['purpose']])
+        self.assertEqual(made['cut'], [{'pass': 'clauses', 'clauses': ['R1.1']}])
+
     def test_a_call_that_only_thought_lists_all_its_clauses_as_not_returned(self):
         module = drafter()
         self.begin({'R1.1': [R11_POSITIVE]}, cut={2: 0})
