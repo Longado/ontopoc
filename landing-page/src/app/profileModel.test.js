@@ -37,6 +37,7 @@ test("the assistant offers confirmed profiles only, sends the one picked, and a 
   assert.deepEqual(askPayload("how many?", { profile: "a", steps: true, conversation: "c1" }), { question: "how many?", profile: "a", writes: "steps", conversation: "c1" });
   assert.deepEqual(askPayload("how many?"), { question: "how many?" });
   assert.deepEqual(testPayload("how many?", { id: "b" }), { question: "how many?", profile: "b", test: true });
+  assert.deepEqual(testPayload("and of those?", { id: "b" }, "t1"), { question: "and of those?", profile: "b", test: true, conversation: "t1" });   // the test chat carries its conversation (W5)
 });
 
 test("an answer through a profile names it and its version in the trace, and says when it was a test", () => {
