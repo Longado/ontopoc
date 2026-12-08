@@ -7,6 +7,8 @@ import { useDemoAsk } from "./useDemoAsk.js";
 import { canBuild, isAdmin, isGuest } from "./authModel.js";
 import { demoQuestions, exampleQuestions, gateStatus, greeting, kpiCards, needsSetup, quickActions, setupSteps, startCards, tallyView, todoItems, updatedText } from "./homeModel.js";
 import { formatDate, formatDateTime, t } from "./i18n/index.js";
+import { outsideMark } from "./outsideModel.js";
+import { statusText } from "./qaModel.js";
 import { hrefFor } from "./routeModel.js";
 import { useLoad } from "./useLoad.js";
 import "./boards-home.css";
@@ -26,7 +28,7 @@ async function loadHome(user) {
   return { datasets, types, relations, ask, notices, queue: queue ?? 0, pipelines, users, sources, boards };
 }
 
-const qaStatus = (status) => t(status === "answered" ? "home.qa.answered" : status === "no_data" ? "home.qa.noData" : "home.qa.unanswered");
+const qaStatus = (status) => (status === "from_outside" ? statusText(status) : t(status === "answered" ? "home.qa.answered" : status === "no_data" ? "home.qa.noData" : "home.qa.unanswered"));   // from_outside: not confirmed (qaModel)
 
 function Checklist({ steps }) {
   const done = steps.filter((s) => s.state === "done").length;
@@ -157,7 +159,7 @@ function Recent({ history, examples }) {
         <ul className="rows">
           {history.slice(0, 6).map((h) => (
             <li key={h.id}>
-              <a href={hrefFor({ page: "qa", id: h.id })}><span className={`row-dot qa-${h.status}`} aria-hidden="true" /><span className="row-main">{h.question}</span><span className="muted small">{formatDateTime(h.asked_at)} · {qaStatus(h.status)}</span></a>
+              <a href={hrefFor({ page: "qa", id: h.id })}><span className={`row-dot qa-${h.status}`} aria-hidden="true" /><span className="row-main">{outsideMark(h) && <span className="outside-mark">{outsideMark(h)}</span>}{h.question}</span><span className="muted small">{formatDateTime(h.asked_at)} · {qaStatus(h.status)}</span></a>
             </li>
           ))}
         </ul>

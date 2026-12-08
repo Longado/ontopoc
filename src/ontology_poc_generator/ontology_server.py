@@ -63,7 +63,7 @@ from ontology_poc_generator.ontology_library import import_definition, library_c
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator import agent_profiles, agent_requests, ask_steps, profile_links
+from ontology_poc_generator import agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -114,6 +114,8 @@ USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query 
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, propose, edit, confirm
 AGENT_REQUESTS = '/api/workspace/agent-requests'   # agents' action requests and the log of every call (agent_requests)
+MCP_SERVERS = '/api/workspace/mcp-servers'   # outside MCP servers (outside_mcp): list and read; register, change, delete, test (an admin at the page)
+OUTSIDE_CALLS = '/api/workspace/outside-calls'   # the log of outside tool calls (outside_mcp)
 PROFILE_LINKS = '/api/workspace/profile-links'   # agent links (profile_links): list, publish or extend, revoke
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
@@ -1941,6 +1943,49 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def outside_route(self, method: str):
+            """GET /api/workspace/mcp-servers (the outside MCP servers and their tools; the connection details to an admin only), /mcp-servers/<name> (one),
+            /outside-calls (the log of outside tool calls the reader may read); POST /api/workspace/mcp-servers (register), /update, /delete and /test (see
+            outside_mcp.py). A test reaches the outside server without holding runs_lock; the other writes are small transactions of their own."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(MCP_SERVERS):].split('/') if p] if url.path.startswith(MCP_SERVERS) else []
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == MCP_SERVERS:
+                        body = outside_mcp.listing(conn, self.user)
+                    elif method == 'GET' and len(parts) == 1:
+                        body = outside_mcp.one(conn, self.user, parts[0])
+                        if body is None:
+                            self.reply(404, {'error': outside_mcp.reason('no_server')})
+                            return
+                    elif method == 'GET' and url.path == OUTSIDE_CALLS:
+                        from ontology_poc_generator.auth_http import limited_anywhere
+                        body = outside_mcp.calls_listing(conn, self.user, limited_anywhere(conn, self.user))
+                    elif method == 'POST' and url.path == MCP_SERVERS:
+                        body = outside_mcp.create(conn, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == MCP_SERVERS + '/update':
+                        body = outside_mcp.update(conn, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == MCP_SERVERS + '/delete':
+                        body = outside_mcp.delete(conn, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == MCP_SERVERS + '/test':
+                        body = outside_mcp.test(conn, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except outside_mcp.McpRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def change_walk_route(self, method: str):
             """GET /api/workspace/change-walk?document=<id> (the document's latest change and what it reaches, as this person may see it), GET
             /api/workspace/change-walk/history?document=<id> (the recorded changes of its clauses); POST /api/workspace/change-walk {filename, content_base64}
@@ -2365,6 +2410,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == PROFILE_LINKS:
                 self.profile_links_route('GET')
                 return
+            if urlsplit(self.path).path in (MCP_SERVERS, OUTSIDE_CALLS) or self.path.startswith(MCP_SERVERS + '/'):
+                self.outside_route('GET')
+                return
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')
                 return
@@ -2650,6 +2698,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
                 self.profile_links_route('POST')
+                return
+            if self.path in (MCP_SERVERS, MCP_SERVERS + '/update', MCP_SERVERS + '/delete', MCP_SERVERS + '/test'):
+                self.outside_route('POST')
                 return
             if self.path == CHANGE_WALK:
                 self.change_walk_route('POST')

@@ -2496,3 +2496,13 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .pl-step-row:hover .pl-step-move, .pl-step-row:focus-within .pl-step-move { display: inline-flex; }
 .pl-step-move .icon-btn { width: 22px; height: 22px; padding: 0; background: var(--pl-surface); border: 1px solid var(--pl-border); border-radius: 4px; }
 .pl-step-move .icon-btn:first-child svg { transform: rotate(180deg); }
+
+/* outside text (outside_mcp.py): an outside MCP server's words, always under their label and set apart from the team's own answer */
+.outside-text { margin: 4px 0; padding: 6px 10px; border-left: 3px solid var(--orange-line); background: var(--orange-soft); border-radius: 0 6px 6px 0; }
+.outside-tag { display: inline-block; font-size: 11px; font-weight: 600; color: var(--orange-ink); }
+.outside-words { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.outside-block { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--grey-line); display: grid; gap: 6px; }
+.outside-block ol, .outside-tools ul, .outside-picks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.outside-tools { margin-top: 12px; }
+.outside-mark { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 999px; background: var(--orange-soft); color: var(--orange-ink); font-size: 11px; line-height: 16px; }
+.outside-readonly { border: 0; margin: 0; padding: 0; display: grid; gap: 4px; }

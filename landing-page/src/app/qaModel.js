@@ -4,6 +4,7 @@ import { t } from "./i18n/index.js";
 import { graphNote } from "./objectGraphModel.js";
 import { overlapNote } from "./relationModel.js";
 import { STATE_LABEL } from "./typeModel.js";
+import { outsideMark } from "./outsideModel.js";
 
 const count = (n) => Number(n).toLocaleString("en-US");
 const SHOWN_GROUPS = 20;
@@ -92,7 +93,7 @@ export const reasonSource = (record, where = "below") => (record?.reason_from_mo
 export const stepSource = (step) => (step?.from_model === true ? t("ask.refusal.stepFromModel") : step?.quotes_model === true ? t("ask.refusal.stepQuotesModel") : null);
 
 /** The answer, or the refusal, in one word for the history list. */
-export const statusText = (status) => t(status === "answered" ? "ask.status.answered" : status === "no_data" ? "ask.status.noData" : status === "from_documents" ? "ask.status.fromDocuments" : status === "draft" ? "ask.status.draft" : "ask.status.refused");
+export const statusText = (status) => t(status === "answered" ? "ask.status.answered" : status === "no_data" ? "ask.status.noData" : status === "from_documents" ? "ask.status.fromDocuments" : status === "from_outside" ? "ask.status.fromOutside" : status === "draft" ? "ask.status.draft" : "ask.status.refused");   // from_outside: rests only on outside text, never confirmed
 export const isAnswer = (record) => record.status === "answered" || record.status === "no_data";
 
 /** What an answer read: "orders v1". */
@@ -236,5 +237,5 @@ export function criteriaLine(record, asOf) {
  * before this was noted): never the time the question was asked. */
 export const dataAsOf = (record, when) => (record.data_as_of ?? []).map((d) => t("ask.criteria.version", { name: d.dataset, version: d.version, when: d.imported_at ? when(d.imported_at) : "" })).join(t("ask.criteria.and"));
 
-/** A row of the history list: the question and one grey line (when, and how it went). */
-export const historyView = (h, whenText) => ({ id: h.id, question: h.question, meta: `${whenText} ${statusText(h.status)}`.trim() });
+/** A row of the history list: the question and one grey line (when, and how it went); `outside`, the mark of an answer that read outside text, only then. */
+export const historyView = (h, whenText) => ({ id: h.id, question: h.question, meta: `${whenText} ${statusText(h.status)}`.trim(), ...(h.outside_text === true ? { outside: outsideMark(h) } : {}) });

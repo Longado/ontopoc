@@ -16,6 +16,7 @@ import { ConfirmGroupPage } from "./ConfirmGroupPage.jsx";
 import { ConfirmPage } from "./ConfirmPage.jsx";
 import { NeededPage } from "./NeededPage.jsx";
 import { ProfilesPage } from "./ProfilesPage.jsx";
+import { McpServersPage } from "./McpServersPage.jsx";
 import { AgentLinkPage } from "./AgentLinkPage.jsx";
 import { CaseCheckPage } from "./CaseCheckPage.jsx";
 import { QuestionsPage } from "./QuestionsPage.jsx";
@@ -284,6 +285,7 @@ const VIEWS = {
   confirmgroup: (route) => <ConfirmGroupPage key={`${route.dataset}@${route.version}`} route={route} />,
   agents: () => <AgentsPage />,
   profiles: () => <ProfilesPage />,
+  mcpservers: () => <McpServersPage />,
   agentlink: (route) => <AgentLinkPage key={route.token} token={route.token} />,
   boards: () => <BoardsPage />,
   board: (route) => <BoardPage key={route.id} route={route} />,

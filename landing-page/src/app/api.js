@@ -268,6 +268,14 @@ export const testSource = (name) => send("/api/workspace/sources/test", { name }
 /** Reads a table as a dataset: {source, table, name?, mode?, key_columns?}. Returns the run: {status, rows, version, error, detail}. */
 export const pullTable = (fields) => send("/api/workspace/sources/pull", fields).then((b) => b.run);
 export const refreshDataset = (dataset) => send("/api/workspace/sources/refresh", { dataset }).then((b) => b.run);
+// outside MCP servers (outside_mcp.py): a builder reads them (no connection details), an admin at the page changes them. The secret goes out in
+// createMcpServer / updateMcpServer and never comes back: the service answers has_secret.
+export const getMcpServers = () => request("/api/workspace/mcp-servers");   // {servers, limits, allow_env, calls_per_question}
+export const createMcpServer = (fields) => send("/api/workspace/mcp-servers", fields);   // outsideModel.serverBody
+export const updateMcpServer = (fields) => send("/api/workspace/mcp-servers/update", fields);
+export const deleteMcpServer = (name) => send("/api/workspace/mcp-servers/delete", { name });
+/** Connects, initializes and lists the tools: the server with status ok, or failed with a reason code. */
+export const testMcpServer = (name) => send("/api/workspace/mcp-servers/test", { name });
 // watches: a number on a type checked after each new data version, and the people told when it crosses a line. A watch never changes data.
 export const getWatches = () => request("/api/workspace/watches");
 export const getWatch = (id) => request(`/api/workspace/watches/${encodeURIComponent(id)}`);

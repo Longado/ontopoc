@@ -16,7 +16,11 @@ A profile has no field for the ask budget or the call caps (a payload that names
 Confirming follows the rule every definition of the team workspace follows (workspace_store.TRACKED): put forward by one builder at the page (a token cannot,
 access.SIGNED_IN_POSTS), confirmed by someone who did not write or change it since it was last confirmed (access.PERSON_ONLY_POSTS), and any edit puts it
 forward again. Until it is confirmed it is used only in its own test chat (test: true), by its proposer, whoever changed it, and those who may confirm it;
-never by a token. The instructions are a person's words (model_text.TYPED), and what a profile shows is a person's words or code's."""
+never by a token. The instructions are a person's words (model_text.TYPED), and what a profile shows is a person's words or code's.
+
+A profile may also name outside MCP tools it may call (outside_mcp, A3: `tools`, refs '<server>:<tool>' of tools an admin registered, with the hash of what
+each said when it was written), only with the skill ask_steps. Naming or changing them is an edit like any other, confirmed by another person; what a tool
+says is outside text, shown labelled, and a profile without tools is exactly what it was."""
 from __future__ import annotations
 
 import re
@@ -41,7 +45,7 @@ SKILLS = ('ask_steps', 'documents')   # ask in steps (ask_steps, writes "steps")
 LANGUAGES = ('', 'zh', 'en')   # '': the asker's
 BREVITY = ('normal', 'short')
 SCOPE_KEYS = ('types', 'relations', 'views', 'measures')
-FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills')
+FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools')
 BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
 BLOCK_END = '-----END TEAM INSTRUCTIONS-----'
 
@@ -188,8 +192,11 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     english = given.get('english_name')
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         _refuse('english_name 写 1 到 40 个字母、数字或 _，以字母开头', 'english_name is 1 to 40 letters, digits or _, starting with a letter')
+    from ontology_poc_generator import outside_mcp   # it reads this module
+    skills = _skills(given.get('skills'))
+    tools = outside_mcp.profile_tools(conn, given.get('tools'), skills, (old or {}).get('tools'))
     return {'english_name': english, 'name': _line(given.get('name'), '名称', 'The name', MAX_NAME, True), 'instructions': _instructions(given.get('instructions', '')),
-            'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': _skills(given.get('skills'))}
+            'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {})}
 
 
 def _write(conn, row: dict | None, content: dict, who: str | None) -> None:
@@ -272,6 +279,9 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         _refuse('已经确认过了', 'Already confirmed', 409)
     content = _content(row)
     missing = _not_usable(conn, user, content)
+    if not missing and content.get('tools'):   # an outside tool that cannot be offered now (its server not tested ok, or what it says changed since)
+        from ontology_poc_generator import outside_mcp
+        missing = outside_mcp.unavailable(conn, content)
     if missing:
         _refuse(f'它的范围里有现在不能用的定义（没有确认，或你看不到）：{"、".join(missing)}', f'Its scope holds definitions that cannot be used now (not confirmed, or kept from you): {", ".join(missing)}', 409)
     try:
@@ -331,6 +341,9 @@ def view(conn, user: dict | None, row: dict) -> dict:
            'style': content['style'], 'skills': content['skills'], 'state': row['state'], 'version': row['version'], 'proposed_by': row['proposed_by'],
            'confirmed_by': row['confirmed_by'] if row['state'] == 'confirmed' else None, 'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None,
            'prompt_version': PROMPT_VERSION}
+    if content.get('tools'):   # the outside tools it may call: what each says is outside text, labelled
+        from ontology_poc_generator import outside_mcp
+        out['tools'] = outside_mcp.tools_view(conn, content)
     if _builder(user) and row['state'] != 'confirmed':
         can, others = _confirmers(conn, row, user)
         missing = _not_usable(conn, user, content)
@@ -341,7 +354,9 @@ def view(conn, user: dict | None, row: dict) -> dict:
 def choices(conn, user: dict | None) -> dict:
     """What a builder may put in a profile's scope: the confirmed types, relations, views and measures of their own scope (workspace_questions.scope)."""
     sc = scope(conn, user)
-    return {'types': [{'id': k, 'name': v['content']['name']} for k, v in sc['types'].items()],
+    from ontology_poc_generator import outside_mcp
+    tools = outside_mcp.choices(conn)   # the outside tools of tested servers: none registered, and the choices are what they were
+    return {**({'tools': tools} if tools else {}), 'types': [{'id': k, 'name': v['content']['name']} for k, v in sc['types'].items()],
             'relations': [{'id': k, 'name': v['content']['name'], 'from': v['content']['from'], 'to': v['content']['to']} for k, v in sc['relations'].items()],
             'views': [{'id': k, 'name': k, 'type': v['content']['type']} for k, v in sc['views'].items()],
             'measures': [{'id': f'{v["content"]["type"]}:{v["content"]["english_name"]}', 'name': v['content']['name'], 'type': v['content']['type'],

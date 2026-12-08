@@ -461,7 +461,17 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
 def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
     and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
-    the version STEPS_PROMPT_VERSION+agent_profile.v1; nothing else here reads it. None: the prompt is exactly what it was."""
+    the version STEPS_PROMPT_VERSION+agent_profile.v1; nothing else here reads it. None: the prompt is exactly what it was.
+    A profile that names outside MCP tools (outside_mcp, A3): the tools it may call now are listed after its block (+outside_tools.v1), the first reply may ask
+    for calls, code makes them and the next call writes the plan with what they returned in an outside-text block; at most three model calls in all. The answer
+    then carries `outside` (outside_mcp.attach)."""
+    from ontology_poc_generator import outside_mcp   # it reads agent_profiles, which reads workspace_questions
+    box = {}
+    result = _answer(conn, gateway, user, question, sc, conversation, profile, box)
+    return outside_mcp.attach(result, box.get('outside'))
+
+
+def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict) -> dict:
     parts = wq._inputs(conn, sc, question)
     catalog, definitions = wq._catalog_for_model(conn, sc, parts)
     turns = earlier(conn, user, conversation)
@@ -471,17 +481,29 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     if profile is not None:   # the team's instructions, below every rule
         from ontology_poc_generator.agent_profiles import PROMPT_VERSION
         system, version = system + profile['block'], f'{STEPS_PROMPT_VERSION}+{PROMPT_VERSION}'
+    from ontology_poc_generator import outside_mcp
+    tooled = profile is not None and bool(profile['content'].get('tools'))
+    tools, scoped_out = outside_mcp.offered(conn, user, profile) if tooled else ([], set())
+    if tools:   # the outside tools it may call now, after everything else the prompt has
+        system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}
     said = {'writes': 'steps', **({'conversation': conversation} if conversation else {})}
     calls, reply, plan, problem, model = 0, None, [], None, None
+    most, outside = 2, None
     try:
-        while calls < 2:   # the plan, and one repair when it cannot be read: within the three calls a user action may make (docs/AGENTS.md)
+        while calls < most:   # the plan, and one repair when it cannot be read; with outside calls first, one more: within the three a user action may make (docs/AGENTS.md)
             calls += 1
-            judgement = ask_model(gateway, 'question_writer', version, system,
-                                  request if calls == 1 else {**request, 'problem': problem, **({'previous_reply': reply} if reply is not None else {})})
+            asking = {**request, **({'outside': outside['block']} if outside else {})}
+            if problem is not None:
+                asking = {**asking, 'problem': problem, **({'previous_reply': reply} if reply is not None else {})}
+            judgement = ask_model(gateway, 'question_writer', version, system, asking)
             if judgement.failure == 'request':
                 raise wq.QaRefused(model_failure_text(judgement.message), 502)
             model, reply = judgement.model, judgement.reply
+            if calls == 1 and tooled and judgement.failure is None and isinstance(reply, dict) and reply.get('tools'):   # calls first: code makes them, the next reply plans
+                outside = box['outside'] = outside_mcp.run(conn, user, profile, sc, tools, scoped_out, reply['tools'])
+                most, problem, reply = 3, None, None
+                continue
             plan, problem = _plan(conn, user, sc, reply, known) if judgement.failure is None else ([], tr('回答不是 JSON', 'The reply is not JSON'))
             if problem is None:
                 break
@@ -492,6 +514,10 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
                 'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': result['reason'], 'failed': True}]}
     reasoning = str(reply.get('reasoning') or '') if isinstance(reply, dict) else ''
     said = {**said, 'reasoning': reasoning, 'model': model}
+    if outside is not None and problem is None and not plan and isinstance(reply, dict) and reply.get('outside_only') is True \
+            and any(c.get('text') for c in outside['calls']):   # the outside text alone answers it: shown as outside text, not confirmed, no number
+        return {**outside_mcp.from_outside(said), 'definitions': [], 'types': [], 'datasets': {}, 'trace': [], 'numbers': [],
+                'steps': [{'name': tr('理解问题', 'Understand the question'), 'text': reasoning or tr('模型没有写理解', 'The model gave no reading of the question')}]}
     if problem is not None or not plan:
         missing = reply.get('missing') if isinstance(reply, dict) else None
         if problem is None and missing in ('ontology', 'query_language'):   # the model said why it wrote no plan: its own words, labelled

@@ -36,6 +36,7 @@ export default {
   "status.noData": "没有数据",
   "status.refused": "没回答",
   "status.fromDocuments": "来自文档",
+  "status.fromOutside": "来自外部文字，未确认",
   "documents.source": "{name}，{where}",
   "status.draft": "已草拟",
   "read": "{name} 第 {version} 版",

@@ -114,10 +114,11 @@ def _entry(item: str) -> tuple[str, int | None] | None:
     return item.rstrip('.'), None
 
 
-def allow_list() -> tuple[dict, list]:
-    """({host name or address: the ports named, None for 80 and 443}, [(network, port or None)]), from ONTOPOC_REST_HOSTS now."""
+def allow_list(env: str = ALLOW_ENV) -> tuple[dict, list]:
+    """({host name or address: the ports named, None for 80 and 443}, [(network, port or None)]), from ONTOPOC_REST_HOSTS now (or another list of the same
+    form: outside_mcp reads ONTOPOC_MCP_HOSTS through this guard)."""
     names, networks = {}, []
-    for item in os.environ.get(ALLOW_ENV, '').replace(';', ',').split(','):
+    for item in os.environ.get(env, '').replace(';', ',').split(','):
         entry = _entry(item.strip().lower())
         if not entry or not entry[0]:
             continue
@@ -168,10 +169,11 @@ def _split(url: str) -> tuple[str, str, int, str]:
     return parts.scheme, host, port or (443 if parts.scheme == 'https' else 80), target
 
 
-def _checked(host: str, port: int, page: int | None, *, redirect: bool = False, show_host: bool = True, allow_unresolved: bool = False) -> str | None:
+def _checked(host: str, port: int, page: int | None, *, redirect: bool = False, show_host: bool = True, allow_unresolved: bool = False,
+             env: str = ALLOW_ENV) -> str | None:
     """The address to dial for this host: on the list, resolved, every answer checked. None only when allow_unresolved and the name does not resolve yet.
-    show_host: the host is named in the message only when an admin typed it (a redirect's or a next link's host is the server's text)."""
-    names, networks = allow_list()
+    show_host: the host is named in the message only when an admin typed it (a redirect's or a next link's host is the server's text). env: the allow list."""
+    names, networks = allow_list(env)
     if not _host_listed(host, port, names, networks):
         raise RestError('redirect_off_list' if redirect else 'not_listed', page, host=host if show_host and not redirect else None)
     try:
@@ -330,6 +332,25 @@ class _Https(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
 
 
+def watch(conn, limit: float) -> tuple[threading.Timer, threading.Event]:
+    """A watchdog on one connection: when `limit` seconds are up it sets the event and shuts the socket, so a server that drips its headers or its body a
+    byte at a time is cut off at the limit, not when it stops. The caller cancels the timer when the exchange is over."""
+    fired = threading.Event()
+
+    def cut():
+        fired.set()
+        sock = conn.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+    timer = threading.Timer(limit, cut)
+    timer.daemon = True
+    timer.start()
+    return timer, fired
+
+
 def _walk(body, steps: list[str]):
     for step in steps:
         if isinstance(body, dict) and step in body:
@@ -414,19 +435,7 @@ class RestSource(Connection):
             budget = min(self.limit('max_bytes'), budget_total)
             over = (lambda: _SizeCap()) if budget_total < self.limit('max_bytes') else (lambda: RestError('too_large', page))
             conn = (_Https if scheme == 'https' else _Http)(host, port, address, limit)
-            fired = threading.Event()
-
-            def cut(conn=conn, fired=fired):
-                fired.set()
-                sock = conn.sock
-                if sock is not None:
-                    try:
-                        sock.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-            watchdog = threading.Timer(limit, cut)
-            watchdog.daemon = True
-            watchdog.start()
+            watchdog, fired = watch(conn, limit)
             try:
                 conn.request('GET', target, headers=headers)
                 answer = conn.getresponse()

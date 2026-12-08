@@ -1,9 +1,11 @@
 import React, { useState } from "react";
-import { askQuestion, confirmProfile, getProfileLinks, getProfiles, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
+import { askQuestion, confirmProfile, getMcpServers, getProfileLinks, getProfiles, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { byLine, charsLeft, editPayload, emptyForm, formOf, offered, profilePayload, pruned, SCOPE_KEYS, skillText, stateText, testPayload, toggled } from "./profileModel.js";
+import { MOST_TOOLS, byLine, charsLeft, editPayload, emptyForm, formOf, offered, profilePayload, pruned, SCOPE_KEYS, skillText, stateText, testPayload, toggled } from "./profileModel.js";
 import { boundaryNote, expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
 import { AnswerCard } from "./QaPage.jsx";
+import { OutsideText } from "./McpServersPage.jsx";
+import { callsPerQuestion, pickerRows, toolStates, toolsNeedSteps } from "./outsideModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -94,6 +96,7 @@ function ProfileDetail({ profile, onEdit, onChange }) {
         {t("profiles.detail.styleLine", { language: t(`profiles.form.language.${style.language || "asker"}`), brevity: t(`profiles.form.brevity.${style.brevity || "normal"}`), units: style.units || t("profiles.detail.noUnits") })}
       </p>
       <p><span className="muted">{t("profiles.detail.skills")}: </span>{(profile.skills ?? []).map(skillText).join(", ")}</p>
+      {(profile.tools ?? []).length > 0 && <ToolList rows={toolStates(profile.tools.map((x) => x.ref), profile, [])} />}
       {waiting && profile.problems?.length > 0 && <p className="warn">{t("profiles.detail.problems", { items: profile.problems.join(", ") })}</p>}
       {waiting && profile.held && <p className="muted small">{profile.held}</p>}
       {waiting && !profile.held && (profile.who_can_confirm?.length ? <p className="muted small">{t("profiles.detail.whoCan", { names: profile.who_can_confirm.join(", ") })}</p>
@@ -258,6 +261,57 @@ function TestChat({ profile }) {
   );
 }
 
+const TOOL_CHIP = { available: "confirmed", changed: "look", unavailable: "failed" };
+
+/** An agent's outside tools: each with its state (available, changed since written, unavailable) and its description, labelled as the outside server's words. */
+function ToolList({ rows }) {
+  const t = useT();
+  return (
+    <div>
+      <h3 className="caption">{t("outside.detail.tools")}</h3>
+      <ul className="outside-picks">
+        {rows.map((r) => (
+          <li key={r.ref}>
+            <code>{r.server} · {r.name}</code> <StatusChip state={TOOL_CHIP[r.state]} label={r.stateText} />
+            {r.read_only && <span className="muted small"> · {t("outside.tools.readOnly")}</span>}
+            {r.description && <OutsideText label={r.label}>{r.description}</OutsideText>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The form's outside tools: what may be picked now (choices.tools), and the chosen ones with their state. Tool text is outside text; tools need "ask in steps";
+ * a question may make at most calls_per_question calls (the servers listing says how many, else 3). */
+function ToolPicker({ form, profile, choices, onChange }) {
+  const t = useT();
+  const [servers] = useLoad(getMcpServers, []);
+  const rows = pickerRows(form.tools, profile, choices, MOST_TOOLS);
+  return (
+    <fieldset className="ap-tools">
+      <legend>{t("outside.picker.title")}</legend>
+      <p className="muted small">{t("outside.picker.hint")} {t("outside.picker.cap", { n: callsPerQuestion(servers.data) })} {t("outside.picker.most", { n: MOST_TOOLS })}</p>
+      {toolsNeedSteps(form) && <p className="warn small" role="alert">{t("outside.picker.needsSteps")}</p>}
+      {rows.length === 0 ? <span className="muted small">{t("outside.picker.none")}</span> : (
+        <ul className="outside-picks">
+          {rows.map((r) => (
+            <li key={r.ref}>
+              <label className="ap-check">
+                <input type="checkbox" checked={r.chosen} disabled={r.disabled} onChange={() => onChange(toggled(form.tools, r.ref))} /> <code>{r.server} · {r.name}</code>
+              </label>
+              {r.chosen && <> <StatusChip state={TOOL_CHIP[r.state]} label={r.stateText} /></>}
+              {r.read_only && <span className="muted small"> · {t("outside.tools.readOnly")}</span>}
+              {r.description && <OutsideText label={r.label}>{r.description}</OutsideText>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {rows.some((r) => r.state === "changed") && <p className="muted small">{t("outside.picker.changedNote")}</p>}
+    </fieldset>
+  );
+}
+
 /** Proposing a new agent, or editing one (which puts it forward again). The scope offers only what this builder may see. */
 function ProfileForm({ profile, listing, onDone, onCancel }) {
   const t = useT();
@@ -337,9 +391,10 @@ function ProfileForm({ profile, listing, onDone, onCancel }) {
           <label key={s} className="ap-check"><input type="checkbox" checked={form.skills.includes(s)} onChange={() => set({ skills: toggled(form.skills, s) })} /> {skillText(s)}</label>
         ))}
       </fieldset>
+      <ToolPicker form={form} profile={profile} choices={listing.choices?.tools ?? []} onChange={(tools) => set({ tools })} />
       {profile && <p className="muted small">{t("profiles.form.editNote")}</p>}
       <div className="ap-actions">
-        <button className="primary" type="submit" disabled={busy || left < 0 || !form.skills.length}>{busy ? t("profiles.form.saving") : t(profile ? "profiles.form.save" : "profiles.form.propose")}</button>
+        <button className="primary" type="submit" disabled={busy || left < 0 || !form.skills.length || toolsNeedSteps(form)}>{busy ? t("profiles.form.saving") : t(profile ? "profiles.form.save" : "profiles.form.propose")}</button>
         <button className="secondary" type="button" onClick={onCancel} disabled={busy}>{t("profiles.form.cancel")}</button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}

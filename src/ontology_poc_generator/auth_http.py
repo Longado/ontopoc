@@ -57,6 +57,9 @@ def person_only(path: str) -> str:
     if path.startswith('/api/workspace/pages'):
         return tr('页面由本人登录页面来做、改和删，页面上的按钮也由本人来按，令牌不能做（不论令牌的范围）：按钮提交的改动要另一位批准。令牌可以按它的人读页面。请登录团队应用，打开“页面”。',
                   'Pages are made, changed and deleted by a person signed in to the page, and their buttons pressed by one, not with a token (whatever its scope): a button submits a change for another person to approve. A token may read a page as its person. Sign in to the team app and open Pages.')
+    if path.startswith('/api/workspace/mcp-servers'):
+        return tr('外部 MCP 服务器由管理员本人登录页面来登记、修改、测试和删除，令牌不能做（不论令牌的范围）：它要用保存的密钥向外连接，它列出的工具是智能体能调用的。请登录团队应用，打开“外部 MCP 服务器”。',
+                  'Outside MCP servers are registered, changed, tested and deleted by an admin signed in to the page, not with a token (whatever its scope): each uses the saved secret to connect out, and the tools it lists are what an agent may call. Sign in to the team app and open Outside MCP servers.')
     if path.startswith('/api/workspace/sources'):
         return tr('数据源由本人登录页面来设置、测试和拉取，令牌不能做（不论令牌的范围）：它要用保存的密码或令牌向外连接，拉取会写新的数据版本。请登录团队应用，打开“数据源”。',
                   'Data sources are set up, tested and pulled by a person signed in to the page, not with a token (whatever its scope): each uses the saved password or token to connect out, and a pull writes a new data version. Sign in to the team app and open Sources.')
