@@ -3,9 +3,13 @@ import { createWatch, deleteWatch, getExploreMeta, getTypes, getWatch, getWatche
 import { timeText } from "./format.js";
 import { t, useT } from "./i18n/index.js";
 import { CHANNELS, channelText } from "./noticeModel.js";
+import { useAuth } from "./Auth.jsx";
+import { isAdmin } from "./authModel.js";
+import { capabilityOf, channelChoices, notSetUpText, ready } from "./readinessModel.js";
 import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
+import { useReadiness } from "./useReadiness.js";
 import { Drawer } from "./ui/Drawer.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { MoreMenu } from "./ui/MoreMenu.jsx";
@@ -20,6 +24,8 @@ import {
 function WatchForm({ watch, people, onClose, onSaved }) {
   useT();
   const [f, setF] = useState(() => (watch ? watchForm(watch) : emptyWatchForm()));
+  const readiness = useReadiness();   // no mail server: e-mail is not offered as a channel, a line says so (a saved e-mail choice stays readable)
+  const admin = isAdmin(useAuth().user);
   const [types] = useLoad(getTypes, []);
   const [meta] = useLoad(() => (f.type ? getExploreMeta(f.type) : Promise.resolve(null)), [f.type]);
   const [error, setError] = useState("");
@@ -97,9 +103,10 @@ function WatchForm({ watch, people, onClose, onSaved }) {
       <div className="field">
         <span className="caption">{t("watches.form.channel")}</span>
         <Select label={t("watches.form.channel")} value={f.channel} onChange={set("channel")}>
-          {CHANNELS.map((c) => <option key={c} value={c}>{channelText(c)}</option>)}
+          {channelChoices(CHANNELS, readiness, watch?.channel).map((c) => <option key={c} value={c}>{channelText(c)}</option>)}
         </Select>
         {f.channel !== "in_app" && <span className="muted small">{t("watches.form.emailWho")}</span>}
+        {!ready(readiness, "email") && <span className="muted small">{channelText("email")}: {notSetUpText(capabilityOf(readiness, "email"), admin)}</span>}
       </div>
       <div className="field">
         <span className="caption">{t("watches.form.recipients")}</span>

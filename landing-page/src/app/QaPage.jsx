@@ -26,6 +26,8 @@ import { isFromOutside, outsideView } from "./outsideModel.js";
 import { OutsideText } from "./McpServersPage.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { useLoad } from "./useLoad.js";
+import { capabilityOf, notSetUpText, ready } from "./readinessModel.js";
+import { useReadiness } from "./useReadiness.js";
 
 const MODEL_KINDS = ["model", "pipeline", "meanings"];   // the turn kinds that call the model and answer with a card
 const KIND = { type: "ask.kind.type", meaning: "ask.kind.meaning", relation: "ask.kind.relation", view: "ask.kind.view", derived: "ask.kind.derived", document: "ask.kind.document", action: "ask.kind.action" };
@@ -792,6 +794,7 @@ export function QaPage({ route }) {
   const [turns, setTurns] = useState(() => { const kept = loadThread(window.sessionStorage, who); return route.id == null || kept.some((x) => x.record?.id === route.id) ? kept : []; });
   const [rail, setRail] = useState(false);
   const admin = isAdmin(useAuth().user);
+  const readiness = useReadiness();   // no model on this server: a line under the composer says so before anything is sent
   const [datasets] = useLoad(() => (mayBuild ? getDatasets() : Promise.resolve([])), [mayBuild]);
   const [pipelines] = useLoad(() => (mayBuild ? getPipelines() : Promise.resolve([])), [mayBuild]);
   const [chosen, setChosen] = useState([]);   // Model mode: the datasets the model may read about
@@ -1109,6 +1112,7 @@ export function QaPage({ route }) {
           {noAsk ? <div className="composer-wrap"><DemoAskNote /></div> : <div className="composer-wrap">
             <Composer scope={scope} mayBuild={mayBuild} mode={queryMode} setMode={setMode} text={text} setText={setText} query={query} setQuery={setQuery} busy={busy} onSend={sendIn} onRun={run} steps={inSteps} setSteps={setInSteps} profiles={profiles.data} profile={profile} setProfile={setProfile}
               scopes={{ datasets: datasets.data ?? [], pipelines: pipelines.data ?? [], chosen, setChosen, target, setTarget, types: (types.data ?? []).filter((x) => x.dataset), type: typeScope, setType: setTypeScope }} />
+            {queryMode !== "query" && !ready(readiness, "model") && <p className="composer-fine muted small">{t("settings.setup.cap.model")}: {notSetUpText(capabilityOf(readiness, "model"), admin)}</p>}
             <p className="composer-fine muted small" title={t(privacyKey(queryMode))}>{t(`${privacyKey(queryMode)}Short`)}</p>
           </div>}
         </section>

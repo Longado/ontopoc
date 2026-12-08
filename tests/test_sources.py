@@ -247,6 +247,9 @@ class SourceCase(SigningTestCase):
         patcher = mock.patch.dict(source_connect.OPENERS, {kind: self.open_db for kind in ('postgresql', 'mysql', 'sqlserver')})
         patcher.start()
         self.addCleanup(patcher.stop)
+        drivers = mock.patch.dict(source_connect.DRIVERS, {kind: ('json', package) for kind, (_, package) in source_connect.DRIVERS.items()})   # the fake database stands
+        drivers.start()   # in for every driver, so a source of each type may be saved whether or not this machine has the packages (source_connect.driver_missing)
+        self.addCleanup(drivers.stop)
         self.said = []   # everything the service answered, to look for the password in
 
     def open_db(self, host, address, port, database, user, password, tls, ca_pem=None):

@@ -3,7 +3,9 @@ import { createSchedule, createSource, getSourceKinds, pullTable, testSource, up
 import { ConnectFailure } from "./ConnectFailure.jsx";
 import { STEPS, errorReport, portAfterKind } from "./connectModel.js";
 import { t, useT } from "./i18n/index.js";
+import { capabilityOf, notSetUpText } from "./readinessModel.js";
 import { Select } from "./Select.jsx";
+import { useReadiness } from "./useReadiness.js";
 import { WhenFields, newScheduleForm } from "./SchedulesPage.jsx";
 import { KINDS, TLS_MODES, estimateText, kindChoices, scheduleBody, scheduleProblem, sourceBody, sourceProblem, tlsDefault, tlsWarning } from "./sourceModel.js";
 import { Drawer } from "./ui/Drawer.jsx";
@@ -24,18 +26,24 @@ function Stepper({ at, reached }) {
   );
 }
 
-function TypeStep({ f, setF, choices }) {
+/** The database types: one this server has no driver for is a line saying so (the readiness answer, the same check that refuses saving it), not a choice. */
+function TypeStep({ f, setF, choices, readiness }) {
   return (
     <>
       <p className="wiz-lead">{t("sources.wiz.typeLead")}</p>
       <div className="radio-cards" role="radiogroup" aria-label={t("sources.form.kind")}>
-        {choices.map((k) => (
-          <label key={k.key} className={`radio-card${f.kind === k.key ? " on" : ""}${k.available ? "" : " off"}`}>
-            <input type="radio" name="kind" checked={f.kind === k.key} disabled={!k.available} onChange={() => setF({ ...f, kind: k.key, port: portAfterKind(k.key) })} />
+        {choices.map((k) => (k.available ? (
+          <label key={k.key} className={`radio-card${f.kind === k.key ? " on" : ""}`}>
+            <input type="radio" name="kind" checked={f.kind === k.key} onChange={() => setF({ ...f, kind: k.key, port: portAfterKind(k.key) })} />
             <span className="radio-card-title">{k.label}</span>
             <span className="radio-card-text">{k.hint}</span>
           </label>
-        ))}
+        ) : (
+          <div key={k.key} className="radio-card off">
+            <span className="radio-card-title">{k.label}</span>
+            <span className="radio-card-text">{capabilityOf(readiness, k.key) ? notSetUpText(capabilityOf(readiness, k.key), true) : k.hint}</span>
+          </div>
+        )))}
       </div>
       <p className="hint">{t("sources.wiz.excel")}</p>
     </>
@@ -169,7 +177,8 @@ export function SourceWizard({ onClose, onDone }) {
   const [scheduled, setScheduled] = useState("");
   const [reached, setReached] = useState(0);
   const [kindsState] = useLoad(getSourceKinds, []);
-  const choices = kindChoices(kindsState.data);
+  const readiness = useReadiness();
+  const choices = kindChoices(kindsState.data).map((k) => (capabilityOf(readiness, k.key)?.available === false ? { ...k, available: false } : k));
   const kindReady = choices.find((k) => k.key === f.kind)?.available !== false;
 
   const kindLabel = KINDS.find((k) => k.key === f.kind)?.label ?? f.kind;
@@ -262,7 +271,7 @@ export function SourceWizard({ onClose, onDone }) {
   return (
     <Drawer open title={t("sources.connect")} onClose={onClose} width={620} footer={footer}>
       <Stepper at={step} reached={reached} />
-      {step === 0 && <TypeStep f={f} setF={setF} choices={choices} />}
+      {step === 0 && <TypeStep f={f} setF={setF} choices={choices} readiness={readiness} />}
       {step === 1 && <ConnectStep f={f} setF={setF} problem={problem} error={error} locked={!!saved} />}
       {step === 2 && <TestStep f={f} kindLabel={kindLabel} result={result} onRetry={test} onBack={() => go(1)} />}
       {step === 3 && <TablesStep tables={tables} picked={picked} setPicked={setPicked} names={names} setNames={setNames} outcome={outcome} />}

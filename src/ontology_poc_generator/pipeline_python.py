@@ -287,24 +287,25 @@ def runtime_record() -> dict:
 
 
 def availability() -> dict:
-    """{'available', 'reason', 'runtime'} for this server: the demo is off; the pinned wasmtime package, the pinned runtime files and the self-test must all hold.
-    The files are checked on every call (a run calls it just before it starts); the self-test once per process for those files."""
-    out = {'available': False, 'reason': None, 'runtime': runtime_record()}
+    """{'available', 'reason', 'code', 'runtime'} for this server: the demo is off; the pinned wasmtime package, the pinned runtime files and the self-test must all
+    hold. `code` says which did not (demo, no_wasmtime, no_runtime, self_test), None when all hold. The files are checked on every call (a run calls it just
+    before it starts); the self-test once per process for those files."""
+    out = {'available': False, 'reason': None, 'code': None, 'runtime': runtime_record()}
     if _SERVER_OFF[0]:
-        return {**out, 'reason': _SERVER_OFF[0]}
+        return {**out, 'reason': _SERVER_OFF[0], 'code': 'demo'}
     found = wasmtime_version()
     if found != WASMTIME_VERSION:
-        return {**out, 'reason': tr(f'没有装固定版本的 wasmtime {WASMTIME_VERSION}（现在：{found or "没装"}）：pip install -r requirements/python-step.txt --require-hashes',
+        return {**out, 'code': 'no_wasmtime', 'reason': tr(f'没有装固定版本的 wasmtime {WASMTIME_VERSION}（现在：{found or "没装"}）：pip install -r requirements/python-step.txt --require-hashes',
                                     f'the pinned wasmtime {WASMTIME_VERSION} is not installed (now: {found or "none"}): pip install -r requirements/python-step.txt --require-hashes')}
     try:
         verify_runtime()
     except RuntimeBroken as exc:
-        return {**out, 'reason': str(exc)}
+        return {**out, 'reason': str(exc), 'code': 'no_runtime'}
     key = str(runtime_dir())
     if key not in _CHECKED:
         _CHECKED[key] = self_test()
     if _CHECKED[key]:
-        return {**out, 'reason': _CHECKED[key]}
+        return {**out, 'reason': _CHECKED[key], 'code': 'self_test'}
     return {**out, 'available': True}
 
 
@@ -624,6 +625,12 @@ def set_enabled(conn, on, user: dict) -> dict:
 def gate(conn, user: dict | None = None) -> dict:
     """{'enabled', 'reason', 'available', 'switched_on', 'runtime', 'limits'}: whether a Python step may run in this workspace now, for `user`, and if not why. A token
     (an agent, a script) never runs one, not even one a builder wrote: a person at the page or a schedule (which runs as its maker) does."""
+    return {k: v for k, v in gate_state(conn, user).items() if k != 'code'}
+
+
+def gate_state(conn, user: dict | None = None) -> dict:
+    """gate() with `code`: why not, as a reason code (nobody, token, availability()'s code, or switched_off; None when enabled). The one check a run (prepare,
+    through gate) and the readiness answer (readiness.py) make."""
     found = availability()
     on = enabled(conn)
     token = user is not None and user.get('token_id') is not None
@@ -631,7 +638,9 @@ def gate(conn, user: dict | None = None) -> dict:
               tr('令牌和智能体不能运行 Python 步骤，要建设者在页面上或按计划运行', 'a token or an agent cannot run a Python step; a builder at the page or a schedule can') if token else
               found['reason'] if not found['available'] else
               None if on else tr('管理员还没有在这个工作区打开 Python 步骤', 'an admin has not turned on Python steps in this workspace'))
-    return {'enabled': found['available'] and on and user is not None and not token, 'reason': reason, 'available': found['available'], 'switched_on': on, 'runtime': found['runtime'], 'limits': LIMITS}
+    code = ('nobody' if user is None else 'token' if token else found.get('code') if not found['available'] else None if on else 'switched_off')
+    return {'enabled': found['available'] and on and user is not None and not token, 'reason': reason, 'code': code, 'available': found['available'], 'switched_on': on,
+            'runtime': found['runtime'], 'limits': LIMITS}
 
 
 def unavailable_text(sid: str, reason: str | None) -> str:

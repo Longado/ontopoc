@@ -126,6 +126,7 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the server
     'tls': ('TLS 握手或证书验证没通过', 'The TLS handshake or the certificate check failed'),
     'bad_response': ('回答的格式读不了', 'The answer could not be read as HTTP'),
     'bad_url': ('地址要写成 http:// 或 https:// 开头的完整网址', 'The address must be a full URL starting with http:// or https://'),
+    'not_set_up': source_rest.NOT_SET_UP,   # ONTOPOC_WRITEBACK_HOSTS names nothing (source_rest.hosts_missing): the same check readiness.py answers with
     'not_listed': (f'主机不在写回的允许名单上（{ALLOW_ENV}）', f'The host is not on the write-back allow list ({ALLOW_ENV})'),
     'private_address': ('主机解析到内网、本机或链路本地地址，允许名单没有点名这个地址', 'The host resolves to a private, loopback or link-local address that the allow list does not name'),
     'metadata': ('地址是云服务商的元数据服务，不能发往这里', 'The address is the cloud provider\'s metadata service; nothing is sent there'),
@@ -140,7 +141,7 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the server
     'interrupted': ('服务在发送时停了：可能发到了，也可能没有', 'The service stopped while sending: it may or may not have arrived'),
     'error': ('出了别的错', 'Something else went wrong'),
 }
-_FINAL = {'redirect_refused', 'not_listed', 'private_address', 'metadata', 'no_dns', 'bad_url', 'redirect_off_host', 'too_many_redirects', 'secret_unreadable'}
+_FINAL = {'redirect_refused', 'not_set_up', 'not_listed', 'private_address', 'metadata', 'no_dns', 'bad_url', 'redirect_off_host', 'too_many_redirects', 'secret_unreadable'}
 
 
 def reason_text(code: str | None) -> str | None:
@@ -161,26 +162,15 @@ def _refuse(code: str, host: str | None = None):
 # --- the allow list (A2's syntax and checks, read through source_rest, on a list of its own) ----------------------------------------------------------------
 
 def allow_list() -> tuple[dict, list]:
-    """({host name or address: the ports named, None for 80 and 443}, [(network, port or None)]), from ONTOPOC_WRITEBACK_HOSTS now."""
-    names, networks = {}, []
-    for item in os.environ.get(ALLOW_ENV, '').replace(';', ',').split(','):
-        entry = source_rest._entry(item.strip().lower())
-        if not entry or not entry[0]:
-            continue
-        text, port = entry
-        if '/' in text:
-            try:
-                networks.append((ipaddress.ip_network(text, strict=False), port))
-            except ValueError:
-                pass
-            continue
-        names.setdefault(text, set()).add(port)
-    return names, networks
+    """({host name or address: the ports named, None for 80 and 443}, [(network, port or None)]), from ONTOPOC_WRITEBACK_HOSTS now (source_rest reads it)."""
+    return source_rest.allow_list(ALLOW_ENV)
 
 
 def _checked(host: str, port: int, allow_unresolved: bool = False) -> str | None:
     """The address to dial: the host on the list, every address it resolves to checked (source_rest._checked's rule). None only when allow_unresolved and the
     name does not resolve yet."""
+    if source_rest.hosts_missing(ALLOW_ENV):   # the list names nothing: write-back is not set up here (what readiness.py says too)
+        raise _Refused('not_set_up')
     names, networks = allow_list()
     if not source_rest._host_listed(host, port, names, networks):
         raise _Refused('not_listed')
@@ -290,7 +280,7 @@ def check_config(conn, content: dict, raw, secret_names: set[str]) -> tuple[dict
             raise _Refused('metadata') from None
         _checked(host, port, allow_unresolved=True)
     except _Refused as no:
-        raise _refuse(no.code, None if no.code == 'bad_url' else f'{host}:{port}') from None
+        raise _refuse(no.code, None if no.code in ('bad_url', 'not_set_up') else f'{host}:{port}') from None
     headers, secrets, seen = [], {}, set()
     raw_headers = raw.get('headers') or []
     if not isinstance(raw_headers, list) or len(raw_headers) > MAX_HEADERS or not all(isinstance(h, dict) for h in raw_headers):

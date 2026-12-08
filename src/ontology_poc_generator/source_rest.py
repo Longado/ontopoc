@@ -49,7 +49,9 @@ _HEADER_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,62}')
 _RESERVED_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection', 'cookie', 'accept', 'user-agent', 'accept-encoding'}
 _PARAM = re.compile(r'[A-Za-z0-9_.\-\[\]]{1,60}')
 
+NOT_SET_UP = ('这台服务器还没设置好，请找管理员', 'Not set up on this server — ask your admin')   # the words of every not_set_up: the same for a REST source, write-back and outside tools
 _REASONS = {   # code -> (Chinese, English): what happened, never what the server said
+    'not_set_up': NOT_SET_UP,
     'bad_url': ('地址要写成 http:// 或 https:// 开头的完整网址', 'The address must be a full URL starting with http:// or https://'),
     'not_listed': (f'主机不在允许名单上（{ALLOW_ENV}）', f'The host is not on the allow list ({ALLOW_ENV})'),
     'private_address': ('主机解析到内网、本机或链路本地地址，允许名单没有点名这个地址', 'The host resolves to a private, loopback or link-local address that the allow list does not name'),
@@ -133,6 +135,14 @@ def allow_list(env: str = ALLOW_ENV) -> tuple[dict, list]:
     return names, networks
 
 
+def hosts_missing(env: str = ALLOW_ENV) -> str | None:
+    """'no_hosts' while the allow list `env` names nothing (unset, blank, or nothing on it can be read): every host is then refused, so what it guards is not
+    set up on this server. None once it names a host, an address or a network. The one check both a refusal (_checked: not_set_up) and the readiness answer
+    (readiness.py) make, read now like the list itself."""
+    names, networks = allow_list(env)
+    return None if names or networks else 'no_hosts'
+
+
 def _port_ok(listed: int | None, port: int) -> bool:
     return port in (80, 443) if listed is None else port == listed
 
@@ -173,6 +183,8 @@ def _checked(host: str, port: int, page: int | None, *, redirect: bool = False, 
              env: str = ALLOW_ENV) -> str | None:
     """The address to dial for this host: on the list, resolved, every answer checked. None only when allow_unresolved and the name does not resolve yet.
     show_host: the host is named in the message only when an admin typed it (a redirect's or a next link's host is the server's text). env: the allow list."""
+    if hosts_missing(env):
+        raise RestError('not_set_up', page)
     names, networks = allow_list(env)
     if not _host_listed(host, port, names, networks):
         raise RestError('redirect_off_list' if redirect else 'not_listed', page, host=host if show_host and not redirect else None)

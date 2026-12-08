@@ -2,8 +2,12 @@ import React, { useState } from "react";
 import { getWriteback, previewWriteback, resendWriteback, saveWriteback, testWriteback } from "./api.js";
 import { timeText } from "./format.js";
 import { t } from "./i18n/index.js";
+import { useAuth } from "./Auth.jsx";
+import { isAdmin } from "./authModel.js";
+import { capabilityOf, notSetUpText, ready } from "./readinessModel.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
+import { useReadiness } from "./useReadiness.js";
 import { METHODS, WITH_BODY, attemptText, referenceList, sendStateText, writebackForm, writebackPayload, writebackProblem } from "./writebackModel.js";
 
 /** The settings as a form: method, address, headers (plain or a sealed secret), query values, the JSON body template and the limits. */
@@ -190,6 +194,8 @@ function History({ sends, onResent }) {
 export function WritebackPanel({ action, type, mayBuild, onChanged }) {
   const [loaded, reload] = useLoad(() => getWriteback(action.id), [action.id, action.version]);
   const [editing, setEditing] = useState(false);
+  const readiness = useReadiness();
+  const admin = isAdmin(useAuth().user);
   const detail = loaded.data;
   if (!detail) return loaded.status === "error" ? <p className="error">{loaded.error}</p> : null;
   const tries = detail.config?.tries ?? detail.limits.tries.default;
@@ -198,7 +204,8 @@ export function WritebackPanel({ action, type, mayBuild, onChanged }) {
       <h3 className="drawer-section">{t("writeback.title")}</h3>
       <p className="muted small">{t("writeback.lead", { env: detail.allow_env, tries })}</p>
       {detail.config ? <code>{t("writeback.set", { method: detail.config.method, url: detail.config.url })}</code> : <p className="muted small">{t("writeback.none")}</p>}
-      {mayBuild && !editing && <button className="plain" onClick={() => setEditing(true)}>{detail.config ? t("writeback.change") : t("writeback.edit")}</button>}
+      {mayBuild && !editing && !ready(readiness, "writeback_hosts") && <p className="muted small">{notSetUpText(capabilityOf(readiness, "writeback_hosts"), admin)}</p>}
+      {mayBuild && !editing && (detail.config || ready(readiness, "writeback_hosts")) && <button className="plain" onClick={() => setEditing(true)}>{detail.config ? t("writeback.change") : t("writeback.edit")}</button>}
       {mayBuild && editing && <WritebackForm action={action} detail={detail} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); onChanged(); }} />}
       {mayBuild && detail.config && type?.key && <TestSend action={action} keyColumns={type.key} onSent={() => setTimeout(reload, 1500)} />}
       <div className="inline wide">

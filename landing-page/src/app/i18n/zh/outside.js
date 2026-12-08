@@ -101,6 +101,8 @@ export default {
   "code.too_long": "外部文字太长",
   "code.no_server": "没有这个服务器",
   "code.untested": "服务器还没通过测试",
+  "code.not_set_up": "这台服务器还没设置好外部 MCP 服务器，请找管理员",
+  "code.secret": "保存的密钥打不开，请管理员重新填一次",
   "tool.available": "可用",
   "tool.changed": "写入这个智能体后已有变化",
   "tool.unavailable": "现在不可用",
