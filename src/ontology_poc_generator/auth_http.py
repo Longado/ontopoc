@@ -7,10 +7,18 @@ and every request is the built-in local admin: for trials and tests on one's own
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
+import base64
+import hashlib
+import hmac
 import json
 
 import os
+import re
+import secrets
+import threading
+import time
 from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from ontology_poc_generator import accounts
@@ -28,6 +36,23 @@ PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'X-Forwarded-Proto', 'Fo
 AUTH_BODY = 4096   # the biggest body any /api/auth/* or /api/users* request needs, read before anyone is signed in
 STILL_NEEDED = ('/api/auth/me', '/api/auth/logout', '/api/auth/password')   # what a person who must change their password may still do
 DEFAULT_FEEDBACK_URL = 'https://github.com/Longado/ontopoc/issues/new'
+# The first admin from the page: a one-time setup code, made at start while no account exists, written to the log and to SETUP_FILE in the data folder (this account
+# only) and never served. It ends when the first admin exists, when the service restarts (a new one is made) and after SETUP_TTL seconds.
+SETUP_PATH = '/api/auth/setup'
+SETUP_FILE = 'first-admin-code'
+SETUP_TTL = 30 * 60
+SETUP_BYTES = 20   # 160 random bits, written as 32 base32 letters in groups of four
+SETUP_LIMIT_KEY = 'setup:first-admin'   # its tries are counted by the sign-in limiter under this key; a colon cannot be in an account name
+
+
+def new_setup_code() -> str:
+    letters = base64.b32encode(secrets.token_bytes(SETUP_BYTES)).decode()
+    return '-'.join(letters[i:i + 4] for i in range(0, len(letters), 4))
+
+
+def _setup_digest(code: str) -> bytes:
+    """The code as typed, without spaces or dashes and in capitals, hashed: compared in constant time whatever its length."""
+    return hashlib.sha256(re.sub(r'[\s-]', '', code).upper().encode()).digest()
 
 
 def feedback_url() -> str:
@@ -139,6 +164,69 @@ class Gate:
         self.cookie = ('__Host-' if self.secure else '') + COOKIE   # the prefix makes a browser refuse a cookie that is not Secure, for this exact host, at /
         if not no_auth:
             accounts.dummy_hash()   # made now, not by the first stranger who tries an unknown name
+        self.clock = time.monotonic
+        self._setup_lock = threading.Lock()
+        self.setup_code, self.setup_until = None, 0.0
+        if not no_auth and str(db_path) != ':memory:':
+            self.issue_setup_code()
+
+    # the first admin from the page
+
+    def setup_file(self) -> Path:
+        return Path(self.db_path).parent / SETUP_FILE
+
+    def issue_setup_code(self) -> str | None:
+        """At start: a new code while no account exists (written to SETUP_FILE, this account only), else none and no file left behind."""
+        if not self.needs_first_admin():
+            self.drop_setup_code()
+            return None
+        code = new_setup_code()
+        path = self.setup_file()
+        path.unlink(missing_ok=True)   # never written through a link someone left in its place
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            out.write(code + '\n')
+        os.chmod(path, 0o600)
+        with self._setup_lock:
+            self.setup_code, self.setup_until = code, self.clock() + SETUP_TTL
+        return code
+
+    def drop_setup_code(self) -> None:
+        with self._setup_lock:
+            self.setup_code, self.setup_until = None, 0.0
+        if str(self.db_path) != ':memory:':
+            self.setup_file().unlink(missing_ok=True)
+
+    def _setup(self, h, conn, method: str, payload: dict, me: dict) -> None:
+        """POST /api/auth/setup {code, username, password}: the first admin, signed in at once. Before the code is looked at, an existing account makes this the
+        same 404 as a route that is not there; a try is counted (and given back when the code was right) before the code is compared."""
+        gone = accounts.AccountError(tr('没有这个接口', 'There is no such endpoint'), 404)
+        if method != 'POST' or accounts.user_count(conn):
+            raise gone
+        client = self.client(h)[:64]
+        seconds = self.limiter.begin(conn, SETUP_LIMIT_KEY, client)
+        if seconds:
+            raise accounts.AccountError(tr(f'试得太多了，请 {seconds} 秒后再试', f'Too many tries. Try again in {seconds} seconds'), 429)
+        with self._setup_lock:
+            code, until = self.setup_code, self.setup_until
+        if code is None or self.clock() >= until:
+            if accounts.user_count(conn):   # another setup made the admin a moment ago
+                raise gone
+            self.drop_setup_code()
+            raise accounts.AccountError(tr('设置码已经失效。请重启服务拿一个新的（写在服务日志和数据目录里的 first-admin-code 文件里），或在服务所在的机器上运行：python -m ontology_poc_generator.accounts create-admin',
+                                           'The setup code is no longer valid. Restart the service for a new one (it is written to the service log and to the file first-admin-code in its data folder), or on the machine that runs the service run: python -m ontology_poc_generator.accounts create-admin'), 410)
+        given = payload.get('code')
+        if not isinstance(given, str) or not hmac.compare_digest(_setup_digest(given), _setup_digest(code)):
+            raise accounts.AccountError(tr('设置码不对', 'The setup code is not right'), 403)
+        self.limiter.refund(conn, SETUP_LIMIT_KEY, client)
+        name = payload.get('username')
+        with transaction(conn):
+            if accounts.user_count(conn):   # checked again under the write lock: of two setups with the right code, one makes the admin
+                raise gone
+            user = accounts.create_user(conn, name, name, 'admin', payload.get('password'), '(setup code)', must_change=False)
+        self.drop_setup_code()
+        token = accounts.start_session(conn, user['id'])
+        h.reply(200, {'user': user, **me}, self._cookie(token, int(accounts.ABSOLUTE.total_seconds())))
 
     def connect(self):
         return open_workspace(self.db_path)
@@ -198,8 +286,9 @@ class Gate:
             conn.close()
         h.user, h.session_token = user, None if bearer else cookie
         set_actor(user)
-        if empty and path != '/api/ontology/health':   # nothing to sign in to: the only way forward is on the machine
-            h.reply(503, {'error': tr('还没有账号。请在服务所在的机器上运行：python -m ontology_poc_generator.accounts create-admin', 'There are no accounts yet. On the machine that runs the service, run: python -m ontology_poc_generator.accounts create-admin'), 'setup': True})
+        if empty and path != '/api/ontology/health' and not (method == 'POST' and path == SETUP_PATH):   # nothing to sign in to: the first admin is made with the setup code, or on the machine
+            h.reply(503, {'error': tr('还没有账号。在页面上输入设置码创建第一个管理员：设置码写在服务日志和数据目录里的 first-admin-code 文件里（只有服务的账号能读）。也可以在服务所在的机器上运行：python -m ontology_poc_generator.accounts create-admin',
+                                      'There are no accounts yet. Make the first admin on this page with the setup code: it is in the service log and in the file first-admin-code in its data folder (readable by the service account only). Or, on the machine that runs the service, run: python -m ontology_poc_generator.accounts create-admin'), 'setup': True})
             return False
         needed = required_role(method, path)
         if needed == PUBLIC:
@@ -247,7 +336,7 @@ class Gate:
             payload = h.read_json(AUTH_BODY) if method == 'POST' else {}
             if payload is None:
                 return True
-            if path not in ('/api/auth/login', '/api/auth/demo', '/api/auth/me') and h.session_token is None:
+            if path not in ('/api/auth/login', '/api/auth/demo', '/api/auth/me', SETUP_PATH) and h.session_token is None:
                 raise accounts.AccountError(no_token(), 403)
             conn = self.connect()
             try:
@@ -267,6 +356,9 @@ class Gate:
         user, me = h.user, {'auth': True}   # me: what every account answer carries, so a page can tell the service has sign-in
         if self.demo:
             me['demo'] = True
+        if path == SETUP_PATH:
+            self._setup(h, conn, method, payload, me)
+            return
         if path == '/api/auth/demo':
             if not self.demo:
                 raise accounts.AccountError(tr('这里没有开演示', 'The demo is not on here'), 404)

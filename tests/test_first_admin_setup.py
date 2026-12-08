@@ -198,7 +198,7 @@ class FirstAdminSetupTests(unittest.TestCase):
     def test_the_check_and_the_create_are_one_immediate_transaction(self):
         """Without BEGIN IMMEDIATE around "no account yet" and the insert, two setups that both passed the code check could both make an admin."""
         source = Path(auth_http.__file__).read_text(encoding='utf-8')
-        setup = source[source.index('def _setup'):]
+        setup = source[source.index('def _setup('):]
         setup = setup[:setup.index('\n    def ', 10)]
         self.assertRegex(setup, r'with transaction\(conn\):\n\s+if accounts\.user_count\(conn\)')
 

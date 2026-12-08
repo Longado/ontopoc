@@ -73,7 +73,7 @@ from ontology_poc_generator import ai_properties
 from ontology_poc_generator.ontology_stability import STABILITY_RUNS, stability_of
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
-from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, Gate, feedback_url
+from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, SETUP_TTL, Gate, feedback_url
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
@@ -4016,7 +4016,10 @@ def main(argv=None):
     if args.no_auth:
         print('Sign-in is OFF (--no-auth): every request is the local admin. Do not use this on a shared machine.', flush=True)
     elif server.gate.needs_first_admin():
-        print('No accounts yet. Make the first admin on this machine:  python -m ontology_poc_generator.accounts create-admin'
+        if server.gate.setup_code:   # the one-time setup code: here in the log and in its file, never over HTTP (auth_http)
+            print(f'No accounts yet. Open the page and make the first admin with this one-time setup code: {server.gate.setup_code}\n'
+                  f'  It is also in {server.gate.setup_file()} (readable by this account only). It works once, for {SETUP_TTL // 60} minutes, and only until this service restarts.', flush=True)
+        print('Or make the first admin on this machine:  python -m ontology_poc_generator.accounts create-admin'
               + ('' if args.data_dir == ROOT / 'output/ontology-runs' else f' --data-dir {args.data_dir}'), flush=True)
     stop = threading.Event()
     threading.Thread(target=schedule_loop, args=(server.run_schedules, stop), name='schedules', daemon=True).start()

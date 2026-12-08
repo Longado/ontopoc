@@ -48,9 +48,8 @@ ALLOWED = [
     ('name_checks', '最小', 'words a column name may use to claim a statistic: matched against data names'),
     ('name_checks', '：', 'the punctuation trimmed from the edges of a column name: matched against data names'),
 ]
-# modules with a bare-string sentence still Chinese on purpose, with the reason: the operator's command line, startup configuration errors, files made for a Chinese platform
+# modules with a bare-string sentence still Chinese on purpose, with the reason: startup configuration errors, files made for a Chinese platform (the create-admin / reset-password command line speaks both: accounts --lang)
 WHOLE_FILE_PARTS = {
-    'accounts': ('的密码（至少', '个字符）', '再输一次', '两次不一样', '已建好管理员', '账号：', '没有叫“', '”的账号', '停用', '启用', '密码已重置'),   # the create-admin / reset-password command line
     'auth_http': ('--no-auth', '地址“', '”要写成', '”不是本机'),   # startup configuration errors for the operator
 }
 
