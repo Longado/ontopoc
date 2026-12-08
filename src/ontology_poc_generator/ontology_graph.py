@@ -18,7 +18,7 @@ import json
 
 from ontology_poc_generator.derived_properties import derived_visible
 from ontology_poc_generator.object_actions import action_visible
-from ontology_poc_generator.object_relations import _relation_visible, cardinality_false, check_relation
+from ontology_poc_generator.object_relations import _relation_visible, cardinality_false, check_relation, name_from
 from ontology_poc_generator.object_types import (
     ACTION_PREFIX, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, TypeRefused, _content, _label, _type_row, _types_read, _visible, element_row, hidden_type_count, type_id)
 from ontology_poc_generator.object_views import view_visible
@@ -486,7 +486,7 @@ def _profile_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], 
     nodes, edges = [], []
     for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ? ORDER BY element_id', (len(PROFILE_PREFIX), PROFILE_PREFIX)).fetchall():
         row = element_row(conn, element_id)
-        if not agent_profiles.visible(row, user):
+        if not agent_profiles.visible(row, user, conn):
             continue
         english = element_id[len(PROFILE_PREFIX):]
         base = {'id': element_id, 'kind': 'profile', 'key': english, 'state': row['state'], 'stale': None}
@@ -616,6 +616,11 @@ def touched(conn, user: dict | None, node_id) -> dict:
 
 # --- the type page: what uses it, and the data it stands on ---------------------------------------------------------------------------------------
 
+def _seen_from(relation: dict, english: str) -> str:
+    """A relation's name as the page of one of its types reads it: from its far end ('to'), the reverse name when it has one."""
+    return name_from(relation, 'to' if relation['to'] == english and relation['from'] != english else 'from')
+
+
 def type_uses(conn, english_name: str, user: dict | None) -> dict:
     """{data: the dataset, its version and when it was uploaded, used_by: [{kind, label, count, items}]} for the type page. Kinds with nothing are left out."""
     row = _type_row(conn, english_name, user)
@@ -626,7 +631,7 @@ def type_uses(conn, english_name: str, user: dict | None) -> dict:
     answers = [{'id': i, 'name': q} for i, q, _at, types in _mine_answers(conn, user) if element_id in types]
     kinds = [('views', tr('视图', 'Views'), [{'id': _content(r)['name'], 'name': _content(r)['name'], 'state': r['state']} for r in near['views']]),
              ('actions', tr('行为', 'Actions'), [{'id': _content(r)['name'], 'name': _content(r)['name'], 'state': r['state']} for r in near['actions']]),
-             ('relations', tr('关系', 'Relations'), [{'id': _content(r)['english_name'], 'name': _content(r)['name'], 'state': r['state']} for r in near['relations']]),
+             ('relations', tr('关系', 'Relations'), [{'id': _content(r)['english_name'], 'name': _seen_from(_content(r), english_name), 'state': r['state']} for r in near['relations']]),
              ('derived', tr('派生属性', 'Derived properties'), [{'id': _content(r)['english_name'], 'name': _content(r)['name'], 'state': r['state']} for r in sorted(near['derived'], key=lambda r: (r['state'] != 'confirmed', r['element_id']))]),
              ('answers', tr('你存下的回答', 'Answers you saved'), answers)]
     hidden = dataset is not None and dataset_hidden(conn, content['dataset'], user)

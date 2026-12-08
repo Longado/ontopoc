@@ -628,6 +628,12 @@ def _waiting_refusal(conn, user: dict | None, result: dict, rows: list[dict], se
             'steps': [{'name': tr('核对文档', 'Check documents'), 'text': tr('匹配的文档还没有确认，没有用它', 'The matching documents are not confirmed, so they were not used'), 'failed': True}]}
 
 
+def waiting_before_types(conn, user: dict | None, docs: dict) -> dict:
+    """A question asked with no confirmed object type in scope, that only documents waiting for confirmation speak of (docs['waiting'], theirs to read): refused
+    naming each and who can confirm it, without asking the model (nothing it could be sent would answer)."""
+    return _waiting_refusal(conn, user, {}, docs['waiting'], sent=False)
+
+
 def named(result: dict) -> list[str]:
     """The documents a refusal names, so that reopening it can tell when the asker may no longer read one."""
     refusal = result.get('refusal') or {}

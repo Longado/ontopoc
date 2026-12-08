@@ -218,8 +218,11 @@ export function criteriaLine(record, asOf) {
   if (!aliases.length) return "";
   const plain = (s) => s.replace(/`([^`]*)`/g, "$1");
   const alias = new Map(aliases.map((m) => [m[1], plain(m[2])]));
-  const where = /\bWHERE\b([\s\S]*?)(?:\bGROUP BY\b|\bORDER BY\b|\bLIMIT\b|$)/i.exec(text)?.[1]?.trim();
-  const views = [...(record.evidence?.views ?? []).map((v) => t("ask.criteria.view", { name: v.name })),
+  const whole = /\bWHERE\b([\s\S]*?)(?:\bGROUP BY\b|\bORDER BY\b|\bLIMIT\b|$)/i.exec(text)?.[1]?.trim();
+  const VIEW = /(?:\s+AND\s+)?\b\w+\s+IN\s+VIEW\s+(`[^`]*`|\S+)/gi;   // o IN VIEW name: a confirmed view that chose the rows, said as the view, not as a filter
+  const read = [...new Set([...(record.evidence?.views ?? []).map((v) => v.name), ...[...(whole ?? "").matchAll(VIEW)].map((m) => plain(m[1]))])];
+  const where = whole?.replace(VIEW, "").replace(/^\s*AND\s+/i, "").trim();
+  const views = [...read.map((name) => t("ask.criteria.view", { name })),
     ...(record.definitions ?? []).filter((d) => d.kind === "derived").map((d) => t("ask.criteria.derived", { name: d.name }))];   // the views that chose its rows, the derived properties it read values from
   const conds = where ? [plain(where.replace(/\b(\w+)\.(?=[^\s.])/g, (s, a) => (alias.has(a) ? `${alias.get(a)}.` : s)).replace(/'((?:[^']|'')*)'/g, "$1").replace(/\s+/g, " "))] : [];
   const all = t("ask.criteria.all", { type: alias.get(aliases[0][1]) });

@@ -39,6 +39,7 @@ Writing OntoPoc Query instead of JSON cuts the characters needed for the same 5 
 - Object types and relations can be written by their Chinese name or their English name (`order`, `order_customer`). Other names are only for questions; in a query, write the name or the English name.
 - `SELECT` computes one number only: `count(o)`, `count(*)`, `sum(o.金额)`, `avg(o.金额)`, `share(o.状态码 = '已取消')` (a share). Any other column goes in `GROUP BY`, as in SQL.
 - `WHERE` goes on the object being counted or computed. You can use `=`, `<>`, `NOT IN (…)`, and join several conditions with `AND`. For a code column, write the meaning directly, for example `'已取消'`; the query swaps in its code and notes in the result that this meaning was used.
+- A confirmed view: `WHERE o IN VIEW 有效订单` takes o's rows by the view before anything is counted, as a view named in Q&A does, and the answer's definitions name it with who confirmed it. Like a condition, it goes on the object being counted or computed, and only a confirmed view of its type that you may use can be named; another name is refused, listing the views of that type. `NOT IN VIEW` and a view in `SELECT GRAPH` are refused.
 - Ranges: `o.金额 > 20000`, `>=`, `<`, `<=`, `o.下单日期 BETWEEN '2026-01-01' AND '2026-03-31'` (both ends included).
   - When both sides read as numbers, they are compared as numbers; when both read as dates, as dates.
   - Dates are read as `2026-01-02`, `2026/1/2`, `2026.01.02` or `2026年1月2日`, with or without a time, and count as that whole day. One date may use only one separator; `2026.5` and `2026-01/02` are not dates. Dates must be quoted.
@@ -101,7 +102,7 @@ SELECT ONE m FROM (m:measure) WHERE m.measure_id = 'M-17'
 
 A relation may join on 2 to 4 column pairs (`site + slot = site + slot`): a row finds the other side when every pair holds. A many-to-many relation goes through a link dataset (each row names one object at each end; its columns must hold each type's whole key for a query to walk it) or joins the two types on a key they share (`variable + value`). The relation check counts each side: rows matched and not, keys that would match only once letter case and spaces are ignored (near misses, never joined), and for a link the rows that find neither end. `via`, `GROUP BY` across it and `SELECT GRAPH` walk it like any relation; `SELECT LIST` follows no relation of any kind.
 
-A sum or count grouped across a many-to-many relation can put one object in several groups. Each group is right on its own, but the groups together add up to more than the total, so the answer says so in `evidence.overlap` (how many objects, a few of them, the relation), and the page shows it under the answer. The total in `answer.measure` counts each object once. Counting the objects reached (`count(g)`) counts each once. The explorer's pivot and a derived property's path do not follow these relations yet.
+A sum or count grouped across a many-to-many relation can put one object in several groups. Each group is right on its own, but the groups together add up to more than the total, so the answer says so in `evidence.overlap` (how many objects, a few of them, the relation), and the page shows it under the answer. The total in `answer.measure` counts each object once. Counting the objects reached (`count(g)`) counts each once. The explorer's pivot, a derived property's path and a notice condition over a relation follow these relations too, and relations on several column pairs. A derived sum or average across a many-to-many relation carries the doubled-sum flag (`doubled`: the relations, how many far objects went into more than one value, how many objects counted one far object more than once): each value is right on its own, but adding the values up counts those objects twice. The flag travels into the explorer's charts and the boards that add the values up, counted over the rows charted (each bar over its own rows); a notice condition reads one object's value, which is flagged only when it counted one far object twice. A count of distinct far objects is not flagged. A path that fans out twice, once through a many-to-many relation, can reach one far object several times for one object: a sum, an average, a median or a count over it is refused, and a distinct count of the far objects offered.
 
 ## What is not supported yet
 
@@ -130,6 +131,7 @@ node      := (var[:type])
 edge      := -[:relation]-> | <-[:relation]- | -[:relation]-
 cond      := ref = value | ref <> value | ref != value | ref [NOT] IN (value {, value})
            | ref (> | >= | < | <=) value | ref BETWEEN value AND value
+           | var IN VIEW name
 ref       := var.property
 value     := 'text' | number | $param            (a range bound can also be today)
 target    := name | agg
@@ -144,7 +146,7 @@ Names can be in Chinese, or wrapped in backticks. Keywords are case-insensitive,
 - Viewers and read-only tokens can both use it. It calls no model and is not recorded in the Q&A history.
 - MCP: outside agents use the `ontopoc_query` tool; see [MCP.md](MCP.md).
 - When an answer to "which ones" is saved, only the columns and paging are kept, not the rows. `GET /api/workspace/ask/<id>?page=N` works it out again on opening, from the rows, columns and definitions the person opening it may see now (the answer carries `again: true`), and turning pages works the same way.
-- Every Q&A answer carries `query_text`: the question written as an OntoPoc Query. Code writes it from the query that actually ran, never from text the model wrote (when a number is written beside a list, it is that number's query). Code columns are written as their confirmed meaning (`'已取消'`), not the code itself. It is included only when this text runs as the same query.
+- Every Q&A answer carries `query_text`: the question written as an OntoPoc Query. Code writes it from the query that actually ran, never from text the model wrote (when a number is written beside a list, it is that number's query). Code columns are written as their confirmed meaning (`'已取消'`), not the code itself. When the answer's rows were chosen by a confirmed view, the text names it first in `WHERE` (`o IN VIEW 有效订单`), so pasted back into "Write a query" it runs to the same answer. The same writing is used wherever OntoPoc shows a query: a step of a plan, a needed question's answer, a drafted board's component. It is included only when this text runs as the same query.
 
 ## On the page
 

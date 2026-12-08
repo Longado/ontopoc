@@ -180,6 +180,7 @@ CALLS = [
     ('GET', '/api/workspace/rule-items', None),
     ('GET', '/api/workspace/rule-items?document={doc}', None),
     ('GET', '/api/workspace/rule-items?document=' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
+    ('GET', '/api/workspace/rule-items/vocabularies', None),
     ('GET', '/api/workspace/rule-items/{rule}', None),
     ('GET', '/api/workspace/rule-items/' + quote(hidden_rule_id(), safe=''), None),
     ('GET', '/api/workspace/change-walk?document={doc}', None),
@@ -301,7 +302,7 @@ EARLY = 'early screen, for an unlimited builder only: refused to every reader fr
 DRAFT = ('also a builder\'s preview or trial of a definition still being written (its input is the draft): reads, but not run twice here; a limit, see the '
          'docstring')
 POST_CLASSES = {
-    '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
+    '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/setup': SESSION + ' (the first admin, made with the setup code before any account exists; once one does, it answers 404 to everyone)', '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
     '/api/workspace/ask/threads/delete': WRITES + ' (a shared thread and its kept answers, deleted by the person who started it or an admin: ask_threads)',
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE, '/api/workspace/agent/skill/live': RUN_TWICE,
@@ -478,7 +479,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
+                 'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',

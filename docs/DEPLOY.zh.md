@@ -14,11 +14,16 @@ git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/onto
 
 ## 1. 账号
 
-在服务所在的机器上建第一个管理员（没有默认账号和密码）：
+没有默认账号和密码。第一个管理员有两种建法：
+
+- **在页面上用设置码建。** 还没有账号时，服务每次启动都会生成一个一次性设置码，打在日志里（`No accounts yet. Open the page and make the first admin with this one-time setup code: ...`），同时写进数据目录里的 `first-admin-code` 文件，只有服务的账号能读。打开页面，输入设置码、账号和密码（至少 12 个字符），管理员就建好并已登录。设置码不会经 HTTP 发出。它只能用一次，30 分钟内有效，服务重启后失效，重启会生成新的。输错设置码和输错密码一样计数（同一地址试 5 次后要等，等待从 1 分钟起加倍；一小时内各处合计试 50 次，设置锁 15 分钟）。次数记在工作区里，重启服务不会解除锁定，重启只换一个新的设置码；下面终端里的 `create-admin` 任何时候都能用，锁没锁都一样。只要有了任何账号，设置接口就回 404，也不再生成设置码。服务开在公网上时，起来后尽快建管理员，缩短这段时间；陌生人打开页面也还要有设置码。
+- **在服务所在的机器上用终端建**（一直可用，不要设置码）：
 
 ```bash
 PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin    # 问账号和密码（至少 12 个字符）；忘了用同一工具的 reset-password
 ```
+
+终端的语言环境是英文（`LANG=en_US.UTF-8`）时这个工具说英文，否则说中文；`--lang en` 或 `--lang zh` 可以指定。公开演示站（`deploy/demo`）在服务启动前就建好了管理员，所以不会出现设置页。
 
 其他人由管理员在页面“用户”里建：**查看**只能看和提问，**建设**还能上传数据、改定义、确认别人的定义，**管理员**还能管人、数据源和权限。新账号第一次登录必须先改掉临时密码。令牌有两种：自己在“我的账号”里建的，在本人的角色范围内办事，但在团队应用里不能确认、批准或记核对过的数（这些要本人登录页面来做），给自己的脚本用；管理员在“智能体”页替某个人发的，默认只读、90 天到期，给外部智能体用。
 
@@ -120,3 +125,11 @@ CPU 限额（5 秒）用 wasmtime 的燃料计，每秒多少燃料按架构（`
 curl -s https://ontopoc.example.com/api/ontology/health      # {"ok": true}
 PYTHONPATH=src:. python3 scripts/real_model_check.py --out /tmp/check   # 在内置数据上对照 SQL 检查真实模型；只有错数才算失败
 ```
+
+## 7. 公开演示的值守
+
+`.github/workflows/demo-watch.yml` 每 30 分钟检查一次公开演示（也可以点 Run workflow 手动跑）。它运行 `deploy/demo/watch.sh`，GET 首页和 `/api/ontology/health`：两个都返回 200，且健康检查的 JSON 里是 `"ok": true`，才算正常。失败会再试两次，间隔 30 秒，偶尔一次抖动不会开 issue。演示挂了，就开一个带 `demo-down` 标签的 issue，写上时间、两个状态码和每个响应的前 300 字节；之后一直没恢复，最多每 6 小时在这个 issue 下评论一次（从上一条评论算起），长时间宕机不会每 30 分钟提醒一次。恢复后评论 "Back up" 和时间，并关闭这个 issue。只用内置的 `GITHUB_TOKEN`（issues: write、contents: read）。演示地址只写在工作流顶部的 `DEMO_URL` 里：换域名只改这一处。手动检查：`sh deploy/demo/watch.sh https://<演示地址>`（退出码 0 正常，1 挂了）。
+
+**计划内维护：**开始前把仓库变量 `DEMO_WATCH_OFF` 设为 `1`（Settings → Secrets and variables → Actions → Variables），定时检查和手动运行都会跳过。演示恢复后删掉这个变量。
+
+公开仓库 60 天没有任何活动时，GitHub 会停用定时工作流；Actions 页面会显示值守已停用，点 Enable workflow 重新打开。

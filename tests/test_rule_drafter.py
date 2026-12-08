@@ -20,7 +20,7 @@ from urllib.parse import quote as url_quote
 from ontology_poc_generator import access
 from ontology_poc_generator.agent_harness import AGENTS
 from ontology_poc_generator.recognition import ModelCompletion
-from tests.test_rule_items import FIXTURE, ITEMS, ITEMS_URL, STATES, DosingCase, entry
+from tests.test_rule_items import FIXTURE, ITEMS, ITEMS_URL, STATES, DosingCase, confirm_type, entry
 from tests.test_question_queue import URL as QUEUE_URL
 
 DRAFT_URL = ITEMS_URL + '/draft'
@@ -194,6 +194,58 @@ class LimitsTests(Case):
         self.ok(self.ann.post(ITEMS_URL + '/confirm', {'id': item['id'], 'version': item['version'], 'answered': []}), 403)   # who pressed the button put it forward
         logged = [json.loads(line) for line in (self.out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
         self.assertEqual([(r['agent'], r['prompt_version'], r['model'], r['outcome']) for r in logged], [('rule_drafter', 'rule_drafter.v1', 'fake-drafter-1', 'ok')])
+
+
+VOCABULARIES_URL = ITEMS_URL + '/vocabularies'
+
+
+class VocabularyPickTests(Case):
+    """The first-hour walk (2026-12-08): drafting asked for the vocabulary type by name, and refused an empty one with "the rule items on this document do not
+    share one". The confirmed vocabulary types (a type whose data has a term column) are a pick list, in the API and on the page, each with its English and
+    Chinese label; a name may still be typed. With none named and none shared by the document's items, the only confirmed one is used and the reply says so;
+    with two or more the refusal names them, with none it says where one is made."""
+
+    def without_basis(self, by_clause=None):
+        model = Drafter(by_clause)
+        with mock.patch('tests.test_rule_items.NoModel', lambda: model):
+            DosingCase.start(self, basis=False)
+        self.drafter = model
+        return model
+
+    def bare(self, clauses, status, who=None):
+        return self.ok((who or self.ann).post(DRAFT_URL, {'document': self.doc['id'], 'clauses': clauses}, headers=EN), status)
+
+    def test_the_confirmed_vocabulary_types_are_listed_with_their_english_and_chinese_labels(self):
+        self.begin()
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'signal', 'name': '信号', 'dataset': 'vocabulary', 'key': ['term'],
+                                                       'properties': [{'column': 'term'}, {'column': 'kind'}]}))   # put forward, not confirmed: not listed
+        listed = self.ok(self.ann.get(VOCABULARIES_URL))['vocabularies']
+        self.assertEqual(listed, [{'vocabulary': 'term', 'labels': {'en': 'term', 'zh': 'Term'}}])   # pump_state_map has no term column
+        self.assertEqual(self.vera.get(VOCABULARIES_URL)[0], 403)   # drafting is a builder's
+
+    def test_with_none_named_the_only_confirmed_vocabulary_is_used_and_the_reply_names_it(self):
+        self.begin({'R1.1': [as_drafted('R1.1')]})
+        body = self.bare(['R1.1'], 200)
+        self.assertEqual(body['vocabulary'], 'term')
+        self.assertEqual(self.drafter.calls, 1)
+
+    def test_with_two_confirmed_vocabularies_and_none_named_the_refusal_names_both(self):
+        self.begin()
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'signal', 'name': '信号', 'dataset': 'vocabulary', 'key': ['term'],
+                                                       'properties': [{'column': 'term'}, {'column': 'kind'}]}))
+        confirm_type(self.bob, 'signal')
+        said = self.bare(['R1.1'], 400)['error']
+        self.assertIn('term', said)
+        self.assertIn('signal', said)
+        self.assertEqual(self.drafter.calls, 0)
+
+    def test_with_no_confirmed_vocabulary_the_refusal_says_where_one_is_made(self):
+        self.without_basis()
+        said = self.bare(['R1.1'], 400)['error']
+        self.assertIn('term column', said)
+        self.assertIn('Object types', said)
+        self.assertEqual(self.ok(self.ann.get(VOCABULARIES_URL))['vocabularies'], [])
+        self.assertEqual(self.drafter.calls, 0)
 
 
 class RegisteredTests(unittest.TestCase):

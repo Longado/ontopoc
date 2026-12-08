@@ -32,7 +32,9 @@ import re
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import quote as url_quote
+from urllib.error import HTTPError
+from urllib.parse import quote as url_quote, unquote
+from urllib.request import Request, urlopen
 
 from ontology_poc_generator import access
 from ontology_poc_generator.agent_harness import AGENTS
@@ -583,6 +585,35 @@ class SecondReviewTests(Case):
         for where, key in (('GET /api/workspace/datasets/drafted-cases-anything', 'preview.rows[0][1]'), ('GET /api/workspace/case-check', 'run.verdicts[0].purpose'),
                            ('POST /api/workspace/case-check/run', 'run.verdicts[0].purpose')):
             self.assertFalse(model_text.allowed('http', where, key), (where, key))   # no longer allowed by a route or a name
+
+    def download(self, who, path):
+        """(status, the response's headers, its bytes) of a file download, as the page's link gets it."""
+        request = Request(self.base + path, headers={'Cookie': f'{who.cookie_name}={who.cookie}', 'Accept-Language': 'en'})
+        try:
+            with urlopen(request, timeout=30) as response:
+                return response.status, response.headers, response.read()
+        except HTTPError as exc:
+            return exc.code, exc.headers, exc.read()
+
+    def test_a_drafted_set_downloaded_as_csv_or_excel_says_it_is_the_models(self):
+        """The first-hour walk (2026-12-08): the CSV of a drafted set carried the model's purposes with no label (check D-1). Each download of a version the
+        case drafter wrote says so in its file name and in X-OntoPoc-Drafted-By-Model (the version's origin); a set written elsewhere carries neither."""
+        self.begin({'R1.1': [R11_POSITIVE]})
+        made = self.draft(['R1.1'])
+        name = made['set']['dataset']
+        origin = self.ok(self.bob.get(f'/api/workspace/datasets/{name}'))['origin']
+        for kind in ('csv', 'xlsx'):
+            status, headers, body = self.download(self.bob, f'/api/workspace/datasets/{name}?format={kind}')
+            self.assertEqual(status, 200, body[:300])
+            self.assertTrue(headers['X-OntoPoc-Drafted-By-Model'].startswith('case_drafter:'), headers)
+            self.assertIn('AI-drafted', unquote(headers['Content-Disposition']))
+            if kind == 'csv':
+                self.assertIn(R11_POSITIVE['purpose'], body.decode('utf-8-sig'))   # the rows as they are: the label is beside them, not in them
+        self.assertEqual(headers['X-OntoPoc-Drafted-By-Model'], origin)
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('external-cases.csv', (FIXTURE / 'external-cases.csv').read_text(encoding='utf-8'))]}))
+        status, headers, _ = self.download(self.bob, '/api/workspace/datasets/external-cases?format=csv')
+        self.assertEqual((status, headers['X-OntoPoc-Drafted-By-Model']), (200, None))
+        self.assertNotIn('AI', unquote(headers['Content-Disposition']))
 
     def test_ask_model_reads_a_reply_nested_past_the_depth_limit_as_not_json(self):
         from ontology_poc_generator import agent_harness

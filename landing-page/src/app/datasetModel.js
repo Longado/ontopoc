@@ -28,6 +28,9 @@ export function sortDatasets(list, key, dir = "asc") {
   return [...list].sort((a, b) => sign * cmp(a, b));
 }
 
+/** The line beside the download links of a version the case drafter wrote (the service says so in drafted_by_model): the file is the model's draft; null for any other. */
+export const downloadNote = (page) => (page?.drafted_by_model === true ? t("data.preview.drafted") : null);
+
 /** Where a dataset came from: {kind: upload | source | pipeline | other, label, href}. href is null where there is no page to go to (an upload; a pipeline the person may not see). */
 export function originLink(origin) {
   if (origin === "upload") return { kind: "upload", label: t("data.origin.upload"), href: null };
