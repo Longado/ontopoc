@@ -23,6 +23,16 @@ export function approveWarning(item) {
   return t("review.warn.readers", { data, count: item.readers });
 }
 
+/** Who asked, on a change an agent requested (A16): "requested by an agent", its token and the token's person, and the agent profile it came through; "" for a
+ * person's own submission. */
+export function agentLabel(item) {
+  const agent = item.agent;
+  if (!agent) return "";
+  const parts = [t("review.agent.by"), t("review.agent.token", { token: agent.token ?? "", owner: agent.owner ?? "" })];
+  if (agent.profile) parts.push(t("review.agent.profile", { profile: agent.profile }));
+  return parts.join(" · ");
+}
+
 export function queueRow(item) {
   const lines = item.lines ?? [];
   const [first] = lines;
@@ -34,7 +44,7 @@ export function queueRow(item) {
   return {
     kind: KIND[item.kind] ?? item.kind, verb: item.kind === "approval" ? t("review.row.approve") : t("review.row.confirm"), tag: TAG[item.kind] ?? TAG.definition, title: item.title, summary: first?.text ?? "", summaryLevel: !first || first.ok ? "ok" : first.strong ? "error" : "warn",
     problems: lines.slice(1).filter((l) => !l.ok).map((l) => ({ text: l.text, level: l.strong ? "error" : "warn" })),
-    hasError: lines.some((l) => l.strong), mode,
+    hasError: lines.some((l) => l.strong), mode, agent: agentLabel(item),
     canReject: mode === "confirm" || mode === "approve" || (item.kind === "approval" && item.state === "needs_look" && mode !== "withdraw"),
   };
 }

@@ -82,6 +82,8 @@ export default {
   "tool.list_unconfirmed": "Definitions not yet confirmed, and why (these cannot be used to answer questions)",
   "tool.read_derived_property": "Read the value of a confirmed derived property",
   "tool.definition_standing": "Whether each definition is confirmed now, by whom, on which data version; why not, when it is not",
+  "tool.request_action": "Request an action: it waits in the review queue until another person approves it at the page; never the token or its owner",
+  "tool.action_request_status": "Its own action requests and their state: waiting, approved (by whom), rejected, or refused with a reason code",
   "tool.ontopoc_query": "Compute one number straight from an ontology query: no model, fast",
   "tool.ask": "Ask a business question in one sentence; use it when a query cannot be written; calls the model",
   "tool.health": "Whether the service is running and a model is configured",

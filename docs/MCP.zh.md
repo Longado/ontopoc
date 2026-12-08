@@ -8,11 +8,11 @@ OntoPoc 是团队数据和回答问题的 AI 之间的确认关口。给外部�
 
 | 令牌 | 不设 `ONTOPOC_TOOLSET` | `ONTOPOC_TOOLSET=read` | `ONTOPOC_TOOLSET=all` |
 |---|---|---|---|
-| 没有令牌（本机会话） | 6 个只读 | 6 个只读 | 全部 40 个 |
+| 没有令牌（本机会话） | 6 个只读 | 6 个只读 | 全部 42 个 |
 | 只读令牌（“AI 工具接入”页默认） | 6 个只读 | 6 个只读 | 6 个只读 |
-| 范围“全部”的令牌（个人在账号页建令牌时的默认） | **全部 40 个** | 6 个只读 | 全部 40 个 |
+| 范围“全部”的令牌（个人在账号页建令牌时的默认） | **全部 42 个** | 6 个只读 | 全部 42 个 |
 
-所以给外部智能体接的命令都写上 `ONTOPOC_TOOLSET=read`。
+全部 42 个是 6 个只读工具、2 个[行为请求](#行为请求)工具和早期界面的 34 个。所以给只该读的外部智能体接的命令都写上 `ONTOPOC_TOOLSET=read`。
 
 ## 接上
 
@@ -43,7 +43,7 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<令牌> ONTOPOC_TOOLSET=read PYTHON
 
 **来自文档的回答。** 工作区里有令牌主人能看的已确认文档时，`ask` 也可能用文档回答：`status` 是 `from_documents`，`documents.quotes` 里是文档的原话，每句带 `document` 文档名、`where` 第几段、`quote` 原文，以及它所在的整句话 `sentence`：三个字符串 `before`（句中引用之前）、`quote`（引用本身）、`after`（之后），不给偏移量（代码核对过逐字在文档里，至少 4 个字母、汉字或十进制数字（任何文字里的 0 到 9），不重复也不重叠；没有模型自己写的话），`definitions` 里是这些文档（种类 `document`、版本、确认人）。它不是数据算出的数，转述时要说明出处。引用对不上时 `status` 是 `refused`，`refusal.kind` 是 `document_check`；只在等确认的文档里有相关段落时 `refusal.kind` 是 `document_unconfirmed`，点名文档和可以确认的人；文档里也没有说到时 `documents.found` 是 false；模型读了段落却没有据此回答时 `documents.found` 是 true，`reason` 是服务的一句话，不含模型写的理由；发了段落而模型写了一条执行不了的查询时也一样，`query` 为空。数据回答和 `definition_unmet` 拒答里的说明（`reasoning`、`understood`）是模型自己写的，可能提到发给它的文档段落。文档被移除后，引用过它的回答重开时拒答。退回文档可以用令牌（日志记下令牌）；移除文档只能本人登录页面来做，令牌会被拒绝。单独的文档搜索工具还没有。
 
-**问的是要改数据。** 问题要改数据（“把订单 DD20260004 标成已交付”），令牌主人又有能提交的已确认行为时，`ask` 的 `status` 是 `draft`，`draft` 是一份行为草稿：`action`（名称、种类、类型、参数）、`object` 和 `key`、`values`、`reason`、`current`（对象现在的值，只回给调用的人）、`submit`。这一问什么都不写；`draft.submit` 原样就是 `POST /api/workspace/actions/submit` 的内容，要由人用有写权限的令牌提交，再由另一位建设者批准，MCP 不另加提交工具，`ask` 仍是原来的标注。检查不过时 `refusal.kind` 是 `action_check`，`refusal.said` 是提交时的原话；没有行为能做这个改动时是 `no_action`，列出能提交的行为。一个回答只有一种：草稿（或它的拒答）在前，其次是数据查询，最后才是文档回答，模型一次写了几种时只按最前面那种处理，其余不显示也不保存。同一问发了文档段落时，草稿照常给出，不带引用；草稿的拒答只有服务的话：每种检查一句固定的话，最多点名代码对上的已确认行为（用它确认过的写法），不写模型写的值、主键、列名、类型或对不上的行为名（对不上时说没有已确认的行为能做这个改动，并列出能提交的行为）；`query` 为空，`refusal` 只有 `kind`、`check`、这句话和代码对上的定义的 id（`matched`，重开时按现在能看的再核对），`reason` 末尾是服务的一句话，不含模型写的理由。没发文档段落时，草稿和它的拒答和以前一样。
+**问的是要改数据。** 问题要改数据（“把订单 DD20260004 标成已交付”），令牌主人又有能提交的已确认行为时，`ask` 的 `status` 是 `draft`，`draft` 是一份行为草稿：`action`（名称、种类、类型、参数）、`object` 和 `key`、`values`、`reason`、`current`（对象现在的值，只回给调用的人）、`submit`。这一问什么都不写；`draft.submit` 原样就是 `POST /api/workspace/actions/submit` 的内容，由有写权限的令牌提交（或原样交给下面的 `request_action`），再由另一位建设者批准，`ask` 仍是原来的标注。检查不过时 `refusal.kind` 是 `action_check`，`refusal.said` 是提交时的原话；没有行为能做这个改动时是 `no_action`，列出能提交的行为。一个回答只有一种：草稿（或它的拒答）在前，其次是数据查询，最后才是文档回答，模型一次写了几种时只按最前面那种处理，其余不显示也不保存。同一问发了文档段落时，草稿照常给出，不带引用；草稿的拒答只有服务的话：每种检查一句固定的话，最多点名代码对上的已确认行为（用它确认过的写法），不写模型写的值、主键、列名、类型或对不上的行为名（对不上时说没有已确认的行为能做这个改动，并列出能提交的行为）；`query` 为空，`refusal` 只有 `kind`、`check`、这句话和代码对上的定义的 id（`matched`，重开时按现在能看的再核对），`reason` 末尾是服务的一句话，不含模型写的理由。没发文档段落时，草稿和它的拒答和以前一样。
 
 `answer` 算的是令牌主人能看到的全部行时，`beside.views` 里还有这个类型上他看得到的每个已确认视图各自的数（`name`、`confirmed_by`、`answer`，最多 5 个，其余的名字在 `beside.more`）；`answer` 只算一个已确认视图时，第一条是全部行的数（`all_rows`）。`answer` 算哪些行和以前一样决定。`ontopoc_query` 的文字没有条件时同样带 `beside`。
 
@@ -56,9 +56,20 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<令牌> ONTOPOC_TOOLSET=read PYTHON
 - **标明会不会改东西。** 每个工具都带 MCP 的 `annotations`（标题，和 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）：上面的 6 个里除了 `ask` 都是只读的，`ask` 会把问题记进问答历史，标成只添加、不删改；早期界面里会覆盖已存内容或旧导出文件的工具标成 destructive；会让服务把数据发给模型的（`ask`，和早期界面的 `build_ontology`、`ask_question`、`draft_form`、`find_name_variants`）标 `openWorldHint`。这些只是给客户端的提示，拒绝什么仍由服务决定。
 - **能放心重试。** 除了 `ask`，都是只读的，同样的调用在数据和定义没变时结果相同；`ask` 的说明里写着不要为了重试再问。
 
+## 行为请求
+
+令牌是建设者或管理员的“全部”范围令牌时，还有两个工具让智能体请求改动、跟进结果。两个都不改数据：
+
+| 工具 | 做什么 | 调模型 | 重试 |
+|---|---|---|---|
+| `request_action` | 请求对一个对象执行一个已确认的行为（`action`、`key`、`params`、`reason`，给 `profile` 就经这个已确认的智能体配置）。它成为待确认队列里的一条待批准记录，标着“智能体提交”、令牌、令牌的主人和配置，检查和人在页面上提交一样。登录页面的人批准之前，它不执行、不写任何一行、不发写回；令牌和令牌的主人都不能批准。返回 `{request, record, state: waiting}`，或 `{state: refused, code, reason, request}` | 否 | 不要：每调一次就是一个新请求，都记下来 |
+| `action_request_status` | 这个令牌自己的请求（`id` 只看一条）和现在的状态：`waiting`、`approved`（带 `approver`）、`rejected`、`withdrawn`、`expired`、`needs_look`，或 `refused`（带 `code` 和 `reason`） | 否 | 可以 |
+
+拒绝的 `code` 说原因：`link`（智能体链接只用来在页面上提问，不能请求行为；请写配置的英文名）、`token_scope`（只读令牌）、`role`（查看者的令牌）、`profile`（配置没确认，或不是这个令牌能用的）、`profile_scope`（行为的对象类型不在配置的范围里）、`no_action`、`hidden_column`（请求写了令牌主人看不到的列）、`rate_limit`（同一个令牌同时最多 `agent_requests_waiting` 个请求在等批准，默认 5，管理员可以改），或没通过的那项提交检查的名字（`confirmed`、`submitter`、`key`、`value`、`object`、`condition`、`nothing_to_change` 等）。每次调用不论拒绝与否都是一条只追加的日志，行为没了也还在（`GET /api/workspace/agent-requests`）：登录页面的建设者和管理员读全部，令牌只读自己的，对读的人藏起来的行或列不给值。令牌调 `POST /api/workspace/actions/submit` 也是同一种请求，同样记下来；令牌调 `POST /api/workspace/actions/undo` {id} 撤销一条已批准的修改也一样（日志里 `op: undo`；它自己的拒绝：`no_record`、`not_approved`、`undone`、`changed_since` 等）。
+
 ## 护栏照旧
 
-这些是入口，不是新的 Agent：模型调用仍然只经过 `agent_harness.ask_model` 的六个 Agent，每个用户动作最多三次模型调用，答案由代码在数据上算。工具不改数据、不合并对象；确认和验收问题要调用方明确传入。只连本机。
+这些是入口，不是新的 Agent：模型调用仍然只经过 `agent_harness.ask_model` 的六个 Agent，每个用户动作最多三次模型调用，答案由代码在数据上算。工具不改数据、不合并对象（`request_action` 只是请求，由人批准）；确认和验收问题要调用方明确传入。只连本机。
 
 ## 附录：早期界面的工具
 

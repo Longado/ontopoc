@@ -26,6 +26,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/graph/(relations|lineage)', 'viewer'),   # the drawings leave out what this person may not see, like the pages they are made of (ontology_graph)
     ('GET', r'/api/workspace/(tasks|relation-form|queue(/group)?)', 'builder'),   # the task list quotes keys and the reasons the model's suggestions were dropped, which carry values
     ('GET', r'/api/workspace/actions(/.+)?', 'builder'),   # actions are for builders: a viewer runs and reads none (object_actions.action_visible)
+    ('GET', r'/api/workspace/agent-requests(/[^/]+)?', 'viewer'),   # agents' action requests: every call for a builder or an admin at the page, a token's own calls only, a viewer's own; values kept from the reader left out (agent_requests)
+    ('POST', r'/api/workspace/agent-requests', 'viewer'),   # an agent's action request (agent_requests.submit): a pending record for a person to approve; a viewer's token is refused there, with its reason code, and the call kept
     ('GET', r'/api/workspace/writeback', 'builder'),   # ?action=: its write-back settings (a secret header only says it is set) and the sends the reader may read (writeback.detail)
     ('POST', r'/api/workspace/writeback(/(preview|test|resend))?', 'builder'),   # set up, show and test-send, resend: a person signed in only (WRITEBACK_POSTS)
     ('GET', r'/api/workspace/pipelines(/.+)?', 'builder'),   # pipelines are for builders: their steps and previews quote the data (workspace_pipelines.pipeline_visible)
@@ -130,8 +132,13 @@ READ_TOKEN_POSTS = ('/api/workspace/ask', '/api/workspace/query', '/api/workspac
                     '/api/workspace/agent/derived')
 
 
+# What a read token may call though it is refused there: an agent's action request, so the refusal is said with its reason code and kept in the log of agent
+# requests like every other call (agent_requests). Not a read: nothing reaches the queue from a read token.
+LOGGED_TOKEN_POSTS = ('/api/workspace/agent-requests',)
+
+
 def read_token_allows(method: str, path: str) -> bool:
-    return method == 'GET' or path in READ_TOKEN_POSTS
+    return method == 'GET' or path in READ_TOKEN_POSTS or path in LOGGED_TOKEN_POSTS
 
 
 # What only a person signed in on the page may do on the team workspace: confirm a definition, approve a submitted change, record a checked number. "A named person confirmed"

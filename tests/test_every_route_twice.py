@@ -192,6 +192,9 @@ CALLS = [
     ('GET', '/api/workspace/profiles', None),
     ('GET', '/api/workspace/profiles/desk', None),
     ('GET', '/api/workspace/profiles/nothing', None),
+    ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
+    ('GET', '/api/workspace/agent-requests/1', None),
+    ('GET', '/api/workspace/agent-requests/999', None),
     ('GET', '/api/workspace/profile-links', None),   # agent links (profile_links): the ones shared with the reader, and for a builder every link with its readers and uses
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'link': '{link}'}),   # through the link the profile was published with, to both readers: their own ask through it
     ('GET', '/api/workspace/ask', None),
@@ -297,6 +300,7 @@ POST_CLASSES = {
     '/api/workspace/relations(/(update|confirm|preview))?': WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': WRITES,
+    '/api/workspace/agent-requests': WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
     '/api/workspace/writeback(/(preview|test|resend))?': WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
     '/api/workspace/notices/read': WRITES,
     '/api/workspace/watches(/(update|delete|run))?': WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': WRITES,
@@ -321,6 +325,7 @@ MCP_CALLS = {
     'get_card': RUN, 'list_proposed_views': RUN,
     'describe_definitions': {}, 'ask': [{'question': QUESTION}, {'question': DOC_QUESTION}, {'question': DECLINE_QUESTION}], 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
     'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'},
+    'action_request_status': [{}, {'id': 1}],
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
@@ -377,13 +382,14 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 20, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
-                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'profile_links_route': 1}
+                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
                    'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items',
                    'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
-                   'profiles_route': '/api/workspace/profiles', 'profile_links_route': '/api/workspace/profile-links'}
+                   'profiles_route': '/api/workspace/profiles', 'agent_requests_route': '/api/workspace/agent-requests',
+                   'profile_links_route': '/api/workspace/profile-links'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
@@ -449,6 +455,16 @@ def orders_text(hidden_row: dict | None) -> str:
         csv.DictWriter(out, fieldnames=list(hidden_row), lineterminator='\n').writerow(hidden_row)
         text = text.rstrip('\n') + '\n' + out.getvalue()
     return text
+
+
+def raw_call(base: str, path: str, payload: dict, headers: dict) -> tuple[int, str]:
+    """One POST with these headers and no cookie (a token's call)."""
+    try:
+        with urlopen(Request(base + path, data=json.dumps(payload).encode(), headers=headers, method='POST'), timeout=60) as response:
+            return response.status, response.read().decode('utf-8')
+    except HTTPError as exc:
+        with exc:
+            return exc.code, exc.read().decode('utf-8')
 
 
 def raw(client, method: str, path: str, payload=None, headers=None) -> tuple[int, str]:
@@ -557,6 +573,10 @@ def build_state(team, variant: str):
     profile = must(bob.post('/api/workspace/profiles/confirm', {'id': profile['id'], 'version': profile['version']}), 'confirm agent profile')
     link = must(ann.post('/api/workspace/profile-links', {'profile': profile['id'], 'readers': [ids['vera'], ids['lena']], 'days': 7}), 'agent link')['token']   # both readers named
     must(ann.post('/api/workspace/actions', {'name': 'expedite', 'type': 'order', 'properties': ['status_code'], 'description': 'waiting for a second person'}), 'action')
+    agent = must(ann.post('/api/auth/tokens', {'label': 'desk agent', 'scope': 'all'}), 'agent token')['token']   # an agent's request, refused (the action waits): a line of the log in every state
+    head = {'Content-Type': 'application/json', 'Authorization': f'Bearer {agent}'}
+    status, text = raw_call(ann.base, '/api/workspace/agent-requests', {'action': 'expedite', 'key': {'order_id': 'O0001'}, 'params': {'status_code': '3'}, 'reason': 'asked', 'profile': 'desk'}, head)
+    assert status == 409 and json.loads(text)['code'] == 'confirmed', text
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
@@ -737,7 +757,7 @@ class EveryRouteTwiceTests(unittest.TestCase):
     """Every read route and read MCP tool, as each reader, in a state and in the same state with one thing kept from them."""
 
     def test_the_early_screen_tools_refuse_every_limited_reader(self):
-        early = [n for n in read_tools() if n != 'health' and n not in mcp_server.READ_TOOLS]
+        early = [n for n in read_tools() if n != 'health' and n not in mcp_server.READ_TOOLS and n not in mcp_server.AGENT_ACTION_TOOLS]   # an agent's own action requests are the team workspace's
         self.assertEqual(len(early), 16)
         for variant in ('base', *VARIANTS):
             for reader in READERS:
@@ -768,3 +788,69 @@ for _variant, (_, _readers) in VARIANTS.items():
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def replies(base: str, method: str, path: str, payload=None, headers=None) -> list[int]:
+    """The status of every HTTP response the service writes on one connection for one request, read off the raw socket: a route that answers and then falls
+    through to the 404 at the end of the dispatch writes two."""
+    import socket
+    from urllib.parse import urlsplit
+    where = urlsplit(base)
+    data = b'' if method == 'GET' else json.dumps(payload or {}).encode()
+    head = {'Host': where.netloc, 'Connection': 'close', 'Content-Type': 'application/json', 'Content-Length': str(len(data)), **(headers or {})}
+    if method == 'POST':
+        head['Origin'] = base
+    request = f'{method} {path} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in head.items()) + '\r\n'
+    with socket.create_connection((where.hostname, where.port), timeout=60) as sock:
+        sock.sendall(request.encode('utf-8') + data)
+        got = b''
+        while chunk := sock.recv(65536):
+            got += chunk
+    statuses = []
+    while got:
+        top, _, rest = got.partition(b'\r\n\r\n')
+        lines = top.decode('latin-1').split('\r\n')
+        statuses.append(int(lines[0].split()[1]))
+        length = next((int(l.split(':', 1)[1]) for l in lines[1:] if l.lower().startswith('content-length:')), len(rest))
+        got = rest[length:]
+    return statuses
+
+
+class OneReplyTests(_Harness):
+    """Every request gets exactly one response: each route in CALLS and each of the agent-request routes (A16), as a person and with a token."""
+
+    def test_every_route_writes_exactly_one_response(self):
+        with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), self.service(gateway=RecordingModel()) as (base, _):
+            team = self.people(base, 'ann')
+            ann = team['ann']
+            cookie = {'Cookie': f'{ann.cookie_name}={ann.cookie}'}
+            token = must(ann.post('/api/auth/tokens', {'label': 'one reply', 'scope': 'all'}), 'token')['token']
+            fill = {'doc': 'none', 'q': '1', 'board': '1', 'rule': 'none', 'link': '1.x'}
+            calls = [(m, p.format(**fill), json.loads(json.dumps(b).replace('"{board}"', '1').replace('{link}', '1.x')) if b is not None else None, cookie) for m, p, b in CALLS]
+            calls += [('GET', '/api/workspace/agent-requests', None, cookie), ('GET', '/api/workspace/agent-requests/1', None, cookie),
+                      ('POST', '/api/workspace/agent-requests', {'action': 'none'}, cookie),
+                      ('GET', '/api/workspace/agent-requests', None, {'Authorization': f'Bearer {token}'}),
+                      ('POST', '/api/workspace/agent-requests', {'action': 'none'}, {'Authorization': f'Bearer {token}'}),
+                      ('POST', '/api/workspace/actions/undo', {'id': 1}, {'Authorization': f'Bearer {token}'})]
+            for method, path, payload, headers in calls:
+                statuses = replies(base, method, path, payload, headers)
+                self.assertEqual(len(statuses), 1, (method, path, statuses))
+
+    def test_every_handler_the_dispatch_calls_is_followed_by_return(self):
+        """The same, read from the source: an `if` whose last statement hands the request to a handler ends with `return`, so nothing after it answers too."""
+        lines = Path(inspect.getsourcefile(ontology_server)).read_text(encoding='utf-8').split('\n')
+        start = next(i for i, l in enumerate(lines) if l.startswith('        def do_GET('))
+        found = []
+        for i in range(start, len(lines)):
+            opened = re.match(r'^(\s+)if .*:\s*$', lines[i])
+            if not opened:
+                continue
+            body, j = [], i + 1
+            while j < len(lines) and (lines[j].startswith(opened.group(1) + ' ') or not lines[j].strip()):
+                if lines[j].strip():
+                    body.append(lines[j].strip())
+                j += 1
+            ends_else = j < len(lines) and lines[j].strip().startswith(('else', 'elif'))
+            if body and re.match(r'self\.\w+\(', body[-1]) and not body[-1].startswith('self.reply') and 'return' not in body and not ends_else:
+                found.append((i + 1, body[-1]))
+        self.assertEqual(found, [])

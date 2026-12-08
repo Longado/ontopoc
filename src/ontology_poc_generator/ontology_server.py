@@ -63,7 +63,7 @@ from ontology_poc_generator.ontology_library import import_definition, library_c
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator import agent_profiles, ask_steps, profile_links
+from ontology_poc_generator import agent_profiles, agent_requests, ask_steps, profile_links
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -113,6 +113,7 @@ MAX_BODY = MAX_BYTES * 4 // 3 + 4096  # base64 grows the file by a third, plus t
 USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query or a board is a few kilobytes
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, propose, edit, confirm
+AGENT_REQUESTS = '/api/workspace/agent-requests'   # agents' action requests and the log of every call (agent_requests)
 PROFILE_LINKS = '/api/workspace/profile-links'   # agent links (profile_links): list, publish or extend, revoke
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
@@ -1508,9 +1509,18 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         if route not in handlers:
                             self.reply(404, {'error': lang.unknown_endpoint()})
                             return
-                        body = handlers[route](conn, payload, who, self.user)
+                        if route == '/submit' and self.user.get('token_id') is not None:   # a token's submit is an agent's request: kept, limited, never its owner's to approve
+                            made = agent_requests.submit(conn, payload, who, self.user)
+                            body = {'record': made['record'], 'state': 'pending', 'request': made['request']}
+                        elif route == '/undo' and self.user.get('token_id') is not None:   # so is its undo: the only other route a token makes a pending record by
+                            body = agent_requests.undo(conn, payload, who, self.user)
+                        else:
+                            body = handlers[route](conn, payload, who, self.user)
                 finally:
                     conn.close()
+            except agent_requests.RequestRefused as exc:
+                self.reply(exc.status, {'error': str(exc), 'code': exc.code, **({'request': exc.request} if exc.request is not None else {})})
+                return
             except SelfConfirmation as exc:
                 self.reply(403, {'error': str(exc)})
                 return
@@ -1861,6 +1871,38 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     conn.close()
             except agent_profiles.ProfileRefused as exc:
                 self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        def agent_requests_route(self, method: str):
+            """GET /api/workspace/agent-requests (the log of agents' action requests this person may read), GET /api/workspace/agent-requests/<id> (one); POST
+            /api/workspace/agent-requests {action, key, params, reason?, profile?} (a token's request: a pending record for a person to approve). See
+            agent_requests.py. A refusal is {error, code, request}; the request is kept either way. The POST holds runs_lock, as a submit does."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(AGENT_REQUESTS):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = agent_requests.listing(conn, self.user)
+                    elif method == 'GET' and len(parts) == 1:
+                        body = agent_requests.one(conn, self.user, parts[0])
+                    elif method == 'POST' and url.path == AGENT_REQUESTS:
+                        with runs_lock:
+                            body = agent_requests.submit(conn, payload, self.signer(payload, 'who'), self.user)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except agent_requests.RequestRefused as exc:
+                self.reply(exc.status, {'error': str(exc), 'code': exc.code, **({'request': exc.request} if exc.request is not None else {})})
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
@@ -2317,6 +2359,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == PROFILES or self.path.startswith(PROFILES + '/'):
                 self.profiles_route('GET')
                 return
+            if urlsplit(self.path).path == AGENT_REQUESTS or self.path.startswith(AGENT_REQUESTS + '/'):
+                self.agent_requests_route('GET')
+                return
             if urlsplit(self.path).path == PROFILE_LINKS:
                 self.profile_links_route('GET')
                 return
@@ -2599,6 +2644,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (PROFILES, PROFILES + '/update', PROFILES + '/confirm'):
                 self.profiles_route('POST')
+                return
+            if self.path == AGENT_REQUESTS:
+                self.agent_requests_route('POST')
                 return
             if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
                 self.profile_links_route('POST')
