@@ -10,13 +10,14 @@ What must hold, walked through the real service on the planted tables:
 import json
 import sqlite3
 import unittest
+from unittest import mock
 from urllib.parse import quote
 
 import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
-from ontology_poc_generator import access, model_text
+from ontology_poc_generator import access, app_pages, dashboards, model_text
 from tests.test_access import Client
 from tests.test_ai_property import AI_PATH, SAID, SUMMARY, AiPropertyCase, RowModel
-from tests.test_dashboards import SPEC as BOARD_SPEC, BoardCase
+from tests.test_dashboards import CUSTOMERS, SPEC as BOARD_SPEC, BoardCase
 from tests.test_explorer import BY_STATUS, LIVE, ORDERS
 from tests.test_object_types import DATASET_URL, IN_PRODUCTION, STATUS_ACTION, shifted_orders_csv
 
@@ -69,6 +70,21 @@ class PageCase(BoardCase):
     def press(self, client, page, values=None, component='done', reason='客户已签收', **more):
         return client.post(f'{PAGES}/submit', {'page': page, 'component': component, 'values': values if values is not None else {'订单号': IN_PRODUCTION['订单号']},
                                                'reason': reason}, **more)
+
+    @staticmethod
+    def hand_edit(out, page, text):
+        """The page's stored spec replaced by hand, as someone with the file open could."""
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        conn.execute('UPDATE app_page SET spec_json = ? WHERE id = ?', (text, page))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def stored(out, page):
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        spec = json.loads(conn.execute('SELECT spec_json FROM app_page WHERE id = ?', (page,)).fetchone()[0])
+        conn.close()
+        return spec
 
     def status_counts(self, client):
         return next(c for c in client.get(DATASET_URL)[1]['columns'] if c['name'] == '状态码')['values']
@@ -190,6 +206,42 @@ class ButtonTests(PageCase):
             self.assertEqual(self.status_counts(ann)['1'], BY_STATUS['1'])
 
 
+    def test_a_button_fixed_on_one_object_is_closed_to_a_builder_whose_rows_leave_that_object_out(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.world(team)
+            self.confirmed_action(team)
+            self.assertNotEqual(IN_PRODUCTION['客户编号'], 'KH026')
+            ids = self.ids(admin)
+            rules = [{'column': '客户编号', 'value': 'KH026', 'user_ids': [ids['bob']]}, {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['vera']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rules})[0], 200)
+            made = self.page(ann, {'columns': 1, 'components': [
+                {'id': 'busy', 'kind': 'object', 'title': '生产中的订单', 'type': 'order', 'filters': [{'field': '状态码', 'op': 'eq', 'value': '1'}], 'span': 1},
+                {'id': 'this', 'kind': 'action', 'action': ACTION, 'fixed': {'订单号': IN_PRODUCTION['订单号'], '状态码': '0'}, 'span': 1}]}, scope='everyone')
+            self.assertEqual(self.part(self.read(ann, made['id']), 'this')['status'], 'ok')
+            closed = self.part(self.read(bob, made['id']), 'this')
+            self.assertEqual(closed['status'], 'unavailable')
+            self.assertNotIn('result', closed)
+            self.assertNotIn(IN_PRODUCTION['订单号'], json.dumps(closed, ensure_ascii=False))
+            self.assertEqual(self.press(bob, made['id'], {}, component='this')[0], 404)
+
+    def test_a_card_from_a_board_the_reader_may_not_open_is_closed_on_a_page_they_may(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.world(team)
+            board = self.make(ann)   # private: Ann's only
+            self.assertEqual(bob.post('/api/workspace/dashboards/data', {'id': board['id'], 'bar': {}})[0], 404)
+            made = self.page(ann, {'columns': 1, 'components': [{'id': 'valid', 'kind': 'board', 'board': board['id'], 'component': 'valid', 'span': 1},
+                                                               {'id': 'busy', 'kind': 'object', 'title': '生产中的订单', 'type': 'order', 'span': 1}]}, scope='everyone')
+            self.assertEqual(self.part(self.read(ann, made['id']), 'valid')['status'], 'ok')
+            card = self.part(self.read(bob, made['id']), 'valid')
+            self.assertEqual(card['status'], 'unavailable')
+            self.assertNotIn('result', card)
+            self.assertNotIn('last', card)
+
+
 class CaliberTests(PageCase):
     def test_a_part_on_an_unconfirmed_view_is_grey_and_after_the_data_moves_a_viewer_is_told_who_confirms_it_again(self):
         with self.service() as (base, out):
@@ -214,10 +266,31 @@ class CaliberTests(PageCase):
                 self.assertNotIn('result', waiting)
             button = self.part(as_bob, 'done')
             self.assertFalse(button['result']['confirmed'])
+            self.assertFalse(button['result']['can_submit'])   # grey is never pressable, whoever may submit it
             self.assertIn('Bob', button['result']['confirmers'])
             self.assertIn('Bob', button['result']['grey'])
             refused = self.press(bob, made['id'], {'订单号': IN_PRODUCTION['订单号']})
             self.assertEqual(refused[0], 409, refused)
+
+
+    def test_a_waiting_card_never_carries_a_last_number_once_a_column_of_its_type_is_kept_from_the_reader(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            made = self.setting(team)
+            board = made['spec']['components'][0]['board']
+            self.assertEqual(bob.post('/api/workspace/dashboards/data', {'id': board, 'bar': {}})[0], 200)   # Bob read it while it stood: a last number is kept for him
+            bob_user = {'id': self.ids(admin)['bob'], 'role': 'builder', 'display_name': 'Bob'}
+            part = {'id': 'valid', 'kind': 'board', 'board': board, 'component': 'valid', 'span': 1}
+            waits = [{'id': 'valid', 'title': '有效订单', 'chart': {'kind': 'number'}, 'status': 'waiting', 'message': 'waits', 'waiting_on': ['Bob']}]
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            try:
+                with mock.patch.object(dashboards, 'evaluate', return_value=waits):   # however a card comes to wait while a column is kept from its reader
+                    self.assertIsNotNone(app_pages._board_card(conn, bob_user, part)['last'])
+                    self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.ids(admin)['ann']]})[0], 200)
+                    self.assertIsNone(app_pages._board_card(conn, bob_user, part)['last'])
+            finally:
+                conn.close()
 
 
 class ReaderTests(PageCase):
@@ -251,7 +324,8 @@ class ReaderTests(PageCase):
             ann, bob, admin = team['ann'], team['bob'], team['admin']
             self.world(team)
             self.confirmed_action(team)
-            made = self.page(ann, {'columns': 1, 'components': [{'id': 'c1', 'kind': 'object', 'title': '客户', 'type': 'customer', 'span': 1}]}, scope='everyone')
+            made = self.page(ann, {'columns': 1, 'components': [{'id': 'c1', 'kind': 'object', 'title': '客户', 'type': 'customer', 'span': 1},
+                                                               {'id': 'c0', 'kind': 'object', 'title': '订单', 'type': 'order', 'span': 1}]}, scope='everyone')   # c0 keeps the page Bob's
             conn = sqlite3.connect(out / 'workspace.sqlite')   # a second part, as the first, on a type nobody made
             spec = json.loads(conn.execute('SELECT spec_json FROM app_page WHERE id = ?', (made['id'],)).fetchone()[0])
             spec['components'].append({**spec['components'][0], 'id': 'c2', 'type': 'nobody_made_this'})
@@ -268,6 +342,53 @@ class ReaderTests(PageCase):
                 self.assertNotEqual(hidden['status'], 'ok')
                 self.assertEqual(body['skipped'], [])
             self.assertEqual(self.part(self.read(ann, made['id']), 'c1')['status'], 'ok')
+
+
+    def test_a_type_kept_from_a_reader_reads_like_a_missing_one_even_when_a_column_of_it_is_kept_from_them_too(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.world(team)
+            self.confirmed_action(team)
+            board = self.make(ann, scope='everyone')
+            made = self.page(ann, {'columns': 1, 'components': [{'id': 'c1', 'kind': 'object', 'title': '客户', 'type': 'customer', 'span': 1},
+                                                               {'id': 'c0', 'kind': 'object', 'title': '订单', 'type': 'order', 'span': 1},
+                                                               {'id': 'card', 'kind': 'board', 'board': board['id'], 'component': CUSTOMERS['id'], 'span': 1}]}, scope='everyone')
+            spec = self.stored(out, made['id'])
+            spec['components'].append({**spec['components'][0], 'id': 'c2', 'type': 'nobody_made_this'})
+            self.hand_edit(out, made['id'], json.dumps(spec, ensure_ascii=False))
+            ids = self.ids(admin)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'customer', 'column': '客户等级', 'visible_to': [ids['ann']]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'customer', 'visible_to': [ids['ann']]})[0], 200)
+            for english in (False, True):
+                more = {'headers': {'Accept-Language': 'en'}} if english else {}
+                body = self.read(bob, made['id'], **more)
+                hidden, missing = self.part(body, 'c1'), self.part(body, 'c2')
+                self.assertEqual({k: v for k, v in hidden.items() if k != 'id'}, {k: v for k, v in missing.items() if k != 'id'})
+                card = self.part(body, 'card')
+                status, data = bob.post('/api/workspace/dashboards/data', {'id': board['id'], 'bar': {}}, **more)
+                self.assertEqual(status, 200, data)
+                board_card = self.card(data, CUSTOMERS['id'])
+                for got in (card, board_card):   # a board's card on the hidden type says what a card on a missing type says, on the page and on the board
+                    self.assertEqual((got['status'], got['message']), ('unavailable', missing['message']))
+            self.assertEqual(self.part(self.read(ann, made['id']), 'c1')['status'], 'ok')
+
+    def test_a_page_whose_every_part_is_closed_to_a_reader_is_neither_listed_nor_there_for_them(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.world(team)
+            only = self.page(ann, {'columns': 1, 'components': [{'id': 'c1', 'kind': 'object', 'title': '客户', 'type': 'customer', 'span': 1}]}, name='客户页', scope='everyone')
+            both = self.page(ann, {'columns': 1, 'components': [{'id': 'c1', 'kind': 'object', 'title': '客户', 'type': 'customer', 'span': 1},
+                                                               {'id': 'c0', 'kind': 'object', 'title': '订单', 'type': 'order', 'span': 1}]}, name='两样', scope='everyone')
+            self.assertEqual(sorted(p['name'] for p in bob.get(PAGES)[1]['pages']), ['两样', '客户页'])
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'customer', 'visible_to': [self.ids(admin)['ann']]})[0], 200)
+            self.assertEqual([p['name'] for p in bob.get(PAGES)[1]['pages']], ['两样'])
+            self.assertEqual(bob.get(f'{PAGES}/{only["id"]}'), bob.get(f'{PAGES}/99999'))   # as a page that is not there
+            self.read(bob, both['id'])
+            for person in (ann, admin):   # its owner and an admin still find it, to mend it
+                self.assertEqual(sorted(p['name'] for p in person.get(PAGES)[1]['pages']), ['两样', '客户页'])
+                self.read(person, only['id'])
 
 
 class TokenTests(PageCase):
@@ -357,13 +478,44 @@ class SpecTests(PageCase):
                 self.assertEqual(len(body['skipped']), 6, body['skipped'])
                 self.assertTrue(all(s['reason'] for s in body['skipped']))
                 self.assertEqual(body['columns'], 2)
-                self.assertEqual(self.read(person, broken['id'])['components'], [])
-                self.assertEqual(len(self.read(person, broken['id'])['skipped']), 1)
-                self.assertEqual(sorted(p['name'] for p in person.get(PAGES)[1]['pages']), ['坏的', '订单工作台'])
+            self.assertEqual(self.read(ann, broken['id'])['components'], [])   # its owner opens it to mend it
+            self.assertEqual(len(self.read(ann, broken['id'])['skipped']), 1)
+            self.assertEqual(sorted(p['name'] for p in ann.get(PAGES)[1]['pages']), ['坏的', '订单工作台'])
+            self.assertEqual(self.read(bob, broken['id'], expect=404)['error'], bob.get(f'{PAGES}/99999')[1]['error'])   # nothing on it reads for a reader
+            self.assertEqual([p['name'] for p in bob.get(PAGES)[1]['pages']], ['订单工作台'])
             self.assertEqual(self.press(bob, made['id'], component='w')[0], 404)   # a skipped button is no button
             self.assertEqual(self.press(bob, broken['id'])[0], 404)
             status, body = self.press(bob, made['id'])   # the good one still works
             self.assertEqual((status, body['state']), (200, 'pending'), body)
+
+
+    def test_a_hostile_stored_spec_is_skipped_and_listed_never_a_failing_page_or_list(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            made = self.setting(team)
+            board = made['spec']['components'][0]['board']
+            deep = self.page(ann, made['spec'], name='很深', scope='everyone')
+            self.hand_edit(out, deep['id'], '{"columns": 1, "components": [' + '[' * 200000 + ']' * 200000 + ']}')
+            spec = self.stored(out, made['id'])
+            spec['components'].append({'id': 'big', 'kind': 'board', 'board': 2 ** 63, 'component': 'valid', 'span': 1})
+            self.hand_edit(out, made['id'], json.dumps(spec, ensure_ascii=False))
+            for person in (ann, bob):
+                status, listed = person.get(PAGES)
+                self.assertEqual(status, 200, listed)
+                body = self.read(person, made['id'])
+                self.assertEqual([c['id'] for c in body['components']], ['valid', 'one', 'busy', 'done'])
+                self.assertEqual([s['id'] for s in body['skipped']], ['big'])
+            self.assertIn('很深', [p['name'] for p in ann.get(PAGES)[1]['pages']])
+            opened = self.read(ann, deep['id'])
+            self.assertEqual((opened['components'], len(opened['skipped'])), ([], 1))
+            self.assertEqual(self.read(bob, deep['id'], expect=404)['error'], bob.get(f'{PAGES}/99999')[1]['error'])
+            self.assertIn('看板', self.page(ann, {'columns': 1, 'components': [{'id': 'big', 'kind': 'board', 'board': 2 ** 63, 'component': 'valid'}]}, expect=400)['error'])
+            self.assertEqual(self.page(ann, {'columns': 1, 'components': [{'id': 'ok', 'kind': 'board', 'board': board, 'component': 'valid'}]})['spec']['components'][0]['board'], board)
+            for huge in (2 ** 63, 2 ** 70):
+                self.assertEqual(ann.get(f'{PAGES}/{huge}')[0], 404)
+                self.assertEqual(self.press(bob, huge)[0], 404)
+                self.assertEqual(ann.post(f'{PAGES}/delete', {'id': huge})[0], 404)
 
 
 class RouteTableTests(unittest.TestCase):
