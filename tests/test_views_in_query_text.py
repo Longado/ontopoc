@@ -9,7 +9,7 @@ import itertools
 import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
 from tests.test_ask_in_steps import PlanModel, StepsCase
 from tests.test_board_drafter import Drafter, board, part
-from tests.test_explorer import UseLayerCase
+from tests.test_explorer import LIVE, UseLayerCase
 from tests.test_needed_questions import ByQuestion, NeededCase
 from tests.test_object_types import VALID
 from tests.test_which_ones import URGENT_HIGH, VIEW_USED, Sample, Scripted, item, keys
@@ -144,6 +144,49 @@ class BoardText(UseLayerCase):
             self.assertEqual(status, 200, body)
             self.assertGreater(body['preview']['components'][0]['result']['groups_hidden'], 0)   # 160 orders, 30 drawn
             self.assertEqual(body['components'][0]['query_text'], 'SELECT o.订单号, count(o) AS 数量\nFROM (o:订单)\nGROUP BY o.订单号\nORDER BY 数量 DESC\nLIMIT 30')
+
+    def test_a_view_the_model_writes_in_its_query_is_the_view_the_board_runs(self):
+        """Recheck of 0b026afc: a card whose query says `o IN VIEW 有效订单` was saved with no view, so it counted all 160 orders, not the 144 valid ones."""
+        written = part('number', 'SELECT count(o) FROM (o:订单) WHERE o IN VIEW 有效订单', '有效订单数')
+        both = part('number', 'SELECT count(o) FROM (o:订单) WHERE o IN VIEW 有效订单', '有效订单数（两处都写）', view='有效订单')
+        card = part('number', "SELECT share(o.状态码 = '已交付') FROM (o:订单) WHERE o IN VIEW 有效订单", '有效订单里已交付的占比')
+        model = Drafter(board(written, both, card))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            body = self.draft(team['ann'])
+            self.assertEqual(body['dropped'], [])
+            self.assertEqual(len(LIVE), 144)
+            numbers = {c['title']: c['result'] for c in body['preview']['components']}
+            self.assertEqual((numbers['有效订单数']['value'], numbers['有效订单数（两处都写）']['value']), (144, 144))
+            saved = {c['title']: c for c in body['spec']['components']}
+            self.assertEqual(saved['有效订单数']['query']['view'], '有效订单')
+            self.assertIn('o IN VIEW 有效订单', saved['有效订单里已交付的占比']['text'])   # a query card runs its text, the view in it
+            delivered = sum(r['状态码'] == '0' for r in LIVE) / len(LIVE)
+            self.assertAlmostEqual(numbers['有效订单里已交付的占比']['answer']['share'], delivered)
+            shown = {c['title']: c['query_text'] for c in body['components']}
+            self.assertEqual(shown['有效订单数'], 'SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单')
+
+    def test_two_views_on_one_component_are_refused_with_the_reason(self):
+        other = {'name': '已取消订单', 'type': 'order', 'filters': [{'column': '状态码', 'op': 'is', 'label': '已取消'}]}
+        two = part('number', 'SELECT count(o) FROM (o:订单) WHERE o IN VIEW 已取消订单', '两个视图', view='有效订单')
+        model = Drafter(board(two))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann, bob = team['ann'], team['bob']
+            self.assertEqual(ann.post('/api/workspace/types/views', other)[0], 200)
+            shown = next(v for v in bob.get('/api/workspace/types/order/views')[1]['views'] if v['name'] == '已取消订单')
+            self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': '已取消订单', 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+            body = self.draft(ann)
+            self.assertIsNone(body['spec'])
+            self.assertEqual([d['title'] for d in body['dropped']], ['两个视图'])
+            self.assertIn('一个视图', body['dropped'][0]['reason'])
+
+    def draft(self, client):
+        status, body = client.post('/api/workspace/dashboards/draft', {'sentence': '有效订单'})
+        self.assertEqual(status, 200, body)
+        return body
 
 
 if __name__ == '__main__':
