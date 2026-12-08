@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from ontology_poc_generator.accounts import list_users, two_person
+from ontology_poc_generator.agent_requests import agent_of
 from ontology_poc_generator.object_types import (
     edit_sends_back,
     keep_unsaid,
@@ -618,14 +619,16 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
     before_text, after_text, change_text = _texts(conn, op, t, user, before, after)
     same_person = user is not None and rec['submitted_by_user_id'] is not None and user['id'] == rec['submitted_by_user_id']
     rule = two_person(conn)
-    can_decide = (rec['state'] == 'pending' and user is not None and user['role'] != 'viewer' and not (same_person and rule['active']))
+    agent = agent_of(conn, rec['id'])   # an agent's request: its token's owner never decides it (agent_requests)
+    can_decide = (rec['state'] == 'pending' and user is not None and user['role'] != 'viewer' and not (same_person and (rule['active'] or agent is not None)))
     return {'id': rec['id'], 'action': content['name'], 'kind': op, 'type': t['english_name'], 'type_name': t['name'], 'object': _object_text(t, key), 'key': key,
             'before_text': before_text, 'after_text': after_text, 'change_text': change_text, 'before': before, 'after': after, 'reason': rec['reason'],
             'state': rec['state'], 'submitted_by': rec['submitted_by'], 'submitted_at': rec['submitted_at'], 'decided_by': rec['decided_by'], 'decided_at': rec['decided_at'],
             'note': rec['note'], 'why': rec['why'], 'new_version': rec['new_version'], 'dataset': rec['dataset'], 'dataset_version': rec['dataset_version'],
             'dataset_now': dataset['version'] if dataset else None, 'stale': rec['state'] == 'pending' and (dataset is None or dataset['version'] != rec['dataset_version']),
             'can_decide': can_decide, 'can_withdraw': rec['state'] in ('pending', 'needs_look') and same_person, 'undo_of': rec.get('undo_of'),
-            'can_undo': rec['state'] == 'approved' and user is not None and user['role'] != 'viewer' and _undone_by(conn, rec['id']) is None}
+            'can_undo': rec['state'] == 'approved' and user is not None and user['role'] != 'viewer' and _undone_by(conn, rec['id']) is None,
+            **({'agent': agent} if agent is not None else {})}
 
 
 def open_records(conn, user: dict | None) -> list[dict]:
@@ -707,18 +710,24 @@ def _reason(payload) -> str:
     return reason.strip() if isinstance(reason, str) else ''
 
 
+def insert_record(conn, rec: dict, who: str | None, user: dict | None, log_after: dict) -> int:
+    """A pending request and its log line, inside the caller's write (an agent's request keeps its own line in the same write: agent_requests)."""
+    if rec.get('undo_of') is not None and _undone_by(conn, rec['undo_of']) is not None:   # again inside the write: two undos sent at once make one request
+        raise TypeRefused(tr(f'#{rec["undo_of"]} 已经撤销过，或者有一条撤销在等批准', f'#{rec["undo_of"]} has already been undone, or an undo is waiting for approval'), 409)
+    record_id = conn.execute('INSERT INTO action_record(action_id, action_version, type_id, dataset, dataset_version, key_json, before_json, after_json, reason, state, submitted_by,'
+                             " submitted_by_user_id, submitted_at, undo_of, op) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+                             (rec['action_id'], rec['action_version'], rec['type_id'], rec['dataset'], rec['dataset_version'], json.dumps(rec['key'], ensure_ascii=False),
+                              json.dumps(rec['before'], ensure_ascii=False), json.dumps(rec['after'], ensure_ascii=False), rec['reason'], who, user['id'] if user else None,
+                              now_text(), rec.get('undo_of'), rec['op'])).lastrowid
+    log_line(conn, who or tr('未署名', 'unsigned'), rec['action_id'], 'action_submitted', after={'record': record_id, **log_after})
+    return record_id
+
+
 def _insert(conn, rec: dict, who: str | None, user: dict | None, log_after: dict) -> int:
     """A pending request and its log line, as one write."""
     conn.execute('BEGIN IMMEDIATE')
     try:
-        if rec.get('undo_of') is not None and _undone_by(conn, rec['undo_of']) is not None:   # again inside the write: two undos sent at once make one request
-            raise TypeRefused(tr(f'#{rec["undo_of"]} 已经撤销过，或者有一条撤销在等批准', f'#{rec["undo_of"]} has already been undone, or an undo is waiting for approval'), 409)
-        record_id = conn.execute('INSERT INTO action_record(action_id, action_version, type_id, dataset, dataset_version, key_json, before_json, after_json, reason, state, submitted_by,'
-                                 " submitted_by_user_id, submitted_at, undo_of, op) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
-                                 (rec['action_id'], rec['action_version'], rec['type_id'], rec['dataset'], rec['dataset_version'], json.dumps(rec['key'], ensure_ascii=False),
-                                  json.dumps(rec['before'], ensure_ascii=False), json.dumps(rec['after'], ensure_ascii=False), rec['reason'], who, user['id'] if user else None,
-                                  now_text(), rec.get('undo_of'), rec['op'])).lastrowid
-        log_line(conn, who or tr('未署名', 'unsigned'), rec['action_id'], 'action_submitted', after={'record': record_id, **log_after})
+        record_id = insert_record(conn, rec, who, user, log_after)
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')
@@ -886,6 +895,8 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         refuse(tr('查看者不能批准或驳回', 'A viewer cannot approve or reject'), 403)
     if two_person(conn)['active'] and user is not None and rec['submitted_by_user_id'] == user['id']:
         refuse(tr('这条是你自己提交的，要另一位建设者来批准或驳回；想收回可以撤回', 'You submitted this yourself, so another builder must approve or reject it. To take it back, withdraw it'), 403)
+    if user is not None and rec['submitted_by_user_id'] == user['id'] and agent_of(conn, rec['id']) is not None:   # whatever the two-person switch says
+        refuse(tr('这条是智能体用你的令牌提交的，要另一位建设者来批准或驳回；想收回可以撤回', 'An agent submitted this with your token, so another builder must approve or reject it. To take it back, withdraw it'), 403)
     type_row = element_row(conn, rec['type_id'])
     t = _content(type_row)
     dataset = current_dataset(conn, rec['dataset'])

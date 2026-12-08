@@ -272,3 +272,7 @@ The scorer `scripts/score_case_drafter.py` runs it on the invented dosing-pump f
 ## 外部 agent 怎么接
 
 通过 MCP 工具（见 `docs/MCP.zh.md`）。MCP 工具是入口，不是又一个 Agent：它们调用本机服务的同一套接口，模型调用仍然只走上面这几张卡。
+
+外部 agent 还可以请求一个已确认的行为（A16，2026-12-07）：`request_action`（`POST /api/workspace/agent-requests`）。这不是一次模型调用，也不是新的 Agent，不在 `AGENTS` 里登记；它是一次提交，和人在行为页面上提交走同一道检查，落成待确认队列里的一条待批准记录。人在页面上批准之前什么都不写、不发写回；令牌和令牌的主人都不能批准。令牌的范围（只读的不行）和经过的智能体配置（行为的对象类型要在它的范围里）限制能请求哪些行为；同一个令牌同时等批准的请求有上限（`agent_requests_waiting`，默认 5）。每次调用都记进只追加的请求日志（谁、哪个令牌、哪个配置、什么时候、输入、结果和原因代码、批准人），行为删了也还在；建设者和管理员读全部，令牌只读自己的。
+
+**English.** An outside agent may also request a confirmed action (A16, 2026-12-07): `request_action` (`POST /api/workspace/agent-requests`). It is not a model call and not a new agent, so it is not registered in `AGENTS`: it is a submission, through the same checks as a person's on the action's page, and it lands as a pending record in the review queue. Nothing is written and no write-back is sent until a person approves it at the page; neither the token nor its person may approve it. The token's scope (a read token may not) and the agent profile it asks through (the action's type must be in its scope) limit which actions it may request, and at most `agent_requests_waiting` requests of one token wait at once (5 by default). Every call goes into an append-only log of requests (who, which token, which profile, when, the inputs, the outcome and its reason code, the approver), which outlives the action; builders and admins read all of it, a token only its own.
