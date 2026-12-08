@@ -379,13 +379,13 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 20, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
-                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2}
+                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
                    'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items',
                    'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
-                   'profiles_route': '/api/workspace/profiles'}
+                   'profiles_route': '/api/workspace/profiles', 'agent_requests_route': '/api/workspace/agent-requests'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
