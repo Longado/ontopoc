@@ -2,8 +2,13 @@
 every field, every citation and where every expected value comes from; the case check runs on the set at once; a person rules on what it leaves open.
 
 One action (POST /api/workspace/case-sets/draft, by a person at the page) asks about a list of clauses (by default those the document's rule items cite, else
-every numbered clause), split evenly over at most MAX_CALLS calls of at most MAX_CLAUSES_PER_CALL clauses each, refused before any call when it does not fit.
-The calls are not chained: each drafts the cases of its own clauses, and none is retried. Temperature 0 is the gateway's (ontology_server.gateway_from_env).
+every numbered clause), split over at most MAX_CLAUSE_CALLS calls of at most MAX_CLAUSES_PER_CALL clauses each, a section's clauses (R6.1, R6.2, R6.3) kept in
+one call where they fit, refused before any call when it does not fit. With two clauses or more, one more call (the last: MAX_CALLS in all) sees every clause
+asked together and drafts only the cases where clauses act together (INTERACTION_PROMPT): order and timing between clauses, preconditions one clause sets up
+for another, combined conditions, conflicts and precedence, recovery after a fault, which fault is blamed. Each such case verifies two clauses or more and
+may cite any of them; one that verifies a single clause is refused. (The G2 measurement of 2026-12-08: drafted 9 clauses a call with no such call, the set
+covered 53 and 54 of 96 required behaviours against 89 for the same model asked once, missing nearly every cross-clause one: a call could not cite a clause
+it was not sent.) The calls are not chained: none reads another's reply, and none is retried. Temperature 0 is the gateway's (ontology_server.gateway_from_env).
 
 What the model is sent: the clauses' own text (and that of a clause one of them names, as context); the vocabulary's terms with their kind, values or range,
 unit and description, leaving out any column marked not to be sent and refusing when the term column itself is; the state map's state names, not its codes;
@@ -25,6 +30,7 @@ drafted, kept in the name of the person who pressed the button, with the agent, 
 from __future__ import annotations
 
 import difflib
+import itertools
 import json
 import math
 import re
@@ -41,14 +47,16 @@ from ontology_poc_generator.type_access import hidden_values
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records, drafted_by_model, element_ids, import_records, now_text, records_sha256
 
 AGENT = 'case_drafter'
-PROMPT_VERSION = 'case_drafter.v1'
+PROMPT_VERSION = 'case_drafter.v2'   # v2 (2026-12-08): the interaction call and its prompt; the clause prompt asks for depth on each clause
 LEVEL = 'drafted'   # a drafted set never rises above this here: a person rules on each case
-MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action)
-MAX_CLAUSES_PER_CALL = 9   # 27 clauses an action. A case written compactly is about 200 tokens and a clause takes about 5 (normal path, each condition
-                           # true and false, a boundary, a recovery): 9 clauses, about 9000 tokens and the report, fit the 13000 the answer has after the thinking
+MAX_CALLS = 3   # model calls in one action (guardrails: at most 3 in one user action): MAX_CLAUSE_CALLS for the clauses, one for their interactions
+MAX_CLAUSE_CALLS = 2
+MAX_CLAUSES_PER_CALL = 14   # 28 clauses an action. A case written compactly is about 250 tokens and a clause takes about 5 (normal path, each condition
+                            # true and false, a boundary, a recovery): 14 clauses, about 17500 tokens and the report, fit the 32000 a call has on OpenRouter
+                            # after the thinking (Sonnet 5.5 thought for 4600 to 7800 tokens a call under a 3000 cap, G2 2026-12-08)
 OUTPUT_LIMITS = {   # each call's max_tokens by the provider the gateway names (model_gateway.PROVIDER_HOSTS); it counts the thinking too. The thinking setting
                    # itself is model_gateway.reasoning_for, by provider and model (a real run of the rule drafter thought for all 8192 tokens of a call)
-    'openrouter': {'max_tokens': 16000},
+    'openrouter': {'max_tokens': 32000},   # 16000 in v1 left about 2 cases a clause (G2): the model wrote short to fit
     'deepseek': {'max_tokens': 8192},   # DeepSeek's own API: its older models refuse more than 8192, and it takes no thinking control
 }
 DEFAULT_LIMITS = {'max_tokens': 8192}   # any other endpoint. A reply cut off at its limit keeps its complete cases and names the clauses it did not reach
@@ -75,35 +83,67 @@ _TABLE = '''CREATE TABLE IF NOT EXISTS case_draft_set (
     id INTEGER PRIMARY KEY AUTOINCREMENT, document TEXT NOT NULL, dataset TEXT, dataset_version INTEGER, model TEXT, prompt_version TEXT NOT NULL,
     level TEXT NOT NULL, by_name TEXT, by_user_id INTEGER, at TEXT NOT NULL, set_json TEXT NOT NULL)'''
 
-SYSTEM_PROMPT = """You draft test cases for a controller from clauses of a confirmed requirement document. Code checks every field you write, every source you cite and where every expected value comes from; a person rules on each case.
-
-You are given: the clauses to cover (an id and the clause's text) and, as context only, clauses they name; the vocabulary (each term with its kind: state, input or output; its values or its range; its unit; a description when given); the names of the states; the values each term was observed at in passed runs (and how fast, in ms, when a run timed it); the design methods.
-
-Work like this:
-1. First list the clause ids you will cover, and the ones you cannot read as a testable requirement, each with why.
-2. For each clause, cover: the normal path; each independent condition true and false; AND/OR combinations of its conditions; boundaries (just below, at, just above a threshold); durations (just short of, at, past a time); and recovery after a fault.
-3. Use only the conditions the document states. Never invent a threshold or a time: when a case needs one the document does not give, write the case without it if you can, and say in "to_be_confirmed" what is to be confirmed.
-4. Every case carries the clause ids it verifies, one design method, and for each step and each expected value the clause ids and vocabulary terms it relies on ("sources"). For each expected value say where it comes from: "clause" (a clause states it), "observed" (a passed run observed it) or "default" (your own choice); a "within" time says the same of itself.
-5. End with a coverage report: the clauses covered and not covered, contradictions you saw in the inputs, decisions a person must make, and steps that cannot be automated.
-
-Answer with JSON only:
-{"covering": {"clauses": ["<clause id>"], "cannot_read": [{"clause": "<clause id>", "why": "<one sentence>"}]},
- "cases": [{"purpose": "<one sentence>", "clauses": ["<clause id it verifies>"], "method": "<one of the methods>",
+_SHAPE = """{"purpose": "<one sentence>", "clauses": ["<clause id it verifies>"], "method": "<one of the methods>",
             "steps": [{"term": "<term>", "value": "<value>", "sources": ["<clause id or term>"]},
                       {"term": "<term>", "from": "<value before>", "value": "<value after>", "sources": [...]},
                       {"term": "<term>", "value": "<value>", "for": {"value": <number>, "unit": "ms" | "s" | "min"}, "sources": [...]},
                       {"wait": {"value": <number>, "unit": "ms" | "s" | "min"}, "sources": [...]}],
             "expected": [{"term": "<term>", "value": "<value>", "comes_from": "clause" | "observed" | "default", "sources": [...],
                           "within": {"value": <number>, "unit": "ms" | "s" | "min", "comes_from": "clause" | "observed" | "default"}}],
-            "to_be_confirmed": ["<what is to be confirmed>"]}],
- "report": {"covered": ["<clause id>"], "uncovered": ["<clause id>"], "contradictions": ["<one sentence>"], "decisions": ["<one sentence>"], "not_automatable": ["<one sentence>"]}}
+            "to_be_confirmed": ["<what is to be confirmed>"]}"""
 
-Rules for the fields:
+_GIVEN = """the vocabulary (each term with its kind: state, input or output; its values or its range; its unit; a description when given); the names of the states; the values each term was observed at in passed runs (and how fast, in ms, when a run timed it); the design methods."""
+
+_FIELDS = """Rules for the fields:
 - Write every term exactly as the vocabulary spells it, and every value as text exactly as the vocabulary lists it ("0", "1"), a number inside the term's range ("8.5"), or a state's name ("Standby"). A value has no spaces.
-- A step sets an input (or the state the case starts in); "from" makes it a change from one value to another (an edge); "for" says it has held that long; "wait" lets time pass. Steps run in the order written.
+- A step sets an input (or the state the case starts in); "from" makes it a change from one value to another (an edge); "for" says it has held that long; "wait" lets time pass and is a step of its own, never a term. Steps run in the order written.
 - An expected value is what a term ends at; "within" is how soon after the last step. Leave "within" out unless the document or an observed run gives the time.
 - "within" and "to_be_confirmed" are optional; everything else is required. Write nothing the document does not say.
-- Write the JSON compactly, with no indentation: the reply has a length limit."""
+- Write the JSON compactly, with no indentation."""
+
+_INVENT = """Use only the conditions the document states. Never invent a threshold or a time: when a case needs one the document does not give, write the case without it if you can, and say in "to_be_confirmed" what is to be confirmed."""
+
+_SOURCES = """For each step and each expected value give the clause ids and vocabulary terms it relies on ("sources"). For each expected value say where it comes from: "clause" (a clause states it), "observed" (a passed run observed it) or "default" (your own choice); a "within" time says the same of itself."""
+
+SYSTEM_PROMPT = f"""You draft test cases for a controller from clauses of a confirmed requirement document. Code checks every field you write, every source you cite and where every expected value comes from; a person rules on each case.
+
+You are given: the clauses to cover (an id and the clause's text) and, as context only, clauses they name; {_GIVEN}
+
+Work like this:
+1. First list the clause ids you will cover, and the ones you cannot read as a testable requirement, each with why.
+2. Go deep on each clause: the normal path; each independent condition true and false; AND/OR combinations of its conditions; boundaries (just below, at, just above every threshold); durations (just short of, at, past every time, and a condition that drops out part-way and must hold again from the start); and recovery after a fault. Most clauses need 3 to 6 cases. A clause that acts only in a state or mode needs a case that starts in it and one that shows it does not act outside it. Cases where clauses act together are drafted in a separate call that sees every clause; here, a case verifies the clause it is written for.
+3. {_INVENT}
+4. Every case carries the clause ids it verifies and one design method. {_SOURCES}
+5. End with a coverage report: the clauses covered and not covered, contradictions you saw in the inputs, decisions a person must make, and steps that cannot be automated.
+
+Answer with JSON only:
+{{"covering": {{"clauses": ["<clause id>"], "cannot_read": [{{"clause": "<clause id>", "why": "<one sentence>"}}]}},
+ "cases": [{_SHAPE}],
+ "report": {{"covered": ["<clause id>"], "uncovered": ["<clause id>"], "contradictions": ["<one sentence>"], "decisions": ["<one sentence>"], "not_automatable": ["<one sentence>"]}}}}
+
+{_FIELDS}"""
+
+INTERACTION_PROMPT = f"""You draft test cases for a controller from the clauses of a confirmed requirement document: only the cases where two clauses or more act together. The cases for each clause on its own are drafted apart; do not repeat them. Code checks every field you write, every source you cite and where every expected value comes from; a person rules on each case.
+
+You are given: every clause to cover (an id and the clause's text) and, as context only, clauses they name; {_GIVEN}
+
+Read all the clauses together first, then draft a case wherever they meet:
+1. Order and timing: one clause's effect starts another clause's condition or its timer; a sequence through several clauses end to end; effects a clause requires in an order, checked in that order.
+2. Preconditions: a clause that acts only in a state or mode that another clause leads into. Reach that state through the other clause's steps, and show that the clause does not act before it.
+3. Combined conditions: the conditions of two clauses true at once, and each true while the other is false.
+4. Conflicts and precedence: two clauses that set the same term to different values at once, or one that pre-empts another's transition or timer. When the document does not say which wins, do not assert both: expect only what both clauses agree on, or pick one side and say in "to_be_confirmed" which side and why; list the conflict in the report's contradictions.
+5. Recovery after a fault: what a reset clears and what it leaves, what blocks a reset, the ways out of a fault state that are allowed and those that must not happen, how the controller recovers to a working state, and whether it trips again after a reset.
+6. Failure attribution: which fault is blamed when two faults or causes occur, in each order, and which cause maps to which recorded fault.
+{_INVENT}
+
+Every case verifies two clauses or more: "clauses" lists every clause it relies on, the clauses that set up its starting state included. Give it one design method. {_SOURCES}
+End with a report: contradictions you saw between clauses, decisions a person must make, and steps that cannot be automated.
+
+Answer with JSON only:
+{{"cases": [{_SHAPE}],
+ "report": {{"contradictions": ["<one sentence>"], "decisions": ["<one sentence>"], "not_automatable": ["<one sentence>"]}}}}
+
+{_FIELDS}"""
 
 
 class DraftRefused(ValueError):
@@ -275,14 +315,38 @@ def _asked(given, clauses: dict, items: list[dict]) -> list[str]:
     return wanted
 
 
+def _section(label: str) -> str:
+    """The section of a clause: its number without the last part (R6 for R6.2); a number with no dot is a section of its own."""
+    return label.rsplit('.', 1)[0] if '.' in label else label
+
+
 def _batches(asked: list[str]) -> list[list[str]]:
-    """The clauses in as few calls as hold them at MAX_CLAUSES_PER_CALL each, split evenly over those calls; refused before any call when that is more
-    than MAX_CALLS."""
+    """The clauses in as few calls as hold them at MAX_CLAUSES_PER_CALL each; refused before any call when that is more than MAX_CLAUSE_CALLS. The clauses
+    stay in the order asked and a section's clauses (one after another) in one call: of the ways to cut between sections, the one whose biggest call is
+    smallest; when no cut between sections fits, split evenly by count."""
     calls = math.ceil(len(asked) / MAX_CLAUSES_PER_CALL)
-    per = math.ceil(len(asked) / max(calls, 1))
-    if calls > MAX_CALLS:
-        _refuse(f'一次最多 {MAX_CALLS * MAX_CLAUSES_PER_CALL} 个条款（最多调用模型 {MAX_CALLS} 次，每次 {MAX_CLAUSES_PER_CALL} 个）：分几次起草',
-                f'At most {MAX_CALLS * MAX_CLAUSES_PER_CALL} clauses in one action (at most {MAX_CALLS} model calls of {MAX_CLAUSES_PER_CALL} clauses): draft them in parts')
+    if calls > MAX_CLAUSE_CALLS:
+        most = MAX_CLAUSE_CALLS * MAX_CLAUSES_PER_CALL
+        _refuse(f'一次最多 {most} 个条款（{MAX_CLAUSE_CALLS} 次调用起草条款，每次 {MAX_CLAUSES_PER_CALL} 个，再一次起草条款之间的配合：最多调用模型 {MAX_CALLS} 次）：分几次起草',
+                f'At most {most} clauses in one action ({MAX_CLAUSE_CALLS} calls of {MAX_CLAUSES_PER_CALL} clauses and one for how they act together: at most {MAX_CALLS} model calls): draft them in parts')
+    if calls <= 1:
+        return [list(asked)]
+    runs: list[list[str]] = []
+    for c in asked:
+        if runs and _section(runs[-1][-1]) == _section(c):
+            runs[-1].append(c)
+        else:
+            runs.append([c])
+    best = None
+    for cuts in itertools.combinations(range(1, len(runs)), calls - 1):
+        bounds = (0, *cuts, len(runs))
+        parts = [[c for run in runs[a:b] for c in run] for a, b in zip(bounds, bounds[1:])]
+        biggest = max(len(p) for p in parts)
+        if biggest <= MAX_CLAUSES_PER_CALL and (best is None or biggest < best[0]):
+            best = (biggest, parts)
+    if best is not None:
+        return best[1]
+    per = math.ceil(len(asked) / calls)
     return [asked[i:i + per] for i in range(0, len(asked), per)]
 
 
@@ -600,8 +664,15 @@ class _Report:
         self.problem = False
         self.any = False
 
-    def add(self, reply: dict) -> None:
+    def add(self, reply: dict, interactions: bool = False) -> None:
+        """One reply's report. The interaction call's makes no claim of coverage: only its lists are kept."""
         report, covering = reply.get('report'), reply.get('covering')
+        if interactions:
+            for key in REPORT_LISTS:
+                kept, dropped = _lines(report.get(key)) if isinstance(report, dict) else ([], 0)
+                self.lists[key] += kept
+                self.problem |= dropped > 0
+            return
         if isinstance(report, dict):
             self.any = True
             for key in ('covered', 'uncovered'):
@@ -811,16 +882,23 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             'observed': [] if withheld else observed_sent(records, case_check._Terms(vocabulary, states)), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
             'comes_from': list(COMES_FROM)}
     calls, replies, failed, model, settings, not_returned, limits = Calls(), [], [], None, None, [], limits_for(gateway)
-    for batch in batches:
+    plan = [(False, batch) for batch in batches] + ([(True, asked)] if len(asked) >= 2 else [])   # the interaction call last, over every clause asked
+    interactions = {'asked': False, 'cases': 0, 'refused': 0, 'returned': None}
+    for together, batch in plan:
+        whose = [] if together else batch   # the clauses a failure of this call leaves undrafted: none for the interaction call
         if failed and failed[-1].get('stop'):
-            failed.append({'clauses': batch, 'reason': _both(lambda: tr('没有问：模型账户余额不足', 'Not asked: the model account is empty'))})
+            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}),
+                           'reason': _both(lambda: tr('没有问：模型账户余额不足', 'Not asked: the model account is empty'))})
             continue
         calls.spend()
+        if together:
+            interactions.update(asked=True, returned='nothing')
         named = {m for c in batch for m in re.findall(r'(?<![\w.])([A-Z]{1,3}\d+(?:\.\d+)+)', clauses[c]['text'][len(c):])} - set(batch)
         request = {**base, 'clauses': [{'id': c, 'text': clauses[c]['text']} for c in batch],
                    'context': [{'id': c, 'text': clauses[c]['text']} for c in clauses if c in named]}
         sent = set(batch) | {c for c in clauses if c in named}
-        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'))
+        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, INTERACTION_PROMPT if together else SYSTEM_PROMPT, request, MODEL_SECONDS, limits['max_tokens'],
+                              limits.get('reasoning'))
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
@@ -829,43 +907,55 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         except TooDeep:
             cut, deep = None, True
         if deep:
-            failed.append({'clauses': batch, 'reason': _both(lambda: tr('模型的回复嵌套太深，读不了：这几个条款什么都没留下',
-                                                                        "The model's reply nests too deep to read: nothing of it was kept for these clauses"))})
+            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}), 'reason': _both(lambda: tr(
+                '模型的回复嵌套太深，读不了：这几个条款什么都没留下', "The model's reply nests too deep to read: nothing of it was kept for these clauses"))})
         elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
-            replies.append((sent, {'cases': []}, judgement.model))
-            not_returned += batch
+            replies.append((sent, {'cases': []}, judgement.model, together))
+            not_returned += whose
         elif cut is not None:
-            replies.append((sent, cut, judgement.model))
+            replies.append((sent, cut, judgement.model, together))
             reached = _reached(cut['cases'])
-            not_returned += [c for c in batch if c not in reached]
+            not_returned += [c for c in whose if c not in reached]
+            if together:
+                interactions['returned'] = 'cut'
         elif judgement.failure == 'request':
             message = judgement.message
-            failed.append({'clauses': batch, 'reason': _both(lambda: model_failure_text(message)), 'stop': judgement.account_empty})
+            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}), 'reason': _both(lambda: model_failure_text(message)),
+                           'stop': judgement.account_empty})
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('cases'), list):
-            failed.append({'clauses': batch, 'reason': _both(lambda: tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'))})
+            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}),
+                           'reason': _both(lambda: tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'))})
         else:
-            replies.append((sent, reply, judgement.model))
+            replies.append((sent, reply, judgement.model, together))
+            if together:
+                interactions['returned'] = 'whole'
     if not replies:
         first = failed[0]['reason'] if failed else _both(lambda: tr('没有起草任何条款', 'No clause was drafted'))
         raise DraftRefused(first['en' if english() else 'zh'], 502)
     reader = _Reader(vocabulary, states, clauses, case_check._Terms(vocabulary, states))
     report = _Report()
     kept, refused = [], []
-    for call, (sent, reply, _served) in enumerate(replies, 1):
-        report.add(reply)
+    for call, (sent, reply, _served, together) in enumerate(replies, 1):
+        report.add(reply, interactions=together)
         given = reply['cases']
         for n, one in enumerate(given[:MAX_CASES_PER_REPLY], 1):
             try:
                 read = reader.case(one)
+                if together and len(read['clauses']) < 2:
+                    only = _shown(', '.join(read['clauses']))
+                    _no(f'条款之间配合的用例要验证两个或更多条款，这一条只验证 {only}', f'An interaction case verifies two clauses or more; this one verifies {only} only')
             except _Refused as exc:
+                interactions['refused'] += together
                 refused.append({'call': call, 'case': n, 'reason': exc.reason, 'near': exc.near, 'quotes_model': True})
                 continue
             except (TypeError, KeyError, AttributeError, ValueError):   # a shape no check above names: refused, never a crash
+                interactions['refused'] += together
                 refused.append({'call': call, 'case': n, 'reason': _both(lambda: tr('这个用例有字段的类型不对', 'A field of this case is of the wrong type')),
                                 'near': [], 'quotes_model': True})
                 continue
             read['errors'], read['notes'] = reader.citations(read, sent)
             kept.append(read)
+            interactions['cases'] += together
         if len(given) > MAX_CASES_PER_REPLY:
             refused.append({'call': call, 'case': None, 'near': [], 'quotes_model': False, 'reason': _both(lambda: tr(
                 f'一次回复最多收 {MAX_CASES_PER_REPLY} 个用例，后面 {len(given) - MAX_CASES_PER_REPLY} 个没有读', f'At most {MAX_CASES_PER_REPLY} cases are read from one reply; {len(given) - MAX_CASES_PER_REPLY} more were not'))})
@@ -901,6 +991,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                        'document_version': version, 'dataset': dataset['name'] if dataset else None, 'dataset_version': dataset['version'] if dataset else None,
                        'records': records_set['name'], 'records_version': records_set['version'], 'origin': origin, 'model': model, 'prompt_version': PROMPT_VERSION,
                        'by': who, 'at': now_text(), 'calls': calls.made, 'max_calls': MAX_CALLS, 'observed_withheld': withheld, 'cases': cases, 'refused': refused,
+                       'interactions': interactions,
                        'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'not_returned': not_returned, 'settings': settings,
                        'coverage': coverage, 'check': check, 'citation_failures': sum(len(c['errors']) for c in cases),
                        'citation_notes': sum(len(c['notes']) for c in cases), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases)}
