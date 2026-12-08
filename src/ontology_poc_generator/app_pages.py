@@ -27,7 +27,7 @@ from ontology_poc_generator.dashboards import DashboardRefused, closed_text
 from ontology_poc_generator.explorer import normalize_query
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_actions import _action_row, _find, _may_read, action_state, action_visible, describe, kind_of, parameters, submit, waiting_on
-from ontology_poc_generator.object_types import TYPE_NAME, TypeRefused, _confirmers, _content, _type_row, element_row, presented_row, type_id
+from ontology_poc_generator.object_types import TYPE_NAME, TypeRefused, _confirmers, _content, _type_row, element_row, presented_row, type_id, waiting_for_viewer
 from ontology_poc_generator.object_views import meaning_labels
 from ontology_poc_generator.workspace_store import current_dataset, now_text
 
@@ -37,6 +37,7 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS app_page (
 KINDS = ('board', 'object', 'action')
 MAX_PARTS, MAX_COLUMNS, DEFAULT_COLUMNS = 12, 3, 2
 MAX_NAME, MAX_TITLE, MAX_KEY, MAX_FIXED, MAX_VALUE = 40, 40, 5, 20, 500
+MAX_ID = 2 ** 63 - 1   # the largest row id SQLite holds
 PART_ID = re.compile(r'[A-Za-z0-9_-]{1,20}')
 
 
@@ -96,8 +97,13 @@ def _record(row) -> dict:
             'expires_at': expires, 'version': version, 'created_at': created, 'updated_at': updated}
 
 
+def _an_id(value) -> bool:
+    """A row id SQLite can hold: a whole number from 1 to 2^63 - 1 (a bigger one would fail the read, not find nothing)."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= MAX_ID
+
+
 def _row(conn, page_id) -> dict | None:
-    if not isinstance(page_id, int) or isinstance(page_id, bool) or not _made(conn):
+    if not _an_id(page_id) or not _made(conn):
         return None
     row = conn.execute(f'SELECT {COLUMNS} FROM app_page WHERE id = ?', (page_id,)).fetchone()
     return _record(row) if row else None
@@ -110,7 +116,7 @@ def _may_change(user: dict | None, record: dict) -> bool:
 def _found(conn, user: dict | None, page_id) -> dict:
     """The page if this person may open it: 404 when it is not there or not theirs; 410 for someone it was published to after it expired."""
     record = _row(conn, page_id)
-    if record is None or not dashboards._may_open(user, record):
+    if record is None or not dashboards._may_open(user, record) or _reads_nothing(conn, user, record):
         if record is not None and dashboards._expired(record) and dashboards._published_to(user, record):
             raise PageRefused(tr('这个页面已经过期，不再开放了', 'This page has expired and is no longer open'), 410)
         raise PageRefused(gone_text(), 404)
@@ -160,7 +166,7 @@ def normalize_part(raw, n: int, columns: int) -> dict:
         part['title'] = _clean(raw.get('title'), tr(f'部件“{ident}”的标题', f'The title of part "{ident}"'), MAX_TITLE)
     if kind == 'board':
         board, component = raw.get('board'), raw.get('component')
-        if not isinstance(board, int) or isinstance(board, bool) or not isinstance(component, str) or not PART_ID.fullmatch(component):
+        if not _an_id(board) or not isinstance(component, str) or not PART_ID.fullmatch(component):
             raise PageRefused(tr(f'部件“{ident}”要写明哪个看板（board，编号）的哪个组件（component）', f'Part "{ident}" must name the board (board, its id) and its component (component)'))
         part.update(board=board, component=component)
     elif kind == 'object':
@@ -204,7 +210,7 @@ def read_spec(text: str) -> tuple[dict, list[dict]]:
     whose spec was edited by hand opens with what still reads."""
     try:
         raw = json.loads(text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):   # nested deeper than the reader goes: unreadable, as text that is not JSON
         raw = None
     if not isinstance(raw, dict) or not isinstance(raw.get('components'), list):
         return {'columns': DEFAULT_COLUMNS, 'components': []}, [{'position': None, 'id': None, 'reason': tr('页面的内容读不出来：请页面的主人重新编辑保存', 'The page content cannot be read: its owner should edit and save it again')}]
@@ -233,7 +239,7 @@ def _board(conn, board_id) -> dict | None:
     row = conn.execute(f'SELECT {dashboards.COLUMNS} FROM dashboard WHERE id = ?', (board_id,)).fetchone()
     try:
         return dashboards._record(row) if row else None
-    except (TypeError, ValueError):   # a board's own spec that does not read is closed here, as a board that is not there
+    except (TypeError, ValueError, RecursionError):   # a board's own spec that does not read is closed here, as a board that is not there
         return None
 
 
@@ -321,6 +327,36 @@ def _button(conn, user: dict | None, part: dict) -> dict:
     return {'id': part['id'], 'kind': 'action', 'span': part['span'], 'title': part.get('title') or content['name'], 'status': 'ok', 'result': result}
 
 
+def _opens(conn, user: dict | None, part: dict) -> bool:
+    """Whether a part has anything for this person: a button they may see, or a card or a view on a type they may see (or that waits for them), as a board asks."""
+    if part['kind'] == 'action':
+        return _button(conn, user, part)['status'] == 'ok'
+    name = part.get('type')
+    if part['kind'] == 'board':
+        record = _board(conn, part['board'])
+        if record is None or not dashboards._may_open(user, record):
+            return False
+        spec = record['spec'] if isinstance(record['spec'], dict) else {}
+        component = next((c for c in spec.get('components') or [] if isinstance(c, dict) and c.get('id') == part['component']), None)
+        if component is None:
+            return False
+        if 'text' in component:
+            return dashboards._text_opens(conn, user, component, dashboards._defaults(spec))
+        name = component['query']['type']
+    try:
+        _type_row(conn, name, user)
+        return True
+    except TypeRefused:
+        return waiting_for_viewer(conn, element_row(conn, type_id(str(name))), user)
+
+
+def _reads_nothing(conn, user: dict | None, record: dict) -> bool:
+    """A reader (not the owner, not an admin) for whom no part opens: the page has nothing to show them, so it is neither listed nor there, as a board."""
+    if _may_change(user, record):
+        return False
+    return not any(_opens(conn, user, p) for p in read_spec(record['spec_json'])[0]['components'])
+
+
 def work_out(conn, user: dict | None, part: dict) -> dict:
     if part['kind'] == 'board':
         return _board_card(conn, user, part)
@@ -340,7 +376,7 @@ def _summary(record: dict, user: dict | None) -> dict:
 def list_pages(conn, user: dict | None) -> dict:
     with _one_moment(conn):
         records = [_record(r) for r in conn.execute(f'SELECT {COLUMNS} FROM app_page ORDER BY id DESC')] if _made(conn) else []
-        return {'pages': [_summary(r, user) for r in records if dashboards._may_open(user, r)], 'people': dashboards.people(conn, user)}
+        return {'pages': [_summary(r, user) for r in records if dashboards._may_open(user, r) and not _reads_nothing(conn, user, r)], 'people': dashboards.people(conn, user)}
 
 
 def _page(conn, user: dict | None, record: dict) -> dict:
