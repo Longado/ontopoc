@@ -67,6 +67,7 @@ from ontology_poc_generator import ask_steps
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
+from ontology_poc_generator import ai_properties
 from ontology_poc_generator.ontology_stability import STABILITY_RUNS, stability_of
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
@@ -1377,7 +1378,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 elif len(parts) == 2 and parts[1] == 'derived':   # the derived properties of this type and, for a builder, what a form for a new one offers
                     with derived_time_limit(conn):
                         listed = list_derived(conn, parts[0], self.user)
-                    body = {'derived': listed, 'form': None if self.user is not None and self.user['role'] == 'viewer' or self._kept(conn, parts[0]) else derived_form(conn, parts[0], self.user)}
+                    body = {'derived': listed, 'form': None if self.user is not None and self.user['role'] == 'viewer' or self._kept(conn, parts[0]) else derived_form(conn, parts[0], self.user, llm.model)}
                 elif len(parts) == 4 and parts[1] == 'derived' and parts[3] == 'log':   # what happened to one of them and the confirmations it has had
                     body = derived_log(conn, parts[0], parts[2], self.user)
                 else:
@@ -1415,6 +1416,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             self.reply(503, {'error': no_key()})
                             return
                         body = draft_type_meanings(conn, gateway, payload.get('id'), self.user, payload.get('hint'))
+                    elif route in ai_properties.ROUTES:   # an AI-generated derived property: the model is asked without the lock an upload needs, a definition is written under it
+                        body = ai_properties.act(conn, route, payload, who, self.user, llm, runs_lock)
                     else:
                         with runs_lock:   # the lock an upload takes: a check and the write that stands on it are not split by new data
                             if route == '':

@@ -34,6 +34,7 @@ KINDS = ('text', 'choice', 'number')
 FIELD_TYPES = ('text', 'number')
 UNITS = ('字', '句')
 MAX_PROMPT, MAX_CONTEXT, MAX_CHOICES, MAX_CHOICE, MAX_EXTRACT = 2000, 200, 50, 40, 20
+MAX_SHORT_TEXT = 200   # the longest short text an AI property's output may be (max_chars)
 MAX_FIELD_CHARS = 4000   # a field longer than this is not sent: the row is counted as failed, not cut
 WORKERS = 8
 MAX_RUN_CALLS = 500     # the most model calls one run of a pipeline may make (rows with different content and no kept answer), refused before the first call
@@ -111,7 +112,7 @@ def effective(step: dict) -> dict:
     name = _short(step.get('name'), tr('新列的名字（name）', 'the name of the new column (name)'), 60)
     if name.startswith('__') or '\n' in name:
         raise LlmError(tr('新列的名字不能换行，不能用 __ 开头', 'The new column name cannot contain a line break or start with __'))
-    choices, fields = [], []
+    choices, fields, limits = [], [], {}
     if template == 'classify':
         context, column = _short(step.get('context'), tr('分类的背景', 'the background of the classification'), MAX_CONTEXT, required=False), _short(step.get('column'), tr('要分类的列', 'the column to classify'), 100)
         choices = _choices(step.get('categories'))
@@ -142,9 +143,19 @@ def effective(step: dict) -> dict:
         kind = output
         if kind == 'choice':
             choices = _choices(step.get('choices'), tr('可选的答案', 'the possible answers'))
+        if step.get('range') is not None:   # a number held to a range (an AI property's output type): an answer outside it is refused, never clipped
+            low_high = step['range']
+            if kind != 'number' or not isinstance(low_high, list) or len(low_high) != 2 or _number(low_high[0]) is None or _number(low_high[1]) is None or not low_high[0] < low_high[1]:
+                raise LlmError(tr('数的范围要写成 [最小, 最大]，最小小于最大，只用在输出是数的时候', 'A number range must be [min, max] with min below max, and only for a number output'))
+            limits['range'] = [low_high[0], low_high[1]]
+        if step.get('max_chars') is not None:   # a short text (an AI property's output type): a longer answer is refused, never cut
+            most = step['max_chars']
+            if kind != 'text' or not isinstance(most, int) or isinstance(most, bool) or not 1 <= most <= MAX_SHORT_TEXT:
+                raise LlmError(tr(f'短文字的长度要写成 1 到 {MAX_SHORT_TEXT} 的整数，只用在输出是文字的时候', f'A short text length must be a whole number from 1 to {MAX_SHORT_TEXT}, and only for a text output'))
+            limits['max_chars'] = most
     values = [{'name': f['name'], 'type': 'decimal' if f['type'] == 'number' else 'text'} for f in fields] if kind == 'extract' \
         else [{'name': name, 'type': 'decimal' if kind == 'number' else 'text'}]
-    return {'template': template, 'prompt': prompt, 'kind': kind, 'choices': choices, 'fields': fields, 'name': name,
+    return {'template': template, 'prompt': prompt, 'kind': kind, 'choices': choices, 'fields': fields, 'name': name, **limits,
             'columns': [*values, {'name': f'{name}{ERROR_SUFFIX}', 'type': 'text'}]}
 
 
@@ -229,7 +240,7 @@ def llm_sql(table: str, src: str, source_columns: list[dict], added: list[dict],
 def answer_spec(eff: dict) -> dict:
     if eff['kind'] == 'extract':
         return {'type': 'fields', 'fields': {f['name']: f['type'] for f in eff['fields']}}
-    return {'type': eff['kind'], **({'choices': eff['choices']} if eff['choices'] else {})}
+    return {'type': eff['kind'], **({'choices': eff['choices']} if eff['choices'] else {}), **{k: eff[k] for k in ('range', 'max_chars') if k in eff}}   # a range or a length only when the step names one: the contract of every other step is as it was
 
 
 def request_of(eff: dict, parts: list[tuple[str, str]], values: dict) -> dict:
@@ -262,6 +273,8 @@ def parse_reply(eff: dict, reply: dict) -> dict:
         return {'status': 'failed', 'values': None, 'message': tr('模型的回答里没有 answer', 'The model\'s reply has no answer')}
     answer, kind = reply['answer'], eff['kind']
     if kind == 'text':
+        if isinstance(answer, str) and answer.strip() and 'max_chars' in eff and len(answer.strip()) > eff['max_chars']:
+            return {'status': 'off_list', 'values': None, 'message': tr(f'太长：{len(answer.strip())} 个字，最多 {eff["max_chars"]} 个', f'Too long: {len(answer.strip())} characters, at most {eff["max_chars"]}'), 'answer': tr('太长', 'too long')}
         if isinstance(answer, str) and answer.strip():
             return {'status': 'ok', 'values': [answer.strip()], 'message': None}
         return {'status': 'unanswered', 'values': None, 'message': tr('答不出：模型没有写出文字', 'No answer: the model wrote no text')}
@@ -283,6 +296,8 @@ def parse_reply(eff: dict, reply: dict) -> dict:
         number = _number(answer)
         if number is None:
             return {'status': 'failed', 'values': None, 'message': tr(f'要一个数，模型写的是 {answer}', f'A number is needed, and the model wrote {answer}')}
+        if 'range' in eff and not eff['range'][0] <= number <= eff['range'][1]:
+            return {'status': 'off_list', 'values': None, 'message': tr(f'超出范围：{number_text(number)} 不在 {number_text(eff["range"][0])} 到 {number_text(eff["range"][1])} 之间', f'Out of range: {number_text(number)} is not between {number_text(eff["range"][0])} and {number_text(eff["range"][1])}'), 'answer': number_text(number)}
         return {'status': 'ok', 'values': [number], 'message': None}
     if not isinstance(answer, dict):
         return {'status': 'failed', 'values': None, 'message': tr('要一个对象，键是抽取的字段名', 'An object is needed, with the names of the extracted fields as keys')}

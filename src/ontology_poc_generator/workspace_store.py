@@ -580,8 +580,29 @@ def pipeline_editors(conn, element_id: str) -> set[int]:
 
 
 def barred(conn, row: dict) -> set[int]:
-    """Who may not confirm it while two-person confirmation is active: everyone who changed it since it was last confirmed, and the one who put it forward."""
-    return changers(conn, row) | ({row['proposed_by_user_id']} if row.get('proposed_by_user_id') is not None else set())
+    """Who may not confirm it while two-person confirmation is active: everyone who changed it since it was last confirmed, the one who put it forward, and (an
+    AI-generated derived property) everyone who labelled or reviewed a row of the sample it would be confirmed with (sample_people)."""
+    return changers(conn, row) | ({row['proposed_by_user_id']} if row.get('proposed_by_user_id') is not None else set()) | sample_people(conn, row['element_id'])
+
+
+def sample_people(conn, element_id: str) -> set[int]:
+    """The accounts that labelled a row of a derived property's sample review, or made its last count (ai_properties: its review is part of what is confirmed).
+    Those who removed a label or counted earlier since it was last confirmed are among its changers (note_contributor)."""
+    if not element_id.startswith('derived:'):
+        return set()
+    return {u for (u,) in conn.execute('SELECT who_user_id FROM llm_label WHERE pipeline_id = ? AND who_user_id IS NOT NULL UNION '
+                                       'SELECT who_user_id FROM llm_review WHERE pipeline_id = ? AND who_user_id IS NOT NULL', (element_id, element_id))}
+
+
+def note_contributor(conn, element_id: str, person_id: int | None) -> None:
+    """Add a person to those who changed a definition since it was last confirmed, for a change of what it is confirmed on rather than of what it says (an AI
+    property's labels or review). Its content is not written, so the record keeps describing it."""
+    found = conn.execute('SELECT content_json, changed_json FROM element_state WHERE element_id = ?', (element_id,)).fetchone()
+    if person_id is None or found is None or not tracked(element_id):
+        return
+    kept = parse_record(found[1]) or {'by': [], 'of': fingerprint(found[0])}
+    kept = {**kept, 'by': sorted(set(kept.get('by') or []) | {person_id})}
+    conn.execute('UPDATE element_state SET changed_json = ? WHERE element_id = ?', (json.dumps(kept, ensure_ascii=False, sort_keys=True), element_id))
 
 
 def may_confirm(conn, row: dict, person_id: int | None) -> bool:
@@ -642,8 +663,13 @@ def _stands_as_confirmed(conn, element_id: str, was: dict) -> bool:
     """Whether it would still be confirmed today had the edit never happened: the datasets it was last confirmed on are still at those versions, and everything it
     reads, directly or through what those read, is exactly as it was when the edit set it aside (no change, no move to needs another look, no new confirmation, no
     new data version) and confirmed. Anything else, or anything not known, is no: then a person looks again."""
-    found = conn.execute('SELECT dataset_versions_json, content_json, confirmed_by, confirmed_by_user_id, confirmed_at, evidence_ref, proposed_by FROM confirmation '
+    found = conn.execute('SELECT dataset_versions_json, content_json, confirmed_by, confirmed_by_user_id, confirmed_at, evidence_ref, proposed_by, snapshot_json FROM confirmation '
                          'WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
+    if found is not None and not _review_stands(conn, element_id, found[1], found[7]):
+        return False   # an AI-generated property: the sample review it was confirmed with changed, or no longer passes
+    found = found[:7] if found is not None else None
+    if was.get('confirmed_by_user_id') is not None and was['confirmed_by_user_id'] in sample_people(conn, element_id):
+        return False   # the one whose confirmation would be put back has labelled or counted its sample since
     if found is None or list(found[1:]) != [was[k] for k in ('content_json', 'confirmed_by', 'confirmed_by_user_id', 'confirmed_at', 'evidence_ref', 'proposed_by')]:
         return False   # what would be put back is not the confirmation on file
     try:
@@ -658,6 +684,23 @@ def _stands_as_confirmed(conn, element_id: str, was: dict) -> bool:
     if not isinstance(then, dict) or reads_now(conn, was.get('deps') or []) != then:
         return False
     return all(mark[0] in ('confirmed', 'dataset') and mark[1] is not None for mark in then.values())
+
+
+def _review_stands(conn, element_id: str, content_json: str | None, snapshot_json: str | None) -> bool:
+    """For an AI-generated derived property, whether its sample review is still the one it was confirmed with and still passes (ai_properties.review_stands); for
+    anything else, yes."""
+    try:
+        content = json.loads(content_json) if content_json else None
+    except ValueError:
+        return False
+    if not element_id.startswith('derived:') or not isinstance(content, dict) or content.get('kind') != 'ai':
+        return True
+    from ontology_poc_generator.ai_properties import review_stands   # it reads this module: imported where it is used
+    try:
+        snapshot = json.loads(snapshot_json) if snapshot_json else {}
+    except ValueError:
+        return False
+    return review_stands(conn, content, snapshot.get('ai_review') if isinstance(snapshot, dict) else None)
 
 
 def restore_if_back(conn, element_id: str, was: dict) -> bool:

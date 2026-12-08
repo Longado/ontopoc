@@ -69,6 +69,7 @@ ROUTES: list[tuple[str, str, str]] = [
     # change data, start model work, write definitions
     ('POST', _UPLOAD_AND_DELETE, 'builder'),
     ('POST', r'/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?', 'builder'),
+    ('POST', r'/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?', 'builder'),   # an AI-generated derived property: defined, its sample labelled and reviewed, its values computed by a person signed in (SIGNED_IN_POSTS); confirmed through derived/confirm (ai_properties)
     ('POST', r'/api/workspace/types/dbt-import', 'builder'),   # a dbt manifest read into proposals: previewed on a copy, applied through the type and relation forms' own functions (dbt_import)
     ('POST', r'/api/workspace/relations(/(update|confirm|preview))?', 'builder'),
     ('POST', r'/api/workspace/queue/(confirm|confirm-group|send-back)', 'builder'),
@@ -168,6 +169,9 @@ WRITEBACK_POSTS = ('/api/workspace/writeback', '/api/workspace/writeback/preview
 SOURCE_POSTS = ('/api/workspace/sources', '/api/workspace/sources/update', '/api/workspace/sources/delete', '/api/workspace/sources/test', '/api/workspace/sources/pull',
                 '/api/workspace/sources/refresh')
 SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
+                   # an AI-generated derived property: what it asks the model, the sample a person labels and the count against it, and the calls that work out its values
+                   '/api/workspace/types/derived/ai', '/api/workspace/types/derived/ai/update', '/api/workspace/types/derived/ai/draw', '/api/workspace/types/derived/ai/label',
+                   '/api/workspace/types/derived/ai/review', '/api/workspace/types/derived/ai/recompute',
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
                    '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft') + SOURCE_POSTS

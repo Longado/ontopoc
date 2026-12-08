@@ -187,6 +187,11 @@ def _left_in(uses: list, field: str, meaning: dict, held: set[str] | None) -> se
     return {said[v] for v in through} if through and through <= set(said) else None
 
 
+def _text_only(name: str) -> str:
+    from ontology_poc_generator.ai_properties import text_only_refusal   # ai_properties reads the pipelines, which read this module
+    return text_only_refusal(name)
+
+
 def _read_derived(query: dict, types: dict, uses: list, derived: dict | None) -> dict:
     """{field: the confirmed derived property, with `summed`: the query reads it only as its measure, added up} for each one the query reads: in a filter, a
     share, a dimension or its measure."""
@@ -313,6 +318,10 @@ def definition_check(question: str, query: dict, ontology: dict, views: list[dic
     uses = _uses(query, types, {r['key']: r for r in normalized['relations']})
     read_fields = {f for k in query_types(ontology, query) if k in types for f in _fields(types[k])}
     read_derived = _read_derived(query, types, uses, derived)
+    unmet = [{'definition': d['name'], 'kind': 'derived', 'unasked': True, 'why': _text_only(d['name'])}   # words the model wrote for each row: no group, no filter
+             for f, d in sorted(read_derived.items()) if d.get('ai_text') and f in {u for u, _, _ in uses}]
+    if unmet:
+        return {'unmet': unmet, 'apply': [], 'understood': []}
     through = lambda v: _same_rows(read_derived, v['source'], {(f['column'], f['op'], f['label']) for f in v['filters']}) if v.get('filters') and not v.get('latest') and not v.get('derived') and v['source'] not in tables else None   # a view with a per-row formula keeps rows no derived count's conditions say
     by_derived = lambda d, v: tr(f'读派生属性 {d["name"]}（它的条件和视图 {v["name"]} 一样）', f'Reads the derived property {d["name"]} (its conditions are those of the view {v["name"]})')
     unmet, apply, understood, omitted = [], [], [], []

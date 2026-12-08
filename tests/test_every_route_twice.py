@@ -281,6 +281,7 @@ POST_CLASSES = {
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
         WRITES + '; key-check, suggest, meanings-draft, derived/trial, shape and expression ' + DRAFT,
+    '/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?': WRITES + '; review and recompute ask the model, started by a person at the page; draw ' + DRAFT,
     '/api/workspace/types/dbt-import': WRITES + '; its preview ' + DRAFT,
     '/api/workspace/relations(/(update|confirm|preview))?': WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': WRITES,
