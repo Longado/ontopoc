@@ -12,7 +12,7 @@ permissions:
 jobs:
   unittest:
     runs-on: ubuntu-latest
-    timeout-minutes: 45   # the suite (about 3,560 tests) took 16, 21 and 22 minutes on hosted runners on 2026-12-08, and 25 cut a run off with every test so far passing
+    timeout-minutes: 45   # the suite (about 3,560 tests) took 16, 21 and 22 minutes on hosted runners on 2026-12-08; other green runs took up to 24.7, and 25 cut #174 off while tests were still running
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
