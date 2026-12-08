@@ -354,3 +354,89 @@ class McpTests(AgentRequestCase):
             self.assertNotIn(name, mcp_server.READ_TOOLS)
         self.assertIn('批准', tools['request_action']['description'])
         self.assertIn('request_action', mcp_server.INSTRUCTIONS)
+
+
+class UndoTests(AgentRequestCase):
+    """The review's probe: with two-person confirmation off, a token's undo of an approved change was a plain pending record its own owner could approve,
+    outside the log and the waiting limit. An undo by a token is an agent's request like a submit."""
+
+    def approved(self, team, order=FIRST, days='45'):
+        bob = team['bob']
+        status, body = bob.post('/api/workspace/actions/submit', ask(order, days))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(bob.post('/api/workspace/actions/decide', {'id': body['record'], 'decision': 'approve'})[1].get('state'), 'approved')
+        return body['record']
+
+    def test_a_token_undo_is_an_agent_request_its_owner_may_not_approve(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob = team['ann'], team['bob']
+            self.assertEqual(team['admin'].post('/api/settings', {'two_person': False})[0], 200)
+            first = self.approved(team)
+            before = self.version(out)
+            status, body = self.request(team, {'id': first}, path='/api/workspace/actions/undo')
+            self.assertEqual(status, 200, body)
+            self.assertEqual((body['state'], body['undo_of']), ('pending', first))
+            record = body['record']
+            [line] = self.log(bob)
+            self.assertEqual((line['id'], line['record'], line['op'], line['inputs']['undo_of']), (body['request'], record, 'undo', first))
+            self.assertEqual(line['inputs']['key'], {'订单号': FIRST['订单号']})
+            status, body = ann.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'})
+            self.assertEqual(status, 403, body)
+            self.assertEqual(self.version(out), before)
+            self.assertEqual(self.queue_item(bob, record)['agent'], {'token': 'ann agent', 'owner': 'Ann', 'profile': None})
+            self.assertEqual(bob.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'})[1].get('state'), 'approved')
+            self.assertEqual(self.log(bob)[0]['approver'], 'Bob')
+
+    def test_a_token_undo_is_refused_with_a_code_and_kept(self):
+        with self.service() as (base, _):
+            team = self.ready(base, types=(ORDER, CUSTOMER))
+            ann, bob = team['ann'], team['bob']
+            first = self.approved(team)
+            read = ann.post('/api/auth/tokens', {'label': 'reader', 'scope': 'read'})[1]['token']
+            status, body = team['agent'].post('/api/workspace/actions/undo', {'id': first}, **bearer(read))
+            self.assertEqual((status, body.get('code')), (403, 'token_scope'), body)
+            status, body = self.request(team, {'id': 999}, path='/api/workspace/actions/undo')
+            self.assertEqual((status, body.get('code')), (404, 'no_record'), body)
+            made = ann.post('/api/workspace/profiles', {**PROFILE, 'english_name': 'clients', 'name': 'Client desk', 'scope': {'types': ['customer']}})[1]
+            self.assertEqual(bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})[0], 200)
+            status, body = self.request(team, {'id': first, 'profile': 'clients'}, path='/api/workspace/actions/undo')
+            self.assertEqual((status, body.get('code')), (403, 'profile_scope'), body)
+            pending = self.request(team, ask(SECOND))[1]['record']
+            status, body = self.request(team, {'id': pending}, path='/api/workspace/actions/undo')
+            self.assertEqual((status, body.get('code')), (409, 'not_approved'), body)
+            self.assertEqual(self.request(team, {'id': first}, path='/api/workspace/actions/undo')[0], 200)
+            status, body = self.request(team, {'id': first}, path='/api/workspace/actions/undo')
+            self.assertEqual((status, body.get('code')), (409, 'undone'), body)
+            codes = [line['code'] for line in self.log(bob) if line['outcome'] == 'refused']
+            self.assertEqual(codes, ['undone', 'not_approved', 'profile_scope', 'no_record', 'token_scope'])
+            # a person at the page undoes as before: not an agent request
+            other = self.approved(team, SECOND, '46')
+            status, body = ann.post('/api/workspace/actions/undo', {'id': other})
+            self.assertEqual(status, 200, body)
+            self.assertNotIn('request', body)
+
+    def test_a_token_undo_counts_against_the_waiting_limit(self):
+        with self.service() as (base, _):
+            team = self.ready(base)
+            self.assertEqual(team['admin'].post('/api/settings', {'agent_requests_waiting': 1})[0], 200)
+            first = self.approved(team)
+            self.assertEqual(self.request(team, ask(SECOND))[0], 200)
+            status, body = self.request(team, {'id': first}, path='/api/workspace/actions/undo')
+            self.assertEqual((status, body.get('code')), (429, 'rate_limit'), body)
+
+
+class RaceTests(AgentRequestCase):
+    def test_twelve_requests_at_once_through_both_routes_let_exactly_n_wait(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with self.service() as (base, _):
+            team = self.ready(base)
+            self.assertEqual(team['admin'].post('/api/settings', {'agent_requests_waiting': 3})[0], 200)
+            paths = [REQUESTS if i % 2 else '/api/workspace/actions/submit' for i in range(12)]
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                answers = list(pool.map(lambda i: Client(base).post(paths[i], ask(ORDERS[i], str(60 + i)), **bearer(team['tokens']['ann'])), range(12)))
+            statuses = sorted(status for status, _ in answers)
+            self.assertEqual(statuses, [200] * 3 + [429] * 9, answers)
+            lines = self.log(team['bob'])
+            self.assertEqual(len(lines), 12)
+            self.assertEqual(sum(line['state'] == 'waiting' for line in lines), 3)
