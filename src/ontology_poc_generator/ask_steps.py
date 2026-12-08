@@ -461,7 +461,7 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
 def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
     and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
-    the version STEPS_PROMPT_VERSION+agent_profile.v1; nothing else here reads it. None: the prompt is exactly what it was."""
+    the version STEPS_PROMPT_VERSION+agent_profile.v1 (and +imported_skill.v1 when it carries imported skills); nothing else here reads it. None: the prompt is exactly what it was."""
     parts = wq._inputs(conn, sc, question)
     catalog, definitions = wq._catalog_for_model(conn, sc, parts)
     turns = earlier(conn, user, conversation)
@@ -469,8 +469,7 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     system = STEPS_SYSTEM_PROMPT + wq.ENGLISH_NOTE if english() else STEPS_SYSTEM_PROMPT
     version = STEPS_PROMPT_VERSION
     if profile is not None:   # the team's instructions, below every rule
-        from ontology_poc_generator.agent_profiles import PROMPT_VERSION
-        system, version = system + profile['block'], f'{STEPS_PROMPT_VERSION}+{PROMPT_VERSION}'
+        system, version = system + profile['block'], f'{STEPS_PROMPT_VERSION}+{profile["prompt_version"]}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}
     said = {'writes': 'steps', **({'conversation': conversation} if conversation else {})}
     calls, reply, plan, problem, model = 0, None, [], None, None

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { tokenPlaceholder, connectConfig, endText, firstSentence, scopeWord, skillText, tokenState, toolInfo } from "./agentModel.js";
-import { SCHEMA_HREF, STANDING_CSV_HREF } from "./api.js";
+import { tokenPlaceholder, connectConfig, endText, firstSentence, scopeWord, skillModes, skillText, tokenState, toolInfo } from "./agentModel.js";
+import { SCHEMA_HREF, SKILL_HREF, SKILL_LIVE_HREF, STANDING_CSV_HREF } from "./api.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in askEnglish.test.js
@@ -43,4 +43,16 @@ test("the standing tool reads, and the sheet of confirmed definitions is the liv
 
 test("the same confirmed definitions download as OWL and SHACL files from the schema address", () => {
   assert.equal(SCHEMA_HREF, "/api/workspace/agent/schema");
+});
+
+test("the skill pack is offered live first and as a snapshot second, each with its own address and file, and the live check is a read tool", () => {
+  const modes = skillModes({ file: "ontopoc-definitions.zip", live_file: "ontopoc-definitions-live.zip" });
+  assert.deepEqual(modes.map((m) => [m.mode, m.href, m.file]), [["live", SKILL_LIVE_HREF, "ontopoc-definitions-live.zip"], ["snapshot", SKILL_HREF, "ontopoc-definitions.zip"]]);
+  assert.equal(SKILL_LIVE_HREF, "/api/workspace/agent/skill?mode=live");
+  assert.match(modes[0].text, /拒答/);
+  assert.match(modes[1].text, /快照/);
+  assert.deepEqual(toolInfo("use_live_skill"), { group: "read", line: "核对实时技能包依据的定义还是不是当时那一版；变了就拒绝，说清哪条变了、谁能确认", known: true });
+  setLocale("en");
+  assert.deepEqual(skillModes({ file: "a.zip", live_file: "b.zip" }).map((m) => m.label), ["Download live skill (zip)", "Download snapshot (zip)"]);
+  setLocale("zh");
 });

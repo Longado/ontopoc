@@ -24,7 +24,7 @@ Not inside. The team app keeps its own object model and does not run an OWL reas
 
 ## What is an ontology MCP, and how do I use it here?
 
-Here, ontology MCP means an agent reading a team's confirmed ontology through MCP tools. With `ONTOPOC_TOOLSET=read` or a read-only personal token, OntoPoc's MCP server gives an agent six read-only tools (read definitions, ask, run an OntoPoc Query, list unconfirmed items, read a derived property, see whether each definition is confirmed now) for clients such as Claude Code, Claude Desktop and Cursor, over local stdio. Setup is under [MCP / Claude](../README.md#mcp--claude); the list is in [docs/MCP.md](MCP.md).
+Here, ontology MCP means an agent reading a team's confirmed ontology through MCP tools. With `ONTOPOC_TOOLSET=read` or a read-only personal token, OntoPoc's MCP server gives an agent seven read-only tools (read definitions, ask, run an OntoPoc Query, list unconfirmed items, read a derived property, see whether each definition is confirmed now, check a live skill pack) for clients such as Claude Code, Claude Desktop and Cursor, over local stdio. Setup is under [MCP / Claude](../README.md#mcp--claude); the list is in [docs/MCP.md](MCP.md).
 
 ## Who is OntoPoc for today?
 

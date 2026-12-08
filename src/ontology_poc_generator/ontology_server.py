@@ -63,7 +63,7 @@ from ontology_poc_generator.ontology_library import import_definition, library_c
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator import agent_profiles, agent_requests, ask_steps, profile_links
+from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, profile_links, skill_import
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -111,6 +111,7 @@ KEPT_VIEW_CONTEXTS = 6   # runs whose views, row counts and graphs built from th
 KEPT_RUNS_IN_MEMORY = 8   # runs whose rows and graph stay in memory; the least recently used is dropped and read again when asked for
 MAX_BODY = MAX_BYTES * 4 // 3 + 4096  # base64 grows the file by a third, plus the JSON around it
 USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query or a board is a few kilobytes
+LIVE_BODY = 512 * 1024   # a live skill's pins (agent_access.MAX_PINS of them, each an id, a name and versions)
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, propose, edit, confirm
 AGENT_REQUESTS = '/api/workspace/agent-requests'   # agents' action requests and the log of every call (agent_requests)
@@ -1841,12 +1842,12 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def profiles_route(self, method: str):
             """GET /api/workspace/profiles (the agent profiles this person may see), GET /api/workspace/profiles/<id> (one); POST /api/workspace/profiles (put one
-            forward), /update {id, version, ...} (any change puts it forward again) and /confirm {id, version} (see agent_profiles.py). No model is asked; writes
-            hold runs_lock."""
+            forward), /update {id, version, ...} (any change puts it forward again) and /confirm {id, version} (see agent_profiles.py); /skills (a SKILL.md folder
+            imported onto one) and /skills/delete (see skill_import.py), each an edit of it. No model is asked; writes hold runs_lock."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(PROFILES):].split('/') if p]
             try:
-                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                payload = self.read_json(skill_import.BODY if url.path == PROFILES + '/skills' else USE_BODY) if method == 'POST' else {}
                 if payload is None:
                     return
                 conn = open_workspace(output_dir / 'workspace.sqlite')
@@ -1864,6 +1865,12 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     elif method == 'POST' and url.path == PROFILES + '/confirm':
                         with runs_lock:
                             body = agent_profiles.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == PROFILES + '/skills':
+                        with runs_lock:
+                            body = skill_import.import_skill(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == PROFILES + '/skills/delete':
+                        with runs_lock:
+                            body = skill_import.delete_skill(conn, self.user, payload, self.signer(payload, 'who'))
                     else:
                         self.reply(404, {'error': lang.unknown_endpoint()})
                         return
@@ -2247,7 +2254,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             few kilobytes (USE_BODY); a field of the wrong type is answered 400 like any other wrong request."""
             url = urlsplit(self.path)
             try:
-                payload = self.read_json(USE_BODY) if method == 'POST' else None
+                payload = self.read_json(LIVE_BODY if url.path == agent_access.LIVE_PATH else USE_BODY) if method == 'POST' else None
             except (ValueError, UnicodeError) as exc:   # the body is not JSON, or not an object: read_json says so in its own words
                 self.reply(400, {'error': str(exc)})
                 return
@@ -2266,7 +2273,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except (TypeRefused, DashboardRefused) as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc), **getattr(exc, 'answer', {})})   # a live skill's refusal also lists what moved (agent_access.LiveRefused)
                 return
             except (ValueError, TypeError, AttributeError):   # a field of a type the route does not read, that its own checks did not name: the person is told plainly, the cause is logged
                 traceback.print_exc()
@@ -2642,7 +2649,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose', RULE_ITEMS + '/draft'):
                 self.rule_items_route('POST')
                 return
-            if self.path in (PROFILES, PROFILES + '/update', PROFILES + '/confirm'):
+            if self.path in (PROFILES, PROFILES + '/update', PROFILES + '/confirm', PROFILES + '/skills', PROFILES + '/skills/delete'):
                 self.profiles_route('POST')
                 return
             if self.path == AGENT_REQUESTS:

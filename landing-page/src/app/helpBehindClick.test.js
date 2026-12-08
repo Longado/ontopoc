@@ -98,7 +98,7 @@ test("a page header keeps what the page is for behind a '?' after the title, in 
 
 // Paragraphs longer than one reason, which used to render on every visit: each is now rendered only inside a help.
 const MOVED = {
-  "AgentsPage.jsx": ["agents.sub", "agents.tokens.text", "agents.tools.noteRead", "agents.tools.noteAll", "agents.skill.snapshot", "agents.standing.text", "agents.schema.text"],
+  "AgentsPage.jsx": ["agents.sub", "agents.tokens.text", "agents.tools.noteRead", "agents.tools.noteAll", "agents.skill.snapshot", "agents.skill.live", "agents.standing.text", "agents.schema.text"],
   "PermissionsPage.jsx": ["users.perm.rowRulesText", "users.perm.rowRulesNote", "users.perm.colVisibilityText"],
   "TypeForm.jsx": ["types.rules.formHint", "types.rules.note"],
   "HomePage.jsx": ["home.tally.note"],

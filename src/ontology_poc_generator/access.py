@@ -48,7 +48,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/agent/schema', 'viewer'),   # the same confirmed definitions as OWL and SHACL files, schema only; ?file=ontology or shapes for one (owl_export)
     ('GET', r'/api/workspace/agent/derived', 'viewer'),   # answered 405 with the way to ask: it is a POST now
     ('POST', r'/api/workspace/agent/derived', 'viewer'),   # a POST so that the key of the object read is not in an address a proxy logs; nothing is written
-    ('GET', r'/api/workspace/agent(/skill)?', 'builder'),   # the page of what an agent can call, and the skill download
+    ('GET', r'/api/workspace/agent(/skill)?', 'builder'),   # the page of what an agent can call, and the skill download (?mode=live: pins only, agent_access.live_files)
+    ('POST', r'/api/workspace/agent/skill/live', 'viewer'),   # a live skill's pins checked against the standing, as the person: the definitions while all hold, else a refusal naming what moved (agent_access.live_check)
     ('GET', _RUNS, UNLIMITED),   # the early screen reads its runs with no type list, row rule or kept-back value applied
     ('GET', r'/api/ontology/jobs/[^/]+', UNLIMITED),
     ('GET', r'/api/ontology/library(/.+)?', 'viewer'),   # reference ontologies, no company data
@@ -56,6 +57,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/ask', 'viewer'),   # {profile?, test?}: through an agent profile, its scope cut to the asker's (agent_profiles.for_asking)
     ('GET', r'/api/workspace/profiles(/[^/]+)?', 'viewer'),   # agent profiles: every one for a builder, a confirmed one for a viewer; what each covers cut to what the reader may see (agent_profiles)
     ('POST', r'/api/workspace/profiles(/(update|confirm))?', 'builder'),   # put forward and edited by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
+    ('POST', r'/api/workspace/profiles/skills(/delete)?', 'builder'),   # a SKILL.md folder imported onto a profile, replaced or deleted: an edit of it, by a person at the page (skill_import; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/profile-links', 'viewer'),   # agent links: the ones that name the reader; for a builder every link, its readers and uses, never a secret (profile_links)
     ('POST', r'/api/workspace/profile-links(/revoke)?', 'builder'),   # publish a confirmed profile to named people or extend a link (its publisher or an admin), revoke one: a person at the page (SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
@@ -132,7 +134,7 @@ def route_role(method: str, path: str) -> str | None:
 # What a token made with scope 'read' may call besides every GET: ask a question and look at data (nothing here changes a definition, a rule, a dataset or an account;
 # an answer is kept with the question, as for a person at the page; an OntoPoc Query is not kept and asks no model, so it takes no ask budget).
 READ_TOKEN_POSTS = ('/api/workspace/ask', '/api/workspace/query', '/api/workspace/query/text', '/api/workspace/explore/table', '/api/workspace/explore/chart', '/api/workspace/dashboards/data', '/api/workspace/dashboards/preview',
-                    '/api/workspace/agent/derived')
+                    '/api/workspace/agent/derived', '/api/workspace/agent/skill/live')
 
 
 # What a read token may call though it is refused there: an agent's action request, so the refusal is said with its reason code and kept in the log of agent
@@ -192,6 +194,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
                    '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
+                   '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
                    # a low-code page is composed by a person at the page, and its button pressed by one: the submit it makes waits for another person's approval (app_pages)
                    '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit') + SOURCE_POSTS

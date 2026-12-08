@@ -70,6 +70,7 @@ READ_INSTRUCTIONS = """本机 OntoPoc 的只读入口：团队已经确认的业
    ask 的回答带 reason_from_model: true 时，reason 是模型自己的说法、代码没有核对过，转告时说明这是模型的判断（refusal 里带 reason_from_model: true 时，refusal.reason 也是这样）；带 quotes_model: true 时，reason（和 refusal.said、refusal.action）是代码的句子，
    里面引的行为名、列名、主键或值是模型写的，不一定是人问的那个，转告时说明这一点；两个都没有时 reason 是代码查出来的原因。
 5. list_unconfirmed 看现在不是已确认的定义：不要用它们回答。read_derived_property 读一个已确认的派生属性的值；没确认就不给值。definition_standing 看某条定义现在是不是已确认、谁确认的、在哪个数据版本上。
+6. 用实时技能包（ontopoc-definitions-live）时，每次回答前先用 use_live_skill 把包里 pins.json 的内容传进去核对；被拒绝就把原因转告人，不要回答。
 除了 ask，这些工具只是读，可以重试，结果不变（除非数据或定义变了）。"""
 
 
@@ -575,6 +576,13 @@ def definition_standing(s, a):
     return s.request('/api/workspace/agent/standing?id=' + quote(_text(a.get('id'), 'id'), safe=''))
 
 
+def use_live_skill(s, a):
+    pins = a.get('pins')
+    if not isinstance(pins, dict):
+        raise ToolError('缺少参数 pins：把实时技能包里 pins.json 的全部内容原样传进来')
+    return s.request('/api/workspace/agent/skill/live', {'pins': pins})
+
+
 def read_derived_property(s, a):
     body = {'type': _text(a.get('type'), 'type'), 'name': _text(a.get('name'), 'name')}   # in the body, not the address: the key of the object is data
     if a.get('key') is not None:
@@ -771,6 +779,11 @@ TOOLS = [
           {'type': {'type': 'string', 'description': '对象类型的英文名，来自 describe_definitions'}, 'name': {'type': 'string', 'description': '派生属性的英文名，来自 describe_definitions'},
            'key': {'type': 'object', 'description': '主键列 → 取值，例如 {"客户编号": "KH022"}；不写就给一页'}, 'page': {'type': 'integer', 'minimum': 1, 'description': '第几页，从 1 起'}},
           ('type', 'name')),
+    _tool(use_live_skill, '用实时技能包（ontopoc-definitions-live）回答之前先调它：把包里 pins.json 的全部内容作为 pins 传进来，逐条和现在的状态核对。'
+          '每一条都还是导出时的版本、数据版本也没变：status 是 current，definitions 是这些定义现在的内容（对象、代码含义、关系、视图、派生属性）和拒答规则，按它回答。'
+          '有一条退回“需再看”、在等确认，或者按另一个版本、在另一个数据版本上重新确认了：拒绝，错误里写明哪条怎么变了、谁能确认；令牌的主人看不到的只给条数。被拒绝就不要回答，也不要凭记得的内容回答。'
+          '只是读，可以重试。',
+          {'pins': {'type': 'object', 'description': '实时技能包里 pins.json 的全部内容：{"definitions": [{"id", "version", "data_versions"}, …]}'}}, ('pins',)),
     _tool(request_action, '把一次行为请求交进团队的待批准队列：用已确认的行为（action，来自行为的页面）改一个对象，key 是主键列 → 取值，params 是行为要写的每个属性 → 新值，reason 写为什么。'
           '它只是请求，什么都不改：人在页面上批准之后才写进数据、才触发写回；令牌本身和令牌的主人都不能批准。检查和人在页面上提交一样（行为已确认、对象看得到、值合规、条件满足、有要改的）。'
           '给 profile 就经这个智能体配置请求：行为的对象类型要在它的范围里。不能写你看不到的列。同一个令牌同时等批准的请求有上限。'
@@ -783,7 +796,7 @@ TOOLS = [
           '只看得到自己令牌的请求；你看不到的行和列，值不给。只是读，可以重试。',
           {'id': {'type': 'integer', 'minimum': 1, 'description': '请求的编号，来自 request_action；不写就是全部'}}),
 ]
-READ_TOOLS = ('describe_definitions', 'ask', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing')   # what an outside agent is given (a token and no ONTOPOC_TOOLSET, or ONTOPOC_TOOLSET=read): no uploading, no confirming, no writing
+READ_TOOLS = ('describe_definitions', 'ask', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill')   # what an outside agent is given (a token and no ONTOPOC_TOOLSET, or ONTOPOC_TOOLSET=read): no uploading, no confirming, no writing
 # where each tool works, first in its description, so look-alike tools are told apart (Glama, 2026-11-17): the team's confirmed definitions, one build run (saved_as), or the service
 SCOPE_TEAM, SCOPE_RUN, SCOPE_SERVICE = '【团队已确认的定义】', '【一次建模运行 saved_as】', '【本机服务】'
 AGENT_ACTION_TOOLS = ('request_action', 'action_request_status')   # an agent's action requests on the team workspace (agent_requests), on its confirmed actions: a token of scope all only
@@ -795,6 +808,7 @@ LOOK_ALIKE = {
     'list_proposed_views': '团队工作区里所有没确认的定义用 list_unconfirmed。',
     'read_derived_property': '全部派生属性的清单在 describe_definitions 返回的 derived 里。',
     'definition_standing': '定义的内容（属性、含义、算式）用 describe_definitions；只要没确认的那些和原因，用 list_unconfirmed。',
+    'use_live_skill': '没有实时技能包时，定义用 describe_definitions，某一条现在的状态用 definition_standing。',
     'ask_question': '问的是团队已经确认的定义（工作区）时不用这个，用 ontopoc_query，写不出查询再用 ask。'
                     '这个会问一道新题；只看这次运行里已经问过、出过的题和答案，用 list_questions，不调模型。',
     'list_questions': '只是读已有的题和答案，不调模型；要问一道新题用 ask_question。',
@@ -828,7 +842,7 @@ ANNOTATIONS = {
     'find_name_variants': ('Suggest name variants', _REDRAFTS),
     'describe_definitions': ("The team's confirmed definitions", _READS), 'ask': ('Ask from confirmed definitions', _ADDS), 'ontopoc_query': ('Run an OntoPoc Query', _READS),
     'list_unconfirmed': ('Definitions not confirmed now', _READS), 'definition_standing': ("A definition's standing", _READS),
-    'read_derived_property': ('Read a confirmed derived property', _READS),
+    'read_derived_property': ('Read a confirmed derived property', _READS), 'use_live_skill': ("Check a live skill's definitions", _READS),
     'request_action': ('Request an action for a person to approve', _ADDS), 'action_request_status': ('Your action requests and their state', _READS),
 }
 MODEL_TOOLS = ('ask', 'build_ontology', 'ask_question', 'draft_form', 'find_name_variants')   # a call sends data to the service's model
