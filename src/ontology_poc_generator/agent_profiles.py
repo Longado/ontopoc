@@ -56,7 +56,8 @@ BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
 BLOCK_END = '-----END TEAM INSTRUCTIONS-----'
 SKILL_START = '-----BEGIN IMPORTED SKILL TEXT-----'
 SKILL_END = '-----END IMPORTED SKILL TEXT-----'
-MARKER_WORDS = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT')   # none of them in anything a person writes or imports
+MARKER_WORDS = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT',
+                'BEGIN OUTSIDE TOOL TEXT', 'END OUTSIDE TOOL TEXT')   # none of them in anything a person writes or imports: the outside tools' block (outside_mcp) too
 
 
 class ProfileRefused(QaRefused):

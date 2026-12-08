@@ -72,7 +72,7 @@ BIDI = frozenset('\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')   # e
 OUTSIDE_START = '-----BEGIN OUTSIDE TOOL TEXT-----'
 OUTSIDE_END = '-----END OUTSIDE TOOL TEXT-----'
 MARKER_WORDS = ('BEGIN OUTSIDE TOOL TEXT', 'END OUTSIDE TOOL TEXT', 'BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT',
-                'END IMPORTED SKILL TEXT')
+                'END IMPORTED SKILL TEXT')   # every block's: the team's and an imported skill's (agent_profiles.MARKER_WORDS holds the same six)
 _RESERVED_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection', 'cookie', 'accept', 'user-agent', 'accept-encoding', 'content-type',
                      'mcp-session-id', 'mcp-protocol-version', 'last-event-id'}
 STATUS_WORDS = {'untested': ('未测试', 'Not tested'), 'ok': ('正常', 'OK'), 'failed': ('失败', 'Failed')}
