@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { draftPayload } from "./caseCheckModel.js";
+import { casesSheet, clauseOptions, exportHref, fieldOptions, historyLine, mappingPayload, picked, stateKey, templateLines, uploadPayload } from "./caseTemplateModel.js";
+import { setLocale } from "./i18n/index.js";
+
+const CHOICES = {
+  clauses: [{ id: "R1.1", text: "R1.1 When start_cmd changes from 0 to 1 while the pump is in Standby, the controller shall enter Priming." }, { id: "R1.2", text: "R1.2 When the flow rate has stayed above 5 L/h" }],
+  default_clauses: ["R1.1"],
+  vocabularies: [{ id: "term", name: "Term" }],
+  states: [{ type: "pump_state_map", column: "pump_state", name: "Pump state · pump_state" }],
+  defaults: { vocabulary: "term", states: { type: "pump_state_map", column: "pump_state" } },
+};
+
+const TEMPLATE = {
+  id: "clearwater", name: "Clearwater cases", version: 2, state: "checked", may_confirm: true, may_export: false, proposed_by: "Ann",
+  problems: ["Test cases: Priority (G) has no mapping"],
+  formulas: [{ sheet: "Test cases", cell: "A4", formula: "=ROW()-3" }],
+  sheets: [
+    { name: "Cover", use: "keep", header_row: 3, examples: 1, columns: [] },
+    { name: "Test cases", use: "cases", header_row: 3, examples: 2, columns: [
+      { letter: "A", header: "Case ID", field: "id", how: "header" },
+      { letter: "G", header: "Priority", field: null, how: null },
+      { letter: "H", header: "Actual result", field: "", how: "execution" },
+    ] },
+  ],
+};
+
+test("the draft sends the clauses, the vocabulary and the state map a person picked, and leaves out what they did not", () => {
+  assert.deepEqual(draftPayload({ document: "document:x", records: "runs", clauses: [], vocabulary: "", states: "" }), { document: "document:x", records: "runs" });
+  assert.deepEqual(draftPayload({ document: "document:x", records: "runs", clauses: ["R1.2", "R1.1"], vocabulary: "term", states: "pump_state_map:pump_state" }),
+    { document: "document:x", records: "runs", clauses: ["R1.2", "R1.1"], vocabulary: "term", states: { type: "pump_state_map", column: "pump_state" } });
+  assert.equal(draftPayload({ document: "document:x", records: "", clauses: ["R1.1"] }), null);
+});
+
+test("the choices start from what the service says the document's rule items use", () => {
+  assert.deepEqual(picked(CHOICES), { clauses: ["R1.1"], vocabulary: "term", states: "pump_state_map:pump_state" });
+  assert.deepEqual(picked({ ...CHOICES, defaults: { vocabulary: null, states: null } }), { clauses: ["R1.1"], vocabulary: "", states: "" });
+  assert.equal(stateKey({ type: "a", column: "b" }), "a:b");
+  const options = clauseOptions(CHOICES);
+  assert.deepEqual(options.map((o) => o.value), ["R1.1", "R1.2"]);
+  assert.ok(options[0].label.startsWith("R1.1 When start_cmd"));
+  assert.ok(options[0].label.length <= 90);
+});
+
+test("a past set is one line: its number, document, cases, defaults, who and when", () => {
+  setLocale("en");
+  const line = historyLine({ id: 7, document_name: "DP-20 spec", cases: 5, defaults: { count: 2, of: 9 }, by: "Ann", at: "2026-12-08T10:00:00+00:00", current: false });
+  assert.ok(line.startsWith("#7 · DP-20 spec · 5 cases · defaults 2 of 9 · Ann"), line);
+  assert.ok(line.endsWith("· older version"), line);
+  setLocale("zh");
+  assert.ok(historyLine({ id: 7, document_name: "DP-20", cases: 5, defaults: { count: 2, of: 9 }, by: "Ann", at: "x", current: true }).includes("5 个用例"));
+  setLocale("en");
+});
+
+test("the mapping: the sheet that takes the cases, every column with its field, a column without one named as a problem", () => {
+  setLocale("en");
+  assert.equal(casesSheet(TEMPLATE).name, "Test cases");
+  const values = fieldOptions().map((o) => o.value);
+  assert.deepEqual(values.slice(0, 2), ["?", ""]);   // not mapped, leave empty
+  assert.ok(values.includes("id") && values.includes("expected") && values.includes("defaults"));
+  assert.deepEqual(mappingPayload(TEMPLATE, { Priority: "" }), { id: "clearwater", version: 2, sheets: { "Test cases": { columns: { Priority: "" } } } });
+  assert.deepEqual(mappingPayload(TEMPLATE, { Priority: "?" }), { id: "clearwater", version: 2, sheets: { "Test cases": { columns: { Priority: null } } } });
+  assert.deepEqual(mappingPayload(TEMPLATE, {}, "Cover"), { id: "clearwater", version: 2, sheets: { Cover: { use: "cases" } } });
+  const lines = templateLines(TEMPLATE);
+  assert.deepEqual(lines.map((l) => l.key), ["state", "problems", "formulas"]);
+  assert.equal(lines[1].warn, true);
+  assert.ok(lines[1].text.includes("Priority"));
+  assert.ok(lines[2].text.includes("A4"));
+});
+
+test("upload and export say exactly what the service takes", () => {
+  assert.deepEqual(uploadPayload("clearwater", "Clearwater cases", "t.xlsx", "QUJD"), { english_name: "clearwater", name: "Clearwater cases", filename: "t.xlsx", content_base64: "QUJD" });
+  assert.equal(exportHref(7, "clear water"), "/api/workspace/case-sets/export?set=7&template=clear%20water");
+});
