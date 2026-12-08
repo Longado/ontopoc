@@ -289,7 +289,7 @@ export default {
   "twin.layer.written": "管道输出",
   "twin.layer.type": "对象类型",
   "twin.layer.model": "关系与视图",
-  "twin.layer.derived": "派生与动作",
+  "twin.layer.derived": "派生、动作与规则",
   "twin.layer.document": "文档",
   "twin.layer.clause": "条款",
   "twin.layer.use": "看板、提醒与用例集",

@@ -131,10 +131,14 @@ def case_set_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], 
             continue
         doc_name = _content(doc)['name'] if doc is not None else document
         clause_now = {i: _content(r).get('clause') for i in basis if (r := element_row(conn, i)) is not None}
+        by_label: dict[str, list[str]] = {}   # the items now under each clause label, folded as the case check folds a citation
+        for i, label in clause_now.items():
+            if label is not None:
+                by_label.setdefault(case_check._fold(label), []).append(i)
         sid = f'caseset:{cases_name}'
         node = nodes.setdefault(sid, {'id': sid, 'kind': 'case_set', 'key': cases_name, 'name': cases_name, 'state': None, 'stale': None, 'runs': [], 'cites': [],
                                       'cant_trace': [], 'cant_trace_count': 0, 'cases': 0})
-        cites: dict[str, dict] = {c['item']: c for c in node['cites']}
+        cites: dict[str, dict] = {c['item']: {**c, 'cases': dict.fromkeys(c['cases'])} for c in node['cites']}   # each item's cases as an ordered set
         verdicts = result.get('verdicts') or []
         for v in verdicts:
             unknown = next((c['facts'].get('unknown') or [] for c in v.get('checks') or [] if c.get('check') == 'requirements'), [])
@@ -148,7 +152,7 @@ def case_set_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], 
                         found = [rid] if rid in clause_now else []
                         how = None if found else 'removed'
                     else:
-                        found = [i for i, label in clause_now.items() if label is not None and case_check._fold(label) == case_check._fold(given)]
+                        found = by_label.get(case_check._fold(given), [])
                         how = None if found else 'removed' if any(i not in clause_now for i in basis) else 'renumbered'
                 if how:
                     node['cant_trace_count'] += 1
@@ -156,10 +160,8 @@ def case_set_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], 
                         node['cant_trace'].append({'case': v['id'], 'cited': given, 'document': doc_name, 'why': how, 'reason': _unresolved(given, doc_name, how)})
                     continue
                 for i in found:
-                    entry = cites.setdefault(i, {'item': i, 'clause': clause_now.get(i), 'document': doc_name, 'cases': []})
-                    if v['id'] not in entry['cases']:
-                        entry['cases'].append(v['id'])
-        node['cites'] = list(cites.values())
+                    cites.setdefault(i, {'item': i, 'clause': clause_now.get(i), 'document': doc_name, 'cases': {}})['cases'][v['id']] = None   # kept once, in order
+        node['cites'] = [{**c, 'cases': list(c['cases'])} for c in cites.values()]
         node['cases'] += len(verdicts)
         now = current_dataset(conn, cases_name)
         records_now = current_dataset(conn, records_name)

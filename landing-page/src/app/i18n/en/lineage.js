@@ -289,9 +289,9 @@ export default {
   "twin.layer.written": "Pipeline output",
   "twin.layer.type": "Object types",
   "twin.layer.model": "Relations and views",
-  "twin.layer.derived": "Derived and actions",
+  "twin.layer.derived": "Derived, actions, rules",
   "twin.layer.document": "Documents",
   "twin.layer.clause": "Clauses",
-  "twin.layer.use": "Boards, watches and case sets",
+  "twin.layer.use": "Boards, watches, cases",
   "twin.minimap_toggle": "Minimap",
 };

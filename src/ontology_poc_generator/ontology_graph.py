@@ -327,29 +327,45 @@ def card_cant_trace() -> str:
     return tr('这张卡片是一条本体查询：它读哪些定义，要到运行时才知道，这里不画', 'This card is an OntoPoc Query: which definitions it reads is known only when it runs, so it is not drawn')
 
 
+def board_unreadable() -> str:
+    return tr('这个看板存的内容读不出来（可能被手工改过）：它读哪些定义，这里画不出', "This board's stored spec cannot be read (it may have been edited by hand), so what it reads cannot be drawn")
+
+
+def _board_reads(conn, spec: dict) -> tuple[set[str], list[dict]]:
+    """What a board's stored spec reads (each card's query and chart: group, measure; and the board's filter bar), and its cards written as an OntoPoc Query."""
+    reads, cant = set(), []
+    for card in spec['components']:
+        if 'query' not in card:
+            cant.append({'card': card['title'], 'reason': card_cant_trace()})
+            continue
+        reads |= _query_reads(conn, card['query'], spec.get('filters') or [])
+        chart = card.get('chart') or {}
+        reads |= {r for k in ('group', 'measure') for r in _field_reads(conn, str(card['query'].get('type')), chart.get(k))}
+    return reads, cant
+
+
 def _board_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], list[dict]]:
-    """The boards this person may open (dashboards.list_dashboards), each with a line from every drawn definition its cards read, read from the stored spec: a
-    card's query and chart (group, measure), and the board's filter bar. A card written as an OntoPoc Query is listed as "can't trace" instead."""
+    """The boards this person may open (as dashboards._found decides, board by board), each with a line from every drawn definition its cards read, read from the
+    stored spec. A card written as an OntoPoc Query is listed as "can't trace" instead. A board whose stored record cannot be read (edited by hand) is not
+    drawn for whoever cannot be told who may open it; to its owner and an admin it is drawn alone, as "can't trace", and the rest of the lineage still is."""
     from ontology_poc_generator import dashboards   # it reads the explorer, which reads this module's neighbours
     nodes, edges = [], []
     if not dashboards.has_schema(conn):   # no board was ever made here: nothing to draw, and nothing made (this is a read)
         return nodes, edges
-    for summary in sorted(dashboards.list_dashboards(conn, user), key=lambda b: b['id']):
+    for board_id, name, owner_id, owner in conn.execute('SELECT id, name, owner_id, owner FROM dashboard ORDER BY id').fetchall():
+        bid = f'board:{board_id}'
         try:
-            record = dashboards._found(conn, user, summary['id'])
-        except dashboards.DashboardRefused:   # closed to them since it was listed (expired): not drawn, as the boards page does not open it
+            record = dashboards._found(conn, user, board_id)
+            reads, cant = _board_reads(conn, record['spec'])
+            cards = len(record['spec']['components'])
+        except dashboards.DashboardRefused:   # not theirs to open (or expired): not drawn, as the boards page does not list it
             continue
-        spec, reads, cant = record['spec'], set(), []
-        for card in spec['components']:
-            if 'query' not in card:
-                cant.append({'card': card['title'], 'reason': card_cant_trace()})
-                continue
-            reads |= _query_reads(conn, card['query'], spec.get('filters') or [])
-            chart = card.get('chart') or {}
-            reads |= {r for k in ('group', 'measure') for r in _field_reads(conn, str(card['query'].get('type')), chart.get(k))}
-        bid = f'board:{record["id"]}'
-        nodes.append({'id': bid, 'kind': 'board', 'key': record['id'], 'name': record['name'], 'cards': len(spec['components']), 'owner': summary['owner'],
-                      'state': None, 'stale': None, 'cant_trace': cant})
+        except (ValueError, TypeError, KeyError, AttributeError):   # its stored record is not what the boards page writes
+            if user is None or user['role'] == 'admin' or user.get('id') == owner_id:
+                nodes.append({'id': bid, 'kind': 'board', 'key': board_id, 'name': name, 'cards': 0, 'owner': owner, 'state': None, 'stale': None,
+                              'cant_trace': [{'card': name, 'reason': board_unreadable()}]})
+            continue
+        nodes.append({'id': bid, 'kind': 'board', 'key': board_id, 'name': name, 'cards': cards, 'owner': owner, 'state': None, 'stale': None, 'cant_trace': cant})
         edges += [{'from': r, 'to': bid} for r in sorted(reads) if r in ids]
     return nodes, edges
 

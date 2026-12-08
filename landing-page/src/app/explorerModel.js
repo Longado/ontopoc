@@ -139,7 +139,8 @@ export function gotoNote(relation) {
 export function pivotLines(pivot) {
   if (!pivot) return [];
   const { source, target } = pivot.sides;
-  const lines = [{ text: t("objects.pivot.counts", { sources: source.objects, source: source.name, linked: source.linked, targets: target.objects, target: target.name }), grey: false }];
+  const objects = (count, type) => t("objects.pivot.objects", { count, type });
+  const lines = [{ text: t("objects.pivot.counts", { sources: objects(source.objects, source.name), linked: source.linked, targets: objects(target.objects, target.name) }), grey: false }];
   const o = pivot.overlap;
   if (o?.any) {
     const parts = [
