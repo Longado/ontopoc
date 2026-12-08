@@ -51,6 +51,13 @@ export function formulaLines(changes) {
   ].filter(Boolean);
 }
 
+/** The headers the upload stored under another name than the file wrote (read_changes.renamed_headers): a repeat apart from case, or the third of rowid,
+ * _rowid_ and oid, goes in as name_2. One line, empty when none was. */
+export function headerLines(changes) {
+  const renamed = changes?.renamed_headers ?? [];
+  return renamed.length ? [t("data.upl.renamedHeaders", { headers: renamed.map((h) => t("data.upl.renamedOne", h)).join(t("data.semi")) })] : [];
+}
+
 /** What the Excel download of a version changes (the service's xlsx_changes): the cells whose control characters Excel cannot hold were left out. */
 export function exportChangeText(changes) {
   if (!changes?.cells) return "";

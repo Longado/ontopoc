@@ -908,6 +908,24 @@ def _unique_names(records) -> list[str]:
     return stored
 
 
+def stored_names(headers, stored) -> dict[str, str]:
+    """{header: the column it is stored as} for the headers of a file that updates a dataset with these stored columns, renamed as an upload renames them
+    (_unique_names): the file's own repeats first (Name and name: name_2; rowid, _rowid_, oid: oid_2), then a header that clashes with a stored column
+    apart from case, or is a row name beside the other two, goes to the column its upload made of it (name_2, oid_2) when the dataset has one."""
+    headers = list(dict.fromkeys(headers))
+    own = dict(zip(headers, _unique_names([dict.fromkeys(headers)])))
+    exact, lowered = set(stored), {str(s).lower() for s in stored}
+    used = {n for n in own.values() if n in exact}
+    out = {}
+    for header in headers:
+        name = own[header]
+        if name not in exact and (name.lower() in lowered or (name.lower() in ROW_NAMES and {*ROW_NAMES} - {name.lower()} <= lowered)):
+            name = next((f'{name}_{n}' for n in range(2, len(lowered) + 2) if f'{name}_{n}' in exact and f'{name}_{n}' not in used), name)
+            used.add(name)
+        out[header] = name
+    return out
+
+
 def import_records(conn, name: str, records, origin: str, file_sha256: str, who: str = 'system',
                    rows_in: int | None = None, dropped: dict | None = None, mode: str | None = None, changes: dict | None = None,
                    reuse: bool = True, keeps_current: bool = False) -> dict:
@@ -1136,6 +1154,10 @@ def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None
     if len(set(key_columns)) != len(key_columns):
         raise ValueError(tr(f'主键列里有重复的列：{tr("、", ", ").join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}', f'The key columns repeat a column: {", ".join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}'))
     before = dataset_records(conn, current)
+    stored = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (current['id'],))]
+    as_stored = stored_names([k for r in records for k in r], stored)   # the file's headers as its upload stored them: oid as oid_2, a case repeat as name_2
+    records = [{as_stored[k]: v for k, v in r.items()} for r in records]
+    key_columns = [as_stored.get(c) or stored_names([c], stored)[c] for c in key_columns]   # a key may be named as the file writes it
     merged, counts = merge_by_key(before, records, key_columns, places, sheet)
     file_rows = len(records) + sum((dropped or {}).values())
     return {'name': name, 'mode': mode, 'records': merged, 'rows_in': None, 'dropped': None, 'key_columns': list(key_columns),

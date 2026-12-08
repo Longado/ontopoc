@@ -30,6 +30,18 @@ def row_name(columns) -> str:
                            'This table has columns called rowid, _rowid_ and oid, so the order of its rows cannot be read: rename one of them and upload it again'))
 
 
+def made_row_names(inputs, after, step: str) -> None:
+    """Refuse a pipeline step (`step`: its words, which step and which operator) whose table's columns hold all three row names when none of the tables it read
+    (`inputs`: the column names of each) did: the fix is a name in the pipeline, not a new upload. A table that came in with all three is left to row_name."""
+    reads = [{str(c).lower() for c in cols} for cols in inputs]
+    has = {str(c).lower() for c in after}
+    if {*ROW_NAMES} <= has and not any({*ROW_NAMES} <= r for r in reads):
+        made = [n for n in ROW_NAMES if not any(n in r for r in reads)]
+        raise RowNamesTaken(tr(f'{step}：{"做出了列 " + "、".join(made) + "，" if made else ""}这一步的表里就同时有 rowid、_rowid_ 和 oid，按行的顺序就读不出来了：请给这一步做出或带过来的列换个名字',
+                               f'{step}: {"it makes the column " + ", ".join(made) + ", so " if made else ""}its table has columns called rowid, _rowid_ and oid, and the order of its '
+                               f'rows cannot be read: give a column this step makes or brings over another name'))
+
+
 def table_row(conn, table: str) -> str:
     """row_name for a table (its name as it goes into SQL, quoted or not). A temporary table is looked up in temp alone: a pipeline's tables are, and reading the
     main file's schema there would take a read lock on it inside a run's transaction, which an upload or a confirm then waits on."""

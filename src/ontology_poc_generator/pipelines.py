@@ -39,7 +39,7 @@ from ontology_poc_generator import pipeline_python
 from ontology_poc_generator.pipeline_regex import PatternFailed, close_scope, open_scope
 from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.sql_names import free_name, row_name, table_row
+from ontology_poc_generator.sql_names import free_name, made_row_names, row_name, table_row
 from ontology_poc_generator.pipeline_expr import WordMap
 
 NUMERIC = ('integer', 'decimal')
@@ -242,7 +242,9 @@ def _transform(step: dict, sid: str, src: str, columns: list[dict], ctx: dict, i
     stages = []
     for j, op in enumerate(operators):
         label = tr(f'步骤 {sid} 的第 {j + 1} 个操作', f'operator {j + 1} of step {sid}')
-        stage = compile_op(op, src, columns, ctx, tr(f'{label}（{op.get("op") if isinstance(op, dict) else op}）', f'{label} ({op.get("op") if isinstance(op, dict) else op})'), place=f'{sid}_{j + 1}')
+        named = tr(f'{label}（{op.get("op") if isinstance(op, dict) else op}）', f'{label} ({op.get("op") if isinstance(op, dict) else op})')
+        stage = compile_op(op, src, columns, ctx, named, place=f'{sid}_{j + 1}')
+        made_row_names([[c['name'] for c in columns]], (c['name'] for c in stage['columns']), named)   # a calc called oid beside rowid and _rowid_
         table = f'pl_{index}_{j}'
         stages.append({'op': op['op'], 'table': table, 'sql': f'CREATE TEMP TABLE {table} AS {stage["select"]}', 'params': stage['params'], 'measure': stage['measure'],
                        'resolve': stage.get('resolve'), 'before': stage.get('before'), 'patterns': stage.get('patterns')})
@@ -459,6 +461,9 @@ def check_pipeline(spec, datasets: dict, views: dict | None = None, ctx: dict | 
                 raise ValueError(tr(f'步骤 {sid}：已经有一个输出叫「{name}」，两个输出不能写到同一个数据集', f'Step {sid}: there is already an output called "{name}", and two outputs cannot write to the same dataset'))
             outputs.add(name)
             columns[sid] = _output(step, sid, source)['columns']
+        if kind in ('join', 'llm', 'python', 'union'):   # columns from two sides, or named by a model or a script: the next step reads them by row order
+            refs = [step.get('left'), step.get('right')] if kind == 'join' else step.get('inputs') or [] if kind == 'union' else [step.get('from')]
+            made_row_names([[c['name'] for c in columns[r]] for r in refs if isinstance(r, str) and r in columns], (c['name'] for c in columns[sid]), tr(f'步骤 {sid}', f'Step {sid}'))
     return copy.deepcopy(spec)
 
 
