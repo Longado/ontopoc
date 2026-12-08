@@ -47,6 +47,8 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<令牌> ONTOPOC_TOOLSET=read PYTHON
 
 `answer` 算的是令牌主人能看到的全部行时，`beside.views` 里还有这个类型上他看得到的每个已确认视图各自的数（`name`、`confirmed_by`、`answer`，最多 5 个，其余的名字在 `beside.more`）；`answer` 只算一个已确认视图时，第一条是全部行的数（`all_rows`）。`answer` 算哪些行和以前一样决定。`ontopoc_query` 的文字没有条件时同样带 `beside`。
 
+**经智能体配置提问，和外部工具。** `ask` 可以带一个 `profile`，是一个已确认的智能体配置，写法和 `request_action` 一样：这个问题就像在页面上经这个配置提问（`POST /api/workspace/ask {question, profile}`），回答带着 `profile`。配置写了外部 MCP 工具（见 [DETAILS](DETAILS.zh.md)）、出题员又要求调用了时，回答带着 `outside`：`label`（“外部文字：团队没有核对或确认”）、`basis`（`data`、`data_and_outside` 或 `outside_only`）、`calls`（每次调用的日志编号、`server`、`tool`、`outcome` 是 `ok`、`refused` 或 `failed`、`code` 和 `reason`、只在 `ok` 时才有的 `text`、`bytes` 和 `ms`）和 `values`（某一步写的筛选值或查找键出现在外部文字里的）；有调用返回了文字时，还有 `outside_text: true`。只依据外部文字的回答 `status` 是 `from_outside`、`confirmed: false`、`answer: null`：转述时当作外部文字，不能当作核对过的数。只读令牌只能触发管理员标为只读的工具。
+
 这几个工具按给模型用的工具该有的样子来做（`tests/test_agent_tools.py` 守着）：
 
 - **少，而且不重叠。** 连上时的说明、`ask` 的说明和拒答规则都写着：要数字先用 `ontopoc_query`，写不出来再用 `ask`。以前这三处都只提 `ask`，智能体会把能直接算的数也交给模型。
@@ -69,7 +71,7 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<令牌> ONTOPOC_TOOLSET=read PYTHON
 
 ## 护栏照旧
 
-这些是入口，不是新的 Agent：模型调用仍然只经过 `agent_harness.ask_model` 的六个 Agent，每个用户动作最多三次模型调用，答案由代码在数据上算。工具不改数据、不合并对象（`request_action` 只是请求，由人批准）；确认和验收问题要调用方明确传入。只连本机。
+这些是入口，不是新的 Agent：模型调用仍然只经过 `agent_harness.ask_model` 的六个 Agent，每个用户动作最多三次模型调用，答案由代码在数据上算。工具不改数据、不合并对象（`request_action` 只是请求，由人批准）；确认和验收问题要调用方明确传入。只连本机。服务自己作为 MCP 客户端，只连管理员登记、主机在 `ONTOPOC_MCP_HOSTS` 里的外部服务器，只调已确认配置写上的工具；不为它们启动本机进程。
 
 ## 附录：早期界面的工具
 
