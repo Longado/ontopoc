@@ -37,8 +37,9 @@ from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
 from ontology_poc_generator.pipeline_llm import check_llm_step, llm_sql
 from ontology_poc_generator import pipeline_python
 from ontology_poc_generator.pipeline_regex import PatternFailed, close_scope, open_scope
-from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, free_name, new_context, visible
+from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import free_name, row_name, table_row
 from ontology_poc_generator.pipeline_expr import WordMap
 
 NUMERIC = ('integer', 'decimal')
@@ -220,12 +221,13 @@ def _on(step: dict) -> str:
     return ' AND '.join(f'l.{_q(p["left"])} = r.{_q(p["right"])} AND l.{_q(p["left"])} <> \'\'' for p in step['on'])
 
 
-def _join_sql(step: dict, table: str, left: str, right: str, columns: list[dict]) -> str:
+def _join_sql(step: dict, table: str, left: str, right: str, columns: list[dict], rows: tuple[str, str] = ('rowid', 'rowid')) -> str:
+    """`rows`: the names the left and the right table's row numbers are read by (sql_names.row_name)."""
     if step['how'] in ('anti', 'semi'):
         select = ', '.join(f'l.{_q(c["name"])}' for c in columns)
         return (f'CREATE TEMP TABLE {table} AS SELECT {select} FROM {left} AS l WHERE {"NOT " if step["how"] == "anti" else ""}'
                 f'EXISTS (SELECT 1 FROM {right} AS r WHERE {_on(step)})')
-    sources = [f'l.rowid AS {_q(c["name"])}' if c.get('rowid_of') == 'l' else f'r.rowid AS {_q(c["name"])}' if c.get('rowid_of') == 'r'
+    sources = [f'l.{rows[0]} AS {_q(c["name"])}' if c.get('rowid_of') == 'l' else f'r.{rows[1]} AS {_q(c["name"])}' if c.get('rowid_of') == 'r'
                else f'{c["side"]}.{_q(c["source"])} AS {_q(c["name"])}' for c in columns]
     return f'CREATE TEMP TABLE {table} AS SELECT {", ".join(sources)} FROM {left} AS l {step["how"].upper()} JOIN {right} AS r ON {_on(step)}'
 
@@ -477,7 +479,7 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
         elif step['type'] == 'join':
             (left, lcols), (right, rcols) = kept[step['left']], kept[step['right']]
             columns = _join_columns(step, lcols, rcols)
-            sql = _join_sql(step, table, left, right, columns)
+            sql = _join_sql(step, table, left, right, columns, tuple(row_name(c['name'] for c in side) for side in (lcols, rcols)))
         elif step['type'] == 'transform':
             src, columns = kept[step['from']]
             table, columns, stages = _transform(step, sid, src, columns, ctx, index)
@@ -846,7 +848,7 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                     conn.execute(f'DROP TABLE IF EXISTS temp.{stage["table"]}')
                     if stage.get('before'):   # a split into rows or a JSON explode that would make more than row_cap rows is refused before it runs, as a join is
                         stage['before'](conn, previous, row_cap)
-                    prepare_patterns(conn, previous, stage.get('patterns'))
+                    prepare_patterns(conn, previous, stage.get('patterns'), row=table_row(conn, previous))
                     conn.execute(stage['sql'], stage['params'])
                     extra = stage['measure'](conn, previous, stage['table'])
                     if stage.get('resolve'):

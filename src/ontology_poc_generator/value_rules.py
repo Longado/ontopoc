@@ -38,6 +38,7 @@ import math
 import re
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import table_row
 
 MAX_RULES = 20
 EXAMPLES = 20
@@ -326,11 +327,12 @@ def run(conn, table: str, rules: list[dict], kinds: dict[str, str], codes: dict[
     Each column a rule reads is trimmed of blanks once per row, in a subquery SQLite reads row by row (LIMIT -1 OFFSET 0 keeps it from being merged into the
     outer query, which would trim the cell again for every test made on it)."""
     conn.create_function(EXACT, 2, _order, deterministic=True)
-    within = f' WHERE rowid IN (SELECT r FROM temp.{_quote(only)})' if only else ''
+    row = table_row(conn, _quote(table))   # rowid, or its other name when a column is called rowid (sql_names)
+    within = f' WHERE {row} IN (SELECT r FROM temp.{_quote(only)})' if only else ''
     used = list(dict.fromkeys(c for rule in rules for c in sorted(columns_of(rule), key=lambda c: c != rule['column'])))
     alias = {c: (f'c{i}', f'v{i}') for i, c in enumerate(used)}
-    picked = ['rowid AS r', *(f'{_quote(k)} AS k{j}' for j, k in enumerate(key)), *(f'{_trim(_quote(c))} AS {alias[c][0]}, {_quote(c)} AS {alias[c][1]}' for c in used)]
-    rows = f'(SELECT {", ".join(picked)} FROM {_quote(table)}{within} ORDER BY rowid LIMIT -1 OFFSET 0)'
+    picked = [f'{row} AS r', *(f'{_quote(k)} AS k{j}' for j, k in enumerate(key)), *(f'{_trim(_quote(c))} AS {alias[c][0]}, {_quote(c)} AS {alias[c][1]}' for c in used)]
+    rows = f'(SELECT {", ".join(picked)} FROM {_quote(table)}{within} ORDER BY {row} LIMIT -1 OFFSET 0)'
     conditions = [broken_sql(rule, kinds, codes, alias.__getitem__) for rule in rules]
     sums = ', '.join(f'COALESCE(SUM(CASE WHEN {sql} THEN 1 ELSE 0 END), 0)' for sql, _ in conditions)
     query = f'SELECT COUNT(*){", " + sums if sums else ""} FROM {rows}'

@@ -21,6 +21,7 @@ connection (read_views), so listing views never needs the write lock."""
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import row_name
 import json
 import sqlite3
 
@@ -104,7 +105,7 @@ def _list(items: list[str]) -> str:
 
 
 def _latest_select(base: dict, keys: list[str], order: str) -> str:
-    row = f't.{_q(base["row"])}' if base['has_row'] else 't.rowid'
+    row = f't.{_q(base["row"])}' if base['has_row'] else f't.{base["table_row"]}'
     blank = f"(t.{_q(order)} IS NOT NULL AND t.{_q(order)} <> '')"
     inner = (f'SELECT {_list(["t." + _q(n) for n in base["names"]] + [row + " AS " + _q(base["row"])])},\n'
              f'  ROW_NUMBER() OVER (PARTITION BY {", ".join("t." + _q(k) for k in keys)}\n'
@@ -124,7 +125,8 @@ def _bases(scope: str, tables: dict, enums: dict) -> tuple[dict, list[dict]]:
         coded = [c for c in names if _labels(enums, source, c)]
         taken = {*names, *(f'{n}_含义' for n in names)}   # a column of the table may already be called _行号: the aliases must not collide with any name a view has
         row, rank = _free(ROW, taken), _free(RANK, taken)
-        bases[source] = {'ref': _q(data['table']), 'names': names, 'types': types, 'has_row': False, 'row': row, 'rank': rank}
+        table_row = row_name(names)   # rowid, or its other name when a column is called rowid (sql_names)
+        bases[source] = {'ref': _q(data['table']), 'names': names, 'types': types, 'has_row': False, 'row': row, 'rank': rank, 'table_row': table_row}
         if not coded:
             continue
         added, why = [], None
@@ -134,7 +136,7 @@ def _bases(scope: str, tables: dict, enums: dict) -> tuple[dict, list[dict]]:
                 why = tr(f'表里已经有一列叫「{label_column}」', f'The table already has a column named "{label_column}"')
             whens = ''.join(f'\n    WHEN t.{_q(column)} = {_lit(v)} THEN {_lit(label)}' for v, label in sorted(_labels(enums, source, column).items()))
             added.append((label_column, f'CASE\n    WHEN t.{_q(column)} IS NULL THEN NULL{whens}\n    ELSE {_lit(unconfirmed())} END'))
-        columns = ['t.' + _q(n) for n in names] + [f'{expression} AS {_q(label)}' for label, expression in added] + [f't.rowid AS {_q(row)}']
+        columns = ['t.' + _q(n) for n in names] + [f'{expression} AS {_q(label)}' for label, expression in added] + [f't.{table_row} AS {_q(row)}']
         select = f'SELECT {_list(columns)}\nFROM {_q(data["table"])} AS t'
         labelled = {'ref': '', 'names': names + [label for label, _ in added], 'types': {**types, **{label: 'text' for label, _ in added}}, 'has_row': True, 'row': row, 'rank': rank}
         view = _view(scope, source, 'labels', source, select, [enums[f'{source}.{c}'] for c in coded], why,

@@ -333,16 +333,17 @@ def regexp_in_worker(value, pattern, group=0):
         pipeline_regex.close_scope(scope, opened)
 
 
-def prepare_patterns(conn, source: str, calls: list, params=()) -> None:
+def prepare_patterns(conn, source: str, calls: list, params=(), row: str = 'rowid') -> None:
     """Match, in one batch in the worker, every cell `source` (a table, with what follows FROM: `t ORDER BY rowid LIMIT 100`) gives each regexp_extract of an expression
     (`patterns` in the result of pipeline_expr.compile_expression: (SQL of the text, its parameters, pattern, group)), so the SQL that follows only reads the results.
-    PatternTooSlow past the budget left in the step, with the row of the cell; PatternFailed when the worker stops or answers wrongly."""
+    PatternTooSlow past the budget left in the step, with the row of the cell; PatternFailed when the worker stops or answers wrongly. `row`: the name the table's
+    row number is read by (sql_names.row_name)."""
     scope = pipeline_regex.current()
     if scope is None or not calls:
         return
     for text_sql, text_params, pattern, group in calls:   # in order: a regexp_extract inside another one is matched before it
         texts, rows, seen = [], [], set()
-        for rowid, value in conn.execute(f'SELECT rowid, {text_sql} FROM {source}', [*text_params, *params]):
+        for rowid, value in conn.execute(f'SELECT {row}, {text_sql} FROM {source}', [*text_params, *params]):
             text = _regex_text(value)
             if text is not None and text not in seen and (pattern, group, text) not in scope.cache:
                 seen.add(text)

@@ -8,6 +8,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -895,11 +896,12 @@ def current_dataset(conn, name: str) -> dict | None:
 
 def _unique_names(records) -> list[str]:
     """Column names in first-seen order; a name equal to an earlier one apart from case gets _2, _3 (SQLite names are
-    case-insensitive)."""
+    case-insensitive), and so does the third of rowid, _rowid_ and oid: with all three taken a row's number has no name to be
+    read by (sql_names.row_name)."""
     stored: list[str] = []
     for key in dict.fromkeys(k for r in records for k in r):
         name, n = key, 1
-        while name.lower() in {x.lower() for x in stored}:
+        while name.lower() in {x.lower() for x in stored} or (name.lower() in ROW_NAMES and {*ROW_NAMES} <= {name.lower(), *(x.lower() for x in stored)}):
             n += 1
             name = f'{key}_{n}'
         stored.append(name)
@@ -977,7 +979,7 @@ def _set_current(conn, who: str, dataset: dict) -> None:
 
 def dataset_records(conn, dataset: dict) -> list[dict]:
     """Every row of one stored dataset version, in the order it was stored, as {column: text or None}."""
-    cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY rowid')
+    cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY {table_row(conn, _quote(dataset["table_name"]))}')   # rowid, or its other name (sql_names)
     names = [c[0] for c in cursor.description]
     return [dict(zip(names, row)) for row in cursor]
 
@@ -1270,7 +1272,7 @@ def _repeated_keys(conn, query: str, table: str, columns: list[str], limit: int 
     for row in conn.execute(query + (f' LIMIT {int(limit)}' if limit else '')):
         key = [None if v is None else str(v) for v in row[:-1]]
         spelled = list(dict.fromkeys(' + '.join('' if v is None else str(v) for v in r) for r in conn.execute(
-            f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {where} ORDER BY rowid', key)))
+            f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {where} ORDER BY {table_row(conn, table)}', key)))
         out.append({'key': key, 'rows': row[-1], **({'spellings': spelled} if len(spelled) > 1 else {})})
     return out
 
