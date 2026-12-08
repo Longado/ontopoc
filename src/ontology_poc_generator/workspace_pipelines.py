@@ -601,7 +601,7 @@ def _dry_run(conn, engine, row: dict, user: dict | None, llm: LlmService | None 
 
 def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
     """What stops each output being written: a column the dataset already has is missing, a key that repeats (the keys listed) or is empty, no rows."""
-    problems = []
+    problems, guest = [], _python_steps(spec)   # with a Python step, key values may be the guest's text: counts only, never the values
     for n in nodes:
         if n['type'] != 'output' or n.get('skipped'):
             continue
@@ -609,7 +609,10 @@ def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
         status = output_status(conn, out, _output_step(spec, n['id']))
         if status['state'] == 'error':
             problems.append(tr(f'输出“{name}”{status["text"]}', f'Output "{name}" {status["text"]}'))
-        if out['duplicate_keys']:
+        if out['duplicate_keys'] and guest:
+            problems.append(tr(f'输出“{name}”的主键有 {out["duplicate_keys"]["count"]} 个重复，多出 {out["duplicate_keys"]["extra_rows"]} 行；管道里有 Python 步骤，所以这里不列出重复的值，在预览里看',
+                               f'The key of the output "{name}" has {out["duplicate_keys"]["count"]} repeats, {out["duplicate_keys"]["extra_rows"]} extra rows; the pipeline has a Python step, so the repeated values are not listed here: see them in the preview'))
+        elif out['duplicate_keys']:
             shown = '、'.join(tr(f'{" + ".join(map(str, e["key"]))}（{e["rows"]} 行）', f'{" + ".join(map(str, e["key"]))} ({e["rows"]} rows)') for e in out['duplicate_keys']['examples'][:10])
             problems.append(tr(f'输出“{name}”的主键有 {out["duplicate_keys"]["count"]} 个重复：{shown}', f'The key of the output "{name}" has {out["duplicate_keys"]["count"]} repeats: {shown}') + (tr('等', 'etc.') if out['duplicate_keys']['count'] > 10 else ''))
         if out['empty_keys']:
@@ -622,11 +625,15 @@ def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
 def _keys_made_one_problems(spec: dict, made_one: dict) -> list[str]:
     """An output whose distinct keys would be stored as one key (keys_made_one): refused, naming the keys, rather than written with a key that repeats under a run
     that said it does not."""
-    problems = []
+    problems, guest = [], _python_steps(spec)
     for step_id, merged in made_one.items():
         if not merged:
             continue
         name = _output_step(spec, step_id)['name']
+        if guest:   # a Python step's values may be the guest's text: the count only
+            problems.append(tr(f'输出“{name}”有 {len(merged)} 个主键存进数据集后会变成同一个（数据集里的数字只保留到小数点后 10 位）；管道里有 Python 步骤，所以这里不列出这些值；先取整或换一个主键',
+                               f'In the output "{name}", {len(merged)} keys would become one key once stored (a dataset keeps a number to 10 decimal places); the pipeline has a Python step, so the values are not listed here; round it first or pick another key'))
+            continue
         shown = tr('、', ', ').join(tr(f'{m["from"][0]} 和 {m["from"][1]} 都存成 {m["stored"]}', f'{m["from"][0]} and {m["from"][1]} are both stored as {m["stored"]}') for m in merged[:5])
         problems.append(tr(f'输出“{name}”有 {len(merged)} 个主键存进数据集后会变成同一个：{shown}。数据集里的数字只保留到小数点后 10 位，一个主键写成 3 和 3.00 也是同一个；先取整或换一个主键',
                            f'In the output "{name}", {len(merged)} keys would become one key once stored: {shown}. A dataset keeps a number to 10 decimal places, and a key written 3 and 3.00 is one key; round it first or pick another key'))

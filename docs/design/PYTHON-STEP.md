@@ -90,7 +90,9 @@ it and no plain-subprocess path.
   `NaN`/`Infinity` refused (`parse_constant`); `RecursionError` and `MemoryError` become a `ValueError`; keys exactly the
   declared columns; each value fits its type; text at most 100,000 characters and encodable as UTF-8 (a JSON-escaped lone
   surrogate is `not text`; a NUL is kept, as every other step keeps it). Any error while writing the rows becomes a fixed
-  message and a `bad_output` record, never the exception's words. Rows are inserted in batches of 1,000
+  message and a `bad_output` record, never the exception's words.
+- **Output checks**: in a pipeline with a Python step, a repeated output key and keys that become one once stored are
+  refused by counts only; the values are not quoted in the run error or the log (other pipelines keep naming them). Rows are inserted in batches of 1,000
   beside the input `rowid`; nothing is held in memory as a whole. A wrong row count fails the run.
 - **Marks**: every new column inherits `carry(*reads)`, so `unsent`, `ai` and `rep` follow as for the AI step.
 
