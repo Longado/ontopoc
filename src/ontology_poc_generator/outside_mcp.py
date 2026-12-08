@@ -39,6 +39,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from ontology_poc_generator import model_text, source_rest
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.marker_text import MARKER_WORDS, holds_marker   # MARKER_WORDS: every block's, the team's and an imported skill's too
 from ontology_poc_generator.source_connect import SourceError
 from ontology_poc_generator.source_vault import VaultError, seal, unseal
 
@@ -71,8 +72,6 @@ TOOL_REF = re.compile(r'[a-z][a-z0-9_]{0,39}:[A-Za-z0-9_.-]{1,64}')   # NAME:TOO
 BIDI = frozenset('\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')   # embeddings, overrides and isolates: they can reorder what a reader sees
 OUTSIDE_START = '-----BEGIN OUTSIDE TOOL TEXT-----'
 OUTSIDE_END = '-----END OUTSIDE TOOL TEXT-----'
-MARKER_WORDS = ('BEGIN OUTSIDE TOOL TEXT', 'END OUTSIDE TOOL TEXT', 'BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT',
-                'END IMPORTED SKILL TEXT')   # every block's: the team's and an imported skill's (agent_profiles.MARKER_WORDS holds the same six)
 _RESERVED_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection', 'cookie', 'accept', 'user-agent', 'accept-encoding', 'content-type',
                      'mcp-session-id', 'mcp-protocol-version', 'last-event-id'}
 STATUS_WORDS = {'untested': ('未测试', 'Not tested'), 'ok': ('正常', 'OK'), 'failed': ('失败', 'Failed')}
@@ -397,12 +396,12 @@ def _unsealed(conn, row: dict) -> str:
 
 def screen(text: str) -> str | None:
     """The reason code when a piece of outside text may not go into a prompt: a control character (but newline and tab) or a line or paragraph separator, or
-    a bidirectional embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), or anything like a marker line (a marker's words, or five or more dashes or equals signs in a row, lookalikes and whatever sits between them too). None: fine."""
-    from ontology_poc_generator.agent_profiles import _MARKER_RUN, _folded   # the check a person's instructions get, with the outside markers' words besides
+    a bidirectional embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), or anything like a marker line (marker_text.holds_marker, the check a
+    person's instructions and an imported skill get: any block's marker words in any variant it reads as them, or five or more dashes or equals signs in a
+    row, lookalikes and whatever sits between them too). None: fine."""
     if any((unicodedata.category(c) in ('Cc', 'Zl', 'Zp') and c not in '\n\t') or c in BIDI for c in text):
         return 'unsafe_text'
-    folded = _folded(text)
-    if _MARKER_RUN.search(folded) or any(_folded(m) in folded for m in MARKER_WORDS):
+    if holds_marker(text):
         return 'marker'
     return None
 

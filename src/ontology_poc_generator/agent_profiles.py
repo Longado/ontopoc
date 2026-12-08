@@ -28,11 +28,12 @@ says is outside text, shown labelled, and a profile without tools is exactly wha
 from __future__ import annotations
 
 import hashlib
-import re
 import unicodedata
 
 from ontology_poc_generator.derived_properties import derived_id, derived_visible
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.marker_text import MARKER_WORDS, holds_marker   # MARKER_WORDS: every block's, the outside tools' too
+from ontology_poc_generator.marker_text import fold as _folded   # noqa: F401  the reading a marker check gives a text
 from ontology_poc_generator.object_relations import _relation_visible, relation_id
 from ontology_poc_generator.object_types import (
     ENGLISH_NAME, PROFILE_PREFIX, TypeRefused, _confirmers, _content, _visible, confirmer_people, element_row, held_note, type_id, write_confirmation)
@@ -56,8 +57,6 @@ BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
 BLOCK_END = '-----END TEAM INSTRUCTIONS-----'
 SKILL_START = '-----BEGIN IMPORTED SKILL TEXT-----'
 SKILL_END = '-----END IMPORTED SKILL TEXT-----'
-MARKER_WORDS = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT',
-                'BEGIN OUTSIDE TOOL TEXT', 'END OUTSIDE TOOL TEXT')   # none of them in anything a person writes or imports: the outside tools' block (outside_mcp) too
 
 
 class ProfileRefused(QaRefused):
@@ -78,30 +77,16 @@ def _builder(user: dict | None) -> bool:
 
 # --- what a person writes ---------------------------------------------------------------------------------------------------------------------------------
 
-# Characters drawn as a dash or an equals sign besides '-' and '=' themselves (NFKC already folds the full-width and small forms): every dash punctuation
-# (category Pd: en and em dashes, the horizontal bar ...), minus signs, the hyphen bullet, and the box-drawing lines.
-_DASHLIKE = re.compile('[\u2043\u2212\u2796\u2500-\u257f\u2e3a\u2e3b]')
-_MARKER_RUN = re.compile(r'[-=]{5,}')   # the markers' own length: '---', '==' and '-->' are fine
-
-
-def _folded(text: str) -> str:
-    """The text as a marker check reads it: NFKC, without whitespace or format characters (zero-width spaces and joiners), upper case, every dash-like
-    character a '-'."""
-    text = ''.join('-' if unicodedata.category(c) == 'Pd' else c for c in unicodedata.normalize('NFKC', text)
-                   if not c.isspace() and unicodedata.category(c) != 'Cf')
-    return _DASHLIKE.sub('-', text).upper()
-
-
 def _plain(text: str, zh: str, en: str, newlines: bool) -> str:
     """A person's words as the prompt may carry them: no control character, line or paragraph separator (\r, \u2028, \u2029, \x85, \x0b, \x0c ...) but the
-    instructions' own newlines and tabs, and nothing that looks like a marker line (five or more dashes or equals signs in a row, counting lookalikes and
-    whatever whitespace or zero-width characters sit between them, or the markers' words)."""
+    instructions' own newlines and tabs, and nothing that looks like a marker line (marker_text.holds_marker: five or more dashes or equals signs in a row,
+    counting lookalikes and whatever whitespace or zero-width characters sit between them, or any block's marker words in any variant marker_text.fold reads
+    as them)."""
     allowed = '\n\t' if newlines else ''
     if any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') and c not in allowed for c in text):
         _refuse(f'{zh}里不能有控制字符或换行符' + ('（换行用普通的回车）' if newlines else ''),
                 f'{en} may not hold control characters or line breaks' + (' (break lines with a plain newline)' if newlines else ''))
-    folded = _folded(text)
-    if _MARKER_RUN.search(folded) or any(_folded(m) in folded for m in MARKER_WORDS):
+    if holds_marker(text):
         _refuse(f'{zh}里不能有像标记行的写法：五个以上连着的 - 或 =（包括看着像的字符），或者标记行里的字',
                 f'{en} may not hold anything like a marker line: five or more dashes or equals signs in a row (lookalikes too), or the marker lines\' words')
     return text
