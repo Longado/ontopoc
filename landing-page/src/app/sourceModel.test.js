@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { estimateText, keyColumnsFrom, newRestForm, restBody, restProblem, runSummary, scheduleBody, scheduleProblem, sourceBody, sourceOrigin, sourceProblem, tlsDefault } from "./sourceModel.js";
+import { KINDS, estimateText, keyColumnsFrom, kindChoices, newRestForm, restBody, restProblem, runSummary, scheduleBody, scheduleProblem, sourceBody, sourceOrigin, sourceProblem, tlsDefault } from "./sourceModel.js";
 import { originText } from "./format.js";
 import { parseRoute, hrefFor, NAV } from "./routeModel.js";
 import { setLocale } from "./i18n/index.js";
@@ -121,4 +121,14 @@ test("a REST pull says how many pages it read, when the cap stopped it, which fi
   assert.match(text, /到了大小上限（所有页共 2,048 字节）就停了/);
   assert.match(text, /3 个值里，已换成 \*\*\*/);
   assert.equal(runSummary({ status: "failed", error: "第 3 页：服务器回答的不是成功状态（HTTP 500）（http_status）" }), "第 3 页：服务器回答的不是成功状态（HTTP 500）（http_status）");
+});
+
+test("SQL Server is a database type of its own, and a type this server has no driver for is offered as unavailable, with what to install", () => {
+  assert.deepEqual(KINDS.map((k) => [k.key, k.label, k.port]), [["postgresql", "PostgreSQL", 5432], ["mysql", "MySQL", 3306], ["sqlserver", "SQL Server", 1433]]);
+  const note = "这台服务器还连不了 SQL Server：少了连接它用的程序包 python-tds";
+  const choices = kindChoices([{ kind: "postgresql", available: true, note: null }, { kind: "sqlserver", available: false, note }]);
+  assert.deepEqual(choices.map((c) => [c.key, c.available]), [["postgresql", true], ["mysql", true], ["sqlserver", false]]);   // a type the service did not mention is offered
+  assert.equal(choices[0].hint, "常见端口 5432");
+  assert.equal(choices[2].hint, `这台服务器还不能用：${note}`);
+  assert.ok(kindChoices(undefined).every((c) => c.available));   // a builder, or an older service, gets no list: nothing is held back
 });

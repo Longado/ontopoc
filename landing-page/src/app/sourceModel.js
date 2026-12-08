@@ -5,8 +5,17 @@ import { formatNumber, t } from "./i18n/index.js";
 export const KINDS = [
   { key: "postgresql", label: "PostgreSQL", port: 5432 },
   { key: "mysql", label: "MySQL", port: 3306 },
+  { key: "sqlserver", label: "SQL Server", port: 1433 },
 ];
 export const kindPort = (kind) => KINDS.find((k) => k.key === kind)?.port ?? 5432;
+
+/** The types to offer, each with whether this server has its driver and the line under it: the usual port, or, without the driver, the service's sentence on
+ * what to install. `serverKinds` is the list the service gives an admin ({kind, available, note}); a type it does not mention, or no list at all, is offered. */
+export const kindChoices = (serverKinds) => KINDS.map((k) => {
+  const found = (serverKinds ?? []).find((s) => s.kind === k.key);
+  const available = found?.available !== false;
+  return { ...k, available, hint: available ? t(`sources.wiz.kindHint.${k.key}`) : t("sources.wiz.kindMissing", { note: found.note ?? "" }) };
+});
 
 /** Encryption choices in the current language (getters: read at use time). */
 export const TLS_MODES = [

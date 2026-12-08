@@ -217,7 +217,9 @@ class ClockTests(unittest.TestCase):
 
 
 class SourceCase(SigningTestCase):
-    """What the service tests below share: a fake database, the service with its server, and what was said to whom."""
+    """What the service tests below share: a fake database, the service with its server, and what was said to whom. KIND is the database type the source of
+    `team` is saved as: every engine goes through the same tests (test_source_sqlserver runs them again as SQL Server)."""
+    KIND = 'postgresql'
 
     @contextmanager
     def service(self, first_admin=True, gateway=None, **more):
@@ -242,7 +244,7 @@ class SourceCase(SigningTestCase):
         super().setUp()
         self.db = FakeDb({'orders': (COLUMNS, orders())})
         self.opened = []
-        patcher = mock.patch.dict(source_connect.OPENERS, {'postgresql': self.open_db, 'mysql': self.open_db})
+        patcher = mock.patch.dict(source_connect.OPENERS, {kind: self.open_db for kind in ('postgresql', 'mysql', 'sqlserver')})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.said = []   # everything the service answered, to look for the password in
@@ -261,7 +263,7 @@ class SourceCase(SigningTestCase):
 
     def team(self, base):
         team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
-        status, body = self.ask(team['admin'], 'post', '/api/workspace/sources', {'name': '订单库', 'kind': 'postgresql', 'host': 'localhost', 'port': 15432, 'database': 'shop',
+        status, body = self.ask(team['admin'], 'post', '/api/workspace/sources', {'name': '订单库', 'kind': self.KIND, 'host': 'localhost', 'port': 15432, 'database': 'shop',
                                                                               'username': 'reader', 'password': PASSWORD})
         self.assertEqual(status, 200, body)
         return team
@@ -365,7 +367,7 @@ class SourceServerTests(SourceCase):
                 self.assertEqual(status, 400, host)
                 self.assertIn('元数据', body['error'])
             self.assertEqual(self.ask(admin, 'post', '/api/workspace/sources', {**base_fields, 'host': 'postgres://u:p@db/d'})[0], 400)
-            self.assertEqual(self.ask(admin, 'get', '/api/workspace/sources')[1], {'sources': []})
+            self.assertEqual(self.ask(admin, 'get', '/api/workspace/sources')[1]['sources'], [])
 
     def test_the_test_warns_when_the_account_can_write(self):
         with self.service() as (base, out):

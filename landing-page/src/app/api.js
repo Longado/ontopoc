@@ -257,6 +257,8 @@ export const setValuesHidden = (id, column, hide) => send("/api/workspace/types/
 // live sources and schedules. The password goes out in createSource / updateSource and never comes back: the service answers has_password.
 const sourcePath = (name, tail = "") => `/api/workspace/sources/${encodeURIComponent(name)}${tail}`;
 export const getSources = () => request("/api/workspace/sources").then((b) => b.sources);
+/** The database types and whether this server has the driver for each (an admin's: a builder gets an empty list). */
+export const getSourceKinds = () => request("/api/workspace/sources").then((b) => b.kinds ?? []);
 export const getSource = (name) => request(sourcePath(name));
 /** The tables in the database now, over a live connection (it can take a few seconds). */
 export const getSourceTables = (name) => request(sourcePath(name, "/tables")).then((b) => b.tables);

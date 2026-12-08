@@ -46,11 +46,13 @@ With `scripts/ontopoc-start.sh` everything is in `~/.ontopoc/data` (or `ONTOPOC_
 
 Back up both **with the service stopped**, or run `sqlite3 workspace.sqlite ".backup /path/to/backup.sqlite"`. Keep backups where only you can read them: the sqlite file contains password hashes. Upload limit: 10 MB per upload; a table at most 1 million cells.
 
-## 4b. Reading from MySQL or PostgreSQL
+## 4b. Reading from MySQL, PostgreSQL or SQL Server
 
 Admins add a database under **Data > Sources** (needs `pip install -e '.[sources]'`, which the start script does). Give OntoPoc a read-only account. Each table becomes a dataset; **Update by key** keeps rows that vanished from the table, **Replace whole table** mirrors it.
 
 Encryption is **None** by default for a database on the same machine and **Required** otherwise. "Required (verify certificate)" checks the server's certificate *and its host name*. MySQL's auto-generated certificate has no host name, so it never passes, even when you paste its CA. For a database on another machine, have the DBA install a certificate issued for the host name you connect to (from your company CA; paste that CA in the source form).
+
+**SQL Server** (default port 1433; a named instance listens on a port of its own, so ask the DBA for it) goes through python-tds, a pure-Python driver in the same `[sources]` extra. Give OntoPoc a login whose database user is only in `db_datareader`, or one granted SELECT on the tables and views it needs and nothing else: **the login's rights are the boundary.** SQL Server has no read-only session, so OntoPoc adds defence in depth on its side: every statement it sends is checked to be one SELECT that writes nothing, the login asks for read-only intent, nothing is ever committed, and a statement that runs past 60 seconds of wall-clock time is cancelled. None of that replaces a read-only login; the connection test says when the account can write. Two limits: encryption is TLS 1.2 only (TDS 8 strict encryption, which needs TLS 1.3, is not supported), with the certificate and host name checked as above (the fallback certificate SQL Server makes for itself when none is installed never passes); and a login the server routes to another server (read-only routing on an availability group listener, or a redirect) is refused rather than followed, since that address was never checked: connect to the replica's own address instead. If the driver is not installed, the source guide shows SQL Server as unavailable and names the package.
 
 ## 4c. Starting from a dbt project
 
