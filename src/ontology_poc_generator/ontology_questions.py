@@ -846,8 +846,10 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
         groups = [[k, counts[k]] for k in ranked[:shown_groups]]   # the page shows the first screen and can open the rest
         score = lambda k: counts[k]
     tied = sum(score(k) == score(ranked[shown_groups - 1]) for k in ranked[shown_groups:]) if best and len(ranked) > shown_groups else 0   # a cut must not hide a group as high as the last one kept
+    model = set(bundle.get('model_written') or ())   # fields whose values a model wrote (the workspace says which): grouped by one, the group keys are its words
     return proved({'status': 'answered' if ranked else 'no_data', 'path': path,
                    'answer': {'groups': groups, 'total_groups': len(ranked), 'without_value': without,
+                              **({'groups_model_written': True} if any(d['field'] in model for d in dims) else {}),
                               **({'without_value_examples': left_out} if left_out else {}), **({'share': shown_share} if share else {}), **({'tied_beyond_top': tied} if tied else {}), **({'order': 'smallest'} if lowest else {}),
                               **({'unread_groups': {'count': len(unread), 'examples': unread[:3]}} if unread else {}),
                               **next(({'unreadable': {'field': name(f), 'count': len(odd), 'unreadable_examples': list(dict.fromkeys(odd.values()))[:3]}}

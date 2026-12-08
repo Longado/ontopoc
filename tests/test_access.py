@@ -58,7 +58,7 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/queue/group', 'builder'), ('POST', '/api/workspace/queue/confirm-group', 'builder'),
                 ('GET', '/api/workspace/relation-form', 'builder'), ('POST', '/api/workspace/relations/confirm', 'builder'), ('POST', '/api/workspace/queue/send-back', 'builder'),
                 ('GET', '/api/workspace/permissions', 'admin'), ('POST', '/api/workspace/permissions', 'admin'),
-                ('POST', '/api/workspace/datasets/upload', 'builder'), ('POST', '/api/workspace/datasets/delete', 'builder'), ('POST', '/api/ontology/build', UNLIMITED),
+                ('POST', '/api/workspace/datasets/upload', 'builder'), ('POST', '/api/workspace/datasets/delete', 'builder'), ('POST', '/api/workspace/datasets/own', 'builder'), ('POST', '/api/workspace/datasets/own/confirm', 'builder'), ('POST', '/api/ontology/build', UNLIMITED),
                 ('POST', '/api/ontology/confirm', UNLIMITED), ('POST', '/api/ontology/code-meanings/withdraw', UNLIMITED), ('POST', '/api/ontology/pipelines/run', UNLIMITED),
                 ('POST', '/api/ontology/review/confirm', UNLIMITED), ('POST', '/api/ontology/requery', UNLIMITED), ('POST', '/api/ontology/library/import', 'builder'),
                 ('GET', '/api/workspace/pipelines', 'builder'), ('GET', '/api/workspace/pipelines/options', 'builder'), ('GET', '/api/workspace/pipelines/x/runs/2', 'builder'),
@@ -68,6 +68,9 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/mcp-servers', 'builder'), ('GET', '/api/workspace/mcp-servers/depot', 'builder'), ('GET', '/api/workspace/outside-calls', 'viewer'),
                 ('POST', '/api/workspace/mcp-servers', 'admin'), ('POST', '/api/workspace/mcp-servers/test', 'admin'), ('POST', '/api/workspace/mcp-servers/update', 'admin'),
                 ('POST', '/api/workspace/mcp-servers/delete', 'admin'),
+                ('GET', '/api/workspace/case-sets/history', 'builder'), ('GET', '/api/workspace/case-sets/choices', 'builder'), ('GET', '/api/workspace/case-sets/export', 'builder'),
+                ('GET', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates/update', 'builder'),
+                ('POST', '/api/workspace/case-templates/confirm', 'builder'),
                 ('POST', '/api/auth/login', PUBLIC), ('POST', '/api/auth/setup', PUBLIC), ('GET', '/api/auth/setup', 'admin'), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
             self.assertEqual(required_role(method, path), role, (method, path))
 

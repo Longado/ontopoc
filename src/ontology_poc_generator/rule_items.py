@@ -40,7 +40,7 @@ from ontology_poc_generator import document_answers, rule_levels
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import (
     TypeRefused, _confirmers, _content, _flag, _flag_readers, _visible, element_row, enum_id, held_note, limited_on, one_telling, type_id, write_confirmation)
-from ontology_poc_generator.workspace_store import SelfConfirmation, StaleElement, current_dataset, dataset_records, element_state_writes
+from ontology_poc_generator.workspace_store import CLAUSE_NUMBER, SelfConfirmation, StaleElement, current_dataset, dataset_records, element_state_writes
 
 RULE_PREFIX = 'reqrule:'
 CONDITION_FORMS = ('value', 'value_set', 'edge', 'duration', 'scope', 'threshold', 'relation', 'derived', 'not', 'refers_to', 'timer', 'released')
@@ -75,7 +75,7 @@ _SUFFIX = re.compile(r'[a-z0-9]{1,8}', re.ASCII)
 _RANGE = re.compile(r'\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*', re.ASCII)
 _NUMBER = re.compile(r'-?\d+(?:\.\d+)?', re.ASCII)
 _CLAUSE_END = re.compile(r'[。！？!?]|\.(?=\s|$)')
-_CLAUSE_LABEL = re.compile(r'((?:[A-Z]{1,3}\d+(?:\.\d+)*|\d+(?:\.\d+)+)[a-z]?)\s+', re.ASCII)   # "R4.1 ", "4.1.2 ": a clause's own number
+_CLAUSE_LABEL = re.compile(rf'({CLAUSE_NUMBER})\s+', re.ASCII)   # "R4.1 ", "4.1.2 ": a clause's own number (workspace_store.CLAUSE_NUMBER)
 _THRESHOLD_IN_NAME = re.compile(
     r'[<>=≤≥]|\d\s*(%|‰|bar|l/h|°|pct)|(?<![A-Za-z])(above|below|over|under|exceeds?|greater|less|more|than|gt|ge|lt|le|pct|max|min|limit)[\s_\-]*\d'
     r'|(超过|低于|高于|大于|小于|不足|不低于|不高于)\s*\d|\d\s*(以上|以下)', re.IGNORECASE)
