@@ -241,3 +241,28 @@ class ScorerJudgeTests(StepsCase):
         case = {'expect': 'groups', 'truth': [['苏州汽车零部件客户04', 15600]]}
         self.assertEqual(scorer().judge(case, 200, {'status': 'answered', 'answer': {'groups': [['苏州汽车零部件客户04 · KH004', 15600]]}}), 'right')
         self.assertEqual(scorer().judge(case, 200, {'status': 'answered', 'answer': {'groups': [['苏州汽车零部件客户05 · KH005', 15600]]}}), 'wrong')
+
+
+class DerivedFigureTests(StepsCase):
+    def test_a_sum_over_a_derived_property_is_not_carried_once_an_input_column_is_kept_from_the_model(self):
+        """Review of 415a1d2e: figures() read only the measure's own column. A sum over 含税金额 (金额 * 1.13), asked before 金额 was marked not to be sent,
+        must not be carried after: nothing worked out from a column kept back goes to the model."""
+        from tests.test_derived_properties import GROSS
+        gross = {'reasoning': '含税金额合计', 'steps': [{'purpose': '含税金额', 'query': 'SELECT sum(o.含税金额) FROM (o:订单)'}]}
+        model = PlanModel(gross, MOTOR_COUNT, gross, MOTOR_COUNT)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            self.assertEqual(ann.post('/api/workspace/types/derived', GROSS)[0], 200)
+            line = next(d for d in bob.get('/api/workspace/types/order/derived')[1]['derived'] if d['id'] == 'gross')
+            self.assertEqual(bob.post('/api/workspace/types/derived/confirm', {'type': 'order', 'english_name': 'gross', 'version': line['version'], 'seen': line['seen']})[0], 200)
+            status, body = self.ask(ann, '订单的含税金额一共多少？', conversation='d1')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            value = body['answer']['measure']['value']
+            self.ask(ann, '那电机呢？', conversation='d1')
+            self.assertIn({'step': 1, 'what': 'measure', 'value': value}, model.requests[1]['earlier'][0]['figures'])   # carried while 金额 may be sent
+            self.assertEqual(ann.post('/api/workspace/types/privacy', {'id': 'order', 'column': '金额', 'hide_values': True})[0], 200)
+            self.ask(ann, '再看一次电机', conversation='d1')
+            sent = json.dumps(model.requests[2].get('earlier', []), ensure_ascii=False)
+            self.assertNotIn(str(value), sent)
+            self.assertNotIn('"measure"', sent)
