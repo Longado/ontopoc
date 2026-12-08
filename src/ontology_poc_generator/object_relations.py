@@ -332,7 +332,7 @@ def shared_pairs(conn, content: dict) -> int | None:
 def _pair_count(conn, tables: dict, cols: dict, form: str) -> int:
     """How many pairs of rows a join on the shared key makes: for each key both sides have, the rows of one side times the rows of the other."""
     grouped = lambda end: (f'SELECT {", ".join(f"{form}({_quote(c)}) AS k{i}" for i, c in enumerate(cols[end]))}, COUNT(*) AS n FROM {tables[end]} t '
-                           f'WHERE {_all_filled("t", cols[end])} GROUP BY {", ".join(f"k{i}" for i in range(len(cols[end])))}')
+                           f'WHERE {_all_filled("t", cols[end])} GROUP BY {", ".join(f"{form}({_quote(c)})" for c in cols[end])}')   # by the key itself: GROUP BY k0 would read a column called k0
     on = ' AND '.join(f'a.k{i} = b.k{i}' for i in range(len(cols['from'])))
     return conn.execute(f'SELECT COALESCE(SUM(a.n * b.n), 0) FROM ({grouped("from")}) a JOIN ({grouped("to")}) b ON {on}').fetchone()[0]
 
