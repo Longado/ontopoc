@@ -133,7 +133,7 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
     ('http', r'POST /api/workspace/dashboards/draft',
      r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
-     "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query is code's own text of the query it compiled and ran, and nothing is saved until the person presses Apply"),
+     "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query_text is code's own text of the spec the board saves and runs (a chart's view and every statistic included), and nothing is saved until the person presses Apply"),
 ]
 
 

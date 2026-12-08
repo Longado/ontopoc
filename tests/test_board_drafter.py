@@ -214,6 +214,42 @@ class BoardDrafterTests(UseLayerCase):
             self.assertLess(len(fix['caption']), 330)
             self.assertLess(len(fix['query']), 330)
 
+    def test_a_card_on_a_view_shows_the_view_it_runs_on(self):
+        """The shown query is written from the spec the board saves and runs, never from the model's text: a card the model wrote as the total's text with a view
+        beside it shows that view, so it never reads like the total's evidence."""
+        big = part('number', 'SELECT count(o) FROM (o:订单) WHERE o.金额 > 50000', '金额超过五万的有效订单数', view='有效订单')
+        model = Drafter(board(COUNT, VALID_COUNT, big))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            body = self.draft(team['ann'])
+            shown = {c['title']: c['query_text'] for c in body['components']}
+            self.assertEqual(shown['订单数'], 'SELECT count(o) AS 数量\nFROM (o:订单)')
+            self.assertEqual(shown['有效订单数'], 'SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单')
+            self.assertEqual(shown['金额超过五万的有效订单数'], 'SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单\n  AND o.金额 > 50000')
+            saved = {c['title']: c for c in body['spec']['components']}
+            self.assertEqual(saved['有效订单数']['query']['view'], '有效订单')   # the view the shown text names is the one the board runs
+            numbers = {c['title']: c['result']['value'] for c in body['preview']['components']}
+            self.assertEqual(numbers['有效订单数'], len(LIVE))
+            self.assertEqual(numbers['金额超过五万的有效订单数'], sum(float(r['金额']) > 50000 for r in LIVE))
+
+    def test_a_table_shows_every_statistic_it_computes(self):
+        """A statistics table computes the count, sum, average, minimum, quartiles and maximum of its number: its shown query names each of them, not only the
+        sum the model wrote."""
+        table = part('table', 'SELECT o.状态码, sum(o.金额) AS 合计 FROM (o:订单) GROUP BY o.状态码', '各状态金额统计')
+        model = Drafter(board(table))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            body = self.draft(team['ann'])
+            text = body['components'][0]['query_text']
+            result = body['preview']['components'][0]['result']
+            self.assertEqual(len(result['columns']), 8)
+            for column in result['columns']:
+                self.assertIn(f'{column["fn"]}(o.金额) AS {column["name"]}', text.splitlines()[0])
+            self.assertEqual(text, 'SELECT o.状态码, count(o) AS 数量, count(o.金额) AS 有值, sum(o.金额) AS 求和, avg(o.金额) AS 平均, min(o.金额) AS 最小, '
+                                   'p25(o.金额) AS P25, median(o.金额) AS 中位数, p75(o.金额) AS P75, max(o.金额) AS 最大\nFROM (o:订单)\nGROUP BY o.状态码')
+
     def test_without_a_model_the_draft_says_so(self):
         with self.service() as (base, out):
             team = self.team(base)
