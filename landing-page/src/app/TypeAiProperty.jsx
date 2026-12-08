@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { createAiProperty, drawAiRows, labelAiRows, recomputeAiProperty, reviewAiProperty, updateAiProperty } from "./api.js";
 import { AI_OUTPUTS, aiBadge, aiCallsText, aiFormFromLine, aiOriginText, aiPayload, aiProblem, aiRowsHiddenText, aiValuesText, emptyAiForm } from "./aiPropertyModel.js";
+import { modelWrittenBadge } from "./datasetModel.js";
 import { t } from "./i18n/index.js";
 import { SampleReview } from "./LlmEditor.jsx";
 import { joinList } from "./typeModel.js";
@@ -15,6 +16,13 @@ export function AiBadge({ item }) {
       {badge.waiting && <span className="muted small"> {badge.waiting}</span>}
     </>
   );
+}
+
+/** "AI-written" beside a column whose cells a model wrote (model_written: a column of a dataset the case drafter or a pipeline's AI step wrote, carried into what is
+ * made from it). Nothing for an AI-generated property, whose AiBadge says so. */
+export function ModelWrittenBadge({ item }) {
+  const text = modelWrittenBadge(item);
+  return text ? <> <span className="badge badge-ai">{text}</span></> : null;
 }
 
 /** The AI part of a property's card: where it comes from, where its values stand, what keeps it from being confirmed, the sample review and Recompute. */

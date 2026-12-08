@@ -18,7 +18,7 @@ async function request(path, options = {}) {
   if (response.status === 401 && path !== "/api/auth/login") onSignedOut();   // the session ended (or never was): back to the sign-in form
   if (!response.ok) {
     throw Object.assign(new Error(body?.error || (getLocale() === "zh" ? `服务返回了 ${response.status}` : `The service answered ${response.status}`)), {
-      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python,
+      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python, next: body?.next,
     });
   }
   return body;
@@ -79,6 +79,12 @@ export const xlsxHref = (name, version = null) => datasetPath(name, version, "fo
 /** Removes a dataset with all its versions; refused (409, with `readers`) while something reads it. */
 export const deleteDataset = (name, who) =>
   request("/api/workspace/datasets/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, who: who.trim() }) });
+
+/** The uploader of a version asks to own the AI-written words of columns they changed; another builder or an admin confirms (403 for the wrong person). Both logged. */
+export const ownDatasetWords = (name, version, columns) =>
+  request("/api/workspace/datasets/own", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, version, columns }) });
+export const confirmOwnWords = (name, version) =>
+  request("/api/workspace/datasets/own/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, version }) });
 
 /** What an upload would send back to "needs another look", worked out on a copy: {moved: [{element, kind, title, reason}], datasets, boards (the board cards it moves, as previewImpact)}. Nothing is written. */
 export const previewUpload = (payload) =>
@@ -359,7 +365,7 @@ export const getCaseCheck = (document) => request(`/api/workspace/case-check${do
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
 // the case drafter (case_drafter.py): the last set the AI drafted, and a new draft (at most 3 model calls; the case check runs on it at once)
 export const getCaseSet = (document) => request(`/api/workspace/case-sets${document ? `?document=${encodeURIComponent(document)}` : ""}`);
-export const draftCaseSet = (payload) => send("/api/workspace/case-sets/draft", payload);   // {document, records, clauses?, vocabulary?, states?}
+export const draftCaseSet = (payload) => send("/api/workspace/case-sets/draft", payload);   // {document, records?, clauses?, vocabulary?, states?}: without records, from the clauses alone
 /** A past set reopened, by its number (case_drafter.latest with ?id=). */
 export const getCaseSetById = (id) => request(`/api/workspace/case-sets?id=${encodeURIComponent(id)}`);
 /** The past sets, newest first: counts and names only. */

@@ -107,7 +107,8 @@ class ModelTextCheckTests(unittest.TestCase):
         ask_model(Gateway(reply={'reasoning': said}), 'question_writer', 'v0', 'system', {'asked': 'cases'})
         from openpyxl import Workbook
         import io
-        where, kind, drafted = 'GET /api/workspace/case-sets/export', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', {model_text.DRAFTED_HEADER: 'case_drafter:v2:m'}
+        where, kind = 'GET /api/workspace/case-sets/export', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        drafted = {model_text.DRAFTED_HEADER: 'case_drafter:v2:m', model_text.MODEL_WRITTEN_HEADER: '%5B%22Title%22%5D'}   # #196: the columns named, URL-quoted JSON
 
         def body(at):
             book = Workbook()
@@ -134,6 +135,8 @@ class ModelTextCheckTests(unittest.TestCase):
                 model_text.check('http', where, model_text.file_payload(kind, body(at), drafted))
         with self.assertRaises(model_text.ModelTextLeak):
             model_text.check('http', where, model_text.file_payload(kind, body(('Test cases', 'B2'))))   # no header: nothing is cleared
+        with self.assertRaises(model_text.ModelTextLeak):   # a drafter cell in a column X-OntoPoc-Model-Written-Columns does not name is checked too
+            model_text.check('http', where, model_text.file_payload(kind, body(('Test cases', 'B2')), {model_text.DRAFTED_HEADER: 'case_drafter:v2:m'}))
 
     def test_a_turns_outcome_written_later_is_checked(self):
         from ontology_poc_generator import assistant_history, workspace_store

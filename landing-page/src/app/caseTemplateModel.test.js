@@ -33,7 +33,8 @@ test("the draft sends the clauses, the vocabulary and the state map a person pic
   assert.deepEqual(draftPayload({ document: "document:x", records: "runs", clauses: [], vocabulary: "", states: "" }), { document: "document:x", records: "runs" });
   assert.deepEqual(draftPayload({ document: "document:x", records: "runs", clauses: ["R1.2", "R1.1"], vocabulary: "term", states: "pump_state_map:pump_state" }),
     { document: "document:x", records: "runs", clauses: ["R1.2", "R1.1"], vocabulary: "term", states: { type: "pump_state_map", column: "pump_state" } });
-  assert.equal(draftPayload({ document: "document:x", records: "", clauses: ["R1.1"] }), null);
+  assert.deepEqual(draftPayload({ document: "document:x", records: "", clauses: ["R1.1"] }), { document: "document:x", clauses: ["R1.1"] });   // records are optional (#195)
+  assert.equal(draftPayload({ document: "", records: "runs", clauses: ["R1.1"] }), null);
 });
 
 test("the choices start from what the service says the document's rule items use", () => {

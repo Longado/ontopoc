@@ -315,6 +315,30 @@ class PipelineRowNameTests(unittest.TestCase):
 # workspace_datasets (n, hit), workspace_store (n); and the three names SQLite reads as a row's number (rowid, _rowid_, oid), which a column of that name takes
 # over. An upload may name a column any of them. The three row names sit apart, so that no world has all three: with all three taken a table's row number has no
 # name left (see RowNameTests).
+class ModelMarkRowNameTests(unittest.TestCase):
+    """The carry of a model-written mark to a re-upload reads two versions' columns row by row (a column renamed in its place keeps the mark when half its cells
+    are unchanged, workspace_store._in_place). Beside a column called rowid, _rowid_ or oid whose numbers run one way in the old version and the other way in
+    the new, both are read in their rows' own order (sql_names.table_row), not by that column."""
+
+    def carried(self, name):
+        from tests.test_workspace_datasets import part
+        conn = open_workspace(':memory:')
+        self.addCleanup(conn.close)
+        values = ['Standby', 'Off', 'Priming', 'Dry']   # one word each: no cell says where it came from, so only the place and the row order carry the mark
+        rows = [{name: str(9 - i), 'purpose': f'A sentence the model wrote for case number {i} of this set', 'expected': v} for i, v in enumerate(values)]
+        import_records(conn, 'cases', rows, 'case_drafter:v1:test-model', records_sha256(rows))
+        # expected renamed in place, no cell changed; the person's own numbering column now runs the other way
+        text = f'{name},purpose,outcome\n' + ''.join(f'{i + 1},{r["purpose"]},{r["expected"]}\n' for i, r in enumerate(rows))
+        upload(conn, [part('cases.csv', text.encode(), target='cases', mode='overwrite')], 'Ann')
+        dataset = current_dataset(conn, 'cases')
+        return [r[0] for r in conn.execute("SELECT column_name FROM column_mark WHERE dataset_id = ? AND mark = 'ai' ORDER BY column_name", (dataset['id'],))]
+
+    def test_a_column_renamed_in_place_keeps_the_mark_beside_a_column_called_like_the_row_number(self):
+        for name in ROW_NAMES:
+            with self.subTest(name=name):
+                self.assertEqual(self.carried(name), ['outcome', 'purpose'])
+
+
 ALIASES = ('n', 'rowid', 'k0', 'k1', 'k', 'nk', 'c', 'c0', 'v', 'v0', 'x', 'd', 'g0', 'r', '_rowid_', 'f0', 'p0', 'rn', 'o', 'm', 'owner', 'hit', 'rows_here',
            '__n', '__r', '__rn', '__blank', 'oid', '__latest_at', '__latest_rn', '__branch', '__v', '_src')
 ROW_NAMES = ('rowid', '_rowid_', 'oid')

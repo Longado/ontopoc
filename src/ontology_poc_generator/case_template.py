@@ -27,8 +27,10 @@ document, model and level, the default count grouped by value as the case check 
 provenance of every cell written: drafted (the model wrote it), cited clause (the clauses code accepted as cited, the ones coverage counts, a clause the case
 lists but never cites named beside it as claimed, not cited; an expected value a rule item backs), observed run (an
 expected value a passed run showed), default (an expected value that rests on a default), code (the case id, a count or a name code put there) or left empty;
-each formula replaced, with its formula; and each kind left out, with its count. Like any download of a drafted set, the file name says AI-drafted and the
-X-OntoPoc-Drafted-By-Model header carries the set's origin (workspace_datasets.drafted_file_name, drafted_headers)."""
+each formula replaced, with its formula; and each kind left out, with its count. Like any download of a drafted set, the file name says AI-drafted, the
+X-OntoPoc-Drafted-By-Model header carries the set's origin and X-OntoPoc-Model-Written-Columns names the columns that hold the model's words, by the
+template's headers (workspace_datasets.drafted_file_name, drafted_headers; model_columns). A set drafted without executed records has no observed run, and an
+expected value of a case the check calls "needs a look: no run evidence" says so in its provenance."""
 from __future__ import annotations
 
 import base64
@@ -478,16 +480,27 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 
 PROVENANCE = {'drafted': ('起草', 'drafted'), 'clause': ('引用条款', 'cited clause'), 'observed': ('执行记录', 'observed run'), 'default': ('默认值', 'default'),
               'code': ('代码', 'code'), 'empty': ('留空', 'left empty'), 'saved': ('公式，保留保存的值', 'formula, saved value kept'),
-              'removed': ('公式，已去掉', 'formula, removed'), 'left_out': ('没有带上', 'left out'), 'claimed': ('列为验证、没有引用', 'claimed, not cited')}
+              'removed': ('公式，已去掉', 'formula, removed'), 'left_out': ('没有带上', 'left out'), 'claimed': ('列为验证、没有引用', 'claimed, not cited'),
+              'needs_runs': ('要看一眼：没有运行证据', 'needs a look: no run evidence')}   # needs_runs: the case check's verdict without runs (case_check, the page's words)
 DRAFTER = ('drafted', 'clause', 'observed', 'default')   # the provenance of a case cell the drafter wrote, checked by code or not; code's own and empty ones aside
+MODEL_FIELDS = ('title', 'preconditions', 'steps', 'expected', 'clauses', 'sources', 'method', 'to_be_confirmed')   # the fields whose cells hold what the model wrote
+# (workspace_store.DRAFTED_MODEL_COLUMNS: purpose, requirements, steps, expected; and the sources, method and open points it chose)
 
 
-def drafter_cells(book) -> set[tuple[str, str]]:
-    """(sheet, cell) of each case cell an export's provenance sheet says the drafter wrote (DRAFTER, in either language): where the model's words are, and
-    are labelled so. Check D-1 reads the export with it (model_text.file_payload)."""
+def model_columns(content: dict) -> list[str]:
+    """The headers of the cases sheet's columns that hold what the model wrote (MODEL_FIELDS), in the template's order: the export names them in
+    X-OntoPoc-Model-Written-Columns, as a download of a dataset names its marked columns (workspace_datasets.drafted_headers)."""
+    sheet = _cases_sheet(content)
+    return [c['header'] for c in (sheet or {}).get('columns', []) if c['field'] in MODEL_FIELDS]
+
+
+def drafter_cells(book, columns: list[str]) -> set[tuple[str, str]]:
+    """(sheet, cell) of each case cell an export's provenance sheet says the drafter wrote (DRAFTER, in either language) in a column `columns` names (the
+    export's X-OntoPoc-Model-Written-Columns): where the model's words are, and are labelled so by both. Check D-1 reads the export with it
+    (model_text.file_payload)."""
     said = {name for key in DRAFTER for name in PROVENANCE[key]}
     return {(line[0], line[1]) for line in book[PROVENANCE_SHEET].iter_rows(min_row=2, values_only=True)
-            if len(line) >= 5 and line[0] and line[1] and line[2] and line[4] in said}
+            if len(line) >= 5 and line[0] and line[1] and line[2] and line[3] in columns and line[4] in said}
 
 
 def _said(key: str) -> str:
@@ -509,8 +522,16 @@ def _defaults_of(case: dict, checked: bool) -> list[dict]:
     return [c for c in case['expected'] if 'default' in (c.get('claimed_value'), c.get('claimed_time'))]
 
 
-def _expected(case: dict, checked: bool) -> tuple[str, str]:
-    """(the provenance of an expected-result cell, its detail): the weakest of its values. Unchecked values are the model's claim: drafted."""
+def _expected(case: dict, checked: bool, runs: bool) -> tuple[str, str]:
+    """(the provenance of an expected-result cell, its detail): the weakest of its values. Unchecked values are the model's claim: drafted. Without executed
+    records (runs False) no value is an observed run; a case the check could only call "needs a look: no run evidence" says so first in the detail."""
+    provenance, detail = _expected_source(case, checked, runs)
+    if case.get('verdict') == 'needs_runs':
+        detail = '; '.join(d for d in (_said('needs_runs'), detail) if d)
+    return provenance, detail
+
+
+def _expected_source(case: dict, checked: bool, runs: bool) -> tuple[str, str]:
     cells = case['expected']
     defaults = _defaults_of(case, checked)
     if defaults:
@@ -518,7 +539,7 @@ def _expected(case: dict, checked: bool) -> tuple[str, str]:
     if not checked or any(not c.get('label') for c in cells):
         return 'drafted', tr('没有核对', 'not checked')
     if any(c['label'] == 'evidence' for c in cells):
-        return 'observed', ', '.join(c['cell'] for c in cells if c['label'] == 'evidence')
+        return ('observed', ', '.join(c['cell'] for c in cells if c['label'] == 'evidence')) if runs else ('drafted', tr('没有执行记录', 'no executed records'))
     return 'clause', ', '.join(dict.fromkeys(b for c in cells for b in c.get('by') or []))
 
 
@@ -540,7 +561,7 @@ def _parts(case: dict, the_set: dict, split: bool) -> dict[str, tuple]:
     pre, steps = _split(case['steps']) if split else ([], case['steps'])
     document = f'{the_set.get("document_name") or the_set["document"]}' + (f' v{the_set["document_version"]}' if the_set.get('document_version') else '')
     return {'id': (case['id'], 'code', ''), 'title': (case['purpose'], 'drafted', ''), 'preconditions': ('\n'.join(pre), 'drafted', ''),
-            'steps': ('\n'.join(steps), 'drafted', ''), 'expected': ('\n'.join(c['cell'] for c in case['expected']), *_expected(case, checked)),
+            'steps': ('\n'.join(steps), 'drafted', ''), 'expected': ('\n'.join(c['cell'] for c in case['expected']), *_expected(case, checked, bool(the_set.get('records')))),
             'clauses': _clauses(case),
             'sources': (', '.join(case.get('sources') or []), 'clause', ''), 'method': (case['method'], 'drafted', ''),
             'to_be_confirmed': ('\n'.join(case.get('to_be_confirmed') or []), 'drafted', ''),
@@ -567,6 +588,7 @@ def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, f
     d = the_set['defaults']
     values = ', '.join(f'{v["value"]} × {v["count"]}' for v in d.get('by_value') or [])
     dataset = f' · {the_set["dataset"]} v{the_set["dataset_version"]}' if the_set.get('dataset') else ''
+    unrun = sum(c.get('verdict') == 'needs_runs' for c in the_set['cases'])   # the case check's "needs a look: no run evidence" (no executed records)
     return [(tr('用例集', 'Case set'), f'#{set_id}{dataset}'),
             (tr('文档', 'Document'), f'{the_set.get("document_name") or the_set["document"]}' + (f' v{the_set["document_version"]}' if the_set.get('document_version') else '')),
             (tr('起草', 'Drafted'), tr(f'这些用例是 AI 起草的（模型 {the_set.get("model")}，提示词 {the_set.get("prompt_version")}），一条都没有确认。'
@@ -577,6 +599,9 @@ def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, f
             (tr('默认值', 'Defaults'), (tr(f'{d["of"]} 个预期值中的 {d["count"]} 个（{values}）', f'{d["count"]} of {d["of"]} expected values ({values})') if values
                                      else tr(f'{d["of"]} 个预期值中的 {d["count"]} 个', f'{d["count"]} of {d["of"]} expected values'))),
             (tr('用例', 'Cases'), len(the_set['cases'])),
+            (tr('执行记录', 'Executed records'), f'{the_set["records"]} v{the_set.get("records_version")}' if the_set.get('records') else tr(
+                f'没有：只依据确认过的条款起草，没有一个值是通过的运行里见过的；{unrun} 个用例{_said("needs_runs")}',
+                f'none: drafted from the confirmed clauses alone, so no value was seen in a passed run; {unrun} of {len(the_set["cases"])} cases: {_said("needs_runs")}')),
             (tr('约定', 'Convention'), tr(f'{content["english_name"]}，第 {row["version"]} 版，{row["confirmed_by"]} 确认', f'{content["english_name"]}, version {row["version"]}, confirmed by {row["confirmed_by"]}')),
             (tr('公式', 'Formulas'), tr(f'{formulas} 个换成保存的值或去掉；去掉 {links} 个外部链接',
                                       f'{formulas} replaced by their saved value or removed; {links} external link{"" if links == 1 else "s"} removed')),
@@ -706,7 +731,9 @@ def export(conn, user: dict | None, set_id, template) -> tuple[str, bytes, dict]
     if found is None or hashlib.sha256(found[0]).hexdigest() != content['file']['sha256']:
         _refuse('模板文件不在了，请重新上传', 'The template file is missing; upload it again', 409)
     name = re.sub(r'[^A-Za-z0-9_.-]+', '-', f'{content["english_name"]}-{the_set.get("dataset") or set_id}')
-    return drafted_file_name(name, name, the_set.get('origin'), 'xlsx'), _workbook(found[0], content, row, the_set, int(set_id)), drafted_headers(the_set.get('origin'))
+    model = model_columns(content)
+    return (drafted_file_name(name, name, the_set.get('origin'), bool(model), 'xlsx'), _workbook(found[0], content, row, the_set, int(set_id)),
+            drafted_headers(the_set.get('origin'), model))
 
 
 def _has_files(conn) -> bool:

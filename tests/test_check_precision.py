@@ -434,3 +434,46 @@ class HeldOutTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NoRunEvidenceTests(unittest.TestCase):
+    """Review of 9d59915f: with no passed run the check cannot know what an output rests at before the trigger (positives_fail learns it from the runs:
+    _resting) nor whether a run goes against a value a case reads (values_seen turns that note into an error only on a run that contradicts it). A verdict
+    that rests on either is "needs a look: no run evidence" (needs_runs), never "passes", and is counted apart from passes and fails. C15 and C46 are real
+    defects of the held-out set; TC-027, TC-028 and TC-089 share them: each fails with the fixture's records."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.held, cls.held_alone = (case_check.judge(HELD_OUT, r, items(), VOCABULARY, STATE_NAMES, 1) for r in (RECORDS, []))
+        cls.indep, cls.indep_alone = (case_check.judge(INDEPENDENT, r, items(), VOCABULARY, STATE_NAMES, 1) for r in (RECORDS, []))
+
+    def test_the_repro_cases_need_a_look_with_no_runs_and_fail_with_the_records(self):
+        for with_runs, alone, ids in ((self.held, self.held_alone, ('C15', 'C46')), (self.indep, self.indep_alone, ('TC-027', 'TC-028', 'TC-089'))):
+            for case_id in ids:
+                self.assertEqual(verdict(with_runs, case_id)['verdict'], 'fails', case_id)
+                v = verdict(alone, case_id)
+                self.assertEqual(v['verdict'], 'needs_runs', case_id)
+                self.assertTrue(v['no_runs'], case_id)
+        for case_id in ('C15', 'C46'):   # the valve rests at 1 in Dosing (T09, T15): with no run that is unknown, so whether R3.2 or R10.1 can fail is too
+            unknown = [n for n in verdict(self.held_alone, case_id)['no_runs'] if n['check'] == 'positives_fail']
+            self.assertEqual([n['cell'] for n in unknown], ['inlet_valve_cmd=1'], case_id)
+
+    def test_with_no_runs_no_case_passes_that_the_records_fail(self):
+        for with_runs, alone in ((self.held, self.held_alone), (self.indep, self.indep_alone)):
+            for v in alone['verdicts']:
+                if v['verdict'] == 'passes':
+                    self.assertEqual(verdict(with_runs, v['id'])['verdict'], 'passes', v['id'])
+            counted = alone['passes'] + alone['fails'] + alone['needs_runs']
+            self.assertEqual(counted, alone['cases'])
+            self.assertEqual(alone['needs_runs'], sum(v['verdict'] == 'needs_runs' for v in alone['verdicts']))
+            self.assertGreater(alone['needs_runs'], 0)
+            self.assertEqual(alone['evidence'], False)
+
+    def test_with_the_records_nothing_needs_runs(self):
+        for result in (self.held, self.indep):
+            self.assertEqual((result['needs_runs'], result['evidence']), (0, True))
+            self.assertEqual([v['id'] for v in result['verdicts'] if v['no_runs']], [])
+
+    def test_a_case_that_needs_runs_does_not_cover_the_positive_it_cannot_show_can_fail(self):
+        missing = {(m['clause'], m['check']) for m in case_check.judge([c for c in HELD_OUT if c['id'] == 'C15'], [], items(), VOCABULARY, STATE_NAMES, 1)['omissions']['missing']}
+        self.assertIn(('R3.2', 'positive'), missing)

@@ -28,6 +28,7 @@ import json
 import os
 import re
 import threading
+import unicodedata
 import zipfile
 
 _MODE = os.environ.get('ONTOPOC_MODEL_TEXT_CHECK')
@@ -42,7 +43,14 @@ LABELS = {
     # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
     'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*|file(\[\d+\]\[\d+\]|\..+)|drafter_cells\..+',
     # ...and a download of such a version (file_payload): its file name and its X-OntoPoc-Drafted-By-Model header say so, so every cell of it is the model's;
-    # in a set exported into a lab's template, only the cells its provenance sheet says the drafter wrote (drafter_cells): the lab's own cells are checked
+    # in a set exported into a lab's template, only the cells its provenance sheet says the drafter wrote, in a column its X-OntoPoc-Model-Written-Columns
+    # header names (drafter_cells): the lab's own cells are checked
+    # what a model wrote, by the mark that travels with the data (workspace_store.model_written_columns): a column of a dataset, a pipeline or an object type, a
+    # pipeline step's trial answer, a statistic of such a column, a case check over such cases. A table ({columns, rows}) is labelled by column, not here: see _marked
+    # groups of a chart, a board card or an answer made by a column the model wrote (or an AI-generated property): each group's key and label are the model's
+    # values; what code counted, added up or averaged over them is not
+    'groups_model_written': r'(answer\.)?groups\[\d+\]\[0\]|evidence\[\d+\]\.(group|examples\[\d+\])|(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label)',
+    'model_written': r'(verdicts|affected|unsure)\[\d+\]\.purpose|(values|raw|min|max|top|options|near_key|key_check)((\[\d+\])?(\..+)?)',
     # what an outside MCP tool returned or says of itself (outside_mcp, A3): a call's text, a tool's description, a value a step wrote that the outside text
     # also says. Marked at its own door (outside_mcp.run) like the model's words, and shown only where this label says it is outside text
     'outside_text': r'text|description|value',
@@ -98,8 +106,6 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     # again from its plan with the model's reading and purposes left out
     *[('http', r'GET /api/workspace/ask/threads/\d+', rf'turns\[\d+\]\.({key})', reason) for key, reason in _KEPT.items()],
     *[('mcp', 'read_thread', rf'turns\[\d+\]\.({key})', reason) for key, reason in _KEPT.items()],
-    ('http', r'GET /api/workspace/ask/threads/\d+', r'turns\[\d+\]\.answer\.groups\[\d+\]\[\d+\]', "a group of a turn's answer, as an Ask answer's group"),
-    ('mcp', 'read_thread', r'turns\[\d+\]\.answer\.groups\[\d+\]\[\d+\]', "a group of a turn's answer, as an Ask answer's group"),
     ('record', 'assistant_turn', r'card\..*',
      "a kept builder-mode turn's card is the AI panel's card as the page showed it, labelled as the assistant's, and shown again so"),
     ('http', r'GET /api/workspace/notices', r'notices\[\d+\]\.text',
@@ -120,18 +126,9 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "an AI-generated property's values and its sample review's answers (beside the answer a person expected), on its card, which carries ai_generated and the badge"),
     ('http', r'POST /api/workspace/types/derived/ai(/(update|review|label))?', r'trial\.examples\[\d+\]\.value|rows\[\d+\]\.(values\[\d+\]|expected)|labels\[\d+\]\.expected',
      "the same values and review answers (beside the answer a person expected), returned to the person who saves, labels or reviews the AI-generated property"),
-    ('http', _ASK, r'answer\.groups\[\d+\]\[\d+\]',
-     "a group of an answer by an AI-generated category or number: held to its list or range by code, and the answer names it in ai_generated (a short text is never grouped on)"),
-    ('record', 'qa_question', r'(answer\.)?answer\.groups\[\d+\]\[\d+\]', "the same group, as the answer is kept"),
-    ('http', r'POST /api/workspace/(explore/chart|dashboards/(data|preview))', r'(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label)',
-     "a group of a chart by an AI-generated category or number: held to its list or range, and the chart names it in ai_generated (a short text is never grouped on)"),
-    ('http', r'GET /api/workspace/types/[^/]+/objects', r'rows\[\d+\]\[\d+\]',
-     "a cell of a type's objects: an AI-generated property's column is marked ai_generated in columns, and the page badges it"),
-    ('http', r'POST /api/workspace/explore/table', r'rows\[\d+\]\[\d+\]',
-     "a cell of the explorer's table: an AI-generated property's field is marked ai_generated in columns and fields, and the page badges it"),
-    ('http', r'GET /api/workspace/pages/\d+|POST /api/workspace/pages(/update)?', r'components\[\d+\]\.(result|last\.result)\.(rows\[\d+\]\[\d+\]|(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label))',
-     "a low-code page's object view or board card (app_pages): a cell of an AI-generated property, whose column is marked ai_generated in the part's columns and badged "
-     "on the page, and a group of a chart by an AI-generated category or number, as on a board"),
+    # Not let through by route any more (D-1 sweep, 2026-12-08): a cell of a type's objects, of the explorer's table or object, of a list a query found and of a
+    # low-code page's object view (its column says model_written: _marked clears that column only); a group of a chart, a board card, a page's card, an Ask or
+    # Query answer, a thread's turn (its result says groups_model_written when it groups by a column the model wrote or an AI-generated property: LABELS).
     ('http', r'POST /api/workspace/case-sets/draft|GET /api/workspace/case-sets',
      r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
      "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
@@ -180,6 +177,16 @@ CHARS, WORDS = 12, 6
 
 def _flat(text: str) -> str:
     return ' '.join(text.split())
+
+
+_PUNCTUATION = {c: None for c in range(0x10000) if unicodedata.category(chr(c)).startswith('P')}   # every punctuation mark of the basic plane, any script
+
+
+def normal(text: str) -> str:
+    """Text as the check and the re-upload match compare it: NFKC (full-width letters and digits are the plain ones), casefolded, punctuation taken out and
+    runs of spaces read as one. Commas put between the model's words, capitals or a full-width copy do not hide a sentence. Sentences and prose are still
+    told on the text as written (sentences, _prose); only the comparison is of normal text."""
+    return ' '.join(unicodedata.normalize('NFKC', text).casefold().translate(_PUNCTUATION).split())
 
 
 def _prose(piece: str) -> bool:
@@ -237,36 +244,66 @@ def sentences(text: str) -> list[str]:
     return [p for p in (_flat(x) for x in _SPLIT.split(text)) if _prose(p)]
 
 
+def noted_runs(text: str) -> tuple[list[str], list[str]]:
+    """(the runs of `text` the check notes, the sentences too short for a run), both in normal text: a sentence's 6-word runs, or a CJK sentence's 12-character runs with at least 8 CJK
+    characters (a CJK run is CJK prose, not code around it). The check notes a model's reply by these (note), and the carry of a model-written mark to a person's
+    re-upload matches by them (workspace_store.carry_model_marks), so the two cannot drift apart."""
+    runs, short = [], []
+    for piece in sentences(text):
+        flat = normal(piece)
+        cjk = _cjk(flat)
+        mine = [run for run in _windows(flat, cjk) if not cjk or len(_CJK.findall(run)) >= 8]
+        runs.extend(mine) if mine else short.append(flat)
+    return runs, short
+
+
+def text_runs(text: str) -> set[str]:
+    """Every window of `text` a noted run could equal: what the check looks for at an exit (_found), and what a re-uploaded cell is matched by."""
+    flat = normal(text)
+    return {*_windows(flat, True), *_windows(flat, False)}
+
+
 def note(reply, *sent) -> None:
     """At the door: remember the sentences of a parsed reply, less what the model was sent (a run it was given is not the model's)."""
-    given = _flat('\n'.join(_strings(list(sent))))
-    whole, runs = {}, {}
+    given = normal('\n'.join(_strings(list(sent))))
+    whole, found = {}, {}
     for key, text in _keyed(reply):
         for piece in sentences(text):
-            cjk = _cjk(piece)
-            mine = [run for run in _windows(piece, cjk) if not cjk or len(_CJK.findall(run)) >= 8]   # a CJK run is CJK prose, not code around it
-            if not mine:   # shorter than a run: found only whole, and only from a field that holds prose (a short name is the feature's to check)
-                if key in PROSE_KEYS and piece not in given:
-                    whole[piece] = piece
+            mine, short = noted_runs(piece)
+            if short:   # shorter than a run: found only whole, and only from a field that holds prose (a short name is the feature's to check)
+                if key in PROSE_KEYS and short[0] not in given:
+                    whole[short[0]] = piece   # normal text -> the sentence as the model wrote it
                 continue
-            runs.update((run, piece) for run in mine if run not in given)
+            found.update((run, piece) for run in mine if run not in given)
     with _lock:
         _whole.update(whole)
-        _runs.update(runs)
+        _runs.update(found)
+
+
+def owned(texts) -> None:
+    """At the named action (POST /api/workspace/datasets/own): the cells a person said are their own words are theirs from then on, as if they had typed them."""
+    with _lock:
+        for text in (t for t in texts if isinstance(t, str)):
+            _forget(text)
 
 
 def typed(payload) -> None:
     """At an entry: words a person typed in a free-text field at the top of the request are theirs, even where the model wrote the same."""
-    texts = [_flat(payload[k]) for k in TYPED if isinstance(payload, dict) and isinstance(payload.get(k), str)]
+    texts = [payload[k] for k in TYPED if isinstance(payload, dict) and isinstance(payload.get(k), str)]
     if not texts:
         return
     with _lock:
         for text in texts:
-            for piece in [w for w in _whole if w in text]:
-                del _whole[piece]
-            for cjk in (True, False):
-                for run in _windows(text, cjk):
-                    _runs.pop(run, None)
+            _forget(text)
+
+
+def _forget(text: str) -> None:
+    """Under the lock: the noted sentences and runs `text` holds are a person's from now on."""
+    flat = normal(text)
+    for piece in [w for w in _whole if w in flat]:
+        del _whole[piece]
+    for run in text_runs(flat):
+        _runs.pop(run, None)
 
 
 def reset(to=None) -> None:
@@ -285,16 +322,25 @@ def noted() -> tuple:
 
 def _found(text: str, whole: dict, runs: dict) -> str | None:
     """The noted sentence `text` holds, whole or by a run of it; None if none."""
-    flat = _flat(text)
-    for piece in whole:
+    flat = normal(text)
+    for piece, said in whole.items():
         if piece in flat:
-            return piece
+            return said
     if runs:
-        for cjk in (True, False):
-            for run in _windows(flat, cjk):
-                if run in runs:
-                    return runs[run]
+        for run in text_runs(flat):
+            if run in runs:
+                return runs[run]
     return None
+
+
+def _marked(table: dict) -> list[int]:
+    """A table ({columns, rows: [[cell, ...], ...]}, or one object's {columns, row: [cell, ...]}) labels its cells by column: the positions of the columns that say model_written (a column dict with
+    model_written true, or a column the table's own model_written list names). Nothing for any other dict."""
+    columns, named = table.get('columns'), table.get('model_written')
+    if not isinstance(columns, list) or not (isinstance(table.get('rows'), list) or isinstance(table.get('row'), list)):
+        return []
+    named = named if isinstance(named, list) else ()
+    return [j for j, c in enumerate(columns) if (isinstance(c, dict) and (c.get('model_written') is True or c.get('name') in named)) or (isinstance(c, str) and c in named)]
 
 
 def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
@@ -308,6 +354,9 @@ def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
     elif isinstance(value, dict):
         here = f'{path}.' if path else ''
         mine = labels + tuple((here, LABELS[k]) for k in LABELS if value.get(k) is True)
+        cells = _marked(value)
+        if cells:
+            mine += ((here, rf'rows\[\d+\]\[({"|".join(map(str, cells))})\]|row\[({"|".join(map(str, cells))})\]'),)   # a table's rows, or one object's row
         for k, v in value.items():
             yield from _hits(v, whole, runs, f'{here}{k}', mine)
     elif isinstance(value, (list, tuple)):
@@ -316,9 +365,8 @@ def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
 
 
 DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # a download of a dataset version the case drafter wrote carries its origin here (workspace_datasets.download_headers)
+MODEL_WRITTEN_HEADER = 'X-OntoPoc-Model-Written-Columns'   # a download names the columns that hold what a model wrote here, URL-quoted JSON (download_headers)
 _TAG = re.compile(r'<[^>]*>')
-
-
 _XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 _CELL_PARTS = re.compile(r'xl/(sharedStrings\.xml|worksheets/sheet\d+\.xml)')   # an .xlsx's cells: read cell by cell where cells are told apart
 
@@ -326,8 +374,21 @@ _CELL_PARTS = re.compile(r'xl/(sharedStrings\.xml|worksheets/sheet\d+\.xml)')   
 def file_payload(content_type: str, body: bytes, headers: dict | None = None):
     """A downloaded file as the check reads it: a zip (an .xlsx is one) member by member, each member's name as its key and an XML tag read as a line break (a
     cell's text is not run into the tag before it); a CSV cell by cell ([row][column]); anything else as its text. A file whose headers carry DRAFTED_HEADER
-    is read as {drafted_by_model: true, file: ...}: the file says it is the model's, and only its contents are cleared by that (LABELS). A drafted set in a
-    lab's template is read cell by cell instead (_template_cells): only the cells its provenance sheet says the drafter wrote are cleared."""
+    is read as {drafted_by_model: true, file: ...}: the file says it is the model's, and only its contents are cleared by that (LABELS). A CSV or a workbook whose
+    headers carry MODEL_WRITTEN_HEADER is read as a table {columns: its first row, rows, model_written: the columns named}: only those columns' cells are cleared.
+    A drafted set in a lab's template is read cell by cell (_template_cells): only the cells its provenance sheet says the drafter wrote, in a column its
+    MODEL_WRITTEN_HEADER names, are cleared."""
+    headers = headers or {}
+    named = headers.get(MODEL_WRITTEN_HEADER)
+    if named and not headers.get(DRAFTED_HEADER) and (content_type.startswith('text/csv') or content_type == _XLSX):
+        from urllib.parse import unquote
+        if content_type == _XLSX:
+            from openpyxl import load_workbook
+            sheet = load_workbook(io.BytesIO(body), read_only=True).worksheets[0]
+            table = [['' if v is None else str(v) for v in row] for row in sheet.iter_rows(values_only=True)]
+        else:
+            table = [list(row) for row in csv.reader(io.StringIO(body.decode('utf-8-sig', 'replace')))]
+        return {'columns': table[0] if table else [], 'rows': table[1:], 'model_written': json.loads(unquote(named))}
     if content_type.startswith('application/zip') or content_type == _XLSX:
         with zipfile.ZipFile(io.BytesIO(body)) as z:
             read = {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()}
@@ -336,22 +397,24 @@ def file_payload(content_type: str, body: bytes, headers: dict | None = None):
         read = [list(row) for row in csv.reader(io.StringIO(body.decode('utf-8-sig', 'replace')))]
     else:
         read = body
-    if not (headers or {}).get(DRAFTED_HEADER):
+    if not headers.get(DRAFTED_HEADER):
         return read
-    return (content_type == _XLSX and _template_cells(body, read)) or {'drafted_by_model': True, 'file': read}
+    return (content_type == _XLSX and _template_cells(body, read, named)) or {'drafted_by_model': True, 'file': read}
 
 
-def _template_cells(body: bytes, read: dict) -> dict | None:
+def _template_cells(body: bytes, read: dict, named: str | None) -> dict | None:
     """A drafted set exported into a lab's template (case_template: the workbook has its provenance sheet), cell by cell as 'sheet!A1': under drafter_cells
-    the cells its provenance sheet says the drafter wrote (case_template.drafter_cells), cleared by the drafted label; under cells every other one (the lab's
-    own, its headers, code's, the note and provenance sheets: ALLOWED names only those two); under parts every other part of the file, as file_payload reads
-    it. None for any other workbook."""
+    the cells its provenance sheet says the drafter wrote in a column `named` (MODEL_WRITTEN_HEADER) lists (case_template.drafter_cells), cleared by the
+    drafted label; under cells every other one (the lab's own, its headers, code's, the note and provenance sheets: ALLOWED names only those two); under parts
+    every other part of the file, as file_payload reads it. None for any other workbook."""
     import openpyxl
+    from urllib.parse import unquote
     from ontology_poc_generator import case_template   # tests only: the export's own sheet and labels
     book = openpyxl.load_workbook(io.BytesIO(body))
     if case_template.PROVENANCE_SHEET not in book.sheetnames:
         return None
-    drafter = case_template.drafter_cells(book)
+    columns = json.loads(unquote(named)) if named else []
+    drafter = case_template.drafter_cells(book, columns if isinstance(columns, list) else [])
     out = {'drafted_by_model': True, 'drafter_cells': {}, 'cells': {}, 'parts': {n: t for n, t in read.items() if not _CELL_PARTS.fullmatch(n)}}
     for ws in book.worksheets:
         for line in ws.iter_rows():

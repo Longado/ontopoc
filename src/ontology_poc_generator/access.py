@@ -92,6 +92,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/query(/text)?', 'viewer'),   # OntoPoc Query: run a text, or read a structured query back as text, within what the person may see (no model)
     # change data, start model work, write definitions
     ('POST', _UPLOAD_AND_DELETE, 'builder'),
+    ('POST', r'/api/workspace/datasets/own', 'builder'),   # the uploader of a version asks to own the model-written words of columns they changed (workspace_datasets.own_words)
+    ('POST', r'/api/workspace/datasets/own/confirm', 'builder'),   # another builder or an admin confirms it, never the one who asked (confirm_own)
     ('POST', r'/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?', 'builder'),
     ('POST', r'/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?', 'builder'),   # an AI-generated derived property: defined, its sample labelled and reviewed, its values computed by a person signed in (SIGNED_IN_POSTS); confirmed through derived/confirm (ai_properties)
     ('POST', r'/api/workspace/types/dbt-import', 'builder'),   # a dbt manifest read into proposals: previewed on a copy, applied through the type and relation forms' own functions (dbt_import)
@@ -184,6 +186,8 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/profiles/confirm',        # an agent profile, confirmed by a person (agent_profiles)
     '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
     '/api/workspace/case-templates/confirm',  # a lab template's column mapping, a convention, confirmed by a person (case_template)
+    '/api/workspace/datasets/own',            # asking to own model-written words of columns one changed (own_words, D-1)
+    '/api/workspace/datasets/own/confirm',    # ...and another person confirming it: the mark comes off in both their names (confirm_own)
 )
 
 # Write-back (writeback.py) is a person's at the page too, whatever the token's scope: setting it up, showing and test-sending it, and resending send a team's rows

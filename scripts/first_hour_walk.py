@@ -16,7 +16,8 @@ No window opens. When a control the walk looks for is not found, the walk says s
 The path, in five phases: 1 the first admin and sign-in; 2 the requirements document and a CSV of terms; 3 terms and rules the product proposes, confirmed
 (the rule drafter's vocabulary picked from the list the product offers); 4 one question: asked right after the upload, again once the document is confirmed
 and before any object type (the first cited answer can come here), and again once the rules are confirmed; 5 drafted cases and their export (the plain CSV:
-no case template is on main yet), with whether the download says the cases are the model's (file name and X-OntoPoc-Drafted-By-Model)."""
+no case template is on main yet), with whether the download says the cases are the model's (file name and X-OntoPoc-Drafted-By-Model). The cases are
+drafted from the confirmed clauses alone: no executed records are uploaded (they were a wall until 2026-12-08)."""
 from __future__ import annotations
 
 import argparse
@@ -46,7 +47,7 @@ from ontology_poc_generator.recognition import ModelCompletion   # noqa: E402
 from ontology_poc_generator.workspace_store import open_workspace   # noqa: E402
 
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'first_hour'
-SPEC, TERMS, RUNS, REPLIES = 'vent-spec.md', 'vent-terms.csv', 'vent-runs.csv', 'vent-replies.json'
+SPEC, TERMS, REPLIES = 'vent-spec.md', 'vent-terms.csv', 'vent-replies.json'   # vent-runs.csv (executed records) is no longer uploaded
 PAGE_DIR = ROOT / 'landing-page' / 'dist' / 'client'
 BRIDGE = ROOT / 'scripts' / 'first_hour_walk_browser.mjs'
 I18N = ROOT / 'landing-page' / 'src' / 'app' / 'i18n'
@@ -506,26 +507,15 @@ class Walk:
         with self.at(4, 'ask_again', 'Ask the question again'):
             self.ask()
 
-        # 5. cases and their export
-        with self.at(5, 'draft_cases_first', 'Draft cases with AI from the document (no executed records yet)'):
-            if not self.ui(('goto', {'path': '/?lang=en#/cases'}), ('select', {'label': ui_text('cases.run.document'), 'option': self.doc['id']})):
-                self.me.post('/api/workspace/case-sets/draft', {'document': self.doc['id'], 'records': ''})
-            elif self.browser.do('count', role='button', name=ui_text('cases.draft.button'), exact=True, disabled=True)['count']:
-                plan = ui_text('cases.draft.plan')   # the button stays off until records are picked: the only word for it is this line
-                found = locate(plan)
-                self.step['walls'].append({'step': self.step['name'], 'kind': 'setup', 'shown': 'screen', 'status': None, 'route': None,
-                                           'en': plan, 'zh': found['zh'], 'where': found['where'], 'explained': True})
-        with self.at(5, 'upload_records', f'Upload executed records ({RUNS})'):
-            self.upload_dataset(RUNS)
-        with self.at(5, 'draft_cases', 'Draft cases with AI from the document and the records'):
+        # 5. cases and their export: drafted from the confirmed clauses alone, no executed records (the wall the walk of 2026-12-08 found, fixed)
+        with self.at(5, 'draft_cases', 'Draft cases with AI from the document\'s confirmed clauses (no executed records)'):
             self.ui(('goto', {'path': '/?lang=en#/cases'}), ('select', {'label': ui_text('cases.run.document'), 'option': self.doc['id']}),
-                    ('select', {'label': ui_text('cases.run.records'), 'option': RUNS.rsplit('.', 1)[0]}),
                     ('click', {'role': 'button', 'name': ui_text('cases.draft.button'), 'exact': True}),
                     ('wait', {'text': ui_text('cases.set.title').split('{')[0].strip() or 'AI-001', 'timeout': 30000}))
             if not self.until(self.case_set, 30):
-                self.me.post('/api/workspace/case-sets/draft', {'document': self.doc['id'], 'records': RUNS.rsplit('.', 1)[0]})
+                self.me.post('/api/workspace/case-sets/draft', {'document': self.doc['id']})
             made = self.case_set()
-            self.step['result'] = {'dataset': made and made['dataset'], 'cases': made and len(made['cases'])}
+            self.step['result'] = {'dataset': made and made['dataset'], 'cases': made and len(made['cases']), 'records': made and made['records']}
         with self.at(5, 'export_cases', 'Export the drafted cases (plain CSV)'):
             made = self.case_set()
             if made:

@@ -8,6 +8,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
 from collections import Counter
 from contextlib import contextmanager
@@ -878,9 +879,261 @@ def fan_refusal(column: str, pipeline: str | None, fn: str) -> str:
 DRAFTED_BY_MODEL = 'case_drafter:'   # the origin of a dataset version the case drafter wrote: case_drafter:<prompt version>:<model>
 
 
+# The columns of a case set the case drafter wrote that the model wrote: its purpose, the clauses it chose to cite, and its steps and expected values (in the
+# case grammar, but the model's choice; the defaults count shows it chose values). The id and the specification's version are code's and are not marked.
+# Which of them a re-upload can match by similarity is another question (_Marked: prose only); the others keep their mark by header or place.
+DRAFTED_MODEL_COLUMNS = ('purpose', 'requirements', 'steps', 'expected')
+
+
 def drafted_by_model(origin) -> bool:
     """Whether a dataset version's origin says the case drafter wrote it: its rows are the model's words, labelled so wherever they go out (model_text)."""
     return isinstance(origin, str) and origin.startswith(DRAFTED_BY_MODEL)
+
+
+MODEL_TEXT_KEPT = 'model_text_kept'     # the log line of a person's upload over model-written columns: the mark stays, with who edited it
+MODEL_TEXT_OWN_ASKED = 'model_text_own_requested'   # the uploader asks to own the words of named columns (own_words)
+MODEL_TEXT_OWNED = 'model_text_owned'   # another person confirmed it: the mark comes off those columns (confirm_own)
+MATCH_SHARE = 0.5   # a column of a new upload keeps the mark when at least this share of its filled cells match a marked column it was uploaded over (_Marked)
+PIECE_WORDS, PIECE_CHARS = 3, 6   # a piece shorter than a D-1 run that still matches: 3 words, or 6 characters of a text with CJK (a split column's half)
+
+
+def model_written_columns(conn, dataset_id: int) -> list[str]:
+    """The columns of this dataset version that hold what a model wrote, in the version's order (check D-1: wherever their cells go out, they are labelled).
+    The mark is set by the producer and travels with the data: the columns of a version the case drafter wrote whose values the model wrote
+    (DRAFTED_MODEL_COLUMNS), a column a pipeline wrote from a model's answer or from a marked input (column_mark 'ai'), a column a person's upload kept from a
+    marked version (carry_model_marks). Empty for anything else."""
+    found = conn.execute('SELECT origin FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    if found is None:
+        return []
+    drafted = drafted_by_model(found[0])
+    marked = {n for (n,) in conn.execute("SELECT column_name FROM column_mark WHERE dataset_id = ? AND mark = 'ai'", (dataset_id,))}
+    return [n for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset_id,)) if n in marked or (drafted and n in DRAFTED_MODEL_COLUMNS)]
+
+
+def _carried(conn, dataset_id: int) -> dict:
+    found = conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    return (json.loads(found[0]) if found and found[0] else {}).get('model_written') or {}
+
+
+def model_edited_by(conn, dataset_id: int) -> list[str]:
+    """Who edited model-written columns into this version and the ones it was uploaded over, first to last (carry_model_marks); empty when nobody did."""
+    return list(_carried(conn, dataset_id).get('edited_by') or [])
+
+
+def model_changed(conn, dataset_id: int) -> dict[str, int]:
+    """{column: cells the uploader changed} for each column of this version that still carries the mark it kept from the version it was uploaded over: its filled
+    cells that are not a cell of that column (carry_model_marks). Only such a column, with at least one changed cell, may be owned (own_words)."""
+    marked = set(model_written_columns(conn, dataset_id))
+    return {c: v['changed'] for c, v in (_carried(conn, dataset_id).get('columns') or {}).items() if c in marked}
+
+
+def _column_cells(conn, dataset: dict, column: str) -> list[str]:
+    """Every cell of a column in row order, trimmed ('' for an empty one)."""
+    table = conn.execute('SELECT table_name FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0]
+    return [str(v).strip() if v is not None else '' for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)} ORDER BY {table_row(conn, _quote(table))}')]   # rowid, or its other name (sql_names)
+
+
+def _cells(conn, dataset: dict, column: str) -> list[str]:
+    """The filled cells of a column, as stored."""
+    return [c for c in _column_cells(conn, dataset, column) if c]
+
+
+CLAUSE_NUMBER = r'(?:[A-Z]{1,3}\d+(?:\.\d+)*|\d+(?:\.\d+)+)[a-z]?'   # a clause's own number in a specification: R4.1, 4.1.2 (rule_items reads labels by it)
+_CLAUSES = re.compile(rf'{CLAUSE_NUMBER}(?:\s*[;,]\s*{CLAUSE_NUMBER})*', re.ASCII)   # a cell that cites clauses: R1.1; R1.2
+_NUMBER = re.compile(r'[+-]?(\d+([.,]\d+)*|\d*\.\d+)(e[+-]?\d+)?%?')
+
+
+def _telling(cell: str) -> bool:
+    """Whether a cell equal to a marked column's cell says it came from there: not a number and not one word (in normal form), for anyone may type those;
+    but a cell citing clauses by their numbers (R1.1) does, since which clauses to cite was the model's choice."""
+    if _NUMBER.fullmatch(cell.strip().casefold()):   # 1, 2.5, 4.1.2: a number first, even where a clause could be numbered so
+        return False
+    if _CLAUSES.fullmatch(cell.strip()):
+        return True
+    flat = normal(cell)
+    return bool(flat) and not _NUMBER.fullmatch(flat) and ' ' in flat
+
+
+def _unchanged_share(conn, dataset: dict, name: str, cells: list[str], old: dict, column: str) -> bool:
+    """Whether at least MATCH_SHARE of a column's telling cells (_telling: not numbers, not one word) equal, in normal form, the cells of a marked column of
+    the version it was uploaded over: row by row by the upload's key when both versions have it, else as a multiset (each old cell used once). A column with
+    no telling cell is never matched this way."""
+    key = (json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0] or '{}').get('key_columns') or [])
+    names = lambda d: {n for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (d['id'],))}
+    filled = [c for c in cells if _telling(c)]   # numbers and one-word cells say nothing of where they came from
+    if not filled:
+        return False   # nothing left: the column keeps a mark only by header or place
+    if key and set(key) <= names(dataset) and set(key) <= names(old):
+        keyed = lambda d, c: zip(zip(*(_column_cells(conn, d, k) for k in key)), _column_cells(conn, d, c))
+        before = {k: normal(v) for k, v in keyed(old, column)}
+        same = sum(1 for k, v in keyed(dataset, name) if _telling(v) and before.get(k) == normal(v))
+    else:
+        left = Counter(normal(c) for c in _cells(conn, old, column))
+        same = 0
+        for c in filled:
+            if left[normal(c)] > 0:
+                left[normal(c)] -= 1
+                same += 1
+    return bool(filled) and same >= MATCH_SHARE * len(filled)
+
+
+def _in_place(new: list[str], old: list[str]) -> bool:
+    """Whether at least MATCH_SHARE of a column's filled cells equal, unchanged, the cells of the column that stood in its place, row by row."""
+    filled = [i for i, c in enumerate(new) if c]
+    return bool(filled) and sum(i < len(old) and new[i] == old[i] for i in filled) >= MATCH_SHARE * len(filled)
+
+
+def _cjk_text(text: str) -> bool:
+    return len(re.findall(r'[㐀-鿿]', text)) >= PIECE_CHARS
+
+
+def _pieces(text: str, size: int | None = None) -> set[str]:
+    """The pieces of a cell a split may leave: its runs of PIECE_WORDS words, or of PIECE_CHARS characters when it has CJK (or of `size` words or characters)."""
+    if _cjk_text(text):
+        n = size or PIECE_CHARS
+        return {text[i:i + n] for i in range(len(text) - n + 1)}
+    words, n = text.split(' '), size or PIECE_WORDS
+    return {' '.join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+class _Marked:
+    """A marked column of the version a person uploaded over, as a cell of the new version is matched against it. Only its cells that D-1 counts as prose
+    (model_text.sentences) can be matched: a number, a date, an id, a short value or a code is never the model's words by being equal to one. All text is
+    compared in D-1's normal form (model_text.normal: NFKC, casefolded, no punctuation, one space). A cell matches when it
+    - is one of those cells, or
+    - shares a run with one of them: D-1's own runs, 6 words or 12 CJK characters (model_text.noted_runs, text_runs), so a cell with words added or a column
+      merged from it still matches, and the carry and the check cannot drift apart, or
+    - is a piece of one of them, or holds one, of at least PIECE_WORDS words or PIECE_CHARS CJK characters: a split column's halves are shorter than a run."""
+    def __init__(self, cells: list[str]):
+        self.every = {normal(c) for c in cells}   # what an unchanged cell equals
+        prose = [c for c in cells if sentences(c)]
+        self.cells = {normal(c) for c in prose}
+        self.runs = {r for c in prose for r in noted_runs(c)[0]}
+        self.pieces = {p for c in self.cells for p in _pieces(c)}
+        # cells long enough to count when another cell holds them whole, and too short for a run (one held with its runs shares them)
+        self.short = {c for c in self.cells if _pieces(c) and not noted_runs(c)[0]}
+        self.longest = max((_size(c) for c in self.short), default=0)
+
+    def matches(self, cell: str, windows: set[str]) -> bool:
+        """Whether a cell, in normal form with its windows (text_runs), matches this column."""
+        if not self.cells:
+            return False
+        if cell in self.cells or windows & self.runs:
+            return True
+        mine = _pieces(cell)
+        if mine and mine <= self.pieces:   # every piece of it is a piece of the column's cells: a half of a split cell
+            return True
+        least = PIECE_CHARS if _cjk_text(cell) else PIECE_WORDS
+        return any(p in self.short for n in range(least, min(_size(cell), self.longest) + 1) for p in _pieces(cell, n))   # holds a short cell whole: a merge
+
+
+def _size(text: str) -> int:
+    return len(text) if _cjk_text(text) else len(text.split(' '))
+
+
+def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list[str]:
+    """A person's upload over a version with model-written columns (the current one, or the older one whose content it repeats): the mark goes by content, not by
+    header. A column of the new version keeps it when at least MATCH_SHARE of its filled cells match the prose of one marked column of that version (_Marked:
+    the same cell, a D-1 run of one, or a piece of one, in D-1's normal form), whatever its name or place now: a renamed, moved, edited, merged or split column stays marked, a column
+    the person wrote anew does not, and a column left out goes. A marked column with no prose (steps, expected values, clause ids) cannot be matched by
+    similarity: it keeps its mark when a column has its header (any case), stands in its place with at least MATCH_SHARE of its cells unchanged, or, under
+    any header and in any place, has at least MATCH_SHARE of its telling cells unchanged (by key, or as a multiset; _telling leaves out numbers and one-word
+    cells, but not clause numbers). The version says who edited it and, for each column, which column it came from and how many of
+    its cells are not that column's own (changes.model_written); the log keeps a line. Only a person who asks, and another who confirms, take the mark off
+    (own_words). Run inside the upload's transaction. Returns the columns marked."""
+    sources = {(b['version'], c): _Marked(_cells(conn, b, c)) for b in before if b for c in model_written_columns(conn, b['id'])}
+    if not sources:
+        return []
+    places = {(b['version'], c): p for b in before if b for c, p in conn.execute('SELECT name, position FROM "column" WHERE dataset_id = ?', (b['id'],))}
+    plain = {key for key, m in sources.items() if not m.cells}   # marked columns with no prose (steps, values, clause ids): no similarity can carry them
+    kept = {}
+    for name, position in conn.execute('SELECT name, position FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)).fetchall():
+        cells = _cells(conn, dataset, name)
+        if not cells:
+            continue
+        # a marked column without prose keeps its mark by its header (any case), in its place with at least half its cells unchanged, or anywhere under any
+        # header with at least half its telling cells unchanged (by key, or as a multiset); a person's own numbers or words never take it
+        of = lambda key: next(b for b in before if b and b['version'] == key[0])
+        same = next((key for key in sorted(plain) if key[1].casefold() == name.casefold()), None) or \
+            next((key for key in sorted(plain) if places[key] == position and _in_place(_column_cells(conn, dataset, name), _column_cells(conn, of(key), key[1]))), None) or \
+            next((key for key in sorted(plain) if _unchanged_share(conn, dataset, name, cells, of(key), key[1])), None)
+        if same:
+            kept[name] = {'version': same[0], 'column': same[1], 'changed': sum(normal(c) not in sources[same].every for c in cells)}
+            continue
+        flat = [normal(c) for c in cells]
+        windows = [text_runs(c) for c in flat]
+        (version, column), seen = max(((key, sum(m.matches(c, w) for c, w in zip(flat, windows))) for key, m in sources.items() if key not in plain),
+                                      key=lambda kv: kv[1], default=((None, None), 0))
+        if seen and seen >= MATCH_SHARE * len(cells):
+            kept[name] = {'version': version, 'column': column, 'changed': sum(c not in sources[(version, column)].every for c in flat)}
+    if not kept:
+        return []
+    conn.executemany("INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, 'ai')", [(dataset['id'], c) for c in kept])
+    edited = [*dict.fromkeys(n for b in before if b for n in model_edited_by(conn, b['id']))]
+    edited = [*[n for n in edited if n != who], who]
+    from_version = next(iter(kept.values()))['version']
+    changes = json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0] or '{}')
+    conn.execute('UPDATE dataset SET changes_json = ? WHERE id = ?',
+                 (json.dumps({**changes, 'model_written': {'from_version': from_version, 'edited_by': edited, 'columns': kept}}, ensure_ascii=False), dataset['id']))
+    _log(conn, who, f'dataset:{dataset["name"]}', MODEL_TEXT_KEPT, after={'version': dataset['version'], 'from_version': from_version, 'columns': list(kept),
+                                                                          'came_from': {c: v['column'] for c, v in kept.items() if v['column'] != c}})
+    return list(kept)
+
+
+class ModelContent:
+    """What a model wrote under a dataset's name: the model-written columns of every version a model produced (the case drafter's, a pipeline's), read from the
+    stored versions themselves, not from names, places or what an upload carried. A cell holds model content when it equals one of those cells (in D-1's normal
+    form) or matches one by the carry's prose rules (_Marked: a D-1 run, a piece of 3 words or 6 CJK characters)."""
+    def __init__(self, conn, name: str):
+        cells = []
+        for (dataset_id, table) in conn.execute("SELECT id, table_name FROM dataset WHERE name = ? AND (substr(origin, 1, ?) = ? OR origin LIKE 'pipeline:%')",
+                                                (name, len(DRAFTED_BY_MODEL), DRAFTED_BY_MODEL)).fetchall():
+            cells += [c for column in model_written_columns(conn, dataset_id) for c in _cells(conn, {'id': dataset_id}, column)]
+        self.every = {normal(c) for c in cells}
+        self.prose = _Marked(cells)
+
+    def holds(self, cell: str) -> bool:
+        flat = normal(cell)
+        return flat in self.every or self.prose.matches(flat, text_runs(flat))
+
+    def differing(self, cells: list[str]) -> int:
+        """How many of these filled cells hold no model content."""
+        return sum(not self.holds(c) for c in cells if c)
+
+
+def model_ownable(conn, dataset: dict, content: ModelContent | None = None) -> dict[str, int]:
+    """{column: cells that differ from model content} for each marked column of this version whose content is not what a model wrote: at least MATCH_SHARE of
+    its filled cells hold no model content (ModelContent). Only those may be owned (own_words), whatever the column's name or history, checked again on every
+    request and confirmation. A column whose content is the model's (a person's own column of R1.1 included) stays marked: the person edits it, or it stays."""
+    content = content or ModelContent(conn, dataset['name'])
+    out = {}
+    for column in model_written_columns(conn, dataset['id']):
+        cells = _cells(conn, dataset, column)
+        differ = content.differing(cells)
+        if cells and differ >= MATCH_SHARE * len(cells):
+            out[column] = differ
+    return out
+
+
+def own_request(conn, dataset_id: int) -> dict | None:
+    """The request to own named columns of this version that waits for a second person: {columns, changed, who, who_user_id, at}; None when there is none.
+    It is kept on the version (changes.model_written.own_request) and each step in the log, so the file has no table of its own for it."""
+    asked = _carried(conn, dataset_id).get('own_request')
+    return dict(asked) if asked else None
+
+
+def set_own_request(conn, dataset_id: int, asked: dict | None) -> None:
+    """Keep (or, with None, close) the waiting request on the version. Run inside the caller's transaction."""
+    changes = json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset_id,)).fetchone()[0] or '{}')
+    model = {k: v for k, v in (changes.get('model_written') or {}).items() if k != 'own_request'}
+    conn.execute('UPDATE dataset SET changes_json = ? WHERE id = ?',
+                 (json.dumps({**changes, 'model_written': {**model, **({'own_request': asked} if asked else {})}}, ensure_ascii=False), dataset_id))
+
+
+def version_model_written(conn, name: str, version) -> bool:
+    """Whether this version of the dataset has a column that holds what a model wrote (model_written_columns)."""
+    found = conn.execute('SELECT id FROM dataset WHERE name = ? AND version = ?', (name, version)).fetchone()
+    return bool(found and model_written_columns(conn, found[0]))
 
 
 def dataset_origin(conn, name: str, version: int):

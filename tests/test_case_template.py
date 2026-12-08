@@ -473,10 +473,14 @@ class ExportTests(TemplateCase):
         self.assertEqual(headers['X-OntoPoc-Drafted-By-Model'], made['origin'])
         self.assertTrue(made['origin'].startswith('case_drafter:'), made['origin'])
         named = unquote(headers['Content-Disposition'])
-        self.assertIn('-AI-drafted.xlsx', named)
+        self.assertIn('-AI-drafted.xlsx', named)   # #196 keeps -AI-drafted for what the case drafter wrote; -AI-written is for other marked versions
+        self.assertNotIn('AI-written', named)
+        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])),
+                         ['Title', 'Requirement', 'Preconditions', 'Test steps', 'Expected result'])   # #196: the model's columns, by the template's headers
         request = Request(self.bob.base + f'/api/workspace/datasets/{url_quote(made["dataset"], safe="")}?format=xlsx', headers={'Cookie': f'{self.bob.cookie_name}={self.bob.cookie}', **EN})
         with urlopen(request, timeout=30) as response:   # the dataset's own download of the same set: the same header, the same mark in its name
             self.assertEqual(response.headers['X-OntoPoc-Drafted-By-Model'], headers['X-OntoPoc-Drafted-By-Model'])
+            self.assertTrue(response.headers['X-OntoPoc-Model-Written-Columns'])   # the dataset's download names its marked columns the same way
             self.assertIn('-AI-drafted.xlsx', unquote(response.headers['Content-Disposition']))
         note = {r[0]: r[1] for r in rows_of(openpyxl.load_workbook(io.BytesIO(data))['OntoPoc note']) if r and r[0]}
         self.assertEqual(note['Drafted'], f'These cases were drafted by AI (model {made["model"]}, prompt {made["prompt_version"]}); none is confirmed. '
@@ -568,6 +572,29 @@ class ExportTests(TemplateCase):
             conn.close()
         self.assertEqual(exported(), (cells, provenance))
 
+    def test_a_set_drafted_without_records_never_says_observed_run_and_says_where_the_check_needs_runs(self):
+        """Merge of #195: a set drafted from the confirmed clauses alone, with no executed records. No cell is "observed run" (the model's "observed" counts as a
+        default, and the check saw no run); an expected value of a case the check calls "needs a look: no run evidence" says so in the provenance sheet, and
+        the note says no records were used and how many cases need a look."""
+        self.begin({'R1.1': [R11_POSITIVE, R11_NEGATIVE]})
+        made = self.draft(['R1.1'], headers=EN, records=None)['set']
+        self.assertIsNone(made['records'])
+        unrun = [c['id'] for c in made['cases'] if c['verdict'] == 'needs_runs']
+        self.assertTrue(unrun, [c['verdict'] for c in made['cases']])
+        self.ready()
+        status, _, data = self.export(made['id'])
+        self.assertEqual(status, 200, data)
+        book = openpyxl.load_workbook(io.BytesIO(data))
+        provenance = rows_of(book['OntoPoc provenance'])[1:]
+        self.assertNotIn('observed run', [r[4] for r in provenance])
+        expected = {r[2]: r for r in provenance if r[0] == 'Test cases' and r[3] == 'Expected result'}
+        for case in made['cases']:
+            said = expected[case['id']][5] or ''
+            self.assertEqual(said.startswith('needs a look: no run evidence'), case['id'] in unrun, (case['id'], said))
+        note = {r[0]: r[1] for r in rows_of(book['OntoPoc note']) if r and r[0]}
+        self.assertTrue(note['Executed records'].startswith('none: drafted from the confirmed clauses alone'), note['Executed records'])
+        self.assertIn(f'{len(unrun)} of {len(made["cases"])} cases: needs a look: no run evidence', note['Executed records'])
+
     def test_a_set_number_too_long_is_not_found_not_a_server_error(self):
         made = self.draft_set()
         self.ready()
@@ -589,8 +616,9 @@ class PickAndReopenTests(TemplateCase):
         self.assertEqual([i for i in ids if i.startswith('R1.')], ['R1.1', 'R1.2', 'R1.3'])   # every label the drafter takes, in the document's order
         self.assertIn('R12.2', ids)
         self.assertTrue(all(c['text'] for c in got['clauses']))
-        cited = list(dict.fromkeys(e['clause'] for e in ITEMS))
-        self.assertEqual(got['default_clauses'], [c for c in ids if c in cited])
+        cited = list(dict.fromkeys(e['clause'] for e in ITEMS if e['clause'] != 'R12.2'))   # R12.2 fits no form: its item stays a question, never confirmed
+        self.assertEqual(got['default_clauses'], [c for c in ids if c in cited])   # those the confirmed rule items cite (#195: drafting rests on them only)
+        self.assertNotIn('R12.2', got['default_clauses'])
         self.assertIn('term', [v['id'] for v in got['vocabularies']])
         self.assertIn(STATES, [{'type': s['type'], 'column': s['column']} for s in got['states']])
         self.assertEqual(got['defaults'], {'vocabulary': 'term', 'states': STATES})
