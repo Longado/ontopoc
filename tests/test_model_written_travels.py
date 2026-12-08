@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 
 import tests  # noqa: F401  the package turns the check on (tests/__init__.py)
 from ontology_poc_generator import mcp_server, model_text
-from tests.test_case_drafter import R11_NEGATIVE, R11_POSITIVE, Case
+from tests.test_case_drafter import R11_NEGATIVE, R11_POSITIVE, START, Case, case, expect
 from tests.test_pipeline_llm import PIPELINES, RowModel, TicketWalkTests
 from tests.test_rule_items import part
 from tests.test_two_person import SigningTestCase
@@ -150,8 +150,8 @@ class LlmTextStepTests(SigningTestCase):
 class DraftedCasesTravelTests(Case):
     """Holes 2 to 4: a drafted case set read by a pipeline and by an object type, and re-uploaded by a person after an edit."""
 
-    def drafted(self) -> str:
-        self.begin({'R1.1': [R11_POSITIVE, R11_NEGATIVE]})
+    def drafted(self, cases=None) -> str:
+        self.begin({'R1.1': cases or [R11_POSITIVE, R11_NEGATIVE]})
         return self.draft(['R1.1'])['set']['dataset']
 
     def get(self, who, path):
@@ -288,9 +288,9 @@ class DraftedCasesTravelTests(Case):
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), ['goal', 'how', 'expected'])
 
-    def reshaped(self, change) -> dict:
+    def reshaped(self, change, cases=None) -> dict:
         """A drafted set downloaded, reshaped by `change` ({header: [cells]} -> {header: [cells]}) and uploaded over itself: the new version's page."""
-        name = self.drafted()
+        name = self.drafted(cases)
 
         def apply(rows):
             head = rows[0]
@@ -358,6 +358,22 @@ class DraftedCasesTravelTests(Case):
         detail = self.reshaped(lambda col: {**{h: v for h, v in col.items() if h != 'steps'}, 'procedure': col['steps']})
         self.assertEqual(marked(detail['columns']), ['purpose', 'requirements', 'expected', 'procedure'])
         self.assertEqual(detail['model_changed']['procedure'], 0)
+
+    # four cases: three take the same steps, and every one cites R1.1 alone
+    REPEATED = [case(f'Start edge in Standby enters Priming on pump {n}', ['R1.1'], 'state_transition', START, [expect('pump_state', 'Priming', 'clause', ['R1.1'])])
+                for n in (1, 2, 3)] + [R11_NEGATIVE]
+
+    def test_repeated_steps_keep_the_mark_renamed_and_moved(self):
+        """Three of four steps the same: the column was excluded as repetitive and lost its mark when renamed and moved. Only number cells and one-word cells
+        are left out of the exact match now; a column keeps the mark when half of the rest are the marked column's cells."""
+        detail = self.reshaped(lambda col: {**{h: v for h, v in col.items() if h != 'steps'}, 'procedure': col['steps']}, self.REPEATED)
+        self.assertEqual(len(detail['preview']['rows']), 4)
+        self.assertIn('procedure', marked(detail['columns']))
+
+    def test_clause_ids_keep_the_mark_renamed_and_moved(self):
+        """Every case cites R1.1 alone: a one-word cell, but a clause number by the workspace's own pattern, so it counts for the exact match."""
+        detail = self.reshaped(lambda col: {**{h: v for h, v in col.items() if h != 'requirements'}, 'cites': col['requirements']}, self.REPEATED)
+        self.assertIn('cites', marked(detail['columns']))
 
     def test_full_width_letters_and_commas_keep_the_mark(self):
         wide = lambda text: ''.join(chr(ord(c) + 0xFEE0) if '!' <= c <= '~' else '\u3000' if c == ' ' else c for c in text)
