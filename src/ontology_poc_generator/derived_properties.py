@@ -64,6 +64,7 @@ from ontology_poc_generator.row_rules import positions, restriction, types_on_da
 from ontology_poc_generator.type_access import reads_hidden
 from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, dataset_records, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import free_name, table_row
 
 KINDS = WordMap({'function': ('函数', 'Function'), 'statistic': ('统计', 'Statistic')})   # the kinds the form of a derived property writes
 KIND_NAMES = WordMap({**{k: dict.__getitem__(KINDS, k) for k in KINDS}, 'ai': ('AI 生成', 'AI-generated')})   # and the third, written through its own door (ai_properties)
@@ -257,33 +258,38 @@ _KEY_TABLES = itertools.count()   # names of the temporary key tables: two _tabl
 @contextmanager
 def _tables(conn, chain: dict, user: dict | None):
     """{English name: (quoted table, the column that names a row)} for every type of the chain: the dataset's own table, or for a type a row rule limits this person on a
-    temporary copy of the rows they may read that keeps each row's number in the original table (_src); and ('hop', i): a temporary table of the i-th hop's far
-    end, (r: its row, k0..: the key_form of the near key that reaches it: its own key columns, or through a link table the link's near columns), that _joins goes
-    through. The copies are dropped when the block ends."""
+    temporary copy of the rows they may read that keeps each row's number in the original table (_src, or _src_1… when the table has a column of that name); and
+    ('hop', i): a temporary table of the i-th hop's far end, (r: its row, k0..: the key_form of the near key that reaches it: its own key columns, or through a link
+    table the link's near columns), that _joins goes through, and ('far row', i): the name that far end's row number is read by (rowid, or _rowid_ or oid when a
+    column has taken it). The copies are dropped when the block ends."""
     made, tables = [], {}
     try:
         for english, t in chain['types'].items():
             limit = restriction(conn, type_id(english), user)
             if limit is None:
-                tables[english] = (_q(t['dataset']['table_name']), 'rowid')
+                tables[english] = (_q(t['dataset']['table_name']), table_row(conn, _q(t['dataset']['table_name'])))   # rowid, or its other name (sql_names)
                 continue
             name = f'dp_{len(made)}'
             keep = sorted(positions(dataset_records(conn, t['dataset']), limit))
             conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
-            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS _src, * FROM {_q(t["dataset"]["table_name"])} WHERE rowid IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY rowid')
+            source = _q(t['dataset']['table_name'])
+            row = free_name('_src', [r[1] for r in conn.execute(f'PRAGMA table_info({source})')])   # never a column of the table: that one would be read as the row
+            at = table_row(conn, source)
+            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {at} AS {row}, * FROM {source} WHERE {at} IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY {at}')
             made.append(name)
-            tables[english] = (name, '_src')
+            tables[english] = (name, row)
         form = key_form(conn)
         for i, h in enumerate(chain['hops'], 1):   # each hop's far end by its key as every workspace surface resolves it (7.0 is 7), indexed: rows times log rows
             name = f'dpk_{next(_KEY_TABLES)}'
             far = tables[h['to_type']][0]
+            far_row = tables[('far row', i)] = table_row(conn, far)   # the far table's own row number (a copy's too), which _joins meets k.r on
             filled = ' AND '.join(f"{_q(c)} <> ''" for c in h['to_columns'])
             if h['link'] is None:   # (r: a far row, k0.. its key): a near row whose key is k0.. reaches r
-                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS r, {", ".join(f"{form}({_q(c)}) AS k{j}" for j, c in enumerate(h["to_columns"]))} FROM {far} WHERE {filled}')
+                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {far_row} AS r, {", ".join(f"{form}({_q(c)}) AS k{j}" for j, c in enumerate(h["to_columns"]))} FROM {far} WHERE {filled}')
                 made.append(name)
             else:   # through the link table: (r: a far row, k0..: the near key a link row pairs it with), each pair once however often the link names it
                 keys = f'dpk_{next(_KEY_TABLES)}'
-                conn.execute(f'CREATE TEMP TABLE {keys} AS SELECT rowid AS r, {", ".join(f"{form}({_q(c)}) AS f{j}" for j, c in enumerate(h["to_columns"]))} FROM {far} WHERE {filled}')
+                conn.execute(f'CREATE TEMP TABLE {keys} AS SELECT {far_row} AS r, {", ".join(f"{form}({_q(c)}) AS f{j}" for j, c in enumerate(h["to_columns"]))} FROM {far} WHERE {filled}')
                 made.append(keys)
                 conn.execute(f'CREATE INDEX temp.{keys}_f ON {keys}({", ".join(f"f{j}" for j in range(len(h["to_columns"])))})')
                 link = h['link']
@@ -361,7 +367,7 @@ def _evaluate_function(conn, content: dict, chain: dict, tables: dict) -> dict:
     result = chain['compiled']
     failing, failing_params = error_condition(result['sql'], result['params'], result['fields'])
     with pattern_scope():   # regexp_extract runs in a worker, under the preview budget
-        prepare_patterns(conn, table, result.get('patterns'))
+        prepare_patterns(conn, table, result.get('patterns'), row=ident)
         rows = conn.execute(f'SELECT {ident}, ({result["sql"]}), ({failing}) FROM {table} ORDER BY {ident}', [*result['params'], *failing_params]).fetchall()
     values = {i: _plain(v, chain['output_type']) if not bad else None for i, v, bad in rows}
     failed = sum(1 for _, _, bad in rows if bad)
@@ -397,7 +403,8 @@ def row_values(conn, content: dict, rows: list[int]) -> dict[int, str | None]:
     failing, failing_params = error_condition(result['sql'], result['params'], result['fields'])
     table = _q(chain['types'][chain['owner']]['dataset']['table_name'])
     with pattern_scope():
-        found = conn.execute(f'SELECT rowid, ({result["sql"]}), ({failing}) FROM {table} WHERE rowid IN ({",".join("?" * len(rows))}) ORDER BY rowid',
+        row = table_row(conn, table)
+        found = conn.execute(f'SELECT {row}, ({result["sql"]}), ({failing}) FROM {table} WHERE {row} IN ({",".join("?" * len(rows))}) ORDER BY {row}',
                              [*result['params'], *failing_params, *rows]).fetchall()
     return {i: text_of(_plain(v, chain['output_type']) if not bad else None, chain['output_type']) for i, v, bad in found}
 
@@ -422,7 +429,7 @@ def _joins(chain: dict, tables: dict) -> str:
     parts = [f'{tables[chain["owner"]][0]} t0']
     for i, h in enumerate(chain['hops'], 1):
         on = ' AND '.join(f"k{i}.k{j} = {KEY_FORM}(t{i - 1}.{_q(c)}) AND t{i - 1}.{_q(c)} <> ''" for j, c in enumerate(h['from_columns']))
-        parts.append(f"JOIN {tables[('hop', i)]} k{i} ON {on} JOIN {tables[h['to_type']][0]} t{i} ON t{i}.rowid = k{i}.r")
+        parts.append(f"JOIN {tables[('hop', i)]} k{i} ON {on} JOIN {tables[h['to_type']][0]} t{i} ON t{i}.{tables[('far row', i)]} = k{i}.r")
     return ' '.join(parts)
 
 

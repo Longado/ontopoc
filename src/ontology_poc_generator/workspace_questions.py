@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
 from ontology_poc_generator import action_drafts, document_answers, other_names
@@ -1080,7 +1081,8 @@ def _lookup(conn, sc: dict, parts: dict, query: dict, used, page, views: list | 
     given = {c: str(wanted[c]).strip() for c in key}
     q = lambda n: '"' + n.replace('"', '""') + '"'
     form = key_form(conn)   # the key as every surface resolves it (workspace_store.rows_with_key): 1.5 finds 1.50, 7.0 finds 7
-    cursor = conn.execute(f'SELECT rowid, * FROM {q(t["dataset"]["table_name"])} WHERE {" AND ".join(f"{form}({q(c)}) IS ?" for c in key)} ORDER BY rowid',
+    row = table_row(conn, q(t['dataset']['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
+    cursor = conn.execute(f'SELECT {row}, * FROM {q(t["dataset"]["table_name"])} WHERE {" AND ".join(f"{form}({q(c)}) IS ?" for c in key)} ORDER BY {row}',
                           [_canonical(given[c]) for c in key])
     names = [d[0] for d in cursor.description]
     found = [(r[0], dict(zip(names[1:], r[1:]))) for r in cursor.fetchall()]
@@ -1088,7 +1090,7 @@ def _lookup(conn, sc: dict, parts: dict, query: dict, used, page, views: list | 
     if views and found:   # only the rows every view keeps, of the rows this person may read (the positions the views give are of those rows)
         readable = [i for i, _ in _readable_rows(conn, sc, t['dataset']['name'], t['dataset'])]
         kept = set.intersection(*({readable[p - 1] for p in v['positions']} for v in views))
-        rowids = [r for (r,) in conn.execute(f'SELECT rowid FROM {q(t["dataset"]["table_name"])} ORDER BY rowid')]   # a position in the dataset is its place in rowid order
+        rowids = [r for (r,) in conn.execute(f'SELECT {row} FROM {q(t["dataset"]["table_name"])} ORDER BY {row}')]   # a position in the dataset is its place in rowid order
         found = [(i, r) for i, r in found if rowids.index(i) + 1 in kept]
     said = tr('，'.join(f'{c} = {given[c]}' for c in key), ', '.join(f'{c} = {given[c]}' for c in key))
     within = tr('、', ', ').join(v['name'] for v in views)
