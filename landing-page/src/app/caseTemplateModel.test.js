@@ -18,6 +18,7 @@ const TEMPLATE = {
   problems: ["Test cases: Priority (G) has no mapping"],
   formulas: [{ sheet: "Test cases", cell: "A4", formula: "=ROW()-3" }],
   external_links: ["http://example.invalid/prices.xlsx"],
+  left_out: [{ kind: "charts", label: "charts", count: 1 }, { kind: "tables", label: "tables", count: 2 }],
   sheets: [
     { name: "Cover", use: "keep", header_row: 3, examples: 1, columns: [] },
     { name: "Test cases", use: "cases", header_row: 3, examples: 2, columns: [
@@ -65,7 +66,8 @@ test("the mapping: the sheet that takes the cases, every column with its field, 
   assert.deepEqual(mappingPayload(TEMPLATE, { Priority: "?" }), { id: "clearwater", version: 2, sheets: { "Test cases": { columns: { Priority: null } } } });
   assert.deepEqual(mappingPayload(TEMPLATE, {}, "Cover"), { id: "clearwater", version: 2, sheets: { Cover: { use: "cases" } } });
   const lines = templateLines(TEMPLATE);
-  assert.deepEqual(lines.map((l) => l.key), ["state", "problems", "formulas", "links"]);
+  assert.deepEqual(lines.map((l) => l.key), ["state", "problems", "formulas", "links", "leftOut"]);
+  assert.ok(lines[4].text.includes("charts: 1; tables: 2"), lines[4].text);   // what the export will not carry, known before mapping
   assert.equal(lines[1].warn, true);
   assert.ok(lines[1].text.includes("Priority"));
   assert.ok(lines[2].text.includes("Test cases!A4 =ROW()-3"), lines[2].text);   // each formula cell with its text: the export writes none
