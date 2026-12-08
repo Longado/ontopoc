@@ -92,7 +92,6 @@ LIVE_PACK = '/api/workspace/agent/skill?mode=live'
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)?'), '<time>', 'a wall-clock time: the two states are built some seconds apart'),
-    (re.compile(r'"ms": \d+'), '"ms": "<ms>"', "a run time in milliseconds (a step's trace[].ms, wherever it appears): the machine's speed, not content"),
 ]
 
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
@@ -456,6 +455,20 @@ def carries_less(variant: str, key: str, plain, other) -> bool:
     return True
 
 
+# A step's run time in milliseconds (ask_steps: trace[n].ms, on a fresh ask in steps and on a thread turn worked out again) is the machine's speed, not content:
+# skipped only at that path and only while both values are whole numbers. An ms anywhere else is still compared.
+STEP_MS = re.compile(r'\$(\.[^.\[\]]+|\[\d+\])*\.trace\[\d+\]\.ms')
+
+
+def step_time(path: str, values) -> bool:
+    return STEP_MS.fullmatch(path) is not None and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
+
+
+def compared(key: str, a, b) -> dict:
+    """Every differing path of two responses to the same call, a step's run time left out."""
+    return {p: v for p, v in all_paths(canonical(key, a), canonical(key, b)).items() if not step_time(p, v)}
+
+
 def allowed(variant: str, key: str, path: str, values) -> bool:
     return any(variant in a['variants'] and route_of(key) == a['route'] and path == a['path']
                and all(isinstance(v, int) and not isinstance(v, bool) for v in values) for a in ALLOWED)
@@ -745,7 +758,7 @@ def differences(variant: str, reader: str) -> dict:
     for key in dict.fromkeys([*plain, *other]):
         if carries_less(variant, key, plain.get(key), other.get(key)):
             continue
-        paths = {p: v for p, v in all_paths(canonical(key, plain.get(key)), canonical(key, other.get(key))).items() if not allowed(variant, key, p, v) and not withheld(variant, key, p, v)}
+        paths = {p: v for p, v in compared(key, plain.get(key), other.get(key)).items() if not allowed(variant, key, p, v) and not withheld(variant, key, p, v)}
         if paths:
             found[key] = paths
     return found
@@ -992,6 +1005,18 @@ class TimingTests(unittest.TestCase):
         self.assertTrue(fast_calls[0] and slow_calls[0])   # the steps were timed by these clocks: each step 1 ms in one read, 250 ms in the other
         threads = [k for k in quick if '/ask/threads/' in k or ('POST /api/workspace/ask' in k and '"thread"' in k)]
         self.assertTrue(threads)
-        found = {k: all_paths(canonical(k, quick.get(k)), canonical(k, late.get(k))) for k in dict.fromkeys([*quick, *late])}
+        found = {k: compared(k, quick.get(k), late.get(k)) for k in dict.fromkeys([*quick, *late])}
         self.assertEqual({k: v for k, v in found.items() if v}, {})
+        raw = {k: all_paths(canonical(k, quick.get(k)), canonical(k, late.get(k))) for k in threads}
+        self.assertTrue(any(p.endswith('.ms') for paths in raw.values() for p in paths))   # the clocks did make the run times differ
+
+    def test_only_a_whole_number_at_a_steps_trace_ms_is_skipped(self):
+        body = lambda x: (200, json.dumps(x))
+        key = 'zh GET /api/workspace/ask/threads/1'
+        self.assertEqual(compared(key, body({'turns': [{'trace': [{'ms': 1}]}]}), body({'turns': [{'trace': [{'ms': 250}]}]})), {})
+        self.assertEqual(compared(key, body({'trace': [{'ms': 1}]}), body({'trace': [{'ms': 9}]})), {})
+        self.assertEqual(compared(key, body({'foo': {'ms': 1}}), body({'foo': {'ms': 2}})), {'$.foo.ms': (1, 2)})   # an ms anywhere else still counts
+        self.assertEqual(compared(key, body({'trace': [{'ms': 1}]}), body({'trace': [{'ms': 'Secret'}]})), {'$.trace[0].ms': (1, 'Secret')})
+        self.assertEqual(compared(key, body({'trace': [{'ms': 1}]}), body({'trace': [{'ms': True}]})), {'$.trace[0].ms': (1, True)})
+        self.assertEqual(compared(key, body({'trace': {'ms': 1}}), body({'trace': {'ms': 2}})), {'$.trace.ms': (1, 2)})
 
