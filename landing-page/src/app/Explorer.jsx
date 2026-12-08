@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { SourceValue } from "./SourceValue.jsx";
 import { ChartResult, GroupColumns, GroupShape, NotOfficial, Standing } from "./ChartView.jsx";
 import { exploreChart, exploreTable, getExploreMeta } from "./api.js";
-import { CHART_KINDS, OPS, chartMissing, chartSpec, emptyFilter, fnOptions, opsFor, pivotQuery, queryFromParam, queryOf, queryToParam, searchWord } from "./explorerModel.js";
+import { CHART_KINDS, OPS, chartMissing, chartSpec, emptyFilter, fnOptions, gotoNote, opsFor, pivotLines, pivotQuery, queryFromParam, queryOf, queryToParam, searchWord } from "./explorerModel.js";
 import { t } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
@@ -178,6 +178,7 @@ export function Explorer({ id, route }) {
           <button className="plain" onClick={() => change(() => setPivot(null))}>{t("objects.pivot.all", { type: m.type.name })}</button>
         </p>
       )}
+      {pivot && pivotLines(result.data?.pivot).map((line) => <p key={line.text} className={`pivot-count${line.grey ? " grey" : ""}`}>{line.text}</p>)}
       {filters.map((f, i) => (
         <FilterRow key={i} filter={f} fields={m.fields} onChange={(next) => change(() => setFilters(filters.map((x, j) => (j === i ? next : x))))} onRemove={() => change(() => setFilters(filters.filter((_, j) => j !== i)))} />
       ))}
@@ -197,7 +198,7 @@ export function Explorer({ id, route }) {
         <p className="goto">
           {t("objects.goto")}{" "}
           {m.relations.map((r) => (
-            <a key={`${r.id}-${r.side}`} href={hrefFor({ page: "type", id: r.other, tab: "objects", pageNo: 1, q: queryToParam(pivotQuery(query, r)) })}>{t("objects.gotoLink", { other: r.other_name, name: r.name, unconfirmed: r.confirmed ? "" : t("objects.gotoUnconfirmed") })}</a>
+            <a key={`${r.id}-${r.side}`} className={r.confirmed ? "" : "grey"} href={hrefFor({ page: "type", id: r.other, tab: "objects", pageNo: 1, q: queryToParam(pivotQuery(query, r)) })}>{t("objects.gotoLink", { other: r.other_name, name: r.name, unconfirmed: gotoNote(r) })}</a>
           ))}
         </p>
       )}

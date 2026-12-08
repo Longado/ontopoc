@@ -30,6 +30,12 @@ export const KIND_STYLE = {
   action: { colour: "#c87619", icon: "M13 3L5 14h6l-1 7 8-11h-6z" },
   derived: { colour: "#d1980b", icon: "M18 5H7l6 7-6 7h11" },
   answer: { colour: "#738091", icon: "M4 5h16v11H9l-5 4z" },
+  document: { colour: "#1c6e7d", icon: "M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7" },
+  clause: { colour: "#5c7080", icon: "M7 7h4v4H7zM13 7h4v4h-4zM9 11l-2 5M15 11l-2 5" },
+  term: { colour: "#a66321", icon: "M3 12l9-9h8v8l-9 9zM16 8h.01" },
+  rule_item: { colour: "#c22762", icon: "M12 3v18M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z" },
+  case_set: { colour: "#147eb3", icon: "M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11" },
+  board: { colour: "#29a634", icon: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z" },
 };
 /** The colour of a node's state dot and left bar (never the only sign: the state word is on the card's tooltip, in the panel and in the legend). */
 export const STATE_COLOUR = { confirmed: "#238551", needs_look: "#c87619", rejected: "#cd4246", none: "#8f99a8" };

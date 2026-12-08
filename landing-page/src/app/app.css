@@ -1859,6 +1859,9 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .table-wrap.tall td a { font-weight: 500; }
 .goto { padding-top: var(--s2); border-top: 1px solid var(--border); font-size: var(--small); color: var(--muted); }
 .goto a { font-size: var(--text); }
+.goto a.grey { color: var(--muted); }
+.pivot-count { margin: 0 0 6px; font-size: var(--small); color: var(--ink); }
+.pivot-count.grey { color: var(--muted); }
 .pager { justify-content: center; }
 .object-layout { gap: var(--s5); }
 .object-layout h2.section { margin: var(--s2) 0 var(--s1); }
@@ -2160,6 +2163,9 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .tw-seg button.on { background: var(--accent-bg); color: var(--accent-600); font-weight: 600; }
 .tw-seg-lead { display: inline-flex; align-items: center; height: calc(var(--control) - 2px); padding: 0 10px; border-right: 1px solid var(--border); background: var(--bg-app); color: var(--text-muted); font-size: 12px; }
 .tw-context { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--bg-app); }
+.tw-touch { flex: none; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--bg-surface); font-size: 13px; }
+.tw-touch ul { margin: 4px 0; padding-left: 18px; }
+.tw-touch li { margin: 2px 0; }
 .tw-context-name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .tw-link { margin-left: auto; padding: 0 6px; border: 0; background: none; color: var(--accent-600); font-size: 13px; cursor: pointer; }
 .tw-link:hover { text-decoration: underline; }
