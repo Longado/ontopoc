@@ -248,7 +248,8 @@ class TokenMayNotConfirmTests(GateTestCase):
             agent = Client(base)
             for path in ('/api/workspace/types', '/api/workspace/types/update', '/api/workspace/types/meanings', '/api/workspace/types/views', '/api/workspace/relations',
                          '/api/workspace/relations/update', '/api/workspace/queue/send-back', '/api/workspace/pipelines', '/api/workspace/actions', '/api/workspace/actions/submit',
-                         '/api/workspace/actions/withdraw', '/api/workspace/actions/undo', '/api/workspace/documents/send-back'):
+                         '/api/workspace/actions/withdraw', '/api/workspace/actions/undo', '/api/workspace/documents/send-back',
+                         '/api/workspace/agent-requests'):   # an agent's action request waits for a person, so the token may make it
                 status, body = agent.post(path, {}, **bearer(full))
                 self.assertFalse(body.get('needs_person'), path)
                 self.assertNotIn(REFUSED_ZH, body.get('error', ''), path)

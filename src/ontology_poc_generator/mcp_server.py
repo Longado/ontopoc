@@ -61,7 +61,7 @@ INSTRUCTIONS = """本机 OntoPoc：上传业务表或文档建本体，让人判
 - confirm_ontology、fix_question、set_rules、confirm_derived、save_form、save_card、confirm_proposed_view 只在人明确说了之后调用，不替人编判断。
 - confirm_proposed_view 确认的是另一个人提出的视图，要带上 list_proposed_views 里那条的 version；提出的人自己确认会被拒绝（403），定义在你看过之后被改了会被拒绝（409）。
 - save_card 只记人说的客户答复：by、basis 都来自人，不替客户填格、不替他答。
-- 拿不准的事写成问题交给人，不要当成结论。"""
+- 拿不准的事写成问题交给人，不要当成结论。request_action（团队工作区）只把行为请求交进待批准队列，人在页面上批准才写入，令牌和它的主人都不能批准；被拒绝就把 code 和 reason 原样转告人，不要绕过；状态用 action_request_status 看。"""
 READ_INSTRUCTIONS = """本机 OntoPoc 的只读入口：团队已经确认的业务定义，和用它们回答问题。你以令牌主人的身份看，只看得到他看得到的。
 1. describe_definitions 看定义（对象、代码含义、关系、视图、派生属性）和拒答规则。没写在里面的东西没有定义，不要猜。定义多时用 types 只取要用的类型。
 2. 要一个数：先用 ontopoc_query 写本体查询（像 SQL），代码直接算，不调用模型。写错了错误里会说能写什么，照着改。
@@ -77,9 +77,9 @@ READ_INSTRUCTIONS = """本机 OntoPoc 的只读入口：团队已经确认的业
 class ToolError(Exception):
     """What a tool reports back to the client as its error text; status is the service's HTTP status when it refused."""
 
-    def __init__(self, text: str, status: int | None = None, code: str | None = None):
+    def __init__(self, text: str, status: int | None = None, code: str | None = None, body: dict | None = None):
         super().__init__(text)
-        self.status, self.code = status, code
+        self.status, self.code, self.body = status, code, body
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -110,7 +110,7 @@ class LocalService:
             except ValueError:
                 body = None
             if isinstance(body, dict):
-                raise ToolError(body.get('error') or f'服务返回 {exc.code}', exc.code, body.get('code')) from None
+                raise ToolError(body.get('error') or f'服务返回 {exc.code}', exc.code, body.get('code'), body) from None
             else:
                 raise ToolError(f'服务返回 {exc.code}', exc.code) from None
         except URLError as exc:
@@ -592,6 +592,31 @@ def read_derived_property(s, a):
     return s.request('/api/workspace/agent/derived', body)
 
 
+AGENT_REQUESTS = '/api/workspace/agent-requests'
+
+
+def request_action(s, a):
+    body = {'action': _text(a.get('action'), 'action')}
+    for k in ('key', 'params', 'reason', 'profile'):
+        if a.get(k) is not None:
+            body[k] = a[k]
+    try:
+        return s.request(AGENT_REQUESTS, body)
+    except ToolError as exc:   # a refusal is an answer with its reason code, kept in the log like the request itself
+        if not isinstance(exc.body, dict) or not exc.code or exc.code == lang.NO_SUCH_ROUTE:
+            raise
+        return {'state': 'refused', 'code': exc.code, 'reason': str(exc), 'request': exc.body.get('request')}
+
+
+def action_request_status(s, a):
+    if a.get('id') is None:
+        return s.request(AGENT_REQUESTS)
+    given = a['id']
+    if isinstance(given, bool) or not isinstance(given, int) or given < 1:
+        raise ToolError('id 要写请求的编号（request_action 返回的 request）')
+    return s.request(f'{AGENT_REQUESTS}/{given}')
+
+
 WRONG = {'include_wrong': {'type': 'boolean', 'description': '连人判错的也给（默认不给）'}}
 RUN = {'saved_as': {'type': 'string', 'description': '运行的保存名，来自 list_runs 或 build_ontology'}}
 TYPE = {'type': {'type': 'string', 'description': '对象的 key，来自 list_objects'}}
@@ -759,10 +784,22 @@ TOOLS = [
           '有一条退回“需再看”、在等确认，或者按另一个版本、在另一个数据版本上重新确认了：拒绝，错误里写明哪条怎么变了、谁能确认；令牌的主人看不到的只给条数。被拒绝就不要回答，也不要凭记得的内容回答。'
           '只是读，可以重试。',
           {'pins': {'type': 'object', 'description': '实时技能包里 pins.json 的全部内容：{"definitions": [{"id", "version", "data_versions"}, …]}'}}, ('pins',)),
+    _tool(request_action, '把一次行为请求交进团队的待批准队列：用已确认的行为（action，来自行为的页面）改一个对象，key 是主键列 → 取值，params 是行为要写的每个属性 → 新值，reason 写为什么。'
+          '它只是请求，什么都不改：人在页面上批准之后才写进数据、才触发写回；令牌本身和令牌的主人都不能批准。检查和人在页面上提交一样（行为已确认、对象看得到、值合规、条件满足、有要改的）。'
+          '给 profile 就经这个智能体配置请求：行为的对象类型要在它的范围里。不能写你看不到的列。同一个令牌同时等批准的请求有上限。'
+          '成功返回 {request, record, state: waiting}；被拒绝返回 {state: refused, code, reason, request}：code 是原因代码，reason 原样转告人，不要换写法绕过。每次调用都记进请求日志，不要为了重试反复提交。',
+          {'action': {'type': 'string', 'description': '行为的名字'}, 'key': {'type': 'object', 'description': '主键列 → 取值，例如 {"订单号": "DD20260004"}'},
+           'params': {'type': 'object', 'description': '行为要写的属性 → 新值；删除行为不写'}, 'reason': {'type': 'string', 'maxLength': 300, 'description': '为什么要这样改（删除必须写）'},
+           'profile': {'type': 'string', 'description': '经哪个已确认的智能体配置请求（英文名）；不写就不经配置'}}, ('action', 'key')),
+    _tool(action_request_status, '这个令牌自己的行为请求和它们现在的状态：给 id（request_action 返回的 request）只看那一条，不给就是最近的全部。'
+          'state 是 waiting（等人批准）、approved（已写入，approver 是批准人）、rejected、withdrawn、expired、needs_look（数据变了没写入）或 refused（code、reason 是拒绝的原因）。'
+          '只看得到自己令牌的请求；你看不到的行和列，值不给。只是读，可以重试。',
+          {'id': {'type': 'integer', 'minimum': 1, 'description': '请求的编号，来自 request_action；不写就是全部'}}),
 ]
 READ_TOOLS = ('describe_definitions', 'ask', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill')   # what an outside agent is given (a token and no ONTOPOC_TOOLSET, or ONTOPOC_TOOLSET=read): no uploading, no confirming, no writing
 # where each tool works, first in its description, so look-alike tools are told apart (Glama, 2026-11-17): the team's confirmed definitions, one build run (saved_as), or the service
 SCOPE_TEAM, SCOPE_RUN, SCOPE_SERVICE = '【团队已确认的定义】', '【一次建模运行 saved_as】', '【本机服务】'
+AGENT_ACTION_TOOLS = ('request_action', 'action_request_status')   # an agent's action requests on the team workspace (agent_requests), on its confirmed actions: a token of scope all only
 LOOK_ALIKE = {
     'ask': '（早期界面的工具只在本机设了 ONTOPOC_TOOLSET=all、或用“全部”范围的令牌且没设 ONTOPOC_TOOLSET=read 时才有）问的是一次建模运行里上传的数据、还没进团队定义时，用 ask_question。',
     'describe_definitions': '（早期界面的工具只在本机设了 ONTOPOC_TOOLSET=all、或用“全部”范围的令牌且没设 ONTOPOC_TOOLSET=read 时才有）某次建模运行里模型提出、还没确认的对象用 list_objects。',
@@ -806,10 +843,11 @@ ANNOTATIONS = {
     'describe_definitions': ("The team's confirmed definitions", _READS), 'ask': ('Ask from confirmed definitions', _ADDS), 'ontopoc_query': ('Run an OntoPoc Query', _READS),
     'list_unconfirmed': ('Definitions not confirmed now', _READS), 'definition_standing': ("A definition's standing", _READS),
     'read_derived_property': ('Read a confirmed derived property', _READS), 'use_live_skill': ("Check a live skill's definitions", _READS),
+    'request_action': ('Request an action for a person to approve', _ADDS), 'action_request_status': ('Your action requests and their state', _READS),
 }
 MODEL_TOOLS = ('ask', 'build_ontology', 'ask_question', 'draft_form', 'find_name_variants')   # a call sends data to the service's model
 for _t in TOOLS:
-    _scope = SCOPE_TEAM if _t['name'] in READ_TOOLS else SCOPE_SERVICE if _t['name'] in ('health', 'list_runs') else SCOPE_RUN
+    _scope = SCOPE_TEAM if _t['name'] in READ_TOOLS or _t['name'] in AGENT_ACTION_TOOLS else SCOPE_SERVICE if _t['name'] in ('health', 'list_runs') else SCOPE_RUN
     _t['description'] = _scope + _t['description'] + LOOK_ALIKE.get(_t['name'], '')
     _title, _hints = ANNOTATIONS[_t['name']]   # a tool without a line here fails at import
     _t['annotations'] = {'title': _title, **_hints, 'openWorldHint': _t['name'] in MODEL_TOOLS}

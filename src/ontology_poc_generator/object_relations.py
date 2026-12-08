@@ -96,9 +96,10 @@ def join_text(content: dict) -> str:
     return f'{columns_text(content["from_column"])} = {columns_text(content["to_column"])}'
 
 
-def walk_limit(content: dict) -> str | None:
-    """Why the surfaces that join on one column (the explorer's pivot and grouping, a derived statistic's path) do not follow this relation, or None."""
-    if content['cardinality'] == 'many_to_many':
+def walk_limit(content: dict, many: bool = False) -> str | None:
+    """Why the surfaces that join on one column (the explorer's pivot and grouping, a derived statistic's path) do not follow this relation, or None. With `many`
+    (the explorer's pivot, which takes a set of objects to a set) a many-to-many relation on one column pair is followed, through its link table or its shared key."""
+    if content['cardinality'] == 'many_to_many' and not many:
         return tr(f'“{content["name"]}”是多对多关系：这里还不沿多对多走', f'"{content["name"]}" is a many-to-many relation, which this does not follow yet')
     if len(key_columns(content, 'from')) > 1:
         return tr(f'“{content["name"]}”连在几列上：这里还不沿多列的关系走', f'"{content["name"]}" joins on several columns, which this does not follow yet')

@@ -86,6 +86,8 @@ export default {
   "tool.read_derived_property": "读一个已确认的派生属性的值",
   "tool.definition_standing": "每条定义现在是不是已确认、谁确认的、在哪个数据版本上；没确认的写明原因",
   "tool.use_live_skill": "核对实时技能包依据的定义还是不是当时那一版；变了就拒绝，说清哪条变了、谁能确认",
+  "tool.request_action": "请求一次行为：进待确认队列，等另一位在页面上批准才写入；令牌和它的主人都不能批准",
+  "tool.action_request_status": "自己的行为请求和它们现在的状态：等批准、已批准（谁批的）、被驳回，或被拒绝及原因代码",
   "tool.ontopoc_query": "用本体查询直接算一个数，不调模型，快",
   "tool.ask": "用一句话问业务问题；写不出查询时用，会调模型",
   "tool.health": "服务是否在跑、有没有配模型",
