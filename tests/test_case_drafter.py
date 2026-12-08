@@ -13,7 +13,13 @@ only, not how well a real model drafts).
   value ("within 500 ms x 3").
 - The set is stored as a model-drafted dataset version in the plain grammar, the case check runs on it at once, and its errors and omissions go to the
   question queue (source case_check). Nothing drafted is confirmed; the model and the prompt version are recorded.
-- At most 3 model calls in one action, 9 clauses each (27 an action); each call's max_tokens by provider (OpenRouter 16000, otherwise 8192) and its
+- Cross-clause behaviour: with two clauses or more, one call (the last) sees every clause asked together and drafts only interaction cases (order and
+  timing between clauses, combined conditions, conflicts and precedence, recovery after a fault, which fault is blamed); each verifies two clauses or more
+  and may cite any clause asked, and a case of that call that verifies one clause is refused. The 2026-12-08 measurement (G2) is why: drafted 9 clauses at a
+  time, the set covered 53 and 54 of 96 required behaviours, missing nearly every cross-clause one.
+- At most 3 model calls in one action: at most 2 for the clauses, as many a call as the provider's output limit holds (14 at OpenRouter's 32000, 3 at
+  8192) and a section (R6.1, R6.2, R6.3) never split between them, and one for the interactions. A clause counts as covered, and backs an interaction
+  case (two at least), only when some step or expected value of the case cites it; a reply cut off at the limit is named in `cut`; each call's max_tokens by provider (OpenRouter 32000, otherwise 8192) and its
   thinking setting by provider and model (model_gateway.reasoning_for), the settings on the call log and on the set; the whole action is written or
   nothing is; a reply holding a lone surrogate is not JSON; a refusal repeats at most 300 characters of what the model wrote; a reply cut off keeps its complete cases and lists the clauses it did not reach as not_returned. What the model is sent holds
   no data row and no column marked not to be sent.
@@ -85,8 +91,9 @@ class CaseModel:
     claims everything asked is covered unless `report` says otherwise. Every request is kept, as sent. `raw`: answer these words, whatever is asked."""
     model = 'fake-case-drafter'
 
-    def __init__(self, by_clause=None, report=None, raw=None, cut=None, provider=None, model=None):
+    def __init__(self, by_clause=None, report=None, raw=None, cut=None, provider=None, model=None, interactions=None):
         self.by_clause, self.report, self.raw = by_clause or {}, report, raw
+        self.interactions = interactions or []   # the cases the interaction call answers, whatever it is asked
         self.provider = provider   # who serves it, as OpenAICompatibleGateway says ("openrouter", "deepseek"); None: a fake that names none
         if model:
             self.model = model
@@ -109,9 +116,12 @@ class CaseModel:
         if self.raw is not None:
             return ModelCompletion(provider='fake', model=self.model, content=self.raw)
         asked = [c['id'] for c in request.get('clauses', [])]
-        cases = [c for a in asked for c in self.by_clause.get(a, [])]
-        report = self.report if self.report is not None else {'covered': asked, 'uncovered': [], 'contradictions': [], 'decisions': [], 'not_automatable': []}
-        content = json.dumps({'covering': {'clauses': asked, 'cannot_read': []}, 'cases': cases, 'report': report})
+        if system_prompt == getattr(drafter(), 'INTERACTION_PROMPT', None):
+            content = json.dumps({'cases': self.interactions, 'report': {'contradictions': [], 'decisions': [], 'not_automatable': []}})
+        else:
+            cases = [c for a in asked for c in self.by_clause.get(a, [])]
+            report = self.report if self.report is not None else {'covered': asked, 'uncovered': [], 'contradictions': [], 'decisions': [], 'not_automatable': []}
+            content = json.dumps({'covering': {'clauses': asked, 'cannot_read': []}, 'cases': cases, 'report': report})
         at = self.cut.get(len(self.requests))
         if at:
             return ModelCompletion(provider='fake', model=self.model, content=content[:at], finish_reason='length')
@@ -122,8 +132,8 @@ class Case(DosingCase):
     """The dosing workspace on a service whose model is a fake case drafter: every rule item proposed by ann and confirmed by bob (R12.2, which fits no
     form, stays a question), and the executed records uploaded as a dataset."""
 
-    def begin(self, by_clause=None, report=None, raw=None, items=True, cut=None, provider=None, model=None) -> CaseModel:
-        self.model_ = CaseModel(by_clause, report, raw, cut, provider, model)
+    def begin(self, by_clause=None, report=None, raw=None, items=True, cut=None, provider=None, model=None, interactions=None) -> CaseModel:
+        self.model_ = CaseModel(by_clause, report, raw, cut, provider, model, interactions)
         with mock.patch('tests.test_rule_items.NoModel', lambda: self.model_):
             DosingCase.start(self)
         if items:
@@ -241,12 +251,12 @@ class LevelTests(Case):
         self.assertEqual(made['level'], 'drafted')
         self.assertEqual({c['level'] for c in made['cases']}, {'drafted'})
         self.assertEqual(set(re.findall(r'"level": "([a-z_]+)"', json.dumps({k: v for k, v in made.items() if k != 'check'}))), {'drafted'})   # no level of the set is confirmed
-        self.assertEqual((made['model'], made['prompt_version'], made['by']), ('fake-case-drafter', 'case_drafter.v1', 'Ann'))
+        self.assertEqual((made['model'], made['prompt_version'], made['by']), ('fake-case-drafter', 'case_drafter.v2', 'Ann'))
         dataset = self.ok(self.bob.get(f'/api/workspace/datasets/{made["dataset"]}'))
-        self.assertEqual(dataset['origin'], 'case_drafter:case_drafter.v1:fake-case-drafter')   # on the dataset version itself
+        self.assertEqual(dataset['origin'], 'case_drafter:case_drafter.v2:fake-case-drafter')   # on the dataset version itself
         self.assertEqual(dataset['version'], made['dataset_version'])
         logged = [json.loads(line) for line in (self.out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
-        self.assertEqual([(r['agent'], r['prompt_version'], r['model'], r['outcome']) for r in logged], [('case_drafter', 'case_drafter.v1', 'fake-case-drafter', 'ok')])
+        self.assertEqual([(r['agent'], r['prompt_version'], r['model'], r['outcome']) for r in logged], [('case_drafter', 'case_drafter.v2', 'fake-case-drafter', 'ok')])
 
 
 class LimitsTests(Case):
@@ -254,10 +264,10 @@ class LimitsTests(Case):
         module = drafter()
         model = self.begin({c: [R11_POSITIVE] for c in ('R1.1',)})
         with mock.patch.object(module, 'MAX_CLAUSES_PER_CALL', 1):
-            said = self.draft(['R1.1', 'R1.2', 'R2.1', 'R2.2'], status=400, headers=EN)
+            said = self.draft(['R1.1', 'R1.2', 'R2.1'], status=400, headers=EN)   # 3 calls for the clauses and one for their interactions
             self.assertIn('3 model calls', said['error'])
             self.assertEqual(model.calls, 0)   # refused before any call
-            made = self.draft(['R1.1', 'R1.2', 'R2.1'])['set']
+            made = self.draft(['R1.1', 'R2.1'])['set']
         self.assertEqual((model.calls, made['calls'], made['max_calls']), (3, 3, 3))
         calls = module.Calls()
         for _ in range(3):
@@ -265,13 +275,39 @@ class LimitsTests(Case):
         with self.assertRaises(module.DraftRefused):
             calls.spend()
 
-    def test_up_to_27_clauses_go_in_one_action_9_a_call(self):
-        """A case reply is longer than a rule-item reply: 9 clauses of about 5 cases each, about 200 tokens a case written compactly, leave room under the
-        13000 tokens the answer has after the thinking."""
+    def test_up_to_28_clauses_go_in_one_action_in_two_calls_by_section_and_a_third_for_interactions(self):
+        """A case reply is longer than a rule-item reply: 14 clauses of about 5 cases each, about 250 tokens a case written compactly, leave room under the
+        32000 tokens a call has on OpenRouter after the thinking. A section's clauses go in the same call: they talk about the same thing."""
         module = drafter()
-        self.assertEqual((module.MAX_CLAUSES_PER_CALL, module.MAX_CALLS * module.MAX_CLAUSES_PER_CALL), (9, 27))
-        self.assertEqual([len(b) for b in module._batches([f'R{n}.1' for n in range(1, 28)])], [9, 9, 9])
-        self.assertEqual([len(b) for b in module._batches([f'R{n}.1' for n in range(1, 11)])], [5, 5])   # spread evenly over the fewest calls
+        self.assertEqual((module.MAX_CLAUSES_PER_CALL, module.MAX_CLAUSE_CALLS, module.MAX_CALLS), (14, 2, 3))
+        dosing = [e['clause'] for e in ITEMS]
+        batches = module._batches(dosing)
+        self.assertEqual([len(b) for b in batches], [13, 14])
+        self.assertEqual((batches[0][-1], batches[1][0]), ('R5.2', 'R6.1'))   # R1 to R5, then R6 to R12: no section split
+        self.assertEqual(sum(batches, []), dosing)
+        self.assertEqual([len(b) for b in module._batches([f'R{n}.1' for n in range(1, 11)])], [10])
+        self.assertEqual([len(b) for b in module._batches([f'R{n}.1' for n in range(1, 29)])], [14, 14])   # sections of one clause: as evenly as they go
+        self.assertEqual([len(b) for b in module._batches(['R1.1', 'R1.2'] + [f'R2.{n}' for n in range(1, 16)])], [9, 8])   # a section too big for a call: split evenly by count
+        with self.assertRaises(module.DraftRefused):
+            module._batches([f'R{n}.1' for n in range(1, 30)])
+
+    def test_the_clauses_a_call_takes_follow_the_providers_output_limit(self):
+        """Review of 1ba9e245: DeepSeek's own API and any other endpoint answer at most 8192 tokens, which cannot hold 14 clauses of cases. A call takes
+        as many clauses as its limit holds (about TOKENS_PER_CLAUSE each, MAX_CLAUSES_PER_CALL at most), and an action that needs more than
+        MAX_CLAUSE_CALLS calls at that size is refused before any call."""
+        module = drafter()
+        self.assertEqual(module.TOKENS_PER_CLAUSE, 2250)
+        self.assertEqual([module.clauses_per_call(limits) for limits in ({'max_tokens': 32000}, {'max_tokens': 8192}, {'max_tokens': 1000})], [14, 3, 1])
+        small = self.begin({'R1.1': [R11_POSITIVE]})   # a fake naming no provider: the default 8192
+        said = self.draft(['R1.1', 'R1.2', 'R1.3', 'R2.1', 'R2.2', 'R2.3', 'R3.1'], status=400, headers=EN)
+        self.assertIn('6 clauses', said['error'])
+        self.assertEqual(small.calls, 0)
+        self.draft(['R1.1', 'R1.2', 'R1.3', 'R2.1', 'R2.2', 'R2.3'])
+        self.assertEqual([[c['id'] for c in r['clauses']] for r in small.requests[:2]], [['R1.1', 'R1.2', 'R1.3'], ['R2.1', 'R2.2', 'R2.3']])
+        self.assertEqual(small.limits[0]['max_tokens'], 8192)
+        wide = self.begin({'R1.1': [R11_POSITIVE]}, provider='openrouter', model='invented/thinking-model-1')
+        self.draft(['R1.1', 'R1.2', 'R1.3', 'R2.1', 'R2.2', 'R2.3', 'R3.1'])
+        self.assertEqual(len(wide.requests[0]['clauses']), 7)   # one call holds them at 32000
 
     def test_dont_send_columns_and_data_rows_are_absent_from_the_request(self):
         model = self.begin({'R1.1': [R11_POSITIVE]})
@@ -297,7 +333,7 @@ class LimitsTests(Case):
         self.assertEqual([c['id'] for c in request['clauses']], ['R1.1'])
 
 
-SETTINGS = {'max_tokens': 16000, 'reasoning': {'max_tokens': 3000}}
+SETTINGS = {'max_tokens': 32000, 'reasoning': {'max_tokens': 3000}}
 
 
 class BudgetTests(Case):
@@ -307,7 +343,7 @@ class BudgetTests(Case):
 
     def test_every_call_asks_for_the_providers_limits_and_the_settings_are_kept(self):
         module = drafter()
-        self.assertEqual(module.OUTPUT_LIMITS, {'openrouter': {'max_tokens': 16000}, 'deepseek': {'max_tokens': 8192}})
+        self.assertEqual(module.OUTPUT_LIMITS, {'openrouter': {'max_tokens': 32000}, 'deepseek': {'max_tokens': 8192}})
         self.assertEqual(module.DEFAULT_LIMITS, {'max_tokens': 8192})
         model = self.begin({'R1.1': [R11_POSITIVE]}, provider='openrouter', model='invented/thinking-model-1')
         made = self.draft(['R1.1'])['set']
@@ -319,7 +355,7 @@ class BudgetTests(Case):
     def test_deepseek_on_openrouter_thinks_at_effort_low_and_a_fake_naming_no_provider_gets_the_default(self):
         module = drafter()
         model = self.begin({'R1.1': [R11_POSITIVE]}, provider='openrouter', model='deepseek/deepseek-v4.1-flash')
-        self.assertEqual(self.draft(['R1.1'])['set']['settings'], {'max_tokens': 16000, 'reasoning': {'effort': 'low'}})
+        self.assertEqual(self.draft(['R1.1'])['set']['settings'], {'max_tokens': 32000, 'reasoning': {'effort': 'low'}})
         self.assertEqual(model.limits[0]['reasoning'], {'effort': 'low'})
         self.assertEqual(module.limits_for(CaseModel()), {'max_tokens': 8192})
         self.assertEqual(module.limits_for(CaseModel(provider='deepseek', model='deepseek-flash')), {'max_tokens': 8192})
@@ -333,8 +369,29 @@ class BudgetTests(Case):
         made = self.draft(['R1.1', 'R1.2'], headers=EN)['set']
         self.assertEqual([c['purpose'] for c in made['cases']], [R11_POSITIVE['purpose'], R11_NEGATIVE['purpose']])
         self.assertEqual((made['not_returned'], made['failed']), (['R1.2'], []))
+        self.assertEqual(made['cut'], [{'pass': 'clauses', 'clauses': ['R1.1', 'R1.2']}])
         self.assertEqual(made['coverage']['uncovered'], ['R1.2'])
         self.assertTrue(made['coverage']['report_problem'])   # the report came after the cut
+
+    def test_a_reply_cut_off_after_every_clause_was_reached_still_says_it_was_cut(self):
+        """Review of 1ba9e245: in a live run two calls ended at the length limit having reached all their clauses, and the set said nothing. A reply cut
+        off is named in `cut` whether or not a clause was left unreached; so is a cut interaction call."""
+        whole = json.dumps({'covering': {'clauses': ['R1.1'], 'cannot_read': []}, 'cases': [R11_POSITIVE, R11_NEGATIVE]})
+        self.begin({'R1.1': [R11_POSITIVE, R11_NEGATIVE]}, interactions=[STOP_THEN_CLOSE], cut={1: whole.index(R11_NEGATIVE['purpose']), 2: 0})
+        made = self.draft(['R1.1', 'R10.1'], headers=EN)['set']
+        self.assertEqual(made['not_returned'], ['R10.1'])
+        self.assertEqual(made['cut'], [{'pass': 'clauses', 'clauses': ['R1.1', 'R10.1']}, {'pass': 'interactions', 'clauses': ['R1.1', 'R10.1']}])
+        self.assertEqual(made['interactions']['returned'], 'nothing')
+        clean = self.begin({'R1.1': [R11_POSITIVE]})
+        self.assertEqual(self.draft(['R1.1'])['set']['cut'], [])
+
+    def test_a_reply_that_parses_but_stopped_at_the_length_limit_is_named_as_cut(self):
+        """Measured (breadth-final): 3 of 6 live calls stopped with finish_reason length yet came back as JSON that parses, and `cut` stayed empty. The
+        stop reason decides, not whether the text parses."""
+        self.begin({'R1.1': [R11_POSITIVE]}, cut={1: 10 ** 9})   # the whole reply, finish_reason length
+        made = self.draft(['R1.1'], headers=EN)['set']
+        self.assertEqual([c['purpose'] for c in made['cases']], [R11_POSITIVE['purpose']])
+        self.assertEqual(made['cut'], [{'pass': 'clauses', 'clauses': ['R1.1']}])
 
     def test_a_call_that_only_thought_lists_all_its_clauses_as_not_returned(self):
         module = drafter()
@@ -349,6 +406,105 @@ class BudgetTests(Case):
         made = self.draft(['R1.1'], headers=EN)['set']
         self.assertEqual((made['cases'], made['not_returned'], made['failed']), ([], ['R1.1'], []))
         self.assertTrue(made['check']['refused'])
+
+
+STOP_THEN_CLOSE = case('A stop from a running pump stops it, and 30 s later the valve closes', ['R10.1', 'R6.1'], 'state_transition',
+                       [step('pump_state', 'Dosing', ['pump_state']), step('tank_level', '50', ['R10.1', 'tank_level']), edge('stop_cmd', '0', '1', ['R10.1']),
+                        {'wait': {'value': 30, 'unit': 's'}, 'sources': ['R6.1']}],
+                       [expect('pump_run_cmd', '0', 'clause', ['R10.1']), expect('inlet_valve_cmd', '0', 'clause', ['R6.1'])])
+ONE_CLAUSE = case('A stop sets the pump run command to 0', ['R10.1'], 'state_transition', [edge('stop_cmd', '0', '1', ['R10.1'])],
+                  [expect('pump_run_cmd', '0', 'clause', ['R10.1'])])
+
+
+class InteractionTests(Case):
+    """Behaviour that lives between clauses (a stop, then the valve 30 s later; a reset that a leak alarm blocks; two clauses that want different values)
+    was not drafted by calls that saw one batch of clauses each (citing a clause a call was not sent is an error). The last call drafts it from them all;
+    each clause call also sees the other clauses asked, as context."""
+
+    def test_the_last_call_sees_every_clause_asked_and_keeps_a_case_citing_both(self):
+        module = drafter()
+        per_clause = {**STOP_THEN_CLOSE, 'purpose': 'The same case, written by a call that saw R6.1 only'}
+        model = self.begin({'R6.1': [per_clause]}, interactions=[STOP_THEN_CLOSE])
+        with mock.patch.object(module, 'MAX_CLAUSES_PER_CALL', 1):
+            made = self.draft(['R6.1', 'R10.1'], headers=EN)['set']
+        self.assertEqual((model.calls, made['calls']), (3, 3))
+        self.assertEqual([[c['id'] for c in r['clauses']] for r in model.requests], [['R6.1'], ['R10.1'], ['R6.1', 'R10.1']])
+        self.assertEqual(model.systems[:2], [module.SYSTEM_PROMPT] * 2)
+        self.assertEqual(model.systems[2], module.INTERACTION_PROMPT)
+        self.assertEqual({k: v for k, v in model.requests[2].items() if k not in ('clauses', 'context')},
+                         {k: v for k, v in model.requests[0].items() if k not in ('clauses', 'context')})   # the same vocabulary, states and observed values
+        self.assertEqual([c['id'] for c in model.requests[0]['context']], ['R10.1'])   # the other clause asked, as context only: drafted from R6.1
+        drafted = by_purpose(made, STOP_THEN_CLOSE['purpose'])
+        self.assertEqual(drafted['clauses'], ['R10.1', 'R6.1'])
+        self.assertEqual(drafted['errors'], [])   # both clauses were sent to the call that wrote it
+        self.assertLessEqual({'R10.1', 'R6.1'}, set(drafted['sources']))
+        self.assertEqual(made['interactions'], {'asked': True, 'cases': 1, 'refused': 0, 'returned': 'whole'})
+        self.assertEqual(made['coverage']['uncovered'], [])
+        self.assertIsNotNone(drafted['verdict'])   # the case check ran on it like on any other
+
+    def test_each_clause_call_sees_the_other_clauses_asked_as_context(self):
+        """Measured: the call holding R6.1 never saw R2.1, and three runs out of three started R6.1's cases in dose mode 1, where R2.1 already holds the
+        pump at 0, so the stop never made the 1 to 0 change R6.1 needs. Each clause call now gets the other clauses asked, as context it may cite."""
+        module = drafter()
+        r61 = case('A stop from dose mode 2 closes the valve 30 s later', ['R6.1'], 'state_transition',
+                   [step('dose_mode', '2', ['R2.1', 'dose_mode']), step('pump_state', 'Dosing', ['pump_state']), edge('stop_cmd', '0', '1', ['stop_cmd']),
+                    {'wait': {'value': 30, 'unit': 's'}, 'sources': ['R6.1']}], [expect('inlet_valve_cmd', '0', 'clause', ['R6.1'])])
+        model = self.begin({'R6.1': [r61]})
+        with mock.patch.object(module, 'MAX_CLAUSES_PER_CALL', 1):
+            made = self.draft(['R2.1', 'R6.1'], headers=EN)['set']
+        self.assertEqual([c['id'] for c in model.requests[1]['clauses']], ['R6.1'])
+        self.assertIn('R2.1', [c['id'] for c in model.requests[1]['context']])
+        self.assertIn('R6.1', [c['id'] for c in model.requests[0]['context']])
+        self.assertEqual(by_purpose(made, r61['purpose'])['errors'], [])   # R2.1 was sent, as context
+
+    def test_an_interaction_case_that_verifies_one_clause_is_refused_with_a_reason(self):
+        self.begin({}, interactions=[ONE_CLAUSE, STOP_THEN_CLOSE])
+        made = self.draft(['R6.1', 'R10.1'], headers=EN)['set']
+        self.assertEqual(made['calls'], 2)   # one call for the two clauses, one for their interactions
+        self.assertEqual([c['purpose'] for c in made['cases']], [STOP_THEN_CLOSE['purpose']])
+        self.assertEqual(len(made['refused']), 1, made['refused'])
+        self.assertIn('two clauses or more', made['refused'][0]['reason'])
+        self.assertEqual((made['refused'][0]['call'], made['refused'][0]['quotes_model']), (2, True))
+        self.assertEqual(made['interactions'], {'asked': True, 'cases': 1, 'refused': 1, 'returned': 'whole'})
+
+    def test_the_two_clause_gate_counts_only_sent_clauses_a_step_or_expected_value_cites(self):
+        """Review of 1ba9e245: a case that tests R10.1 only but lists R1.1 (cited by no step or expected value), or a clause the document does not have,
+        passed the gate and counted as covering it. Only a clause of the document, sent to the call, that some step or expected value cites backs a case."""
+        listed = {**ONE_CLAUSE, 'purpose': 'Lists R1.1 too, but nothing in it cites R1.1', 'clauses': ['R10.1', 'R1.1']}
+        missing = {**ONE_CLAUSE, 'purpose': 'Lists a clause the document does not have', 'clauses': ['R10.1', 'R99.9'],
+                   'steps': [edge('stop_cmd', '0', '1', ['R10.1', 'R99.9'])]}
+        self.begin({}, interactions=[listed, missing, STOP_THEN_CLOSE])
+        made = self.draft(['R1.1', 'R6.1', 'R10.1'], headers=EN)['set']
+        self.assertEqual([c['purpose'] for c in made['cases']], [STOP_THEN_CLOSE['purpose']])
+        self.assertEqual(len(made['refused']), 2, made['refused'])
+        for refused in made['refused']:
+            self.assertIn('two clauses or more', refused['reason'])
+        self.assertIn('R1.1', made['coverage']['uncovered'])   # listed by a refused case only
+
+    def test_a_clause_a_case_lists_but_never_cites_does_not_count_as_covered_and_is_noted(self):
+        unbacked = {**R11_POSITIVE, 'purpose': 'Lists R1.2 but cites only R1.1', 'clauses': ['R1.1', 'R1.2']}
+        self.begin({'R1.1': [unbacked]})
+        made = self.draft(['R1.1', 'R1.2'], headers=EN)['set']
+        drafted = by_purpose(made, unbacked['purpose'])
+        self.assertIn("verifies R1.2, but no step or expected value cites it", [n['says'] for n in drafted['notes']])
+        self.assertEqual((made['coverage']['covered'], made['coverage']['uncovered']), (['R1.1'], ['R1.2']))
+
+    def test_one_clause_asks_no_interaction_call(self):
+        model = self.begin({'R1.1': [R11_POSITIVE]}, interactions=[STOP_THEN_CLOSE])
+        made = self.draft(['R1.1'])['set']
+        self.assertEqual((model.calls, made['interactions']), (1, {'asked': False, 'cases': 0, 'refused': 0, 'returned': None}))
+
+    def test_an_interaction_call_that_brings_nothing_back_keeps_the_clause_cases_and_says_so(self):
+        self.begin({'R1.1': [R11_POSITIVE]}, interactions=[STOP_THEN_CLOSE], cut={2: 0})
+        made = self.draft(['R1.1', 'R10.1'], headers=EN)['set']
+        self.assertEqual([c['purpose'] for c in made['cases']], [R11_POSITIVE['purpose']])
+        self.assertEqual((made['not_returned'], made['failed']), ([], []))   # no clause is blamed for it
+        self.assertEqual(made['interactions'], {'asked': True, 'cases': 0, 'refused': 0, 'returned': 'nothing'})
+
+    def test_the_interaction_prompt_asks_for_cases_that_cite_every_clause_they_rely_on(self):
+        prompt = drafter().INTERACTION_PROMPT
+        for words in ('two clauses or more', 'every clause it relies on', 'order', 'precedence', 'recover', 'which fault'):
+            self.assertIn(words, prompt)
 
 
 class ReviewTests(Case):
@@ -581,14 +737,14 @@ class RegisteredTests(unittest.TestCase):
     def test_the_agent_the_route_and_the_prompt_are_registered(self):
         module = drafter()
         self.assertEqual(AGENTS['case_drafter'], '用例起草员')
-        self.assertEqual((module.PROMPT_VERSION, module.MAX_CALLS), ('case_drafter.v1', 3))
+        self.assertEqual((module.PROMPT_VERSION, module.MAX_CALLS), ('case_drafter.v2', 3))
         self.assertEqual(access.route_role('POST', DRAFT_URL), 'builder')
         self.assertEqual(access.route_role('GET', SETS_URL), 'builder')
         self.assertIn(DRAFT_URL, access.PERSON_ONLY_POSTS)
         self.assertFalse(access.token_allows('POST', DRAFT_URL))
         agents = (ROOT / 'docs' / 'AGENTS.md').read_text(encoding='utf-8')
         self.assertIn('`case_drafter`', agents)
-        self.assertIn('case_drafter.v1', agents)
+        self.assertIn('case_drafter.v2', agents)
 
 
 def scorer():
@@ -613,11 +769,13 @@ class ScorerTests(unittest.TestCase):
         self.assertGreater(report['required']['covered'], 0)
         self.assertEqual(report['calls'], 3)
         self.assertEqual([r['call'] for r in replies], [1, 2, 3])
+        self.assertEqual([r['pass'] for r in replies], ['clauses', 'clauses', 'interactions'])
+        self.assertEqual(len(replies[2]['clauses']), 27)   # the interaction call sees every clause asked
         for key in ('errors', 'notes', 'citation_failures', 'defaults', 'cases', 'refused'):
             self.assertIn(key, report)
         self.assertGreaterEqual(report['refused'], 1)   # the recording holds a term outside the vocabulary
         self.assertEqual(report['model'], 'recorded')
-        self.assertEqual(report['settings'], {'max_tokens': 8192})   # recorded replies name no provider: the default limits
+        self.assertEqual(report['settings'], {'max_tokens': 32000, 'reasoning': {'max_tokens': 3000}})   # replayed at OpenRouter's limits, where 27 clauses fit 2 calls
         self.assertIn('citation_notes', report)
         for r in replies:
             self.assertIn('finish_reason', r)
@@ -638,9 +796,9 @@ class ScorerTests(unittest.TestCase):
             out = Path(folder)
             report = module.score(module.Recorded(RECORDED), out, reasoning={'enabled': False})
             replies = [json.loads(line) for line in (out / 'replies.jsonl').read_text(encoding='utf-8').splitlines()]
-        self.assertEqual(report['settings'], {'max_tokens': 8192, 'reasoning': {'enabled': False}})
+        self.assertEqual(report['settings'], {'max_tokens': 32000, 'reasoning': {'enabled': False}})
         self.assertEqual(report['reasoning_override'], {'enabled': False})
-        self.assertEqual({json.dumps(r['sent'], sort_keys=True) for r in replies}, {json.dumps({'max_tokens': 8192, 'reasoning': {'enabled': False}}, sort_keys=True)})
+        self.assertEqual({json.dumps(r['sent'], sort_keys=True) for r in replies}, {json.dumps({'max_tokens': 32000, 'reasoning': {'enabled': False}}, sort_keys=True)})
         seen = []
         with mock.patch.object(module, 'score', lambda gateway, out=None, reasoning=None: seen.append(reasoning) or self.done()):
             self.assertEqual(module.main(['--recorded', str(RECORDED), '--reasoning', 'cap:1000']), 0)

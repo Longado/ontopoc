@@ -24,6 +24,7 @@ import re
 from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, EXPR_TYPE, NUMBER_TYPES, TYPE_WORD, WordMap, compile_expression, error_condition
 from ontology_poc_generator.pipeline_funcs import format_regex, json_path, split_cell
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import free_name, row_name, table_row
 
 MAX_OPERATORS = 30
 MAX_GROUP_DEPTH, MAX_CONDITIONS, MAX_LIST = 5, 50, 500
@@ -394,7 +395,8 @@ def _cast(op, src, columns, ctx, label):
 
     def measure(conn, src, out):
         failures = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {bad}', params).fetchone()[0]
-        failed = [{'row': r, 'value': v} for r, v in conn.execute(f'SELECT rowid, {ref} FROM {src} WHERE {bad} ORDER BY rowid LIMIT {EXAMPLES}', params)]
+        row = table_row(conn, src)   # rowid, or another name for it when a column is called rowid (sql_names)
+        failed = [{'row': r, 'value': v} for r, v in conn.execute(f'SELECT {row}, {ref} FROM {src} WHERE {bad} ORDER BY {row} LIMIT {EXAMPLES}', params)]
         filled = conn.execute(f"SELECT COUNT(*) FROM {src} WHERE {ref} IS NOT NULL AND TRIM(CAST({ref} AS TEXT)) <> ''").fetchone()[0]
         text = tr(f'{failures} 行无法转成{CAST_TYPES[to]}，这些行的「{target}」是空的', f'{failures} rows could not be converted to {CAST_TYPES[to]}, and "{target}" is empty in those rows') if failures else tr(f'{filled} 行都转成了{CAST_TYPES[to]}', f'{filled} rows were all converted to {CAST_TYPES[to]}')
         return {'failures': failures, 'failed': failed, 'affected': filled - failures, 'text': text,
@@ -470,7 +472,8 @@ def _calc(op, src, columns, ctx, label):
 
     def measure(conn, src, out):
         errors = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {failing}', failing_params).fetchone()[0]
-        rows = [r[0] for r in conn.execute(f'SELECT rowid FROM {src} WHERE {failing} ORDER BY rowid LIMIT 5', failing_params)]
+        row = table_row(conn, src)
+        rows = [r[0] for r in conn.execute(f'SELECT {row} FROM {src} WHERE {failing} ORDER BY {row} LIMIT 5', failing_params)]
         notices = shift_notices(conn, src, result['sql'], result['params'], sources, result['truncates']) if new['type'] in ('date', 'datetime') else []
         notices += lpad_notices(conn, src, result)
         total = _count(conn, src)
@@ -631,7 +634,8 @@ def _dedupe(op, src, columns, ctx, label):
         raise OpError(tr(f'{label}：保留 first（第一条）还是 last（最后一条）', f'{label}: say whether to keep first or last'))
     names = ', '.join(_q(c['name']) for c in columns)
     if not keys:   # the whole row (the columns a person sees): identical rows are the same row, whichever is kept
-        select = f'SELECT {names} FROM {src} WHERE rowid IN (SELECT MIN(rowid) FROM {src} GROUP BY {", ".join(_q(c["name"]) for c in visible(columns))})'
+        row = row_name(c['name'] for c in columns)   # rowid, or another name for it when a column is called rowid (sql_names)
+        select = f'SELECT {names} FROM {src} WHERE {row} IN (SELECT MIN({row}) FROM {src} GROUP BY {", ".join(_q(c["name"]) for c in visible(columns))})'
         measure = lambda conn, src, out: {'dropped': _count(conn, src) - _count(conn, out), 'affected': _count(conn, src) - _count(conn, out), 'text': tr('整行完全一样的只留一行', 'Only one of each fully identical row is kept')}
         return {'columns': columns, 'select': select, 'params': [], 'measure': measure}
     order = _col(columns, op.get('order_by'), label, tr('排序的列', 'order-by column')) if op.get('order_by') else None
@@ -641,8 +645,10 @@ def _dedupe(op, src, columns, ctx, label):
     ref = _ref(order)
     direction = '' if keep == 'first' else ' DESC'
     blank = ' OR '.join(_blank(c['name']) for c in keys)
-    select = (f'SELECT {names} FROM (SELECT {names}, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY ({ref} IS NULL), {ref}{direction}, rowid{direction}) AS __rn, '
-              f'({blank}) AS __blank FROM {src}) WHERE __rn = 1 OR __blank')
+    rn, blanked = (free_name(n, [c['name'] for c in columns]) for n in ('__rn', '__blank'))   # never a column's own name: WHERE would read the column
+    row = row_name(c['name'] for c in columns)
+    select = (f'SELECT {names} FROM (SELECT {names}, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY ({ref} IS NULL), {ref}{direction}, {row}{direction}) AS {rn}, '
+              f'({blank}) AS {blanked} FROM {src}) WHERE {rn} = 1 OR {blanked}')
     filled = ' AND '.join(f'NOT {_blank(c["name"])}' for c in keys)
 
     def measure(conn, src, out):
@@ -744,7 +750,8 @@ def _extract(op, src, columns, ctx, label):
             f"SELECT COUNT(*), COALESCE(SUM(pl_part({ref}, ?, 1) IS NULL), 0), COALESCE(SUM({ref} IS NULL OR CAST({ref} AS TEXT) = ''), 0), "
             f'COALESCE(SUM(pl_part({ref}, ?, 1) IS NOT NULL AND pl_part({ref}, ?, ?) IS NULL), 0), COALESCE(SUM(pl_part({ref}, ?, ?) = \'\'), 0), '
             f'COALESCE(SUM(pl_part({ref}, ?, ?) IS NOT NULL), 0) FROM {src}', [separator, separator, separator, at, separator, at, separator, at]).fetchone()
-        examples = [{'row': r, 'value': v} for r, v in conn.execute(f'SELECT rowid, {ref} FROM {src} WHERE pl_part({ref}, ?, 1) IS NULL ORDER BY rowid LIMIT {EXAMPLES}', [separator])]
+        row = table_row(conn, src)
+        examples = [{'row': r, 'value': v} for r, v in conn.execute(f'SELECT {row}, {ref} FROM {src} WHERE pl_part({ref}, ?, 1) IS NULL ORDER BY {row} LIMIT {EXAMPLES}', [separator])]
         which = tr('最后一段', 'the last part') if part == 'last' else tr(f'第 {part} 段', f'part {part}')
         if without:
             text = tr(f'{total} 行里有 {without} 行没有“{separator}”，这些行的「{target}」是空的', f'{without} of {total} rows had no "{separator}", so "{target}" is empty in them') + \
@@ -833,14 +840,19 @@ def _latest(op, src, columns, ctx, label):
     names = ', '.join(_q(c['name']) for c in columns)
     part = ', '.join(_q(c['name']) for c in keys)
     ref = _ref(order)
-    select = (f'SELECT {names} FROM (SELECT {names}, rowid AS __latest_at, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {ref} DESC, rowid DESC) AS __latest_rn '
-              f'FROM {src}) WHERE __latest_rn = 1 ORDER BY __latest_at')
+    at, rn = (free_name(n, [c['name'] for c in columns]) for n in ('__latest_at', '__latest_rn'))   # never a column's own name: WHERE and ORDER BY would read the column
+    row = row_name(c['name'] for c in columns)
+    select = (f'SELECT {names} FROM (SELECT {names}, {row} AS {at}, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {ref} DESC, {row} DESC) AS {rn} '
+              f'FROM {src}) WHERE {rn} = 1 ORDER BY {at}')
     blank_key = ' OR '.join(_blank(c['name']) for c in keys)
+    aliased = ', '.join(f'{_q(c["name"])} AS g{i}' for i, c in enumerate(keys))
+    groups = ', '.join(f'g{i}' for i in range(len(keys)))
 
     def measure(conn, src, out):
         total, kept = _count(conn, src), _count(conn, out)
-        tied = conn.execute(f'SELECT {part}, COUNT(*) AS __n FROM (SELECT {part}, RANK() OVER (PARTITION BY {part} ORDER BY {ref} DESC) AS __r FROM {src}) '
-                            f'WHERE __r = 1 GROUP BY {part} HAVING __n > 1 ORDER BY __n DESC, {part}').fetchall()
+        # the keys as g0, g1… beside the rank r, nothing else: no column of the person's is in the outer query to be read in place of r, and the count is COUNT(*)
+        tied = conn.execute(f'SELECT {groups}, COUNT(*) FROM (SELECT {aliased}, RANK() OVER (PARTITION BY {part} ORDER BY {ref} DESC) AS r FROM {src}) '
+                            f'WHERE r = 1 GROUP BY {groups} HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC, {groups}').fetchall()
         empty_order = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {_blank(order["name"])}').fetchone()[0]
         blank_rows, blank_groups = conn.execute(f'SELECT COALESCE(SUM(n), 0), COUNT(*) FROM (SELECT COUNT(*) AS n FROM {src} WHERE {blank_key} GROUP BY {part})').fetchone()
         tie_groups, tied_rows = len(tied), sum(r[-1] - 1 for r in tied)
@@ -896,7 +908,8 @@ def _split_columns(op, src, columns, ctx, label):
     def measure(conn, src, out):
         total, few, many, empty = conn.execute(f'SELECT COUNT(*), COALESCE(SUM(n < {wanted}), 0), COALESCE(SUM(n > {wanted}), 0), COALESCE(SUM(n IS NULL), 0) '
                                                f'FROM (SELECT {count} AS n FROM {src})', [separator, how]).fetchone()
-        listed = lambda cmp: [{'row': r, 'value': v, 'parts': n} for r, v, n in conn.execute(f'SELECT rowid, {ref}, {count} FROM {src} WHERE {count} {cmp} {wanted} ORDER BY rowid LIMIT {EXAMPLES}', [separator, how] * 2)]
+        row = table_row(conn, src)
+        listed = lambda cmp: [{'row': r, 'value': v, 'parts': n} for r, v, n in conn.execute(f'SELECT {row}, {ref}, {count} FROM {src} WHERE {count} {cmp} {wanted} ORDER BY {row} LIMIT {EXAMPLES}', [separator, how] * 2)]
         cut = tr(f'按“{separator}”', f'on "{separator}"') if separator is not None else tr(f'按宽度 {"、".join(map(str, widths))}', f'at widths {", ".join(map(str, widths))}')
         text = tr(f'「{col["name"]}」{cut}拆成 {wanted} 列：{total - few - many - empty} 行正好 {wanted} 段', f'"{col["name"]}" split {cut} into {wanted} columns: {total - few - many - empty} rows had exactly {wanted} parts')
         if few:
@@ -973,7 +986,8 @@ def _json_column(columns, op, label, what) -> dict:
 
 def _bad_json(conn, src, ref, path) -> tuple[int, list[dict]]:
     count = conn.execute(f"SELECT COUNT(*) FROM {src} WHERE pl_json_state({ref}, ?) = 'bad'", [path]).fetchone()[0]
-    listed = [{'row': r, 'value': v} for r, v in conn.execute(f"SELECT rowid, {ref} FROM {src} WHERE pl_json_state({ref}, ?) = 'bad' ORDER BY rowid LIMIT {EXAMPLES}", [path])]
+    row = table_row(conn, src)
+    listed = [{'row': r, 'value': v} for r, v in conn.execute(f"SELECT {row}, {ref} FROM {src} WHERE pl_json_state({ref}, ?) = 'bad' ORDER BY {row} LIMIT {EXAMPLES}", [path])]
     return count, listed
 
 
@@ -1016,13 +1030,14 @@ def _copied_rows(col: dict, columns: list[dict], src: str, place: str, items: st
     side = f'{SPLIT_SIDE}{place or src}'
     out_columns = [made if c is col else c if c.get('hidden') else {**c, 'fan': c.get('fan') or [side], 'rep': [*c.get('rep', []), side]} for c in columns] + \
                   [{'name': side, 'type': 'integer', 'hidden': True}]
-    selects = [f'j.value AS {_q(c["name"])}' if c is col else f's.{_q(c["name"])}' for c in columns] + [f's.rowid AS {_q(side)}']
+    row = row_name(c['name'] for c in columns)
+    selects = [f'j.value AS {_q(c["name"])}' if c is col else f's.{_q(c["name"])}' for c in columns] + [f's.{row} AS {_q(side)}']
 
     def before(conn, src, row_cap):
         rows = conn.execute(f'SELECT COALESCE(SUM(json_array_length({items % _q(col["name"])})), 0) FROM {src}', params).fetchone()[0]
         if rows > row_cap:
             raise OpError(tr(f'{label}：{what[0]}会产生 {rows:,} 行，超过一次最多 {row_cap:,} 行，没有运行。{what[1]}', f'{label}: {what[0]} would produce {rows:,} rows, more than the {row_cap:,} allowed at once, so it did not run. {what[1]}'))
-    select = f'SELECT {", ".join(selects)} FROM {src} AS s, json_each({items % ("s." + _q(col["name"]))}) AS j ORDER BY s.rowid, j.key'
+    select = f'SELECT {", ".join(selects)} FROM {src} AS s, json_each({items % ("s." + _q(col["name"]))}) AS j ORDER BY s.{row}, j.key'
     return out_columns, select, before
 
 
@@ -1082,7 +1097,8 @@ def _constant(op, src, columns, ctx, label):
         def numbered(conn, src, out):
             total = _count(conn, src)
             return {'affected': total, 'text': tr(f'「{target}」按行到这一步的顺序从 1 编到 {total}；输入的顺序变了，编号也会变', f'"{target}" numbers the rows from 1 to {total} in the order they reach this step; if the input order changes, so do the numbers')}
-        return {'columns': [*columns, new], 'select': f'SELECT {names}, ROW_NUMBER() OVER (ORDER BY rowid) AS {_q(target)} FROM {src} ORDER BY rowid', 'params': [], 'measure': numbered}
+        row = row_name(c['name'] for c in columns)
+        return {'columns': [*columns, new], 'select': f'SELECT {names}, ROW_NUMBER() OVER (ORDER BY {row}) AS {_q(target)} FROM {src} ORDER BY {row}', 'params': [], 'measure': numbered}
     run = run_moment(ctx)
     at = run['at'][:19].replace('T', ' ')
     new = {'name': target, 'type': 'datetime', 'badge': 'new', 'constant': 'run_time'}

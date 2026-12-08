@@ -30,6 +30,7 @@ from ontology_poc_generator.object_types import (
     element_row, held_note, keep_unsaid, log_entries, one_telling, recheck_after_write, unconfirmed_producers, write_confirmation)
 from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, FUNCTION_DOCS, compile_expression, error_condition
 from ontology_poc_generator.pipeline_funcs import guess_formats, number_text, prepare_patterns, register
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.pipeline_llm import LlmRun, LlmService, cache_counts, contract_of, effective
 from ontology_poc_generator.pipeline_llm_review import review_rows, review_state
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, CATALOG, UPSTREAM, aggregation_options, lpad_notices, new_context, shift_notices, visible
@@ -107,7 +108,8 @@ def resolve_inputs(conn, engine, spec, user: dict | None) -> dict:
             dataset = current_dataset(conn, summary['dataset'])
             table = f'pv_{len(cleanup)}'
             engine.execute(f'DROP TABLE IF EXISTS temp.{table}')
-            engine.execute(f'CREATE TEMP TABLE {table} AS SELECT * FROM {_q(dataset["table_name"])} WHERE rowid IN (SELECT value FROM json_each(?))', (json.dumps(summary['positions']),))
+            row = table_row(engine, _q(dataset['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
+            engine.execute(f'CREATE TEMP TABLE {table} AS SELECT * FROM {_q(dataset["table_name"])} WHERE {row} IN (SELECT value FROM json_each(?))', (json.dumps(summary['positions']),))
             cleanup.append(table)
             cols = dataset_columns(conn, dataset['id'])
             views[step['view']] = {'table': table, 'rows': len(summary['positions']), 'columns': [{'name': n, 'type': c['type']} for n, c in cols.items()], 'source': dataset['name']}
@@ -434,7 +436,7 @@ def preview(conn, engine, payload: dict, user: dict | None, llm: LlmService | No
         if report['id'] == node:
             limit = min(max(int(payload.get('rows') or PREVIEW_ROWS), 1), PREVIEW_ROWS)
             cols = [c2['name'] for c2 in visible(compiled['columns'])]
-            captured['rows'] = [list(r) for r in c.execute(f'SELECT {", ".join(_q(n) for n in cols)} FROM {compiled["table"]} ORDER BY rowid LIMIT {limit}')]
+            captured['rows'] = [list(r) for r in c.execute(f'SELECT {", ".join(_q(n) for n in cols)} FROM {compiled["table"]} ORDER BY {table_row(c, compiled["table"])} LIMIT {limit}')]
             captured['stats'] = node_stats(c, compiled['table'], compiled['columns'])
             captured['columns'] = _column_info(compiled['columns'], found['ctx'])
     try:
@@ -718,7 +720,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
                 if held > OUTPUT_CAP:   # said before the rows are read into memory
                     raise PipelineRunError(tr(f'输出一共 {held:,} 行，超过一次运行最多 {OUTPUT_CAP:,} 行，没有写数据集。先在前面过滤，或汇总后再输出', f'The output has {held:,} rows in all, more than the {OUTPUT_CAP:,} allowed in one run, so no dataset was written. Filter earlier, or summarize before the output'))
                 cols = compiled['output']['columns']
-                read = c.execute(f'SELECT {", ".join(_q(col["name"]) for col in cols)} FROM {compiled["table"]} ORDER BY rowid').fetchall()
+                read = c.execute(f'SELECT {", ".join(_q(col["name"]) for col in cols)} FROM {compiled["table"]} ORDER BY {table_row(c, compiled["table"])}').fetchall()
                 outputs[report['id']] = [[_as_text(v, col['type']) for v, col in zip(r, cols)] for r in read]
                 at = [[col['name'] for col in cols].index(k) for k in compiled['output'].get('key') or ()]
                 if at:   # the key was checked on the values computed; a dataset keeps their text, which must tell the same keys apart
@@ -1113,17 +1115,18 @@ def trial_expression(conn, engine, payload: dict, user: dict | None, llm: LlmSer
             fields = result['fields']
             patterns = pipeline_regex.current()
             patterns.begin_step()   # the expression tried is a step of its own, with the preview budget
-            prepare_patterns(c, f'{table} ORDER BY rowid LIMIT {max(sample, TRIAL_SHOWN)}', result.get('patterns'))
-            shown = f'SELECT {"".join(_q(f) + ", " for f in fields)}{result["sql"]} FROM (SELECT * FROM {table} ORDER BY rowid LIMIT {TRIAL_SHOWN})'
+            row = table_row(c, table)   # rowid, or its other name when a column is called rowid (sql_names)
+            prepare_patterns(c, f'{table} ORDER BY {row} LIMIT {max(sample, TRIAL_SHOWN)}', result.get('patterns'), row=row)
+            shown = f'SELECT {"".join(_q(f) + ", " for f in fields)}{result["sql"]} FROM (SELECT * FROM {table} ORDER BY {row} LIMIT {TRIAL_SHOWN})'
             out['rows'] = [{'fields': dict(zip(fields, r[:-1])), 'value': r[-1]} for r in c.execute(shown, result['params'])]
             failing, params = error_condition(result['sql'], result['params'], fields)
-            counted = c.execute(f'SELECT COUNT(*), COALESCE(SUM({failing}), 0) FROM (SELECT * FROM {table} ORDER BY rowid LIMIT {sample})', params).fetchone()
+            counted = c.execute(f'SELECT COUNT(*), COALESCE(SUM({failing}), 0) FROM (SELECT * FROM {table} ORDER BY {row} LIMIT {sample})', params).fetchone()
             out['rows_tried'], out['errors'] = counted
             if result['type'] in ('date', 'datetime'):
                 by_name = {col['name']: col for col in columns}
-                out['notices'] = shift_notices(c, f'(SELECT * FROM {table} ORDER BY rowid LIMIT {sample})', result['sql'], result['params'],
+                out['notices'] = shift_notices(c, f'(SELECT * FROM {table} ORDER BY {row} LIMIT {sample})', result['sql'], result['params'],
                                                 [by_name[f] for f in fields if by_name[f]['type'] in ('date', 'datetime')], result['truncates'])
-            longer = lpad_notices(c, f'(SELECT * FROM {table} ORDER BY rowid LIMIT {sample})', result)
+            longer = lpad_notices(c, f'(SELECT * FROM {table} ORDER BY {row} LIMIT {sample})', result)
             if longer:
                 out['notices'] = out.get('notices', []) + longer
         register(engine)

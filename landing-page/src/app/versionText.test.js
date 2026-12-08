@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { keyText, multiCheckText, percentText, typeLabel } from "./format.js";
-import { diffRowLines, diffText, exportChangeText, formulaLines, keyListText, modeLabel, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
+import { diffRowLines, diffText, exportChangeText, formulaLines, headerLines, keyListText, modeLabel, noChangeText, timeline, versionChangeText, versionWay } from "./versionText.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -76,6 +76,13 @@ test("formula cells read from Excel are named by sheet, row and column", () => {
   assert.deepEqual(formulaLines({ trimmed_cells: { a: 1 } }), []);
   assert.deepEqual(formulaLines(undefined), []);
   assert.deepEqual(formulaLines({ formula_text_count: 2 }), ["2 个公式格子没有存下计算结果，按公式原文读入"]);   // what a viewer is told: no cell
+});
+
+test("headers stored under another name are named", () => {
+  assert.deepEqual(headerLines({ renamed_headers: [{ written: "oid", stored: "oid_2" }, { written: "name", stored: "name_2" }] }),
+    ["表头换了名字存下：“oid”存为“oid_2”；“name”存为“name_2”（只差大小写的名字算同一个，rowid、_rowid_、oid 三个要留一个给行号；按主键更新时，文件里的表头也这样对上）"]);
+  assert.deepEqual(headerLines({ formula_values: 2 }), []);
+  assert.deepEqual(headerLines(undefined), []);
 });
 
 test("the Excel download says which cells it had to change", () => {

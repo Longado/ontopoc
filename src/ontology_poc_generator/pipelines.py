@@ -39,6 +39,7 @@ from ontology_poc_generator import pipeline_python
 from ontology_poc_generator.pipeline_regex import PatternFailed, close_scope, open_scope
 from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import free_name, made_row_names, row_name, table_row
 from ontology_poc_generator.pipeline_expr import WordMap
 
 NUMERIC = ('integer', 'decimal')
@@ -220,12 +221,13 @@ def _on(step: dict) -> str:
     return ' AND '.join(f'l.{_q(p["left"])} = r.{_q(p["right"])} AND l.{_q(p["left"])} <> \'\'' for p in step['on'])
 
 
-def _join_sql(step: dict, table: str, left: str, right: str, columns: list[dict]) -> str:
+def _join_sql(step: dict, table: str, left: str, right: str, columns: list[dict], rows: tuple[str, str] = ('rowid', 'rowid')) -> str:
+    """`rows`: the names the left and the right table's row numbers are read by (sql_names.row_name)."""
     if step['how'] in ('anti', 'semi'):
         select = ', '.join(f'l.{_q(c["name"])}' for c in columns)
         return (f'CREATE TEMP TABLE {table} AS SELECT {select} FROM {left} AS l WHERE {"NOT " if step["how"] == "anti" else ""}'
                 f'EXISTS (SELECT 1 FROM {right} AS r WHERE {_on(step)})')
-    sources = [f'l.rowid AS {_q(c["name"])}' if c.get('rowid_of') == 'l' else f'r.rowid AS {_q(c["name"])}' if c.get('rowid_of') == 'r'
+    sources = [f'l.{rows[0]} AS {_q(c["name"])}' if c.get('rowid_of') == 'l' else f'r.{rows[1]} AS {_q(c["name"])}' if c.get('rowid_of') == 'r'
                else f'{c["side"]}.{_q(c["source"])} AS {_q(c["name"])}' for c in columns]
     return f'CREATE TEMP TABLE {table} AS SELECT {", ".join(sources)} FROM {left} AS l {step["how"].upper()} JOIN {right} AS r ON {_on(step)}'
 
@@ -240,7 +242,9 @@ def _transform(step: dict, sid: str, src: str, columns: list[dict], ctx: dict, i
     stages = []
     for j, op in enumerate(operators):
         label = tr(f'步骤 {sid} 的第 {j + 1} 个操作', f'operator {j + 1} of step {sid}')
-        stage = compile_op(op, src, columns, ctx, tr(f'{label}（{op.get("op") if isinstance(op, dict) else op}）', f'{label} ({op.get("op") if isinstance(op, dict) else op})'), place=f'{sid}_{j + 1}')
+        named = tr(f'{label}（{op.get("op") if isinstance(op, dict) else op}）', f'{label} ({op.get("op") if isinstance(op, dict) else op})')
+        stage = compile_op(op, src, columns, ctx, named, place=f'{sid}_{j + 1}')
+        made_row_names([[c['name'] for c in columns]], (c['name'] for c in stage['columns']), named)   # a calc called oid beside rowid and _rowid_
         table = f'pl_{index}_{j}'
         stages.append({'op': op['op'], 'table': table, 'sql': f'CREATE TEMP TABLE {table} AS {stage["select"]}', 'params': stage['params'], 'measure': stage['measure'],
                        'resolve': stage.get('resolve'), 'before': stage.get('before'), 'patterns': stage.get('patterns')})
@@ -457,6 +461,9 @@ def check_pipeline(spec, datasets: dict, views: dict | None = None, ctx: dict | 
                 raise ValueError(tr(f'步骤 {sid}：已经有一个输出叫「{name}」，两个输出不能写到同一个数据集', f'Step {sid}: there is already an output called "{name}", and two outputs cannot write to the same dataset'))
             outputs.add(name)
             columns[sid] = _output(step, sid, source)['columns']
+        if kind in ('join', 'llm', 'python', 'union'):   # columns from two sides, or named by a model or a script: the next step reads them by row order
+            refs = [step.get('left'), step.get('right')] if kind == 'join' else step.get('inputs') or [] if kind == 'union' else [step.get('from')]
+            made_row_names([[c['name'] for c in columns[r]] for r in refs if isinstance(r, str) and r in columns], (c['name'] for c in columns[sid]), tr(f'步骤 {sid}', f'Step {sid}'))
     return copy.deepcopy(spec)
 
 
@@ -477,7 +484,7 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
         elif step['type'] == 'join':
             (left, lcols), (right, rcols) = kept[step['left']], kept[step['right']]
             columns = _join_columns(step, lcols, rcols)
-            sql = _join_sql(step, table, left, right, columns)
+            sql = _join_sql(step, table, left, right, columns, tuple(row_name(c['name'] for c in side) for side in (lcols, rcols)))
         elif step['type'] == 'transform':
             src, columns = kept[step['from']]
             table, columns, stages = _transform(step, sid, src, columns, ctx, index)
@@ -495,8 +502,7 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
             case = ' '.join(f'WHEN ({b["cond"]}) THEN {i}' for i, b in enumerate(ruled))
             params = [p for b in ruled for p in b['params']]
             names = ', '.join(_q(c['name']) for c in columns)
-            taken = {c['name'] for c in columns}
-            marker = next(m for m in (BRANCH, *(f'{BRANCH}_{k}' for k in range(1, len(taken) + 2))) if m not in taken)   # never one of the source's own columns
+            marker = free_name(BRANCH, [c['name'] for c in columns])   # never one of the source's own columns, in any case
             sql = f'CREATE TEMP TABLE {table} AS SELECT {names}, CASE {case} ELSE -1 END AS {_q(marker)} FROM {src}'
             split = []
             for i, b in enumerate(made):
@@ -847,7 +853,7 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                     conn.execute(f'DROP TABLE IF EXISTS temp.{stage["table"]}')
                     if stage.get('before'):   # a split into rows or a JSON explode that would make more than row_cap rows is refused before it runs, as a join is
                         stage['before'](conn, previous, row_cap)
-                    prepare_patterns(conn, previous, stage.get('patterns'))
+                    prepare_patterns(conn, previous, stage.get('patterns'), row=table_row(conn, previous))
                     conn.execute(stage['sql'], stage['params'])
                     extra = stage['measure'](conn, previous, stage['table'])
                     if stage.get('resolve'):

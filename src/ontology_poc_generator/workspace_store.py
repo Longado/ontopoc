@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
+from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -1128,15 +1129,34 @@ def current_dataset(conn, name: str) -> dict | None:
 
 def _unique_names(records) -> list[str]:
     """Column names in first-seen order; a name equal to an earlier one apart from case gets _2, _3 (SQLite names are
-    case-insensitive)."""
+    case-insensitive), and so does the third of rowid, _rowid_ and oid: with all three taken a row's number has no name to be
+    read by (sql_names.row_name)."""
     stored: list[str] = []
     for key in dict.fromkeys(k for r in records for k in r):
         name, n = key, 1
-        while name.lower() in {x.lower() for x in stored}:
+        while name.lower() in {x.lower() for x in stored} or (name.lower() in ROW_NAMES and {*ROW_NAMES} <= {name.lower(), *(x.lower() for x in stored)}):
             n += 1
             name = f'{key}_{n}'
         stored.append(name)
     return stored
+
+
+def stored_names(headers, stored) -> dict[str, str]:
+    """{header: the column it is stored as} for the headers of a file that updates a dataset with these stored columns, renamed as an upload renames them
+    (_unique_names): the file's own repeats first (Name and name: name_2; rowid, _rowid_, oid: oid_2), then a header that clashes with a stored column
+    apart from case, or is a row name beside the other two, goes to the column its upload made of it (name_2, oid_2) when the dataset has one."""
+    headers = list(dict.fromkeys(headers))
+    own = dict(zip(headers, _unique_names([dict.fromkeys(headers)])))
+    exact, lowered = set(stored), {str(s).lower() for s in stored}
+    used = {n for n in own.values() if n in exact}
+    out = {}
+    for header in headers:
+        name = own[header]
+        if name not in exact and (name.lower() in lowered or (name.lower() in ROW_NAMES and {*ROW_NAMES} - {name.lower()} <= lowered)):
+            name = next((f'{name}_{n}' for n in range(2, len(lowered) + 2) if f'{name}_{n}' in exact and f'{name}_{n}' not in used), name)
+            used.add(name)
+        out[header] = name
+    return out
 
 
 def import_records(conn, name: str, records, origin: str, file_sha256: str, who: str = 'system',
@@ -1210,7 +1230,7 @@ def _set_current(conn, who: str, dataset: dict) -> None:
 
 def dataset_records(conn, dataset: dict) -> list[dict]:
     """Every row of one stored dataset version, in the order it was stored, as {column: text or None}."""
-    cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY rowid')
+    cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY {table_row(conn, _quote(dataset["table_name"]))}')   # rowid, or its other name (sql_names)
     names = [c[0] for c in cursor.description]
     return [dict(zip(names, row)) for row in cursor]
 
@@ -1367,6 +1387,10 @@ def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None
     if len(set(key_columns)) != len(key_columns):
         raise ValueError(tr(f'主键列里有重复的列：{tr("、", ", ").join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}', f'The key columns repeat a column: {", ".join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}'))
     before = dataset_records(conn, current)
+    stored = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (current['id'],))]
+    as_stored = stored_names([k for r in records for k in r], stored)   # the file's headers as its upload stored them: oid as oid_2, a case repeat as name_2
+    records = [{as_stored[k]: v for k, v in r.items()} for r in records]
+    key_columns = [as_stored.get(c) or stored_names([c], stored)[c] for c in key_columns]   # a key may be named as the file writes it
     merged, counts = merge_by_key(before, records, key_columns, places, sheet)
     file_rows = len(records) + sum((dropped or {}).values())
     return {'name': name, 'mode': mode, 'records': merged, 'rows_in': None, 'dropped': None, 'key_columns': list(key_columns),
@@ -1503,7 +1527,7 @@ def _repeated_keys(conn, query: str, table: str, columns: list[str], limit: int 
     for row in conn.execute(query + (f' LIMIT {int(limit)}' if limit else '')):
         key = [None if v is None else str(v) for v in row[:-1]]
         spelled = list(dict.fromkeys(' + '.join('' if v is None else str(v) for v in r) for r in conn.execute(
-            f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {where} ORDER BY rowid', key)))
+            f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {where} ORDER BY {table_row(conn, table)}', key)))
         out.append({'key': key, 'rows': row[-1], **({'spellings': spelled} if len(spelled) > 1 else {})})
     return out
 

@@ -22,6 +22,7 @@ import hashlib
 import json
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.object_types import (
     TYPE_PREFIX, TypeRefused, _content, _flag, _quote, current_dataset, dataset_columns, element_row, type_id, whole_type_row, _visible)
 from ontology_poc_generator.row_rules import keeps, restriction
@@ -215,7 +216,8 @@ def drop_stale_notes(conn, english: str, content: dict, who: str | None) -> None
 
 def _own_rows(conn, dataset: dict, limit) -> str:
     """A temporary list of the rowids a row rule lets this person see (as object_types.rules_readout makes it); its name."""
-    cursor = conn.execute(f'SELECT rowid, * FROM {_quote(dataset["table_name"])} ORDER BY rowid')
+    row = table_row(conn, _quote(dataset['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
+    cursor = conn.execute(f'SELECT {row}, * FROM {_quote(dataset["table_name"])} ORDER BY {row}')
     names = [c[0] for c in cursor.description][1:]
     kept = [(r[0],) for r in cursor if keeps(dict(zip(names, r[1:])), limit)]
     conn.execute('DROP TABLE IF EXISTS temp.conflict_rows')
@@ -226,7 +228,7 @@ def _own_rows(conn, dataset: dict, limit) -> str:
 
 def _overlap(conn, dataset: dict, merged: list[dict], only: str | None) -> int:
     holds, params = holds_sql(merged, lambda c: (_trim(_quote(c)), _quote(c)))
-    within = f' AND rowid IN (SELECT r FROM temp.{only})' if only else ''
+    within = f' AND {table_row(conn, _quote(dataset["table_name"]))} IN (SELECT r FROM temp.{only})' if only else ''
     return conn.execute(f'SELECT COUNT(*) FROM {_quote(dataset["table_name"])} WHERE {holds}{within}', params).fetchone()[0]
 
 

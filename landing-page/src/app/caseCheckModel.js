@@ -83,6 +83,7 @@ export function setHeadLines(set) {
   const byValue = set.defaults.by_value ?? [];
   const values = byValue.length ? t("cases.set.defaultsBy", { values: listOf(byValue.map((v) => `${v.value} × ${v.count}`)) }) : "";
   const check = set.check ?? {};
+  const failedClauses = (set.failed ?? []).filter((f) => f.pass !== "interactions").flatMap((f) => f.clauses ?? []);
   return [
     { key: "defaults", text: t("cases.head.defaults", { part: of(set.defaults) }) + values, warn: set.defaults.count > 0 },
     { key: "drafted", text: t("cases.set.drafted", { model: set.model, prompt: set.prompt_version, by: set.by, kept: set.cases.length, refused: set.refused.length,
@@ -91,7 +92,11 @@ export function setHeadLines(set) {
     ...(set.citation_notes ? [{ key: "citationNotes", text: t("cases.set.citationNotes", { count: set.citation_notes }) }] : []),
     ...(set.not_returned?.length ? [{ key: "notReturned", text: t("cases.set.notReturned", { clauses: listOf(set.not_returned) }), warn: true }] : []),
     ...(set.to_be_confirmed ? [{ key: "open", text: t("cases.set.open", { count: set.to_be_confirmed }) }] : []),
-    ...(set.failed?.length ? [{ key: "failed", text: t("cases.set.failed", { clauses: listOf(set.failed.flatMap((f) => f.clauses ?? [])) }), warn: true }] : []),
+    ...(failedClauses.length ? [{ key: "failed", text: t("cases.set.failed", { clauses: listOf(failedClauses) }), warn: true }] : []),
+    ...((set.failed ?? []).some((f) => f.pass === "interactions") ? [{ key: "failedInteractions", text: t("cases.set.failedInteractions"), warn: true }] : []),
+    ...(set.cut ?? []).map((c, i) => (c.pass === "interactions"
+      ? { key: `cut${i}`, text: t("cases.set.cutInteractions"), warn: true }
+      : { key: `cut${i}`, text: t("cases.set.cut", { clauses: listOf(c.clauses) }), warn: true })),
     check.refused ? { key: "check", text: t("cases.set.unchecked", { reason: check.reason }), warn: true }
       : { key: "check", text: t("cases.set.check", { passes: check.passes, fails: check.fails, errors: check.errors, notes: check.notes }), warn: check.fails > 0 },
   ];

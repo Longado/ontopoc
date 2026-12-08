@@ -131,6 +131,12 @@ test("a drafted set is headed by its defaults, grouped by value, then says who d
   assert.ok(lines.some((l) => l.text === "Citations that can't be checked by name (the clause names no term): 2" && !l.warn));
   assert.ok(lines.some((l) => l.text === "Cut off at the output limit before these clauses: R9.1, R9.2" && l.warn));
   assert.ok(!setHeadLines({ ...DRAFTED, citation_notes: 0, not_returned: [] }).some((l) => l.key === "citationNotes" || l.key === "notReturned"));
+  const cut = setHeadLines({ ...DRAFTED, cut: [{ pass: "clauses", clauses: ["R1.1", "R1.2"] }, { pass: "interactions", clauses: ["R1.1", "R1.2", "R2.1"] }] });
+  assert.ok(cut.some((l) => l.text === "Cut off at the output limit while drafting R1.1, R1.2: its last cases may be missing" && l.warn));
+  assert.ok(cut.some((l) => l.text === "Cut off at the output limit while drafting how the clauses act together: its last cases may be missing" && l.warn));
+  assert.ok(!setHeadLines({ ...DRAFTED, cut: [] }).some((l) => l.key.startsWith("cut")));
+  const failed = setHeadLines({ ...DRAFTED, failed: [{ pass: "interactions", clauses: [], reason: "x" }] });
+  assert.ok(failed.some((l) => l.text === "No cases came back for how the clauses act together" && l.warn));
   setLocale("zh");
   assert.equal(setHeadLines(DRAFTED)[0].text, "默认值：120 个中的 70 个预期值靠默认值（within 500 ms × 68、pump_state=Fault × 2）");
   setLocale("en");
