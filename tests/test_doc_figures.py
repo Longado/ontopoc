@@ -106,7 +106,7 @@ class ImageModel(CaseModel):
 
 
 FIGURE_CASE = case('The figure shows Priming going on to Dosing', ['4.3'], 'state_transition',
-                   [step('pump_state', 'Priming', ['4.3', 'fig-1']), step('flow_rate', '8', ['4.2', 'fig-1'], **{'for': {'value': 3, 'unit': 's'}})],
+                   [step('pump_state', 'Priming', ['4.3', 'fig-1']), step('flow_rate', '8', ['4.3', 'fig-1'], **{'for': {'value': 3, 'unit': 's'}})],
                    [expect('pump_state', 'Dosing', 'clause', ['4.3', 'fig-1'])])
 
 
@@ -141,7 +141,7 @@ class FigureRouteTests(WordCase):
         hidden = self.vera.get(f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-1')
         self.assertEqual(hidden, missing)
         self.assertEqual(hidden[0], 404)
-        self.assertEqual(self.bob.get(f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-1')[0], 200)
+        self.assertEqual(self.raw_get(self.bob, f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-1')[0], 200)   # a builder reads it
         self.assertEqual(self.bob.get(f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-9')[0], 404)
 
     def test_the_figure_route_is_in_the_role_table_for_readers(self):
