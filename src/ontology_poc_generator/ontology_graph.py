@@ -333,7 +333,10 @@ def _board_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], li
     from ontology_poc_generator import dashboards   # it reads the explorer, which reads this module's neighbours
     nodes, edges = [], []
     for summary in sorted(dashboards.list_dashboards(conn, user), key=lambda b: b['id']):
-        record = dashboards._found(conn, user, summary['id'])
+        try:
+            record = dashboards._found(conn, user, summary['id'])
+        except dashboards.DashboardRefused:   # closed to them since it was listed (expired): not drawn, as the boards page does not open it
+            continue
         spec, reads, cant = record['spec'], set(), []
         for card in spec['components']:
             if 'query' not in card:
