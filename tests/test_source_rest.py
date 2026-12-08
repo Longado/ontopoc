@@ -198,7 +198,7 @@ class AllowListTests(RestCase):
             self.assertIn(ENV, body['error'])
             with mock.patch.dict('os.environ', {ENV: ''}):
                 self.assertEqual(self.ask(admin, 'post', '/api/workspace/sources', self.rest())[0], 400)
-            self.assertEqual(self.ask(admin, 'get', '/api/workspace/sources')[1], {'sources': []})
+            self.assertEqual(self.ask(admin, 'get', '/api/workspace/sources')[1]['sources'], [])
             self.assertEqual(self.api.seen, [])   # nothing was asked of the API while saving
 
     def test_a_redirect_off_the_list_is_refused_and_the_other_host_is_never_asked(self):

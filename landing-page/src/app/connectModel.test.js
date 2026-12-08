@@ -17,6 +17,8 @@ test("each failure the server words maps to its likely cause", () => {
   assert.equal(diagnose("连接超时或读取超时（连接 10 秒、读取 30 秒没有应答）").kind, "timeout");
   assert.equal(diagnose("这个地址是云服务商的内部地址（元数据服务，169.254 开头一类）").kind, "blocked");
   assert.equal(diagnose("这台服务器还连不了 PostgreSQL：少了连接它用的程序包 pg8000").kind, "driver");
+  assert.equal(diagnose("这台服务器还连不了 SQL Server：少了连接它用的程序包 python-tds").kind, "driver");
+  assert.equal(diagnose("没有这个数据库，或这个账号进不去它").kind, "database");
 });
 
 test("the sentences the service writes in English map to the same causes", () => {
@@ -69,6 +71,7 @@ test("the error report is plain text with the address and the message, and never
 test("switching the database type sets that type's port", () => {
   assert.equal(portAfterKind("mysql"), "3306");
   assert.equal(portAfterKind("postgresql"), "5432");
+  assert.equal(portAfterKind("sqlserver"), "1433");
 });
 
 test("the wizard has five steps in order", () => {
