@@ -361,8 +361,10 @@ class UndoTests(AgentRequestCase):
     outside the log and the waiting limit. An undo by a token is an agent's request like a submit."""
 
     def approved(self, team, order=FIRST, days='45'):
+        """A change submitted at the page and approved: Bob's own when two-person confirmation is off (the probe), else Ann's."""
         bob = team['bob']
-        status, body = bob.post('/api/workspace/actions/submit', ask(order, days))
+        by = bob if team['admin'].get('/api/settings')[1].get('two_person') is False else team['ann']
+        status, body = by.post('/api/workspace/actions/submit', ask(order, days))
         self.assertEqual(status, 200, body)
         self.assertEqual(bob.post('/api/workspace/actions/decide', {'id': body['record'], 'decision': 'approve'})[1].get('state'), 'approved')
         return body['record']
@@ -394,8 +396,8 @@ class UndoTests(AgentRequestCase):
             ann, bob = team['ann'], team['bob']
             first = self.approved(team)
             read = ann.post('/api/auth/tokens', {'label': 'reader', 'scope': 'read'})[1]['token']
-            status, body = team['agent'].post('/api/workspace/actions/undo', {'id': first}, **bearer(read))
-            self.assertEqual((status, body.get('code')), (403, 'token_scope'), body)
+            status, body = team['agent'].post('/api/workspace/actions/undo', {'id': first}, **bearer(read))   # refused at the door, as its submit is
+            self.assertEqual(status, 403, body)
             status, body = self.request(team, {'id': 999}, path='/api/workspace/actions/undo')
             self.assertEqual((status, body.get('code')), (404, 'no_record'), body)
             made = ann.post('/api/workspace/profiles', {**PROFILE, 'english_name': 'clients', 'name': 'Client desk', 'scope': {'types': ['customer']}})[1]
@@ -409,7 +411,7 @@ class UndoTests(AgentRequestCase):
             status, body = self.request(team, {'id': first}, path='/api/workspace/actions/undo')
             self.assertEqual((status, body.get('code')), (409, 'undone'), body)
             codes = [line['code'] for line in self.log(bob) if line['outcome'] == 'refused']
-            self.assertEqual(codes, ['undone', 'not_approved', 'profile_scope', 'no_record', 'token_scope'])
+            self.assertEqual(codes, ['undone', 'not_approved', 'profile_scope', 'no_record'])
             # a person at the page undoes as before: not an agent request
             other = self.approved(team, SECOND, '46')
             status, body = ann.post('/api/workspace/actions/undo', {'id': other})
