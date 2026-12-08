@@ -98,6 +98,19 @@ class OutputParsingTests(unittest.TestCase):
             with self.subTest(value=str(value)[:20], kind=kind), self.assertRaises(BadOutput):
                 stored(value, kind)
 
+    def test_text_that_cannot_be_utf8_is_not_text(self):
+        value = parse_line(b'{"shout": "\\ud800X"}')['shout']   # JSON may escape a lone surrogate; SQLite cannot store it
+        with self.assertRaises(BadOutput) as caught:
+            stored(value, 'text')
+        self.assertEqual(str(caught.exception), 'not text')
+        for lone in ('\udfff', 'a\udc80b'):
+            with self.subTest(lone=repr(lone)), self.assertRaises(BadOutput):
+                stored(lone, 'text')
+
+    def test_nul_in_text_is_kept_as_other_steps_keep_it(self):
+        # No other step refuses a NUL in text (an upload, text_clean and the AI step keep it), so neither does this one: the same rule for every step's output.
+        self.assertEqual(stored(parse_line(b'{"a": "x\\u0000y"}')['a'], 'text'), 'x\0y')
+
 
 # --- the step as written (no sandbox) -----------------------------------------------------------------------------------------------------------------
 
@@ -173,6 +186,17 @@ class UnavailableTests(unittest.TestCase):
     def setUp(self):
         pipeline_python._CHECKED.clear()
         self.addCleanup(pipeline_python._CHECKED.clear)
+
+    def test_without_a_user_the_gate_is_closed(self):
+        conn = sqlite3.connect(':memory:')
+        conn.execute('CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT)')
+        conn.execute("INSERT INTO setting VALUES ('python_steps', 'on')")
+        with mock.patch.object(pipeline_python, 'availability', return_value={'available': True, 'reason': None, 'runtime': {}}):
+            self.assertTrue(pipeline_python.gate(conn, {'username': 'ann', 'token_id': None})['enabled'])
+            closed = pipeline_python.gate(conn, None)
+            self.assertFalse(closed['enabled'])
+            self.assertTrue(closed['reason'])
+            self.assertFalse(pipeline_python.gate(conn)['enabled'])
 
     def test_the_demo_never_runs_python(self):
         with pipeline_python.server_off('the public demo never runs Python steps'):
@@ -343,6 +367,31 @@ class EscapeTests(unittest.TestCase):
             code = f'import sys, os\ndef process(rows):\n    sys.__stdout__.write({line!r} + "\\n")\n    sys.__stdout__.flush()\n    os._exit(0)\n'
             with self.subTest(line=line):
                 self.assertEqual(failed(code)['outcome'], 'bad_output')
+
+    def test_a_lone_surrogate_written_by_the_guest_is_bad_output(self):
+        code = 'import os\ndef process(rows):\n    os.write(1, b\'{"y":"\\\\ud800X"}\\n\' * len(rows))\n    os._exit(0)\n'
+        self.assertEqual(failed(code)['outcome'], 'bad_output')
+
+    def test_an_error_while_writing_the_rows_is_a_fixed_message(self):
+        class Breaks:   # the engine the rows are written to: it fails the way an unexpected value would, with guest text in its words
+            def __init__(self):
+                self.conn = sqlite3.connect(':memory:')
+
+            def execute(self, *a):
+                return self.conn.execute(*a)
+
+            def executemany(self, *a):
+                raise UnicodeEncodeError('utf-8', MARKER, 0, 1, MARKER)
+        engine = Breaks()
+        engine.execute('CREATE TEMP TABLE src (x TEXT)')
+        engine.execute("INSERT INTO src VALUES ('a')")
+        ctx = {'python_gate': lambda: {'enabled': True, 'reason': None}}
+        with self.assertRaises(PythonStepFailed) as caught:
+            pipeline_python.prepare(engine, ctx, {'id': 'py', 'code': 'def process(rows):\n    return [{"y": "b"} for r in rows]\n', 'reads': ['x'],
+                                                  'columns': [{'name': 'y', 'type': 'text'}], 'mode': 'map'}, 'src', [{'name': 'x', 'type': 'text'}], 'answers')
+        self.assertNotIn(MARKER, str(caught.exception))
+        self.assertNotIn('codec', str(caught.exception))
+        self.assertEqual(caught.exception.detail['outcome'], 'bad_output')
 
     def test_a_value_of_the_wrong_type_fails_the_run(self):
         self.assertEqual(failed('def process(rows):\n    return [{"y": 3} for r in rows]\n')['outcome'], 'bad_output')
@@ -535,6 +584,30 @@ class ServiceTests(SigningTestCase):
             logged = ' '.join(str(r) for r in conn.execute('SELECT * FROM log').fetchall())
             self.assertNotIn(MARKER, logged)
             self.assertNotIn(MARKER, ' '.join(str(r) for r in conn.execute('SELECT error FROM pipeline_run').fetchall()))
+            conn.close()
+
+    @NEEDS_SANDBOX
+    def test_a_lone_surrogate_never_reaches_the_run_error_or_the_log(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.switch(team['admin'])
+            ann = team['ann']
+            code = 'import os\ndef process(rows):\n    os.write(1, b\'{"shout":"\\\\ud800X"}\\n\' * len(rows))\n    os._exit(0)\n'
+            self.assertEqual(ann.post(PIPELINES, {'name': 'shout', 'spec': spec(step(code=code))})[0], 200)
+            caught = io.StringIO()
+            with redirect_stderr(caught):
+                run = ann.post(f'{PIPELINES}/run', {'id': 'shout'})[1]
+                preview = ann.post(f'{PIPELINES}/preview', {'id': 'shout', 'node': 'py'})
+            self.assertEqual(run['status'], 'failed')
+            self.assertEqual(run['nodes'][0]['python']['outcome'], 'bad_output')
+            self.assertEqual(preview[0], 409)
+            for said in (run['error'], preview[1]['error'], caught.getvalue()):
+                for leak in ('surrogate', 'encode', 'ud800', '\ud800'):
+                    self.assertNotIn(leak, said)
+            conn = self.db(out)
+            for leak in ('surrogate', 'encode', 'ud800'):
+                self.assertNotIn(leak, ' '.join(str(r) for r in conn.execute('SELECT * FROM log').fetchall()))
+                self.assertNotIn(leak, ' '.join(str(r) for r in conn.execute('SELECT error FROM pipeline_run').fetchall()))
             conn.close()
 
     @NEEDS_SANDBOX
