@@ -442,3 +442,31 @@ class RaceTests(AgentRequestCase):
             lines = self.log(team['bob'])
             self.assertEqual(len(lines), 12)
             self.assertEqual(sum(line['state'] == 'waiting' for line in lines), 3)
+
+
+class LinkTests(AgentRequestCase):
+    """An agent link (A11) is for asking at the page: it is no way to request an action. A request names a profile by its name, and then the profile's own checks
+    and its scope apply; a link it carries is refused, kept like every other call."""
+
+    def test_a_link_is_no_way_to_request_an_action(self):
+        with self.service() as (base, _):
+            team = self.ready(base, types=(ORDER, CUSTOMER))
+            ann, bob = team['ann'], team['bob']
+            for p in (PROFILE, {**PROFILE, 'english_name': 'clients', 'name': 'Client desk', 'scope': {'types': ['customer']}}):
+                made = ann.post('/api/workspace/profiles', p)[1]
+                self.assertEqual(bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})[0], 200)
+            status, link = ann.post('/api/workspace/profile-links', {'profile': 'clients', 'readers': [self.user_id(team['admin'], 'ann')], 'days': 7})
+            self.assertEqual(status, 200, link)
+            token = link['token']
+            status, body = ann.post(REQUESTS, ask(link=token))   # the reader at the page: a person submits on the action's page
+            self.assertEqual((status, body.get('code')), (403, 'token_required'), body)
+            for path in (REQUESTS, '/api/workspace/actions/submit'):
+                for more in ({'link': token}, {'link': token, 'profile': 'desk'}, {'link': token, 'profile': 'clients'}):
+                    status, body = self.request(team, ask(**more), path=path)
+                    self.assertEqual((status, body.get('code')), (403, 'link'), (path, more, body))
+            status, body = self.request(team, ask(profile='clients'))   # named, the profile's scope applies as before
+            self.assertEqual((status, body.get('code')), (403, 'profile_scope'), body)
+            lines = self.log(bob)
+            self.assertEqual([line['code'] for line in lines], ['profile_scope'] + ['link'] * 6 + ['token_required'])
+            self.assertFalse(any(token in json.dumps(line, ensure_ascii=False) for line in lines))   # the link's secret is never kept
+            self.assertEqual(self.request(team, ask(profile='desk'))[0], 200)
