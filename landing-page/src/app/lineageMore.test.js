@@ -78,13 +78,18 @@ test("a pivot's counts per side and its overlap, and a grey line while its relat
   const pivot = { name: "Article has tag", confirmed: true, who_can_confirm: [], cardinality: "many_to_many",
     sides: { source: { name: "Article", objects: 3, linked: 3 }, target: { name: "Tag", objects: 3 } }, overlap: { sources: 1, targets: 1, any: true } };
   assert.deepEqual(pivotLines(pivot), [
-    { text: "3 Article picked, 3 of them linked; 3 Tag reached", grey: false },
+    { text: "3 Article objects picked, 3 of them linked; 3 Tag objects reached", grey: false },
     { text: "1 Article reaches more than one Tag, and 1 Tag is reached from more than one Article: totals added up per Article count them more than once", grey: false },
   ]);
   const waiting = pivotLines({ ...pivot, confirmed: false, who_can_confirm: ["Bob"], overlap: { sources: 0, targets: 0, any: false } });
   assert.deepEqual(waiting.at(-1), { text: "“Article has tag” is not confirmed yet, so this set is grey. Who can confirm it: Bob", grey: true });
   assert.equal(waiting.length, 2);
   assert.deepEqual(pivotLines(null), []);
+  const one = pivotLines({ ...pivot, sides: { source: { name: "Article", objects: 1, linked: 1 }, target: { name: "Tag", objects: 1 } }, overlap: null });
+  assert.equal(one[0].text, "1 Article object picked, 1 of them linked; 1 Tag object reached");
+  setLocale("zh");
+  assert.equal(pivotLines(pivot)[0].text, "选了 3 个Article，其中 3 个连上了；连到 3 个Tag");
+  setLocale("en");
 });
 
 test("a watch is drawn with the uses, in its own shape, and says when it tells", () => {
@@ -111,5 +116,20 @@ test("an AI-generated derived property is drawn as derived and labelled AI", () 
   assert.equal(cardOutline(ai.kind, 192, 64), cardOutline(plain.kind, 192, 64));
   setLocale("zh");
   assert.match(cardFacts(ai).sub, /AI 生成/);
+  setLocale("en");
+});
+
+test("each column heading names what sits in it and fits above its column", () => {
+  const kinds = ["source", "document", "dataset", "clause", "pipeline", "type", "relation", "term", "derived", "action", "rule_item", "board", "watch", "case_set"];
+  for (const locale of ["en", "zh"]) {
+    setLocale(locale);
+    const { columns } = mapLayout(kinds.map((k) => node(`${k}:1`, k)), []);
+    for (const c of columns) {   // an upper-case Latin letter with the heading's spacing is about 7.4px at 11px, a Chinese character 11px; the count needs 16px
+      const width = [...c.label].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 11 : 7.4), 0);
+      assert.ok(width <= c.w - 16, `${locale}: ${c.label}`);
+    }
+    const derived = columns.find((c) => c.key === "derived").label;
+    assert.match(derived, locale === "en" ? /rules/i : /规则/);
+  }
   setLocale("en");
 });

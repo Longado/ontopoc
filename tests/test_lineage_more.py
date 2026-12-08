@@ -171,6 +171,26 @@ class DerivedLineageTests(ManyCase):
             self.assertIn({'from': 'objtype:article', 'to': watch}, graph['edges'])
             self.assertIn(watch, touched)
 
+    def test_a_board_whose_stored_spec_cannot_be_read_is_listed_as_cant_trace_and_the_rest_is_drawn(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.tagged(base)
+            ann, bob = team['ann'], team['bob']
+            spec = {'components': [{'id': 'n', 'title': 'Tags', 'query': {'type': 'tag'}, 'chart': {'kind': 'number', 'fn': 'count'}}]}
+            good = self.ok(ann.post('/api/workspace/dashboards', {'name': 'Fine', 'scope': 'everyone', 'spec': spec}))
+            bad = self.ok(ann.post('/api/workspace/dashboards', {'name': 'Edited by hand', 'scope': 'everyone', 'spec': spec}))
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            with conn:
+                conn.execute('UPDATE dashboard SET spec_json = ? WHERE id = ?', ('{"components": [', bad['id']))
+            conn.close()
+            graph = self.ok(ann.get(LINEAGE))
+            self.assertIn({'from': 'objtype:tag', 'to': f'board:{good["id"]}'}, graph['edges'])
+            broken = next(n for n in graph['nodes'] if n['id'] == f'board:{bad["id"]}')   # its owner sees that it is there and could not be read
+            self.assertEqual((broken['kind'], broken['name'], len(broken['cant_trace'])), ('board', 'Edited by hand', 1))
+            self.assertFalse([e for e in graph['edges'] if f'board:{bad["id"]}' in (e['from'], e['to'])])
+            others = self.ok(bob.get(LINEAGE))   # someone else cannot tell who may open it: it is not drawn for them
+            self.assertNotIn(f'board:{bad["id"]}', {n['id'] for n in others['nodes']})
+            self.assertIn(f'board:{good["id"]}', {n['id'] for n in others['nodes']})
+
     def ok(self, response, status=200):
         self.assertEqual(response[0], status, response[1])
         return response[1]
