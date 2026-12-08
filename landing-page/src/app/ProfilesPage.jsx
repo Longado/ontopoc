@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { askQuestion, confirmProfile, getProfileLinks, getProfiles, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
 import { byLine, charsLeft, editPayload, emptyForm, formOf, offered, profilePayload, pruned, SCOPE_KEYS, skillText, stateText, testPayload, toggled } from "./profileModel.js";
-import { expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
+import { boundaryNote, expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
 import { AnswerCard } from "./QaPage.jsx";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
@@ -156,6 +156,7 @@ function ShareSection({ profile }) {
     <section className="ap-share" aria-labelledby="ap-share-title">
       <h2 id="ap-share-title">{t("profiles.share.title")}</h2>
       <p className="muted small">{t("profiles.share.sub")}</p>
+      <p className="small">{boundaryNote()}</p>
       {state.status === "error" && <p className="error" role="alert">{state.error}</p>}
       {profile.state !== "confirmed" ? <p className="muted small">{t("profiles.share.waiting")}</p> : listing && (
         <form className="ap-share-form" onSubmit={publish}>
@@ -195,7 +196,7 @@ function ShareSection({ profile }) {
                 <span className="muted small">{expiryText(l)} · {t("profiles.share.by", { name: l.published_by })} · {t("profiles.share.uses", { count: l.uses })}</span>
               </div>
               <p className="small">{t("profiles.share.readers", { names: l.readers.map((r) => r.name).join(", ") })}{l.revoked_by && <span className="muted"> · {t("profiles.share.revokedBy", { name: l.revoked_by })}</span>}</p>
-              {l.state !== "revoked" && (
+              {l.state !== "revoked" && l.state !== "deleted" && (
                 <div className="ap-actions">
                   <button type="button" className="secondary" disabled={busy} onClick={() => act(() => publishProfileLink(extendPayload(l, days)))}>{t("profiles.share.extend")} ({days})</button>
                   <button type="button" className="secondary" disabled={busy} onClick={() => act(() => revokeProfileLink(revokePayload(l)))}>{t("profiles.share.revoke")}</button>

@@ -9,6 +9,9 @@ answer (profile_link_use: the link, the reader, the profile version, the questio
     anyone holding a link that is not there, a wrong secret or a malformed one, reads the same 404: the link does not say that the profile exists.
   - The token is '<link id>.<secret>': the secret is 32 random bytes (secrets.token_urlsafe), shown once, to the publisher, and kept only as its SHA-256. It is
     never written to the log, a record or the answer; the page puts it after the # of an address, which a browser does not send to the service.
+  - A link lives at most MAX_LIFE_DAYS (365) from when it was published: extending past that is refused, and a new link is published instead.
+  - A link is not an access boundary: a confirmed profile is open to everyone who may ask, by its name (agent_profiles.visible), so revoking a link or
+    letting it run out stops that link only. A profile that is gone (no route deletes one today) makes its links refuse as gone (410) and list as deleted.
   - Expired or revoked: refused (410) to the people it names. Revoked is final, and refused at once: the check is made again, under the write lock, as the
     answer is kept, so an answer the model was writing when the link was revoked is not returned or kept.
   - A profile edited after publishing (decided here): the link asks through the profile's current confirmed version. While an edit waits for confirmation it is
@@ -33,6 +36,7 @@ from ontology_poc_generator.object_types import ENGLISH_NAME, element_row
 from ontology_poc_generator.workspace_store import log_line
 
 MAX_DAYS = 90
+MAX_LIFE_DAYS = 365   # a link's whole life, from when it was published: extending never goes past it, so a link is looked at again at least once a year
 MAX_READERS = 50
 MAX_OPEN = 50   # links of one profile that are not revoked
 TOKEN = re.compile(r'([1-9][0-9]{0,11})\.([A-Za-z0-9_-]{40,64})')
@@ -114,7 +118,9 @@ def _state(conn, row: dict, now: datetime) -> str:
     if datetime.fromisoformat(row['expires_at']) <= now:
         return 'expired'
     profile = element_row(conn, profile_id(row['profile']))
-    return 'active' if profile is not None and profile['state'] == 'confirmed' else 'waiting'
+    if profile is None:   # no route deletes a profile; should its row ever go, its links say so rather than wait for a confirmation that cannot come
+        return 'deleted'
+    return 'active' if profile['state'] == 'confirmed' else 'waiting'
 
 
 # --- what a person writes ---------------------------------------------------------------------------------------------------------------------------------
@@ -194,9 +200,15 @@ def extend(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             _refuse('没有这个链接', 'There is no such link', 404)
         if row['revoked_at']:
             _refuse('撤回的链接不能再延长：要分享，就发一个新的', 'A revoked link cannot be extended: to share again, publish a new one', 409)
+        if element_row(conn, profile_id(row['profile'])) is None:
+            _refuse('这个链接分享的智能体已经删除了，不能再延长', 'The agent this link shares was deleted, so the link cannot be extended', 409)
         if user is not None and user.get('role') != 'admin' and user.get('id') != row['published_by_user_id']:
             _refuse(f'只有发出它的人（{row["published_by"]}）或管理员能延长这个链接', f'Only who published it ({row["published_by"]}) or an admin can extend this link', 403)
         until = _stamp(_now() + timedelta(days=days))
+        ceiling = datetime.fromisoformat(row['published_at']) + timedelta(days=MAX_LIFE_DAYS)
+        if datetime.fromisoformat(until) > ceiling:
+            _refuse(f'一个链接从发布起最多用 {MAX_LIFE_DAYS} 天：这个最晚到 {_stamp(ceiling)[:10]}。要用得更久，就发一个新的链接（会再看一遍分享给谁）',
+                    f'A link lasts at most {MAX_LIFE_DAYS} days from when it was published: this one until {_stamp(ceiling)[:10]} at the latest. To share for longer, publish a new link (and look again at whom it names)')
         conn.execute('UPDATE profile_link SET expires_at = ?, extended_by = ?, extended_at = ? WHERE id = ?', (until, who or '', _stamp(_now()), link_id))
         log_line(conn, who or '', profile_id(row['profile']), 'link_extended', before={'link': link_id, 'expires_at': row['expires_at']}, after={'link': link_id, 'expires_at': until})
     return {'link': _view(conn, _row(conn, link_id), _names(conn), _now())}
@@ -273,6 +285,8 @@ def _usable(conn, user: dict | None, given) -> dict:
         _refuse(f'这个链接已经被{row["revoked_by"]}撤回', f'This link was revoked by {row["revoked_by"]}', 410)
     if state == 'expired':
         _refuse(f'这个链接已经过期（{row["expires_at"][:10]}）：可以请{row["published_by"]}延长', f'This link expired on {row["expires_at"][:10]}: {row["published_by"]} can extend it', 410)
+    if state == 'deleted':
+        _refuse('这个链接分享的智能体已经删除了', 'The agent this link shares was deleted', 410)
     if state == 'waiting':
         _refuse('这个链接分享的智能体改过了，在等人再确认；确认之后链接就按新版本回答', 'The agent this link shares was changed and waits to be confirmed again; once it is, the link answers with the new version', 409)
     return row

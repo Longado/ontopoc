@@ -102,5 +102,7 @@ export default {
   "link.notFound": "There is no such link, or it is not shared with you.",
   "link.from": "Shared with you by {name}",
   "link.sub": "You ask as yourself: the answer reads only the rows, columns and object types you may see.",
-  "link.placeholder": "Ask a question through this agent"
+  "link.placeholder": "Ask a question through this agent",
+  "share.notBoundary": "A link is not an access boundary: anyone who may ask can still pick this confirmed agent by name. Revoking or letting a link expire stops that link only.",
+  "link.state.deleted": "Agent deleted"
 };
