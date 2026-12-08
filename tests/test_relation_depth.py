@@ -497,9 +497,183 @@ class ProfileAccessTests(DepthCase):
             status, body = team['cy'].post('/api/workspace/ask', {'question': 'How many articles?', 'link': link['token']})
             self.assertEqual(status, 410, body)
             mine = self.ok(team['cy'].get('/api/workspace/profile-links'))['shared_with_me']
-            self.assertEqual([m['state'] for m in mine], ['gone'])
+            self.assertEqual([m['state'] for m in mine], ['deleted'])   # as a missing profile reads
             self.assertEqual([m['state'] for m in self.ok(team['vera'].get('/api/workspace/profile-links'))['shared_with_me']], ['active'])
             self.assertNotEqual(team['vera'].post('/api/workspace/ask', {'question': 'How many articles?', 'link': link['token']})[0], 410)
+
+
+# --- paths of two hops: hand-computed SQL -----------------------------------------------------------------------------------------------------------------
+#   customers C1..C3         items I1, I2 (C1), I3, I4 (C2)          groups G1 (weight 1), G2 (2), G3 (4)
+#   item_groups  I1-G1, I2-G1, I2-G2, I3-G2, I4-G3: C1 reaches G1 through both of its items
+#   parts        P1 (I1, 5), P2 (I2, 7), P3 (I3, 11), P4 (I1, 13): a tree, each part under one item under one customer
+
+CUSTOMERS = [{'cust': f'C{i}', 'city': f'city {i}'} for i in range(1, 4)]
+ITEMS = [{'item': i, 'cust': c} for i, c in (('I1', 'C1'), ('I2', 'C1'), ('I3', 'C2'), ('I4', 'C2'))]
+GROUPS = [{'grp': g, 'weight': w} for g, w in (('G1', '1'), ('G2', '2'), ('G3', '4'))]
+ITEM_GROUPS = [{'item': i, 'grp': g} for i, g in (('I1', 'G1'), ('I2', 'G1'), ('I2', 'G2'), ('I3', 'G2'), ('I4', 'G3'))]
+PARTS = [{'part': p, 'item': i, 'qty': q} for p, i, q in (('P1', 'I1', '5'), ('P2', 'I2', '7'), ('P3', 'I3', '11'), ('P4', 'I1', '13'))]
+CUSTOMER = {'english_name': 'customer', 'name': 'Customer', 'dataset': 'customers', 'key': ['cust'], 'properties': [{'column': 'cust'}, {'column': 'city'}]}
+ITEM = {'english_name': 'item', 'name': 'Item', 'dataset': 'items', 'key': ['item'], 'properties': [{'column': 'item'}, {'column': 'cust'}]}
+GROUP = {'english_name': 'grp', 'name': 'Group', 'dataset': 'groups', 'key': ['grp'], 'properties': [{'column': 'grp'}, {'column': 'weight'}]}
+PART = {'english_name': 'part', 'name': 'Part', 'dataset': 'parts', 'key': ['part'], 'properties': [{'column': 'part'}, {'column': 'item'}, {'column': 'qty'}]}
+ITEM_CUSTOMER = {'english_name': 'item_customer', 'name': 'Item of customer', 'from': 'item', 'to': 'customer', 'cardinality': 'many_to_one', 'from_column': 'cust', 'to_column': 'cust'}
+ITEM_GROUP = {'english_name': 'item_group', 'name': 'Item in group', 'from': 'item', 'to': 'grp', 'cardinality': 'many_to_many', 'from_column': 'item', 'to_column': 'grp',
+              'link': {'dataset': 'item_groups', 'from_column': 'item', 'to_column': 'grp'}}
+PART_ITEM = {'english_name': 'part_item', 'name': 'Part of item', 'from': 'part', 'to': 'item', 'cardinality': 'many_to_one', 'from_column': 'item', 'to_column': 'item'}
+TWO_HOPS = {'type': 'customer', 'english_name': 'group_weight', 'name': 'Group weight', 'kind': 'statistic', 'path': ['item_customer', 'item_group'], 'measure': {'column': 'weight'}, 'fn': 'sum'}
+
+
+def hops_db() -> sqlite3.Connection:
+    db = sqlite3.connect(':memory:')
+    for name, rows in (('customers', CUSTOMERS), ('items', ITEMS), ('groups', GROUPS), ('item_groups', ITEM_GROUPS), ('parts', PARTS)):
+        db.execute(f'CREATE TABLE {name} ({", ".join(rows[0])})')
+        db.executemany(f'INSERT INTO {name} VALUES ({", ".join("?" * len(rows[0]))})', [tuple(r.values()) for r in rows])
+    return db
+
+
+class TwoHopTests(DepthCase):
+    def hops(self, base):
+        team = self.team(base, [table('customers', CUSTOMERS), table('items', ITEMS), table('groups', GROUPS), table('item_groups', ITEM_GROUPS), table('parts', PARTS)],
+                         [CUSTOMER, ITEM, GROUP, PART])
+        for relation in (ITEM_CUSTOMER, ITEM_GROUP, PART_ITEM):
+            self.propose(team, relation)
+            self.confirm(team, relation['english_name'])
+        return team
+
+    def test_a_sum_average_or_count_past_a_second_fan_out_through_a_many_to_many_relation_is_refused_and_a_distinct_count_offered(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.hops(base)
+            # what a sum would give: C1 reaches G1 through both of its items
+            db = hops_db()
+            joined = dict(db.execute('SELECT i.cust, SUM(CAST(g.weight AS INTEGER)) FROM items i JOIN item_groups l ON l.item = i.item JOIN groups g ON g.grp = l.grp GROUP BY i.cust'))
+            distinct = dict(db.execute('SELECT cust, SUM(CAST(weight AS INTEGER)) FROM (SELECT DISTINCT i.cust, g.grp, g.weight FROM items i JOIN item_groups l ON l.item = i.item '
+                                       'JOIN groups g ON g.grp = l.grp) GROUP BY cust'))
+            self.assertEqual((joined['C1'], distinct['C1']), (4, 3))   # the same group twice for one customer
+            for fn in ('sum', 'avg', 'count', 'median'):
+                status, body = team['ann'].post('/api/workspace/types/derived', {**TWO_HOPS, 'fn': fn, 'measure': {'column': None if fn == 'count' else 'weight'}})
+                self.assertEqual(status, 400, (fn, body))
+                self.assertIn('Item in group', body['error'], fn)
+                self.assertIn({'fn': 'count_distinct', 'column': 'grp'}, body['offer'], fn)
+
+    def test_a_distinct_count_and_the_extremes_over_two_hops_equal_the_sql(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.hops(base)
+            db = hops_db()
+            self.derive(team, {**TWO_HOPS, 'english_name': 'groups_reached', 'name': 'Groups reached', 'fn': 'count_distinct', 'measure': {'column': 'grp'}})
+            self.derive(team, {**TWO_HOPS, 'english_name': 'heaviest', 'name': 'Heaviest group', 'fn': 'max'})
+            truth = dict(db.execute('SELECT c.cust, COUNT(DISTINCT l.grp) FROM customers c LEFT JOIN items i ON i.cust = c.cust LEFT JOIN item_groups l ON l.item = i.item GROUP BY c.cust'))
+            self.assertEqual(truth, {'C1': 2, 'C2': 2, 'C3': 0})
+            got = self.values(team['bob'], 'customer', 'cust', 'Groups reached')
+            self.assertEqual({k: number(v) for k, v in got.items()}, {k: float(v) for k, v in truth.items()})
+            heaviest = dict(db.execute('SELECT i.cust, MAX(CAST(g.weight AS INTEGER)) FROM items i JOIN item_groups l ON l.item = i.item JOIN groups g ON g.grp = l.grp GROUP BY i.cust'))
+            got = self.values(team['bob'], 'customer', 'cust', 'Heaviest group')
+            self.assertEqual({k: number(v) for k, v in got.items() if v not in (None, '')}, {k: float(v) for k, v in heaviest.items()})
+
+    def test_a_sum_down_a_tree_of_two_one_to_many_hops_equals_the_sql(self):
+        """Two hops toward the many side, neither many to many: each part is under one item under one customer, so a customer reaches it once."""
+        with self.service(gateway=None) as (base, out):
+            team = self.hops(base)
+            trial = self.derive(team, {'type': 'customer', 'english_name': 'part_qty', 'name': 'Part quantity', 'kind': 'statistic', 'path': ['item_customer', 'part_item'],
+                                       'measure': {'column': 'qty'}, 'fn': 'sum'})
+            truth = dict(hops_db().execute('SELECT i.cust, SUM(CAST(p.qty AS INTEGER)) FROM items i JOIN parts p ON p.item = i.item GROUP BY i.cust'))
+            self.assertEqual(truth, {'C1': 25, 'C2': 11})
+            got = self.values(team['bob'], 'customer', 'cust', 'Part quantity')
+            self.assertEqual({k: number(v) for k, v in got.items() if v not in (None, '')}, {k: float(v) for k, v in truth.items()})
+            self.assertNotIn('doubled', trial['numbers'])
+
+    def test_the_flag_never_says_a_value_is_right_when_one_object_was_counted_twice_for_one_owner(self):
+        from ontology_poc_generator.derived_properties import doubled_line
+        from ontology_poc_generator.lang import speaking
+        with speaking('en'):
+            repeated = doubled_line({'relations': ['Item in group'], 'shared': 0, 'repeated': 2}, 'Group', 'Customer')
+            shared = doubled_line({'relations': ['Item in group'], 'shared': 3, 'repeated': 0}, 'Group', 'Customer')
+        self.assertNotIn('right on its own', repeated)
+        self.assertIn('2 Customer', repeated)
+        self.assertIn('right on its own', shared)
+
+
+# --- the flag follows the rows charted ----------------------------------------------------------------------------------------------------------------------
+
+class ChartedRowsTests(DepthCase):
+    def chart(self, client, chart, filters=()):
+        return self.ok(client.post('/api/workspace/explore/chart', {'query': {'type': 'article', 'filters': list(filters)}, 'chart': chart}))
+
+    def test_a_chart_of_rows_that_share_no_far_object_is_not_flagged(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.world(base)
+            self.derive(team, TAG_POINTS)
+            bob = team['bob']
+            summed = {'kind': 'number', 'measure': 'derived:tag_points', 'fn': 'sum'}
+            self.assertNotIn('doubled', self.chart(bob, summed, [{'field': 'id', 'op': 'eq', 'value': 'A3'}]))
+            self.assertNotIn('doubled', self.chart(bob, summed, [{'field': 'id', 'op': 'eq', 'value': 'A1'}]))   # T1 is shared with A2, which is not charted
+            both = self.chart(bob, summed, [{'field': 'id', 'op': 'ne', 'value': 'A3'}])
+            self.assertEqual(both['doubled'], {'relations': ['Article has tag'], 'shared': 1, 'repeated': 0})
+
+    def test_a_bar_chart_flags_only_the_bars_that_count_an_object_twice(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.world(base)
+            self.derive(team, TAG_POINTS)
+            self.derive(team, {'type': 'article', 'english_name': 'first_tag', 'name': 'First tag', 'kind': 'statistic', 'path': ['article_tag'], 'measure': {'column': 'tag'}, 'fn': 'min'})
+            bob = team['bob']
+            bars = self.chart(bob, {'kind': 'bar', 'group': 'derived:first_tag', 'measure': 'derived:tag_points', 'fn': 'sum'})
+            by_key = {g['key']: g for g in bars['groups']}
+            self.assertEqual(by_key['T1']['doubled'], {'relations': ['Article has tag'], 'shared': 1, 'repeated': 0})   # A1 and A2 both reach T1
+            self.assertNotIn('doubled', by_key['T3'])
+            self.assertIn('doubled', bars)
+            apart = self.chart(bob, {'kind': 'bar', 'group': 'id', 'measure': 'derived:tag_points', 'fn': 'sum'})   # one article a bar: none counts an object twice
+            self.assertNotIn('doubled', apart)
+            self.assertFalse(any('doubled' in g for g in apart['groups']))
+            spec = {'components': [{'id': 'bars', 'title': 'Points', 'query': {'type': 'article'}, 'chart': {'kind': 'bar', 'group': 'id', 'measure': 'derived:tag_points', 'fn': 'sum'}}]}
+            preview = self.ok(bob.post('/api/workspace/dashboards/preview', {'spec': spec}))
+            self.assertNotIn('doubled', preview['components'][0]['result'])
+
+
+# --- links to a profile outside its access list -----------------------------------------------------------------------------------------------------------
+
+class LinkAccessTests(DepthCase):
+    def test_publishing_to_someone_outside_the_list_is_refused(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.world(base, 'cy', 'vera', roles={'vera': 'viewer'})
+            admin = team['admin']
+            ids = {n: self.user_id(admin, n) for n in ('bob', 'cy', 'vera')}
+            made = self.ok(team['ann'].post('/api/workspace/profiles', {**PROFILE, 'access': {'people': [ids['bob'], ids['vera']], 'roles': []}}))
+            self.ok(team['bob'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
+            status, body = team['ann'].post('/api/workspace/profile-links', {'profile': 'desk', 'readers': [ids['vera'], ids['cy']], 'days': 7})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(self.ok(team['ann'].get('/api/workspace/profile-links'))['links'], [])
+            self.ok(team['ann'].post('/api/workspace/profile-links', {'profile': 'desk', 'readers': [ids['vera']], 'days': 7}))
+
+    def test_a_link_to_a_profile_the_reader_is_not_on_reads_exactly_as_a_missing_profile(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.world(base, 'cy', 'vera', roles={'vera': 'viewer'})
+            admin = team['admin']
+            ids = {n: self.user_id(admin, n) for n in ('bob', 'cy', 'vera')}
+            for english in ('desk', 'gone_desk'):
+                made = self.ok(team['ann'].post('/api/workspace/profiles', {**PROFILE, 'english_name': english, 'name': f'Name of {english}'}))
+                self.ok(team['bob'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
+            kept = self.ok(team['ann'].post('/api/workspace/profile-links', {'profile': 'desk', 'readers': [ids['cy'], ids['vera']], 'days': 7}))
+            lost = self.ok(team['ann'].post('/api/workspace/profile-links', {'profile': 'gone_desk', 'readers': [ids['cy']], 'days': 7}))
+            shown = self.ok(team['ann'].get('/api/workspace/profiles/desk'))
+            got = self.ok(team['ann'].post('/api/workspace/profiles/update', {'id': 'desk', 'version': shown['version'], 'access': {'people': [ids['vera']], 'roles': []}}))
+            self.ok(team['bob'].post('/api/workspace/profiles/confirm', {'id': 'desk', 'version': got['version']}))
+            conn = self.db(out)
+            try:
+                with conn:
+                    conn.execute("DELETE FROM element_state WHERE element_id = 'agentprofile:gone_desk'")
+            finally:
+                conn.close()
+            outside = team['cy'].post('/api/workspace/ask', {'question': 'How many articles?', 'link': kept['token']})
+            missing = team['cy'].post('/api/workspace/ask', {'question': 'How many articles?', 'link': lost['token']})
+            self.assertEqual(outside, missing)
+            self.assertEqual(outside[0], 410)
+            mine = {m['id']: m for m in self.ok(team['cy'].get('/api/workspace/profile-links'))['shared_with_me']}
+            a, b = mine[kept['link']['id']], mine[lost['link']['id']]
+            self.assertEqual(sorted(a), sorted(b))
+            self.assertEqual((a['state'], b['state']), ('deleted', 'deleted'))
+            self.assertNotIn('desk', json.dumps(a))
+            self.assertNotIn('Name of desk', json.dumps(a))
+            vera = self.ok(team['vera'].get('/api/workspace/profile-links'))['shared_with_me']
+            self.assertEqual([(m['state'], m['profile']) for m in vera], [('active', 'desk')])
 
 
 from tests.test_access import Client   # noqa: E402  (after the cases: the module reads it only inside a test)
