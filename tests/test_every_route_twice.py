@@ -78,6 +78,13 @@ DERIVED = ({'type': 'order', 'english_name': 'gross', 'name': 'Gross', 'kind': '
 PROFILE = {'english_name': 'desk', 'name': 'Order desk', 'instructions': 'Keep the reasoning short. Name amounts in EUR.',
            'scope': {'types': ['order', 'customer'], 'relations': ['order_customer'], 'views': ['Valid orders'], 'measures': ['order:gross', 'customer:order_count']},
            'style': {'language': 'en', 'brevity': 'short', 'units': 'EUR'}, 'skills': ['documents']}
+# A skill folder imported onto that profile before it is confirmed (skill_import): its text is in the prompt of every ask through the profile or its link.
+SKILL_FILES = [{'path': 'order-desk/SKILL.md', 'content_base64': base64.b64encode(b'---\nname: order-desk\ndescription: How the desk words answers.\n---\n\nName the customer first.\n').decode()}]
+# Pins of a live skill pack (agent_access.live_files) as another person's pack would carry them: the order type, and the type kept from the readers in the type
+# variant (absent in the base state). The check must answer both states alike: a pin the reader cannot see is counted, never named.
+FOREIGN_PINS = {'definitions': [{'id': 'objtype:order', 'kind': 'type', 'name': 'Order', 'version': 1, 'data_versions': {'orders': 1}},
+                                {'id': 'objtype:secret', 'kind': 'type', 'name': 'Secret', 'version': 1, 'data_versions': {'secrets': 1}}]}
+LIVE_PACK = '/api/workspace/agent/skill?mode=live'
 
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
@@ -226,6 +233,9 @@ CALLS = [
     ('GET', '/api/workspace/pages/{page}', None),
     ('GET', '/api/workspace/agent', None),
     ('GET', '/api/workspace/agent/skill', None),
+    ('GET', LIVE_PACK, None),   # the live skill pack: pins only (agent_access.live_files); a reader's own pins fill {pins} below
+    ('POST', '/api/workspace/agent/skill/live', {'pins': '{pins}'}),   # the reader's own pack checked, as an agent holding it would
+    ('POST', '/api/workspace/agent/skill/live', {'pins': FOREIGN_PINS}),
     ('GET', '/api/workspace/agent/definitions', None),
     ('GET', '/api/workspace/agent/unconfirmed', None),
     ('GET', '/api/workspace/agent/standing', None),
@@ -284,7 +294,7 @@ DRAFT = ('also a builder\'s preview or trial of a definition still being written
 POST_CLASSES = {
     '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
-    '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE,
+    '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE, '/api/workspace/agent/skill/live': RUN_TWICE,
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
     '/api/workspace/pages(/(update|delete|submit))?': WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
     '/api/workspace/dashboards/draft': 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
@@ -295,6 +305,7 @@ POST_CLASSES = {
     '/api/workspace/profiles(/(update|confirm))?': WRITES + ' (an agent profile, put forward by a person at the page and confirmed by another: agent_profiles)',
     '/api/workspace/profile-links(/revoke)?': WRITES + ' (an agent link published, extended or revoked by a person at the page: profile_links)',
     '/api/workspace/mcp-servers(/(update|delete|test))?': WRITES + '; test reaches an outside MCP server (an admin at the page: outside_mcp)',
+    '/api/workspace/profiles/skills(/delete)?': WRITES + ' (a skill folder imported onto an agent profile, replaced or deleted by a person at the page, which puts the profile forward again: skill_import)',
     '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
@@ -332,7 +343,7 @@ MCP_CALLS = {
     'instance_neighbourhood': {**RUN, 'node': 'order:O0001'}, 'list_rules': RUN, 'data_layout': RUN, 'data_check': RUN, 'list_questions': RUN,
     'get_card': RUN, 'list_proposed_views': RUN,
     'describe_definitions': {}, 'ask': [{'question': QUESTION}, {'question': DOC_QUESTION}, {'question': DECLINE_QUESTION}], 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
-    'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'},
+    'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'}, 'use_live_skill': {'pins': FOREIGN_PINS},
     'action_request_status': [{}, {'id': 1}],
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
@@ -389,7 +400,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 24, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
+                 'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
@@ -584,6 +595,7 @@ def build_state(team, variant: str):
         line = next(d for d in must(bob.get(f'/api/workspace/types/{derived["type"]}/derived'), 'derived')['derived'] if d['id'] == derived['english_name'])
         must(bob.post('/api/workspace/types/derived/confirm', {'type': derived['type'], 'english_name': derived['english_name'], 'version': line['version'], 'seen': line['seen']}), 'confirm derived')
     profile = must(ann.post('/api/workspace/profiles', PROFILE), 'agent profile')   # proposed by ann, confirmed by bob; it covers only what every state holds
+    profile = must(ann.post('/api/workspace/profiles/skills', {'profile': profile['id'], 'version': profile['version'], 'files': SKILL_FILES}), 'imported skill')
     profile = must(bob.post('/api/workspace/profiles/confirm', {'id': profile['id'], 'version': profile['version']}), 'confirm agent profile')
     link = must(ann.post('/api/workspace/profile-links', {'profile': profile['id'], 'readers': [ids['vera'], ids['lena']], 'days': 7}), 'agent link')['token']   # both readers named
     must(ann.post('/api/workspace/actions', {'name': 'expedite', 'type': 'order', 'properties': ['status_code'], 'description': 'waiting for a second person'}), 'action')
@@ -613,13 +625,13 @@ def build_state(team, variant: str):
 
 
 def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
     for headers in LANGUAGES:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
         for method, path, payload in CALLS:
             concrete = path.format(**fill)
-            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link'])) if payload is not None else None
+            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins'])) if payload is not None else None
             status, text = raw(client, method, concrete, body, headers)
             seen[f'{lang} {method} {path} {json.dumps(payload, ensure_ascii=False) if payload else ""}'.rstrip()] = (status, normalised(text))
             if status == 200 and text.startswith('{'):
@@ -634,6 +646,8 @@ def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
                     fill['doc'] = next((quote(d['id'], safe='') for d in got.get('documents', []) if d.get('name') == VISIBLE_DOC[0]), 'none')
                 elif path == '/api/workspace/rule-items':
                     fill['rule'] = next((quote(i['id'], safe='') for i in got.get('items', [])), 'none')
+                elif path == LIVE_PACK:   # the zip's members as {name: text}: the reader's own pins
+                    fill['pins'] = got['ontopoc-definitions-live/pins.json']
         seen[f'{lang} model input'] = (0, normalised('\n'.join(model.calls[before:])))
     # the MCP tools, as an agent holding this person's read token
     _, made = client.post('/api/auth/tokens', {'label': 'd2', 'scope': 'read'})
@@ -833,7 +847,7 @@ def replies(base: str, method: str, path: str, payload=None, headers=None) -> li
 
 
 class OneReplyTests(_Harness):
-    """Every request gets exactly one response: each route in CALLS and each of the agent-request routes (A16), as a person and with a token."""
+    """Every request gets exactly one response: each route in CALLS, each of the agent-request routes (A16) and the skill routes (A10), as a person and with a token."""
 
     def test_every_route_writes_exactly_one_response(self):
         with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), self.service(gateway=RecordingModel()) as (base, _):
@@ -853,6 +867,9 @@ class OneReplyTests(_Harness):
                          '/api/workspace/mcp-servers', '/api/workspace/mcp-servers/update', '/api/workspace/mcp-servers/delete', '/api/workspace/mcp-servers/test'):
                 calls += [('POST', path, {'name': 'none'}, cookie), ('POST', path, {'name': 'none'}, {'Authorization': f'Bearer {token}'})]
             calls += [('GET', '/api/workspace/outside-calls', None, {'Authorization': f'Bearer {token}'})]
+            for path in ('/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete'):   # A10: a skill imported or deleted, by a person and refused to a token
+                calls += [('POST', path, {'profile': 'none', 'version': 1}, cookie), ('POST', path, {'profile': 'none', 'version': 1}, {'Authorization': f'Bearer {token}'})]
+            calls += [('POST', '/api/workspace/agent/skill/live', {'pins': FOREIGN_PINS}, {'Authorization': f'Bearer {token}'})]   # A10: a live skill checked with a token
             for method, path, payload, headers in calls:
                 statuses = replies(base, method, path, payload, headers)
                 self.assertEqual(len(statuses), 1, (method, path, statuses))

@@ -461,7 +461,7 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
 def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
     and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
-    the version STEPS_PROMPT_VERSION+agent_profile.v1; nothing else here reads it. None: the prompt is exactly what it was.
+    the version STEPS_PROMPT_VERSION+agent_profile.v1 (and +imported_skill.v1 when it carries imported skills); nothing else here reads it. None: the prompt is exactly what it was.
     A profile that names outside MCP tools (outside_mcp, A3): the tools it may call now are listed after its block (+outside_tools.v1), the first reply may ask
     for calls, code makes them and the next call writes the plan with what they returned in an outside-text block; at most three model calls in all. The answer
     then carries `outside` (outside_mcp.attach)."""
@@ -479,12 +479,11 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
     system = STEPS_SYSTEM_PROMPT + wq.ENGLISH_NOTE if english() else STEPS_SYSTEM_PROMPT
     version = STEPS_PROMPT_VERSION
     if profile is not None:   # the team's instructions, below every rule
-        from ontology_poc_generator.agent_profiles import PROMPT_VERSION
-        system, version = system + profile['block'], f'{STEPS_PROMPT_VERSION}+{PROMPT_VERSION}'
+        system, version = system + profile['block'], f'{STEPS_PROMPT_VERSION}+{profile["prompt_version"]}'
     from ontology_poc_generator import outside_mcp
     tooled = profile is not None and bool(profile['content'].get('tools'))
     tools, unmarked = outside_mcp.offered(conn, user, profile) if tooled else ([], set())
-    if tools:   # the outside tools it may call now, after everything else the prompt has
+    if tools:   # the outside tools it may call now, after everything else the prompt has (the team's block and any imported skill's)
         system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}
     said = {'writes': 'steps', **({'conversation': conversation} if conversation else {})}

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { askQuestion, confirmProfile, getMcpServers, getProfileLinks, getProfiles, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
+import { askQuestion, confirmProfile, deleteProfileSkill, getMcpServers, getProfileLinks, getProfiles, importProfileSkill, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { MOST_TOOLS, byLine, charsLeft, editPayload, emptyForm, formOf, offered, profilePayload, pruned, SCOPE_KEYS, skillText, stateText, testPayload, toggled } from "./profileModel.js";
+import { MOST_TOOLS, byLine, charsLeft, editPayload, emptyForm, formOf, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
 import { boundaryNote, expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
 import { AnswerCard } from "./QaPage.jsx";
 import { OutsideText } from "./McpServersPage.jsx";
@@ -46,7 +46,7 @@ export function ProfilesPage() {
               </li>
             ))}
           </ul>
-          {current ? <ProfileDetail key={`${current.id}@${current.version}`} profile={current} onEdit={() => setEditing(current)} onChange={reload} />
+          {current ? <ProfileDetail key={`${current.id}@${current.version}`} profile={current} limits={listing.limits?.imported} onEdit={() => setEditing(current)} onChange={reload} />
             : <p className="muted">{t("profiles.sub")}</p>}
         </div>
       )}
@@ -55,7 +55,7 @@ export function ProfilesPage() {
 }
 
 /** One agent: what it says, what it uses, how it answers, who put it forward and who confirmed it; Confirm for someone else, and the test chat. */
-function ProfileDetail({ profile, onEdit, onChange }) {
+function ProfileDetail({ profile, limits, onEdit, onChange }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -106,9 +106,76 @@ function ProfileDetail({ profile, onEdit, onChange }) {
         {waiting && profile.may_confirm && <button type="button" className="primary" onClick={confirm} disabled={busy}>{busy ? t("profiles.detail.confirming") : t("profiles.detail.confirm")}</button>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      <ImportedSkills profile={profile} limits={limits} onChange={onChange} />
       <ShareSection profile={profile} />
       {waiting && <TestChat profile={profile} />}
     </section>
+  );
+}
+
+/** The skills imported onto this agent (skill_import.py): each labelled as outside text, every file's text shown to read before confirming, and deleted
+ * here; a zip or a folder imported, or one of the same name replaced. The service checks the folder (file kinds, sizes, paths, marker words); any change puts
+ * the agent forward again, for someone else to confirm. */
+function ImportedSkills({ profile, limits, onChange }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [replace, setReplace] = useState(false);
+  const skills = importedSkills(profile);
+  const run = async (work) => {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+      onChange();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const fromZip = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) run(async () => importProfileSkill(skillImportPayload(profile, { zip: toBase64(await file.arrayBuffer()) }, replace)));
+  };
+  const fromFolder = (event) => {
+    const chosen = [...(event.target.files ?? [])];
+    event.target.value = "";
+    if (chosen.length) run(async () => importProfileSkill(skillImportPayload(profile, {
+      files: await Promise.all(chosen.map(async (f) => ({ path: f.webkitRelativePath || f.name, base64: toBase64(await f.arrayBuffer()) }))),
+    }, replace)));
+  };
+  return (
+    <div className="ap-imported">
+      <h3 className="caption">{t("profiles.imported.title")}</h3>
+      {skills.length === 0 && <p className="muted small">{t("profiles.imported.none")}</p>}
+      {skills.map((s) => (
+        <details key={s.name} className="ap-skill">
+          <summary>
+            <strong>{s.name}</strong> <span className="warn small">{s.label}</span>
+            {s.description && <span className="muted small"> · {s.description}</span>}
+          </summary>
+          {s.files.map((f) => (
+            <div key={f.path}>
+              <p className="muted small">{t("profiles.imported.file", { path: f.path, chars: f.chars, hash: f.sha256.slice(0, 12) })}</p>
+              <pre className="ap-instructions">{f.text}</pre>
+            </div>
+          ))}
+          <button type="button" className="secondary" disabled={busy} aria-label={t("profiles.imported.deleteTitle", { name: s.name })}
+            onClick={() => run(() => deleteProfileSkill(skillDeletePayload(profile, s.name)))}>{t("profiles.imported.delete")}</button>
+        </details>
+      ))}
+      {limits && <p className="muted small">{t("profiles.imported.rules", { files: limits.files, chars: limits.chars, skills: limits.skills })}</p>}
+      <div className="ap-actions">
+        <label className="button secondary">{busy ? t("profiles.imported.importing") : t("profiles.imported.zip")}
+          <input type="file" accept=".zip,application/zip" hidden disabled={busy} onChange={fromZip} /></label>
+        <label className="button secondary">{t("profiles.imported.folder")}
+          <input type="file" webkitdirectory="" multiple hidden disabled={busy} onChange={fromFolder} /></label>
+        <label className="small"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> {t("profiles.imported.replace")}</label>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
   );
 }
 

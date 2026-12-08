@@ -66,6 +66,10 @@ LINKS_EN = 'Sharing an agent with named people is done by a person signed in to 
 MCP_SERVERS = ('/api/workspace/mcp-servers', '/api/workspace/mcp-servers/update', '/api/workspace/mcp-servers/delete', '/api/workspace/mcp-servers/test')
 MCP_ZH = '外部 MCP 服务器由管理员本人登录页面来登记'
 MCP_EN = 'Outside MCP servers are registered, changed, tested and deleted by an admin signed in to the page'
+# Nor this: importing, replacing and deleting a skill on an agent puts outside text into the prompt of everyone who asks through it (agent_profiles, skill_import).
+SKILLS = ('/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete')
+SKILLS_ZH = '导入、替换和删除智能体的技能要由本人登录页面来做'
+SKILLS_EN = "Importing, replacing and deleting an agent's skills is done by a person signed in to the page"
 
 
 def refusal(path, english=False):
@@ -174,6 +178,22 @@ class TokenMayNotConfirmTests(GateTestCase):
                 self.assertIn(path, access.SIGNED_IN_POSTS)
                 for token in (full, admin_token):
                     for english, words in ((False, LINKS_ZH), (True, LINKS_EN)):
+                        status, body = agent.post(path, {}, **bearer(token, english))
+                        self.assertEqual((status, body.get('needs_person'), words in body.get('error', '')), (403, True, True), (path, body))
+                self.assertEqual(agent.post(path, {}, **bearer(read))[0], 403)
+                status, body = team['builder'].post(path, {})   # a session reaches the route's own checks
+                self.assertEqual(status, 400, (path, body))
+                self.assertFalse(body.get('needs_person'), path)
+
+    def test_importing_replacing_and_deleting_an_agent_s_skill_are_refused_to_any_token_and_say_where_a_person_does_it(self):
+        with self.service() as (base, _):
+            team, full, read = self.workspace(base)
+            admin_token = team['admin'].post('/api/auth/tokens', {'label': 'admin agent'})[1]['token']
+            agent = Client(base)
+            for path in SKILLS:
+                self.assertIn(path, access.SIGNED_IN_POSTS)
+                for token in (full, admin_token):
+                    for english, words in ((False, SKILLS_ZH), (True, SKILLS_EN)):
                         status, body = agent.post(path, {}, **bearer(token, english))
                         self.assertEqual((status, body.get('needs_person'), words in body.get('error', '')), (403, True, True), (path, body))
                 self.assertEqual(agent.post(path, {}, **bearer(read))[0], 403)

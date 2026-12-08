@@ -1,9 +1,9 @@
 import React, { useState } from "react";
-import { SCHEMA_HREF, SKILL_HREF, STANDING_CSV_HREF, createAgentToken, getAgentInfo, getAgentTokens, getUsers, revokeAgentToken } from "./api.js";
+import { SCHEMA_HREF, STANDING_CSV_HREF, createAgentToken, getAgentInfo, getAgentTokens, getUsers, revokeAgentToken } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { FormDialog } from "./FormDialog.jsx";
 import { isAdmin, roleLabel } from "./authModel.js";
-import { EXPIRY_DAYS, connectConfig, endText, firstSentence, groupTools, scopeWord, scopes, skillText, toolInfo, tokenState } from "./agentModel.js";
+import { EXPIRY_DAYS, connectConfig, endText, firstSentence, groupTools, scopeWord, scopes, skillModes, skillText, toolInfo, tokenState } from "./agentModel.js";
 import { useT } from "./i18n/index.js";
 import { timeText } from "./format.js";
 import { Select } from "./Select.jsx";
@@ -162,8 +162,12 @@ export function AgentsPage() {
           {isAdmin(user) ? <Tokens onMade={setToken} /> : <p className="muted">{t("agents.tokens.adminOnly")}</p>}
           <h2 className="section">{t("agents.skill.title")}</h2>
           <p className="muted">{t("agents.skill.sentence", { text: skillText(i.skill) })}</p>
-          <Help head={<p className="warn small">{t("agents.skill.snapshotShort")}</p>} topic={t("agents.skill.title")}><p>{t("agents.skill.snapshot")}</p></Help>
-          <div className="inline"><a className="button secondary" href={SKILL_HREF} download={i.skill.file}>{t("agents.skill.download")}</a></div>
+          {skillModes(i.skill).map((m) => (
+            <div key={m.mode}>
+              <Help head={<p className={m.mode === "live" ? "muted small" : "warn small"}>{m.text}</p>} topic={m.label}><p>{m.mode === "live" ? t("agents.skill.live") : t("agents.skill.snapshot")}</p></Help>
+              <div className="inline"><a className={m.mode === "live" ? "button" : "button secondary"} href={m.href} download={m.file}>{m.label}</a></div>
+            </div>
+          ))}
           <Help rowClass="inline" head={<a className="button secondary" href={STANDING_CSV_HREF} download>{t("agents.standing.download")}</a>} topic={t("agents.standing.download")}><p>{t("agents.standing.text")}</p></Help>
           <Help rowClass="inline" head={<a className="button secondary" href={SCHEMA_HREF} download>{t("agents.schema.download")}</a>} topic={t("agents.schema.download")}><p>{t("agents.schema.text")}</p></Help>
         </>

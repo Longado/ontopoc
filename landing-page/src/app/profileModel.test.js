@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { askPayload } from "./assistantModel.js";
 import { setLocale } from "./i18n/index.js";
-import { charsLeft, editPayload, emptyForm, formOf, offered, pickable, profileLine, profilePayload, pruned, testPayload } from "./profileModel.js";
+import { charsLeft, editPayload, emptyForm, formOf, importedSkills, offered, pickable, profileLine, profilePayload, pruned, skillDeletePayload, skillImportPayload, testPayload, toBase64 } from "./profileModel.js";
 
 const CHOICES = {
   types: [{ id: "order", name: "Order" }, { id: "customer", name: "Customer" }, { id: "product", name: "Product" }],
@@ -47,4 +47,23 @@ test("an answer through a profile names it and its version in the trace, and say
   setLocale("zh");
   assert.equal(profileLine({ id: "b", name: "Desk", version: 1, test: true }), "通过智能体“Desk”提问，第 1 版 · 测试，未确认");
   setLocale("en");
+});
+
+test("a skill folder is sent as a zip or as the files of a folder, against the version read; deleting one names it", () => {
+  const profile = { id: "sales_desk", version: 4 };
+  assert.deepEqual(skillImportPayload(profile, { zip: "UEsDBA==" }, false), { profile: "sales_desk", version: 4, zip_base64: "UEsDBA==" });
+  const files = [{ path: "desk/SKILL.md", base64: "LS0t" }, { path: "desk/notes.md", base64: "IyBO" }];
+  assert.deepEqual(skillImportPayload(profile, { files }, true), { profile: "sales_desk", version: 4, files: [{ path: "desk/SKILL.md", content_base64: "LS0t" }, { path: "desk/notes.md", content_base64: "IyBO" }], replace: true });
+  assert.deepEqual(skillDeletePayload(profile, "desk"), { profile: "sales_desk", version: 4, name: "desk" });
+  assert.equal(toBase64(new TextEncoder().encode("---\nname: desk\n").buffer), "LS0tCm5hbWU6IGRlc2sK");
+  assert.equal(toBase64(new Uint8Array(70000).buffer).length, Math.ceil(70000 / 3) * 4);   // longer than one chunk
+});
+
+test("imported skills are listed as outside text with their files; a profile without them lists none", () => {
+  setLocale("zh");
+  assert.deepEqual(importedSkills({}), []);
+  const shown = importedSkills({ imported_skills: [{ name: "desk", description: "d", outside: true, files: [{ path: "SKILL.md", text: "x", chars: 1, sha256: "a".repeat(64) }] }] });
+  assert.deepEqual(shown.map((s) => [s.name, s.files.length, s.label]), [["desk", 1, "外来文字：从外部导入，确认之前请逐字读过"]]);
+  setLocale("en");
+  assert.equal(importedSkills({ imported_skills: [{ name: "desk", files: [] }] })[0].label, "Outside text: imported from elsewhere; read every word before confirming");
 });

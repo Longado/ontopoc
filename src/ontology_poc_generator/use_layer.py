@@ -16,6 +16,7 @@ WRITES = ('/api/workspace/dashboards', '/api/workspace/dashboards/update', '/api
           '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run', '/api/workspace/watches/subscribe',
           '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit')   # submit: an action record, under the lock actions take
 SKILL_FILE = ('application/zip', 'ontopoc-definitions.zip')
+LIVE_SKILL_FILE = ('application/zip', f'{agent_access.LIVE_SKILL_NAME}.zip')
 
 
 def owns(path: str) -> bool:
@@ -71,7 +72,9 @@ def get(conn, user: dict | None, path: str, query: dict[str, list[str]]):
             return owl_export.download(conn, user, first('file'))
         if parts[1] == 'derived':
             raise TypeRefused(tr('读派生属性要用 POST /api/workspace/agent/derived，type、name、key 写在请求体里', 'Read a derived property with POST /api/workspace/agent/derived, with type, name and key in the request body'), 405)
-        if parts[1] == 'skill':
+        if parts[1] == 'skill' and first('mode') == 'live':   # pins only, checked before every use (agent_access.live_check)
+            return (*LIVE_SKILL_FILE, agent_access.live_zip(conn, user))
+        if parts[1] == 'skill':   # the snapshot, as before (any other mode too)
             return (*SKILL_FILE, agent_access.skill_zip(conn, user))
     elif parts[0] == 'watches':
         if len(parts) == 1:
@@ -128,4 +131,6 @@ def post(conn, user: dict | None, path: str, payload: dict):
         return watches.subscribe(conn, user, payload)
     if route == '/api/workspace/agent/derived':
         return agent_access.read_derived(conn, user, payload.get('type'), payload.get('name'), payload.get('key'), payload.get('page') or 1)
+    if route == agent_access.LIVE_PATH:
+        return agent_access.live_check(conn, user, payload.get('pins'))
     raise TypeRefused(unknown_endpoint(), 404)
