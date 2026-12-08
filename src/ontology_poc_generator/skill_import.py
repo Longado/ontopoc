@@ -5,9 +5,9 @@ name} takes one off. Either is an edit of the profile: it is put forward again i
 read the text and confirm it (agent_profiles.confirm); until then the profile is used only in its own test chat. A token does neither (access.SIGNED_IN_POSTS).
 
 What is imported is outside text, kept as it was sent and shown labelled as such (agent_profiles.imported_view). It goes to the model only inside a marked
-block of its own, after the team's instructions (agent_profiles._skill_block), so each file is checked as a person's instructions are (agent_profiles._plain):
-no control character but newlines and tabs, nothing like a marker line (five or more dashes or equals signs in a row, lookalikes too) and none of the markers'
-words. The text decides nothing: what the profile may read is its scope, set by a person; every refusal is code that never reads it; it confirms nothing.
+block of its own, after the team's instructions (agent_profiles._skill_block), so each file, each path (the folder's own name in it), the skill's name and
+its description are checked as a person's instructions are (agent_profiles._plain): no control character but a file's newlines and tabs, nothing like a
+marker line (five or more dashes or equals signs in a row, lookalikes too) and none of the markers' words. The text decides nothing: what the profile may read is its scope, set by a person; every refusal is code that never reads it; it confirms nothing.
 
 The folder: a zip, or the files of a folder as a browser sends them (each with its path inside the folder); one top folder is taken off. SKILL.md at its root,
 named by its front matter (`name:`, lowercase letters, digits and '-') or else by the folder. Only .md and .txt files, UTF-8; at most MAX_FILES of them and
@@ -61,13 +61,14 @@ def _passed_over(path: str) -> bool:
 
 
 def _path(raw) -> str:
-    """A path inside the folder, checked: relative, with '/', no empty, '.' or '..' part, each part letters, digits, spaces, '.', '-' or '_'."""
+    """A path inside the folder, checked: relative, with '/', no empty, '.' or '..' part, each part letters, digits, spaces, '.', '-' or '_'; and, since a
+    file's path goes into the prompt (File: <path>) and the folder's name may name the skill, nothing in it like a marker line (_plain), as in a file's text."""
     parts = raw.split('/') if isinstance(raw, str) and 0 < len(raw) <= MAX_PATH else None
     if (parts is None or '\\' in raw or raw.startswith('/') or re.match(r'[A-Za-z]:', raw)
             or any(p in ('', '.', '..') or not SEGMENT.fullmatch(p) for p in parts)):
         _refuse(f'文件路径「{_shown(raw)}」不行：要写成文件夹里的相对路径，用 / 分隔，不能有 .. 或 .，每一段只用字母、数字、空格、.、- 和 _',
                 f'The path "{_shown(raw)}" cannot be used: it must be relative to the folder, separated by /, with no .. or . part, each part letters, digits, spaces, ., - and _')
-    return raw
+    return _plain(raw, f'文件路径「{_shown(raw)}」', f'The path "{_shown(raw)}"', newlines=False)
 
 
 def _decoded(value, what: str) -> bytes:
@@ -193,7 +194,9 @@ def read_folder(entries: list[tuple[str, bytes]]) -> dict:
     if not isinstance(name, str) or not NAME.fullmatch(name):
         _refuse(f'技能要有名字：{SKILL_FILE} 开头写 name:（小写字母、数字和 -，最多 64 个），或者把它放在这样命名的文件夹里',
                 f'A skill needs a name: name: at the top of {SKILL_FILE} (lowercase letters, digits and -, at most 64), or a folder named so')
+    _plain(name, '技能的名字', "The skill's name", newlines=False)   # Skill: <name> in the prompt; the pattern alone lets a run of dashes through
     description = front.get('description') or ''
+    _plain(description, '技能的 description', "The skill's description", newlines=False)   # shown on the page beside the name
     if len(description) > MAX_DESCRIPTION:
         _refuse(f'description 最多 {MAX_DESCRIPTION} 个字', f'description may be at most {MAX_DESCRIPTION} characters')
     return {'name': name, 'description': description, 'files': files}

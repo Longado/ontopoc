@@ -49,7 +49,7 @@ export default {
   "skill.snapshot": "技能包是下载那一刻的快照：之后数据变了、定义退回“需再看”，它都不知道，也不会因此拒答。要让智能体跟着当前数据拒答，用上面的 MCP 连接。",
   "skill.snapshotShort": "这是快照：之后的变化它不知道，也不会因此拒答。要跟着当前数据，用 MCP。",
   "skill.download": "下载快照（zip）",
-  "skill.live": "实时技能包不带定义的内容，只有它依据的已确认定义的编号和版本。每次回答前，智能体用 MCP 工具 use_live_skill（或 POST /api/workspace/agent/skill/live）以令牌主人的身份核对：每一条都还是导出时的版本和数据版本，就拿到它们现在的内容；有一条退回“需再看”、版本变了或数据版本变了，就被拒绝，说清哪条变了、谁能确认，不会用旧内容回答。重新确认后再下载一次。",
+  "skill.live": "实时技能包不带定义的内容，只有它依据的已确认定义的编号和版本。每次回答前，智能体用 MCP 工具 use_live_skill（或 POST /api/workspace/agent/skill/live）以令牌主人的身份核对：每一条都还是导出时的版本和数据版本，就拿到它们现在的内容；有一条退回“需再看”（比如让它退回的新数据版本），或者按另一个版本、在另一个数据版本上重新确认了，就被拒绝，说清哪条变了、谁能确认，不会用旧内容回答。新的数据版本通过了复核，不算变了。重新确认后再下载一次。",
   "skill.liveShort": "实时：每次回答前核对，定义变了就拒答。",
   "skill.liveDownload": "下载实时技能（zip）",
   "standing.text": "技能包是导出那天的快照。每条定义现在是不是已确认、谁确认的、在哪个数据版本上，实时读 GET /api/workspace/agent/standing（MCP 工具 definition_standing）；已确认的定义也可以下载成表格。",

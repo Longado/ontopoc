@@ -12,7 +12,8 @@ read it).
 The skill folder comes two ways. The snapshot (skill_files) holds the definitions as they were the day it was exported, and says so. The live one (live_files)
 holds no definition at all: only the ids, versions and data versions of the confirmed definitions it rests on (pins.json), and a SKILL.md that tells the agent to
 check them before every answer (live_check: POST LIVE_PATH, MCP LIVE_TOOL). The check gives the definitions as they stand now only while every pin holds, and
-refuses, naming what changed and who can confirm it, when one went back for another look, changed version or changed data version; a pin the asker may not see
+refuses, naming what changed and who can confirm it, when one went back for another look (a new data version that sent it back, say) or was confirmed again
+at another version or on another data version (a new data version that passes the recheck changes nothing); a pin the asker may not see
 is counted, never named. So there is no stale copy to answer from.
 """
 from __future__ import annotations
@@ -430,8 +431,8 @@ def live_files(conn, user: dict | None, today: date | None = None) -> dict[str, 
         tr('2. 它回 status: current 时，definitions 就是这些定义现在的内容（和导出时同一个版本），按它和其中的拒答规则（rules）回答；要数字用 ontopoc_query，写不出查询再用 ask。',
            '2. When it answers status: current, definitions holds what these definitions say now (the version exported); answer by it and its refusal rules (rules); '
            'for a number use ontopoc_query, and ask only when no query can be written.'),
-        tr('3. 它拒绝时，把它说的原样告诉人：哪条定义变了（退回“需再看”、版本变了、数据版本变了）、谁能确认。不要回答，也不要凭记得的旧内容回答。这些定义重新确认后，重新下载实时技能包。',
-           '3. When it refuses, tell the person what it says, as it says it: which definition moved (sent back for another look, a new version, a new data version) and who '
+        tr('3. 它拒绝时，把它说的原样告诉人：哪条定义变了（退回“需再看”，或者按新版本、在新数据上重新确认了）、谁能确认。不要回答，也不要凭记得的旧内容回答。这些定义重新确认后，重新下载实时技能包。',
+           '3. When it refuses, tell the person what it says, as it says it: which definition moved (sent back for another look, confirmed again at a new version or on new data) and who '
            'can confirm it. Do not answer, not from anything remembered either. Once they are confirmed again, download the live pack again.'), '',
         tr('## 它依据的定义', '## The definitions it rests on'), '', index, ''])
     return {'SKILL.md': skill, PINS_FILE: json.dumps(pack, ensure_ascii=False, indent=2) + '\n'}
