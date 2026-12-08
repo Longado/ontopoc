@@ -1,4 +1,4 @@
-"""Live data sources: a PostgreSQL or MySQL connection, or a REST API endpoint (source_rest), an admin sets up, the tables a builder reads from it as datasets,
+"""Live data sources: a PostgreSQL, MySQL or SQL Server connection, or a REST API endpoint (source_rest), an admin sets up, the tables a builder reads from it as datasets,
 and the log of every pull. A REST source has one table, `records`: every page of its endpoint, read whole before anything is written.
 
 A pulled table goes through the same door as an uploaded file (plan_upload, apply_upload, recheck_after_write in workspace_store and object_types): the rows
@@ -229,7 +229,7 @@ def create_source(conn, payload: dict, who: str | None) -> dict:
     if kind == 'rest':
         return _create_rest(conn, name, payload, who)
     if kind not in KINDS:
-        raise ValueError(tr('数据库类型只能选 PostgreSQL 或 MySQL', 'The database type can only be PostgreSQL or MySQL'))
+        raise ValueError(tr('数据库类型只能选 PostgreSQL、MySQL 或 SQL Server', 'The database type can only be PostgreSQL, MySQL or SQL Server'))
     fields = _connection_fields(payload, kind)
     tls = _tls(payload, fields['host'])
     ca = _ca(payload, tls)

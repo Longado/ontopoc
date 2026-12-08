@@ -837,6 +837,9 @@ input.todo-input { border-color: var(--faint); background: var(--grey-soft); }
 .radio-card:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .radio-card-title { font-weight: 600; }
 .radio-card-text { font-size: var(--small); color: var(--muted); }
+.radio-card.off { cursor: not-allowed; border-style: dashed; }
+.radio-card.off input { cursor: not-allowed; }
+.radio-card.off .radio-card-title { color: var(--muted); }
 .role-field { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
 .field-row { display: flex; gap: var(--s1); }
 .field-row .grow { flex: 1; min-width: 0; }
