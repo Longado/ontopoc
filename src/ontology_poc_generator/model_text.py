@@ -115,6 +115,9 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "a cell of a type's objects: an AI-generated property's column is marked ai_generated in columns, and the page badges it"),
     ('http', r'POST /api/workspace/explore/table', r'rows\[\d+\]\[\d+\]',
      "a cell of the explorer's table: an AI-generated property's field is marked ai_generated in columns and fields, and the page badges it"),
+    ('http', r'GET /api/workspace/pages/\d+|POST /api/workspace/pages(/update)?', r'components\[\d+\]\.(result|last\.result)\.(rows\[\d+\]\[\d+\]|(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label))',
+     "a low-code page's object view or board card (app_pages): a cell of an AI-generated property, whose column is marked ai_generated in the part's columns and badged "
+     "on the page, and a group of a chart by an AI-generated category or number, as on a board"),
     ('http', r'POST /api/workspace/case-sets/draft|GET /api/workspace/case-sets',
      r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
      "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
