@@ -352,6 +352,13 @@ class DraftedCasesTravelTests(Case):
         self.assertEqual(marked(detail['columns']), ['purpose', 'requirements', 'STEPS', 'outcome'])
         self.assertEqual({c: n for c, n in detail['model_changed'].items() if c in ('STEPS', 'outcome')}, {'STEPS': 0, 'outcome': 0})
 
+    def test_a_column_that_is_not_prose_keeps_the_mark_renamed_and_moved_with_its_cells_unchanged(self):
+        """Renaming the steps and moving them to the end, changing no cell, dropped the mark (neither the header nor the place was theirs). Any column whose
+        filled cells are at least half the marked column's cells unchanged keeps it, unless its values repeat so much that equal cells say nothing."""
+        detail = self.reshaped(lambda col: {**{h: v for h, v in col.items() if h != 'steps'}, 'procedure': col['steps']})
+        self.assertEqual(marked(detail['columns']), ['purpose', 'requirements', 'expected', 'procedure'])
+        self.assertEqual(detail['model_changed']['procedure'], 0)
+
     def test_full_width_letters_and_commas_keep_the_mark(self):
         wide = lambda text: ''.join(chr(ord(c) + 0xFEE0) if '!' <= c <= '~' else '\u3000' if c == ' ' else c for c in text)
         detail = self.reshaped(lambda col: {**col, 'purpose': [wide(v) for v in col['purpose']], 'commas': [v.replace(' ', ', ') for v in col['purpose']]})
