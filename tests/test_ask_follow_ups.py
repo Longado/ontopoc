@@ -207,3 +207,29 @@ class FollowUpSamplesTests(StepsCase):
                 status, body = self.ask(team['ann'], question)
                 got = (body.get('answer') or {}).get('total') if expect == 'count' else ((body.get('answer') or {}).get('measure') or {}).get('value')
                 self.assertEqual((status, body['status'], got), (200, 'answered', truth), (question, body.get('reason'), body.get('trace')))
+
+
+class ChatsCarryTests(StepsCase):
+    """The page's other chats (W5): a profile's test chat and an agent link's chat send a conversation of their own, and the service carries it as it does on
+    the Ask page. Guards: the service already took a conversation there; what was missing was the page sending it."""
+
+    def test_the_test_chat_and_the_link_chat_carry_their_conversation(self):
+        from tests.test_agent_links import FULL_SCOPE, LINKS
+        from tests.test_agent_profiles import PROFILE
+        model = PlanModel(MOTOR_COUNT, OF_THOSE_NINGBO, MOTOR_COUNT, OF_THOSE_NINGBO)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            made = ann.post('/api/workspace/profiles', {**PROFILE, 'scope': FULL_SCOPE})[1]
+            ask = lambda client, question, **more: client.post('/api/workspace/ask', {'question': question, **more})
+            self.assertEqual(ask(ann, '买过电机类产品的客户有多少个？', profile=made['id'], test=True, conversation='t1')[0], 200)
+            status, body = ask(ann, '这些客户里，有多少是宁波的？', profile=made['id'], test=True, conversation='t1')
+            self.assertEqual((status, body['answer']['total']), (200, 4), body)
+            self.assertEqual(model.requests[1]['earlier'][0]['figures'], [{'step': 2, 'what': 'total', 'value': 24}])
+            confirmed = bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})[1]
+            status, link = ann.post(LINKS, {'profile': confirmed['id'], 'readers': [self.user_id(team['admin'], 'vera')], 'days': 7})
+            self.assertEqual(status, 200, link)
+            self.assertEqual(ask(vera, '买过电机类产品的客户有多少个？', link=link['token'], conversation='l1')[0], 200)
+            status, body = ask(vera, '这些客户里，有多少是宁波的？', link=link['token'], conversation='l1')
+            self.assertEqual((status, body['answer']['total']), (200, 4), body)
+            self.assertEqual(model.requests[3]['earlier'][0]['figures'], [{'step': 2, 'what': 'total', 'value': 24}])
