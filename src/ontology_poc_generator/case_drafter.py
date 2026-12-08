@@ -954,8 +954,10 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                            'reason': _both(lambda: tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'))})
         else:
             replies.append((sent, reply, judgement.model, together))
+            if judgement.finish_reason == 'length':   # it parses, but the model stopped at the limit: its last cases may be missing all the same
+                cut_calls.append({'pass': 'interactions' if together else 'clauses', 'clauses': list(batch)})
             if together:
-                interactions['returned'] = 'whole'
+                interactions['returned'] = 'cut' if judgement.finish_reason == 'length' else 'whole'
     if not replies:
         first = failed[0]['reason'] if failed else _both(lambda: tr('没有起草任何条款', 'No clause was drafted'))
         raise DraftRefused(first['en' if english() else 'zh'], 502)
