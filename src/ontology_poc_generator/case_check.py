@@ -53,7 +53,10 @@ condition of the items the case cites; a value only given as a step was never ob
 edges, so a case with no edge has none) or default (neither); the weaker of the value and the time. A run of other steps is never evidence for a case: a
 value observed only there is a default. A default is never counted as evidence, and says which part, the value or the time, has no support. The number of
 defaults heads the result. A run on no executed records (only the case drafter's, for a set drafted from the clauses alone) has no evidence at all: every
-value is rule or default, and it is kept with no records dataset.
+value is rule or default, and it is kept with no records dataset. With no passed run at all, two checks cannot be made: what an output rests at before the
+trigger (positives_fail learns it from the runs) and whether a run goes against a value the case reads (values_seen). A case whose verdict rests on either
+is needs_runs, "needs a look: no run evidence", never passes, and is counted apart (review of 9d59915f: C15 and C46 passed with no runs and fail with them);
+a positive it cannot show can fail is not counted as covered.
 
 What a run scores, each with its denominator, so that a case set cannot look good by being small: the errors and the notes, by kind, over the cases; the
 omissions, the required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one, and the order of an
@@ -91,7 +94,7 @@ SEVERITIES = ('error', 'note')   # a case fails on an error; a note is shown and
 SOURCES = ('rule', 'evidence', 'default')   # strongest first; evidence is shown as "seen in a passed run"
 ANY_STATE = '*'   # where an effect is excused by another case: the same conditions held, in any state (an item the case does not cite)
 NO_LEVEL = 'none'   # a verdict that rests on no rule item: below drafted, never "confirmed"
-VERDICTS = ('passes', 'fails', 'needs_look')
+VERDICTS = ('passes', 'fails', 'needs_look', 'needs_runs')   # needs_runs: needs a look, no run evidence (a check that needs a passed run could not be made)
 GRAMMARS = {plain.NAME: plain}
 MAX_CASES = 500
 MAX_RECORDS = 5000
@@ -535,6 +538,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     bool, 'referred': what its references read through to}}), with `records` (plain.read_record) as the evidence and `version` the version of the document's
     text the items stand on. Pure: the same input gives the same output."""
     terms = _Terms(vocabulary, states)
+    evidence = any(r['outcome'] == 'passed' for r in records)   # no passed run: a check that learns from the runs cannot be made (needs_runs)
     seen: set[tuple[str, str]] = set()       # given or observed in a passed record: what a step value is held against
     runs: list[dict] = []   # each passed record: its trigger edges, the world its steps make, and what it observed (an expected value is held against these)
     for r in records:
@@ -562,7 +566,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
         if item['clause']:
             by_clause.setdefault(_fold(item['clause']), []).append(item_id)
     resting = _resting(records, terms, items, models)
-    found = [_judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting) for case in cases]
+    found = [_judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting, evidence) for case in cases]
     asserted: dict[tuple, list[str]] = {}   # (item, term, value, where it fired) -> the cases that assert that result where it stands at the end
     for verdict, part in zip((f[0] for f in found), (f[1] for f in found)):
         for key in part['asserted']:
@@ -571,7 +575,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     for verdict, part in found:
         _finish(verdict, part, asserted, items)
         verdicts.append(verdict)
-        covered |= {c for c in part['covers'] if c[0] not in part['erring']}
+        covered |= {c for c in part['covers'] if c[0] not in part['erring'] and c[0] not in part['unsure']}   # unsure: its positive's failing is unknown
     required = []
     for item_id, item in items.items():
         if not item['confirmed'] or item_id not in models:
@@ -588,6 +592,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
     step_values = sum(v['step_values'] for v in verdicts)
     return {'defaults': {'count': len(defaults), 'of': len(cells)},
             'cases': len(verdicts), 'passes': sum(v['verdict'] == 'passes' for v in verdicts), 'fails': sum(v['verdict'] == 'fails' for v in verdicts),
+            'needs_runs': sum(v['verdict'] == 'needs_runs' for v in verdicts), 'evidence': evidence,
             **_tally(verdicts),
             'omissions': {'count': len(omitted), 'of': len(required), 'missing': [{'item': i, 'clause': items[i]['clause'], 'check': k,
                                                                                     **({'why': 'no_order_grammar'} if k == 'order' else {})} for i, k in omitted]},
@@ -698,8 +703,11 @@ def _check(name: str, errors: bool, notes: bool, facts: dict) -> dict:
     return {'check': name, 'ok': not errors, 'severity': 'error' if errors else 'note' if notes else None, 'facts': facts}
 
 
-def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting=None):
-    """One case's verdict, before the effects it leaves out are held against the rest of the set (_finish)."""
+def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting=None, evidence=True):
+    """One case's verdict, before the effects it leaves out are held against the rest of the set (_finish). With no `evidence` (no passed run at all), what
+    only a run could settle is listed in the verdict's no_runs, and the case needs a look rather than passing: an expected value a cited item gives on an
+    output that, without the item, nothing sets (what it rests at before the trigger is learnt from the runs: positives_fail), and a value that rests on the
+    case's reading (only a run that observed another value turns it into an error: values_seen)."""
     trace = _Trace(case['steps'], terms, items, models)
     cited, unknown = [], []
     for given in case['requirements']:
@@ -820,6 +828,7 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
     bare = [p for p in unseen_cells if p not in ruled and p not in read]
     readings = [{'value': terms.shown(*p), 'why': read[p], 'by': [items[i]['clause'] or i for i in doubted.get(p, [])] if read[p] == 'undecided' else []}
                 for p in unseen_cells if p in read]
+    no_runs = [] if evidence else [{'check': 'values_seen', 'cell': r['value'], 'why': r['why']} for r in readings]   # no run to go against the reading
     checks.append(_check('values_seen', bool(bare), bool(unseen_steps or ruled or readings),
                          {'steps': [terms.shown(*p) for p in unseen_steps], 'expected': [terms.shown(*p) for p in bare],
                           'expected_given': [terms.shown(*p) for p in ruled], 'expected_read': readings,
@@ -860,7 +869,7 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
     # reopening the valve R9.1 closed) and every expected value comes out the same without it
     start = next(((terms.value(s['term'], s['from']) if 'from' in s else terms.value(s['term'], s['value'])) for s in case['steps'] if s.get('term') == state_term), None)
     held_here = [i for i in cited if i in models and (i in trace.ever or at_end.get(i) is True)]
-    unfailing, idle = [], []
+    unfailing, idle, unsure = [], [], set()
     if held_here:
         now = [_met(trace, c, p, start, resting) for c, p in zip(case['expected'], cell_pairs)]
         for i in held_here:
@@ -877,6 +886,11 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
                     unfailing.append({'cell': c['text'], 'item': items[i]['clause'] or i, 'state': terms.shown(state_term, start) if rests_at else None,
                                       'runs': rests_at[1][:3] if rests_at else []})
                     erring.add(i)
+                elif (a and not b and not evidence and p[0] not in without.vals and 'within_ms' not in c and start is not None
+                      and (terms.vocabulary.get(p[0]) or {}).get('kind') == 'output' and any(j == i for j, _ in given.get(p, []))):
+                    # without the item nothing sets the output: whether it already rests at this value in the start state only a passed run can show
+                    no_runs.append({'check': 'positives_fail', 'cell': c['text'], 'item': items[i]['clause'] or i, 'state': terms.shown(state_term, start)})
+                    unsure.add(i)
     checks.append(_check('positives_fail', bool(unfailing or idle), False, {'cells': unfailing, 'items': idle}))
     # effects asserted, and values that agree with the rules
     missing, conflicts, contradicts = [], [], []
@@ -989,8 +1003,8 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
                 covers |= {(i, 'positive') for i in ids if i in trace.ever or at_end.get(i) is True}
     rests = sorted(i for i in rests if i in items)
     verdict = {'id': case['id'], 'purpose': case['purpose'], 'requirements': case['requirements'], 'version': case['version'], 'checks': checks, 'cells': cells,
-               'defaults': len(parts), 'step_values': len(step_pairs), 'rests_on': rests, 'level': _lower(items[i]['level'] for i in rests)}
-    return verdict, {'missing': missing, 'asserted': asserted_here, 'covers': covers, 'erring': erring, 'cited': cited}
+               'defaults': len(parts), 'step_values': len(step_pairs), 'rests_on': rests, 'level': _lower(items[i]['level'] for i in rests), 'no_runs': no_runs}
+    return verdict, {'missing': missing, 'asserted': asserted_here, 'covers': covers, 'erring': erring, 'cited': cited, 'unsure': unsure}
 
 
 def _guarded(content: dict) -> bool:
@@ -1011,8 +1025,8 @@ def _finish(verdict: dict, part: dict, asserted: dict, items: dict) -> None:
     """The effects a case leaves out, held against the set: one another case asserts, where it stands there too and where the item fired the same way (the
     same top-level conditions held; for an item the case cites that has a start state or a scope, in the same state too: a case that cites it claims it where
     it starts; an item with neither holds in any state, so the state it fired in does not set it apart: TC-072, R4.1), is a note naming that case (a case may
-    test one thing when others cover the rest); one no case asserts so is an error. Then the verdict: fails on an error, passes otherwise (notes never fail a
-    case)."""
+    test one thing when others cover the rest); one no case asserts so is an error. Then the verdict: fails on an error; needs_runs (needs a look: no run
+    evidence) when a check only a passed run could settle was not made (no_runs); passes otherwise (notes never fail a case)."""
     missing, elsewhere = [], []
     for m in part['missing']:
         by = sorted({c for i in m['items'] for conditions, state in m['where'][i]
@@ -1025,7 +1039,7 @@ def _finish(verdict: dict, part: dict, asserted: dict, items: dict) -> None:
             missing.append(entry)
             part['erring'] |= set(m['items'])
     verdict['checks'].insert(CHECKS.index('effects_asserted'), _check('effects_asserted', bool(missing), bool(elsewhere), {'missing': missing, 'elsewhere': elsewhere}))
-    verdict['verdict'] = 'fails' if any(severity(c) == 'error' for c in verdict['checks']) else 'passes'
+    verdict['verdict'] = 'fails' if any(severity(c) == 'error' for c in verdict['checks']) else 'needs_runs' if verdict['no_runs'] else 'passes'
 
 
 # --- what a check says ----------------------------------------------------------------------------------------------------------------------------------
@@ -1276,11 +1290,12 @@ def _read_rows(conn, dataset: dict, read, columns: dict, most: int, what: tuple[
     return [read(r, columns) for r in rows]
 
 
-def run(conn, user: dict | None, payload: dict, who: str | None, records_optional: bool = False) -> dict:
+def run(conn, user: dict | None, payload: dict, who: str | None, records_optional: bool = False, confirmed_only: bool = False) -> dict:
     """POST /api/workspace/case-check {document, cases, records, grammar?, columns?, record_columns?}: the cases of dataset `cases` held against the rule items
     on `document`, with dataset `records` as the executed records; stored with what it read, read back, and returned as GET returns it.
     `records_optional` (the case drafter only, for a set drafted from the clauses alone; the route always names the records): with no `records` in the
-    payload, the check runs on no run at all, so no value is ever seen in a passed run; it is kept with no records dataset (records_dataset None)."""
+    payload, the check runs on no run at all, so no value is ever seen in a passed run; it is kept with no records dataset (records_dataset None).
+    `confirmed_only` (the case drafter's: drafting rests on confirmed material, D21): only the confirmed rule items are held against the cases."""
     _may(conn, user)
     extra = sorted(set(payload) - {'document', 'cases', 'records', 'grammar', 'columns', 'record_columns', 'who'})
     if extra:
@@ -1316,8 +1331,10 @@ def run(conn, user: dict | None, payload: dict, who: str | None, records_optiona
         shown = '; '.join(' / '.join(s or '(empty)' for s in spellings) for spellings in repeated[:5])
         _refuse(f'用例编号要唯一且不空：{shown}', f'Case ids must be unique and not empty: {shown}', 409)
     items = _items(conn, user, doc['element_id'])
+    if confirmed_only:
+        items = {i: v for i, v in items.items() if v['confirmed']}
     if not items:
-        _refuse(f'《{_content(doc)["name"]}》上还没有规则条目', f'"{_content(doc)["name"]}" has no rule items yet', 409)
+        _refuse(f'《{_content(doc)["name"]}》上还没有{"确认过的" if confirmed_only else ""}规则条目', f'"{_content(doc)["name"]}" has no {"confirmed " if confirmed_only else ""}rule items yet', 409)
     bases = {(i['content']['vocabulary'], json.dumps(i['content'].get('states'), sort_keys=True)) for i in items.values()}
     if len(bases) > 1:
         _refuse('这份文档上的规则条目用了不止一张词表或状态表：一次只能对一张核对', 'The rule items on this document use more than one vocabulary or state map: a check reads one', 409)
@@ -1327,6 +1344,8 @@ def run(conn, user: dict | None, payload: dict, who: str | None, records_optiona
     version = document_answers.version_number(conn, doc['element_id'], _content(doc).get('sha256'))
     result = judge(cases, records, items, vocabulary, states, version)
     result['basis'] = {i: [v['version'], v['state']] for i, v in items.items()}
+    if confirmed_only:
+        result['confirmed_only'] = True   # read back: an item proposed since is not one the run would have read; one confirmed since is
     result['document_version'] = version
     result['columns'], result['record_columns'] = columns, record_columns   # what the cases and the records were read with, shown with the run
     # fields that each read the other's usual column (steps and observed swapped): allowed, as each reads its own column, but shown with a warning
@@ -1366,11 +1385,23 @@ def _moved(conn, basis: dict) -> dict[str, str]:
     return out
 
 
-def _added(conn, document: str, basis: dict) -> list[str]:
-    """The rule items on `document` now that the run did not read, every one whoever may see it. The reason that sends the verdicts back names each by its
-    clause (its id when it has none); only readers whom no rule limits get this far (_may), and they see every item."""
+def _added(conn, document: str, basis: dict, confirmed_only: bool = False) -> list[str]:
+    """The rule items on `document` now that the run did not read, every one whoever may see it (for a run on confirmed items only, the confirmed ones). The
+    reason that sends the verdicts back names each by its clause (its id when it has none); only readers whom no rule limits get this far (_may), and they
+    see every item."""
     rows = (element_row(conn, e) for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'reqrule:%' ORDER BY element_id").fetchall())
-    return [r['element_id'] for r in rows if r is not None and r['element_id'] not in basis and _content(r).get('document') == document]
+    return [r['element_id'] for r in rows if r is not None and r['element_id'] not in basis and _content(r).get('document') == document
+            and (not confirmed_only or r['state'] == 'confirmed')]
+
+
+def _no_runs_says(n: dict) -> str:
+    """What a check that needed a passed run could not settle, in one sentence."""
+    if n['check'] == 'positives_fail':
+        return tr(f'没有运行证据：{n["cell"]} 由 {n["item"]} 给出，但没有通过的运行说明它在 {n["state"]} 里触发之前是什么值，所以不知道没有 {n["item"]} 时这条用例会不会失败',
+                  f'no run evidence: {n["item"]} gives {n["cell"]}, but no passed run shows what it is in {n["state"]} before the trigger, so whether the case '
+                  f'could fail without {n["item"]} is unknown')
+    return tr(f'没有运行证据：{n["cell"]} 靠用例自己的读法，没有通过的运行能说明它不对', f'no run evidence: {n["cell"]} rests on the case\'s reading, and no passed run '
+              f'could show it wrong')
 
 
 def _moved_says(how: str, named: str) -> str:
@@ -1401,7 +1432,7 @@ def latest(conn, user: dict | None, document=None) -> dict:
         if row is not None and not rule_items.visible(conn, row, user):
             return empty
     moved = _moved(conn, basis)
-    added = _added(conn, doc_id, basis)
+    added = _added(conn, doc_id, basis, result.pop('confirmed_only', False))
     clauses = {i: (_content(element_row(conn, i)).get('clause') if element_row(conn, i) else None) or i for i in [*basis, *added]}
     # any item of the document added, removed, sent back or changed sends every verdict back: a verdict's effects check read every item, not only those it rests on
     any_moved = [_moved_says(moved[i], clauses[i]) for i in basis if i in moved] + [_moved_says('added', clauses[i]) for i in added]
@@ -1421,7 +1452,7 @@ def latest(conn, user: dict | None, document=None) -> dict:
         why += [tr(f'数据集“{n}”换了版本', f'The dataset "{n}" has a new version') for n in sets_moved]
         checks = [{**c, 'kind': KINDS[c['check']], 'severity': severity(c), 'says': says(c)} for c in v['checks']]
         shown = {**v, 'checks': checks, 'found_then': v['verdict'], 'rests_on': [{'id': i, 'clause': clauses.get(i, i)} for i in v['rests_on']],
-                 'drafted': v['level'] in ('drafted', NO_LEVEL)}
+                 'drafted': v['level'] in ('drafted', NO_LEVEL), 'no_runs': [{**n, 'says': _no_runs_says(n)} for n in v.get('no_runs', [])]}
         if why:
             shown.update(verdict='needs_look', why=why)
         verdicts.append(shown)
@@ -1429,7 +1460,8 @@ def latest(conn, user: dict | None, document=None) -> dict:
     result.pop('defects', None)   # a run kept before errors and notes were told apart
     result.update({k: {**t, 'of_cases': len(verdicts)} for k, t in _tally(live).items()})   # a verdict that needs another look is counted in neither
     result.update(passes=sum(v['verdict'] == 'passes' for v in verdicts), fails=sum(v['verdict'] == 'fails' for v in verdicts),
-                  needs_look=sum(v['verdict'] == 'needs_look' for v in verdicts))
+                  needs_look=sum(v['verdict'] == 'needs_look' for v in verdicts), needs_runs=sum(v['verdict'] == 'needs_runs' for v in verdicts),
+                  evidence=result.get('evidence', True))   # a run kept before evidence was told had records
     for m in result['omissions']['missing']:
         m['clause'] = m['clause'] or m['item']
         if m.get('why') == 'no_order_grammar':

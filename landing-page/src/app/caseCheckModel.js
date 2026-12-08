@@ -1,7 +1,7 @@
 // Case check (case_check.py): a case set made elsewhere, held against a document's rule items. The service decides every verdict and every count; this only says them.
 import { t } from "./i18n/index.js";
 
-export const VERDICTS = ["passes", "fails", "needs_look"];
+export const VERDICTS = ["passes", "fails", "needs_look", "needs_runs"];   // needs_runs: needs a look, no run evidence (never a pass)
 export const SOURCES = ["rule", "evidence", "default"];   // "evidence" is shown as "seen in a passed run"
 export const LOW_LEVELS = ["none", "drafted"];   // "none": the verdict rests on no confirmed item, never shown as "confirmed"
 
@@ -17,6 +17,7 @@ export function headLines(run) {
     { key: "defaults", text: t("cases.head.defaults", { part: of(run.defaults) }), warn: run.defaults.count > 0 },
     ...noRecordsLines(run.records_dataset),
     { key: "verdicts", text: t("cases.head.verdicts", { passes: run.passes, fails: run.fails, needs_look: run.needs_look, cases: run.cases }) },
+    ...(run.needs_runs > 0 ? [{ key: "needsRuns", text: t("cases.head.needsRuns", { count: run.needs_runs, cases: run.cases }), warn: true }] : []),
     { key: "errors", text: t("cases.head.errors", { count: run.errors.count, cases: run.errors.cases, of: run.errors.of_cases }) + (errors ? ` (${errors})` : ""), warn: run.errors.count > 0 },
     { key: "notes", text: t("cases.head.notes", { count: run.notes.count, cases: run.notes.cases, of: run.notes.of_cases }) + (notes ? ` (${notes})` : ""), muted: true },
     { key: "omissions", text: t("cases.head.omissions", { part: of(run.omissions) }), warn: run.omissions.count > 0 },
@@ -58,6 +59,11 @@ const severityOf = (c) => (c.severity !== undefined ? c.severity : c.ok ? null :
 export function reasonLines(verdict) {
   if (verdict.verdict === "needs_look") return [t("cases.foundThen", { verdict: verdictWord(verdict.found_then) }), ...verdict.why];
   return verdict.checks.filter((c) => severityOf(c) === "error").map((c) => `${kindWord(c.kind)}: ${c.says}`);
+}
+
+/** What a verdict that needs a run could not settle, one sentence each, as the service wrote them (the page's language). None for any other verdict. */
+export function noRunLines(verdict) {
+  return (verdict.no_runs ?? []).map((n) => n.says);
 }
 
 /** The notes under one verdict, shown apart from the errors: each says something to look at, and none fails the case. None while it needs another look. */
@@ -113,7 +119,9 @@ export function setHeadLines(set) {
       ? { key: `cut${i}`, text: t("cases.set.cutInteractions"), warn: true }
       : { key: `cut${i}`, text: t("cases.set.cut", { clauses: listOf(c.clauses) }), warn: true })),
     check.refused ? { key: "check", text: t("cases.set.unchecked", { reason: check.reason }), warn: true }
-      : { key: "check", text: t("cases.set.check", { passes: check.passes, fails: check.fails, errors: check.errors, notes: check.notes }), warn: check.fails > 0 },
+      : { key: "check", text: t(check.needs_runs > 0 ? "cases.set.checkNeedsRuns" : "cases.set.check", { passes: check.passes, fails: check.fails, needs_runs: check.needs_runs,
+                                                                                                         errors: check.errors, notes: check.notes }),
+          warn: check.fails > 0 || check.needs_runs > 0 },
   ];
 }
 

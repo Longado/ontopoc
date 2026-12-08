@@ -29,7 +29,8 @@ What code does with a reply, case by case:
 - every cited source must exist, a clause of the document or a term of the vocabulary, and a cited clause must name one of the case's terms (or a state of
   the state map) exactly, as the case check reads a purpose (D25: names only, never meaning). A citation that fails is an error on that case, kept with it;
 - the cases kept are written in the plain grammar (grammars/plain.py) as a new version of a dataset whose origin names the agent, the prompt version and the
-  model, and case_check.run runs on it with the executed records. Each expected value is labelled by that check: rule, evidence (seen in a passed run) or
+  model, and case_check.run runs on it with the executed records and the confirmed rule items only (D21: a value only a proposed item gives is a default;
+  a proposed item names no clause to ask about and no vocabulary either; review of 9d59915f). Each expected value is labelled by that check: rule, evidence (seen in a passed run) or
   default, shown beside what the model claimed; the defaults head the set, counted and grouped by value ("within 500 ms x 68");
 - the coverage report is kept with the set: the clauses no kept case verifies are worked out by code from the clause list, and the model's own claim is shown
   beside them when it differs; its contradictions, decisions and steps that cannot be automated are kept as its words.
@@ -297,10 +298,12 @@ def _document(conn, user, given) -> dict:
     return row
 
 
-def _items_on(conn, user, document: str) -> list[dict]:
+def _items_on(conn, user, document: str) -> tuple[list[dict], int]:
+    """(the confirmed rule items on the document this person may see, in the document's order; how many more wait for confirmation). Drafting rests on
+    confirmed material only (D21): a proposed item names no clause to ask about, no vocabulary, and gives no value the check labels "rule"."""
     rows = [element_row(conn, e) for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'reqrule:%' ORDER BY element_id").fetchall()]
     rows = [r for r in rows if r is not None and r['state'] != 'rejected' and _content(r)['document'] == document and rule_items.visible(conn, r, user)]
-    return sorted(rows, key=rule_items._order)
+    return sorted((r for r in rows if r['state'] == 'confirmed'), key=rule_items._order), sum(r['state'] != 'confirmed' for r in rows)
 
 
 def _clauses_of(conn, document: str) -> dict[str, dict]:
@@ -372,11 +375,17 @@ def _batches(asked: list[str], per: int | None = None) -> list[list[str]]:
     return [asked[i:i + per] for i in range(0, len(asked), per)]
 
 
-def _basis_named(payload: dict, items: list[dict], doc: dict) -> tuple[str, dict | None]:
+def _basis_named(payload: dict, items: list[dict], doc: dict, waiting: int = 0) -> tuple[str, dict | None]:
     """(the vocabulary's name, the state map's reference): as the request names them, else the one the document's rule items share. With neither there is
     no term to write a case in: refused, naming what is missing and linking to the document, where rule items (which name a vocabulary) are drafted."""
     if 'vocabulary' in payload:
         return payload['vocabulary'], payload.get('states')
+    if not items and waiting:
+        name = _content(doc)['name']
+        _refuse(f'《{name}》上有 {waiting} 条规则条目在等确认，还没有确认过的：起草只依据确认过的规则条目。先在这份文档的“规则条目”里确认它们，或者写明一张确认过的词表（vocabulary）',
+                f'"{name}" has no confirmed rule items: {waiting} rule item{" waits" if waiting == 1 else "s wait"} for confirmation, and drafting rests only on '
+                f'confirmed ones. Confirm them on the document first (under Rule items), or name a confirmed vocabulary type (vocabulary)',
+                409, f'#/documents/{quote(doc["element_id"], safe="")}')
     if not items:
         name = _content(doc)['name']
         _refuse(f'《{name}》上还没有规则条目，请求里也没有写明词表：AI 不知道用哪些词写用例。先在这份文档的“规则条目”里起草并确认规则条目（规则条目写明了词表和状态表），'
@@ -929,12 +938,12 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     if extra:
         _refuse(f'没有这些字段：{"、".join(extra)}', f'No field {", ".join(extra)}')
     doc = _document(conn, user, payload.get('document'))
-    items = _items_on(conn, user, doc['element_id'])
+    items, waiting = _items_on(conn, user, doc['element_id'])
     clauses = _clauses_of(conn, doc['element_id'])
     asked = _asked(payload.get('clauses'), clauses, items)
     limits = limits_for(gateway)
     batches = _batches(asked, clauses_per_call(limits))
-    vocabulary_name, states_ref = _basis_named(payload, items, doc)
+    vocabulary_name, states_ref = _basis_named(payload, items, doc, waiting)
     vocab_dataset, vocabulary, states_row, states = _basis(conn, user, vocabulary_name, states_ref)
     unsent = hidden_values(conn, type_id(vocabulary_name))
     if 'term' in unsent:
@@ -1056,8 +1065,9 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                 check_payload = {'document': doc['element_id'], 'cases': dataset['name'], **({'records': records_set['name']} if records_set else {}),
                                  **({'record_columns': payload['record_columns']} if payload.get('record_columns') is not None else {})}
                 try:
-                    run = case_check.run(conn, user, check_payload, who, records_optional=True)['run']
-                    check = {'run': run['id'], 'passes': run['passes'], 'fails': run['fails'], 'errors': run['errors']['count'], 'notes': run['notes']['count']}
+                    run = case_check.run(conn, user, check_payload, who, records_optional=True, confirmed_only=True)['run']
+                    check = {'run': run['id'], 'passes': run['passes'], 'fails': run['fails'], 'needs_runs': run['needs_runs'], 'errors': run['errors']['count'],
+                             'notes': run['notes']['count']}
                     coverage['required'] = {'covered': run['omissions']['of'] - run['omissions']['count'], 'of': run['omissions']['of']}
                 except case_check.CaseCheckRefused as exc:
                     said = str(exc)
