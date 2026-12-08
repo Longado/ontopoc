@@ -732,7 +732,7 @@ def export(conn, user: dict | None, set_id, template) -> tuple[str, bytes, dict]
         _refuse('模板文件不在了，请重新上传', 'The template file is missing; upload it again', 409)
     name = re.sub(r'[^A-Za-z0-9_.-]+', '-', f'{content["english_name"]}-{the_set.get("dataset") or set_id}')
     model = model_columns(content)
-    return (drafted_file_name(name, name, the_set.get('origin'), bool(model), 'xlsx'), _workbook(found[0], content, row, the_set, int(set_id)),
+    return (drafted_file_name(name, the_set.get('origin'), bool(model), 'xlsx'), _workbook(found[0], content, row, the_set, int(set_id)),
             drafted_headers(the_set.get('origin'), model))
 
 

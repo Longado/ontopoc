@@ -321,12 +321,12 @@ DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a ver
 MODEL_WRITTEN_HEADER = 'X-OntoPoc-Model-Written-Columns'   # the columns of a download that hold what a model wrote, as URL-quoted JSON (model_text.MODEL_WRITTEN_HEADER)
 
 
-def drafted_file_name(zh: str, en: str, origin, model_written: bool, suffix: str) -> str:
-    """A download's file name from its stem in each language: for a file whose origin says the case drafter wrote it, marked that the AI drafted it (its cells
+def drafted_file_name(stem: str, origin, model_written: bool, suffix: str) -> str:
+    """A download's file name from its stem (already in the reader's language): for a file whose origin says the case drafter wrote it, marked that the AI drafted it (its cells
     are the model's), and for any other with model-written columns, that it holds AI-written text. One helper for every download that carries the model's
     words: a dataset version's (_file_name) and a drafted set in a lab's template (case_template)."""
     mark = tr('-AI起草', '-AI-drafted') if drafted_by_model(origin) else tr('-含AI生成', '-AI-written') if model_written else ''
-    return tr(f'{zh}{mark}.{suffix}', f'{en}{mark}.{suffix}')
+    return f'{stem}{mark}.{suffix}'
 
 
 def drafted_headers(origin, model_columns: list[str]) -> dict:
@@ -339,7 +339,7 @@ def drafted_headers(origin, model_columns: list[str]) -> dict:
 
 def _file_name(conn, name: str, shown: dict, suffix: str) -> str:
     """A download's file name: the dataset and the version (drafted_file_name), by the version's origin and its model-written columns (model_written_columns)."""
-    return drafted_file_name(f'{name}-第{shown["version"]}版', f'{name}-v{shown["version"]}', shown['origin'], bool(model_written_columns(conn, shown['id'])), suffix)
+    return drafted_file_name(tr(f'{name}-第{shown["version"]}版', f'{name}-v{shown["version"]}'), shown['origin'], bool(model_written_columns(conn, shown['id'])), suffix)
 
 
 def download_headers(conn, name: str, version: int | None = None, user: dict | None = None) -> dict:
