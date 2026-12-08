@@ -31,6 +31,7 @@ from tests.test_two_person import SigningTestCase
 
 MODEL_COLUMNS = ['purpose', 'requirements', 'steps', 'expected']   # of a drafted case set, the columns the model wrote (the clauses it cited, its steps and expected
 # values in the case grammar too); the id and the specification's version are code's
+PERSON = 'Checked by hand: the pump may only start from its resting state'   # a sentence a person wrote, sharing no run with the drafted purposes
 SAID = 'The customer wants someone to call them back about this ticket before Friday'   # what the fake model writes for every row: prose, in no request
 
 
@@ -248,13 +249,13 @@ class DraftedCasesTravelTests(Case):
         self.assertEqual(marked(shown['columns']), ['purpose', 'last'])
 
     def edited_upload(self, name, change=None) -> list[list[str]]:
-        """Download the version as CSV, let `change` edit its rows (default: one purpose cell gets a person's words added) and upload it over the name."""
+        """Download the version as CSV, let `change` edit its rows (default: a person writes one purpose cell anew) and upload it over the name."""
         status, _, body = download(self.ann, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertEqual(status, 200)
         rows = list(csv.reader(io.StringIO(body.decode('utf-8-sig'))))
         if change is None:
             at = rows[0].index('purpose')
-            rows[1][at] = rows[1][at] + ' (checked)'   # one cell edited by a person
+            rows[1][at] = PERSON   # one cell written anew by a person
         else:
             rows = change(rows)
         out = io.StringIO()
@@ -306,7 +307,8 @@ class DraftedCasesTravelTests(Case):
         A cell now matches when it shares a run with the column (D-1's own: 6 words or 12 CJK characters) or is a piece of one of its cells, or holds one."""
         detail = self.reshaped(lambda col: {**col, 'purpose': [v + ' (ok)' for v in col['purpose']]})
         self.assertIn('purpose', marked(detail['columns']))
-        self.assertEqual(detail['model_changed']['purpose'], 2)   # every cell changed: the uploader may ask to own it, and a second person decides
+        self.assertEqual(detail['model_changed']['purpose'], 2)
+        self.assertNotIn('purpose', detail['model_ownable'])   # every cell differs, but each still holds what the model wrote: not the person's to own
 
     def test_two_columns_merged_into_one_keep_the_mark(self):
         def merge(col):
@@ -375,27 +377,18 @@ class DraftedCasesTravelTests(Case):
         detail = self.reshaped(lambda col: {**{h: v for h, v in col.items() if h != 'requirements'}, 'cites': col['requirements']}, self.REPEATED)
         self.assertIn('cites', marked(detail['columns']))
 
-    def test_a_column_marked_only_by_matching_can_be_owned_with_no_cell_changed(self):
-        """A person's own column of R1.1 matches the drafted clauses and is marked, but has no cell to change: owning it was refused for good. A column whose
-        mark this upload gave it by matching, not one the model wrote under that header or in that place, can be owned unchanged, still by two people, and the
-        log says why. A column that is the model's own output still needs a changed cell."""
+    def test_a_person_s_own_column_that_matches_model_output_stays_marked_and_cannot_be_owned(self):
+        """A person's own column of R1.1 is, cell for cell, what the model wrote, so it is marked and owning it is refused: the content decides, not the column's
+        name or history. A known limit: the person edits it, or it stays marked."""
         name = self.drafted(self.REPEATED)
         self.edited_upload(name, lambda rows: [[*rows[0], 'my_refs'], *[[*r, 'R1.1'] for r in rows[1:]]])
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
         self.assertIn('my_refs', marked(detail['columns']))
-        self.assertEqual(detail['model_changed']['my_refs'], 0)
-        self.assertEqual(detail['model_matched'], ['my_refs'])
-        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['requirements']}), 409)   # the model's own, untouched
-        asked = self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['my_refs']}))
-        self.assertEqual(asked['request']['reasons'], {'my_refs': 'inherited by match'})
-        self.ok(self.ann.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 403)
-        self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}))
-        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
-        self.assertNotIn('my_refs', marked(detail['columns']))
-        self.assertIn('requirements', marked(detail['columns']))
-        for change in ('model_text_own_requested', 'model_text_owned'):
-            [(_, line)] = self.log(name, change)
-            self.assertEqual(line['reasons'], {'my_refs': 'inherited by match'}, change)
+        self.assertNotIn('model_matched', detail)
+        self.assertNotIn('my_refs', detail['model_ownable'])
+        status, body = self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['my_refs']})
+        self.assertEqual(status, 409, body)
+        self.assertIn('my_refs', body['error'])
 
     def test_the_model_s_own_column_renamed_and_moved_is_still_its_output_and_needs_a_changed_cell_to_own(self):
         """Renaming and moving purpose and steps, no cell changed, tagged them inherited by match: a request and a confirmation took the mark off with no edit.
@@ -410,11 +403,48 @@ class DraftedCasesTravelTests(Case):
         self.edited_upload(name, change)
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
         self.assertTrue({'goal', 'procedure'} <= set(marked(detail['columns'])))
-        self.assertEqual(detail['model_matched'], [])
+        self.assertEqual([c for c in detail['model_ownable'] if c in ('goal', 'procedure')], [])
         for column in ('goal', 'procedure'):
             self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': [column]}), 409)
         self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 409)   # nothing was asked, so nothing to confirm
         self.assertTrue({'goal', 'procedure'} <= set(marked(self.get(self.bob, f'/api/workspace/datasets/{name}')['columns'])))
+
+    def upload_rows(self, name, change):
+        status, _, body = download(self.ann, self.base, f'/api/workspace/datasets/{name}?format=csv')
+        self.assertEqual(status, 200)
+        rows = list(csv.reader(io.StringIO(body.decode('utf-8-sig'))))
+        head = rows[0]
+        fresh = change({h: [r[head.index(h)] for r in rows[1:]] for h in head})
+        out = io.StringIO()
+        csv.writer(out).writerows([list(fresh), *[[fresh[h][i] for h in fresh] for i in range(len(rows) - 1)]])
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part(f'{name}.csv', out.getvalue(), target=name, mode='overwrite')]}))
+        return self.get(self.bob, f'/api/workspace/datasets/{name}')
+
+    def test_a_copy_kept_after_its_original_is_dropped_cannot_be_owned(self):
+        """Copy steps to how, then drop steps in the next upload: how was still inherited and could be owned unchanged."""
+        name = self.drafted(self.REPEATED)
+        self.upload_rows(name, lambda col: {**col, 'how': col['steps']})
+        detail = self.upload_rows(name, lambda col: {h: v for h, v in col.items() if h != 'steps'})
+        self.assertEqual(detail['version'], 3)
+        self.assertIn('how', marked(detail['columns']))
+        self.assertNotIn('how', detail['model_ownable'])
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 3, 'columns': ['how']}), 409)
+
+    def test_the_model_s_values_moved_under_another_header_cannot_be_owned_there(self):
+        """Refill steps with a person's text while the model's steps sit under how: how was inherited and could be owned unchanged. Now steps, a person's text
+        under the model's header, may be owned (two people), and how, the model's text, may not."""
+        name = self.drafted(self.REPEATED)
+        mine = [f'Run the start test on pump {n} by hand and write down what it does' for n in range(1, 5)]
+        detail = self.upload_rows(name, lambda col: {**col, 'steps': mine, 'how': col['steps']})
+        self.assertTrue({'steps', 'how'} <= set(marked(detail['columns'])))
+        self.assertIn('steps', detail['model_ownable'])
+        self.assertNotIn('how', detail['model_ownable'])
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['how']}), 409)
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['steps']}))
+        self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}))
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertNotIn('steps', marked(detail['columns']))
+        self.assertIn('how', marked(detail['columns']))
 
     def test_full_width_letters_and_commas_keep_the_mark(self):
         wide = lambda text: ''.join(chr(ord(c) + 0xFEE0) if '!' <= c <= '~' else '\u3000' if c == ' ' else c for c in text)
@@ -438,6 +468,7 @@ class DraftedCasesTravelTests(Case):
         self.assertEqual(marked(detail['columns']), MODEL_COLUMNS)
         self.assertEqual(detail['model_edited_by'], ['Ann'])
         self.assertEqual(detail['model_changed']['purpose'], 1)
+        self.assertEqual(detail['model_ownable'], {'purpose': 1})   # half its cells are not what the model wrote
         self.assertIsNone(detail['own_request'])
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertEqual(status, 200)
@@ -445,7 +476,7 @@ class DraftedCasesTravelTests(Case):
         self.ok(self.bob.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}), 403)
         self.ok(self.vera.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}), 403)   # a viewer
         self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 1, 'columns': ['purpose']}), 409)   # the drafter's own version stays the model's
-        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose', 'steps']}), 409)   # steps untouched: still the model's
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose', 'steps']}), 409)   # steps: still what the model wrote
         self.ok(self.ann.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 409)   # nothing asked yet
         asked = self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}))
         self.assertEqual((asked['request']['columns'], asked['request']['changed'], asked['request']['who']), (['purpose'], {'purpose': 1}, 'Ann'))
