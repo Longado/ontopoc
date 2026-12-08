@@ -36,6 +36,7 @@ import inspect
 import io
 import json
 import re
+import types
 import unittest
 import zipfile
 from pathlib import Path
@@ -45,6 +46,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from ontology_poc_generator import access, accounts, mcp_server, ontology_server, rule_items, sources_http, use_layer
+from ontology_poc_generator import ask_steps
 from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_two_person import SigningTestCase
@@ -966,3 +968,29 @@ class OneReplyTests(_Harness):
             if body and re.match(r'self\.\w+\(', body[-1]) and not body[-1].startswith('self.reply') and 'return' not in body and not ends_else:
                 found.append((i + 1, body[-1]))
         self.assertEqual(found, [])
+
+
+class TimingTests(unittest.TestCase):
+    """A step's run time (trace[].ms) is a measurement, not content: the same state read on a slower machine must compare equal, wherever the field appears
+    (a fresh ask in steps, a team thread's turn worked out again)."""
+
+    def test_the_same_state_read_with_a_slow_clock_and_a_fast_one_has_no_differences(self):
+        def clock(step):
+            now, calls = [0.0], [0]
+
+            def monotonic():
+                calls[0] += 1
+                now[0] += step
+                return now[0]
+            return types.SimpleNamespace(monotonic=monotonic), calls
+        (fast, fast_calls), (slow, slow_calls) = clock(0.001), clock(0.250)
+        with mock.patch.object(ask_steps, 'time', fast):
+            quick = readout.__wrapped__('base')['lena']
+        with mock.patch.object(ask_steps, 'time', slow):
+            late = readout.__wrapped__('base')['lena']
+        self.assertTrue(fast_calls[0] and slow_calls[0])   # the steps were timed by these clocks: each step 1 ms in one read, 250 ms in the other
+        threads = [k for k in quick if '/ask/threads/' in k or ('POST /api/workspace/ask' in k and '"thread"' in k)]
+        self.assertTrue(threads)
+        found = {k: all_paths(canonical(k, quick.get(k)), canonical(k, late.get(k))) for k in dict.fromkeys([*quick, *late])}
+        self.assertEqual({k: v for k, v in found.items() if v}, {})
+
