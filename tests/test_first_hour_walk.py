@@ -148,7 +148,10 @@ class ApiWalkTests(unittest.TestCase):
     def test_the_service_and_its_data_are_its_own(self):
         r = self.report
         self.assertTrue(Path(r['data_dir']).is_relative_to(Path(r['out'])))
-        self.assertEqual(r['model_calls'], {'object_types': 1, 'rule_drafter': 1, 'ask': 2, 'case_drafter': 1})   # ask: before the types and after the rules
+        # ask: before the types and after the rules. case_drafter v2: the walk's recorded model names no provider, so a call has the default 8192 tokens
+        # and takes 3 clauses (case_drafter.clauses_per_call); the 4 clauses go in 2 clause calls by section (V1.1, V1.2 | V2.1, V3.1), then 1
+        # interaction call over all 4.
+        self.assertEqual(r['model_calls'], {'object_types': 1, 'rule_drafter': 1, 'ask': 2, 'case_drafter': 3})
 
 
 class LiveTests(unittest.TestCase):
