@@ -9,7 +9,8 @@ digest beside a few fields to read.
 
 The operator list (/pipelines/options) is main's with exactly these entries added at the end, in this order: extract, split_rows, latest, split_columns,
 select_columns, json_extract, json_explode and constant. The function list keeps main's groups in main's order, each with main's functions first; the functions
-added since (ceil, floor, mod, power, trim, lpad, regexp_extract, split_index, dayofweek, quarter, date_format) come after them. Nothing else in it changes.
+added since (ceil, floor, mod, power, trim, lpad, regexp_extract, split_index, dayofweek, quarter, date_format) come after them. One key is added since: `python`,
+whether Python steps may run here (A6), with its switch, availability and limits. Nothing else in it changes.
 
 To record it again, on a checkout of main with this file copied into its tests folder: ONTOPOC_RECORD_GOLDEN=1 PYTHONPATH=src python -m unittest tests.test_pipeline_ops_main
 (the file is then written next to that copy; copy it back here). Only when main itself changes these answers."""
@@ -172,7 +173,8 @@ class AgainstMain(SigningTestCase):
                 for g in then['functions']:   # main's functions first in each group, as they were; the ones added since after them
                     self.assertEqual(groups[g['group']][:len(g['functions'])], g['functions'])
                 self.assertEqual(sorted(f['name'] for fs in groups.values() for f in fs), sorted([f['name'] for g in then['functions'] for f in g['functions']] + ADDED_FUNCTIONS))
-                self.assertEqual({k: v for k, v in now.items() if k not in ('operators', 'functions')}, {k: v for k, v in then.items() if k not in ('operators', 'functions')})
+                self.assertEqual(set(now['python']), {'enabled', 'reason', 'available', 'switched_on', 'runtime', 'limits'})   # added since: whether Python steps may run here
+                self.assertEqual({k: v for k, v in now.items() if k not in ('operators', 'functions', 'python')}, {k: v for k, v in then.items() if k not in ('operators', 'functions')})
 
 
 if __name__ == '__main__':
