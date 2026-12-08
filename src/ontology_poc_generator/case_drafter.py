@@ -28,7 +28,7 @@ What code does with a reply, case by case:
   the term does not take, or anything the plain columns cannot write, refuses the case with a reason (as the model's words: quotes_model); nothing crashes;
 - every cited source must exist, a clause or a figure of the document or a term of the vocabulary, and must have been sent to the call: else an error on
   that case, kept with it. A cited clause should name a term or a state of the steps that cite it (normalised names, _Reader.citations), or hold a figure
-  the case cites: else a note, since on the adjudicated sets none of those flags was a citation error (D26);
+  the case cites: else a note: on the adjudicated sets 0 of its 3 flags was a citation error (D26);
 - figures (W4): a Word document's figures (document_answers.figures_of) go with the clauses that hold them, only to a model that reads images
   (agent_harness.reads_images), at most MAX_FIGURES_PER_CALL a call, under the prompt version's +figures.v1; a case citing one names it; what the model
   says a figure shows is kept as its words; without such a model the set says which figures were not read;
@@ -658,8 +658,8 @@ class _Reader:
         Support, a note (D26): a cited clause should name a term or a state of the steps and expected values that cite it (names(), matched as whole words
         after supports() normalises both), or hold a figure the case cites. Names cannot settle it (a negative case's setup cites the clause it tests, R2.2
         names only the state Dosing), and measured on the adjudicated case sets (eval-rehearsal 2026-12-08: the drafter's sets P and Q per step, the direct
-        sets R, S and arm 2 by their requirements) none of the flags it raises was adjudicated a citation error, and none of the 3 adjudicated citation
-        errors was among them: so it is a note, "cited source ... doesn't mention ...", never a failure. A clause naming no term of the vocabulary at all
+        sets R, S and arm 2 by their requirements) it raised 3 flags, 0 of them adjudicated citation errors (precision 0 of 3), and none of the 3
+        adjudicated citation errors was among them: so it is a note, "cited source ... doesn't mention ...", never a failure. A clause naming no term of the vocabulary at all
         and holding no figure the case cites cannot be checked by name: a note. A step or an expected value citing nothing: a note."""
         out: list[dict] = []
         notes: list[dict] = []

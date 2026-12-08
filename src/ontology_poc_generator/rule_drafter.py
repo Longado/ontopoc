@@ -53,6 +53,7 @@ ITEM_FIELDS = ('clause', 'quote', 'kind', 'start', 'when', 'then', 'links', 'no_
 IGNORED_FIELDS = ('basis',)   # a model's note on why: not kept, not shown
 _FORM_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,39}', re.ASCII)
 MAX_FIGURES_PER_CALL = 8   # figures sent with one call, in the order of its clauses; more are named as not read
+_FIGURE_MARK = re.compile(r'\[fig-\d+\]')   # where a figure stands in its clause's text (company_documents._Figures)
 FIGURE_PROMPT_VERSION = 'figures.v1'   # added to the prompt version of a call that sends figures; a call without figures goes out exactly as before
 FIGURE_PROMPT = '''
 
@@ -233,6 +234,26 @@ def _clauses(conn, document: str, given) -> list[dict]:
     if missing:
         _refuse(f'文档里没有这些条款：{"、".join(missing[:10])}', f'The document has no clause {", ".join(missing[:10])}')
     return [found[c] for c in wanted]
+
+
+def _figure_only(clause: dict) -> bool:
+    """A clause that holds a figure and too few words of its own to quote (fewer than rule_items.MIN_QUOTE letters or digits, its number and figures left
+    out). A rule item, and a no_form question too, anchors on a quote of its clause's words, so nothing a model writes for such a clause can be kept: asked
+    (W4, 2026-12-08), the model read the figure right, wrote items quoting "4.3 [fig-1]" and said after its JSON that they would fail the quote check."""
+    text = clause['text']
+    if not _FIGURE_MARK.search(text):
+        return False
+    words = _FIGURE_MARK.sub(' ', text).strip()
+    if words.startswith(clause['label']):
+        words = words[len(clause['label']):]
+    return sum(ch.isalnum() for ch in words) < rule_items.MIN_QUOTE
+
+
+def _figure_only_reason(labels: list[str]) -> str:
+    return tr(f'条款 {"、".join(labels)} 只有图，没有可以逐字引用的文字：规则条目要引用条款原文（至少 {rule_items.MIN_QUOTE} 个字母或数字），所以没有发给模型。'
+              f'这条规则请手写，或者用“用 AI 起草用例”，用例可以引用图',
+              f'Clause {", ".join(labels)} holds only a figure, no words to quote: a rule item quotes its clause (at least {rule_items.MIN_QUOTE} letters or '
+              f'digits), so it was not sent to the model. Write its rule by hand, or draft its cases with AI, which may cite the figure')
 
 
 # --- one item of a reply ---------------------------------------------------------------------------------------------------------------------------------
@@ -483,6 +504,10 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         _refuse('写 clause（一个条款）或 clauses（一组），只写一个', 'Give clause (one) or clauses (a list), not both')
     doc = _document(conn, user, payload.get('document'))
     clauses = _clauses(conn, doc['element_id'], payload.get('clause', payload.get('clauses')))
+    wordless = [c['label'] for c in clauses if _figure_only(c)]   # never sent: no answer to them could be kept
+    if wordless and len(wordless) == len(clauses):
+        raise DraftRefused(_figure_only_reason(wordless), 409)
+    clauses = [c for c in clauses if c['label'] not in wordless]
     batches = _spread(clauses)
     if len(batches) > MAX_CALLS:
         _refuse(f'一次最多 {MAX_CALLS * CLAUSES_PER_CALL} 个条款（最多调用模型 {MAX_CALLS} 次，每次 {CLAUSES_PER_CALL} 个）：分几次起草',
@@ -547,6 +572,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             replies.append((batch, reply['items'], judgement.model, False, judgement.settings))
     if not replies:
         raise DraftRefused(failed[0]['reason'] if failed else tr('没有起草任何条款', 'No clause was drafted'), 502)
+    if wordless:
+        failed.append({'clauses': wordless, 'reason': _figure_only_reason(wordless)})
     drafted_version = f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}' if sent else PROMPT_VERSION   # with figures sent in any call, the addition's version is named
     with lock or nullcontext():
         conn.execute('BEGIN IMMEDIATE')   # the action's writes are kept or taken back together: a failure part-way leaves no half to make twins of on a re-press
