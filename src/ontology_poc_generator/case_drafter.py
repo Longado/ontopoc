@@ -43,7 +43,7 @@ import itertools
 import json
 import math
 import re
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from urllib.parse import quote
 
 from ontology_poc_generator import case_check, change_walk, document_answers, rule_items
@@ -51,7 +51,7 @@ from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_mod
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
 from ontology_poc_generator.model_gateway import reasoning_for
-from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row, enum_id, type_id
+from ontology_poc_generator.object_types import ENUM_PREFIX, TYPE_PREFIX, _content, _visible, element_row, enum_id, type_id
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import hidden_values
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records, drafted_by_model, element_ids, import_records, now_text, records_sha256
@@ -907,21 +907,122 @@ def _gate(conn, user) -> None:
         raise DraftRefused(str(exc), exc.status)
 
 
-def latest(conn, user: dict | None, document=None) -> dict:
-    """GET /api/workspace/case-sets[?document=<id>]: the last drafted set (on that document) this person may see, as it was kept; {'set': None} when none."""
-    _gate(conn, user)
-    if not _table(conn):
-        return {'set': None}
-    where, args = ('WHERE document = ?', (document,)) if document else ('', ())
-    found = conn.execute(f'SELECT id, document, set_json FROM case_draft_set {where} ORDER BY id DESC LIMIT 1', args).fetchone()
-    if found is None:
-        return {'set': None}
-    doc = element_row(conn, found[1])
-    if doc is None or not document_answers.may_read(conn, user, doc):
-        return {'set': None}
-    the_set = json.loads(found[2])
+@contextmanager
+def _reading(conn):
+    """The reads of one answer as one moment of the file (a deferred read transaction); inside a caller's transaction, that one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute('BEGIN')
+    try:
+        yield
+    finally:
+        conn.execute('COMMIT')
+
+
+def cited_clauses(case: dict) -> list[str]:
+    """The clauses of a kept case that code accepted as cited (_Reader.backed: a clause of the document, sent to the call that wrote it, that a step or an
+    expected value cites), the only ones coverage counts. Kept with the case as `backed`; for a set kept before that, worked out the same way from what the
+    case cites and its citation errors (a clause the document does not have, or one the call was not sent)."""
+    if isinstance(case.get('backed'), list):
+        return list(case['backed'])
+    wrong = {e.get('source') for e in case.get('errors') or [] if e.get('kind') in ('no_such_clause', 'not_sent')}
+    cited = set(case.get('sources') or [])
+    return [c for c in case['clauses'] if c in cited and c not in wrong]
+
+
+def _current(conn, the_set: dict) -> bool:
     now = current_dataset(conn, the_set['dataset']) if the_set.get('dataset') else None
-    return {'set': {**_speak(the_set), 'id': found[0], 'current': bool(now and now['version'] == the_set['dataset_version'])}}
+    return bool(now and now['version'] == the_set['dataset_version'])
+
+
+def kept(conn, user: dict | None, set_id: int) -> dict | None:
+    """The set kept under this id, as stored (every sentence in both languages), when its document is one this person may read; None otherwise."""
+    if not _table(conn):
+        return None
+    found = conn.execute('SELECT document, set_json FROM case_draft_set WHERE id = ?', (set_id,)).fetchone()
+    doc = element_row(conn, found[0]) if found else None
+    if doc is None or not document_answers.may_read(conn, user, doc):
+        return None
+    return json.loads(found[1])
+
+
+def latest(conn, user: dict | None, document=None, set_id=None) -> dict:
+    """GET /api/workspace/case-sets[?document=<id>]: the last drafted set (on that document) this person may see, as it was kept; {'set': None} when none.
+    ?id=<n>: that set, a past one reopened (404 when there is none this person may see)."""
+    _gate(conn, user)
+    with _reading(conn):
+        if set_id is not None:
+            the_set = kept(conn, user, int(set_id)) if isinstance(set_id, str) and set_id.isdigit() and len(set_id) < 10 else None
+            if the_set is None:
+                _refuse('没有这个用例集', 'There is no such case set', 404)
+            return {'set': {**_speak(the_set), 'id': int(set_id), 'current': _current(conn, the_set)}}
+        if not _table(conn):
+            return {'set': None}
+        where, args = ('WHERE document = ?', (document,)) if document else ('', ())
+        found = conn.execute(f'SELECT id, document, set_json FROM case_draft_set {where} ORDER BY id DESC LIMIT 1', args).fetchone()
+        if found is None:
+            return {'set': None}
+        doc = element_row(conn, found[1])
+        if doc is None or not document_answers.may_read(conn, user, doc):
+            return {'set': None}
+        the_set = json.loads(found[2])
+        return {'set': {**_speak(the_set), 'id': found[0], 'current': _current(conn, the_set)}}
+
+
+def history(conn, user: dict | None) -> dict:
+    """GET /api/workspace/case-sets/history: the sets kept, newest first, on documents this person may read: counts, names and times only; a set's cases are
+    read when it is reopened (latest with its id)."""
+    _gate(conn, user)
+    out = []
+    with _reading(conn):
+        rows = conn.execute('SELECT id, document, set_json FROM case_draft_set ORDER BY id DESC').fetchall() if _table(conn) else []
+        readable: dict[str, bool] = {}
+        for set_id, document, stored in rows:
+            if document not in readable:
+                doc = element_row(conn, document)
+                readable[document] = doc is not None and document_answers.may_read(conn, user, doc)
+            if not readable[document]:
+                continue
+            s = json.loads(stored)
+            out.append({'id': set_id, 'document': document, 'document_name': s.get('document_name'), 'document_version': s.get('document_version'),
+                        'dataset': s.get('dataset'), 'dataset_version': s.get('dataset_version'), 'model': s.get('model'), 'by': s.get('by'), 'at': s.get('at'),
+                        'cases': len(s.get('cases') or []), 'defaults': {'count': s['defaults']['count'], 'of': s['defaults']['of']}, 'current': _current(conn, s)})
+    return {'sets': out}
+
+
+def choices(conn, user: dict | None, document) -> dict:
+    """GET /api/workspace/case-sets/choices?document=<id>: what a draft on this document may pick: its numbered clauses (with their text), those drafted when
+    none is picked (default_clauses: those the confirmed rule items cite), the confirmed vocabularies (types with a term column) and state maps (confirmed code meanings) this person may see, and
+    the vocabulary and state map the document's rule items share (defaults; None when they do not share one)."""
+    _gate(conn, user)
+    with _reading(conn):
+        doc = _document(conn, user, document)
+        items, _waiting = _items_on(conn, user, doc['element_id'])   # confirmed rule items only, as a draft rests on (D21)
+        clauses = _clauses_of(conn, doc['element_id'])
+        cited = {_content(r).get('clause') for r in items}
+        try:
+            vocabulary, states = _basis_named({}, items, doc)
+        except DraftRefused:
+            vocabulary, states = None, None
+        vocabularies, maps = [], []
+        for element_id in sorted(element_ids(conn, TYPE_PREFIX)):
+            row = element_row(conn, element_id)
+            if row is None or row['state'] != 'confirmed' or not row['content_json'] or not _visible(conn, row, user):
+                continue
+            content = _content(row)
+            if any(p.get('column') == 'term' for p in content.get('properties') or []):
+                vocabularies.append({'id': content['english_name'], 'name': content.get('name') or content['english_name']})
+        for element_id in sorted(element_ids(conn, ENUM_PREFIX)):
+            row = element_row(conn, element_id)
+            owner, _, column = element_id[len(ENUM_PREFIX):].partition(':')
+            type_row = element_row(conn, type_id(owner))
+            if row is None or row['state'] != 'confirmed' or not row['content_json'] or type_row is None or not _visible(conn, type_row, user):
+                continue
+            maps.append({'type': owner, 'column': column, 'name': f'{_content(type_row).get("name") or owner} · {column}'})
+        return {'document': doc['element_id'], 'clauses': [{'id': c, 'text': clause['text'][:MAX_TEXT]} for c, clause in clauses.items()],
+                'default_clauses': [c for c in clauses if c in cited] or list(clauses), 'vocabularies': vocabularies, 'states': maps,
+                'defaults': {'vocabulary': vocabulary, 'states': states}}
 
 
 # --- the action ------------------------------------------------------------------------------------------------------------------------------------------
@@ -1047,8 +1148,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     kept = kept[:case_check.MAX_CASES]
     cases = []
     for n, read in enumerate(kept, 1):
-        cases.append({'id': f'AI-{n:03d}', 'purpose': read['purpose'], 'clauses': read['clauses'], 'method': read['method'], 'level': LEVEL, 'steps': read['steps'],
-                      'expected': read['expected'], 'sources': list(dict.fromkeys(s for _, ss in read['cited'] for s in ss)), 'errors': read['errors'],
+        cases.append({'id': f'AI-{n:03d}', 'purpose': read['purpose'], 'clauses': read['clauses'], 'backed': read['backed'], 'method': read['method'], 'level': LEVEL,
+                      'steps': read['steps'], 'expected': read['expected'], 'sources': list(dict.fromkeys(s for _, ss in read['cited'] for s in ss)), 'errors': read['errors'],
                       'notes': read['notes'], 'to_be_confirmed': read['to_be_confirmed']})
     covered = [c for c in asked if any(c in read['backed'] for read in kept)]   # only a clause some step or expected value of the case cites
     coverage = report.shown(asked, covered)
