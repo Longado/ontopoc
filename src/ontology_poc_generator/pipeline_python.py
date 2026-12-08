@@ -9,11 +9,18 @@ own (python_runner.py) with an empty environment, no inherited descriptors, reso
 environment and only two read-only directories. When anything of that is missing or does not check (the package, the runtime files, the self-test), the step
 is unavailable and says why: there is no weaker way to run it. An admin turns Python steps on for the workspace; the public demo never runs them.
 
-`map` is the only mode: the script gets the rows (only the columns in `reads`, as {column: value}) and gives back one row per row, in order; the new columns
+Two modes. `map`: the script gets the rows (only the columns in `reads`, as {column: value}) and gives back one row per row, in order; the new columns
 (`columns`, each with a type) are taken from each and put beside the input row, every other column passes through untouched with its marks. A new column
-inherits the marks of the columns read (not sent to the model, written by the model, copied by a join). What comes back is read by the service line by line
-under caps and checked value by value; one bad value fails the run, nothing is dropped or coerced. The guest's words (its stderr, its exception) go into the
-run record's `stderr_tail` only, never into an error message, the log or anything sent to a model.
+inherits the marks of the columns read (not sent to the model, written by the model, copied by a join). `table`: `def process(tables)` gets up to three whole
+tables by the ids of the steps they come from ({"orders": [{column: value}, ...], ...}, every column a person sees) and gives back one table of any number of
+rows holding exactly the declared columns, which every mark of every input follows:
+
+    {"id": "py", "type": "python", "mode": "table", "inputs": ["orders", "rates"],
+     "code": "def process(tables):\n    return [...]", "columns": [{"name": "订单号", "type": "text"}, {"name": "金额", "type": "decimal"}]}
+
+What comes back is read by the service line by line under caps and checked value by value; one bad value fails the run, nothing is dropped or coerced. The
+guest's words (its stderr, its exception) go into the run record's `stderr_tail` only, never into an error message, the log or anything sent to a model.
+`run_table` runs table-mode code over tables given in memory under the same gate, limits and parsing, and writes nothing.
 """
 from __future__ import annotations
 
@@ -49,7 +56,7 @@ RUNTIME = {'name': 'cpython-3.15.2-wasi', 'python': '3.15.2',
            'wasm_sha256': 'dd076791fb6d1286a5dfe105852dfb3367e10562de68ca0a618e615625cdf636',
            'stdlib_sha256': '61183b27bef8aef27112e5cf9b136fb2f37ec87ddf8ecaca9190cd323d14b1f1'}
 WASMTIME_VERSION = '48.0.0'
-MODES = ('map',)
+MODES = ('map', 'table')
 TYPES = ('text', 'integer', 'decimal', 'boolean', 'date', 'datetime')
 # Fuel per second of guest CPU, by platform.machine(), measured with the pinned wasmtime and runtime (docs/design/PYTHON-STEP.md §4). The rate depends on the
 # CPU, not only the architecture; a faster CPU than the one measured gets a shorter CPU limit, never a longer one.
@@ -68,6 +75,8 @@ FUEL_PER_SECOND = fuel_per_second()
 LIMITS = {'wall_seconds': 10, 'cpu_seconds': 5, 'guest_memory_mib': 256, 'runner_as_mib': 1536, 'output_mib': 64, 'input_mib': 64, 'line_bytes': 1 << 20,
           'run_python_seconds': 30, 'code_chars': 20_000, 'steps': 5, 'reads': 50, 'columns': 20, 'text_chars': 100_000, 'int_digits': 18}
 ROW_CAP = 200_000   # pipelines.OUTPUT_CAP: the most rows that go in
+# Table mode's own caps, apart from LIMITS so that a map step's hash stays what it was: input tables, rows and MB in over all inputs together, rows out.
+TABLE_LIMITS = {'inputs': 3, 'rows_in': ROW_CAP, 'input_mib': 64, 'rows_out': ROW_CAP}
 BATCH = 1000
 GRACE_SECONDS = 20   # what the child gets on top of the guest's wall time to start, load the module and stop, before it is killed
 COMPILE = {'cpu_seconds': 120, 'wall_seconds': 300, 'as_mib': 4096, 'file_mib': 512}   # the once-per-boot compile's own limits (§4: ~30 CPU s on a small host)
@@ -107,6 +116,51 @@ except MemoryError:
 '''
 BOOTSTRAP_SHA256 = hashlib.sha256(BOOTSTRAP.encode()).hexdigest()
 
+# Table mode. stdin holds one JSON array [input index, row] per line, written by the service, the inputs one after another; a cell is inside a JSON string, so
+# nothing it holds can start a line or look like a frame. The names and the row counts are in /code/inputs.json (read-only), and the reader checks that the
+# frames come in order and add up to them. Each row out is written as it is (ASCII only, NaN and all): the service, not the guest, decides what is valid,
+# and a value JSON cannot hold goes out as a list, which the service refuses.
+TABLE_BOOTSTRAP = '''import json, sys
+def _main():
+    out = sys.stdout
+    sys.stdout = sys.stderr   # a print() in the step is for its author, in the step's error output; the rows go out on the real stdout only
+    with open('/code/inputs.json', encoding='utf-8') as fh:
+        frame = json.load(fh)
+    with open('/code/step.py', encoding='utf-8') as fh:
+        source = fh.read()
+    names, counts = frame['names'], frame['rows']
+    tables = {name: [] for name in names}
+    at = 0
+    for line in sys.stdin.buffer:
+        index, row = json.loads(line)
+        while at < len(names) and len(tables[names[at]]) >= counts[at]:
+            at += 1
+        if index != at or not isinstance(row, dict):
+            raise SystemExit('the input frames are out of order')
+        tables[names[at]].append(row)
+    if [len(tables[name]) for name in names] != counts:
+        raise SystemExit('the input frames are incomplete')
+    space = {'__name__': 'step'}
+    exec(compile(source, 'step.py', 'exec'), space)
+    process = space.get('process')
+    if not callable(process):
+        raise SystemExit('step.py defines no process(tables)')
+    got = process(tables)
+    if not isinstance(got, list):
+        raise SystemExit('process(tables) must return a list of rows')
+    for n, row in enumerate(got):
+        if not isinstance(row, dict):
+            raise SystemExit(f'row {n + 1}: process(tables) must return dicts')
+        out.write(json.dumps(row, default=lambda value: [type(value).__name__]) + '\\n')
+    out.flush()
+try:
+    _main()
+except MemoryError:
+    sys.stderr.write('MemoryError\\n')
+    raise SystemExit(3)
+'''
+TABLE_BOOTSTRAP_SHA256 = hashlib.sha256(TABLE_BOOTSTRAP.encode()).hexdigest()
+
 _SERVER_OFF: list[str | None] = [None]   # why this server never runs Python steps (the public demo), or None
 _CHECKED: dict = {}   # the self-test, once per process for the runtime files it ran on
 _ONE_AT_A_TIME = threading.Semaphore(1)
@@ -131,27 +185,23 @@ class RuntimeBroken(Exception):
 
 # --- the step as written ---------------------------------------------------------------------------------------------------------------------------------
 
-def check_python_step(step: dict, sid: str, columns: list[dict]) -> list[dict]:
-    """The columns the step leaves: what it read, untouched, then its new columns (marked with what the columns read carry). ValueError names what is wrong."""
-    label = tr(f'步骤 {sid}', f'Step {sid}')
-    if step.get('mode', 'map') not in MODES:
-        raise ValueError(tr(f'{label}：Python 步骤只有 map 一种方式（每行进，每行出）', f'{label}: a Python step has one mode only, map (one row out for each row in)'))
+def _mode_word(label: str) -> str:
+    return tr(f'{label}：Python 步骤有两种方式：map（每行进，每行出）和 table（整张表进，一张表出）', f'{label}: a Python step has two modes: map (one row out for each row in) and table (whole tables in, one table out)')
+
+
+def _check_code(step: dict, label: str, argument: str) -> None:
     code = step.get('code')
     if not isinstance(code, str) or not code.strip() or len(code) > LIMITS['code_chars']:
         raise ValueError(tr(f'{label}：代码（code）要写，最多 {LIMITS["code_chars"]} 个字', f'{label}: the code is required, at most {LIMITS["code_chars"]} characters'))
     if not re.search(r'^def process\(', code, re.M):
-        raise ValueError(tr(f'{label}：代码里要有 def process(rows)', f'{label}: the code must define def process(rows)'))
-    shown = {c['name']: c for c in visible(columns)}
-    reads = step.get('reads')
-    if not isinstance(reads, list) or not 1 <= len(reads) <= LIMITS['reads'] or len(set(map(str, reads))) != len(reads):
-        raise ValueError(tr(f'{label}：要读的列（reads）写成 1 到 {LIMITS["reads"]} 个不重复的列名', f'{label}: the columns it reads (reads) must be 1 to {LIMITS["reads"]} different column names'))
-    for name in reads:
-        if not isinstance(name, str) or name not in shown:
-            raise ValueError(tr(f'{label}：读的步骤里没有列 {name}', f'{label}: the step it reads has no column {name}'))
+        raise ValueError(tr(f'{label}：代码里要有 def process({argument})', f'{label}: the code must define def process({argument})'))
+
+
+def _new_columns(step: dict, label: str, columns: list[dict], marks: dict) -> list[dict]:
+    """The step's declared columns, each with its type and the marks given, after the columns already there; ValueError names what is wrong."""
     new = step.get('columns')
     if not isinstance(new, list) or not 1 <= len(new) <= LIMITS['columns'] or not all(isinstance(c, dict) for c in new):
         raise ValueError(tr(f'{label}：新列（columns）写成 1 到 {LIMITS["columns"]} 个，每个写名字和类型', f'{label}: the new columns (columns) must be 1 to {LIMITS["columns"]}, each with a name and a type'))
-    marks = carry(*(shown[n] for n in reads))
     added = []
     for c in new:
         if c.get('type') not in TYPES:
@@ -161,7 +211,41 @@ def check_python_step(step: dict, sid: str, columns: list[dict]) -> list[dict]:
         except ValueError as exc:
             raise ValueError(str(exc)) from None
         added.append({'name': c['name'], 'type': c['type'], 'badge': 'new', 'python': True, **marks})
-    return [*columns, *added]
+    return added
+
+
+def check_python_step(step: dict, sid: str, columns: list[dict]) -> list[dict]:
+    """A map step: the columns it leaves: what it read, untouched, then its new columns (marked with what the columns read carry). ValueError names what is
+    wrong. A table step is checked by check_table_step."""
+    label = tr(f'步骤 {sid}', f'Step {sid}')
+    if step.get('mode', 'map') != 'map':
+        raise ValueError(_mode_word(label) if step.get('mode') not in MODES else tr(f'{label}：table 方式读整张表（inputs），不读 from 和 reads', f'{label}: table mode reads whole tables (inputs), not from and reads'))
+    _check_code(step, label, 'rows')
+    shown = {c['name']: c for c in visible(columns)}
+    reads = step.get('reads')
+    if not isinstance(reads, list) or not 1 <= len(reads) <= LIMITS['reads'] or len(set(map(str, reads))) != len(reads):
+        raise ValueError(tr(f'{label}：要读的列（reads）写成 1 到 {LIMITS["reads"]} 个不重复的列名', f'{label}: the columns it reads (reads) must be 1 to {LIMITS["reads"]} different column names'))
+    for name in reads:
+        if not isinstance(name, str) or name not in shown:
+            raise ValueError(tr(f'{label}：读的步骤里没有列 {name}', f'{label}: the step it reads has no column {name}'))
+    return [*columns, *_new_columns(step, label, columns, carry(*(shown[n] for n in reads)))]
+
+
+def check_table_step(step: dict, sid: str, read) -> list[dict]:
+    """A table step: the columns of the one table it gives back, which are its declared columns only, each marked with what every column of every input carries
+    (a value may come from any of them). `read(step id)` gives the columns of a step it reads (ValueError when it may not). Up to TABLE_LIMITS['inputs'] inputs,
+    named by the step they come from; ValueError names what is wrong."""
+    label = tr(f'步骤 {sid}', f'Step {sid}')
+    if step.get('mode') != 'table':
+        raise ValueError(_mode_word(label))
+    if step.get('from') is not None or step.get('reads') is not None:
+        raise ValueError(tr(f'{label}：table 方式读整张表（inputs），不读 from 和 reads', f'{label}: table mode reads whole tables (inputs), not from and reads'))
+    _check_code(step, label, 'tables')
+    inputs, most = step.get('inputs'), TABLE_LIMITS['inputs']
+    if not isinstance(inputs, list) or not 1 <= len(inputs) <= most or not all(isinstance(r, str) and r for r in inputs) or len(set(inputs)) != len(inputs):
+        raise ValueError(tr(f'{label}：输入的表（inputs）写成 1 到 {most} 个不重复的步骤', f'{label}: the input tables (inputs) must be 1 to {most} different steps'))
+    shown = [c for ref in inputs for c in visible(read(ref))]
+    return _new_columns(step, label, [], carry(*shown))
 
 
 def count_steps(spec: dict) -> None:
@@ -178,7 +262,7 @@ def python_sql(table: str, src: str, source_columns: list[dict], added: list[dic
 
 def step_fields(step: dict) -> dict:
     """What of a step counts as the step: the token rule and the hash compare all of it, not only the code."""
-    return {k: step.get(k) for k in ('id', 'from', 'mode', 'reads', 'columns', 'code')}
+    return {k: step.get(k) for k in ('id', 'from', 'mode', 'reads', 'inputs', 'columns', 'code')}
 
 
 def code_sha256(step: dict) -> str:
@@ -186,11 +270,14 @@ def code_sha256(step: dict) -> str:
 
 
 def step_sha256(step: dict) -> str:
-    """One hash over everything that decides what the step writes: the code, the bootstrap, the runtime (wasm, standard library, wasmtime), the limits, what
-    it reads and what it writes. Any change sends what reads the outputs back for another look."""
+    """One hash over everything that decides what the step writes: the code, the mode, the bootstrap, the runtime (wasm, standard library, wasmtime), the
+    limits, what it reads (a table step: its input names, in order) and what it writes. Any change sends what reads the outputs back for another look. A map
+    step's body is the one v1 hashed, key for key, so its hash does not move with table mode."""
     body = {'code': step.get('code'), 'mode': step.get('mode', 'map'), 'reads': step.get('reads'), 'columns': step.get('columns'), 'bootstrap': BOOTSTRAP_SHA256,
             'wasm': RUNTIME['wasm_sha256'], 'stdlib': RUNTIME['stdlib_sha256'], 'python': RUNTIME['python'], 'wasmtime': WASMTIME_VERSION, 'limits': LIMITS,
             'fuel_per_second': FUEL_PER_SECOND}
+    if body['mode'] == 'table':
+        body.update(bootstrap=TABLE_BOOTSTRAP_SHA256, inputs=step.get('inputs'), table_limits=TABLE_LIMITS)
     return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -497,9 +584,9 @@ def set_server_off(reason: str | None) -> None:
     _SERVER_OFF[0] = reason
 
 
-def runtime_record() -> dict:
+def runtime_record(mode: str = 'map') -> dict:
     return {'kind': 'cpython-wasi', 'name': RUNTIME['name'], 'python': RUNTIME['python'], 'wasm_sha256': RUNTIME['wasm_sha256'],
-            'stdlib_sha256': RUNTIME['stdlib_sha256'], 'wasmtime': WASMTIME_VERSION, 'bootstrap_sha256': BOOTSTRAP_SHA256}
+            'stdlib_sha256': RUNTIME['stdlib_sha256'], 'wasmtime': WASMTIME_VERSION, 'bootstrap_sha256': TABLE_BOOTSTRAP_SHA256 if mode == 'table' else BOOTSTRAP_SHA256}
 
 
 def availability() -> dict:
@@ -685,6 +772,47 @@ def _write_job(job: Path, step: dict, rows, module: dict | None = None) -> int:
     return count
 
 
+def _too_much_in(caps: dict) -> PythonStepFailed:
+    return PythonStepFailed(tr(f'输入的表加起来超过 {caps["input_mib"]} MB 或 {caps["rows_in"]:,} 行，没有运行', f'The input tables together are over {caps["input_mib"]} MB or {caps["rows_in"]:,} rows, so it was not run'),
+                            {'outcome': 'input', 'stderr_tail': ''})
+
+
+def _write_table_job(job: Path, step: dict, tables, module: dict | None = None, caps: dict | None = None) -> list[int]:
+    """A table step's job: the table bootstrap, the code, the declared columns; stdin as one [input index, row] JSON array per line, the inputs one after
+    another, under one row cap and one byte cap over all of them; the names and the row counts in /code/inputs.json. The rows of each input in order."""
+    caps = caps or TABLE_LIMITS
+    code = job / 'code'
+    code.mkdir(mode=0o700)
+    (code / 'bootstrap.py').write_text(TABLE_BOOTSTRAP, encoding='utf-8')
+    (code / 'step.py').write_text(step['code'], encoding='utf-8')
+    (code / 'columns.json').write_text(json.dumps([c['name'] for c in step['columns']], ensure_ascii=False), encoding='utf-8')
+    (job / 'limits.json').write_text(json.dumps(_limits_for_runner(module)), encoding='utf-8')
+    counts, total, size, cap = [], 0, 0, caps['input_mib'] << 20
+    try:
+        with open(job / 'in.jsonl', 'wb') as fh:
+            for index, (_, rows) in enumerate(tables):
+                n = 0
+                for values in rows:
+                    line = (json.dumps([index, values], ensure_ascii=False) + '\n').encode('utf-8')   # json escapes every line break inside a value
+                    size += len(line)
+                    total += 1
+                    if size > cap or total > caps['rows_in']:
+                        raise _too_much_in(caps)
+                    fh.write(line)
+                    n += 1
+                counts.append(n)
+    except PythonStepFailed:
+        raise
+    except (TypeError, ValueError):   # a value JSON cannot hold, or text that is not UTF-8: refused before anything runs, the value not quoted
+        raise PythonStepFailed(tr('输入的表里有写不成 JSON 的值，没有运行', 'An input table holds a value that cannot be written as JSON, so it was not run'),
+                               {'outcome': 'input', 'stderr_tail': ''}) from None
+    (code / 'inputs.json').write_text(json.dumps({'names': [name for name, _ in tables], 'rows': counts}, ensure_ascii=False), encoding='utf-8')
+    for path in code.iterdir():
+        os.chmod(path, 0o400)
+    os.chmod(code, 0o500)
+    return counts
+
+
 def _kill(proc) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -693,8 +821,28 @@ def _kill(proc) -> None:
 
 
 def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
-    """Run the step's code over `rows` ([(rid, {column: value})]) in the sandbox. Each row that comes back, checked and stored, goes to `on_row(i, values)`
+    """Run a map step's code over `rows` ([(rid, {column: value})]) in the sandbox. Each row that comes back, checked and stored, goes to `on_row(rid, values)`
     (or into the returned list). PythonStepFailed when the sandbox stops, the output is bad or the rows do not match one for one."""
+    rows = list(rows)
+    return _run_job(step, lambda job, module: (_write_job(job, step, rows, module), {}), lambda n: rows[n][0], on_row, None)
+
+
+def _table_run(step: dict, tables, on_row=None, caps: dict | None = None) -> tuple[list, dict]:
+    """Run a table step's code over `tables` ([(name, rows of {column: value})], in the order of its inputs) in the sandbox. Each row that comes back, checked and
+    stored, goes to `on_row(n, values)` (n from 1) or into the returned list. Any number of rows, up to caps['rows_out']. The record counts the rows of each
+    input (`rows_in_by_input`), all of them (`rows_in`) and the rows out. PythonStepFailed when the sandbox stops or the output is bad."""
+    caps = caps or TABLE_LIMITS
+    names = [name for name, _ in tables]
+
+    def write(job, module):
+        counts = _write_table_job(job, step, tables, module, caps)
+        return sum(counts), {'rows_in_by_input': dict(zip(names, counts))}
+    return _run_job(step, write, lambda n: n + 1, on_row, caps['rows_out'])
+
+
+def _run_job(step: dict, write, rid, on_row, most: int | None) -> tuple[list, dict]:
+    """The sandbox run both modes share: the module, the job (`write(job, module)` -> (rows in, more of the record)), the runner, the output read line by line
+    under caps. `most` None: one row out per row in (map); a number: at most that many rows out (table)."""
     kinds = [c['type'] for c in step['columns']]
     names = [c['name'] for c in step['columns']]
     kept: list = []
@@ -702,12 +850,11 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
     proc = None
     detail = {'outcome': 'error', 'stderr_tail': ''}
     try:
-        rows = list(rows)
         try:
             module = module_for_run()
         except ModuleProblem as exc:
             raise PythonStepFailed(_failure_text('bad_module'), {'outcome': 'bad_module', 'module_problem': exc.code, 'stderr_tail': ''}) from None
-        expected = _write_job(job, step, rows, module)
+        expected, extra = write(job, module)
         proc = subprocess.Popen([sys.executable, '-I', str(RUNNER), str(runtime_dir()), str(job)], env={}, cwd=str(job), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, start_new_session=True)
         try:
@@ -736,8 +883,11 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
                 if len(line) > LIMITS['line_bytes'] or not line.endswith(b'\n'):
                     bad = tr(f'第 {n + 1} 行输出超过 {LIMITS["line_bytes"] >> 10} KB', f'output line {n + 1} is over {LIMITS["line_bytes"] >> 10} KB')
                     break
-                if n >= expected:
+                if most is None and n >= expected:
                     bad = tr(f'输出的行比输入的 {expected} 行多', f'there are more output rows than the {expected} input rows')
+                    break
+                if most is not None and n >= most:
+                    bad = tr(f'输出超过 {most:,} 行', f'there are more than {most:,} output rows')
                     break
                 try:
                     got = parse_line(line)
@@ -748,7 +898,7 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
                     bad = tr(f'第 {n + 1} 行输出不合格（{_said(str(exc))}）', f'output row {n + 1} is not valid ({_said(str(exc))})')
                     break
                 try:
-                    (on_row(rows[n][0], values) if on_row else kept.append(values))
+                    (on_row(rid(n), values) if on_row else kept.append(values))
                 except Exception:   # whatever the write says may quote the guest's values: a fixed message only
                     bad = tr(f'第 {n + 1} 行输出写不进去', f'output row {n + 1} could not be written')
                     break
@@ -762,7 +912,7 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
         status = _status(bytes(errs))
         detail = {'outcome': status.get('outcome', 'error'), 'exit': status.get('exit'), 'fuel_used': status.get('fuel_used'), 'wall_ms': status.get('wall_ms'),
                   'stdout_bytes': status.get('stdout_bytes'), 'limits_applied': status.get('limits_applied'), 'stderr_tail': status.get('stderr_tail', ''),
-                  'rows_in': expected, 'rows_out': n, **({'module_problem': status['module_problem']} if status.get('module_problem') else {})}
+                  'rows_in': expected, **extra, 'rows_out': n, **({'module_problem': status['module_problem']} if status.get('module_problem') else {})}
         if detail['outcome'] == 'bad_module':   # the runner refused the file: forgotten, the next run compiles again
             discard_module(module)
         if bad:
@@ -770,7 +920,7 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
             raise PythonStepFailed(tr(f'Python 步骤的输出不合格：{bad}。没有写任何东西', f'The Python step gave output that is not valid: {bad}. Nothing was written'), detail)
         if detail['outcome'] != 'ok':
             raise PythonStepFailed(_failure_text(detail['outcome']), detail)
-        if n != expected:
+        if most is None and n != expected:
             detail['outcome'] = 'bad_output'
             raise PythonStepFailed(tr(f'Python 步骤进了 {expected} 行、出了 {n} 行；map 方式要每行进、每行出。没有写任何东西',
                                       f'The Python step took {expected} rows and gave {n}; map mode needs one row out for each row in. Nothing was written'), detail)
@@ -877,9 +1027,8 @@ def unavailable_text(sid: str, reason: str | None) -> str:
     return tr(f'步骤 {sid}：这里不能运行 Python 步骤：{reason}', f'Step {sid}: Python steps cannot run here: {reason}')
 
 
-def prepare(engine, ctx: dict, step: dict, src: str, source_columns: list[dict], answers: str, lease=None) -> dict:
-    """Run the step over the rows of `src` and make the table `answers` (rid, v0…) beside them; the node's record. Refused when Python steps are not
-    available or not switched on, before anything runs."""
+def _admit(ctx: dict, step: dict) -> list:
+    """The gate and the run's Python budget, before anything runs: ValueError with the reason. The run's time spent so far (a one-item list)."""
     gate_of = ctx.get('python_gate')
     state = gate_of() if gate_of else {'enabled': False, 'reason': tr('这里没有打开 Python 步骤', 'Python steps are not turned on here')}
     if not state['enabled']:
@@ -887,6 +1036,33 @@ def prepare(engine, ctx: dict, step: dict, src: str, source_columns: list[dict],
     spent = ctx.setdefault('python_spent', [0.0])
     if spent[0] >= LIMITS['run_python_seconds']:
         raise ValueError(tr(f'步骤 {step["id"]}：这次运行的 Python 步骤一共已经用了 {LIMITS["run_python_seconds"]} 秒，没有再运行', f'Step {step["id"]}: the Python steps of this run have used {LIMITS["run_python_seconds"]} seconds in all, so this one was not run'))
+    return spent
+
+
+def _in_turn(step: dict, record: dict, work, spent: list | None = None, lease=None):
+    """`work()` with the one-at-a-time lock (refused after waiting the wall time); a failure gets the step's id and record, its message stays ours. The time it
+    took goes on the run's budget and back to the SQLite lease."""
+    waited = time.monotonic()
+    if not _ONE_AT_A_TIME.acquire(timeout=LIMITS['wall_seconds']):
+        raise ValueError(tr(f'步骤 {step["id"]}：另一个 Python 步骤正在运行，等了 {LIMITS["wall_seconds"]} 秒还没轮到，请稍后再试', f'Step {step["id"]}: another Python step is running and this one waited {LIMITS["wall_seconds"]} seconds; try again shortly'))
+    try:
+        return work()
+    except PythonStepFailed as exc:
+        exc.detail = {'id': step['id'], **record, **exc.detail}
+        raise PythonStepFailed(tr(f'步骤 {step["id"]}：{exc}', f'Step {step["id"]}: {exc}'), exc.detail) from None
+    finally:
+        _ONE_AT_A_TIME.release()
+        took = time.monotonic() - waited
+        if spent is not None:
+            spent[0] += took
+        if lease is not None:
+            lease.extend(took)   # the sandbox's time is not the engine's
+
+
+def prepare(engine, ctx: dict, step: dict, src: str, source_columns: list[dict], answers: str, lease=None) -> dict:
+    """A map step: run it over the rows of `src` and make the table `answers` (rid, v0…) beside them; the node's record. Refused when Python steps are not
+    available or not switched on, before anything runs."""
+    spent = _admit(ctx, step)
     q = lambda name: '"' + name.replace('"', '""') + '"'
     reads = step['reads']
     rows = [(r[0], dict(zip(reads, r[1:]))) for r in engine.execute(f'SELECT rowid, {", ".join(q(c) for c in reads)} FROM {src} ORDER BY rowid')]
@@ -901,29 +1077,107 @@ def prepare(engine, ctx: dict, step: dict, src: str, source_columns: list[dict],
         if len(batch) >= BATCH:
             engine.executemany(insert, batch)
             batch.clear()
-    waited = time.monotonic()
     record = {'step_sha256': step_sha256(step), 'code_sha256': code_sha256(step), 'mode': step.get('mode', 'map'), 'reads': reads,
               'columns': step['columns'], 'runtime': runtime_record(), 'limits': LIMITS}
-    if not _ONE_AT_A_TIME.acquire(timeout=LIMITS['wall_seconds']):
-        raise ValueError(tr(f'步骤 {step["id"]}：另一个 Python 步骤正在运行，等了 {LIMITS["wall_seconds"]} 秒还没轮到，请稍后再试', f'Step {step["id"]}: another Python step is running and this one waited {LIMITS["wall_seconds"]} seconds; try again shortly'))
-    try:
+
+    def work():
         _, detail = _sandbox_run(step, rows, on_row)
-        if batch:
-            try:
-                engine.executemany(insert, batch)
-            except Exception:   # whatever the write says may quote the guest's values: a fixed message and a bad_output record only
-                raise PythonStepFailed(tr('Python 步骤的输出写不进去。没有写任何东西', 'The Python step gave output that could not be written. Nothing was written'),
-                                       {**detail, 'outcome': 'bad_output'}) from None
-    except PythonStepFailed as exc:
-        exc.detail = {'id': step['id'], **record, **exc.detail}
-        raise PythonStepFailed(tr(f'步骤 {step["id"]}：{exc}', f'Step {step["id"]}: {exc}'), exc.detail) from None
-    finally:
-        _ONE_AT_A_TIME.release()
-        took = time.monotonic() - waited
-        spent[0] += took
-        if lease is not None:
-            lease.extend(took)   # the sandbox's time is not the engine's
-    return {**record, **detail}
+        _flush(engine, insert, batch, detail)
+        return detail
+    return {**record, **_in_turn(step, record, work, spent, lease)}
+
+
+def _flush(engine, insert: str, batch: list, detail: dict) -> None:
+    if batch:
+        try:
+            engine.executemany(insert, batch)
+        except Exception:   # whatever the write says may quote the guest's values: a fixed message and a bad_output record only
+            raise PythonStepFailed(tr('Python 步骤的输出写不进去。没有写任何东西', 'The Python step gave output that could not be written. Nothing was written'),
+                                   {**detail, 'outcome': 'bad_output'}) from None
+        batch.clear()
+
+
+def prepare_table(engine, ctx: dict, step: dict, sources: list, target: str, lease=None) -> dict:
+    """A table step: run it over the tables of its inputs (`sources`: [(step id, table, the column names a person sees)], every row, in rowid order, never a
+    hidden column or the rowid) and make `target`, a table of the declared columns holding the rows that came back, written in batches. The node's record.
+    Refused when Python steps are not available or not switched on, before anything runs."""
+    spent = _admit(ctx, step)
+    q = lambda name: '"' + name.replace('"', '""') + '"'
+    names = [c['name'] for c in step['columns']]
+    engine.execute(f'DROP TABLE IF EXISTS temp.{target}')
+    engine.execute(f'CREATE TEMP TABLE {target} ({", ".join(q(n) for n in names)})')
+    insert = f'INSERT INTO temp.{target} VALUES ({",".join("?" * len(names))})'
+    batch: list = []
+
+    def on_row(_, values):
+        batch.append(tuple(values))
+        if len(batch) >= BATCH:
+            engine.executemany(insert, batch)
+            batch.clear()
+
+    def rows_of(table: str, columns: list[str]):
+        for row in engine.execute(f'SELECT {", ".join(q(c) for c in columns)} FROM {table} ORDER BY rowid'):
+            yield dict(zip(columns, row))
+    record = {'step_sha256': step_sha256(step), 'code_sha256': code_sha256(step), 'mode': 'table', 'inputs': [ref for ref, _, _ in sources],
+              'columns': step['columns'], 'runtime': runtime_record('table'), 'limits': LIMITS, 'table_limits': TABLE_LIMITS}
+
+    def work():
+        _, detail = _table_run(step, [(ref, rows_of(table, columns)) for ref, table, columns in sources], on_row)
+        _flush(engine, insert, batch, detail)
+        return detail
+    return {**record, **_in_turn(step, record, work, spent, lease)}
+
+
+def _tightened(limits) -> dict:
+    """TABLE_LIMITS with what a caller asked to lower (rows_in, input_mib, rows_out): never higher than the step's own, never another limit."""
+    caps = dict(TABLE_LIMITS)
+    if limits is None:
+        return caps
+    if not isinstance(limits, dict):
+        raise ValueError(tr('limits 要写成 {名字: 数}', 'limits must be written as {name: number}'))
+    for key, value in limits.items():
+        if key not in ('rows_in', 'input_mib', 'rows_out') or isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= TABLE_LIMITS[key]:
+            raise ValueError(tr(f'limits 只能把 rows_in、input_mib、rows_out 调低（1 到 Python 步骤自己的上限）：{key}', f'limits can only lower rows_in, input_mib or rows_out (1 up to the step\'s own limit): {key}'))
+        caps[key] = value
+    return caps
+
+
+def _scalar(value) -> bool:
+    return value is None or isinstance(value, (bool, int, str)) or (isinstance(value, float) and math.isfinite(value))
+
+
+def _check_tables(tables) -> list[tuple[str, list]]:
+    if not isinstance(tables, dict) or not 1 <= len(tables) <= TABLE_LIMITS['inputs']:
+        raise ValueError(tr(f'tables 要写成 1 到 {TABLE_LIMITS["inputs"]} 张有名字的表', f'tables must be 1 to {TABLE_LIMITS["inputs"]} named tables'))
+    out = []
+    for name, rows in tables.items():
+        if not isinstance(name, str) or not name.strip() or len(name) > 100 or '\n' in name:
+            raise ValueError(tr('表名要写 1 到 100 个字，不能换行', 'A table name must be 1 to 100 characters, with no line break'))
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and all(isinstance(k, str) and _scalar(v) for k, v in r.items()) for r in rows):
+            raise ValueError(tr(f'表 {name} 要写成一组行，每行是 {{列名: 单个值}}', f'The table {name} must be a list of rows, each {{column: a single value}}'))
+        out.append((name, rows))
+    return out
+
+
+def run_table(conn, user: dict | None, tables: dict, code: str, columns: list[dict], limits: dict | None = None) -> dict:
+    """Table-mode code run over tables held in memory ({name: [{column: value}, ...]}, up to TABLE_LIMITS['inputs']), for a caller that is not a pipeline. The
+    same gate as a step (the admin's switch, the runtime and self-test, a person and never a token or nobody), the same sandbox, limits and output checks;
+    `limits` may only lower rows_in, input_mib and rows_out. Writes nothing: {'rows': [{column: value as a dataset keeps it}], 'record': the run record}.
+    ValueError before anything runs; PythonStepFailed (a ValueError, its message ours, the guest's words in `detail`) when the run fails."""
+    state = gate(conn, user)
+    if not state['enabled']:
+        raise ValueError(tr(f'这里不能运行 Python 步骤：{state["reason"]}', f'Python steps cannot run here: {state["reason"]}'))
+    caps = _tightened(limits)
+    named = _check_tables(tables)
+    step = {'id': 'table', 'mode': 'table', 'code': code, 'inputs': [name for name, _ in named], 'columns': columns}
+    label = tr('Python 代码', 'Python code')
+    _check_code(step, label, 'tables')
+    _new_columns(step, label, [], {})
+    record = {'step_sha256': step_sha256(step), 'code_sha256': code_sha256(step), 'mode': 'table', 'inputs': step['inputs'], 'columns': columns,
+              'runtime': runtime_record('table'), 'limits': LIMITS, 'table_limits': caps}
+    kept, detail = _in_turn(step, record, lambda: _table_run(step, named, None, caps))
+    names = [c['name'] for c in columns]
+    return {'rows': [dict(zip(names, values)) for values in kept], 'record': {**record, **detail}}
 
 
 @contextmanager

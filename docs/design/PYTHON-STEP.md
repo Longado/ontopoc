@@ -1,6 +1,6 @@
 # Design: a Python step in pipelines (A6)
 
-Status: built in v1 after the security review. Written 2026-12-08 on main 845911b3 (design 2ec3dea2) and revised to match
+Status: built in v1 after the security review; table mode added in W1 (§9). Written 2026-12-08 on main 845911b3 (design 2ec3dea2) and revised to match
 the build after the review's rulings and required changes. Code: `pipeline_python.py` (service side), `python_runner.py`
 (child process), `tests/test_pipeline_python.py`.
 
@@ -99,7 +99,7 @@ it and no plain-subprocess path.
  "code": "def process(rows):\n    ...", "columns": [{"name": "model", "type": "text"}, {"name": "qty", "type": "integer"}]}
 ```
 
-- `map` only (ruling 4). Only the columns in `reads` go in; never hidden lineage columns or `rowid`. Types of new columns:
+- `map` (ruling 4), and since W1 `table` (§9). In `map` only the columns in `reads` go in; never hidden lineage columns or `rowid`. Types of new columns:
   text, integer, decimal, boolean, date, datetime.
 - **In**: one JSON object per row in a stdin file, capped at 64 MiB before the runner starts. Our bootstrap reads it, calls
   `process`, redirects `sys.stdout` to stderr while user code runs, and writes one line per row holding exactly the
@@ -204,9 +204,9 @@ scheduled run `python_drift` compares the anchors with the current hashes and se
 "needs another look" (cause: definition). So a new Python, wasmtime or limit sends outputs back without an edit.
 
 Per Python node in `nodes_json` (also for failed runs, where it is the one node kept):
-`step_sha256`, `code_sha256`, `mode`, `reads`, `columns`, `runtime` (kind, python, wasm and stdlib hashes, wasmtime,
+`step_sha256`, `code_sha256`, `mode`, `reads` (a table step: `inputs` and `table_limits`), `columns`, `runtime` (kind, python, wasm and stdlib hashes, wasmtime,
 bootstrap hash), `limits`, `outcome` (ok, error, memory, cpu, timeout, output, bad_output, bad_runtime, bad_module with its `module_problem`, killed, input),
-`exit`, `fuel_used`, `wall_ms`, `stdout_bytes`, `limits_applied`, `rows_in`, `rows_out`, `stderr_tail`.
+`exit`, `fuel_used`, `wall_ms`, `stdout_bytes`, `limits_applied`, `rows_in`, `rows_out` (a table step also `rows_in_by_input`), `stderr_tail`.
 
 **Guest text stays in the record** (required change 3): the run's error, `log_line`, server logs and anything sent to a
 model hold only fixed messages chosen by outcome; `stderr_tail` (4 KiB) is kept in the record and in a failed preview's
@@ -229,8 +229,54 @@ hashes, the token rule, the explainer and "unavailable" always run. Run on the M
 
 ## 8. Decisions taken and what is left
 
-Rulings: stdlib only; pinned published build; demo memory limit as defence in depth; `map` only. Unsent columns may go
+Rulings: stdlib only; pinned published build; demo memory limit as defence in depth; `map` only in v1 (table mode added in W1, §9). Unsent columns may go
 in and the mark follows. A runtime change sends outputs back (through `step_sha256`).
 
 Left for later: moving the runner into
 a sidecar container (no network, no `/data`) as a further layer; whether pilots need more than 10 s or 256 MiB.
+
+## 9. Table mode (W1, 2026-12-08)
+
+```json
+{"id": "py", "type": "python", "mode": "table", "inputs": ["orders", "rates"],
+ "code": "def process(tables):\n    ...", "columns": [{"name": "order_no", "type": "text"}, {"name": "total", "type": "decimal"}]}
+```
+
+`process(tables)` gets up to 3 whole tables, `{step id: [{column: value}, ...]}`, every column a person sees of each input (never a
+hidden lineage column or the `rowid`), each in `rowid` order, and returns one list of rows of any length. Like a union, the step names
+its inputs by step id; a dataset is read through an input step, so it is read under the run's access (row rules, hidden datasets) like
+every other input. The page's picker takes a step or a dataset, and for a dataset adds that input step in front of the Python step. A
+4th input, `from` or `reads` on a table step, or an input written after it is refused at save. Everything in §2 to §6 holds unchanged:
+the same runner, preopens, limits, compiled module, gate, token rule, explainer, guest-text rule and run budget. What differs:
+
+- **Framing.** stdin holds one JSON array `[input index, row]` per line, written by the service with `json.dumps`, the inputs one after
+  another. A cell is inside a JSON string, so a line break, a `\r`, U+2028 or text shaped like a frame or a header is escaped and cannot
+  start a line; the names and row counts are in `/code/inputs.json` (read-only), not on stdin. The table bootstrap reads stdin as bytes,
+  split on `\n` only, and stops with an error when the frames are out of order or do not add up to the counts. Tested with such cells
+  through the real sandbox, and on the written file.
+- **Input caps.** At most 200,000 rows and 64 MiB over all inputs together (`TABLE_LIMITS`), counted while the file is written; past
+  either, the step fails with outcome `input` and no runner starts. A value JSON cannot hold, or text that is not UTF-8, fails the same way.
+- **Output.** The declared columns are the output table, nothing else. The table bootstrap writes each row as the guest gave it (ASCII
+  only; `NaN` kept; a value JSON cannot hold goes out as a list), so the service, not the guest, judges it: the same parser as §3, keys
+  exactly the declared columns, each value its declared type. An undeclared, missing or mistyped column, a nested value, `NaN` or a lone
+  surrogate is `bad_output`. At most 200,000 rows out; the 200,001st line stops the runner as `bad_output`. Rows are inserted in batches
+  of 1,000 into the step's own temporary table.
+- **Marks.** Every output column carries `carry()` of every visible column of every input: the rows are new, so any value may come from
+  any input. A join side whose hidden column is not in the new table counts as copied (`_facts`), which is the safe reading.
+- **Hash.** `step_sha256` adds the input names (in order), the table bootstrap's hash and `TABLE_LIMITS` to the body, for table steps
+  only; a map step's body is unchanged key for key, so a confirmed v1 pipeline does not drift. `step_fields` includes `inputs`, so a token
+  that changes only a table step's inputs is refused.
+- **Record.** `rows_in` (all inputs), `rows_in_by_input` (`{step id: rows}`) and `rows_out`; the node's `rows_in` is one count per input,
+  as for a union. The page shows `3 in → 5 out (+2)` and the rows of each input.
+- **Failure.** A failure or timeout fails the run before any output is written (`run_now`), so the previous output version stays byte
+  for byte; tested for an error and a timeout.
+- **`run_table(conn, user, tables, code, columns, limits=None)`.** The same gate (`gate()`: switch, availability, a person, never a token
+  or nobody), the same one-at-a-time lock, sandbox, caps and parsing, for tables held in memory (`{name: [{column: scalar}]}`, 1 to 3).
+  `limits` may only lower `rows_in`, `input_mib` and `rows_out`. It writes nothing and returns `{'rows', 'record'}`. Nothing calls it yet
+  (W2, Q&A attachments, will).
+
+Tests (`TableStepCheckTests`, `TableFramingTests`, `RunTableTests`, `TableSandboxTests`, `TableServiceTests`): each escape probe of §7
+through `process(tables)`; memory, CPU, a catastrophic pattern, wall time, recursion, fork and thread bombs, a signal; an output flood,
+the row cap and an over-long line; undeclared, missing and mistyped columns and forged lines; framing spoofs; hostile cells unchanged;
+input caps before any runner; the gate and argument checks of `run_table`; a 4th input at save; tokens on a table step; repeated keys by
+count; the explainer; and a previous output kept byte for byte after an error and a timeout.

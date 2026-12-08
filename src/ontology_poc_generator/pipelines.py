@@ -431,6 +431,8 @@ def check_pipeline(spec, datasets: dict, views: dict | None = None, ctx: dict | 
                 raise ValueError(str(exc)) from None
         elif kind == 'llm':
             columns[sid] = check_llm_step(step, sid, read(step.get('from'), tr('来源', 'source')))
+        elif kind == 'python' and step.get('mode') == 'table':   # whole tables in by step id (an input step reads a dataset), one table out
+            columns[sid] = pipeline_python.check_table_step(step, sid, lambda ref: read(ref, tr('来源', 'source')))
         elif kind == 'python':
             columns[sid] = pipeline_python.check_python_step(step, sid, read(step.get('from'), tr('来源', 'source')))
         elif kind == 'union':
@@ -507,6 +509,10 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
             columns = check_llm_step(step, sid, source_columns)
             llm = {'answers': f'{table}_ans', 'source': src, 'source_columns': source_columns}
             sql = llm_sql(table, src, source_columns, columns[len(source_columns):], llm['answers'])
+        elif step['type'] == 'python' and step.get('mode') == 'table':
+            columns = pipeline_python.check_table_step(step, sid, lambda ref: kept[ref][1])
+            python = {'mode': 'table', 'answers': table, 'sources': [(ref, kept[ref][0], [c['name'] for c in visible(kept[ref][1])]) for ref in step['inputs']]}
+            sql = ''   # the step makes its table itself (pipeline_python.prepare_table)
         elif step['type'] == 'python':
             src, source_columns = kept[step['from']]
             columns = pipeline_python.check_python_step(step, sid, source_columns)
@@ -529,7 +535,8 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
 
 
 def step_inputs(step: dict) -> list[str]:
-    """The ids a step reads: a join's two sides, the one step a transform, LLM, split or output reads, a union's inputs (a branch id stands for its split)."""
+    """The ids a step reads: a join's two sides, the one step a transform, LLM, map Python step, split or output reads, a union's or a table Python step's inputs
+    (a branch id stands for its split)."""
     refs = [step[k] for k in ('left', 'right', 'from') if isinstance(step.get(k), str)]
     return refs + [r for r in step.get('inputs') or [] if isinstance(r, str)] if isinstance(step.get('inputs'), list) else refs
 
@@ -818,7 +825,10 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                 report = prepare_llm(conn, ctx, step, compiled)
             if compiled.get('python'):
                 made.append(compiled['python']['answers'])
-                report = pipeline_python.prepare(conn, ctx, step, compiled['python']['source'], compiled['python']['source_columns'], compiled['python']['answers'], _LEASE.get())
+                if compiled['python'].get('mode') == 'table':
+                    report = pipeline_python.prepare_table(conn, ctx, step, compiled['python']['sources'], compiled['python']['answers'], _LEASE.get())
+                else:
+                    report = pipeline_python.prepare(conn, ctx, step, compiled['python']['source'], compiled['python']['source_columns'], compiled['python']['answers'], _LEASE.get())
             if compiled['sql']:
                 made.append(compiled['table'])
                 conn.execute(f'DROP TABLE IF EXISTS temp.{compiled["table"]}')
