@@ -929,5 +929,384 @@ class ServiceTests(SigningTestCase):
             conn.close()
 
 
+
+# --- table mode: up to 3 named input tables in, one table of any row count out --------------------------------------------------------------------------
+
+TABLE_CODE = ('def process(tables):\n'
+              '    out = [{"order": r["note"], "n": len(tables["r"])} for r in tables["i"]]\n'
+              '    out.append({"order": "total", "n": len(tables["i"])})\n'
+              '    return out\n')
+RATES = 'code,rate\nA,1.5\nB,2\n'
+
+
+def table_step(code=TABLE_CODE, inputs=('i', 'r'), columns=(('order', 'text'), ('n', 'integer')), **more):
+    return {'id': 'py', 'type': 'python', 'mode': 'table', 'inputs': list(inputs), 'code': code, 'columns': [{'name': n, 'type': t} for n, t in columns], **more}
+
+
+def table_spec(python=None, output=True):
+    steps = [{'id': 'i', 'type': 'input', 'dataset': 'orders'}, {'id': 'r', 'type': 'input', 'dataset': 'rates'}, python or table_step()]
+    if output:
+        steps.append({'id': 'out', 'type': 'output', 'from': 'py', 'name': 'orders_table', 'key': {'columns': ['order']}})
+    return {'steps': steps}
+
+
+def table_sandbox(code, tables=(('t', ({'x': 1},)),), columns=(('y', 'text'),)):
+    """Run table-mode code in the real sandbox: (rows back, record)."""
+    s = {'code': code, 'mode': 'table', 'inputs': [n for n, _ in tables], 'columns': [{'name': n, 'type': t} for n, t in columns]}
+    return pipeline_python._table_run(s, [(n, list(rows)) for n, rows in tables])
+
+
+def table_failed(code, **more) -> dict:
+    try:
+        table_sandbox(code, **more)
+    except PythonStepFailed as exc:
+        return {'message': str(exc), **exc.detail}
+    raise AssertionError('the step was expected to fail')
+
+
+TABLE_DATASETS = {'orders': {'table': 'orders', 'rows': 3, 'columns': [{'name': 'id', 'type': 'integer'}, {'name': 'note', 'type': 'text'}]},
+                  'rates': {'table': 'rates', 'rows': 2, 'columns': [{'name': 'code', 'type': 'text'}, {'name': 'rate', 'type': 'decimal'}]}}
+
+
+class TableStepCheckTests(unittest.TestCase):
+    COLUMNS = {'a': [{'name': 'note', 'type': 'text', 'unsent': True}, {'name': '__l_j', 'type': 'integer', 'hidden': True}],
+               'b': [{'name': 'amount', 'type': 'integer', 'ai': True}], 'c': [{'name': 'x', 'type': 'text'}], 'd': [{'name': 'y', 'type': 'text'}]}
+
+    def check(self, s):
+        return pipeline_python.check_table_step(s, 'py', lambda ref: self.COLUMNS[ref] if ref in self.COLUMNS else (_ for _ in ()).throw(ValueError(f'no step {ref}')))
+
+    def test_the_output_is_the_declared_columns_only_marked_with_what_every_input_carries(self):
+        out = self.check(table_step(inputs=('a', 'b'), columns=(('k', 'text'), ('v', 'decimal'))))
+        self.assertEqual([(c['name'], c['type'], c.get('badge')) for c in out], [('k', 'text', 'new'), ('v', 'decimal', 'new')])
+        self.assertTrue(all(c.get('unsent') and c.get('ai') for c in out))   # a value could come from any column of any input: every mark follows
+
+    def test_a_table_step_that_is_not_right_is_refused_in_words(self):
+        bad = [table_step(inputs=()), table_step(inputs=('a', 'b', 'c', 'd')), table_step(inputs=('a', 'a')), table_step(inputs=('nope',)), {**table_step(), 'inputs': 'a'},
+               table_step(inputs=(3,)), table_step(code='print(1)'), table_step(code=''), table_step(columns=()), table_step(columns=(('x', 'json'),)),
+               table_step(columns=(('__x', 'text'),)), table_step(columns=(('k', 'text'), ('k', 'integer'))), table_step(columns=tuple((f'c{i}', 'text') for i in range(21))),
+               table_step(**{'from': 'a'}), table_step(reads=['note']), table_step(mode='batch')]
+        for s in bad:
+            with self.subTest(s={k: str(v)[:30] for k, v in s.items()}), self.assertRaises(ValueError):
+                self.check(s)
+
+    def test_a_fourth_input_is_refused_and_says_three(self):
+        with self.assertRaises(ValueError) as caught:
+            self.check(table_step(inputs=('a', 'b', 'c', 'd')))
+        self.assertIn('3', str(caught.exception))
+
+    def test_a_pipeline_with_a_table_step_checks_and_reads_its_inputs_by_step(self):
+        checked = check_pipeline(table_spec(), TABLE_DATASETS)
+        self.assertEqual(checked['steps'][2]['inputs'], ['i', 'r'])
+        from ontology_poc_generator.pipelines import needed_steps, step_inputs
+        self.assertEqual(step_inputs(table_spec()['steps'][2]), ['i', 'r'])
+        self.assertEqual(needed_steps(table_spec(), ['out']), {'i', 'r', 'py', 'out'})
+        with self.assertRaises(ValueError):   # a step written after it cannot be read
+            check_pipeline({'steps': [{'id': 'i', 'type': 'input', 'dataset': 'orders'}, table_step(inputs=('i', 'r')), {'id': 'r', 'type': 'input', 'dataset': 'rates'}]}, TABLE_DATASETS)
+
+    def test_the_step_hash_covers_the_mode_and_the_input_names_and_leaves_map_hashes_where_they_were(self):
+        base = pipeline_python.step_sha256(table_step())
+        for other in (table_step(inputs=('r', 'i')), table_step(inputs=('i',)), table_step(code=TABLE_CODE + '# x\n'), table_step(columns=(('order', 'text'), ('n', 'decimal')))):
+            with self.subTest(other=str(other)[:60]):
+                self.assertNotEqual(pipeline_python.step_sha256(other), base)
+        self.assertNotEqual(_with({'target': pipeline_python.TABLE_LIMITS, 'values': {'rows_out': 10}}, lambda: pipeline_python.step_sha256(table_step())), base)
+        self.assertNotEqual(pipeline_python.TABLE_BOOTSTRAP_SHA256, pipeline_python.BOOTSTRAP_SHA256)
+        self.assertNotEqual(_attr('TABLE_BOOTSTRAP_SHA256', '0' * 64, lambda: pipeline_python.step_sha256(table_step())), base)
+        s = step()   # a map step: the v1 body, unchanged, so a confirmed v1 pipeline does not drift with this release
+        v1 = {'code': s['code'], 'mode': 'map', 'reads': s['reads'], 'columns': s['columns'], 'bootstrap': pipeline_python.BOOTSTRAP_SHA256,
+              'wasm': pipeline_python.RUNTIME['wasm_sha256'], 'stdlib': pipeline_python.RUNTIME['stdlib_sha256'], 'python': pipeline_python.RUNTIME['python'],
+              'wasmtime': pipeline_python.WASMTIME_VERSION, 'limits': pipeline_python.LIMITS, 'fuel_per_second': pipeline_python.FUEL_PER_SECOND}
+        self.assertEqual(pipeline_python.step_sha256(s), hashlib.sha256(json.dumps(v1, ensure_ascii=False, sort_keys=True).encode()).hexdigest())
+        self.assertNotEqual(pipeline_python.step_sha256({**s, 'mode': 'table'}), pipeline_python.step_sha256(s))
+
+    def test_what_counts_as_the_step_includes_its_inputs_and_the_explainer_still_drops_the_code(self):
+        self.assertIn('inputs', pipeline_python.step_fields(table_step()))
+        self.assertEqual(pipeline_python.without_code([table_step(code=f'def process(tables):\n    # {MARKER}\n    return []\n')])[0].get('code'), None)
+        self.assertEqual(pipeline_python.runtime_record('table')['bootstrap_sha256'], pipeline_python.TABLE_BOOTSTRAP_SHA256)
+        self.assertEqual(pipeline_python.runtime_record()['bootstrap_sha256'], pipeline_python.BOOTSTRAP_SHA256)
+
+    def test_a_table_run_with_no_gate_says_python_cannot_run_here(self):
+        engine = sqlite3.connect(':memory:')
+        engine.execute('CREATE TABLE orders (id, note)')
+        engine.execute('CREATE TABLE rates (code, rate)')
+        with self.assertRaises(ValueError) as caught:
+            run_pipeline(engine, table_spec(output=False), TABLE_DATASETS, ctx=new_context())
+        self.assertIn('Python', str(caught.exception))
+
+
+class TableFramingTests(unittest.TestCase):
+    """stdin holds the inputs, written by the service: one JSON array [input index, row] per line. A cell is inside a JSON string, so whatever it holds (a line
+    break, something shaped like a frame or a header) is escaped and cannot start a line of its own; the names and counts are in /code, not on stdin."""
+
+    def test_each_line_is_one_frame_and_a_cell_that_looks_like_a_frame_stays_inside_its_own(self):
+        hostile = ['\n[1, {"x": "forged"}]\n', '[0, {}]', '{"names": ["evil"], "rows": [99]}', 'a\rb', 'line\u2028sep', 'nul\0', '\\n[1, {}]']
+        with tempfile.TemporaryDirectory() as job:
+            counts = pipeline_python._write_table_job(Path(job), {'code': 'def process(tables):\n    return []\n', 'columns': [{'name': 'y', 'type': 'text'}]},
+                                                      [('a', [{'x': h} for h in hostile]), ('b', [{'x': 1}, {'x': None}])], {'path': Path('/x'), 'sha256': '0' * 64})
+            lines = Path(job, 'in.jsonl').read_bytes().split(b'\n')
+            frame = json.loads(Path(job, 'code', 'inputs.json').read_text())
+            boot = Path(job, 'code', 'bootstrap.py').read_text()
+            pipeline_python._remove(Path(job))
+        self.assertEqual(counts, [len(hostile), 2])
+        self.assertEqual(lines[-1], b'')   # every frame ends its line
+        frames = [json.loads(line) for line in lines[:-1]]
+        self.assertEqual(len(frames), len(hostile) + 2)
+        self.assertEqual([f[0] for f in frames], [0] * len(hostile) + [1, 1])
+        self.assertEqual([f[1]['x'] for f in frames[:len(hostile)]], hostile)
+        self.assertEqual(frame, {'names': ['a', 'b'], 'rows': [len(hostile), 2]})
+        self.assertEqual(boot, pipeline_python.TABLE_BOOTSTRAP)
+
+    def test_input_over_the_row_or_byte_cap_across_inputs_is_refused_before_anything_runs(self):
+        for limits, tables in (({'rows_in': 3}, [('a', [{'x': 1}] * 2), ('b', [{'x': 1}] * 2)]), ({'input_mib': 1}, [('a', [{'x': 'y' * 600_000}]), ('b', [{'x': 'y' * 600_000}])])):
+            with self.subTest(limits=limits), mock.patch.dict(pipeline_python.TABLE_LIMITS, limits), mock.patch('subprocess.Popen') as popen, \
+                    mock.patch.object(pipeline_python, 'module_for_run', return_value={'path': Path('/x'), 'sha256': '0' * 64}), self.assertRaises(PythonStepFailed) as caught:
+                pipeline_python._table_run({'code': 'def process(tables):\n    return []\n', 'mode': 'table', 'inputs': ['a', 'b'], 'columns': [{'name': 'y', 'type': 'text'}]}, tables)
+            popen.assert_not_called()
+            self.assertEqual(caught.exception.detail['outcome'], 'input')
+
+
+class RunTableTests(unittest.TestCase):
+    """The public runner W2 will call: the same gate, limits and parsing; it writes nothing to datasets and returns the rows and the run record."""
+    COLUMNS = [{'name': 'y', 'type': 'text'}]
+
+    def setUp(self):
+        self.conn = sqlite3.connect(':memory:')
+        self.conn.execute('CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT)')
+        self.conn.execute("INSERT INTO setting VALUES ('python_steps', 'on')")
+
+    def test_the_gate_comes_first_nobody_a_token_or_the_switch_off_and_nothing_starts(self):
+        code = 'def process(tables):\n    return []\n'
+        with mock.patch.object(pipeline_python, 'availability', return_value={'available': True, 'reason': None, 'code': None, 'runtime': {}}), mock.patch('subprocess.Popen') as popen:
+            for user in (None, {'username': 'ann', 'token_id': 4}):
+                with self.subTest(user=user), self.assertRaises(ValueError):
+                    pipeline_python.run_table(self.conn, user, {'t': [{'x': 1}]}, code, self.COLUMNS)
+            self.conn.execute("UPDATE setting SET value = 'off'")
+            with self.assertRaises(ValueError):
+                pipeline_python.run_table(self.conn, {'username': 'ann', 'token_id': None}, {'t': [{'x': 1}]}, code, self.COLUMNS)
+        popen.assert_not_called()
+
+    def test_tables_that_are_not_up_to_three_named_lists_of_flat_rows_are_refused(self):
+        user = {'username': 'ann', 'token_id': None}
+        bad = [{}, {f't{i}': [] for i in range(4)}, {'': []}, {'t': 'rows'}, {'t': [1]}, {'t': [{'x': [1]}]}, {'t': [{'x': {'a': 1}}]}, {'t': [{3: 1}]}, {'t': [{'x': object()}]}]
+        with mock.patch.object(pipeline_python, 'availability', return_value={'available': True, 'reason': None, 'code': None, 'runtime': {}}), mock.patch('subprocess.Popen') as popen:
+            for tables in bad:
+                with self.subTest(tables=str(tables)[:40]), self.assertRaises(ValueError):
+                    pipeline_python.run_table(self.conn, user, tables, 'def process(tables):\n    return []\n', self.COLUMNS)
+            for limits in ({'rows_out': 10 ** 9}, {'wall_seconds': 1}, {'rows_in': -1}):   # limits only tighten the step's own, and only the caps it knows
+                with self.subTest(limits=limits), self.assertRaises(ValueError):
+                    pipeline_python.run_table(self.conn, user, {'t': [{'x': 1}]}, 'def process(tables):\n    return []\n', self.COLUMNS, limits)
+        popen.assert_not_called()
+
+    @NEEDS_SANDBOX
+    def test_it_returns_the_rows_and_the_record_and_writes_nothing(self):
+        user = {'username': 'ann', 'token_id': None}
+        code = 'def process(tables):\n    return [{"y": k + ":" + str(len(v))} for k, v in tables.items()] + [{"y": None}]\n'
+        got = pipeline_python.run_table(self.conn, user, {'a': [{'x': 1}, {'x': 2}], 'b': [{'x': 'z'}]}, code, self.COLUMNS)
+        self.assertEqual(got['rows'], [{'y': 'a:2'}, {'y': 'b:1'}, {'y': None}])
+        record = got['record']
+        self.assertEqual((record['outcome'], record['mode'], record['rows_in'], record['rows_in_by_input'], record['rows_out']), ('ok', 'table', 3, {'a': 2, 'b': 1}, 3))
+        self.assertEqual(record['step_sha256'], pipeline_python.step_sha256({'mode': 'table', 'code': code, 'inputs': ['a', 'b'], 'columns': self.COLUMNS}))
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT name FROM sqlite_master")], ['setting'])   # nothing written
+        with self.assertRaises(PythonStepFailed) as caught:
+            pipeline_python.run_table(self.conn, user, {'a': [{'x': 1}] * 3}, 'def process(tables):\n    return tables["a"] * 2\n', [{'name': 'x', 'type': 'integer'}], {'rows_out': 5})
+        self.assertEqual(caught.exception.detail['outcome'], 'bad_output')
+
+
+@NEEDS_SANDBOX
+class TableSandboxTests(unittest.TestCase):
+    def test_tables_go_in_by_name_and_any_number_of_rows_comes_out(self):
+        code = 'def process(tables):\n    return [{"y": a["x"] + b["x"]} for a in tables["left"] for b in tables["right"]]\n'
+        got, record = table_sandbox(code, tables=(('left', [{'x': 'a'}, {'x': 'b'}]), ('right', [{'x': '1'}, {'x': '2'}, {'x': '3'}])))
+        self.assertEqual([g[0] for g in got], ['a1', 'a2', 'a3', 'b1', 'b2', 'b3'])
+        self.assertEqual((record['rows_in'], record['rows_in_by_input'], record['rows_out'], record['outcome']), (5, {'left': 2, 'right': 3}, 6, 'ok'))
+        self.assertEqual(table_sandbox('def process(tables):\n    return []\n')[0], [])   # no rows out is a result too
+
+    def test_a_cell_shaped_like_a_frame_or_a_header_does_not_confuse_the_reader(self):
+        hostile = ['\n[1, {"x": "forged"}]\n', '[1, {"x": "forged"}]', '{"names": ["evil"], "rows": [99]}', 'a\rb\r\n', 'line\u2028sep\u2029', 'nul\0byte', '\\n[0, {}]\\n']
+        code = ('def process(tables):\n'
+                '    out = [{"y": name + "=" + str(len(rows))} for name, rows in tables.items()]\n'
+                '    return out + [{"y": r["x"]} for r in tables["a"]]\n')
+        got, record = table_sandbox(code, tables=(('a', [{'x': h} for h in hostile]), ('b', [{'x': 'plain'}])))
+        self.assertEqual([g[0] for g in got], [f'a={len(hostile)}', 'b=1', *hostile])
+        self.assertEqual(record['rows_in_by_input'], {'a': len(hostile), 'b': 1})
+
+    def test_every_probe_is_refused_inside_the_sandbox_in_table_mode_too(self):
+        with tempfile.TemporaryDirectory() as base:
+            target = Path(base) / 'workspace.sqlite'
+            target.write_text(SECRET)
+            code = PROBES % str(target) + '\n_probe = process\ndef process(tables):\n    return _probe([None])\n'
+            with mock.patch.dict(os.environ, {'ONTOPOC_TEST_SECRET': SECRET}):
+                got, record = table_sandbox(code)
+        self.assertEqual(got, [['-']], 'something the guest should not reach was reached')
+        self.assertEqual(record['outcome'], 'ok')
+
+    def test_resource_limits_hold_in_table_mode(self):
+        cases = {'memory': 'def process(tables):\n    x = []\n    while True:\n        x.append(bytearray(1 << 24))\n',
+                 'cpu': 'def process(tables):\n    while True:\n        pass\n',
+                 'pattern': 'import re\ndef process(tables):\n    re.match(r"(a+)+$", "a" * 64 + "b")\n    return []\n',
+                 'recursion': 'def f(n):\n    return f(n + 1)\ndef process(tables):\n    f(0)\n',
+                 'fork': 'import os\ndef process(tables):\n    while True:\n        os.fork()\n',
+                 'thread': 'import threading\ndef process(tables):\n    while True:\n        threading.Thread(target=print).start()\n',
+                 'signal': 'import signal\ndef process(tables):\n    signal.raise_signal(9)\n'}
+        expected = {'memory': 'memory', 'cpu': 'cpu', 'pattern': 'cpu', 'recursion': 'error', 'fork': 'error', 'thread': 'error', 'signal': 'error'}
+        for name, code in cases.items():
+            with self.subTest(name):
+                self.assertEqual(table_failed(code)['outcome'], expected[name])
+        with mock.patch.dict(pipeline_python.LIMITS, {'wall_seconds': 2}):
+            got = table_failed('import time\ndef process(tables):\n    while True:\n        time.sleep(1)\n')
+        self.assertEqual(got['outcome'], 'timeout')
+
+    def test_huge_output_is_stopped_at_the_byte_cap_or_the_row_cap(self):
+        with mock.patch.dict(pipeline_python.LIMITS, {'output_mib': 1}):
+            flood = table_failed('import sys\ndef process(tables):\n    while True:\n        sys.__stdout__.write("x" * 65536)\n')
+        self.assertIn(flood['outcome'], ('output', 'bad_output'))
+        with mock.patch.dict(pipeline_python.TABLE_LIMITS, {'rows_out': 5}):
+            rows = table_failed('def process(tables):\n    return [{"y": "a"}] * 6\n')
+            self.assertEqual(table_sandbox('def process(tables):\n    return [{"y": "a"}] * 5\n')[1]['rows_out'], 5)
+        self.assertEqual(rows['outcome'], 'bad_output')
+        self.assertIn('5', rows['message'])
+        self.assertEqual(table_failed('def process(tables):\n    return [{"y": "x" * (2 << 20)}]\n')['outcome'], 'bad_output')   # one line over the line cap
+
+    def test_undeclared_missing_or_mistyped_output_columns_are_bad_output(self):
+        for code in ('def process(tables):\n    return [{"y": "a", "z": 1}]\n', 'def process(tables):\n    return [{}]\n', 'def process(tables):\n    return [{"y": 3}]\n',
+                     'def process(tables):\n    return [{"y": float("nan")}]\n', 'def process(tables):\n    return [{"y": {1, 2}}]\n', 'def process(tables):\n    return [{"y": ["a"]}]\n',
+                     'def process(tables):\n    return [{1: "a"}]\n', 'def process(tables):\n    return [{"y": "\\ud800"}]\n'):
+            with self.subTest(code=code.splitlines()[1]):
+                got = table_failed(code)
+                self.assertEqual(got['outcome'], 'bad_output', got)
+                self.assertNotIn('Traceback', got['message'])
+        self.assertEqual(table_failed('def process(tables):\n    return {"y": 1}\n')['outcome'], 'error')   # not a list of rows: the code's own error
+
+    def test_forged_lines_written_around_the_bootstrap_are_refused(self):
+        forged = ['{"y": "a", "y": "b"}', '{"y": "a", "z": 1}', '{"y": {"a": 1}}', '{"y": 1e400}', '{"y": 12345678901234567890123}', '{"y": NaN}', '[1]', 'not json']
+        for line in forged:
+            code = f'import sys, os\ndef process(tables):\n    sys.__stdout__.write({line!r} + "\\n")\n    sys.__stdout__.flush()\n    os._exit(0)\n'
+            with self.subTest(line=line):
+                self.assertEqual(table_failed(code)['outcome'], 'bad_output')
+
+    def test_hostile_input_cells_come_back_unchanged_and_two_runs_share_nothing(self):
+        cells = ['x' * 100_000, 'nul\0byte', 'line\u2028sep', '{"y": "looks like output"}', "'); DROP TABLE x; --"]
+        got, _ = table_sandbox('def process(tables):\n    return [{"y": r["x"]} for r in tables["t"]]\n', tables=(('t', [{'x': c} for c in cells]),))
+        self.assertEqual([g[0] for g in got], cells)
+        code = 'import builtins\ndef process(tables):\n    was = getattr(builtins, "_ontopoc_was", "none")\n    builtins._ontopoc_was = "set"\n    return [{"y": was}]\n'
+        self.assertEqual(table_sandbox(code)[0], [['none']])
+        self.assertEqual(table_sandbox(code)[0], [['none']])
+
+
+class TableServiceTests(SigningTestCase):
+    def setUp(self):
+        super().setUp()
+        pipeline_python._CHECKED.clear()
+
+    def team(self, base, names=('ann', 'bob')):
+        team = self.people(base, *names)
+        self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': [csv_part()]})[0], 200)
+        self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': [csv_part(RATES, 'rates.csv')]})[0], 200)
+        return team
+
+    def test_a_fourth_input_is_refused_at_save(self):
+        with self.service() as (base, out):
+            ann = self.team(base)['ann']
+            body = table_spec(table_step(inputs=('i', 'r', 'i2', 'i3')))
+            body['steps'][2:2] = [{'id': 'i2', 'type': 'input', 'dataset': 'orders'}, {'id': 'i3', 'type': 'input', 'dataset': 'rates'}]
+            status, said = ann.post(PIPELINES, {'name': 'four', 'spec': body})
+            self.assertIn(status, (400, 409), said)
+            self.assertIn('3', said['error'])
+            body['steps'][4] = table_step(inputs=('i', 'r', 'i2'))
+            self.assertEqual(ann.post(PIPELINES, {'name': 'three', 'spec': body})[0], 200)
+
+    def test_tokens_never_create_or_change_a_table_step_not_even_its_inputs(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann = team['ann']
+            agent = ServiceTests.token(self, team['admin'], team, 'ann')
+            self.assertEqual(ann.post(PIPELINES, {'name': 'by token', 'spec': table_spec()}, **agent)[0], 403)
+            self.assertEqual(ann.post(PIPELINES, {'name': 'tbl', 'spec': table_spec()})[0], 200)
+            version = ann.get(f'{PIPELINES}/tbl')[1]['version']
+            for changed in (table_step(inputs=('r', 'i')), table_step(inputs=('i',)), {**table_step(), 'mode': 'map'}):
+                with self.subTest(changed=str(changed)[:60]):
+                    status, said = ann.post(f'{PIPELINES}/update', {'id': 'tbl', 'version': version, 'spec': table_spec(changed)}, **agent)
+                    self.assertEqual(status, 403, said)
+
+    @NEEDS_SANDBOX
+    def test_a_run_writes_the_table_and_records_rows_in_per_input_and_rows_out(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ServiceTests.switch(self, team['admin'])
+            ann = team['ann']
+            self.assertEqual(ann.post(PIPELINES, {'name': 'tbl', 'spec': table_spec()})[0], 200)
+            shown = ann.post(f'{PIPELINES}/preview', {'id': 'tbl', 'node': 'py'})
+            self.assertEqual(shown[0], 200, shown[1])
+            self.assertEqual(shown[1]['rows'], [['first', 2], ['second', 2], ['third', 2], ['total', 3]])
+            self.assertEqual((shown[1]['node']['rows_in'], shown[1]['node']['rows_out']), ([3, 2], 4))
+            run = ann.post(f'{PIPELINES}/run', {'id': 'tbl'})[1]
+            self.assertEqual(run['status'], 'success', run)
+            node = next(n for n in run['nodes'] if n['id'] == 'py')
+            record = node['python']
+            self.assertEqual((record['mode'], record['inputs'], record['rows_in'], record['rows_in_by_input'], record['rows_out'], record['outcome']),
+                             ('table', ['i', 'r'], 5, {'i': 3, 'r': 2}, 4, 'ok'))
+            self.assertEqual(record['step_sha256'], pipeline_python.step_sha256(table_spec()['steps'][2]))
+            self.assertEqual(record['runtime']['bootstrap_sha256'], pipeline_python.TABLE_BOOTSTRAP_SHA256)
+            conn = self.db(out)
+            table = conn.execute("SELECT table_name FROM dataset WHERE name = 'orders_table' ORDER BY version DESC").fetchone()[0]
+            self.assertEqual(conn.execute(f'SELECT "order", "n" FROM "{table}" ORDER BY "order"').fetchall(), [('first', '2'), ('second', '2'), ('third', '2'), ('total', '3')])
+            conn.close()
+
+    @NEEDS_SANDBOX
+    def test_a_failure_or_a_timeout_leaves_the_previous_output_byte_identical_and_keeps_guest_words_in_the_record(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ServiceTests.switch(self, team['admin'])
+            ann = team['ann']
+            self.assertEqual(ann.post(PIPELINES, {'name': 'tbl', 'spec': table_spec()})[0], 200)
+            self.assertEqual(ann.post(f'{PIPELINES}/run', {'id': 'tbl'})[1]['status'], 'success')
+
+            def snapshot():
+                conn = self.db(out)
+                datasets = conn.execute("SELECT * FROM dataset WHERE name = 'orders_table' ORDER BY id").fetchall()
+                rows = [conn.execute(f'SELECT * FROM "{d}" ORDER BY rowid').fetchall() for (d,) in conn.execute("SELECT table_name FROM dataset WHERE name = 'orders_table'")]
+                conn.close()
+                return datasets, rows
+            before = snapshot()
+            noisy = 'import sys\nM = "GUEST-" + "MARKER-7f3a"\ndef process(tables):\n    sys.stderr.write(M + "\\n")\n    raise ValueError(M)\n'
+            slow = 'import time\ndef process(tables):\n    while True:\n        time.sleep(1)\n'
+            for name, code in (('error', noisy), ('timeout', slow)):
+                with self.subTest(name):
+                    version = ann.get(f'{PIPELINES}/tbl')[1]['version']
+                    self.assertEqual(ann.post(f'{PIPELINES}/update', {'id': 'tbl', 'version': version, 'spec': table_spec(table_step(code=code))})[0], 200)
+                    caught = io.StringIO()
+                    with redirect_stderr(caught), mock.patch.dict(pipeline_python.LIMITS, {'wall_seconds': 2}):
+                        run = ann.post(f'{PIPELINES}/run', {'id': 'tbl'})[1]
+                    self.assertEqual(run['status'], 'failed', run)
+                    self.assertEqual(run['nodes'][0]['python']['outcome'], name)
+                    self.assertNotIn(MARKER, run['error'])
+                    self.assertNotIn(MARKER, caught.getvalue())
+                    self.assertEqual(snapshot(), before)
+            conn = self.db(out)
+            self.assertNotIn(MARKER, ' '.join(str(r) for r in conn.execute('SELECT * FROM log').fetchall()))
+            self.assertNotIn(MARKER, ' '.join(str(r) for r in conn.execute('SELECT error FROM pipeline_run').fetchall()))
+            conn.close()
+
+    @NEEDS_SANDBOX
+    def test_repeated_output_keys_from_a_table_step_are_counted_not_quoted(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ServiceTests.switch(self, team['admin'])
+            ann = team['ann']
+            code = 'def process(tables):\n    return [{"order": "GUEST" + "SAYS", "n": 1}] * 2\n'
+            self.assertEqual(ann.post(PIPELINES, {'name': 'tbl', 'spec': table_spec(table_step(code=code))})[0], 200)
+            run = ann.post(f'{PIPELINES}/run', {'id': 'tbl'})[1]
+            self.assertEqual(run['status'], 'failed', run)
+            self.assertRegex(run['error'], r'\d+ (个重复|repeat)')
+            self.assertNotIn('GUESTSAYS', run['error'])
+
+    def test_the_explainer_never_sends_table_step_code_to_the_model(self):
+        model = FakeExplainer()
+        with self.service(gateway=model) as (base, out):
+            ann = self.team(base)['ann']
+            status, body = ann.post(f'{PIPELINES}/ai/explain', {'spec': table_spec(table_step(code=f'def process(tables):\n    # {MARKER}\n    return []\n'), output=False), 'selected': ['py']})
+            self.assertEqual(status, 200, body)
+            self.assertTrue(model.prompts)
+            self.assertFalse(any(MARKER in p for p in model.prompts))
+
 if __name__ == '__main__':
     unittest.main()
