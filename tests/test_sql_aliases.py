@@ -2,11 +2,14 @@
 column before the alias, so a column called n or k0 used to be counted instead of the count. Each check below runs with such columns."""
 import sqlite3
 import unittest
+from unittest import mock
 
+from ontology_poc_generator import derived_properties
 from ontology_poc_generator.object_relations import _pair_count
 from ontology_poc_generator.pipeline_ops import new_context
 from ontology_poc_generator.pipelines import _key_counts, run_pipeline
 from ontology_poc_generator.relation_checks import _side_numbers
+from ontology_poc_generator.workspace_store import key_form
 
 
 def engine(rows, columns=('who', 'n', 'id')):
@@ -62,9 +65,7 @@ class OperatorTests(unittest.TestCase):
 
 
 class KeyCountTests(unittest.TestCase):
-    """Distinct keys with their row counts, grouped by the key and not by a column that happens to be called like the alias (k0, k1, n). The relation check
-    (relation_checks._side_numbers) has the same GROUP BY k0, but its SQL is stored in the check record, which golden/fan_sum_unmarked.json pins byte for
-    byte: it is left as it is here."""
+    """Distinct keys with their row counts, grouped by the key and not by a column that happens to be called like the alias (k0, k1, n)."""
 
     def setUp(self):
         self.conn = sqlite3.connect(':memory:')
@@ -85,9 +86,9 @@ class KeyCountTests(unittest.TestCase):
 
 
 class RelationCheckAliasTests(unittest.TestCase):
-    """relation_checks._side_numbers builds `SELECT <key> AS k0, COUNT(*) AS n FROM t ... GROUP BY k0`. SQLite resolves a bare name in GROUP BY to a column
-    of the table before an alias of the SELECT, so a dataset with its own columns called k0 or k1 is grouped by those, not by the key. The query's text is
-    stored in the check record and pinned by golden/fan_sum_unmarked.json, so the fix (GROUP BY the key expressions) is scheduled apart, with the golden."""
+    """relation_checks._side_numbers used to build `SELECT <key> AS k0, COUNT(*) AS n FROM t ... GROUP BY k0`. SQLite resolves a bare name in GROUP BY to a
+    column of the table before an alias of the SELECT, so a dataset with its own columns called k0 or k1 was grouped by those, not by the key: the rows on a
+    repeated key came out as 2 and the extra rows as 2, where 1 and 1 are right."""
 
     def setUp(self):
         self.conn = sqlite3.connect(':memory:')
@@ -96,13 +97,10 @@ class RelationCheckAliasTests(unittest.TestCase):
         self.conn.executemany('INSERT INTO s VALUES (?, ?, ?)', [('1', 'x', 'x'), ('2', 'x', 'x')])   # two keys, one k0 value
         self.conn.executemany('INSERT INTO d VALUES (?, ?, ?)', [('1', 'y', 'p'), ('2', 'y', 'q'), ('2', 'z', 'q')])   # key 2 twice on the described side
 
-    @unittest.expectedFailure   # a real bug (SQLite 3.54.1): grouped by the user's k0, the two source keys collapse into one row of 2, so the rows on the
-    # repeated key come out as 2 and the extra rows as 2, where 1 and 1 are right; with the key expressions in GROUP BY both expected failures pass
     def test_one_key_column_beside_user_columns_called_k0(self):
         got = _side_numbers(self.conn, 's', 'd', ['id'], ['id'], 2)
         self.assertEqual((got['unmatched'], got['unmatched_keys'], got['fan_keys'], got['extra_rows'], got['source_rows']), (0, 0, 1, 1, 1))
 
-    @unittest.expectedFailure   # the same with two key columns: GROUP BY k0, k1 reads both user columns
     def test_two_key_columns_beside_user_columns_called_k0_and_k1(self):
         for name in ('s', 'd'):
             self.conn.execute(f'ALTER TABLE {name} ADD COLUMN part')
@@ -116,6 +114,173 @@ class RelationCheckAliasTests(unittest.TestCase):
             self.conn.execute(f'ALTER TABLE {name} RENAME COLUMN k1 TO other1')
         got = _side_numbers(self.conn, 's', 'd', ['id'], ['id'], 2)
         self.assertEqual((got['unmatched'], got['unmatched_keys'], got['fan_keys'], got['extra_rows'], got['source_rows']), (0, 0, 1, 1, 1))
+
+
+def rows_of(rows, columns, steps):
+    """What every step of a pipeline over table t left in its table, in order, by step id."""
+    conn, datasets = engine(rows, columns)
+    got = {}
+    run_pipeline(conn, {'steps': [{'id': 'i', 'type': 'input', 'dataset': 't'}, *steps]}, datasets, ctx=new_context(),
+                 after=lambda c, n, compiled: got.__setitem__(n['id'], c.execute(f'SELECT * FROM {compiled["table"]}').fetchall()))
+    return got
+
+
+class LatestAliasTests(unittest.TestCase):
+    """latest: the tie count used HAVING __n and WHERE __r beside the key columns, and its rows came through WHERE __latest_rn = 1 beside every column."""
+
+    def test_ties_are_counted_when_the_key_column_is_called___n(self):
+        step = {'id': 't1', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'latest', 'keys': ['__n'], 'order_by': 'id'}]}
+        op = node([('a', 1, 0), ('b', 1, 0), ('c', 1, 5)], [step], columns=('who', 'id', '__n'))['t1']['operators'][0]
+        self.assertEqual((op['tie_groups'], op['tied_rows']), (1, 1))
+        self.assertEqual(op['tie_examples'], [{'key': {'__n': 0}, 'rows': 2}])   # was [{'__n': 5}, 1]: the key read where the count should be
+
+    def test_ties_are_counted_when_the_key_column_is_called___r(self):
+        step = {'id': 't1', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'latest', 'keys': ['__r'], 'order_by': 'id'}]}
+        op = node([('a', 1, 0), ('b', 1, 0), ('c', 1, 5)], [step], columns=('who', 'id', '__r'))['t1']['operators'][0]
+        self.assertEqual((op['tie_groups'], op['tied_rows']), (1, 1))
+
+    def test_the_latest_rows_come_through_beside_columns_called_like_its_row_number(self):
+        for name in ('__latest_rn', '__latest_at', '__LATEST_RN'):
+            with self.subTest(name=name):
+                got = rows_of([('b', 1, 9), ('b', 2, 9), ('c', 1, 9)], ('who', 'id', name), [{'id': 't1', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'latest', 'keys': ['who'], 'order_by': 'id'}]}])
+                self.assertEqual(got['t1'], [('b', 2, 9), ('c', 1, 9)])
+
+
+class DedupeAliasTests(unittest.TestCase):
+    def test_dedupe_by_key_keeps_its_rows_beside_columns_called_like_its_row_number(self):
+        step = {'id': 't1', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'dedupe', 'keys': ['who'], 'order_by': 'id', 'keep': 'first'}]}
+        for name in ('__rn', '__blank', '__RN'):
+            with self.subTest(name=name):
+                self.assertEqual(rows_of([('b', 1, 9), ('b', 2, 9), ('c', 1, 9)], ('who', 'id', name), [step])['t1'], [('b', 1, 9), ('c', 1, 9)])
+
+
+class SplitAliasTests(unittest.TestCase):
+    def test_a_column_called___BRANCH_does_not_take_the_place_of_the_marker(self):
+        # SQLite names ignore case: a column __BRANCH beside the marker __branch was the one WHERE "__branch" read
+        split = {'id': 's', 'type': 'split', 'from': 'i', 'branches': [{'id': 'a', 'where': {'all': [{'column': 'id', 'cmp': 'le', 'value': '1'}]}}, {'id': 'r', 'rest': True}]}
+        got = node([('b', 1, 7), ('b', 2, 7), ('c', 1, 7)], [split], columns=('who', 'id', '__BRANCH'))
+        self.assertEqual([(b['id'], b['rows']) for b in got['s']['split']['branches']], [('a', 2), ('r', 1)])
+
+
+class RowCopyAliasTests(unittest.TestCase):
+    """derived_properties._tables: for a reader a row rule limits, a copy of the rows they may read, with each row's number in the original table beside every
+    column of the table. The copy's own column was _src, and a column of the table called _src (in any case) was then read as the row number, or the other
+    way round."""
+
+    def test_the_row_number_and_a_column_called__src_are_each_read_as_themselves(self):
+        for name in ('_src', '_SRC'):
+            with self.subTest(name=name):
+                conn = sqlite3.connect(':memory:')
+                conn.execute(f'CREATE TABLE ds_1 (who, "{name}")')
+                conn.executemany('INSERT INTO ds_1 VALUES (?, ?)', [('a', 'x'), ('b', 'y'), ('c', 'z')])
+                chain = {'types': {'thing': {'dataset': {'table_name': 'ds_1'}}}, 'hops': []}
+                with mock.patch.object(derived_properties, 'restriction', return_value=[[('who', 'a')]]), \
+                        mock.patch.object(derived_properties, 'positions', return_value=[1, 3]), \
+                        mock.patch.object(derived_properties, 'dataset_records', return_value=[]):
+                    with derived_properties._tables(conn, chain, {'id': 1, 'role': 'viewer'}) as tables:
+                        table, row = tables['thing']
+                        got = conn.execute(f'SELECT t0.{row}, t0."{name}", t0.who FROM {table} t0 ORDER BY 1').fetchall()
+                self.assertEqual(got, [(1, 'x', 'a'), (3, 'z', 'c')])
+
+
+# --- the sweep ----------------------------------------------------------------------------------------------------------------------------------------
+
+# Every name generated SQL in src/ gives a value of its own (a count, a key, a row number, a rank, a marker) in a query that also reads a person's columns:
+# relation_checks (k0.., n, nk, c), object_relations (k0.., p0.., n), pipelines (k0.., n, rows_here, __branch), pipeline_ops (g0.., v, x, d, k, __rn, __blank,
+# __latest_at, __latest_rn, __r, __n), derived_properties (_src, r, k0.., f0.., owner, v, rn, __v, o, m), value_rules (r, k0.., c0.., v0..),
+# workspace_datasets (n, hit), workspace_store (n). An upload may name a column any of them.
+ALIASES = ('n', 'k0', 'k1', 'k', 'nk', 'c', 'c0', 'v', 'v0', 'x', 'd', 'g0', 'r', 'f0', 'p0', 'rn', 'o', 'm', 'owner', 'hit', 'rows_here',
+           '__n', '__r', '__rn', '__blank', '__latest_at', '__latest_rn', '__branch', '__v', '_src')
+ROLES = ('key', 'ord', 'val', 'label')
+ROWS = [('A1', 1, 10), ('A1', 2, 20), ('B2', 3, 5), ('B2', 3, 7), ('C3', 1, 1), ('', 4, 3), (None, 2, 2), ('D4', None, 4)]
+LOOKUP = [('A1', 'L-1'), ('B2', 'L-2'), ('B2', 'L-3'), ('E5', 'L-4')]
+FILLER = 5   # what every other column holds: read in place of a count, a rank, a row number or a key, it changes the answers below
+DROPPED = {'sql', 'text', 'params', 'missing_sql', 'repeated_sql'}   # the SQL and the sentences name the columns; their numbers are compared
+
+
+def naming(offset: int | None) -> dict:
+    """The column names of one world: None gives neutral names; else the roles and the fillers are the aliases, the roles starting at `offset`."""
+    if offset is None:
+        return {**{r: r for r in ROLES}, 'fillers': [f'filler_{i}' for i in range(len(ALIASES) - len(ROLES))]}
+    picked = [ALIASES[(offset + i) % len(ALIASES)] for i in range(len(ROLES))]
+    return {**dict(zip(ROLES, picked)), 'fillers': [a for a in ALIASES if a not in picked]}
+
+
+def answers(names: dict) -> dict:
+    """What every operation whose SQL has aliases of its own answers on the same data under these column names, with the names taken out."""
+    back = {names[r]: r for r in ROLES} | {f: f'filler_{i}' for i, f in enumerate(names['fillers'])}
+    K, O, V, L, fill = names['key'], names['ord'], names['val'], names['label'], names['fillers']
+    conn = sqlite3.connect(':memory:')
+    form = key_form(conn)
+    quoted = lambda cols: ', '.join(f'"{c}"' for c in cols)
+    conn.execute(f'CREATE TABLE t ({quoted([K, O, V, *fill])})')
+    conn.executemany(f'INSERT INTO t VALUES ({", ".join("?" * (3 + len(fill)))})', [(*r, *[FILLER] * len(fill)) for r in ROWS])
+    conn.execute(f'CREATE TABLE l ({quoted([K, L, *fill])})')
+    conn.executemany(f'INSERT INTO l VALUES ({", ".join("?" * (2 + len(fill)))})', [(*r, *[FILLER] * len(fill)) for r in LOOKUP])
+    types = {K: 'text', O: 'integer', V: 'integer', L: 'text', **{f: 'integer' for f in fill}}
+    datasets = {name: {'table': name, 'rows': len(rows), 'columns': [{'name': c, 'type': types[c]} for c in cols]}
+                for name, rows, cols in (('t', ROWS, [K, O, V, *fill]), ('l', LOOKUP, [K, L, *fill]))}
+
+    def plain(value):
+        if isinstance(value, dict):
+            return {back.get(k, k): plain(v) for k, v in value.items() if k not in DROPPED}
+        if isinstance(value, (list, tuple)):
+            return [plain(v) for v in value]
+        if isinstance(value, str):
+            table, dot, column = value.partition('.')
+            return back.get(value) or (f'{table}.{back[column]}' if dot and column in back else value)   # a column, or one with its table (an origin: t.key)
+        return value
+
+    transform = lambda *ops: {'id': 'op', 'type': 'transform', 'from': 'i', 'operators': list(ops)}
+    pipelines = {
+        'output key': [{'id': 'out', 'type': 'output', 'from': 'i', 'name': 'o', 'key': {'columns': [K]}}],
+        'dedupe first': [transform({'op': 'dedupe', 'keys': [K], 'order_by': O, 'keep': 'first'})],
+        'dedupe last': [transform({'op': 'dedupe', 'keys': [K], 'order_by': O, 'keep': 'last'})],
+        'dedupe rows': [transform({'op': 'dedupe'})],
+        'latest': [transform({'op': 'latest', 'keys': [K], 'order_by': O})],
+        'split': [{'id': 's', 'type': 'split', 'from': 'i', 'branches': [{'id': 'big', 'where': {'all': [{'column': V, 'cmp': 'ge', 'value': '5'}]}}, {'id': 'rest', 'rest': True}]},
+                  {'id': 'u', 'type': 'union', 'inputs': ['big', 'rest']}],
+        'join and sum': [{'id': 'b', 'type': 'input', 'dataset': 'l'},
+                         {'id': 'j', 'type': 'join', 'left': 'i', 'right': 'b', 'how': 'left', 'on': [{'left': K, 'right': K}], 'right_columns': [L]},
+                         {'id': 'g', 'type': 'transform', 'from': 'j', 'operators': [{'op': 'aggregate', 'group_by': [K], 'aggregations': [{'fn': 'sum', 'column': V, 'as': 'total'}]}]}],
+        'join keys equal': [{'id': 'b', 'type': 'input', 'dataset': 'l'},
+                            {'id': 'j', 'type': 'join', 'left': 'i', 'right': 'b', 'how': 'inner', 'null_keys': 'equal', 'on': [{'left': K, 'right': K}], 'right_columns': [L]}],
+    }
+    out = {}
+    for what, steps in pipelines.items():
+        tables = {}
+        nodes = run_pipeline(conn, {'steps': [{'id': 'i', 'type': 'input', 'dataset': 't'}, *steps]}, datasets, ctx=new_context(),
+                             after=lambda c, n, compiled: tables.__setitem__(n['id'], c.execute(f'SELECT * FROM {compiled["table"]}').fetchall()))['nodes']
+        out[what] = plain({'nodes': nodes, 'tables': tables})
+    for f in (None, form):
+        out[f'relation {f}'] = plain(_side_numbers(conn, 't', 'l', [K], [K], len(ROWS), f))
+        out[f'relation on two columns {f}'] = plain(_side_numbers(conn, 't', 't', [K, O], [K, O], len(ROWS), f))
+    out['pairs'] = _pair_count(conn, {'from': 't', 'to': 'l'}, {'from': [K], 'to': [K]}, form)
+    _key_counts(conn, 't', [K, O], 'kc')
+    out['key counts'] = conn.execute('SELECT * FROM kc ORDER BY 1, 2').fetchall()
+    chain = {'types': {'thing': {'dataset': {'table_name': 't'}}}, 'hops': []}
+    with mock.patch.object(derived_properties, 'restriction', return_value=[[(K, 'A1')]]), mock.patch.object(derived_properties, 'positions', return_value=[1, 3, 5, 8]), \
+            mock.patch.object(derived_properties, 'dataset_records', return_value=[]):
+        with derived_properties._tables(conn, chain, {'id': 1, 'role': 'viewer'}) as tables:
+            table, row = tables['thing']
+            out['rows a reader may read'] = conn.execute(f'SELECT t0.{row}, {", ".join(f"t0.{q}" for q in quoted([K, O, V, *fill]).split(", "))} FROM {table} t0 ORDER BY 1').fetchall()
+    return out
+
+
+class AliasSweepTests(unittest.TestCase):
+    """Columns named after every alias the generated SQL uses, each alias once as the key, the order column, the value and the looked-up label, the rest beside
+    them: every operation answers what it answers with neutral names."""
+
+    def test_every_operation_answers_the_same_whatever_the_columns_are_called(self):
+        expected = answers(naming(None))
+        self.assertEqual(expected['latest']['nodes'][1]['operators'][0]['tie_groups'], 1)   # the data has what the operations count: a tie, a repeat, a miss
+        self.assertEqual(expected['relation None']['fan_keys'], 1)
+        for offset in range(len(ALIASES)):
+            names = naming(offset)
+            with self.subTest(**{r: names[r] for r in ROLES}):
+                got = answers(names)
+                for what in expected:
+                    self.assertEqual(got[what], expected[what], what)
 
 
 if __name__ == '__main__':
