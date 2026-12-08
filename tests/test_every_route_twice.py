@@ -45,6 +45,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from ontology_poc_generator import access, accounts, mcp_server, ontology_server, rule_items, sources_http, use_layer
+from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_two_person import SigningTestCase
 
@@ -211,6 +212,11 @@ CALLS = [
     ('GET', '/api/workspace/ask/tally', None),
     ('GET', '/api/workspace/ask/{q}', None),
     ('GET', '/api/workspace/ask/{q}?page=1', None),
+    ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}),   # a shared thread of the reader's own (ask_threads)
+    ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 1}),   # ann's thread continued: its earlier turn carried under the reader's access
+    ('GET', '/api/workspace/ask/threads', None),
+    ('GET', '/api/workspace/ask/threads/1', None),   # ann's thread: her turn (asked before the row rule) worked out again for the reader, never her stored count
+    ('GET', '/api/workspace/ask/threads/{t}', None),
     ('GET', '/api/workspace/checked/question/{q}', None),
     ('POST', '/api/workspace/query', {'text': 'SELECT count(o) FROM (o:order)'}),
     ('POST', '/api/workspace/query', {'text': 'SELECT LIST o FROM (o:order)'}),
@@ -294,6 +300,7 @@ DRAFT = ('also a builder\'s preview or trial of a definition still being written
 POST_CLASSES = {
     '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
+    '/api/workspace/ask/threads/delete': WRITES + ' (a shared thread and its kept answers, deleted by the person who started it or an admin: ask_threads)',
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE, '/api/workspace/agent/skill/live': RUN_TWICE,
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
     '/api/workspace/pages(/(update|delete|submit))?': WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
@@ -345,6 +352,7 @@ MCP_CALLS = {
     'describe_definitions': {}, 'ask': [{'question': QUESTION}, {'question': DOC_QUESTION}, {'question': DECLINE_QUESTION}], 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
     'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'}, 'use_live_skill': {'pins': FOREIGN_PINS},
     'action_request_status': [{}, {'id': 1}],
+    'list_threads': {}, 'read_thread': {'id': 1},   # a read token lists only the threads it started: ann's is not its own
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
@@ -399,7 +407,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # The GET dispatchers under the role table's wildcard patterns, and how many branches each has on its path or query (counted from the source by BRANCH). A
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
-DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
+DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3}
@@ -461,6 +469,8 @@ class RecordingModel:
         except (ValueError, AttributeError):
             asked = None
         item = {'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION else COUNT
+        if system_prompt.startswith(STEPS_SYSTEM_PROMPT[:200]):   # a plan in steps (a shared thread is asked so): the same count, as one step
+            return ModelCompletion('test', 'test-model', json.dumps({'reasoning': 'test', 'steps': [{'purpose': 'count', 'query': 'SELECT count(o) FROM (o:order)'}]}))
         return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, **item}]}, ensure_ascii=False))
 
 
@@ -604,6 +614,7 @@ def build_state(team, variant: str):
     status, text = raw_call(ann.base, '/api/workspace/agent-requests', {'action': 'expedite', 'key': {'order_id': 'O0001'}, 'params': {'status_code': '3'}, 'reason': 'asked', 'profile': 'desk'}, head)
     assert status == 409 and json.loads(text)['code'] == 'confirmed', text
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
+    must(ann.post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')   # thread 1, asked before the row rule: its kept count holds the rows kept from the readers
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
                                                    'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')
@@ -625,7 +636,7 @@ def build_state(team, variant: str):
 
 
 def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
     for headers in LANGUAGES:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
@@ -638,6 +649,8 @@ def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
                 got = json.loads(text)
                 if path == '/api/workspace/ask' and method == 'POST' and 'id' in got:
                     fill['q'] = str(got['id'])
+                    if (payload or {}).get('thread') == 'new' and 'thread' in got:
+                        fill['t'] = str(got['thread']['id'])
                 elif path == '/api/workspace/dashboards' and got.get('dashboards'):
                     fill['board'] = str(got['dashboards'][0]['id'])
                 elif path == '/api/workspace/pages' and got.get('pages'):
@@ -718,14 +731,14 @@ class RouteListTests(unittest.TestCase):
     def test_every_read_route_is_run_twice_or_exempt_with_a_reason(self):
         called = [(m, p.split('?')[0]) for m, p, _ in CALLS]
         missing = [(m, p) for m, p in read_routes() if (m, p) not in EXEMPT_ROUTES
-                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')) for cm, cp in called)]
+                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')) for cm, cp in called)]
         self.assertEqual(missing, [], 'route has no twice-run entry in CALLS, or an exemption with its reason in EXEMPT_ROUTES')
         self.assertTrue(all(isinstance(why, str) and why for why in EXEMPT_ROUTES.values()))
 
     def test_every_call_is_a_read_route(self):
         routes = read_routes()
         for m, p, _ in CALLS:
-            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')
+            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')
             self.assertTrue(any(m == rm and re.fullmatch(rp, concrete) for rm, rp in routes), (m, p))
 
     def test_the_allow_list_sets_aside_only_the_count_of_hidden_types(self):
@@ -855,7 +868,7 @@ class OneReplyTests(_Harness):
             ann = team['ann']
             cookie = {'Cookie': f'{ann.cookie_name}={ann.cookie}'}
             token = must(ann.post('/api/auth/tokens', {'label': 'one reply', 'scope': 'all'}), 'token')['token']
-            fill = {'doc': 'none', 'q': '1', 'board': '1', 'rule': 'none', 'link': '1.x', 'page': '1'}
+            fill = {'doc': 'none', 'q': '1', 't': '1', 'board': '1', 'rule': 'none', 'link': '1.x', 'page': '1'}
             calls = [(m, p.format(**fill), json.loads(json.dumps(b).replace('"{board}"', '1').replace('{link}', '1.x')) if b is not None else None, cookie) for m, p, b in CALLS]
             calls += [('GET', '/api/workspace/agent-requests', None, cookie), ('GET', '/api/workspace/agent-requests/1', None, cookie),
                       ('POST', '/api/workspace/agent-requests', {'action': 'none'}, cookie),
@@ -870,6 +883,8 @@ class OneReplyTests(_Harness):
             for path in ('/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete'):   # A10: a skill imported or deleted, by a person and refused to a token
                 calls += [('POST', path, {'profile': 'none', 'version': 1}, cookie), ('POST', path, {'profile': 'none', 'version': 1}, {'Authorization': f'Bearer {token}'})]
             calls += [('POST', '/api/workspace/agent/skill/live', {'pins': FOREIGN_PINS}, {'Authorization': f'Bearer {token}'})]   # A10: a live skill checked with a token
+            for thread in (1, 999, 'x'):   # C7: a shared thread deleted, one that is not there, and a body that is not an id, as a person and with a token
+                calls += [('POST', '/api/workspace/ask/threads/delete', {'id': thread}, cookie), ('POST', '/api/workspace/ask/threads/delete', {'id': thread}, {'Authorization': f'Bearer {token}'})]
             for method, path, payload, headers in calls:
                 statuses = replies(base, method, path, payload, headers)
                 self.assertEqual(len(statuses), 1, (method, path, statuses))

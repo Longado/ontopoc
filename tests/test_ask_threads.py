@@ -31,9 +31,12 @@ class ThreadCase(StepsCase):
     def thread(self, client, thread, **more):
         return client.get(f'/api/workspace/ask/threads/{thread}', **more)
 
-    def rule(self, admin, name, city):
-        rule = {'type': 'customer', 'rules': [{'column': '城市', 'value': city, 'user_ids': [self.user_id(admin, name)]}]}
-        self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
+    def rules(self, admin, cities):
+        """A row rule on customer per viewer ({name: city}); the builders (and Carl, when there) read every row."""
+        users = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        rules = [{'column': '城市', 'value': city, 'user_ids': [users[name]]} for name, city in cities.items()]
+        rules.append({'column': '', 'value': '', 'user_ids': [users[n] for n in ('ann', 'bob', 'carl') if n in users]})
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)
 
     def truth(self, city=None):
         db = planted_sql(customer_city=city)
@@ -48,8 +51,7 @@ class ThreadTests(ThreadCase):
             admin, ann = team['admin'], team['ann']
             admin.post('/api/users', {'username': 'walt', 'display_name': 'Walt', 'role': 'viewer', 'password': 'first password 1'})
             walt = self.signed_in(base, 'walt')
-            self.rule(admin, 'vera', '宁波')
-            self.rule(admin, 'walt', '苏州')
+            self.rules(admin, {'vera': '宁波', 'walt': '苏州'})
             whole, ningbo, suzhou = self.truth(), self.truth('宁波'), self.truth('苏州')
             self.assertEqual((whole, ningbo, suzhou), ((36, 24), (11, 4), (5, 4)))
             status, body = self.start(ann)
@@ -137,7 +139,7 @@ class ThreadTests(ThreadCase):
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, ann, vera = team['admin'], team['ann'], team['vera']
-            self.rule(admin, 'vera', '宁波')
+            self.rules(admin, {'vera': '宁波'})
             thread = self.start(ann)[1]['thread']['id']
             status, body = self.follow(vera, thread)
             self.assertEqual((status, body['status'], body['thread']), (200, 'answered', {'id': thread, 'turn': 2}), body)
@@ -206,7 +208,7 @@ class ThreadTests(ThreadCase):
             status, body = self.follow(ann, thread)
             self.assertEqual((status, body['status']), (200, 'answered'), body)
             used = next(d for d in body['definitions'] if d['id'] == 'objtype:order')
-            self.assertEqual(used['version'], order['version'])
+            self.assertEqual((used['version'], used['state']), (bob.get('/api/workspace/types/order')[1]['version'], 'confirmed'))
             (first, _) = self.thread(ann, thread)[1]['turns']
             stale = next(c for c in first['changed'] if c['name'] == '订单')
             self.assertEqual(stale['state'], 'confirmed')   # confirmed again since: still not the version it rested on

@@ -226,7 +226,8 @@ class SkillTests(AgentCase):
             self.assertEqual(info['more_with_all'], len(mcp_server.TOOLS) - len(mcp_server.READ_TOOLS))   # what ONTOPOC_TOOLSET=all would add
             ask = next(t for t in info['tools'] if t['name'] == 'ask')
             self.assertEqual(ask['arguments'], [{'name': 'question', 'description': '要问的业务问题', 'required': True},
-                                            {'name': 'profile', 'description': '可选：通过哪个已确认的团队智能体问（英文名）；不写就直接问', 'required': False}])   # A3: through a profile
+                                            {'name': 'profile', 'description': '可选：通过哪个已确认的团队智能体问（英文名）；不写就直接问', 'required': False},   # A3: through a profile
+                                    {'name': 'thread', 'description': mcp_server.BY_NAME['ask']['inputSchema']['properties']['thread']['description'], 'required': False}])   # C7: in a team thread
             self.assertEqual(info['command'], {'python': 'python3', 'module': 'ontology_poc_generator.mcp_server'})   # a builder is not told where the code sits on this machine
             self.assertNotIn(str(Path(ontology_server.__file__).resolve().parents[1]), json.dumps(info))
             _, admin_info = team['admin'].get('/api/workspace/agent')
