@@ -42,6 +42,7 @@ VIEW_PREFIX = 'objview:'
 ACTION_PREFIX = 'objaction:'
 PIPELINE_PREFIX = 'pipeline:'
 DERIVED_PREFIX = 'derived:'
+PROFILE_PREFIX = 'agentprofile:'   # an agent profile (agent_profiles): a team's configured agent, confirmed like a definition
 ENGLISH_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,39}')
 MAX_NAME, MAX_DESCRIPTION = 40, 200
 OBJECT_PAGE = 50
@@ -1313,6 +1314,8 @@ def _types_read(row: dict) -> list[str]:
     content = _content(row) if row['content_json'] else {}
     if row['element_id'].startswith(DERIVED_PREFIX):
         return [type_id(t) for t in content['types']]
+    if row['element_id'].startswith(PROFILE_PREFIX):   # an agent profile (agent_profiles): the types its scope names
+        return [type_id(t) for t in content['scope']['types']]
     if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map
         return [type_id(content['vocabulary']), *([type_id(content['states']['type'])] if content.get('states') else [])]
     return ([type_id(content[e]) for e in ('from', 'to')] if row['element_id'].startswith(RELATION_PREFIX) else [type_id(content['type'])] if row['element_id'].startswith((ENUM_PREFIX, VIEW_PREFIX, ACTION_PREFIX))
@@ -1321,8 +1324,8 @@ def _types_read(row: dict) -> list[str]:
 
 def limited_on(conn, row: dict, person: dict | None) -> bool:
     """Whether a row rule limits this person to some of the rows of what the element is about: they do not see all the data, and what confirming a type, its
-    meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts."""
-    return not row['element_id'].startswith(ACTION_PREFIX) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
+    meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts, nor does an agent profile."""
+    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX)) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
 
 
 def hidden_reason() -> str:

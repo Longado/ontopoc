@@ -25,7 +25,7 @@ COVERED = ('/api/workspace/types/confirm', '/api/workspace/types/views/confirm',
            '/api/workspace/queue/confirm-group', '/api/workspace/checked', '/api/workspace/needed/confirm', '/api/workspace/documents/confirm',
            '/api/workspace/documents/remove', '/api/workspace/types/conflict-note/confirm', '/api/workspace/rule-items/confirm',
            '/api/workspace/questions-queue/rule', '/api/workspace/rule-items/draft',
-           '/api/workspace/case-sets/draft')
+           '/api/workspace/case-sets/draft', '/api/workspace/profiles/confirm')
 # A person-only act that vouches for nothing: removing a document deletes passages that cannot come back (the Leader's ruling, 2026-11-26, doc-answers round 2;
 # sending a document back takes trust away and stays open to a token, as other send-backs). It reaches no confirmation writer, so the test that ties the list to
 # the writers leaves it out.

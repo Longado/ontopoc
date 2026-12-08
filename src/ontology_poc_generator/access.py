@@ -48,7 +48,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/ontology/jobs/[^/]+', UNLIMITED),
     ('GET', r'/api/ontology/library(/.+)?', 'viewer'),   # reference ontologies, no company data
     ('POST', r'/api/ontology/ask', UNLIMITED),
-    ('POST', r'/api/workspace/ask', 'viewer'),
+    ('POST', r'/api/workspace/ask', 'viewer'),   # {profile?, test?}: through an agent profile, its scope cut to the asker's (agent_profiles.for_asking)
+    ('GET', r'/api/workspace/profiles(/[^/]+)?', 'viewer'),   # agent profiles: every one for a builder, a confirmed one for a viewer; what each covers cut to what the reader may see (agent_profiles)
+    ('POST', r'/api/workspace/profiles(/(update|confirm))?', 'builder'),   # put forward and edited by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
     ('POST', r'/api/workspace/documents/(upload|confirm|send-back|remove)', 'builder'),   # send back or remove one that turned out wrong (with a reason, logged)   # a document is put forward by one builder and confirmed by another (document_answers)
     ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible); each with its level (rule_levels)
@@ -152,6 +154,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/rule-items/confirm',      # a rule item, confirmed by a person
     '/api/workspace/questions-queue/rule',    # a ruling on a question to rule on: a person's judgement, with their name and reason (the Leader's ruling, D30)
     '/api/workspace/rule-items/draft',        # drafting rule items with the model: they are put forward in the name of the person who pressed the button (rule_drafter)
+    '/api/workspace/profiles/confirm',        # an agent profile, confirmed by a person (agent_profiles)
     '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
 )
 
@@ -160,7 +163,8 @@ PERSON_ONLY_POSTS = (
 WRITEBACK_POSTS = ('/api/workspace/writeback', '/api/workspace/writeback/preview', '/api/workspace/writeback/test', '/api/workspace/writeback/resend')
 
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
-# confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page).
+# confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page);
+# write or edit an agent profile (its instructions go into the question writer's prompt for everyone who asks through it).
 # Drafting a board from a sentence is the same kind of act: it spends model calls, and its draft is read and applied by the person who asked (board_drafter).
 # A token of scope all may still save a board it wrote itself (POST /api/workspace/dashboards), as before.
 # Setting up, testing, deleting and pulling a data source (a database or a REST API) are a person's at the page too: each opens an outbound connection with a sealed
@@ -174,7 +178,8 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/types/derived/ai/review', '/api/workspace/types/derived/ai/recompute',
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
-                   '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft') + SOURCE_POSTS
+                   '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft',
+                   '/api/workspace/profiles', '/api/workspace/profiles/update') + SOURCE_POSTS   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
 
 
 def token_allows(method: str, path: str) -> bool:

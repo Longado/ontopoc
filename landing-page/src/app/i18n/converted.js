@@ -10,6 +10,8 @@ export const CONVERTED = [
   "changeWalkModel.js",
   "NeededPage.jsx",
   "neededModel.js",
+  "ProfilesPage.jsx",
+  "profileModel.js",
   "CaseCheckPage.jsx",
   "caseCheckModel.js",
   "QuestionsPage.jsx",

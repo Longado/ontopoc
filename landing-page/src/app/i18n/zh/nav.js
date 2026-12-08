@@ -24,6 +24,7 @@ export default {
   "group.apps": "智能体",
   "group.apps.hint": "AI 工具只按已确认的定义回答，没确认的就拒答",
   "agents": "AI 工具接入",
+  "profiles": "团队智能体",
   "group.settings": "设置",
   "group.settings.hint": "谁能进来、能看什么",
   "settings": "工作区",

@@ -458,21 +458,26 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
             **({'count': _count(result)} if _count(result) is not None else {}), **({'answer': summary} if summary and not final else {}), 'ms': ms}
 
 
-def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None) -> dict:
+def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
-    and 'conversation'. QaRefused (502) when the model cannot be reached."""
+    and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
+    the version STEPS_PROMPT_VERSION+agent_profile.v1; nothing else here reads it. None: the prompt is exactly what it was."""
     parts = wq._inputs(conn, sc, question)
     catalog, definitions = wq._catalog_for_model(conn, sc, parts)
     turns = earlier(conn, user, conversation)
     request = {'asked': question, 'ontology': catalog, **({'definitions': definitions} if definitions else {}), **({'earlier': turns} if turns else {})}
     system = STEPS_SYSTEM_PROMPT + wq.ENGLISH_NOTE if english() else STEPS_SYSTEM_PROMPT
+    version = STEPS_PROMPT_VERSION
+    if profile is not None:   # the team's instructions, below every rule
+        from ontology_poc_generator.agent_profiles import PROMPT_VERSION
+        system, version = system + profile['block'], f'{STEPS_PROMPT_VERSION}+{PROMPT_VERSION}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}
     said = {'writes': 'steps', **({'conversation': conversation} if conversation else {})}
     calls, reply, plan, problem, model = 0, None, [], None, None
     try:
         while calls < 2:   # the plan, and one repair when it cannot be read: within the three calls a user action may make (docs/AGENTS.md)
             calls += 1
-            judgement = ask_model(gateway, 'question_writer', STEPS_PROMPT_VERSION, system,
+            judgement = ask_model(gateway, 'question_writer', version, system,
                                   request if calls == 1 else {**request, 'problem': problem, **({'previous_reply': reply} if reply is not None else {})})
             if judgement.failure == 'request':
                 raise wq.QaRefused(model_failure_text(judgement.message), 502)

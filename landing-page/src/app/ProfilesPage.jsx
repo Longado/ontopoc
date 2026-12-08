@@ -1,0 +1,244 @@
+import React, { useState } from "react";
+import { askQuestion, confirmProfile, getProfiles, proposeProfile, updateProfile } from "./api.js";
+import { useT } from "./i18n/index.js";
+import { byLine, charsLeft, editPayload, emptyForm, formOf, offered, profilePayload, pruned, SCOPE_KEYS, skillText, stateText, testPayload, toggled } from "./profileModel.js";
+import { AnswerCard } from "./QaPage.jsx";
+import { useLoad } from "./useLoad.js";
+import { EmptyState } from "./ui/EmptyState.jsx";
+import { PageHeader } from "./ui/PageHeader.jsx";
+import { StatusChip } from "./ui/StatusChip.jsx";
+import "./profiles.css";
+
+/** The team's agents (agent_profiles.py): the list, one agent with propose / edit / confirm, and its test chat while it waits for a second person. Builders;
+ * the service checks every field, the scope against what the person may see, and who may confirm or try one. */
+export function ProfilesPage() {
+  const t = useT();
+  const [state, reload] = useLoad(getProfiles, []);
+  const [chosen, setChosen] = useState(null);
+  const [editing, setEditing] = useState(null);   // "new" | the profile being edited | null
+  const listing = state.data;
+  const profiles = listing?.profiles ?? [];
+  const current = profiles.find((p) => p.id === chosen) ?? null;
+  const done = (id) => { setEditing(null); if (id) setChosen(id); reload(); };
+  return (
+    <main className="page profiles">
+      <PageHeader title={t("profiles.title")} sub={t("profiles.sub")} help={t("profiles.help")}
+        actions={listing && profiles.length < 200 && <button className="primary" type="button" onClick={() => setEditing("new")}>{t("profiles.new")}</button>} />
+      {state.status === "error" && <p className="error" role="alert">{state.error}</p>}
+      {state.status === "loading" && !listing && <p className="muted">{t("profiles.loading")}</p>}
+      {listing && editing && (
+        <ProfileForm key={editing === "new" ? "new" : `${editing.id}@${editing.version}`} profile={editing === "new" ? null : editing} listing={listing}
+          onDone={done} onCancel={() => setEditing(null)} />
+      )}
+      {listing && !editing && profiles.length === 0 && <EmptyState icon="bot" title={t("profiles.empty.title")} text={t("profiles.empty.text")} />}
+      {listing && !editing && profiles.length > 0 && (
+        <div className="ap-layout">
+          <ul className="ap-list" aria-label={t("profiles.list.aria")}>
+            {profiles.map((p) => (
+              <li key={p.id}>
+                <button type="button" aria-current={p.id === current?.id} onClick={() => setChosen(p.id)}>
+                  <strong>{p.name}</strong>
+                  <span className="small">{p.id} · {stateText(p)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {current ? <ProfileDetail key={`${current.id}@${current.version}`} profile={current} onEdit={() => setEditing(current)} onChange={reload} />
+            : <p className="muted">{t("profiles.sub")}</p>}
+        </div>
+      )}
+    </main>
+  );
+}
+
+/** One agent: what it says, what it uses, how it answers, who put it forward and who confirmed it; Confirm for someone else, and the test chat. */
+function ProfileDetail({ profile, onEdit, onChange }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const confirm = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await confirmProfile(profile);
+      onChange();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const style = profile.style ?? {};
+  const waiting = profile.state !== "confirmed";
+  return (
+    <section className="card ap-detail" aria-labelledby="ap-detail-title">
+      <div className="ap-actions">
+        <h2 id="ap-detail-title">{profile.name}</h2>
+        <StatusChip state={waiting ? "pending" : "confirmed"} label={stateText(profile)} />
+        <span className="muted small">{profile.id} · {t("profiles.version", { n: profile.version })}</span>
+      </div>
+      {byLine(profile) && <p className="muted small">{byLine(profile)}</p>}
+      <div>
+        <h3 className="caption">{t("profiles.detail.instructions")}</h3>
+        <pre className="ap-instructions">{profile.instructions}</pre>
+      </div>
+      <div>
+        <h3 className="caption">{t("profiles.detail.scope")}</h3>
+        {SCOPE_KEYS.filter((k) => profile.scope?.[k]?.length).map((k) => (
+          <p key={k}><span className="muted">{t(`profiles.form.${k}`)}: </span>{profile.scope[k].map((i) => i.name).join(", ")}</p>
+        ))}
+      </div>
+      <p>
+        <span className="muted">{t("profiles.detail.style")}: </span>
+        {t("profiles.detail.styleLine", { language: t(`profiles.form.language.${style.language || "asker"}`), brevity: t(`profiles.form.brevity.${style.brevity || "normal"}`), units: style.units || t("profiles.detail.noUnits") })}
+      </p>
+      <p><span className="muted">{t("profiles.detail.skills")}: </span>{(profile.skills ?? []).map(skillText).join(", ")}</p>
+      {waiting && profile.problems?.length > 0 && <p className="warn">{t("profiles.detail.problems", { items: profile.problems.join(", ") })}</p>}
+      {waiting && profile.held && <p className="muted small">{profile.held}</p>}
+      {waiting && !profile.held && (profile.who_can_confirm?.length ? <p className="muted small">{t("profiles.detail.whoCan", { names: profile.who_can_confirm.join(", ") })}</p>
+        : profile.who_can_confirm && <p className="muted small">{t("profiles.detail.nobody")}</p>)}
+      <div className="ap-actions">
+        <button type="button" className="secondary" onClick={onEdit} disabled={busy}>{t("profiles.detail.edit")}</button>
+        {waiting && profile.may_confirm && <button type="button" className="primary" onClick={confirm} disabled={busy}>{busy ? t("profiles.detail.confirming") : t("profiles.detail.confirm")}</button>}
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+      {waiting && <TestChat profile={profile} />}
+    </section>
+  );
+}
+
+/** Asking through an agent before it is confirmed: only its proposer, whoever changed it and those who may confirm it; every answer is marked a test. */
+function TestChat({ profile }) {
+  const t = useT();
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [records, setRecords] = useState([]);
+  const ask = async (e) => {
+    e.preventDefault();
+    const q = question.trim();
+    if (!q || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const record = await askQuestion(q, testPayload(q, profile));
+      setRecords((rs) => [...rs, { q, record }]);
+      setQuestion("");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="ap-test" aria-labelledby="ap-test-title">
+      <h2 id="ap-test-title">{t("profiles.test.title")} <span className="ap-test-label">{t("profiles.test.label")}</span></h2>
+      <p className="muted small">{t("profiles.test.sub")}</p>
+      {!profile.may_test ? <p className="muted">{t("profiles.test.notAllowed")}</p> : (
+        <>
+          {records.map(({ q, record }, i) => (
+            <div key={i}>
+              <p><strong>{q}</strong></p>
+              <AnswerCard record={record} mayBuild />
+            </div>
+          ))}
+          <form onSubmit={ask}>
+            <input type="text" value={question} maxLength={300} disabled={busy} placeholder={t("profiles.test.placeholder")} aria-label={t("profiles.test.placeholder")}
+              onChange={(e) => setQuestion(e.target.value)} />
+            <button className="primary" type="submit" disabled={busy || !question.trim()}>{busy ? t("profiles.test.asking") : t("profiles.test.ask")}</button>
+          </form>
+          {error && <p className="error" role="alert">{error}</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Proposing a new agent, or editing one (which puts it forward again). The scope offers only what this builder may see. */
+function ProfileForm({ profile, listing, onDone, onCancel }) {
+  const t = useT();
+  const [form, setForm] = useState(() => (profile ? formOf(profile) : emptyForm()));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const limits = listing.limits ?? {};
+  const can = offered(listing.choices, form.scope);
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+  const tick = (key, id) => setForm((f) => ({ ...f, scope: pruned(listing.choices, { ...f.scope, [key]: toggled(f.scope[key], id) }) }));
+  const left = charsLeft(form.instructions, limits.instructions ?? 4000);
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const saved = profile ? await updateProfile(editPayload(profile, form)) : await proposeProfile(profilePayload(form));
+      onDone(saved?.id ?? form.english_name.trim());
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="card ap-form" onSubmit={save} aria-labelledby="ap-form-title">
+      <h2 id="ap-form-title">{t(profile ? "profiles.form.title.edit" : "profiles.form.title.new")}</h2>
+      {profile ? <p className="muted small">{profile.id}</p> : (
+        <label className="field">
+          <span className="caption">{t("profiles.form.englishName")}</span>
+          <input type="text" value={form.english_name} maxLength={40} pattern="[A-Za-z][A-Za-z0-9_]*" required onChange={(e) => set({ english_name: e.target.value })} />
+          <span className="muted small">{t("profiles.form.englishNameHint")}</span>
+        </label>
+      )}
+      <label className="field">
+        <span className="caption">{t("profiles.form.name")}</span>
+        <input type="text" value={form.name} maxLength={limits.name ?? 60} required onChange={(e) => set({ name: e.target.value })} />
+      </label>
+      <label className="field">
+        <span className="caption">{t("profiles.form.instructions")}</span>
+        <textarea rows={6} value={form.instructions} onChange={(e) => set({ instructions: e.target.value })} />
+        <span className={left < 0 ? "warn small" : "muted small"}>{t("profiles.form.instructionsHint")} {t("profiles.form.left", { n: left })}</span>
+      </label>
+      <div>
+        <h3 className="caption">{t("profiles.form.scope")}</h3>
+        <p className="muted small">{t("profiles.form.scopeHint")}</p>
+        {SCOPE_KEYS.map((k) => (
+          <fieldset key={k}>
+            <legend>{t(`profiles.form.${k}`)}</legend>
+            {can[k].length === 0 ? <span className="muted small">{t("profiles.form.noneOffered")}</span> : can[k].map((i) => (
+              <label key={i.id} className="ap-check"><input type="checkbox" checked={form.scope[k].includes(i.id)} onChange={() => tick(k, i.id)} /> {i.name}</label>
+            ))}
+          </fieldset>
+        ))}
+      </div>
+      <div className="ap-row">
+        <label className="field">
+          <span className="caption">{t("profiles.form.language")}</span>
+          <select value={form.style.language} onChange={(e) => set({ style: { ...form.style, language: e.target.value } })}>
+            {(limits.languages ?? ["", "zh", "en"]).map((l) => <option key={l} value={l}>{t(`profiles.form.language.${l || "asker"}`)}</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span className="caption">{t("profiles.form.brevity")}</span>
+          <select value={form.style.brevity} onChange={(e) => set({ style: { ...form.style, brevity: e.target.value } })}>
+            {(limits.brevity ?? ["normal", "short"]).map((b) => <option key={b} value={b}>{t(`profiles.form.brevity.${b}`)}</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span className="caption">{t("profiles.form.units")}</span>
+          <input type="text" value={form.style.units} maxLength={limits.units ?? 60} placeholder={t("profiles.form.unitsPlaceholder")} onChange={(e) => set({ style: { ...form.style, units: e.target.value } })} />
+        </label>
+      </div>
+      <fieldset>
+        <legend>{t("profiles.form.skills")}</legend>
+        {(limits.skills ?? ["ask_steps", "documents"]).map((s) => (
+          <label key={s} className="ap-check"><input type="checkbox" checked={form.skills.includes(s)} onChange={() => set({ skills: toggled(form.skills, s) })} /> {skillText(s)}</label>
+        ))}
+      </fieldset>
+      {profile && <p className="muted small">{t("profiles.form.editNote")}</p>}
+      <div className="ap-actions">
+        <button className="primary" type="submit" disabled={busy || left < 0 || !form.skills.length}>{busy ? t("profiles.form.saving") : t(profile ? "profiles.form.save" : "profiles.form.propose")}</button>
+        <button className="secondary" type="button" onClick={onCancel} disabled={busy}>{t("profiles.form.cancel")}</button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  );
+}

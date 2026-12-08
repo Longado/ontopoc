@@ -1195,8 +1195,9 @@ def _beside(conn, sc: dict, parts: dict, answer, item: dict, asked: str, applied
     return {'views': lines, 'more': others[BESIDE_LIMIT:]} if lines else None
 
 
-def _answered(conn, gateway, user: dict | None, question: str, sc: dict, actions: list | None = None) -> dict:
-    """`actions`: the confirmed actions this person may submit, as the model is told them (action_drafts.told); none, and the question is asked as it was."""
+def _answered(conn, gateway, user: dict | None, question: str, sc: dict, actions: list | None = None, profile: dict | None = None) -> dict:
+    """`actions`: the confirmed actions this person may submit, as the model is told them (action_drafts.told); none, and the question is asked as it was.
+    `profile` (agent_profiles.for_asking): its block goes after everything the prompt has, under a version of its own; none, and the prompt is as it was."""
     docs = document_answers.found(conn, user, question)   # None when there is nothing of documents for this person: then everything below is as it was
     parts = _inputs(conn, sc, question)
     ontology = parts['ontology']
@@ -1212,8 +1213,12 @@ def _answered(conn, gateway, user: dict | None, question: str, sc: dict, actions
         return unmatched_answer({**ontology, 'relations': [{'key': k, 'from': r['content']['from'], 'to': r['content']['to']} for k, r in sc['relations'].items()]}, relations, spec)   # also a relation a query cannot walk (its one side is keyed on more than the joined column): the relation check counts it all the same
     answer.unmatched = unmatched
     more = (ROWS_PROMPT_VERSION, ROWS_PROMPT) if ROW_ANSWERS else None
+    asking = document_answers.asking(docs, action_drafts.prompt(more) if actions else more)
+    if profile is not None:
+        from ontology_poc_generator.agent_profiles import with_block
+        asking = {**asking, 'more': with_block(asking.get('more'), profile)}
     asked = ask_questions(ontology, parts['bundle'], gateway, question, answerer=action_drafts.answering(conn, user, sc, question, answer) if actions else answer,
-                          definitions=definitions, catalog=catalog, **document_answers.asking(docs, action_drafts.prompt(more) if actions else more))
+                          definitions=definitions, catalog=catalog, **asking)
     if asked.get('request_failed'):   # the model could not be reached: nothing was answered
         raise QaRefused(asked['error'], 502)
     if asked['error'] or not asked['items']:   # it replied, but with no query for this question: kept as unanswered, said in the reader's words
@@ -1597,20 +1602,29 @@ def _hidden_read(sc: dict, result: dict) -> dict:
     return {t['id']: sorted(sc['types'][t['id']]['hidden']) for t in result.get('types', []) if t['id'] in sc['types']}
 
 
-def ask(conn, gateway, user: dict | None, question, writes='json', keep: bool = True, conversation=None) -> dict:
+def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None) -> dict:
     """Answer one question from what this person may see and what is confirmed, keep it with the definitions and dataset versions it used, and return it.
     QaRefused (503 without a model, 502 when it failed) when no answer could be worked out at all; a refusal to answer is an answer, saved like the rest.
     `writes`: what the model writes, the JSON query ('json', the default) or OntoPoc Query text ('query'). `keep=False`: the same answer, not kept as one of
     this person's questions (a run of the team's list of questions we need asks through here; its asks are the run's, not the person's, and have no id).
     'steps': the model writes a plan of up to 3 queries, run in order by code (ask_steps); `conversation` (the page's thread) carries this person's last turns in
-    it into the call."""
+    it into the call. `profile` (an agent profile's English name, agent_profiles): asked through it, its instructions in the prompt below every rule and the
+    scope cut to it; `test`: in the test chat of one not confirmed yet. Not given, `writes` is 'json', or what the profile's skills say."""
+    chosen = None
+    if profile is not None:
+        from ontology_poc_generator import agent_profiles   # it reads this module
+        chosen = agent_profiles.for_asking(conn, user, profile, test)
+        writes = agent_profiles.writes_for(chosen, writes)
+    writes = 'json' if writes is None else writes
     if writes not in WRITES:
         raise QaRefused(WRITES_REFUSED())
     from ontology_poc_generator import ask_steps   # it reads this module
     conversation = ask_steps.clean_conversation(conversation) if writes == 'steps' else None
     question = _clean_question(question)
     sc = scope(conn, user)
-    actions = action_drafts.told(conn, user, sc) if writes == 'json' else []   # the confirmed actions this person may submit: none, and asking is as it was
+    if chosen is not None:   # the asker's own scope, cut to the profile's: never more than they may see
+        sc = agent_profiles.narrow(sc, chosen['content'])
+    actions = action_drafts.told(conn, user, sc) if writes == 'json' and chosen is None else []   # the confirmed actions this person may submit: none (or a profile, which has no such skill), and asking is as it was
     blockers = _blockers(conn, user, question) or (action_drafts.blockers(conn, user, question) if actions else [])
     if blockers:
         result = {**_refused_unsettled(blockers), 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('核对定义', 'Check definitions'), 'text': tr('问题里提到的定义还没有确认，没有去问模型', 'A definition the question mentions is not confirmed, so the model was not asked'), 'failed': True}]}
@@ -1631,15 +1645,17 @@ def ask(conn, gateway, user: dict | None, question, writes='json', keep: bool = 
         if writes == 'query':
             result = _answered_in_text(conn, gateway, user, question, sc)
         elif writes == 'steps':
-            result = ask_steps.answer(conn, gateway, user, question, sc, conversation)
+            result = ask_steps.answer(conn, gateway, user, question, sc, conversation, profile=chosen)
         else:
-            result = _answered(conn, gateway, user, question, sc, actions)
+            result = _answered(conn, gateway, user, question, sc, actions, profile=chosen)
             ran = result.pop('ran', None)   # with ROW_ANSWERS: the query that was run (a list or lookup let be beside a number is not in it), not what the model wrote
             text = _query_text_of(sc, ran if ran is not None else result.get('query'), today='today' in result) if result['status'] in ('answered', 'no_data') else None
             if text:   # the question as a query a person can read, check and edit (docs/QUERY.md)
                 result['query_text'] = text
     if user is not None and user['role'] == 'viewer':
         result = _strip_rows(result)
+    if chosen is not None:   # which profile, which version, and whether it was a test of one not confirmed: kept with the answer, shown in its trace
+        result = {**result, 'profile': chosen['said']}
     now = _now()
     if not keep:
         return {'id': None, 'question': question, 'asked_at': now, **result}
