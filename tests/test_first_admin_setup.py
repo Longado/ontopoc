@@ -235,6 +235,19 @@ class FirstAdminSetupTests(unittest.TestCase):
             self.assertRegex(body['error'], r'Too many tries\. Try again in \d+ seconds')
             self.assertEqual(self.users(), [])
 
+    def test_the_rate_limit_says_a_restart_does_not_clear_it_and_the_terminal_still_works(self):
+        with started(self.out) as (_, base):
+            for lang, words in (('en', ('Too many tries', 'restart does not clear', 'create-admin')), ('zh-CN', ('试得太多了', '重启服务也不会解除', 'create-admin'))):
+                page = Browser(base, lang=lang)
+                for _ in range(5):
+                    page.setup('AAAA-BBBB-CCCC-DDDD')
+                status, body = page.setup('AAAA-BBBB-CCCC-DDDD')
+                self.assertEqual(status, 429, body)
+                for word in words:
+                    self.assertIn(word, body['error'], (lang, body))
+        with started(self.out) as (_, base):   # the count is kept in the workspace: a restart gives a new code, not new tries
+            self.assertEqual(Browser(base).setup(self.code())[0], 429)
+
     def test_a_restart_issues_a_new_code_and_the_old_one_stops_working(self):
         with started(self.out):
             first = self.code()
