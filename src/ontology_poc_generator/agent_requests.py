@@ -1,7 +1,9 @@
 """Agents' action requests (A16): an outside agent, holding a person's token, asks for an action to be run. The request is a pending record of the action
 (object_actions), made by the same checks as a person's submission and waiting in the same approval queue: it runs nothing, writes no row and queues no
 write-back until a person signed in on the page approves it (object_actions.decide, a person-only route). Neither the token nor the person who owns it may
-approve or reject it, whether or not two-person confirmation is on; the owner, or the token, may still withdraw it.
+approve or reject it, whether or not two-person confirmation is on; the owner, or the token, may still withdraw it. A token's undo of an approved request
+(POST /api/workspace/actions/undo) is the same: an agent's request (op undo), through every check a person's undo makes (object_actions.check_undo), under
+the same limits and kept in the same log. Those two are the only routes by which a token makes a pending record.
 
 What limits a request, each refusal with a reason code (CODES):
   - a token: a person at the page submits on the action's own page (token_required); a token of scope read requests nothing (token_scope); a viewer's token
@@ -31,13 +33,15 @@ MAX_ITEMS = 25   # entries of a key or of the values kept from one call
 MAX_TEXT = 500
 LISTED = 200   # the newest lines a reader is given
 CODES = ('token_required', 'token_scope', 'role', 'profile', 'profile_scope', 'no_action', 'hidden_column', 'rate_limit', 'ambiguous_key', 'confirmed',
-         'type_confirmed', 'submitter', 'dataset', 'key', 'reason', 'key_taken', 'value', 'row_rule', 'object', 'condition', 'rule_clash', 'nothing_to_change')
+         'type_confirmed', 'submitter', 'dataset', 'key', 'reason', 'key_taken', 'value', 'row_rule', 'object', 'condition', 'rule_clash', 'nothing_to_change',
+         # an undo's (object_actions.check_undo)
+         'no_record', 'not_approved', 'undone', 'exists_again', 'object_gone', 'definition_changed', 'changed_since')
 
 # Made the first time a call is kept, not with the workspace: a workspace no agent asks keeps the tables it had. Each statement is run on its own, inside the
 # caller's write (a trigger's body holds semicolons of its own).
 STATEMENTS = (
     '''CREATE TABLE IF NOT EXISTS agent_request (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, token_id INTEGER, token_label TEXT, user_id INTEGER, who TEXT,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, op TEXT NOT NULL CHECK (op IN ('submit', 'undo')), token_id INTEGER, token_label TEXT, user_id INTEGER, who TEXT,
         profile TEXT, profile_name TEXT, profile_version INTEGER, action TEXT, action_id TEXT, type_id TEXT, inputs_json TEXT NOT NULL,
         outcome TEXT NOT NULL CHECK (outcome IN ('waiting', 'refused')), code TEXT, reason TEXT, status INTEGER, record_id INTEGER)''',
     'CREATE INDEX IF NOT EXISTS agent_request_token ON agent_request(token_id, id)',
@@ -108,9 +112,9 @@ def _keep(conn, fields: dict, outcome: str, code: str | None = None, reason: str
     """One line of the log, inside the caller's write."""
     from ontology_poc_generator.workspace_store import now_text
     _tables(conn)
-    return conn.execute('INSERT INTO agent_request(at, token_id, token_label, user_id, who, profile, profile_name, profile_version, action, action_id, type_id, inputs_json,'
-                        ' outcome, code, reason, status, record_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (now_text(), fields.get('token_id'), fields.get('token_label'), fields.get('user_id'), fields.get('who'), fields.get('profile'), fields.get('profile_name'),
+    return conn.execute('INSERT INTO agent_request(at, op, token_id, token_label, user_id, who, profile, profile_name, profile_version, action, action_id, type_id, inputs_json,'
+                        ' outcome, code, reason, status, record_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (now_text(), fields['op'], fields.get('token_id'), fields.get('token_label'), fields.get('user_id'), fields.get('who'), fields.get('profile'), fields.get('profile_name'),
                          fields.get('profile_version'), fields.get('action'), fields.get('action_id'), fields.get('type_id'), json.dumps(fields['inputs'], ensure_ascii=False),
                          outcome, code, reason, status, record)).lastrowid
 
@@ -129,58 +133,46 @@ def _refuse(conn, fields: dict, code: str, status: int, message: str, also=None)
     raise RequestRefused(message, status, code, request)
 
 
-def submit(conn, payload, who: str | None, user: dict | None) -> dict:
-    """POST /api/workspace/agent-requests {action, key, params, reason?, profile?} (and POST /api/workspace/actions/submit with a token): a pending record of the
-    action for a person to approve, {request, record, state: 'waiting'}; else RequestRefused with its reason code. Either way the call is kept."""
-    from ontology_poc_generator import object_actions
+def _fields(op: str, payload: dict, who: str | None, user: dict | None, action=None, inputs=None) -> dict:
+    return {'op': op, 'token_id': (user or {}).get('token_id'), 'token_label': (user or {}).get('token_label'), 'user_id': (user or {}).get('id'), 'who': who,
+            'action': action[:MAX_TEXT] if isinstance(action, str) else None, 'inputs': inputs if inputs is not None else _inputs(payload)}
+
+
+def _caller(conn, fields: dict, payload: dict, user: dict | None, what: str):
+    """The checks of who asks, the same for a submit and an undo: a token, of scope all, not a viewer's, and the profile it names. The profile, or None."""
     from ontology_poc_generator.agent_profiles import ProfileRefused, for_asking
-    from ontology_poc_generator.object_types import TypeRefused, _content, element_row, type_id
-    from ontology_poc_generator.type_access import hidden_columns
-    from ontology_poc_generator.workspace_store import log_line
-    payload = payload if isinstance(payload, dict) else {}
-    name = payload.get('action')
-    fields = {'token_id': (user or {}).get('token_id'), 'token_label': (user or {}).get('token_label'), 'user_id': (user or {}).get('id'), 'who': who,
-              'action': name[:MAX_TEXT] if isinstance(name, str) else None, 'inputs': _inputs(payload)}
-    refuse = lambda code, status, message, also=None: _refuse(conn, fields, code, status, message, also)
+    refuse = lambda code, status, message: _refuse(conn, fields, code, status, message)
     if user is None or user.get('token_id') is None:
-        refuse('token_required', 403, tr('这是给智能体用令牌提交的；本人请在行为自己的页面上提交', 'This is for an agent holding a token; a person submits on the action\'s own page'))
+        refuse('token_required', 403, tr(f'这是给智能体用令牌{what[0]}的；本人请在行为自己的页面上操作', f'This is for an agent holding a token; a person {what[1]} on the action\'s own page'))
     if user.get('token_scope') == 'read':
-        refuse('token_scope', 403, tr('这个令牌只能读和提问，不能提交行为请求。需要的话请让管理员另发一个“全部”范围的令牌。', 'This token can only read and ask, so it cannot request an action. Ask an admin for a token of scope all if it should.'))
+        refuse('token_scope', 403, tr(f'这个令牌只能读和提问，不能{what[0]}。需要的话请让管理员另发一个“全部”范围的令牌。', f'This token can only read and ask, so it cannot {what[2]}. Ask an admin for a token of scope all if it should.'))
     if user.get('role') == 'viewer':
-        refuse('role', 403, tr('查看者的令牌不能提交行为请求：行为是建设者的', 'A viewer\'s token cannot request an action: actions are for builders'))
-    profile = None
-    if payload.get('profile') is not None:
-        try:
-            profile = for_asking(conn, user, payload['profile'])
-        except ProfileRefused as exc:
-            refuse('profile', exc.status, str(exc))
-        fields.update(profile=profile['said']['id'], profile_name=profile['said']['name'], profile_version=profile['said']['version'])
-    object_actions.expire_old(conn)   # a request nobody decided in time is not waiting any more
-    row = element_row(conn, object_actions.action_id(name)) if isinstance(name, str) and name.strip() else None
-    if row is None or not row['element_id'].startswith('objaction:') or not object_actions.action_visible(conn, row, user):
-        refuse('no_action', 404, tr('没有这个行为', 'There is no such action'))
-    content = _content(row)
-    fields.update(action=content['name'], action_id=row['element_id'], type_id=type_id(content['type']))
-    if profile is not None:
-        reached = {content['type'], *(s['type'] for s in (content.get('choices') or {}).values())}
-        if not reached <= set(profile['content']['scope']['types']):
-            refuse('profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个行为的对象类型，不能经它请求', f'The object type of this action is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
-    hidden = hidden_columns(conn, fields['type_id'], user)
-    named = {c for part in ('key', 'params') if isinstance(payload.get(part), dict) for c in payload[part]}
-    if named & hidden:
-        refuse('hidden_column', 403, tr('请求里写了你看不到的列：不能引用你没有权限读的列', 'The request names a column you may not read: a column kept from you cannot be referenced'))
-    attempt = {'op': 'submit', 'key': payload.get('key'), 'params': payload.get('params')}
+        refuse('role', 403, tr(f'查看者的令牌不能{what[0]}：行为是建设者的', f'A viewer\'s token cannot {what[2]}: actions are for builders'))
+    if payload.get('profile') is None:
+        return None
     try:
-        planned = object_actions.check_submit(conn, row, payload, who, user)
-    except object_actions.SubmitRefused as no:
-        message = str(no)
-        refuse(no.check or 'refused', no.status, message,
-               lambda: log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'action_refused',
-                                after={'record': None, 'text': tr(f'{who} 的提交被拒：{message}', f'{who}: submit refused: {message}'), 'reason': message, 'attempt': attempt}))
-    except TypeRefused as exc:   # more than one row holds the key
-        refuse('ambiguous_key', exc.status, str(exc))
+        profile = for_asking(conn, user, payload['profile'])
+    except ProfileRefused as exc:
+        refuse('profile', exc.status, str(exc))
+    fields.update(profile=profile['said']['id'], profile_name=profile['said']['name'], profile_version=profile['said']['version'])
+    return profile
+
+
+def _in_scope(conn, fields: dict, profile: dict | None, content: dict) -> None:
+    """The action's type, and the types its values are offered from, in the profile's scope."""
+    if profile is None:
+        return
+    reached = {content['type'], *(s['type'] for s in (content.get('choices') or {}).values())}
+    if not reached <= set(profile['content']['scope']['types']):
+        _refuse(conn, fields, 'profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个行为的对象类型，不能经它请求', f'The object type of this action is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
+
+
+def _wait(conn, fields: dict, planned: dict, who: str | None, user: dict | None) -> tuple[int, int]:
+    """The pending record and its line, (request, record), when this token has fewer than waiting_limit() requests waiting; else the refusal (rate_limit),
+    kept. The count and the write are one BEGIN IMMEDIATE: requests sent at once, by either route, cannot both pass the limit."""
+    from ontology_poc_generator import object_actions
     limit = waiting_limit(conn)
-    conn.execute('BEGIN IMMEDIATE')   # the count and the write are one: two requests sent at once cannot both pass the limit
+    conn.execute('BEGIN IMMEDIATE')
     try:
         _tables(conn)
         waiting = conn.execute("SELECT COUNT(*) FROM agent_request a JOIN action_record r ON r.id = a.record_id WHERE a.token_id = ? AND a.outcome = 'waiting' AND r.state = 'pending'",
@@ -198,7 +190,87 @@ def submit(conn, payload, who: str | None, user: dict | None) -> dict:
     except BaseException:
         conn.execute('ROLLBACK')
         raise
+    return request, record
+
+
+def _refused_too(conn, who, action_id: str, message: str, attempt: dict):
+    """The action's own log line for a refused call, written with the kept line."""
+    from ontology_poc_generator.workspace_store import log_line
+    verb = tr('撤销', 'undo') if attempt['op'] == 'undo' else tr('提交', 'submit')
+    return lambda: log_line(conn, who or tr('未署名', 'unsigned'), action_id, 'action_refused',
+                            after={'record': attempt.get('record'), 'text': tr(f'{who} 的{verb}被拒：{message}', f'{who}: {verb} refused: {message}'), 'reason': message, 'attempt': attempt})
+
+
+def submit(conn, payload, who: str | None, user: dict | None) -> dict:
+    """POST /api/workspace/agent-requests {action, key, params, reason?, profile?} (and POST /api/workspace/actions/submit with a token): a pending record of the
+    action for a person to approve, {request, record, state: 'waiting'}; else RequestRefused with its reason code. Either way the call is kept."""
+    from ontology_poc_generator import object_actions
+    from ontology_poc_generator.object_types import TypeRefused, _content, element_row, type_id
+    from ontology_poc_generator.type_access import hidden_columns
+    payload = payload if isinstance(payload, dict) else {}
+    name = payload.get('action')
+    fields = _fields('submit', payload, who, user, action=name)
+    refuse = lambda code, status, message, also=None: _refuse(conn, fields, code, status, message, also)
+    profile = _caller(conn, fields, payload, user, ('提交行为请求', 'submits', 'request an action'))
+    object_actions.expire_old(conn)   # a request nobody decided in time is not waiting any more
+    row = element_row(conn, object_actions.action_id(name)) if isinstance(name, str) and name.strip() else None
+    if row is None or not row['element_id'].startswith('objaction:') or not object_actions.action_visible(conn, row, user):
+        refuse('no_action', 404, tr('没有这个行为', 'There is no such action'))
+    content = _content(row)
+    fields.update(action=content['name'], action_id=row['element_id'], type_id=type_id(content['type']))
+    _in_scope(conn, fields, profile, content)
+    hidden = hidden_columns(conn, fields['type_id'], user)
+    named = {c for part in ('key', 'params') if isinstance(payload.get(part), dict) for c in payload[part]}
+    if named & hidden:
+        refuse('hidden_column', 403, tr('请求里写了你看不到的列：不能引用你没有权限读的列', 'The request names a column you may not read: a column kept from you cannot be referenced'))
+    try:
+        planned = object_actions.check_submit(conn, row, payload, who, user)
+    except object_actions.SubmitRefused as no:
+        refuse(no.check or 'refused', no.status, str(no), _refused_too(conn, who, row['element_id'], str(no), {'op': 'submit', 'key': payload.get('key'), 'params': payload.get('params')}))
+    except TypeRefused as exc:   # more than one row holds the key
+        refuse('ambiguous_key', exc.status, str(exc))
+    request, record = _wait(conn, fields, planned, who, user)
     return {'request': request, 'record': record, 'state': 'waiting'}
+
+
+def undo(conn, payload, who: str | None, user: dict | None) -> dict:
+    """POST /api/workspace/actions/undo {id, reason?, profile?} with a token: the undo of an approved request asked by an agent, the same as its submit (kept,
+    limited, through the same checks of who asks and of the profile's scope, never its owner's to approve), then every check a person's undo makes
+    (object_actions.check_undo). {request, record, state: 'pending', undo_of}; else RequestRefused with its reason code."""
+    from ontology_poc_generator import object_actions
+    from ontology_poc_generator.object_types import TypeRefused, _content, element_row
+    from ontology_poc_generator.type_access import hidden_columns
+    payload = payload if isinstance(payload, dict) else {}
+    given = payload.get('id')
+    reason = payload.get('reason')
+    inputs = {'key': None, 'params': None, 'reason': _scalar(reason) if reason is not None else None, 'undo_of': _scalar(given)}
+    fields = _fields('undo', payload, who, user, inputs=inputs)
+    refuse = lambda code, status, message, also=None: _refuse(conn, fields, code, status, message, also)
+    profile = _caller(conn, fields, payload, user, ('提交撤销', 'undoes', 'request an undo'))
+    object_actions.expire_old(conn)
+    try:
+        rec = object_actions._record(conn, given, user)   # the action one the requester may see
+    except TypeRefused as exc:
+        refuse('no_record', exc.status, str(exc))
+    row = element_row(conn, rec['action_id'])
+    content = _content(row)
+    fields.update(action=content['name'], action_id=row['element_id'], type_id=rec['type_id'])
+    _in_scope(conn, fields, profile, content)
+    written = set(json.loads(rec['key_json'])) | set(json.loads(rec['before_json'])) | set(json.loads(rec['after_json']))
+    if written & hidden_columns(conn, rec['type_id'], user):   # before the undo's own checks, whose words may quote a value
+        refuse('hidden_column', 403, tr('这次撤销会写你看不到的列：不能经令牌撤销', 'This undo would write a column kept from you, so a token cannot ask for it'))
+    try:
+        planned = object_actions.check_undo(conn, rec, payload, who, user)
+    except object_actions.SubmitRefused as no:
+        if no.check == 'object':   # an object the requester may not read: said as no such request, its key not kept
+            refuse('no_record', 404, tr('没有这条提交', 'There is no such submission'))
+        inputs['key'] = _pairs(json.loads(rec['key_json']))
+        refuse(no.check or 'refused', no.status, str(no), _refused_too(conn, who, rec['action_id'], str(no), {'op': 'undo', 'record': rec['id']}))
+    except TypeRefused as exc:
+        refuse('ambiguous_key', exc.status, str(exc))
+    inputs['key'] = _pairs(planned['record']['key'])
+    request, record = _wait(conn, fields, planned, who, user)
+    return {'request': request, 'record': record, 'state': 'pending', 'undo_of': rec['id']}
 
 
 # --- what the queue and the approval read ------------------------------------------------------------------------------------------------------------------
@@ -271,11 +343,13 @@ def _view(conn, line: dict, user: dict | None) -> dict:
     elif columns:   # a column kept from the reader: its values left out, and the free text that might quote one
         shown = {part: {c: v for c, v in inputs[part].items() if c not in columns} if isinstance(inputs.get(part), dict) else inputs.get(part) for part in ('key', 'params')}
         shown['reason'] = None
+        if 'undo_of' in inputs:
+            shown['undo_of'] = inputs['undo_of']
     else:
         shown = inputs
     quiet = (every and line['type_id'] is not None) or bool(columns)   # a refusal before any action was known says no value: it is shown
     state = 'refused' if line['outcome'] == 'refused' else ('waiting' if rec is None or rec[0] == 'pending' else rec[0])
-    return {'id': line['id'], 'at': line['at'], 'who': line['who'], 'token': None if line['token_id'] is None else {'id': line['token_id'], 'label': line['token_label']},
+    return {'id': line['id'], 'at': line['at'], 'op': line['op'], 'who': line['who'], 'token': None if line['token_id'] is None else {'id': line['token_id'], 'label': line['token_label']},
             'profile': None if line['profile'] is None else {'id': line['profile'], 'name': line['profile_name'], 'version': line['profile_version']},
             'action': line['action'], 'action_gone': line['action_id'] is not None and element_row(conn, line['action_id']) is None,
             'inputs': shown, 'values_hidden': every or bool(named & columns), 'outcome': line['outcome'], 'code': line['code'],

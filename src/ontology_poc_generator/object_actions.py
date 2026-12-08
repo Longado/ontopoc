@@ -1018,8 +1018,21 @@ def undo(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     when the object changed since (an edit's or a create's values are no longer what was written; a deleted key is in use again): then a person submits what they
     want from what is there now."""
     rec = _record(conn, payload.get('id'), user)
-    attempt = {'op': 'undo', 'record': rec['id']}
-    refuse = lambda message, status=409: _refuse(conn, who, rec['action_id'], message, attempt, status, record=rec['id'])
+    try:
+        planned = check_undo(conn, rec, payload, who, user)
+    except SubmitRefused as no:
+        _refuse(conn, who, rec['action_id'], str(no), {'op': 'undo', 'record': rec['id']}, no.status, record=rec['id'])
+    record_id = _insert(conn, planned['record'], who, user, planned['log'])
+    return {'record': record_id, 'state': 'pending', 'undo_of': rec['id']}
+
+
+def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | None) -> dict:
+    """Every check an undo of the approved request `rec` makes, in its order and its words, writing nothing: SubmitRefused (with the check's name) for the first
+    that fails, else {'record', 'log'}: the pending request an undo inserts and what its log line says. A person's undo (undo) and an agent's (agent_requests)
+    both make it."""
+
+    def refuse(message, status=409, check=''):
+        raise SubmitRefused(message, status, check)
     type_row = element_row(conn, rec['type_id'])
     t = _content(type_row)
     op = _op(rec)
@@ -1028,39 +1041,39 @@ def undo(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     was, wrote = json.loads(rec['before_json']), json.loads(rec['after_json'])
     found = _find(conn, t, dataset, key) if dataset else None
     if not _may_read(conn, type_row, _subject(op, found, key, was, wrote), user):   # first: nothing about the request is said to someone who may not read its object
-        refuse(tr('没有这个对象，或者你看不到它', 'There is no such object, or you cannot see it'), 404)
+        refuse(tr('没有这个对象，或者你看不到它', 'There is no such object, or you cannot see it'), 404, 'object')
     if rec['state'] != 'approved':
-        refuse(tr('只有已批准的提交可以撤销：还在等批准的，提交的人可以撤回，别人可以驳回', 'Only an approved submission can be undone. One still waiting for approval can be withdrawn by whoever submitted it, or rejected by someone else'))
+        refuse(tr('只有已批准的提交可以撤销：还在等批准的，提交的人可以撤回，别人可以驳回', 'Only an approved submission can be undone. One still waiting for approval can be withdrawn by whoever submitted it, or rejected by someone else'), check='not_approved')
     if _undone_by(conn, rec['id']) is not None:
-        refuse(tr(f'#{rec["id"]} 已经撤销过，或者有一条撤销在等批准', f'#{rec["id"]} has already been undone, or an undo is waiting for approval'))
+        refuse(tr(f'#{rec["id"]} 已经撤销过，或者有一条撤销在等批准', f'#{rec["id"]} has already been undone, or an undo is waiting for approval'), check='undone')
     action = element_row(conn, rec['action_id'])
     content = _content(action)
     if action['state'] != 'confirmed':
-        refuse(tr(f'这个行为现在{STATE_WORDS.get(action["state"], action["state"])}，要回到已确认才能提交撤销', f'This action {STATE_WORDS.get(action["state"], action["state"])}, so it must be confirmed again before an undo can be submitted'))
+        refuse(tr(f'这个行为现在{STATE_WORDS.get(action["state"], action["state"])}，要回到已确认才能提交撤销', f'This action {STATE_WORDS.get(action["state"], action["state"])}, so it must be confirmed again before an undo can be submitted'), check='confirmed')
     submitters = content.get('submitters') or []
     if submitters and (user is None or user['id'] not in submitters):   # an undo is a submit like any other
         people = {u['id']: u['display_name'] for u in list_users(conn)}
-        refuse(tr(f'只有{tr("、", ", ").join(people.get(i, f"#{i}") for i in submitters)}可以提交这个行为，撤销也一样', f'Only {", ".join(people.get(i, f"#{i}") for i in submitters)} can submit this action, and the same goes for an undo'), 403)
+        refuse(tr(f'只有{tr("、", ", ").join(people.get(i, f"#{i}") for i in submitters)}可以提交这个行为，撤销也一样', f'Only {", ".join(people.get(i, f"#{i}") for i in submitters)} can submit this action, and the same goes for an undo'), 403, 'submitter')
     shown = _object_text(t, key)
     english = t['english_name']
     reason = _reason(payload)
     if len(reason) > MAX_REASON or '\n' in reason:
-        refuse(tr(f'理由最多 {MAX_REASON} 个字，不能换行', f'The reason must be at most {MAX_REASON} characters, on one line'), 400)
+        refuse(tr(f'理由最多 {MAX_REASON} 个字，不能换行', f'The reason must be at most {MAX_REASON} characters, on one line'), 400, 'reason')
     if op == 'delete':
         if dataset is None:
-            refuse(tr(f'数据集“{rec["dataset"]}”已经不在了', f'The dataset "{rec["dataset"]}" is gone'))
+            refuse(tr(f'数据集“{rec["dataset"]}”已经不在了', f'The dataset "{rec["dataset"]}" is gone'), check='dataset')
         if found is not None:
-            refuse(tr(f'{shown} 删除后又有了：不能直接撤销，请按现在的数据另外处理', f'{shown} exists again since it was deleted: it cannot be undone directly; deal with it on the current data'))
+            refuse(tr(f'{shown} 删除后又有了：不能直接撤销，请按现在的数据另外处理', f'{shown} exists again since it was deleted: it cannot be undone directly; deal with it on the current data'), check='exists_again')
         new_op, before, after = 'create', {}, was
         text = tr(f'{who} 提交撤销 #{rec["id"]}（“{content["name"]}”）：把删掉的 {shown} 放回去', f'{who} submitted an undo of #{rec["id"]} ("{content["name"]}"): put back the deleted {shown}')
     else:
         if found is None:
-            refuse(tr(f'{shown} 已经不在数据里了，没法撤销', f'{shown} is no longer in the data, so it cannot be undone'))
+            refuse(tr(f'{shown} 已经不在数据里了，没法撤销', f'{shown} is no longer in the data, so it cannot be undone'), check='object_gone')
         if op == 'edit' and set(wrote) != set(content['properties']):
-            refuse(tr(f'行为的定义变了：#{rec["id"]} 改的是 {tr("、", ", ").join(wrote)}，现在这个行为改的是 {tr("、", ", ").join(content["properties"])}。不能用它撤销，请按现在的值另外提交', f'The action definition changed: #{rec["id"]} changed {", ".join(wrote)}, but this action now changes {", ".join(content["properties"])}. It cannot be used to undo; submit another change on the current values'))
+            refuse(tr(f'行为的定义变了：#{rec["id"]} 改的是 {tr("、", ", ").join(wrote)}，现在这个行为改的是 {tr("、", ", ").join(content["properties"])}。不能用它撤销，请按现在的值另外提交', f'The action definition changed: #{rec["id"]} changed {", ".join(wrote)}, but this action now changes {", ".join(content["properties"])}. It cannot be used to undo; submit another change on the current values'), check='definition_changed')
         moved = _moved(conn, t, wrote, wrote, found, tr('批准时写成', 'when approved'))
         if moved:
-            refuse(tr(f'{shown} 批准后又改过：{tr("；", "; ").join(moved)}。不能直接撤销，请按现在的值另外提交', f'{shown} was changed again after approval: {"; ".join(moved)}. It cannot be undone directly; submit another change on the current values'))
+            refuse(tr(f'{shown} 批准后又改过：{tr("；", "; ").join(moved)}。不能直接撤销，请按现在的值另外提交', f'{shown} was changed again after approval: {"; ".join(moved)}. It cannot be undone directly; submit another change on the current values'), check='changed_since')
         if op == 'create':
             new_op, before, after = 'delete', dict(found), {}
             text = tr(f'{who} 提交撤销 #{rec["id"]}（“{content["name"]}”）：删掉新建的 {shown}', f'{who} submitted an undo of #{rec["id"]} ("{content["name"]}"): delete the created {shown}')
@@ -1068,11 +1081,10 @@ def undo(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             new_op, before, after = 'edit', {c: found.get(c) for c in wrote}, was
             text = tr(f'{who} 提交撤销 #{rec["id"]}（“{content["name"]}”）：{shown}，{_pairs(conn, english, list(before), before)} → {_pairs(conn, english, list(after), after)}', f'{who} submitted an undo of #{rec["id"]} ("{content["name"]}"): {shown}, {_pairs(conn, english, list(before), before)} → {_pairs(conn, english, list(after), after)}')
     text += tr(f'（{reason}）', f' ({reason})') if reason else ''
-    record_id = _insert(conn, {'action_id': rec['action_id'], 'action_version': action['version'], 'type_id': rec['type_id'], 'dataset': dataset['name'],
-                               'dataset_version': dataset['version'], 'key': key, 'before': before, 'after': after, 'reason': reason or tr(f'撤销 #{rec["id"]}', f'Undo #{rec["id"]}'),
-                               'op': new_op, 'undo_of': rec['id']}, who, user,
-                        {'undo_of': rec['id'], 'text': text, 'object': shown, 'before': _of_type(t, before), 'after': _of_type(t, after), 'dataset_version': dataset['version'], 'kind': new_op})
-    return {'record': record_id, 'state': 'pending', 'undo_of': rec['id']}
+    return {'record': {'action_id': rec['action_id'], 'action_version': action['version'], 'type_id': rec['type_id'], 'dataset': dataset['name'],
+                       'dataset_version': dataset['version'], 'key': key, 'before': before, 'after': after, 'reason': reason or tr(f'撤销 #{rec["id"]}', f'Undo #{rec["id"]}'),
+                       'op': new_op, 'undo_of': rec['id']},
+            'log': {'undo_of': rec['id'], 'text': text, 'object': shown, 'before': _of_type(t, before), 'after': _of_type(t, after), 'dataset_version': dataset['version'], 'kind': new_op}}
 
 
 def withdraw(conn, payload: dict, who: str | None, user: dict | None) -> dict:
