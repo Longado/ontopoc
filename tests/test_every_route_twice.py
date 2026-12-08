@@ -192,6 +192,9 @@ CALLS = [
     ('GET', '/api/workspace/profiles', None),
     ('GET', '/api/workspace/profiles/desk', None),
     ('GET', '/api/workspace/profiles/nothing', None),
+    ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
+    ('GET', '/api/workspace/agent-requests/1', None),
+    ('GET', '/api/workspace/agent-requests/999', None),
     ('GET', '/api/workspace/ask', None),
     ('GET', '/api/workspace/ask/tally', None),
     ('GET', '/api/workspace/ask/{q}', None),
@@ -294,6 +297,7 @@ POST_CLASSES = {
     '/api/workspace/relations(/(update|confirm|preview))?': WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': WRITES,
+    '/api/workspace/agent-requests': WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
     '/api/workspace/writeback(/(preview|test|resend))?': WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
     '/api/workspace/notices/read': WRITES,
     '/api/workspace/watches(/(update|delete|run))?': WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': WRITES,
@@ -318,6 +322,7 @@ MCP_CALLS = {
     'get_card': RUN, 'list_proposed_views': RUN,
     'describe_definitions': {}, 'ask': [{'question': QUESTION}, {'question': DOC_QUESTION}, {'question': DECLINE_QUESTION}], 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
     'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'},
+    'action_request_status': [{}, {'id': 1}],
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
@@ -448,6 +453,16 @@ def orders_text(hidden_row: dict | None) -> str:
     return text
 
 
+def raw_call(base: str, path: str, payload: dict, headers: dict) -> tuple[int, str]:
+    """One POST with these headers and no cookie (a token's call)."""
+    try:
+        with urlopen(Request(base + path, data=json.dumps(payload).encode(), headers=headers, method='POST'), timeout=60) as response:
+            return response.status, response.read().decode('utf-8')
+    except HTTPError as exc:
+        with exc:
+            return exc.code, exc.read().decode('utf-8')
+
+
 def raw(client, method: str, path: str, payload=None, headers=None) -> tuple[int, str]:
     """One call as this person, the body as text: JSON as the service wrote it, a CSV or an OWL file as it is, a zip (an .xlsx is one) as its members in order."""
     head = {'Content-Type': 'application/json', **(headers or {})}
@@ -553,6 +568,10 @@ def build_state(team, variant: str):
     profile = must(ann.post('/api/workspace/profiles', PROFILE), 'agent profile')   # proposed by ann, confirmed by bob; it covers only what every state holds
     must(bob.post('/api/workspace/profiles/confirm', {'id': profile['id'], 'version': profile['version']}), 'confirm agent profile')
     must(ann.post('/api/workspace/actions', {'name': 'expedite', 'type': 'order', 'properties': ['status_code'], 'description': 'waiting for a second person'}), 'action')
+    agent = must(ann.post('/api/auth/tokens', {'label': 'desk agent', 'scope': 'all'}), 'agent token')['token']   # an agent's request, refused (the action waits): a line of the log in every state
+    head = {'Content-Type': 'application/json', 'Authorization': f'Bearer {agent}'}
+    status, text = raw_call(ann.base, '/api/workspace/agent-requests', {'action': 'expedite', 'key': {'order_id': 'O0001'}, 'params': {'status_code': '3'}, 'reason': 'asked', 'profile': 'desk'}, head)
+    assert status == 409 and json.loads(text)['code'] == 'confirmed', text
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
