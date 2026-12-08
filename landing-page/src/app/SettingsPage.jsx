@@ -3,8 +3,10 @@ import { getAsk, getHealth, getSettings, setPythonSteps, setSmtp } from "./api.j
 import { pythonLimitLines } from "./pipelineModel.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
+import { setupRows } from "./readinessModel.js";
 import { BACKUP_FILES, SMTP_TLS, smtpForm, smtpPayload, smtpProblem, smtpStatus, workspaceRows } from "./settingsModel.js";
 import { useLoad } from "./useLoad.js";
+import { forgetReadiness, useReadiness } from "./useReadiness.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import { StatusChip } from "./ui/StatusChip.jsx";
 
@@ -112,10 +114,33 @@ function PythonSection({ python, onSaved }) {
   );
 }
 
+/** Server setup (admin): each optional capability of this server, ready or what to change, as the service's readiness answer says (readiness.py). */
+function ServerSetup() {
+  const rows = setupRows(useReadiness());
+  if (!rows.length) return null;
+  return (
+    <section className="card" aria-labelledby="setup-title">
+      <h2 id="setup-title">{t("settings.setup.title")}</h2>
+      <ul className="setting-rows">
+        {rows.map((r) => (
+          <li key={r.key} className="setting-row">
+            <div className="setting-name"><strong>{r.label}</strong><StatusChip state={CHIP[r.available ? "ok" : "warn"]} label={r.available ? t("settings.chip.ok") : t("settings.chip.warn")} /></div>
+            {!r.available && <p className="muted small">{r.text}</p>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** Settings · Workspace (admin): whether questions can be answered, the two-person rule, the running build, the mail server for notices by e-mail, and what to
  * back up. The mail server is set here; each other setting changes where it lives. */
 export function SettingsPage() {
-  const [state, reload] = useLoad(loadSettings, []);
+  const [state, load] = useLoad(loadSettings, []);
+  const reload = () => {   // the mail server and the Python switch are part of what the server is set up for
+    forgetReadiness();
+    load();
+  };
   const rows = state.data ? workspaceRows(state.data) : [];
   return (
     <main className="page settings">
@@ -133,6 +158,7 @@ export function SettingsPage() {
           </ul>
         )}
       </section>
+      <ServerSetup />
       {state.data?.smtpKnown && <SmtpSection smtp={state.data.smtp} onSaved={reload} />}
       {state.data?.python && <PythonSection python={state.data.python} onSaved={reload} />}
       <section className="card" aria-labelledby="backup-title">

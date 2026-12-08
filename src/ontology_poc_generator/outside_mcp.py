@@ -76,6 +76,7 @@ _RESERVED_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection'
 STATUS_WORDS = {'untested': ('未测试', 'Not tested'), 'ok': ('正常', 'OK'), 'failed': ('失败', 'Failed')}
 
 REASONS = {   # code -> (Chinese, English): what happened, never what the server said
+    'not_set_up': source_rest.NOT_SET_UP,   # ONTOPOC_MCP_HOSTS names nothing (source_rest.hosts_missing): the same check readiness.py answers with
     'bad_url': ('地址要写成 http:// 或 https:// 开头的完整网址', 'The address must be a full URL starting with http:// or https://'),
     'not_listed': (f'主机不在外部工具的允许名单上（{ALLOW_ENV}）', f'The host is not on the allow list for outside tools ({ALLOW_ENV})'),
     'private_address': ('主机解析到内网、本机或链路本地地址，允许名单没有点名这个地址', 'The host resolves to a private, loopback or link-local address that the allow list does not name'),
