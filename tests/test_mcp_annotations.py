@@ -9,7 +9,7 @@ from ontology_poc_generator.mcp_server import READ_TOOLS, TOOLS, handle
 
 HINTS = ('readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint')
 # what only reads: the team's read tools but `ask`, which keeps the question in the history and counts against the ask budget, and the early screen's readers
-READ_ONLY = {'describe_definitions', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing',
+READ_ONLY = {'describe_definitions', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill',
              'health', 'list_runs', 'preview_upload', 'run_overview', 'list_objects', 'object_fields', 'object_rows', 'list_relations', 'suggest_relations',
              'find_instances', 'instance_neighbourhood', 'list_rules', 'data_layout', 'data_check', 'list_questions', 'get_card', 'list_proposed_views'}
 
