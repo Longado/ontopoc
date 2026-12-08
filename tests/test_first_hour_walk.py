@@ -2,7 +2,8 @@
 exported cases, with the recorded model (tests/fixtures/first_hour/vent-replies.json, invented: no key, no cost).
 
 - The walk starts its own service on a free port with an empty data folder, and stops it.
-- It reaches the first cited answer (an answer quoting the confirmed requirement document) and the export of the drafted cases. The document answers once it
+- It reaches the first cited answer (an answer quoting the confirmed requirement document) and the export of the drafted cases, drafted from the confirmed
+  clauses alone: no executed records are uploaded (the wall of 2026-12-08, fixed). The document answers once it
   is confirmed, before any object type; asked before that, the refusal names the document that waits and who can confirm it.
 - The rule drafter's vocabulary is picked from the list the product offers (one model call); the drafted cases' download says they are the model's (its
   file name and X-OntoPoc-Drafted-By-Model), and no model text reaches the person unlabelled (check D-1).
@@ -116,11 +117,20 @@ class ApiWalkTests(unittest.TestCase):
         self.assertIn('AI-drafted', label['file_name'])
         self.assertEqual(self.report['model_text_leaks'], [])
 
+    def test_cases_are_drafted_and_exported_without_executed_records(self):
+        """The wall of 2026-12-08 (drafting cases needed executed records) is gone: the cases are drafted from the confirmed clauses alone, with no step
+        that uploads records, and the set says no run evidence was used. 15 steps to the export, down from 17."""
+        steps = {s['name']: s for s in self.report['steps']}
+        self.assertNotIn('draft_cases_first', steps)
+        self.assertNotIn('upload_records', steps)
+        drafted = steps['draft_cases']
+        self.assertEqual(drafted['walls'], [])
+        self.assertEqual((drafted['result']['cases'], drafted['result']['records']), (4, None))
+        self.assertEqual(self.report['totals']['export']['steps'], 15)
+        self.assertEqual(self.report['totals']['export']['walls'], self.report['totals']['first_cited_answer']['walls'])   # no wall after the answer
+
     def test_the_walls_that_remain_are_still_found(self):
         steps = {s['name']: s for s in self.report['steps']}
-        [cases] = steps['draft_cases_first']['walls']   # drafting cases needs executed records: not fixed here
-        self.assertEqual((cases['kind'], cases['route']), ('setup', 'POST /api/workspace/case-sets/draft'))
-        self.assertTrue(cases['where'].startswith('src/ontology_poc_generator/case_drafter.py:'), cases)
         self.assertEqual([w['shown'] for w in steps['make_admin']['walls']], ['terminal', 'terminal'])   # the first admin: terminal only
 
     def test_every_wall_has_its_text_and_the_place_that_produces_it(self):

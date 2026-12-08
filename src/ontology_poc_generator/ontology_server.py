@@ -2092,7 +2092,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def case_sets_route(self, method: str):
             """GET /api/workspace/case-sets[?document=<id>] (the last case set the model drafted, as it was kept); POST /api/workspace/case-sets/draft
-            {document, records, clauses?, vocabulary?, states?, record_columns?}: the case drafter, at most 3 model calls, asked without the lock; the set
+            {document, records?, clauses?, vocabulary?, states?, record_columns?}: the case drafter, at most 3 model calls, asked without the lock; the set
             checked, kept and run through the case check under it (case_drafter.py)."""
             url = urlsplit(self.path)
             try:
@@ -2116,7 +2116,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except (case_drafter.DraftRefused, case_check.CaseCheckRefused) as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc), **({'next': exc.next} if getattr(exc, 'next', None) else {})})   # next: where what is missing is made
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
