@@ -41,6 +41,13 @@ class ThreadCase(StepsCase):
         rules.append({'column': '', 'value': '', 'user_ids': [users[n] for n in ('ann', 'bob', 'carl') if n in users]})
         self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)
 
+    def signed_in(self, base, name):
+        person = Client(base)
+        person.login(name, 'first password 1')
+        from tests.test_access import GOOD
+        person.post('/api/auth/password', {'current': 'first password 1', 'new': GOOD})
+        return person
+
     def ticket_columns(self, admin):
         """The ticket type's columns, as its page lists them."""
         return [p['column'] for p in admin.get('/api/workspace/types/ticket')[1]['properties']]
@@ -110,13 +117,6 @@ class ThreadTests(ThreadCase):
                 self.assertFalse(conn.in_transaction)
             finally:
                 conn.close()
-
-    def signed_in(self, base, name):
-        person = Client(base)
-        person.login(name, 'first password 1')
-        from tests.test_access import GOOD
-        person.post('/api/auth/password', {'current': 'first password 1', 'new': GOOD})
-        return person
 
     def test_a_column_kept_from_the_viewer_shows_not_visible_to_you_and_nothing_of_the_stored_answer(self):
         model = PlanModel(AMOUNT)
@@ -370,8 +370,8 @@ class ThreadTests(ThreadCase):
 
 
 class QuestionTextTests(ThreadCase):
-    """Another member reads a question's words only when nothing in the workspace is kept from them that is not kept from its asker (types and columns; row rules
-    hide no names), and the turn's own record passes. Its asker and an admin always read them."""
+    """Another member reads a question's words only when nothing in the workspace is kept from them at all (object types and columns; row rules hide no names),
+    whatever the asker may see, and the turn's own record passes. Its asker and an admin always read them."""
 
     def seen_by(self, person, thread):
         listed = person.get('/api/workspace/ask/threads')[1]['threads']
@@ -429,3 +429,40 @@ class QuestionTextTests(ThreadCase):
             self.assertEqual(self.seen_by(vera, hers), ('电机类产品有几种？', '电机类产品有几种？'))
             self.assertEqual(self.seen_by(ann, hers), ('电机类产品有几种？', '电机类产品有几种？'))   # nothing is kept from Ann that is not kept from Vera
 
+    def test_the_second_review_repro_the_asker_losing_the_column_too_does_not_open_the_words(self):
+        question = '电机类产品有哪些？它们订单的金额是多少？'
+        model = PlanModel(ONLY_MOTOR, FOLLOW)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            admin.post('/api/users', {'username': 'carl', 'display_name': 'Carl', 'role': 'builder', 'password': 'first password 1'})
+            carl = self.signed_in(base, 'carl')
+            amount = lambda *names: admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, n) for n in names]})
+            self.assertEqual(amount('ann', 'bob')[0], 200)
+            thread = self.start(bob, question)[1]['thread']['id']
+            self.assertEqual(amount('ann')[0], 200)   # Bob loses the column himself: Carl and Bob are now kept from the same things
+            for words in self.seen_by(carl, thread):
+                self.assertIn(words, NOT_VISIBLE)
+            self.assertEqual(self.follow(carl, thread)[0], 200)
+            self.assertNotIn('earlier', model.requests[-1])
+            self.assertNotIn(question, json.dumps(model.requests[-1], ensure_ascii=False))
+            for person in (bob, admin):   # his own words; an admin reads all
+                self.assertEqual(self.seen_by(person, thread), (question, question))
+
+    def test_a_reader_kept_from_any_column_reads_no_other_members_words_whatever_the_asker_may_see(self):
+        model = PlanModel(ONLY_MOTOR)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            column = self.ticket_columns(admin)[0]
+            ticket = lambda *names: admin.post('/api/workspace/column-access', {'type': 'ticket', 'column': column, 'visible_to': [self.user_id(admin, n) for n in names]})
+            self.assertEqual(ticket('ann', 'bob')[0], 200)
+            by_ann = self.start(ann, '电机类产品有哪些？')[1]['thread']['id']
+            by_admin = self.start(admin, '电机类产品有几种？')[1]['thread']['id']
+            for kept_from_ann in (False, True):   # the asker may see more than the reader, or then the same
+                if kept_from_ann:
+                    self.assertEqual(ticket('bob')[0], 200)
+                for thread in (by_ann, by_admin):
+                    for words in self.seen_by(vera, thread):
+                        self.assertIn(words, NOT_VISIBLE, (kept_from_ann, thread))
+            self.assertEqual(self.seen_by(ann, by_ann), ('电机类产品有哪些？', '电机类产品有哪些？'))
