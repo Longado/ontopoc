@@ -32,7 +32,7 @@ SETTING = 'agent_requests_waiting'
 MAX_ITEMS = 25   # entries of a key or of the values kept from one call
 MAX_TEXT = 500
 LISTED = 200   # the newest lines a reader is given
-CODES = ('token_required', 'token_scope', 'role', 'profile', 'profile_scope', 'no_action', 'hidden_column', 'rate_limit', 'ambiguous_key', 'confirmed',
+CODES = ('token_required', 'link', 'token_scope', 'role', 'profile', 'profile_scope', 'no_action', 'hidden_column', 'rate_limit', 'ambiguous_key', 'confirmed',
          'type_confirmed', 'submitter', 'dataset', 'key', 'reason', 'key_taken', 'value', 'row_rule', 'object', 'condition', 'rule_clash', 'nothing_to_change',
          # an undo's (object_actions.check_undo)
          'no_record', 'not_approved', 'undone', 'exists_again', 'object_gone', 'definition_changed', 'changed_since')
@@ -144,6 +144,8 @@ def _caller(conn, fields: dict, payload: dict, user: dict | None, what: str):
     refuse = lambda code, status, message: _refuse(conn, fields, code, status, message)
     if user is None or user.get('token_id') is None:
         refuse('token_required', 403, tr(f'这是给智能体用令牌{what[0]}的；本人请在行为自己的页面上操作', f'This is for an agent holding a token; a person {what[1]} on the action\'s own page'))
+    if payload.get('link') is not None:   # an agent link (profile_links) is a named reader's way to ask at the page, never a way to request an action; not kept
+        refuse('link', 403, tr('智能体链接只用来在页面上提问，不能用来请求行为：要经过智能体配置，请写它的英文名（profile）', 'An agent link is only for asking at the page, not for requesting an action: to go through an agent profile, give its English name (profile)'))
     if user.get('token_scope') == 'read':
         refuse('token_scope', 403, tr(f'这个令牌只能读和提问，不能{what[0]}。需要的话请让管理员另发一个“全部”范围的令牌。', f'This token can only read and ask, so it cannot {what[2]}. Ask an admin for a token of scope all if it should.'))
     if user.get('role') == 'viewer':
