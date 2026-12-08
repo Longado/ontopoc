@@ -4,7 +4,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import derived_properties, sql_names
+from ontology_poc_generator import derived_properties, sql_names, value_rules
 from ontology_poc_generator.object_relations import _pair_count
 from ontology_poc_generator.pipeline_ops import new_context
 from ontology_poc_generator.pipelines import _key_counts, run_pipeline
@@ -301,6 +301,9 @@ def answers(names: dict) -> dict:
         out[f'relation {f}'] = plain(_side_numbers(conn, 't', 'l', [K], [K], len(ROWS), f))
         out[f'relation on two columns {f}'] = plain(_side_numbers(conn, 't', 't', [K, O], [K, O], len(ROWS), f))
     out['pairs'] = _pair_count(conn, {'from': 't', 'to': 'l'}, {'from': [K], 'to': [K]}, form)
+    out['records'] = plain(dataset_records(conn, {'table_name': 't'}))
+    out['value rules'] = value_rules.run(conn, 't', [{'column': V, 'check': 'gt', 'value': 4}, {'column': O, 'check': 'not_empty'}], {V: 'integer', O: 'integer'}, {}, [K])
+    out['value rules'].pop('query')
     _key_counts(conn, 't', [K, O], 'kc')
     out['key counts'] = conn.execute('SELECT * FROM kc ORDER BY 1, 2').fetchall()
     chain = {'types': {'thing': {'dataset': {'table_name': 't'}}}, 'hops': []}
