@@ -243,6 +243,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     if (output_dir / 'workspace.sqlite').exists():   # a Python step whose runtime changed since it was confirmed goes back for another look before anyone reads its output
         with closing(open_workspace(output_dir / 'workspace.sqlite')) as start_conn:
             python_drift(start_conn)
+            if not demo and pipeline_python.enabled(start_conn):   # Python steps on: compile the runtime for this boot now, not in the first run
+                pipeline_python.warm_up()
     jobs, jobs_lock = {}, threading.Lock()
     # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other
     runs_lock = threading.Lock()

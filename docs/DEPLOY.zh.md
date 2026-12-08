@@ -83,7 +83,7 @@ python -m ontology_poc_generator.pipeline_python install                # 固定
 python -m ontology_poc_generator.pipeline_python check                  # {"available": true, ...}，或者说出为什么不行
 ```
 
-CPU 限额（5 秒）用 wasmtime 的燃料计，每秒多少燃料按架构（`platform.machine()`）取实测值：aarch64 每秒 2.3e10，x86_64 每秒 2.5e9（2026-12-08 在 GCE e2-small、Intel Xeon @ 2.20GHz 上测得 2.51e9–2.89e9，中位数 2.7e9）；没测过的架构取最低值，限额只会提早停。在那台 e2-small 上，编译运行环境用了 14.5 秒、约 30 秒 CPU，超过运行进程 25 秒的 CPU 限额：打开 Python 步骤前，先给服务器更多 CPU。测量细节见 [design/PYTHON-STEP.md](design/PYTHON-STEP.md) 第 4 节。
+CPU 限额（5 秒）用 wasmtime 的燃料计，每秒多少燃料按架构（`platform.machine()`）取实测值：aarch64 每秒 2.3e10，x86_64 每秒 2.5e9（2026-12-08 在 GCE e2-small、Intel Xeon @ 2.20GHz 上测得 2.51e9–2.89e9，中位数 2.7e9）；没测过的架构取最低值，限额只会提早停。运行环境每次启动编译一次：在单独的子进程里，CPU 限额 120 秒；有工作区打开了 Python 步骤时在启动时编译，否则在第一次用时编译。编译结果放进 `~/.cache/ontopoc/python-wasi-compiled`（或 `ONTOPOC_PYTHON_COMPILED`）下一个新建的私有目录。这个目录要属于服务的用户，上面各级目录都不能让别人写（所以不能放在 `/tmp`）。退出时删掉，从不复用。在那台 e2-small 上编译用了约 18 秒（17.5 秒 CPU），日志里记一行（`python steps: compiled ...`）；之后一个简单的步骤用 0.8 秒。测量细节见 [design/PYTHON-STEP.md](design/PYTHON-STEP.md) 第 4 节。
 
 想放到别处，设 `ONTOPOC_PYTHON_RUNTIME`（`install` 和服务要用同一个值）。没有网络时，给它发布包：`... pipeline_python install python-3.15.2-wasi_sdk-33.zip`。Docker 镜像只有用 `--build-arg PYTHON_STEP=1` 构建时才带上它。限额、记录了什么、威胁模型见 [design/PYTHON-STEP.md](design/PYTHON-STEP.md)（英文）。
 

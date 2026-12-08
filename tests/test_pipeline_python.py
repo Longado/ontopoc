@@ -430,7 +430,7 @@ class CompiledModuleSandboxTests(unittest.TestCase):
         sandbox('def process(rows):\n    return [{"y": "a"} for r in rows]\n')
         record = pipeline_python._MODULE['compile']
         self.assertEqual(record['limits_applied']['RLIMIT_CPU'], pipeline_python.COMPILE['cpu_seconds'])
-        self.assertEqual(record['compiler'], {'strategy': 'cranelift', 'opt_level': 'speed'})
+        self.assertEqual(record['compiler'], {'strategy': 'cranelift', 'opt_level': 'speed', 'parallel': False})
 
 
 # --- escapes: each must fail safely inside the real sandbox ------------------------------------------------------------------------------------------
@@ -501,7 +501,7 @@ class EscapeTests(unittest.TestCase):
             job = Path(base) / 'job'
             job.mkdir()
             pipeline_python._write_job(job, {'code': 'def process(rows):\n    return [{"y": open("/code/link").read()} for r in rows]\n', 'columns': [{'name': 'y', 'type': 'text'}]},
-                                       [(1, {'x': None})])
+                                       [(1, {'x': None})], pipeline_python.module_for_run())
             os.chmod(job / 'code', 0o700)
             (job / 'code' / 'link').symlink_to(secret)
             os.chmod(job / 'code', 0o500)

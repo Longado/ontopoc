@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import date, datetime
+import atexit
 import hashlib
 import importlib.metadata
 import json
@@ -30,6 +31,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,7 +69,8 @@ LIMITS = {'wall_seconds': 10, 'cpu_seconds': 5, 'guest_memory_mib': 256, 'runner
           'run_python_seconds': 30, 'code_chars': 20_000, 'steps': 5, 'reads': 50, 'columns': 20, 'text_chars': 100_000, 'int_digits': 18}
 ROW_CAP = 200_000   # pipelines.OUTPUT_CAP: the most rows that go in
 BATCH = 1000
-GRACE_SECONDS = 20   # what the child gets on top of the guest's wall time to start, compile and stop, before it is killed
+GRACE_SECONDS = 20   # what the child gets on top of the guest's wall time to start, load the module and stop, before it is killed
+COMPILE = {'cpu_seconds': 120, 'wall_seconds': 300, 'as_mib': 4096, 'file_mib': 512}   # the once-per-boot compile's own limits (§4: ~30 CPU s on a small host)
 SETTING = 'python_steps'
 RUNNER = Path(__file__).with_name('python_runner.py')
 
@@ -107,6 +110,10 @@ BOOTSTRAP_SHA256 = hashlib.sha256(BOOTSTRAP.encode()).hexdigest()
 _SERVER_OFF: list[str | None] = [None]   # why this server never runs Python steps (the public demo), or None
 _CHECKED: dict = {}   # the self-test, once per process for the runtime files it ran on
 _ONE_AT_A_TIME = threading.Semaphore(1)
+_MODULE: dict = {}   # this boot's compiled module: its directory (and that directory's identity), its file and its SHA-256. In memory only, never on disk
+_MODULE_LOCK = threading.Lock()
+_AT_EXIT: list = []
+_CHECK_LOCK = threading.Lock()
 
 
 class PythonStepFailed(ValueError):
@@ -283,6 +290,144 @@ def install(target: Path | None = None, source: str | None = None) -> Path:
     return target
 
 
+# --- the compiled module: once per boot, in a private directory, loaded only after its hash ---------------------------------------------------------------
+
+class ModuleProblem(Exception):
+    """This boot's compiled module cannot be used: `code` says why (compile, shared_place, permissions, missing, not_this_boot). The run is refused; the
+    module is forgotten and the next run compiles again, into a new directory."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def compiled_root() -> Path:
+    """Where each boot makes its directory: a folder of the service user's own, never a shared or temporary one (ONTOPOC_PYTHON_COMPILED to move it)."""
+    return Path(os.environ.get('ONTOPOC_PYTHON_COMPILED') or str(Path.home() / '.cache' / 'ontopoc' / 'python-wasi-compiled'))
+
+
+def _open_to_others(path: Path) -> Path | None:
+    """The first folder above `path` that a group or another user can write into (so could swap what is under it), or None."""
+    for parent in path.parents:
+        try:
+            if os.lstat(parent).st_mode & 0o022:
+                return parent
+        except OSError:
+            return parent
+    return None
+
+
+def _private_root() -> Path:
+    root = compiled_root()
+    if _open_to_others(root) is not None:
+        raise ModuleProblem('shared_place')
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(root)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise ModuleProblem('permissions')
+    if st.st_mode & 0o077:
+        os.chmod(root, 0o700)   # ours, made before it was kept to us alone
+    return root
+
+
+def _run_compiler(boot: Path) -> dict:
+    """Compile python.wasm in a child process with the compile's own limits; its status line."""
+    spec = {'cpu_seconds': COMPILE['cpu_seconds'], 'as_bytes': COMPILE['as_mib'] << 20, 'file_bytes': COMPILE['file_mib'] << 20,
+            'guest_memory_bytes': LIMITS['guest_memory_mib'] << 20, 'wasm_sha256': RUNTIME['wasm_sha256']}
+    try:
+        done = subprocess.run([sys.executable, '-I', str(RUNNER), '--compile', str(runtime_dir()), str(boot), json.dumps(spec)], env={}, cwd=str(boot),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=True, start_new_session=True,
+                              timeout=COMPILE['wall_seconds'])
+    except subprocess.TimeoutExpired:
+        return {'outcome': 'timeout'}
+    return _status(done.stderr)
+
+
+def _compile() -> dict:
+    root = _private_root()
+    for old in root.iterdir():   # a previous boot's directory is never used: removed, and this boot compiles its own
+        if old.name.startswith('boot-') and not old.is_symlink():
+            _remove(old)
+    boot = Path(tempfile.mkdtemp(prefix='boot-', dir=root))   # 0700, a name no one could guess beforehand
+    st = os.lstat(boot)
+    state = {'dir': boot, 'dir_id': (st.st_dev, st.st_ino), 'path': boot / 'module.cwasm'}
+    status = _run_compiler(boot)
+    if status.get('outcome') != 'ok':
+        _remove(boot)
+        print(f'python steps: compiling the runtime failed ({status.get("outcome")})', file=sys.stderr, flush=True)
+        raise ModuleProblem('compile')
+    problem = _module_problem(state)
+    if problem:
+        _remove(boot)
+        raise ModuleProblem(problem)
+    digest = hashlib.sha256()
+    with open(state['path'], 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            digest.update(chunk)
+    state['sha256'] = digest.hexdigest()
+    state['compile'] = {k: status.get(k) for k in ('wall_ms', 'cpu_s', 'bytes', 'compiler', 'limits_applied')}
+    if not _AT_EXIT:   # the directory goes when the service stops (where the process gets to exit normally)
+        atexit.register(discard_module)
+        _AT_EXIT.append(True)
+    print(f'python steps: compiled {RUNTIME["name"]} once for this boot in {status.get("wall_ms", 0) / 1000:.1f} s ({status.get("cpu_s")} s CPU, '
+          f'{(status.get("bytes") or 0) >> 20} MiB) into {boot}', file=sys.stderr, flush=True)
+    return state
+
+
+def _module_problem(state: dict) -> str | None:
+    """Why the module in `state` may not be loaded, or None: its directory must be the one made this boot (same identity), ours and 0700; its file ours,
+    0600, a plain file with one link."""
+    try:
+        st = os.lstat(state['dir'])
+    except FileNotFoundError:
+        return 'missing'
+    if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != state['dir_id']:
+        return 'not_this_boot'
+    if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        return 'permissions'
+    try:
+        st = os.lstat(state['path'])
+    except FileNotFoundError:
+        return 'missing'
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600:
+        return 'permissions'
+    return None
+
+
+def module_for_run() -> dict:
+    """This boot's module ({'path', 'sha256', ...}), compiled on first use. ModuleProblem when it cannot be used: the module is forgotten (the next call
+    compiles again, into a new directory) and this run does not start. There is no slower way to run without it."""
+    with _MODULE_LOCK:
+        if not _MODULE:
+            _MODULE.update(_compile())
+        state = dict(_MODULE)
+    problem = _module_problem(state)
+    if problem:
+        discard_module(state)
+        raise ModuleProblem(problem)
+    return state
+
+
+def discard_module(state: dict | None = None) -> None:
+    """Forget this boot's module and remove its directory (at exit too). Only the directory this boot made is removed: one put in its place is left alone."""
+    state = state or dict(_MODULE)
+    if _MODULE.get('dir_id') == state.get('dir_id'):
+        _MODULE.clear()
+    if not state.get('dir'):
+        return
+    try:
+        st = os.lstat(state['dir'])
+    except OSError:
+        return
+    if stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) == state['dir_id']:
+        _remove(state['dir'])
+
+
+def warm_up() -> None:
+    """At service start, when a workspace has Python steps on: check, compile and self-test in the background, so the first run does not wait for it."""
+    threading.Thread(target=availability, name='python-step-warm-up', daemon=True).start()
+
+
 def wasmtime_version() -> str | None:
     try:
         return importlib.metadata.version('wasmtime')
@@ -315,8 +460,9 @@ def availability() -> dict:
     except RuntimeBroken as exc:
         return {**out, 'reason': str(exc)}
     key = str(runtime_dir())
-    if key not in _CHECKED:
-        _CHECKED[key] = self_test()
+    with _CHECK_LOCK:   # one self-test (and one compile) at a time, even when the warm-up and a request ask together
+        if key not in _CHECKED:
+            _CHECKED[key] = self_test()
     if _CHECKED[key]:
         return {**out, 'reason': _CHECKED[key]}
     return {**out, 'available': True}
@@ -451,19 +597,19 @@ def stored(value, kind: str):
 
 # --- running ---------------------------------------------------------------------------------------------------------------------------------------------
 
-def _limits_for_runner() -> dict:
+def _limits_for_runner(module: dict | None = None) -> dict:
     return {'wall_seconds': LIMITS['wall_seconds'], 'fuel': LIMITS['cpu_seconds'] * FUEL_PER_SECOND, 'guest_memory_bytes': LIMITS['guest_memory_mib'] << 20,
             'runner_as_bytes': LIMITS['runner_as_mib'] << 20, 'runner_cpu_seconds': LIMITS['cpu_seconds'] + GRACE_SECONDS, 'output_bytes': LIMITS['output_mib'] << 20,
-            'wasm_sha256': RUNTIME['wasm_sha256']}
+            'module_path': str(module['path']) if module else None, 'module_sha256': module['sha256'] if module else None}
 
 
-def _write_job(job: Path, step: dict, rows) -> int:
+def _write_job(job: Path, step: dict, rows, module: dict | None = None) -> int:
     code = job / 'code'
     code.mkdir(mode=0o700)
     (code / 'bootstrap.py').write_text(BOOTSTRAP, encoding='utf-8')
     (code / 'step.py').write_text(step['code'], encoding='utf-8')
     (code / 'columns.json').write_text(json.dumps([c['name'] for c in step['columns']], ensure_ascii=False), encoding='utf-8')
-    (job / 'limits.json').write_text(json.dumps(_limits_for_runner()), encoding='utf-8')
+    (job / 'limits.json').write_text(json.dumps(_limits_for_runner(module)), encoding='utf-8')
     count, size = 0, 0
     cap = LIMITS['input_mib'] << 20
     with open(job / 'in.jsonl', 'w', encoding='utf-8') as fh:
@@ -499,7 +645,11 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
     detail = {'outcome': 'error', 'stderr_tail': ''}
     try:
         rows = list(rows)
-        expected = _write_job(job, step, rows)
+        try:
+            module = module_for_run()
+        except ModuleProblem as exc:
+            raise PythonStepFailed(_failure_text('bad_module'), {'outcome': 'bad_module', 'module_problem': exc.code, 'stderr_tail': ''}) from None
+        expected = _write_job(job, step, rows, module)
         proc = subprocess.Popen([sys.executable, '-I', str(RUNNER), str(runtime_dir()), str(job)], env={}, cwd=str(job), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, start_new_session=True)
         killer = threading.Timer(LIMITS['wall_seconds'] + GRACE_SECONDS, _kill, (proc,))
@@ -549,7 +699,9 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
         status = _status(bytes(errs))
         detail = {'outcome': status.get('outcome', 'error'), 'exit': status.get('exit'), 'fuel_used': status.get('fuel_used'), 'wall_ms': status.get('wall_ms'),
                   'stdout_bytes': status.get('stdout_bytes'), 'limits_applied': status.get('limits_applied'), 'stderr_tail': status.get('stderr_tail', ''),
-                  'rows_in': expected, 'rows_out': n}
+                  'rows_in': expected, 'rows_out': n, **({'module_problem': status['module_problem']} if status.get('module_problem') else {})}
+        if detail['outcome'] == 'bad_module':   # the runner refused the file: forgotten, the next run compiles again
+            discard_module(module)
         if bad:
             detail['outcome'] = 'bad_output'
             raise PythonStepFailed(tr(f'Python 步骤的输出不合格：{bad}。没有写任何东西', f'The Python step gave output that is not valid: {bad}. Nothing was written'), detail)
@@ -587,6 +739,8 @@ def _failure_text(outcome: str) -> str:
             'timeout': tr(f'Python 步骤运行超过 {LIMITS["wall_seconds"]} 秒，已经停下。没有写任何东西', f'The Python step ran for more than {LIMITS["wall_seconds"]} seconds and was stopped. Nothing was written'),
             'output': tr(f'Python 步骤的输出超过 {LIMITS["output_mib"]} MB，已经停下。没有写任何东西', f'The Python step wrote more than {LIMITS["output_mib"]} MB of output and was stopped. Nothing was written'),
             'bad_runtime': tr('Python 步骤的运行环境检查没有通过，没有运行', 'The Python step\'s runtime did not check, so it was not run'),
+            'bad_module': tr('Python 步骤编译好的运行环境不在、被改过或者权限不对，没有运行（下一次运行会重新编译）',
+                             'The Python step\'s compiled runtime was missing, changed or not private, so it was not run (the next run compiles it again)'),
             'killed': tr('Python 步骤被停下了（超时或超出限制）。没有写任何东西', 'The Python step was stopped (time or a limit). Nothing was written')}.get(
         outcome, tr('Python 步骤没有跑完。没有写任何东西', 'The Python step did not finish. Nothing was written'))
 

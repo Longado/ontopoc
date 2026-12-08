@@ -55,8 +55,26 @@ dir). The runner applies its own limits before it imports wasmtime: `RLIMIT_AS` 
 it and the record says so), `RLIMIT_CPU` = CPU limit + 20 s, `RLIMIT_FSIZE` 0, `RLIMIT_CORE` 0, `RLIMIT_NOFILE` 64, and
 `oom_score_adj` 1000 on Linux so the kernel kills the runner before the service. `memory_init_cow` is off because its memfd
 conflicts with `RLIMIT_FSIZE = 0`; `memory_reservation` equals the guest cap with no growth reservation and a 64 KiB guard,
-which is what lets `RLIMIT_AS` stay at 1.5 GiB (512 and 768 MiB failed, 1024 worked). The runner checks `python.wasm`
-against its pinned sha256 again and compiles it from those bytes on every run: **there is no compiled-module cache**.
+which is what lets `RLIMIT_AS` stay at 1.5 GiB (512 and 768 MiB failed, 1024 worked).
+
+**The compiled module: once per boot** (the security review's rule: load only a file this service wrote at this boot,
+after a hash check). On first use, or at start when a workspace has Python steps on (`warm_up`, in the background), the
+service has `python.wasm` compiled by `python_runner.py --compile` in a child of its own: `env={}`, its own limits
+(`RLIMIT_CPU` 120 s, `RLIMIT_AS` 4 GiB on Linux, `RLIMIT_FSIZE` 512 MiB, no core file, `oom_score_adj` 1000), the wasm's
+sha256 checked on the bytes it compiles, one line in the service log. The module goes to `module.cwasm` (0600, created with
+`O_EXCL`) in a fresh `boot-*` directory made with `mkdtemp` (0700) under `~/.cache/ontopoc/python-wasi-compiled`
+(`ONTOPOC_PYTHON_COMPILED` to move it). That folder must be the service user's own and 0700, and no folder above it may be
+writable by a group or other users, so `/tmp` and other shared places are refused (`shared_place`). Directories left by
+earlier boots are removed and never used. The service hashes the file once and keeps the sha256, the directory's
+device and inode, and its path in memory only. Before each run it checks that the directory is the one it made (same
+identity), its own and 0700, and that the file is its own, 0600, a plain file with one link. The runner gets the path and
+the hash in `limits.json`, reads the file without following a link, checks the hash, and only then deserializes, before it
+imports anything else. A failed compile, a missing file, another directory, loose permissions or another hash fails that run
+with outcome `bad_module` and a `module_problem` code (`compile`, `missing`, `not_this_boot`, `permissions`,
+`shared_place`, `link`, `hash`, `deserialize`), and starts no runner. Nothing falls back to compiling inside the step's limits.
+The module is forgotten (its own directory removed), so the next run compiles again into a new directory. At exit the
+directory is removed (`atexit`; a killed process leaves it for the next boot to remove). Both modes build the engine with
+one `configure()`, so the module always matches the engine that loads it.
 
 **Pinned artefacts** (ruling 2): `brettcannon/cpython-wasi-build` v3.15.2 (`python-3.15.2-wasi_sdk-33.zip`, sha256
 `b8a63559…6888`); inside it `python.wasm` `dd076791…f636` and a tree hash of `lib/` `61183b27…b1f1`. They are downloaded
@@ -133,11 +151,35 @@ rate is chosen per `platform.machine()` (`FUEL_RATES`): x86_64 takes 2.5e9, belo
 measured takes the lowest rate. A faster x86_64 CPU gets a CPU limit shorter than 5 s, never longer. The same harness on
 the Mac (while other work ran) gave 1.4e10–1.7e10.
 
-Compile on this host: 14.5 s of wall time once, and in the first runs through the unchanged runner (a compile each) 28–33 s
-of process CPU per run (parallel compilation on 2 vCPUs), more than `RLIMIT_CPU` 25 s. Inferred from those numbers, not
-run: on an e2-small the runner would be stopped by `RLIMIT_CPU` while compiling, before the guest starts; and the burst
-of compiles exhausted the shared core's CPU (one 1.2 s dict run took 5.5 s right after them). A server needs more CPU,
-or a compiled-module cache, before the step is turned on there.
+Compile on this host, before the cache: 14.5 s of wall time and, run by the runner itself on every run, 28–33 s of process
+CPU per run (parallel compilation on 2 vCPUs), more than `RLIMIT_CPU` 25 s. From those numbers, not tried with the real
+limits: every run on an e2-small would have been stopped while compiling. That burst of compiles also used up the shared
+core (one 1.2 s dict run took 5.5 s right after them). Hence the once-per-boot module above.
+
+Compiler settings, compared on the same host (python.wasm compiled in a child; then 2 runs each of a 3M loop and a 250k
+string workload; fuel per CPU second with start-up taken off):
+
+| Setting | Compile wall / CPU | Module | Start-up CPU | Loop, string fuel/s |
+|---|---|---|---|---|
+| Cranelift `speed`, parallel (the default) | 14.1 s / 27.2 s | 25.0 MB | 0.48 s | 3.05e9, 2.73e9 |
+| Cranelift `none`, parallel | 11.4 s / 21.9 s | 27.2 MB | 0.51 s | 2.85e9, 2.59e9 |
+| **Cranelift `speed`, one thread (chosen)** | 17.5 s / 17.6 s | 25.0 MB, the same bytes | 0.48 s | 3.07e9, 2.72e9 |
+| Winch (only through the C API; `Config.strategy` in wasmtime-py 48 has no name for it) | 2.5 s / 4.7 s | 40.9 MB | 0.82 s | 1.70e9, 1.57e9 |
+
+On the Mac: `speed` parallel 0.66 s / 5.3 s, one thread 3.5 s / 3.5 s, `none` 0.51 s / 4.1 s, Winch 0.15 s / 0.9 s
+(running 3.3× slower). With the module compiled once per boot, compile time is paid once and guest speed is paid on every
+run. So the chosen setting is Cranelift `speed`, the code the fuel rates were measured on. It compiles on one thread
+(`COMPILER` in `python_runner.py`): the same bytes for 35% less CPU, and the other vCPU stays free for the service during
+the compile. `none` saves a fifth of the compile but runs 6% slower. Winch compiles 6× faster but runs at about half the
+speed, would need its own fuel rates (it also counts start-up fuel differently: 1.082e9 against 1.112e9), and is not
+offered by the pinned Python API.
+
+The real flow on the same host, 2026-12-08 (`availability()`, then `_sandbox_run` under the real limits; the only change
+for the measurement was letting the compiled folder sit in the `/tmp` work directory): the first `availability()` took
+19.5 s (compile 17.9 s wall, 17.5 s CPU, under the 120 s limit; then the self-test). Warm steps over 100 rows: a trivial
+step 0.82 s wall and 0.81 s runner CPU (3 runs, 0.816–0.818 s), against 10 s wall and 25 s `RLIMIT_CPU`. A 2M loop took
+1.62 s. `while True` stopped at the fuel limit (`cpu`, 1.25e10 fuel) after 4.2 s of runner wall: a tight loop burns fuel
+faster than the measured workloads, so it stops before 5 s, never after.
 The demo container gets `mem_limit: 1500m` as defence in depth (ruling 3); store limits stay the primary cap.
 
 ## 5. Who may write and run it
@@ -161,7 +203,7 @@ scheduled run `python_drift` compares the anchors with the current hashes and se
 
 Per Python node in `nodes_json` (also for failed runs, where it is the one node kept):
 `step_sha256`, `code_sha256`, `mode`, `reads`, `columns`, `runtime` (kind, python, wasm and stdlib hashes, wasmtime,
-bootstrap hash), `limits`, `outcome` (ok, error, memory, cpu, timeout, output, bad_output, bad_runtime, killed, input),
+bootstrap hash), `limits`, `outcome` (ok, error, memory, cpu, timeout, output, bad_output, bad_runtime, bad_module with its `module_problem`, killed, input),
 `exit`, `fuel_used`, `wall_ms`, `stdout_bytes`, `limits_applied`, `rows_in`, `rows_out`, `stderr_tail`.
 
 **Guest text stays in the record** (required change 3): the run's error, `log_line`, server logs and anything sent to a
@@ -180,6 +222,7 @@ hashes, the token rule, the explainer and "unavailable" always run. Run on the M
 | Parsing | duplicate keys, nested values, extra or missing keys, `__` keys, NaN, `1e400`, a 23-digit integer, wrong type, a forged line written past the bootstrap |
 | Input | hostile cells (100k text, lone surrogate, NUL, U+2028, JSON-looking and SQL-looking text) come back unchanged; two runs share no state |
 | Runner | `RLIMIT_AS`, `RLIMIT_FSIZE`, `RLIMIT_CORE`, `oom_score_adj` read back on Linux; `fs_mutable=False` |
+| Compiled module | compiled once into a 0700 directory made this boot, file 0600, hash in memory only; a previous boot's directory removed, never used; a directory put in its place, a missing file, loose modes, a second link, another owner, a shared folder above it refused with their codes and no runner started; the runner refuses another hash, a missing file and a link before loading; a changed module fails the run and the next run compiles again; the compile's own CPU limit |
 | Service | tokens creating, changing (incl. only `reads`) or removing a step; tokens running one; admin-only switch; unavailable with the reason; demo off; the explainer never sends code; a guest marker never reaches the error, log, server output or model; a failing step keeps the previous output; a changed runtime sends a confirmed pipeline back |
 
 ## 8. Decisions taken and what is left
@@ -187,5 +230,5 @@ hashes, the token rule, the explainer and "unavailable" always run. Run on the M
 Rulings: stdlib only; pinned published build; demo memory limit as defence in depth; `map` only. Unsent columns may go
 in and the mark follows. A runtime change sends outputs back (through `step_sha256`).
 
-Left for later: compile time on small x86_64 hosts (§4: an e2-small compiles for longer than `RLIMIT_CPU` allows); moving the runner into
+Left for later: moving the runner into
 a sidecar container (no network, no `/data`) as a further layer; whether pilots need more than 10 s or 256 MiB.
