@@ -15,6 +15,7 @@ import { ConfirmGroupPage } from "./ConfirmGroupPage.jsx";
 import { ConfirmPage } from "./ConfirmPage.jsx";
 import { NeededPage } from "./NeededPage.jsx";
 import { ProfilesPage } from "./ProfilesPage.jsx";
+import { AgentLinkPage } from "./AgentLinkPage.jsx";
 import { CaseCheckPage } from "./CaseCheckPage.jsx";
 import { QuestionsPage } from "./QuestionsPage.jsx";
 import { DatasetList } from "./DatasetList.jsx";
@@ -39,7 +40,7 @@ import { TypePage } from "./TypePage.jsx";
 import { TypesPage } from "./TypesPage.jsx";
 import { UsersPage } from "./UsersPage.jsx";
 import { HomePage } from "./HomePage.jsx";
-import { PLANNED, mayOpen, navFor, navKeyOf, navLabelOf, parseRoute } from "./routeModel.js";
+import { PLANNED, keptInRecents, mayOpen, navFor, navKeyOf, navLabelOf, parseRoute } from "./routeModel.js";
 import { recordVisit } from "./searchModel.js";
 import { CommandPalette } from "./ui/CommandPalette.jsx";
 import { Icon } from "./ui/Icon.jsx";
@@ -282,6 +283,7 @@ const VIEWS = {
   confirmgroup: (route) => <ConfirmGroupPage key={`${route.dataset}@${route.version}`} route={route} />,
   agents: () => <AgentsPage />,
   profiles: () => <ProfilesPage />,
+  agentlink: (route) => <AgentLinkPage key={route.token} token={route.token} />,
   boards: () => <BoardsPage />,
   board: (route) => <BoardPage key={route.id} route={route} />,
   boardnew: () => <BoardEditor key="new" />,
@@ -334,7 +336,7 @@ export function Shell() {
     else document.querySelector("main h1")?.focus({ preventScroll: true });   // a followed link puts the reader at the new page's heading
   }, [route.page, route.name, route.key, route.id]);
   useEffect(() => {
-    if (!VIEWS[route.page] || route.page === "home") return undefined;
+    if (!VIEWS[route.page] || route.page === "home" || !keptInRecents(route)) return undefined;
     const href = window.location.hash;
     const timer = setTimeout(() => {
       setRecents((list) => {

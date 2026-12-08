@@ -21,6 +21,7 @@ import { formatDate, useT } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { answerFromDocuments } from "./documentModel.js";
 import { pickable, profileLine } from "./profileModel.js";
+import { linkLine } from "./linkModel.js";
 import { Icon } from "./ui/Icon.jsx";
 import { useLoad } from "./useLoad.js";
 
@@ -256,7 +257,7 @@ export function Basis({ record, onEdit }) {
             </dd>
           </>
         )}
-        {profileLine(record.profile) && <><dt>{t("profiles.answer.title")}</dt><dd>{profileLine(record.profile)}</dd></>}
+        {profileLine(record.profile) && <><dt>{t("profiles.answer.title")}</dt><dd>{profileLine(record.profile)}{linkLine(record.link) && <span className="muted small block">{linkLine(record.link)}</span>}</dd></>}
         {read.length > 0 && <><dt>{t("ask.basis.read")}</dt><dd>{read.map((line) => <span className="block" key={line}>{line}</span>)}</dd></>}
         {record.limited_by_rule?.length > 0 && (
           <>

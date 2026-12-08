@@ -1602,15 +1602,21 @@ def _hidden_read(sc: dict, result: dict) -> dict:
     return {t['id']: sorted(sc['types'][t['id']]['hidden']) for t in result.get('types', []) if t['id'] in sc['types']}
 
 
-def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None) -> dict:
+def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None, link=None) -> dict:
     """Answer one question from what this person may see and what is confirmed, keep it with the definitions and dataset versions it used, and return it.
     QaRefused (503 without a model, 502 when it failed) when no answer could be worked out at all; a refusal to answer is an answer, saved like the rest.
     `writes`: what the model writes, the JSON query ('json', the default) or OntoPoc Query text ('query'). `keep=False`: the same answer, not kept as one of
     this person's questions (a run of the team's list of questions we need asks through here; its asks are the run's, not the person's, and have no id).
     'steps': the model writes a plan of up to 3 queries, run in order by code (ask_steps); `conversation` (the page's thread) carries this person's last turns in
     it into the call. `profile` (an agent profile's English name, agent_profiles): asked through it, its instructions in the prompt below every rule and the
-    scope cut to it; `test`: in the test chat of one not confirmed yet. Not given, `writes` is 'json', or what the profile's skills say."""
-    chosen = None
+    scope cut to it; `test`: in the test chat of one not confirmed yet. Not given, `writes` is 'json', or what the profile's skills say. `link` (an agent link's
+    token, profile_links): asked through the confirmed profile it shares, by a person it names; the answer is kept only if the link still holds then, with a
+    record of the use."""
+    chosen = through = None
+    if link is not None:
+        from ontology_poc_generator import profile_links   # it reads agent_profiles, which reads this module
+        through = profile_links.for_asking(conn, user, link, profile, test)
+        profile = through['profile']
     if profile is not None:
         from ontology_poc_generator import agent_profiles   # it reads this module
         chosen = agent_profiles.for_asking(conn, user, profile, test)
@@ -1656,15 +1662,22 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         result = _strip_rows(result)
     if chosen is not None:   # which profile, which version, and whether it was a test of one not confirmed: kept with the answer, shown in its trace
         result = {**result, 'profile': chosen['said']}
+    if through is not None:   # which link it came through: its number, never its secret
+        result = {**result, 'link': {'id': through['id']}}
     now = _now()
     if not keep:
         return {'id': None, 'question': question, 'asked_at': now, **result}
     if model_text.ENABLED:   # tests only: a kept answer is read again later (model_text.py)
         model_text.check('record', 'qa_question', {'question': question, 'answer': _without_rows(result)})
-    cursor = conn.execute('INSERT INTO qa_question(user_id, asked_by, question, asked_at, status, answer_json, definitions_json, dataset_versions_json, types_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                          (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(sc, result), 'hidden_columns': _hidden_read(sc, result)}, ensure_ascii=False),
-                           json.dumps(result['definitions'], ensure_ascii=False), json.dumps(result['datasets'], ensure_ascii=False), json.dumps(result['types'], ensure_ascii=False)))
-    return {'id': cursor.lastrowid, 'question': question, 'asked_at': now, **result}
+    def insert() -> int:
+        return conn.execute('INSERT INTO qa_question(user_id, asked_by, question, asked_at, status, answer_json, definitions_json, dataset_versions_json, types_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                            (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(sc, result), 'hidden_columns': _hidden_read(sc, result)}, ensure_ascii=False),
+                             json.dumps(result['definitions'], ensure_ascii=False), json.dumps(result['datasets'], ensure_ascii=False), json.dumps(result['types'], ensure_ascii=False))).lastrowid
+    if through is not None:   # the link checked again under the write lock: revoked or expired since the ask began, nothing is kept or returned
+        question_id = profile_links.kept(conn, user, link, lambda: (insert(), chosen['said']['version']))
+    else:
+        question_id = insert()
+    return {'id': question_id, 'question': question, 'asked_at': now, **result}
 
 
 def _without_rows(result: dict) -> dict:
