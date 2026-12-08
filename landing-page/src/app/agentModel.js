@@ -56,6 +56,7 @@ const TOOLS = {
   confirm_derived: "confirm", fix_question: "confirm", drop_filter: "ask", confirm_ontology: "confirm", compare_reference: "read", get_card: "read", save_card: "confirm",
   list_proposed_views: "read", confirm_proposed_view: "confirm", find_name_variants: "model",
   request_action: "other", action_request_status: "read",   // an agent's action requests, waiting for a person (A16)
+  list_threads: "ask", read_thread: "ask",   // the team threads the token started (ask_threads)
 };
 
 /** A tool's group and its line in the current language; `known` is false for a tool this page has no line for. */

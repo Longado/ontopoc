@@ -2125,6 +2125,12 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .scope-pop { position: absolute; z-index: 10; left: 0; bottom: calc(100% + 8px); width: 320px; max-height: 260px; overflow-y: auto; padding: var(--s1) var(--s2); background: var(--surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); font-size: 13px; }
 .scope-pop p { margin: 4px 0; }
 .composer-fine { max-width: 760px; margin: 6px auto 0; text-align: center; }
+/* team threads (ask_threads): the rail section, the asker line on each turn, the bar over the composer */
+.rail-threads { margin-bottom: 12px; }
+.rail-threads .rail-meta { display: block; }
+.thread-meta { margin: 0 0 4px; text-align: right; }
+.thread-bar { max-width: 760px; margin: 0 auto 6px; display: flex; gap: 8px; align-items: center; }
+.thread-bar button.link { background: none; border: 0; padding: 0; color: var(--accent, inherit); cursor: pointer; text-decoration: underline; }
 
 @media (max-width: 1100px) {
   .chat { grid-template-columns: minmax(0, 1fr); }
