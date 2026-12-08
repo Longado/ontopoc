@@ -201,6 +201,38 @@ def _readable(conn, user: dict | None, record: dict) -> bool:
     return not _lost(conn, user, record) and not _reads_hidden(conn, user, record)
 
 
+QUESTION_HIDDEN = lambda: tr('你看不到这个问题', 'Question not visible to you')
+TYPED = ('answered', 'no_data')
+
+
+def _names_kept_type(conn, user: dict | None, question: str) -> bool:
+    """Whether the question names (by its name, English name or another name) an object type this reader may not see."""
+    for element_id, content_json in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'objtype:%'").fetchall():
+        if wq._may_see(conn, user, element_id):
+            continue
+        content = json.loads(content_json or '{}')
+        names = [content.get('name'), content.get('english_name'), *((n.get('name') if isinstance(n, dict) else n) for n in content.get('other_names') or [])]
+        if any(isinstance(n, str) and n and n in question for n in names):
+            return True
+    return False
+
+
+def _question_shown(conn, user: dict | None, user_id, record: dict, question: str) -> bool:
+    """Whether this reader may read a turn's question (and so its thread's title, its list line, and the turn carried into a follow-up). Fails closed, judged
+    from the kept record alone, with nothing run: an admin may; anyone else only when they may see every type, relation, definition and column the turn
+    names or reads, and no column kept from them is named in the question; and, for a turn that holds no answer worked out on types (refused, failed, no
+    query), only its asker. The asker too loses the text once something it names is kept from them."""
+    if user is None or user.get('role') == 'admin':
+        return True
+    if not _readable(conn, user, record):
+        return False
+    if any(c in question for t in record.get('types', []) for c in hidden_columns(conn, type_id(t['id']), user)):
+        return False
+    if _names_kept_type(conn, user, question):   # a type the plan never read, kept from them, named in the words themselves
+        return False
+    return _own(user, user_id) or (record.get('status') in TYPED and bool(record.get('types')))
+
+
 def _unchanged(conn, user: dict | None, record: dict) -> bool:
     """Whether the asker's own row rules and hidden columns are as they were when the turn was worked out (what reopen checks before it shows a kept answer)."""
     rules, hidden_then = record.get('rules', {}), record.get('hidden_columns', {})
@@ -224,15 +256,16 @@ def earlier(conn, user: dict | None, thread: int) -> list[dict]:
     out = []
     for user_id, question, kept_json in reversed(rows):
         record = json.loads(kept_json)
+        if not _question_shown(conn, user, user_id, record, question):   # not carried at all: the follow-up has no earlier turn for it
+            continue
         trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
         line = {'asked': question}
-        if _readable(conn, user, record):
-            plan = [{'step': s['step'], 'query': s.get('written')} for s in trace]
-            if _own(user, user_id) and _unchanged(conn, user, record):
-                line = {**line, 'status': record.get('status'), 'plan': plan,
-                        'results': [{'step': s['step'], 'status': s.get('status'), **({'count': s['count']} if isinstance(s.get('count'), int) else {})} for s in trace]}
-            elif plan:
-                line['plan'] = plan
+        plan = [{'step': s['step'], 'query': s.get('written')} for s in trace]
+        if _own(user, user_id) and _unchanged(conn, user, record):
+            line = {**line, 'status': record.get('status'), 'plan': plan,
+                    'results': [{'step': s['step'], 'status': s.get('status'), **({'count': s['count']} if isinstance(s.get('count'), int) else {})} for s in trace]}
+        elif plan:
+            line['plan'] = plan
         out.append(line)
     return out
 
@@ -288,7 +321,8 @@ def _profile(conn, user: dict | None, record: dict) -> dict | None:
 
 def _turn(conn, user: dict | None, n: int, question_id: int, user_id, token_id, asked_by, question: str, asked_at: str, kept_json: str) -> dict:
     record = json.loads(kept_json)
-    base = {'n': n, 'question_id': question_id, 'question': question, 'asked_by': asked_by, 'asked_at': asked_at, **({'via_token': True} if token_id is not None else {})}
+    shown = _question_shown(conn, user, user_id, record, question)
+    base = {'n': n, 'question_id': question_id, 'question': question if shown else QUESTION_HIDDEN(), 'asked_by': asked_by, 'asked_at': asked_at, **({'via_token': True} if token_id is not None else {})}
     profile = _profile(conn, user, record)
     if profile is not None:
         base['profile'] = profile
@@ -298,19 +332,24 @@ def _turn(conn, user: dict | None, n: int, question_id: int, user_id, token_id, 
     if user is None or user.get('role') == 'admin':
         shown = wq.reopen(conn, user, question_id, owner=False)
         return {**base, **{k: v for k, v in shown.items() if k not in ('id', 'question', 'asked_at')}, 'shown': 'kept', 'kept_for': asked_by}
+    if not shown:   # another person's turn whose question is kept from this reader: nothing of it, nor of a plan written from it
+        return {**base, **_hidden()}
     return {**base, **_again(conn, user, record, question)}
 
 
 # --- reading ------------------------------------------------------------------------------------------------------------------------------------------
 
-def _line(row: tuple, user: dict | None) -> dict:
-    i, started_at, started_by, user_id, token_id, last_at, turns, question = row
+def _line(conn, row: tuple, user: dict | None) -> dict:
+    """A thread's line: its first question only when this reader may read it (_question_shown), else the fixed words."""
+    i, started_at, started_by, user_id, token_id, last_at, turns, first = row
+    asked = conn.execute('SELECT user_id, question, answer_json FROM qa_question WHERE id = ?', (first,)).fetchone() if first is not None else None
+    question = asked[1] if asked is not None and _question_shown(conn, user, asked[0], json.loads(asked[2]), asked[1]) else QUESTION_HIDDEN()
     return {'id': i, 'question': question, 'started_by': started_by, 'started_at': started_at, 'last_at': last_at, 'turns': turns,
             'mine': _own(user, user_id), 'may_delete': _may_delete(user, {'user_id': user_id}), **({'via_token': True} if token_id is not None else {})}
 
 
 _LINE = ('SELECT th.id, th.started_at, th.started_by, th.user_id, th.token_id, th.last_at, (SELECT COUNT(*) FROM qa_thread_turn t WHERE t.thread_id = th.id), '
-         '(SELECT q.question FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = th.id ORDER BY t.n LIMIT 1) FROM qa_thread th')
+         '(SELECT t.question_id FROM qa_thread_turn t WHERE t.thread_id = th.id ORDER BY t.n LIMIT 1) FROM qa_thread th')
 
 
 def listing(conn, user: dict | None) -> dict:
@@ -322,7 +361,7 @@ def listing(conn, user: dict | None) -> dict:
         where, args = _whose(user)
         rows = conn.execute(f'{_LINE} WHERE {where} ORDER BY (SELECT MAX(t.question_id) FROM qa_thread_turn t WHERE t.thread_id = th.id) DESC, th.id DESC '   # the latest turn first:
                             f'LIMIT {LISTED}', args).fetchall()   # question ids are never reused and only grow, where a time ties within its second
-    return {'threads': [_line(r, user) for r in rows]}
+        return {'threads': [_line(conn, r, user) for r in rows]}
 
 
 def read(conn, user: dict | None, thread: int) -> dict:
@@ -330,7 +369,7 @@ def read(conn, user: dict | None, thread: int) -> dict:
     with _one_moment(conn):
         if _row(conn, user, thread) is None:
             raise _missing()
-        line = _line(conn.execute(f'{_LINE} WHERE th.id = ?', (thread,)).fetchone(), user)
+        line = _line(conn, conn.execute(f'{_LINE} WHERE th.id = ?', (thread,)).fetchone(), user)
         rows = conn.execute('SELECT t.n, t.question_id, q.user_id, t.token_id, q.asked_by, q.question, q.asked_at, q.answer_json FROM qa_thread_turn t '
                             'JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? ORDER BY t.n', (thread,)).fetchall()
         turns = [_turn(conn, user, *r) for r in rows]
@@ -343,6 +382,15 @@ def delete(conn, user: dict | None, thread) -> dict:
     thread = clean(thread)
     if thread == NEW:
         raise wq.QaRefused(tr('id 写对话的编号', 'id is the number of a thread'))
+    was = conn.execute('PRAGMA secure_delete').fetchone()[0]
+    conn.execute('PRAGMA secure_delete = ON')   # this delete only: the pages it frees are overwritten, so the deleted text does not linger in the file
+    try:
+        return _delete(conn, user, thread)
+    finally:
+        conn.execute(f'PRAGMA secure_delete = {int(was)}')
+
+
+def _delete(conn, user: dict | None, thread: int) -> dict:
     with transaction(conn):
         row = _row(conn, user, thread)
         if row is None:
