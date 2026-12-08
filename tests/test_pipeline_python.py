@@ -1105,7 +1105,7 @@ class RunTableTests(unittest.TestCase):
         record = got['record']
         self.assertEqual((record['outcome'], record['mode'], record['rows_in'], record['rows_in_by_input'], record['rows_out']), ('ok', 'table', 3, {'a': 2, 'b': 1}, 3))
         self.assertEqual(record['step_sha256'], pipeline_python.step_sha256({'mode': 'table', 'code': code, 'inputs': ['a', 'b'], 'columns': self.COLUMNS}))
-        self.assertEqual([r[0] for r in self.conn.execute("SELECT name FROM sqlite_master")], ['setting'])   # nothing written
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' UNION ALL SELECT name FROM sqlite_temp_master")], ['setting'])   # nothing written
         with self.assertRaises(PythonStepFailed) as caught:
             pipeline_python.run_table(self.conn, user, {'a': [{'x': 1}] * 3}, 'def process(tables):\n    return tables["a"] * 2\n', [{'name': 'x', 'type': 'integer'}], {'rows_out': 5})
         self.assertEqual(caught.exception.detail['outcome'], 'bad_output')
