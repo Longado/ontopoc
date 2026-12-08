@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { draftCaseSet, getCaseCheck, getCaseSet, getChangeReach, getDatasets, getDocuments, runCaseCheck } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { cellLine, coverageLines, draftPayload, headLines, levelWord, mappingLines, noteLines, reasonLines, runPayload, setHeadLines, sourceWord, verdictWord } from "./caseCheckModel.js";
+import { cellLine, coverageLines, draftPayload, headLines, levelWord, mappingLines, noRunLines, noteLines, reasonLines, runPayload, runTitle, setHeadLines, sourceWord, verdictWord } from "./caseCheckModel.js";
 import { cannotTellLines, reachLines, reachWhy, reachWord } from "./questionModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
@@ -38,24 +38,25 @@ export function CaseCheckPage() {
   );
 }
 
-/** Which document, which case set and which records; the button that runs the check, and the one that lets AI draft the set (document and records only). */
+/** Which document, which case set and which records; the button that runs the check, and the one that lets AI draft the set (the document; the records
+ * when picked). A refusal that names what is missing links to the page where it is made (the service's `next`). */
 function RunBox({ onDone }) {
   const t = useT();
   const [docs] = useLoad(getDocuments, []);
   const [sets] = useLoad(getDatasets, []);
   const [form, setForm] = useState({ document: "", cases: "", records: "" });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
   const payload = runPayload(form);
   const toDraft = draftPayload(form);
   const start = async (drafting) => {
     setBusy(drafting ? "draft" : "run");
-    setError("");
+    setError(null);
     try {
       await (drafting ? draftCaseSet(toDraft) : runCaseCheck(payload));
       onDone();
     } catch (e) {
-      setError(e.message);
+      setError({ message: e.message, next: e.next });
     } finally {
       setBusy(false);
     }
@@ -83,10 +84,13 @@ function RunBox({ onDone }) {
       <p className="nq-plan">{t("cases.draft.plan")}</p>
       <button type="button" onClick={() => start(true)} disabled={Boolean(busy) || !toDraft}>{t("cases.draft.button")}</button>
       {busy && <p className="muted small" role="status">{t(busy === "draft" ? "cases.draft.running" : "cases.run.running")}</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <p className="error" role="alert">{error.message}{error.next && <> <a href={error.next}>{t("cases.draft.next")}</a></>}</p>}
     </section>
   );
 }
+
+/** The chip's style for a verdict: a fail as a difference, a verdict that needs runs as one that needs another look. */
+const chipOf = (verdict) => (verdict === "fails" ? "differs" : verdict === "needs_runs" ? "needs_look" : verdict);
 
 /** The last run: the head lines (defaults first), then every case with its verdict, the level it rests on, its errors, its notes apart from them, and where each expected cell comes from. */
 function Run({ run }) {
@@ -94,7 +98,7 @@ function Run({ run }) {
   return (
     <>
       <section className="card nq-run" aria-labelledby="cc-head">
-        <h2 id="cc-head">{t("cases.head.title", { name: run.document_name ?? run.document, cases: run.cases_dataset, records: run.records_dataset })}</h2>
+        <h2 id="cc-head">{runTitle(run)}</h2>
         {headLines(run).map((line) => <p key={line.key} className={line.warn ? "small nq-warn" : line.muted ? "muted small" : "small"}>{line.text}</p>)}
         {run.moved && <p className="small nq-warn">{t("cases.moved")}</p>}
         {mappingLines(run).map((line) => <p key={line.key} className={line.warn ? "small nq-warn" : "muted small"}>{line.text}</p>)}
@@ -106,9 +110,10 @@ function Run({ run }) {
             <p className="nq-question">{v.id} · {v.purpose}</p>
             <p className="nq-expect muted small">{t("cases.cites", { ids: v.requirements.join(", "), version: v.version ?? "—" })}</p>
             <div className="nq-result">
-              <span className={`nq-chip nq-${v.verdict === "fails" ? "differs" : v.verdict}`}>{verdictWord(v.verdict)}</span>
+              <span className={`nq-chip nq-${chipOf(v.verdict)}`}>{verdictWord(v.verdict)}</span>
               <p className={v.drafted ? "nq-line nq-warn" : "nq-line"}>{t("cases.restsOn", { level: levelWord(v.level), ids: v.rests_on.map((r) => r.clause).join(", ") || "—" })}</p>
               {reasonLines(v).map((line, i) => <p key={i} className="nq-line">{line}</p>)}
+              {v.verdict === "needs_runs" && noRunLines(v).map((line, i) => <p key={`r${i}`} className="nq-line nq-warn">{line}</p>)}
               {noteLines(v).map((line, i) => <p key={`n${i}`} className="nq-line muted small">{line}</p>)}
               {v.cells.map((c, i) => <p key={`c${i}`} className={c.source === "default" ? "nq-line nq-warn" : "nq-line"}>{c.cell} · {sourceWord(c.source)}{c.by.length ? ` (${c.by.join(", ")})` : ""}</p>)}
             </div>
@@ -145,7 +150,7 @@ function DraftedSet({ set }) {
             <p className="nq-question">{c.id} · {c.purpose}</p>
             <p className="nq-expect muted small">{t("cases.set.method", { method: c.method })} · {t("cases.set.sources", { ids: c.sources.join(", ") || "—" })}</p>
             <div className="nq-result">
-              {c.verdict && <span className={`nq-chip nq-${c.verdict === "fails" ? "differs" : c.verdict}`}>{verdictWord(c.verdict)}</span>}
+              {c.verdict && <span className={`nq-chip nq-${chipOf(c.verdict)}`}>{verdictWord(c.verdict)}</span>}
               <p className="nq-line nq-warn">{t("cases.restsOn", { level: levelWord(c.level), ids: c.clauses.join(", ") })}</p>
               {c.steps.map((step, i) => <p key={`s${i}`} className="nq-line muted small">{step}</p>)}
               {c.errors.map((e, i) => <p key={`e${i}`} className="nq-line nq-warn">{e.says}</p>)}

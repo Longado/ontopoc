@@ -18,7 +18,7 @@ async function request(path, options = {}) {
   if (response.status === 401 && path !== "/api/auth/login") onSignedOut();   // the session ended (or never was): back to the sign-in form
   if (!response.ok) {
     throw Object.assign(new Error(body?.error || (getLocale() === "zh" ? `服务返回了 ${response.status}` : `The service answered ${response.status}`)), {
-      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python,
+      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python, next: body?.next,
     });
   }
   return body;
@@ -359,7 +359,7 @@ export const getCaseCheck = (document) => request(`/api/workspace/case-check${do
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
 // the case drafter (case_drafter.py): the last set the AI drafted, and a new draft (at most 3 model calls; the case check runs on it at once)
 export const getCaseSet = (document) => request(`/api/workspace/case-sets${document ? `?document=${encodeURIComponent(document)}` : ""}`);
-export const draftCaseSet = (payload) => send("/api/workspace/case-sets/draft", payload);   // {document, records}
+export const draftCaseSet = (payload) => send("/api/workspace/case-sets/draft", payload);   // {document, records?}: without records, from the clauses alone
 export const getChangeReach = (document, cases) => request(`/api/workspace/case-check/change-reach?document=${encodeURIComponent(document)}&cases=${encodeURIComponent(cases)}`);
 // the question queue (question_queue.py): the judgement calls to rule on, and a ruling
 export const getQuestions = () => request("/api/workspace/questions-queue");
