@@ -74,11 +74,11 @@ class OutputParsingTests(unittest.TestCase):
         bad = {b'{"a": 1, "a": 2}': 'duplicate key', b'{"a": {"b": 1}}': 'nested value', b'{"a": [1]}': 'nested value',
                b'{"a": 1234567890123456789012}': 'integer too long', b'{"a": 1e400}': 'number not finite', b'{"a": -1e400}': 'number not finite',
                b'{"a": NaN}': 'number not finite', b'{"a": Infinity}': 'number not finite', b'[1]': 'not an object', b'"x"': 'not an object',
-               b'{"a": ': 'not JSON', b'\xff\xfe': 'not JSON', b'{"a": ' + b'[' * 100_000 + b']' * 100_000 + b'}': 'nested value'}
+               b'{"a": ': 'not JSON', b'\xff\xfe': 'not JSON', b'{"a": ' + b'[' * 100_000 + b']' * 100_000 + b'}': ('nested value', 'too deep or too big')}   # which one depends on the Python: 3.11 runs out of stack first
         for line, why in bad.items():
             with self.subTest(line=line[:30]), self.assertRaises(BadOutput) as caught:
                 parse_line(line)
-            self.assertEqual(str(caught.exception), why)
+            self.assertIn(str(caught.exception), why if isinstance(why, tuple) else (why,))
 
     def test_a_memory_or_recursion_error_while_parsing_is_a_bad_line_not_a_crash(self):
         for error in (MemoryError, RecursionError):
@@ -421,6 +421,23 @@ class ServiceTests(SigningTestCase):
             self.assertEqual(ann.post(f'{PIPELINES}/update', {'id': 'shout', 'version': version, 'spec': without}, **agent)[0], 403)   # removing it is a change too
             status, said = ann.post(f'{PIPELINES}/update', {'id': 'shout', 'version': version, 'description': 'the same step, new words'}, **agent)
             self.assertEqual(status, 200, said)   # leaving the Python step as it was is not refused
+
+    def test_a_token_never_runs_a_python_step_not_even_one_a_builder_wrote(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.switch(team['admin'])
+            ann = team['ann']
+            self.assertEqual(ann.post(PIPELINES, {'name': 'shout', 'spec': spec()})[0], 200)
+            agent = self.token(team['admin'], team, 'ann')
+            status, body = ann.post(f'{PIPELINES}/preview', {'id': 'shout', 'node': 'py'}, **agent)
+            self.assertEqual(status, 409, body)
+            self.assertIn('token', body['error'])
+            run = ann.post(f'{PIPELINES}/run', {'id': 'shout'}, **agent)[1]
+            self.assertEqual(run['status'], 'failed', run)
+            self.assertIn('token', run['error'])
+            conn = self.db(out)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dataset WHERE name = 'orders_shout'").fetchone()[0], 0)
+            conn.close()
 
     def test_only_an_admin_at_the_page_switches_python_steps_on(self):
         with self.service() as (base, out):
