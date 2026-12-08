@@ -637,6 +637,12 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
                                 f'跨对象的条件还不支持',
                                 f'Conditions can only be on the object being counted or calculated ({start}); {c["var"]}.{c["prop"]} is a property of {_type_name(catalog, types[c["var"]])}. '
                                 f'Conditions across objects are not supported yet'), c['at'])
+    for c in viewed:   # a view chooses the rows of the object counted or calculated, as a condition does: on another object it is refused the same way
+        if c['var'] != start:
+            raise QueryError(tr(f'视图只能用在被数或被算的对象（{start}）上；{c["var"]} IN VIEW {c["view"]} 是 {_type_name(catalog, types[c["var"]])} 的视图。'
+                                f'跨对象的条件还不支持',
+                                f'A view can only be on the object being counted or calculated ({start}); {c["var"]} IN VIEW {c["view"]} is a view of {_type_name(catalog, types[c["var"]])}. '
+                                f'Conditions across objects are not supported yet'), c['at'])
     paths = _paths(start, edges)
     unreached = [v for v in types if v not in paths]
     if unreached:
@@ -807,7 +813,7 @@ def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False)
     """The structured query as OntoPoc Query text (compile_query of it gives canonical(query) back). QueryError when it names what the catalog lacks. `rows`: a
     list is written SELECT LIST, a lookup SELECT ONE. `today` (with rows): the query ran with its range bound 'today' read as the date, so that bound is written
     as the bare word; otherwise a 'today' is text and is written quoted, as it was. The views in 'views' (the ones its rows were chosen by) are written first in
-    WHERE, `o IN VIEW name`, o the node of the view's type (catalog['views']; the start when the catalog does not say)."""
+    WHERE, `o IN VIEW name` on the start, as compile_query reads them: QueryError for a view the catalog says is of another type."""
     q = canonical(query, rows)
     if q['start'] not in catalog['types']:
         raise _no_type(catalog, str(q['start']), None)
@@ -887,10 +893,9 @@ def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False)
     conds = []
     for name in q.get('views') or []:
         typ = ((catalog.get('views') or {}).get(name) or {}).get('type')
-        at = next((path for path, t in type_of.items() if t == typ), None) if typ not in (None, q['start']) else ()
-        if at is None:
-            raise QueryError(tr(f'视图「{name}」的对象类型不在这条查询里', f'The object type of the view "{name}" is not in this query'))
-        conds.append(f'{node_of[at]} IN VIEW {_ident(str(name))}')
+        if typ not in (None, q['start']):
+            raise QueryError(tr(f'视图「{name}」不是 {_type_name(catalog, q["start"])} 的视图', f'The view "{name}" is not a view of {_type_name(catalog, q["start"])}'))
+        conds.append(f'{start_var} IN VIEW {_ident(str(name))}')
     conds += [f'{start_var}.{_ident(str(k))} = {_literal(v)}' for k, v in (lookup or {}).items()]
     bound = lambda v: TODAY if rows and today and v == TODAY else str(v) if re.fullmatch(r'-?\d+(\.\d+)?', str(v)) else _literal(v)
     for w in q['where']:

@@ -1349,7 +1349,10 @@ def run_text(conn, user: dict | None, text, params=None, beside: bool = False, r
         result = _run_compiled(conn, user, sc, run, views=views, beside=beside, page=page or 1, today=parsed['today']) if rows else _run_compiled(conn, user, sc, run, views=views, beside=beside)
         if result['status'] == 'query_limit':   # what the writer wrote and the engine cannot run (a bound that is no number or date): theirs to fix, said as such
             raise QaRefused(result['reason'])
-        result['text'] = to_text(query, query_catalog(sc), rows, today='today' in result) if rows else to_text(query, query_catalog(sc))
+        try:   # the text of what ran; an answer is never lost to writing it (without it rather than a wrong one)
+            result['text'] = to_text(query, query_catalog(sc), rows, today='today' in result) if rows else to_text(query, query_catalog(sc))
+        except QueryError:
+            pass
     if user is not None and user['role'] == 'viewer':
         result = _strip_rows(result)
     return result

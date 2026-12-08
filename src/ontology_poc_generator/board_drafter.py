@@ -30,7 +30,7 @@ import re
 from ontology_poc_generator import dashboards
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.derived_properties import confirmed_columns
-from ontology_poc_generator.explorer import STAT_COLUMNS, VIA
+from ontology_poc_generator.explorer import MAX_GROUPS, STAT_COLUMNS, VIA
 from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.object_types import _confirmers, _content, element_row, enum_id
 from ontology_poc_generator.object_views import view_id, view_visible
@@ -251,12 +251,12 @@ def _as_chart(conn, kind: str, query: dict, view: str | None, derived: dict, cat
     return {'query': {'type': start, 'view': view, 'filters': filters}, 'chart': chart}
 
 
-def _shown(spec: dict, catalog: dict, derived: dict) -> str:
+def _shown(spec: dict, catalog: dict, derived: dict, capped: bool = False) -> str:
     """The query a component shows, written from its spec as the board saves and runs it (never from what the model wrote). A query card shows its own text,
     the one the board runs. A chart shows, written by ontopoc_query.to_text as every shown query is, the type it reads, its view (`o IN VIEW name`: the
     view's rows are taken first), its conditions, its group, what it computes and its order: a number, bar or pie its count, sum or average; a statistics
     table the objects counted and every statistic explorer.STAT_COLUMNS computes of its number (more than one query computes, so that text is read, not run
-    again)."""
+    again). `capped`: the chart has more groups than it draws, so it draws the explorer.MAX_GROUPS biggest: said as that LIMIT."""
     if spec['chart']['kind'] == 'query':
         return spec['text']
     query, chart = spec['query'], spec['chart']
@@ -282,7 +282,7 @@ def _shown(spec: dict, catalog: dict, derived: dict) -> str:
     table = chart['kind'] == 'table'
     measured = name(chart['measure']) if chart['measure'] else None
     measure = {'field': measured, 'op': {'sum': 'sum', 'avg': 'average'}[chart['fn']]} if measured and not table else None
-    top = chart.get('top')
+    top = chart.get('top') or (MAX_GROUPS if capped and group else None)
     order = {'desc': 'largest', 'asc': 'smallest'}.get(chart.get('order')) or ('largest' if top else None)   # the top N are the biggest groups
     lines = to_text({'start': start, 'where': where, 'via': [], 'group_by': group_by, 'share': None, 'measure': measure, 'top': top, 'order': order,
                      'views': [query['view']] if query.get('view') else []}, catalog).split('\n')
@@ -325,7 +325,12 @@ def _component(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, 
     else:
         spec = {'id': ident, 'title': caption.strip(), **chart}
     waits = [derived['waiting'][r] for r in sorted(_reads(query, catalog)) if r in derived['waiting']]
-    return {'spec': spec, 'kind': kind, 'drawn_as': spec['chart']['kind'], 'query_text': _shown(spec, catalog, derived), 'confirmed_only': _compiles(text, query_catalog(sc)),
+    try:
+        shown = _shown(spec, catalog, derived)
+        capped = _shown(spec, catalog, derived, capped=True) if spec['chart'].get('group') and not spec['chart'].get('top') else shown
+    except QueryError as exc:   # what the board would run cannot be written as the query it shows: not kept rather than shown otherwise
+        raise _Drop(str(exc)) from None
+    return {'spec': spec, 'kind': kind, 'drawn_as': spec['chart']['kind'], 'query_text': shown, 'capped_text': capped, 'confirmed_only': _compiles(text, query_catalog(sc)),
             'waits': waits}
 
 
@@ -371,7 +376,8 @@ def _dry_run(conn, user: dict | None, checked: dict) -> dict:
     standing = got['result']['standing']
     grey = not standing['confirmed']
     names = _waiting(conn, user, standing) if grey else []
-    return {'id': checked['spec']['id'], 'title': checked['spec']['title'], 'kind': checked['kind'], 'drawn_as': checked['drawn_as'], 'query_text': checked['query_text'],
+    shown = checked['capped_text'] if got['result'].get('groups_hidden') else checked['query_text']   # past the group cap: the groups drawn are the biggest
+    return {'id': checked['spec']['id'], 'title': checked['spec']['title'], 'kind': checked['kind'], 'drawn_as': checked['drawn_as'], 'query_text': shown,
             'grey': grey, 'waiting': _waiting_text(names) if grey else None, 'waiting_on': names}
 
 
