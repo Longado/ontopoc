@@ -292,6 +292,6 @@ export default {
   "twin.layer.derived": "派生与动作",
   "twin.layer.document": "文档",
   "twin.layer.clause": "条款",
-  "twin.layer.use": "看板与用例集",
+  "twin.layer.use": "看板、提醒与用例集",
   "twin.minimap_toggle": "缩略图",
 };

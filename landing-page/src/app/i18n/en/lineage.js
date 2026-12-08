@@ -292,6 +292,6 @@ export default {
   "twin.layer.derived": "Derived and actions",
   "twin.layer.document": "Documents",
   "twin.layer.clause": "Clauses",
-  "twin.layer.use": "Boards and case sets",
+  "twin.layer.use": "Boards, watches and case sets",
   "twin.minimap_toggle": "Minimap",
 };
