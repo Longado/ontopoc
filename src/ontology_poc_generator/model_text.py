@@ -28,6 +28,7 @@ import json
 import os
 import re
 import threading
+import unicodedata
 import zipfile
 
 _MODE = os.environ.get('ONTOPOC_MODEL_TEXT_CHECK')
@@ -172,6 +173,16 @@ def _flat(text: str) -> str:
     return ' '.join(text.split())
 
 
+_PUNCTUATION = {c: None for c in range(0x10000) if unicodedata.category(chr(c)).startswith('P')}   # every punctuation mark of the basic plane, any script
+
+
+def normal(text: str) -> str:
+    """Text as the check and the re-upload match compare it: NFKC (full-width letters and digits are the plain ones), casefolded, punctuation taken out and
+    runs of spaces read as one. Commas put between the model's words, capitals or a full-width copy do not hide a sentence. Sentences and prose are still
+    told on the text as written (sentences, _prose); only the comparison is of normal text."""
+    return ' '.join(unicodedata.normalize('NFKC', text).casefold().translate(_PUNCTUATION).split())
+
+
 def _prose(piece: str) -> bool:
     """A sentence, not a label: a dotted name or a short code the model echoes or proposes is checked by the feature's own code. A piece joined by
     an ASCII "." with CJK in a segment of it is Chinese prose with a full stop and no space (按周分组不支持.请改为按月分组), not a dotted name."""
@@ -228,33 +239,34 @@ def sentences(text: str) -> list[str]:
 
 
 def noted_runs(text: str) -> tuple[list[str], list[str]]:
-    """(the runs of `text` the check notes, the sentences too short for a run): a sentence's 6-word runs, or a CJK sentence's 12-character runs with at least 8 CJK
+    """(the runs of `text` the check notes, the sentences too short for a run), both in normal text: a sentence's 6-word runs, or a CJK sentence's 12-character runs with at least 8 CJK
     characters (a CJK run is CJK prose, not code around it). The check notes a model's reply by these (note), and the carry of a model-written mark to a person's
     re-upload matches by them (workspace_store.carry_model_marks), so the two cannot drift apart."""
     runs, short = [], []
     for piece in sentences(text):
-        cjk = _cjk(piece)
-        mine = [run for run in _windows(piece, cjk) if not cjk or len(_CJK.findall(run)) >= 8]
-        runs.extend(mine) if mine else short.append(piece)
+        flat = normal(piece)
+        cjk = _cjk(flat)
+        mine = [run for run in _windows(flat, cjk) if not cjk or len(_CJK.findall(run)) >= 8]
+        runs.extend(mine) if mine else short.append(flat)
     return runs, short
 
 
 def text_runs(text: str) -> set[str]:
     """Every window of `text` a noted run could equal: what the check looks for at an exit (_found), and what a re-uploaded cell is matched by."""
-    flat = _flat(text)
+    flat = normal(text)
     return {*_windows(flat, True), *_windows(flat, False)}
 
 
 def note(reply, *sent) -> None:
     """At the door: remember the sentences of a parsed reply, less what the model was sent (a run it was given is not the model's)."""
-    given = _flat('\n'.join(_strings(list(sent))))
+    given = normal('\n'.join(_strings(list(sent))))
     whole, found = {}, {}
     for key, text in _keyed(reply):
         for piece in sentences(text):
             mine, short = noted_runs(piece)
             if short:   # shorter than a run: found only whole, and only from a field that holds prose (a short name is the feature's to check)
-                if key in PROSE_KEYS and piece not in given:
-                    whole[piece] = piece
+                if key in PROSE_KEYS and short[0] not in given:
+                    whole[short[0]] = piece   # normal text -> the sentence as the model wrote it
                 continue
             found.update((run, piece) for run in mine if run not in given)
     with _lock:
@@ -265,26 +277,27 @@ def note(reply, *sent) -> None:
 def owned(texts) -> None:
     """At the named action (POST /api/workspace/datasets/own): the cells a person said are their own words are theirs from then on, as if they had typed them."""
     with _lock:
-        for text in (_flat(t) for t in texts if isinstance(t, str)):
-            for piece in [w for w in _whole if w in text]:
-                del _whole[piece]
-            for cjk in (True, False):
-                for run in _windows(text, cjk):
-                    _runs.pop(run, None)
+        for text in (t for t in texts if isinstance(t, str)):
+            _forget(text)
 
 
 def typed(payload) -> None:
     """At an entry: words a person typed in a free-text field at the top of the request are theirs, even where the model wrote the same."""
-    texts = [_flat(payload[k]) for k in TYPED if isinstance(payload, dict) and isinstance(payload.get(k), str)]
+    texts = [payload[k] for k in TYPED if isinstance(payload, dict) and isinstance(payload.get(k), str)]
     if not texts:
         return
     with _lock:
         for text in texts:
-            for piece in [w for w in _whole if w in text]:
-                del _whole[piece]
-            for cjk in (True, False):
-                for run in _windows(text, cjk):
-                    _runs.pop(run, None)
+            _forget(text)
+
+
+def _forget(text: str) -> None:
+    """Under the lock: the noted sentences and runs `text` holds are a person's from now on."""
+    flat = normal(text)
+    for piece in [w for w in _whole if w in flat]:
+        del _whole[piece]
+    for run in text_runs(flat):
+        _runs.pop(run, None)
 
 
 def reset(to=None) -> None:
@@ -303,10 +316,10 @@ def noted() -> tuple:
 
 def _found(text: str, whole: dict, runs: dict) -> str | None:
     """The noted sentence `text` holds, whole or by a run of it; None if none."""
-    flat = _flat(text)
-    for piece in whole:
+    flat = normal(text)
+    for piece, said in whole.items():
         if piece in flat:
-            return piece
+            return said
     if runs:
         for run in text_runs(flat):
             if run in runs:

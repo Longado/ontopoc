@@ -8,7 +8,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.model_text import noted_runs, text_runs
+from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -878,6 +878,12 @@ def fan_refusal(column: str, pipeline: str | None, fn: str) -> str:
 DRAFTED_BY_MODEL = 'case_drafter:'   # the origin of a dataset version the case drafter wrote: case_drafter:<prompt version>:<model>
 
 
+# The columns of a case set the case drafter wrote whose values are the model's own words. The others are not, though the model chose some of them: the id,
+# the specification's version and the clause ids are code's or checked against the specification, and the steps and expected values are written by code
+# from terms and values checked against the vocabulary (case_drafter: term=value), the short codes D-1 leaves to the feature's own check.
+DRAFTED_MODEL_COLUMNS = ('purpose',)
+
+
 def drafted_by_model(origin) -> bool:
     """Whether a dataset version's origin says the case drafter wrote it: its rows are the model's words, labelled so wherever they go out (model_text)."""
     return isinstance(origin, str) and origin.startswith(DRAFTED_BY_MODEL)
@@ -892,14 +898,15 @@ PIECE_WORDS, PIECE_CHARS = 3, 6   # a piece shorter than a D-1 run that still ma
 
 def model_written_columns(conn, dataset_id: int) -> list[str]:
     """The columns of this dataset version that hold what a model wrote, in the version's order (check D-1: wherever their cells go out, they are labelled).
-    The mark is set by the producer and travels with the data: every column of a version the case drafter wrote (its origin), a column a pipeline wrote from a
-    model's answer or from a marked input (column_mark 'ai'), a column a person's upload kept from a marked version (carry_model_marks). Empty for anything else."""
+    The mark is set by the producer and travels with the data: the columns of a version the case drafter wrote whose values the model wrote
+    (DRAFTED_MODEL_COLUMNS), a column a pipeline wrote from a model's answer or from a marked input (column_mark 'ai'), a column a person's upload kept from a
+    marked version (carry_model_marks). Empty for anything else."""
     found = conn.execute('SELECT origin FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
     if found is None:
         return []
-    every = drafted_by_model(found[0])
-    return [n for (n,) in conn.execute('SELECT c.name FROM "column" c WHERE c.dataset_id = ? AND (? OR EXISTS (SELECT 1 FROM column_mark m WHERE m.dataset_id = c.dataset_id '
-                                       "AND m.column_name = c.name AND m.mark = 'ai')) ORDER BY c.position", (dataset_id, every))]
+    drafted = drafted_by_model(found[0])
+    marked = {n for (n,) in conn.execute("SELECT column_name FROM column_mark WHERE dataset_id = ? AND mark = 'ai'", (dataset_id,))}
+    return [n for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset_id,)) if n in marked or (drafted and n in DRAFTED_MODEL_COLUMNS)]
 
 
 def _carried(conn, dataset_id: int) -> dict:
@@ -920,9 +927,9 @@ def model_changed(conn, dataset_id: int) -> dict[str, int]:
 
 
 def _cells(conn, dataset: dict, column: str) -> list[str]:
-    """The filled cells of a column, spaces trimmed and runs of spaces read as one: what a content match compares."""
+    """The filled cells of a column, as stored."""
     table = conn.execute('SELECT table_name FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0]
-    return [t for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)}') if (t := ' '.join(str(v).split()) if v is not None else '')]
+    return [t for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)}') if (t := str(v).strip() if v is not None else '')]
 
 
 def _cjk_text(text: str) -> bool:
@@ -939,20 +946,27 @@ def _pieces(text: str, size: int | None = None) -> set[str]:
 
 
 class _Marked:
-    """A marked column of the version a person uploaded over, as a cell of the new version is matched against it. A cell matches when it
-    - is one of its cells (spaces trimmed), or
+    """A marked column of the version a person uploaded over, as a cell of the new version is matched against it. Only its cells that D-1 counts as prose
+    (model_text.sentences) can be matched: a number, a date, an id, a short value or a code is never the model's words by being equal to one. All text is
+    compared in D-1's normal form (model_text.normal: NFKC, casefolded, no punctuation, one space). A cell matches when it
+    - is one of those cells, or
     - shares a run with one of them: D-1's own runs, 6 words or 12 CJK characters (model_text.noted_runs, text_runs), so a cell with words added or a column
       merged from it still matches, and the carry and the check cannot drift apart, or
     - is a piece of one of them, or holds one, of at least PIECE_WORDS words or PIECE_CHARS CJK characters: a split column's halves are shorter than a run."""
     def __init__(self, cells: list[str]):
-        self.cells = set(cells)
-        self.runs = {r for c in self.cells for r in noted_runs(c)[0]}
+        self.every = {normal(c) for c in cells}   # what an unchanged cell equals
+        prose = [c for c in cells if sentences(c)]
+        self.cells = {normal(c) for c in prose}
+        self.runs = {r for c in prose for r in noted_runs(c)[0]}
         self.pieces = {p for c in self.cells for p in _pieces(c)}
         # cells long enough to count when another cell holds them whole, and too short for a run (one held with its runs shares them)
         self.short = {c for c in self.cells if _pieces(c) and not noted_runs(c)[0]}
         self.longest = max((_size(c) for c in self.short), default=0)
 
     def matches(self, cell: str, windows: set[str]) -> bool:
+        """Whether a cell, in normal form with its windows (text_runs), matches this column."""
+        if not self.cells:
+            return False
         if cell in self.cells or windows & self.runs:
             return True
         mine = _pieces(cell)
@@ -968,8 +982,8 @@ def _size(text: str) -> int:
 
 def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list[str]:
     """A person's upload over a version with model-written columns (the current one, or the older one whose content it repeats): the mark goes by content, not by
-    header. A column of the new version keeps it when at least MATCH_SHARE of its filled cells (spaces trimmed) match one marked column of that version (_Marked:
-    the same cell, a D-1 run of one, or a piece of one), whatever its name or place now: a renamed, moved, edited, merged or split column stays marked, a column
+    header. A column of the new version keeps it when at least MATCH_SHARE of its filled cells match the prose of one marked column of that version (_Marked:
+    the same cell, a D-1 run of one, or a piece of one, in D-1's normal form), whatever its name or place now: a renamed, moved, edited, merged or split column stays marked, a column
     the person wrote anew does not, and a column left out goes. The version says who edited it and, for each column, which column it came from and how many of
     its cells are not that column's own (changes.model_written); the log keeps a line. Only a person who asks, and another who confirms, take the mark off
     (own_words). Run inside the upload's transaction. Returns the columns marked."""
@@ -981,10 +995,11 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
         cells = _cells(conn, dataset, name)
         if not cells:
             continue
-        windows = [text_runs(c) for c in cells]
-        (version, column), seen = max(((key, sum(m.matches(c, w) for c, w in zip(cells, windows))) for key, m in sources.items()), key=lambda kv: kv[1])
-        if seen >= MATCH_SHARE * len(cells):
-            kept[name] = {'version': version, 'column': column, 'changed': sum(c not in sources[(version, column)].cells for c in cells)}
+        flat = [normal(c) for c in cells]
+        windows = [text_runs(c) for c in flat]
+        (version, column), seen = max(((key, sum(m.matches(c, w) for c, w in zip(flat, windows))) for key, m in sources.items()), key=lambda kv: kv[1])
+        if seen and seen >= MATCH_SHARE * len(cells):
+            kept[name] = {'version': version, 'column': column, 'changed': sum(c not in sources[(version, column)].every for c in flat)}
     if not kept:
         return []
     conn.executemany("INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, 'ai')", [(dataset['id'], c) for c in kept])

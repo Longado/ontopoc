@@ -38,7 +38,7 @@ from ontology_poc_generator.pipelines import (
 from ontology_poc_generator.row_rules import has_rules
 from ontology_poc_generator.type_access import dataset_hidden, view_input_hidden
 from ontology_poc_generator.workspace_store import (
-    DRAFTED_BY_MODEL, SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
+    DRAFTED_BY_MODEL, DRAFTED_MODEL_COLUMNS, SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
 from ontology_poc_generator.object_views import view_summary, view_visible
 from ontology_poc_generator.lang import tr
 
@@ -142,7 +142,7 @@ def build_context(conn, user: dict | None = None) -> tuple[dict, dict]:
     for dataset, column, mark in conn.execute('SELECT d.name, m.column_name, m.mark FROM column_mark m JOIN dataset d ON d.id = m.dataset_id'):   # a column a pipeline wrote carries its marks on (any version of the dataset: the safer reading)
         (unsent if mark == 'unsent' else ai).add(f'{dataset}.{column}')
     ai |= {f'{dataset}.{column}' for dataset, column in conn.execute('SELECT d.name, c.name FROM dataset d JOIN "column" c ON c.dataset_id = d.id WHERE substr(d.origin, 1, ?) = ?',
-                                                                     (len(DRAFTED_BY_MODEL), DRAFTED_BY_MODEL))}   # every column the case drafter wrote is the model's (model_written_columns), any version too
+                                                                     (len(DRAFTED_BY_MODEL), DRAFTED_BY_MODEL)) if column in DRAFTED_MODEL_COLUMNS}   # the columns of a drafted case set the model wrote (model_written_columns), any version too
     for content, in conn.execute("SELECT content_json FROM element_state WHERE element_id LIKE 'objtype:%' AND content_json IS NOT NULL"):
         c = json.loads(content)
         codes |= {f'{c["dataset"]}.{p["column"]}' for p in c['properties'] if p['enum']}

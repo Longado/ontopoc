@@ -1,13 +1,13 @@
 """Check D-1, model provenance travels with the data: a dataset version, or a column of one, that holds what a model wrote carries a mark its producer set
-(the case drafter: the version's origin; an LLM step of a pipeline: column_mark 'ai'), and what is made from it inherits the mark by column: a pipeline's
+(the case drafter: the version's purpose column, DRAFTED_MODEL_COLUMNS; an LLM step of a pipeline: column_mark 'ai'), and what is made from it inherits the mark by column: a pipeline's
 preview and output, an object type's objects, the explorer's object, a list a query found, the groups of a chart, a board card or an answer, a person's edited
 re-upload. Every route and download that serves those cells says so: the column carries model_written in the JSON, groups carry groups_model_written, a
 download carries X-OntoPoc-Drafted-By-Model and AI-drafted in its file name, and the page shows a note. A count, a sum or an average code worked out over
 the model's values is not the model's words.
 
 The re-upload rule goes by content, not by header: a column of a version a person uploads over a version with model-written columns keeps the mark when at
-least half of its filled cells match one marked column (the same cell, a D-1 run of one, or a piece of 3 words or 6 CJK characters), whatever its name or
-place, merged or split, with "edited by <person>" beside it. The mark comes
+least half of its filled cells match the prose of one marked column (the same sentence, a D-1 run of one, or a piece of 3 words or 6 CJK characters, all in
+D-1's normal form), whatever its name or place, merged or split, with "edited by <person>" beside it. Numbers, ids and short values never carry it. The mark comes
 off only by two people: the uploader asks to own named columns whose cells they changed (POST /api/workspace/datasets/own), another builder or an admin
 confirms (POST /api/workspace/datasets/own/confirm). The log keeps both.
 
@@ -369,7 +369,7 @@ class DraftedCasesTravelTests(Case):
         self.assertEqual((done['columns'], done['requested_by']), (['purpose'], 'Ann'))
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
         self.assertEqual(marked(detail['columns']), [])
-        self.assertIsNone(detail['own_request'])
+        self.assertIsNone(detail.get('own_request'))   # nothing model-written is left to own
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertIsNone(headers['X-OntoPoc-Model-Written-Columns'])
         [(who, line)] = self.log(name, 'model_text_own_requested')
