@@ -788,3 +788,69 @@ for _variant, (_, _readers) in VARIANTS.items():
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def replies(base: str, method: str, path: str, payload=None, headers=None) -> list[int]:
+    """The status of every HTTP response the service writes on one connection for one request, read off the raw socket: a route that answers and then falls
+    through to the 404 at the end of the dispatch writes two."""
+    import socket
+    from urllib.parse import urlsplit
+    where = urlsplit(base)
+    data = b'' if method == 'GET' else json.dumps(payload or {}).encode()
+    head = {'Host': where.netloc, 'Connection': 'close', 'Content-Type': 'application/json', 'Content-Length': str(len(data)), **(headers or {})}
+    if method == 'POST':
+        head['Origin'] = base
+    request = f'{method} {path} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in head.items()) + '\r\n'
+    with socket.create_connection((where.hostname, where.port), timeout=60) as sock:
+        sock.sendall(request.encode('utf-8') + data)
+        got = b''
+        while chunk := sock.recv(65536):
+            got += chunk
+    statuses = []
+    while got:
+        top, _, rest = got.partition(b'\r\n\r\n')
+        lines = top.decode('latin-1').split('\r\n')
+        statuses.append(int(lines[0].split()[1]))
+        length = next((int(l.split(':', 1)[1]) for l in lines[1:] if l.lower().startswith('content-length:')), len(rest))
+        got = rest[length:]
+    return statuses
+
+
+class OneReplyTests(_Harness):
+    """Every request gets exactly one response: each route in CALLS and each of the agent-request routes (A16), as a person and with a token."""
+
+    def test_every_route_writes_exactly_one_response(self):
+        with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), self.service(gateway=RecordingModel()) as (base, _):
+            team = self.people(base, 'ann')
+            ann = team['ann']
+            cookie = {'Cookie': f'{ann.cookie_name}={ann.cookie}'}
+            token = must(ann.post('/api/auth/tokens', {'label': 'one reply', 'scope': 'all'}), 'token')['token']
+            fill = {'doc': 'none', 'q': '1', 'board': '1', 'rule': 'none', 'link': '1.x'}
+            calls = [(m, p.format(**fill), json.loads(json.dumps(b).replace('"{board}"', '1').replace('{link}', '1.x')) if b is not None else None, cookie) for m, p, b in CALLS]
+            calls += [('GET', '/api/workspace/agent-requests', None, cookie), ('GET', '/api/workspace/agent-requests/1', None, cookie),
+                      ('POST', '/api/workspace/agent-requests', {'action': 'none'}, cookie),
+                      ('GET', '/api/workspace/agent-requests', None, {'Authorization': f'Bearer {token}'}),
+                      ('POST', '/api/workspace/agent-requests', {'action': 'none'}, {'Authorization': f'Bearer {token}'}),
+                      ('POST', '/api/workspace/actions/undo', {'id': 1}, {'Authorization': f'Bearer {token}'})]
+            for method, path, payload, headers in calls:
+                statuses = replies(base, method, path, payload, headers)
+                self.assertEqual(len(statuses), 1, (method, path, statuses))
+
+    def test_every_handler_the_dispatch_calls_is_followed_by_return(self):
+        """The same, read from the source: an `if` whose last statement hands the request to a handler ends with `return`, so nothing after it answers too."""
+        lines = Path(inspect.getsourcefile(ontology_server)).read_text(encoding='utf-8').split('\n')
+        start = next(i for i, l in enumerate(lines) if l.startswith('        def do_GET('))
+        found = []
+        for i in range(start, len(lines)):
+            opened = re.match(r'^(\s+)if .*:\s*$', lines[i])
+            if not opened:
+                continue
+            body, j = [], i + 1
+            while j < len(lines) and (lines[j].startswith(opened.group(1) + ' ') or not lines[j].strip()):
+                if lines[j].strip():
+                    body.append(lines[j].strip())
+                j += 1
+            ends_else = j < len(lines) and lines[j].strip().startswith(('else', 'elif'))
+            if body and re.match(r'self\.\w+\(', body[-1]) and not body[-1].startswith('self.reply') and 'return' not in body and not ends_else:
+                found.append((i + 1, body[-1]))
+        self.assertEqual(found, [])
