@@ -13,10 +13,18 @@ tests/test_relations_many (a link table joins them).
 Expected numbers are counted from the rows written here or by SQL over them, never from the service."""
 import csv
 import io
+import re
 import sqlite3
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest import mock
 from urllib.parse import quote as url_quote
 
+from ontology_poc_generator import ontology_graph
 from ontology_poc_generator.grammars import plain
+from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_ai_property import AiPropertyCase
 from tests.test_case_check import CASES_TEXT, NO_FORM, RECORDS_TEXT
 from tests.test_pipeline_llm import RowModel
@@ -27,6 +35,27 @@ LINEAGE = '/api/workspace/graph/lineage'
 IMPACT = '/api/workspace/impact'
 UNKNOWN_CLAUSE = 'R99.9'
 EXTRA_CASE = f'X01,line_pressure at 8.5 held for 3 s enters Fault,{UNKNOWN_CLAUSE},1,line_pressure=8.5 for 3 s,pump_state=Fault\n'
+
+
+WRITES = re.compile(r'\s*(CREATE|INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER)\b', re.I)
+TEMP = re.compile(r'\bTEMP(ORARY)?\b|\btemp\.', re.I)   # a scratch table of the connection's own: no lock on the file
+
+
+@contextmanager
+def no_writes_in_lineage(test):
+    """Every statement the lineage runs inside its read transaction, traced: none may write the file (a write there takes the write lock from every other
+    request until the listing ends, or fails when another writer holds it)."""
+    seen, real = [], ontology_graph._lineage_graph
+
+    def traced(conn, user):
+        conn.set_trace_callback(lambda sql: seen.append(sql) if WRITES.match(sql) and not TEMP.search(sql) else None)
+        try:
+            return real(conn, user)
+        finally:
+            conn.set_trace_callback(None)
+    with mock.patch.object(ontology_graph, '_lineage_graph', traced):
+        yield
+    test.assertEqual(seen, [])
 
 
 def cases_citing(text: str, clauses: set[str]) -> list[str]:
@@ -53,7 +82,8 @@ class RuleLineageTests(DosingCase):
 
     def test_a_changed_clause_lights_its_items_and_the_cases_citing_them(self):
         self.prepare()
-        graph = self.lineage(self.bob)
+        with no_writes_in_lineage(self):
+            graph = self.lineage(self.bob)
         item = self.node(graph, self.ids['R4.1'])
         self.assertEqual((item['kind'], item['clause']), ('rule_item', 'R4.1'))
         clause = next(e['from'] for e in graph['edges'] if e['to'] == item['id'] and e['from'].startswith('clause:'))
@@ -131,13 +161,15 @@ class DerivedLineageTests(ManyCase):
             self.ok(bob.post('/api/workspace/types/derived/confirm', {'type': 'article', 'english_name': 'double_words', 'version': line['version'], 'seen': line['seen']}))
             made = self.ok(ann.post('/api/workspace/watches', {'name': 'Words written', 'type': 'article', 'measure': 'derived:double_words', 'fn': 'sum',
                                                                'when': {'op': 'gt', 'value': 1000}, 'channel': 'in_app', 'recipients': []}))
-            graph = self.ok(ann.get(LINEAGE))
+            with no_writes_in_lineage(self):
+                graph = self.ok(ann.get(LINEAGE))
+                touched = self.ok(bob.post(IMPACT, {'touches': 'derived:article:double_words'}))['touched']
             derived, watch = 'derived:article:double_words', f'watch:{made["id"]}'
             node = next(n for n in graph['nodes'] if n['id'] == watch)
             self.assertEqual((node['kind'], node['name'], node['state']), ('watch', 'Words written', 'confirmed'))
             self.assertIn({'from': derived, 'to': watch}, graph['edges'])   # the number it watches reads the derived property
             self.assertIn({'from': 'objtype:article', 'to': watch}, graph['edges'])
-            self.assertIn(watch, self.ok(bob.post(IMPACT, {'touches': derived}))['touched'])
+            self.assertIn(watch, touched)
 
     def ok(self, response, status=200):
         self.assertEqual(response[0], status, response[1])
@@ -208,3 +240,48 @@ class AiLineageTests(AiPropertyCase):
             self.assertIn({'from': 'objtype:ticket', 'to': node['id']}, graph['edges'])
             plain_ones = [n for n in graph['nodes'] if n['kind'] == 'derived' and n['derived_kind'] != 'ai']
             self.assertFalse(any('ai_generated' in n for n in plain_ones))
+
+
+class LineageReadLockTests(unittest.TestCase):
+    """The lineage reads in one read transaction and writes nothing inside it, on a workspace where no board was ever made too: another request may take the
+    write lock while it reads, and a writer holding the lock does not make it fail."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'workspace.sqlite'
+        open_workspace(self.path).close()
+
+    def other(self):
+        conn = sqlite3.connect(self.path, isolation_level=None, timeout=0.2)
+        self.addCleanup(conn.close)
+        return conn
+
+    def test_another_writer_may_take_the_lock_while_the_lineage_lists_boards(self):
+        real, took = ontology_graph._board_nodes, []
+
+        def listing(conn, user, ids):
+            out = real(conn, user, ids)
+            other = self.other()
+            other.execute('BEGIN IMMEDIATE')   # refused as locked if the boards' part wrote
+            other.execute('ROLLBACK')
+            took.append(True)
+            return out
+        conn = open_workspace(self.path)
+        self.addCleanup(conn.close)
+        with mock.patch.object(ontology_graph, '_board_nodes', listing), no_writes_in_lineage(self):
+            ontology_graph.lineage_graph(conn, None)
+        self.assertEqual(took, [True])
+
+    def test_a_writer_holding_the_lock_does_not_fail_the_lineage(self):
+        real, other = ontology_graph._board_nodes, self.other()
+
+        def listing(conn, user, ids):
+            other.execute('BEGIN IMMEDIATE')   # another request takes the write lock between the lineage's first reads and its boards, and holds it
+            return real(conn, user, ids)
+        conn = open_workspace(self.path)
+        self.addCleanup(conn.close)
+        with mock.patch.object(ontology_graph, '_board_nodes', listing):
+            graph = ontology_graph.lineage_graph(conn, None)
+        other.execute('COMMIT')   # its commit waits for the lineage's read to end (rollback journal), which it now has
+        self.assertEqual(graph['nodes'], [])
