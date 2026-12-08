@@ -12,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -150,13 +151,24 @@ class KindsServiceTests(base.SourceCase):
 
 class OneSelectTests(unittest.TestCase):
     def test_one_select_that_writes_nothing_passes_and_names_and_text_are_read_past(self):
-        for sql in ('SELECT 1', '  select TOP (10) * FROM [dbo].[orders]', "SELECT 'a;b -- c /* d */ INSERT' AS x", 'SELECT [we]];ird] FROM [s].[t]', 'SELECT "into" FROM t'):
+        for sql in ('SELECT 1', '  select TOP (10) * FROM [dbo].[orders]', "SELECT 'a;b -- c /* d */ INSERT' AS x", 'SELECT [we]];ird] FROM [s].[t]', 'SELECT "into" FROM t',
+                    'SELECT (SELECT 1) AS x', 'SELECT a, b FROM t WHERE a = 1 AND b IN (1, 2) ORDER BY a DESC', "SELECT N'中' AS x", 'SELECT COUNT(*) FROM t AS u JOIN v ON u.id = v.id'):
             self.assertEqual(source_connect.one_select(sql), sql)
 
     def test_anything_else_is_refused_before_it_is_sent(self):
         for sql in ('DELETE FROM t', 'UPDATE t SET a = 1', 'SELECT 1; DROP TABLE t', 'SELECT 1;', 'SELECT * INTO copy FROM t', 'SELECT 1 -- x', 'SELECT 1 /* x */',
                     'EXEC sp_who', "SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'SELECT 1')", "WAITFOR DELAY '0:0:5'", 'WITH x AS (SELECT 1) DELETE FROM t',
                     'SELECT [unclosed FROM t', "SELECT 'unclosed", 'SET NOCOUNT ON', 'BEGIN TRAN', 'SELECT NEXT VALUE FOR s', ''):
+            with self.subTest(sql=sql), self.assertRaises(SourceError):
+                source_connect.one_select(sql)
+
+    def test_a_second_statement_is_refused_wherever_it_starts_and_only_the_words_of_one_select_are_let_through(self):
+        """T-SQL needs no semicolon between statements: a word that starts one, after a complete SELECT, is a second statement. A bare word right after a value
+        (an alias without AS) is refused for the same reason; so is any reserved word a single SELECT does not use."""
+        for sql in ('SELECT 1 DISABLE TRIGGER ALL ON dbo.t', 'SELECT 1 SELECT 2', 'SELECT a FROM t SELECT b FROM u', 'RECEIVE * FROM q', "WRITETEXT t.c @p 'x'", 'SETUSER',
+                    "RAISERROR('x', 16, 1) WITH LOG", 'SELECT 1 RECEIVE * FROM q', "SELECT 1 WRITETEXT t.c @p 'x'", 'SELECT 1 SETUSER', "SELECT 1 RAISERROR('x', 16, 1) WITH LOG",
+                    'SELECT 1 x', 'SELECT a FROM t u', 'SELECT 1 [x]', 'SELECT @@VERSION', 'SELECT * FROM #tmp', 'SELECT 1 UNION SELECT 2', 'SELECT 1)', 'SELECT (1',
+                    'SELECT * FROM t WITH (NOLOCK)', 'SELECT 1 FOR XML PATH', 'SELECT * FROM t AS u ENABLE TRIGGER x ON t', 'SELECT CASE WHEN 1 = 1 THEN 1 END x'):
             with self.subTest(sql=sql), self.assertRaises(SourceError):
                 source_connect.one_select(sql)
 
@@ -173,8 +185,8 @@ class OneSelectTests(unittest.TestCase):
 class Raw:
     """A pytds connection as far as SqlServer uses it: cursors that answer each statement from `answers`, in order."""
 
-    def __init__(self, *answers, description=(('a',),)):
-        self.answers, self.statements, self.closed, self.description = list(answers), [], 0, description
+    def __init__(self, *answers, description=(('a',),), delay=0.0):
+        self.answers, self.statements, self.closed, self.description, self.delay, self.cancelled = list(answers), [], 0, description, delay, 0
         self._tds_socket = SimpleNamespace(sock=mock.Mock(), query_timeout=None)
 
     def cursor(self):
@@ -193,6 +205,13 @@ class Raw:
             def fetchmany(self, n):
                 out, self.rows = self.rows[:n], self.rows[n:]
                 return out
+
+            def fetchone(self):   # a server that sends a row every `delay` seconds
+                time.sleep(raw.delay)
+                return self.rows.pop(0) if self.rows else None
+
+            def cancel(self):
+                raw.cancelled += 1
 
             def close(self):
                 pass
@@ -232,10 +251,50 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(source_connect.SqlServer(raw, '').writes(), (True, '能建表或改表结构'))
         source_connect.one_select(raw.statements[0])   # the privilege check is one SELECT too
 
+    def test_a_statement_that_trickles_past_the_time_limit_is_cancelled_and_refused_whatever_each_row_took(self):
+        """The driver's limit is per receive; a server that sends a row every quarter second never trips it. The whole statement has a wall-clock limit of its own."""
+        raw = Raw([('dbo', 'orders', 'TABLE', 30)], [(i,) for i in range(30)], delay=0.25)
+        with mock.patch.object(source_connect, 'STATEMENT_SECONDS', 1):
+            began = time.monotonic()
+            with self.assertRaises(SourceError) as caught:
+                source_connect.SqlServer(raw, PASSWORD).read('dbo.orders', 100)
+            took = time.monotonic() - began
+        self.assertLess(took, 1.6)
+        self.assertIn('超过时限', str(caught.exception))
+        self.assertEqual((raw.cancelled, raw.closed), (1, 1))   # the statement is cancelled, then the connection (and its transaction) ends
+        waits = [c.args[0] for c in raw._tds_socket.sock.settimeout.call_args_list]
+        self.assertTrue(waits and all(0 < w <= 1 for w in waits[:-1]), waits)   # each receive may wait only for what is left of the limit
+
+    def test_the_listing_and_the_privilege_check_pass_the_gate_they_go_through(self):
+        listing = Raw([])
+        source_connect.SqlServer(listing, '').tables()
+        privileges = Raw([(0, 0, 0)])
+        source_connect.SqlServer(privileges, '').writes()
+        for sql in listing.statements + privileges.statements + ['SELECT TOP (501) * FROM [dbo].[orders]']:
+            self.assertEqual(source_connect.one_select(sql), sql)
+
     def test_sql_server_values_become_text_and_a_rowversion_is_left_out_and_named(self):
         self.assertEqual([text_of(v) for v in (UUID('6f9619ff-8b86-d011-b42d-00c04fc964ff'), Decimal('12.3400'), True, datetime(2026, 1, 5, 8, 30, tzinfo=timezone(timedelta(hours=8))))],
                          ['6f9619ff-8b86-d011-b42d-00c04fc964ff', '12.3400', 'true', '2026-01-05 00:30:00'])
         self.assertEqual(records_of(['id', 'rv'], [(1, b'\x00\x00\x00\x00\x00\x00\x07\xd1')]), ([{'id': '1'}], ['rv']))
+
+
+class SlowPullTests(base.SourceCase):
+    KIND = 'sqlserver'
+
+    def open_db(self, host, address, port, database, user, password, tls, ca_pem=None):
+        self.opened.append((address, port, database, user, password, host, tls))
+        return source_connect.SqlServer(Raw([('dbo', 'orders', 'TABLE', 30)], [(f'A{i:03d}', i) for i in range(30)], description=(('订单号',), ('金额',)), delay=0.25), password)
+
+    def test_a_pull_that_runs_past_the_time_limit_fails_and_writes_no_version(self):
+        with self.service() as (base_url, out):
+            ann = self.team(base_url)['ann']
+            with mock.patch.object(source_connect, 'STATEMENT_SECONDS', 1):
+                status, body = self.ask(ann, 'post', '/api/workspace/sources/pull', {'source': '订单库', 'table': 'dbo.orders', 'name': '订单'})
+            self.assertEqual(status, 200, body)
+            self.assertEqual((body['run']['status'], body['run']['version']), ('failed', None))
+            self.assertIn('超过时限', body['run']['error'])
+            self.assertEqual(self.ask(ann, 'get', '/api/workspace/datasets/%E8%AE%A2%E5%8D%95')[0], 404)
 
 
 class TdsError(Exception):
