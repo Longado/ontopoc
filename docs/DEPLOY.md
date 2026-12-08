@@ -73,6 +73,18 @@ The service trusts only the last address in X-Forwarded-For, and counts sign-in 
 
 `--no-auth` (sign-in turned off) is only for trying it out on your own machine; together with `--origin` it is refused.
 
+### Python steps in pipelines (optional)
+
+Off unless you install them and an admin turns them on in Settings; the public demo never runs them. A builder's Python code runs over one step's rows in a sandbox (CPython built for WASI, under wasmtime, in a child process; no network, no files, no other processes). To make them available on this machine:
+
+```bash
+pip install --require-hashes -r requirements/python-step.txt          # wasmtime 48.0.0, checked by its hashes
+python -m ontology_poc_generator.pipeline_python install                # the pinned CPython 3.15.2 WASI build, checked by sha256, into ~/.cache/ontopoc/python-wasi
+python -m ontology_poc_generator.pipeline_python check                  # {"available": true, ...} or the reason it is not
+```
+
+Set `ONTOPOC_PYTHON_RUNTIME` to keep the runtime elsewhere (it must be the same for `install` and the service). With no network, pass the release zip: `... pipeline_python install python-3.15.2-wasi_sdk-33.zip`. The Docker image includes them only when built with `--build-arg PYTHON_STEP=1`. Limits, what is recorded and the threat model are in [design/PYTHON-STEP.md](design/PYTHON-STEP.md).
+
 ## 4. Data and backups
 
 Two things in the data folder must be backed up together:

@@ -73,6 +73,18 @@ location /api/ {
 
 `--no-auth`（关掉登录）只给自己机器上的试用，和 `--origin` 一起用会被拒绝。
 
+### 管道里的 Python 步骤（可选）
+
+不装、管理员不在“设置”里打开，就不运行；公开演示站从不运行。建设者写的 Python 代码在沙箱里对一个步骤的行运行（为 WASI 编译的 CPython，在 wasmtime 里，放在子进程中；不能联网、不能读写文件、不能开别的进程）。要在这台机器上用：
+
+```bash
+pip install --require-hashes -r requirements/python-step.txt          # wasmtime 48.0.0，按哈希核对
+python -m ontology_poc_generator.pipeline_python install                # 固定版本的 CPython 3.15.2 WASI 构建，按 sha256 核对，放到 ~/.cache/ontopoc/python-wasi
+python -m ontology_poc_generator.pipeline_python check                  # {"available": true, ...}，或者说出为什么不行
+```
+
+想放到别处，设 `ONTOPOC_PYTHON_RUNTIME`（`install` 和服务要用同一个值）。没有网络时，给它发布包：`... pipeline_python install python-3.15.2-wasi_sdk-33.zip`。Docker 镜像只有用 `--build-arg PYTHON_STEP=1` 构建时才带上它。限额、记录了什么、威胁模型见 [design/PYTHON-STEP.md](design/PYTHON-STEP.md)（英文）。
+
 ## 4. 数据和备份
 
 数据目录里要一起备份的两样：
