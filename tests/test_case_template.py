@@ -412,6 +412,32 @@ class ExportTests(TemplateCase):
         note = {r[0]: r[1] for r in rows_of(book['OntoPoc note']) if r and r[0]}
         self.assertIn('charts: 1', note['Left out'])
 
+    def test_a_number_format_does_not_hide_or_replace_a_value(self):
+        """;;; hides a value and "=x" shows fixed text in its place: a case cell and a kept sheet's value cell get General (or a plain number or date
+        format); a header cell keeps its own."""
+        def more(book):
+            cases = book['Test cases']
+            cases['B4'].number_format = ';;;'
+            cases['C4'].number_format = '"=x"'
+            cases['B3'].number_format = '"=x"'
+            history = book['Revision history']
+            history['A2'].number_format = ';;;'
+            history['B2'].number_format = '@'
+            history['C2'] = 3.5
+            history['C2'].number_format = '0.00'
+            history['D2'].number_format = 'yyyy-mm-dd'
+        made = self.draft_set()
+        self.ready(demo_template(more=more))
+        status, _, data = self.export(made['id'])
+        self.assertEqual(status, 200, data)
+        book = openpyxl.load_workbook(io.BytesIO(data))
+        cases, history = book['Test cases'], book['Revision history']
+        rows = range(4, 4 + len(made['cases']))
+        self.assertEqual({cases[f'{col}{r}'].number_format for col in 'BC' for r in rows}, {'General'})
+        self.assertEqual((history['A2'].number_format, history['B2'].number_format, history['C2'].number_format, history['D2'].number_format),
+                         ('General', 'General', '0.00', 'yyyy-mm-dd'))
+        self.assertEqual(cases['B3'].number_format, '"=x"')   # a header keeps its look
+
     def test_no_formula_reaches_the_export_and_no_external_link(self):
         """The Leader's decision: the export writes no formula at all. A formula in a kept sheet becomes the value Excel saved for it, or nothing, and is
         counted in the provenance sheet; external links are removed."""
