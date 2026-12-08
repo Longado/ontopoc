@@ -253,10 +253,10 @@ def _as_chart(conn, kind: str, query: dict, view: str | None, derived: dict, cat
 
 def _shown(spec: dict, catalog: dict, derived: dict) -> str:
     """The query a component shows, written from its spec as the board saves and runs it (never from what the model wrote). A query card shows its own text,
-    the one the board runs. A chart shows, in OntoPoc Query words, the type it reads, its view (`o IN VIEW name`: the view's rows are taken first), its
-    conditions, its group, what it computes and its order: a number, bar or pie its count, sum or average; a statistics table the objects counted and every
-    statistic explorer.STAT_COLUMNS computes of its number. The view and the statistics past sum and average are more than the query language runs, so a
-    chart's text is read, not run again."""
+    the one the board runs. A chart shows, written by ontopoc_query.to_text as every shown query is, the type it reads, its view (`o IN VIEW name`: the
+    view's rows are taken first), its conditions, its group, what it computes and its order: a number, bar or pie its count, sum or average; a statistics
+    table the objects counted and every statistic explorer.STAT_COLUMNS computes of its number (more than one query computes, so that text is read, not run
+    again)."""
     if spec['chart']['kind'] == 'query':
         return spec['text']
     query, chart = spec['query'], spec['chart']
@@ -284,17 +284,11 @@ def _shown(spec: dict, catalog: dict, derived: dict) -> str:
     measure = {'field': measured, 'op': {'sum': 'sum', 'avg': 'average'}[chart['fn']]} if measured and not table else None
     top = chart.get('top')
     order = {'desc': 'largest', 'asc': 'smallest'}.get(chart.get('order')) or ('largest' if top else None)   # the top N are the biggest groups
-    lines = to_text({'start': start, 'where': where, 'via': [], 'group_by': group_by, 'share': None, 'measure': measure, 'top': top, 'order': order}, catalog).split('\n')
-    var = re.match(r'FROM \(([^:()]+):', lines[1]).group(1)
+    lines = to_text({'start': start, 'where': where, 'via': [], 'group_by': group_by, 'share': None, 'measure': measure, 'top': top, 'order': order,
+                     'views': [query['view']] if query.get('view') else []}, catalog).split('\n')
     if table:   # beside the objects counted, every statistic the table computes of its number
+        var = re.match(r'FROM \(([^:()]+):', lines[1]).group(1)
         lines[0] += ''.join(f', {fn}({var}.{_ident(measured)}) AS {_ident(label)}' for fn, label in STAT_COLUMNS.items())
-    if query.get('view'):
-        said = f'WHERE {var} IN VIEW {_ident(query["view"])}'
-        at = next((i for i, line in enumerate(lines) if line.startswith('WHERE ')), None)
-        if at is None:
-            lines.insert(2, said)
-        else:
-            lines[at] = said + '\n  AND ' + lines[at][len('WHERE '):]
     return '\n'.join(lines)
 
 
