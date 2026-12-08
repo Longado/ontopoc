@@ -317,3 +317,15 @@ test("a low-code page has an address of its own: the list, a new one, one by its
     assert.equal(navKeyOf(route), "pages");
   }
 });
+
+test("a workspace with no dataset yet leads with the data and leaves out the review items that hold nothing; once data exists the order returns", () => {
+  const groups = (user, has) => navFor(user, has).map((g) => [g.key, g.items.map((i) => i.key)]);
+  const builder = { role: "builder" };
+  assert.deepEqual(groups(builder, { datasets: false }).map(([k]) => k), ["main", "data", "objects", "apps"]);
+  assert.deepEqual(groups(builder, { datasets: false })[2][1], ["types", "relations", "lineage"]);   // 待确认, 要回答的问题, 用例核对, 待裁定的问题: nothing in them yet
+  assert.deepEqual(groups(builder, { datasets: false, confirm: true, questions: true })[2][1], ["confirm", "questions", "types", "relations", "lineage"]);   // one that holds something stays
+  assert.deepEqual(groups({ role: "viewer" }, { datasets: false }).map(([k]) => k), ["main", "data", "objects"]);
+  assert.deepEqual(groups(builder, { datasets: true }), groups(builder, {}));   // data exists, or not known yet: the order as before
+  assert.deepEqual(groups(builder, { datasets: true }).map(([k]) => k), ["main", "objects", "data", "apps"]);
+  assert.equal(groups(builder, { datasets: true })[1][1].length, 7);
+});
