@@ -1,15 +1,19 @@
 """The demo watch: deploy/demo/watch.sh checks the public demo's home page and health endpoint, retrying so one blip
 does not count, and prints a report for the demo-down issue; .github/workflows/demo-watch.yml runs it on a schedule
 with only the built-in token. These run the script against a local server that plays the demo up, down and flaky."""
+import os
 import re
 import subprocess
+import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'deploy' / 'demo' / 'watch.sh'
+ISSUE_SCRIPT = ROOT / 'deploy' / 'demo' / 'watch-issue.sh'
 WORKFLOW = ROOT / '.github' / 'workflows' / 'demo-watch.yml'
 HEALTH = '/api/ontology/health'
 
@@ -127,9 +131,69 @@ class WatchWorkflowTests(unittest.TestCase):
     def test_the_maintenance_switch_skips_the_check(self):
         self.assertIn("vars.DEMO_WATCH_OFF != '1'", self.text)
 
-    def test_it_calls_the_script_and_uses_the_demo_down_label(self):
+    def test_it_calls_both_scripts(self):
         self.assertIn('deploy/demo/watch.sh', self.text)
-        self.assertIn('demo-down', self.text)
+        self.assertIn('deploy/demo/watch-issue.sh', self.text)
+
+
+def ago(hours: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+class WatchIssueTests(unittest.TestCase):
+    """deploy/demo/watch-issue.sh against a stand-in gh that logs its calls: one demo-down issue, a comment at most
+    every 6 hours while down (counted from the last comment, or the issue's opening), and one on recovery."""
+
+    def run_issue(self, code: int, open_number: str = '', last: str = '') -> list[str]:
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(work)]))
+        (work / 'bin').mkdir()
+        gh = work / 'bin' / 'gh'
+        gh.write_text('#!/bin/sh\necho "gh $*" >> "$LOG"\n'
+                      'case "$1 $2" in "issue list") printf %s "$OPEN";; "issue view") printf %s "$LAST";; esac\n')
+        gh.chmod(0o755)
+        (work / 'report.md').write_text('**Demo down** report\n')
+        env = {**os.environ, 'PATH': f"{work / 'bin'}:{os.environ['PATH']}", 'LOG': str(work / 'log'),
+               'OPEN': open_number, 'LAST': last}
+        done = subprocess.run(['sh', str(ISSUE_SCRIPT), str(code), str(work / 'report.md')],
+                              capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        log = (work / 'log').read_text() if (work / 'log').exists() else ''
+        return [line for line in log.splitlines() if not line.startswith(('gh issue list', 'gh issue view'))]
+
+    def test_first_failure_opens_the_issue(self):
+        calls = self.run_issue(1)
+        self.assertTrue(any(c.startswith('gh issue create') and '--label demo-down' in c for c in calls), calls)
+
+    def test_still_down_within_6_hours_of_the_last_comment_stays_quiet(self):
+        self.assertEqual(self.run_issue(1, '42', ago(1)), [])
+        self.assertEqual(self.run_issue(1, '42', ago(5.9)), [])
+
+    def test_still_down_6_hours_after_the_last_comment_comments_once(self):
+        calls = self.run_issue(1, '42', ago(6.1))
+        self.assertEqual(len(calls), 1, calls)
+        self.assertTrue(calls[0].startswith('gh issue comment 42 --body-file'), calls)
+
+    def test_recovery_comments_back_up_and_closes(self):
+        calls = self.run_issue(0, '42', ago(1))
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(calls[0].startswith('gh issue comment 42'), calls)
+        self.assertEqual(calls[1], 'gh issue close 42')
+
+    def test_up_with_no_open_issue_does_nothing(self):
+        self.assertEqual(self.run_issue(0), [])
+
+
+class WatchDocsTests(unittest.TestCase):
+    def test_the_docs_say_the_switch_skips_manual_runs_and_schedules_stop_after_60_days(self):
+        en = (ROOT / 'docs' / 'DEPLOY.md').read_text(encoding='utf-8')
+        zh = (ROOT / 'docs' / 'DEPLOY.zh.md').read_text(encoding='utf-8')
+        self.assertIn('manual runs', en)
+        self.assertIn('60 days', en)
+        self.assertIn('6 hours', en)
+        self.assertIn('手动', zh.split('## 7.')[1])
+        self.assertIn('60 天', zh)
+        self.assertIn('6 小时', zh)
 
 
 if __name__ == '__main__':
