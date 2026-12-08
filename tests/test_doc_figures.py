@@ -366,6 +366,32 @@ class RuleDrafterFigureTests(WordCase):
         self.assertIn('agreed JSON', refused['error'])
 
 
+class TemplateFigureTests(unittest.TestCase):
+    """A case citing a figure, written into a lab's template (case_template): the verified-clauses cell keeps the clause, and its provenance names the
+    figure and its clause; the sources cell names it too."""
+
+    CASE = {'id': 'AI-001', 'purpose': 'Flushing goes to Standby after 30 s of pump_run_cmd 0', 'clauses': ['4.3'], 'backed': ['4.3'], 'method': 'state_transition',
+            'steps': ['pump_state=Flushing', 'pump_run_cmd=0'], 'expected': [{'cell': 'pump_state=Standby within 30 s', 'label': 'rule', 'by': ['4.3']}],
+            'sources': ['4.3', 'fig-1'], 'errors': [], 'notes': [], 'to_be_confirmed': [], 'figures': [{'id': 'fig-1', 'clause': '4.3'}]}
+    SET = {'defaults': {}, 'document': 'doc:spec', 'document_name': 'controller.docx', 'document_version': 1, 'records': None}
+
+    def test_the_clauses_cell_keeps_the_clause_and_its_provenance_names_the_figure(self):
+        from ontology_poc_generator import case_template
+        with lang.speaking('en'):
+            parts = case_template._parts(self.CASE, self.SET, False)
+        self.assertEqual(parts['clauses'][:2], ('4.3', 'clause'))
+        self.assertIn('cites figure fig-1 (in 4.3)', parts['clauses'][2])
+        self.assertIn('fig-1', parts['sources'][0])
+        with lang.speaking('zh'):
+            self.assertIn('引用了图 fig-1（在 4.3）', case_template._parts(self.CASE, self.SET, False)['clauses'][2])
+
+    def test_a_case_with_no_figure_exports_as_before(self):
+        from ontology_poc_generator import case_template
+        plain = {k: v for k, v in self.CASE.items() if k != 'figures'}
+        with lang.speaking('en'):
+            self.assertEqual(case_template._parts(plain, self.SET, False)['clauses'], ('4.3', 'clause', ''))
+
+
 class GatewayTests(unittest.TestCase):
     def test_images_go_to_the_endpoint_as_image_parts(self):
         sent = []
