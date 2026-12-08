@@ -19,3 +19,14 @@
 .ap-test form { display: flex; gap: 8px; margin: 8px 0; }
 .ap-test input { flex: 1; }
 .profile-pick select { max-width: 180px; }
+.ap-share { display: grid; gap: 8px; border-top: 1px solid var(--grey-line); padding-top: var(--s2); }
+.ap-share-form { display: grid; gap: 8px; }
+.ap-share-form fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.ap-share-form legend { padding: 0; margin-bottom: 4px; font-size: var(--small); color: var(--muted); }
+.ap-share .ap-check { display: inline-flex; gap: 6px; align-items: center; }
+.ap-days input { width: 6em; }
+.ap-made { padding: 8px 10px; border-radius: 8px; background: var(--orange-soft); }
+.ap-made input { flex: 1; min-width: 0; font-family: var(--mono, monospace); }
+.ap-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ap-links li { padding: 8px 10px; border: 1px solid var(--grey-line); border-radius: 8px; display: grid; gap: 4px; }
+.ap-links p { margin: 0; }

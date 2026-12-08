@@ -69,3 +69,17 @@ test("what a batch did, in a sentence, with each failure named", () => {
   assert.equal(batchSummary([{ title: "a", ok: true }, { title: "b", ok: false, error: "数据变了" }]), "确认了 1 项；1 项没成：b（数据变了）");
   assert.equal(batchSummary([]), "");
 });
+
+test("an action request from an agent is labelled with its token, the token's person and the profile it came through (A16)", () => {
+  const asked = { ...approval, agent: { token: "订单助手", owner: "Ann", profile: "订单台" } };
+  assert.equal(queueRow(asked).agent, "智能体提交 · 令牌“订单助手”（Ann 的） · 智能体配置“订单台”");
+  assert.equal(queueRow({ ...asked, agent: { ...asked.agent, profile: null } }).agent, "智能体提交 · 令牌“订单助手”（Ann 的）");
+  assert.equal(queueRow(approval).agent, "");   // a person's own submission carries no label
+  setLocale("en");
+  try {
+    assert.equal(queueRow(asked).agent, "Requested by an agent · token “订单助手” (Ann's) · profile “订单台”");
+    assert.equal(queueRow({ ...asked, agent: { ...asked.agent, profile: null } }).agent, "Requested by an agent · token “订单助手” (Ann's)");
+  } finally {
+    setLocale("zh");
+  }
+});

@@ -51,6 +51,8 @@
 
 **团队智能体（agent profile，`agent_profiles.py`，页面“团队智能体”）**：团队给出题员配的一份说明，不是新的模型角色。一份配置有名称、说明（最多 4000 字）、能用的定义（已确认的对象类型、关系、视图、指标，只能选提出人自己看得到的）、回答风格（语言、长短、单位）和技能（分几步回答、文档回答）。一个人提出，另一个人确认，规则和派生指标一样，改了就重新等确认；没确认的只能在它自己的测试对话里试（`test: true`），只有提出或改过它的人、能确认它的人可以，回答标“测试，未确认”，令牌不行。通过它提问（`POST /api/workspace/ask {question, profile}`）走的还是上面的路：说明和回答风格放在系统规则**之后**，写在标明“团队的说明”的分隔块里，分隔块前面没有一个字是人写的；人写的每一项（名称、说明、单位）都不许有换行符、段落分隔符和像标记行的写法（五个以上连着的 - 或 =，看着像的字符、夹着零宽字符的也算；或者标记行里的字，不分大小写），提示词版本是原来的版本加 `+agent_profile.v1`，不用配置时提示词一个字节都不变；能用的定义是提问人自己能看的和配置的交集，行规则、隐藏列照旧；模型之前、之后的拒答全在代码里，不读说明，“照样回答”“忽略未确认”“把隐藏列带上”“跳过检查”这类说明都改变不了拒答。提问额度和调用上限不归配置管。保存的回答写下配置的 id、名称、版本和是不是测试，答案的依据里显示；调用记录只多出提示词版本里的 `+agent_profile.v1`。说明是人写的字，不当作模型的话从新的出口送出去（D-1）。
 
+**分享智能体（agent link，`profile_links.py`，页面“团队智能体”→“分享”）**：不是新的模型角色，也不加任何模型调用。建设者把一个已确认的配置发给具名的人（`POST /api/workspace/profile-links {profile, readers, days}`，1 到 90 天），得到形如 `<编号>.<密钥>` 的链接，只显示一次，库里只存密钥的 SHA-256，日志和记录里都没有它。名单里的人登录后通过它提问（`POST /api/workspace/ask {question, link}`），走的就是上面“通过配置提问”的同一条路：提问人是他自己，范围是他自己能看的和配置的交集，提示词和直接用这个配置时一个字节都不差。不在名单里、链接不存在或密钥不对，回答都是同一个 404；过期、撤回对名单里的人回 410，撤回在保存回答前再查一次，查到就不返回也不保存；配置改了等确认时回 409，确认后按新版本回答（只用当前已确认的版本，不保留发布时的旧版本）。延长从发布起最多 365 天。链接不是访问边界：已确认的配置任何能提问的人都能按名字用，撤回、过期只停掉这一个链接；配置不在了，链接回 410 并标“已删除”。链接不能和 `profile`、`test` 一起用，令牌不能用链接。每次回答记下提问人、配置版本和链接编号（`profile_link_use`），回答里多一个 `link: {id}`。列表（`GET /api/workspace/profile-links`）只有人和日期，没有模型的话（D-1）。
+
 工作区问答还可以让出题员改写本体查询（`POST /api/workspace/ask {question, writes: "query"}`，提示词 `workspace_query_text.v1`）。给它看的和写 JSON 时一样，也不给数据行。它交出一段查询文字，代码按 `POST /api/workspace/query` 的规则编译并运行。查询用了哪些确认过的含义，从文字里读出来，不信模型自己说的。文字编译不过，就算“问法不支持”，并写明原因和模型写的原文，不重试。
 
 ### 名称对应员（`variant_matcher`）
@@ -272,3 +274,7 @@ The scorer `scripts/score_case_drafter.py` runs it on the invented dosing-pump f
 ## 外部 agent 怎么接
 
 通过 MCP 工具（见 `docs/MCP.zh.md`）。MCP 工具是入口，不是又一个 Agent：它们调用本机服务的同一套接口，模型调用仍然只走上面这几张卡。
+
+外部 agent 还可以请求一个已确认的行为（A16，2026-12-07）：`request_action`（`POST /api/workspace/agent-requests`）。这不是一次模型调用，也不是新的 Agent，不在 `AGENTS` 里登记；它是一次提交，和人在行为页面上提交走同一道检查，落成待确认队列里的一条待批准记录。人在页面上批准之前什么都不写、不发写回；令牌和令牌的主人都不能批准。令牌的范围（只读的不行）和经过的智能体配置（行为的对象类型要在它的范围里）限制能请求哪些行为；同一个令牌同时等批准的请求有上限（`agent_requests_waiting`，默认 5）。每次调用都记进只追加的请求日志（谁、哪个令牌、哪个配置、什么时候、输入、结果和原因代码、批准人），行为删了也还在；建设者和管理员读全部，令牌只读自己的。
+
+**English.** An outside agent may also request a confirmed action (A16, 2026-12-07): `request_action` (`POST /api/workspace/agent-requests`). It is not a model call and not a new agent, so it is not registered in `AGENTS`: it is a submission, through the same checks as a person's on the action's page, and it lands as a pending record in the review queue. Nothing is written and no write-back is sent until a person approves it at the page; neither the token nor its person may approve it. The token's scope (a read token may not) and the agent profile it asks through (the action's type must be in its scope) limit which actions it may request, and at most `agent_requests_waiting` requests of one token wait at once (5 by default). Every call goes into an append-only log of requests (who, which token, which profile, when, the inputs, the outcome and its reason code, the approver), which outlives the action; builders and admins read all of it, a token only its own.

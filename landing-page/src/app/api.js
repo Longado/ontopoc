@@ -319,6 +319,10 @@ export const getProfiles = () => request("/api/workspace/profiles");
 export const proposeProfile = (fields) => send("/api/workspace/profiles", fields);   // profileModel.profilePayload
 export const updateProfile = (fields) => send("/api/workspace/profiles/update", fields);   // profileModel.editPayload
 export const confirmProfile = (profile) => send("/api/workspace/profiles/confirm", { id: profile.id, version: profile.version });
+// agent links (profile_links.py): a confirmed agent published to named people until a day; the token is shown once, and asked through with askQuestion(q, linkModel.linkAskPayload)
+export const getProfileLinks = () => request("/api/workspace/profile-links");
+export const publishProfileLink = (body) => send("/api/workspace/profile-links", body);   // linkModel.publishPayload, or extendPayload
+export const revokeProfileLink = (body) => send("/api/workspace/profile-links/revoke", body);   // linkModel.revokePayload
 // case check (case_check.py): the last run, and a new run of a case set against a document's rule items
 export const getCaseCheck = (document) => request(`/api/workspace/case-check${document ? `?document=${encodeURIComponent(document)}` : ""}`);
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
