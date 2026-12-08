@@ -34,6 +34,7 @@ HELD_OUT = [plain.read_case(r) for r in csv.DictReader(io.StringIO((FIXTURE / 'i
 # The adjudicated sample, (case, kind) -> verdict, as adjudication-v1.md section 1 gives it. TC-087 was flagged "not exercised"; the adjudication's reason
 # is that it cannot fail ("it would pass if R9.1 were never implemented": the valve is 1 in Priming before anything happens), the kind it is found as now.
 REAL = [('TC-087', 'positive_cannot_fail'), ('TC-004', 'rests_on_default')]
+LOOK_KINDS = ('positive_cannot_fail',)   # D37: a class the adjudicators split on needs a look, never an error (D37Tests)
 DEBATABLE = [('TC-106', 'requirement_not_exercised'), ('TC-003', 'requirement_not_exercised'), ('TC-015', 'rests_on_default'), ('TC-047', 'rests_on_default'),
              ('TC-069', 'rests_on_default'), ('TC-069', 'value_never_seen'), ('TC-063', 'negative_cannot_fail'), ('TC-106', 'unreadable')]
 WRONG = ([(c, 'effect_not_asserted') for c in ('TC-050', 'TC-026', 'TC-063', 'TC-100', 'TC-013', 'TC-016', 'TC-081', 'TC-019')]
@@ -127,8 +128,12 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual((len(REAL), len(DEBATABLE), len(WRONG)), (2, 8, 39))
 
     def test_every_flag_called_real_is_still_an_error(self):
+        """Or, for positive_cannot_fail, a case that needs a look (D37: TC-087), never a pass."""
         for case_id, kind in REAL:
             v = verdict(self.result, case_id)
+            if kind in LOOK_KINDS:
+                self.assertEqual((v['verdict'], check_of(v, 'positives_fail')['severity']), ('needs_runs', 'look'), case_id)
+                continue
             self.assertIn(kind, kinds(v), case_id)
             self.assertEqual(v['verdict'], 'fails', case_id)
 
@@ -146,14 +151,16 @@ class PrecisionTests(unittest.TestCase):
         fix kept to 8; the recall fixes added the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), to 14. The cross-case key that
         reads the start state only for an item with a start state or a scope takes 3 away, so the bound is 11: TC-064 and TC-072 (see HELD_OUT_CLASS), and
         TC-069, whose R5.1 and R11.1 effects TC-048, TC-049 and others assert (the adjudication calls it debatable for its no_flow mapping, a note still).
-        D26 takes 2 more: TC-003 and TC-082 write a level where R1.1 and R8.2 read a change, a note now (D26Tests), so the bound is 9."""
+        D26 takes 2 more: TC-003 and TC-082 write a level where R1.1 and R8.2 read a change, a note now (D26Tests), so the bound is 9. D37 takes the
+        5 positives that may not be able to fail (TC-027, TC-028, TC-029, TC-087, TC-089): each needs a look now (D37Tests), so the bound is 4."""
         failing = sorted(v['id'] for v in self.result['verdicts'] if v['verdict'] == 'fails')
-        self.assertLessEqual(len(failing), 9, failing)
+        self.assertLessEqual(len(failing), 4, failing)
         self.assertEqual(self.result['errors']['cases'], len(failing))
         for case_id in failing:
             self.assertIn(case_id, REAL_OR_DEBATABLE | set(NOT_JUDGED) | set(HELD_OUT_CLASS), case_id)
-        for case_id, _ in REAL:
-            self.assertIn(case_id, failing)
+        for case_id, kind in REAL:
+            if kind not in LOOK_KINDS:
+                self.assertIn(case_id, failing)
 
     def test_omissions_are_few_and_each_has_its_reason(self):
         """Coverage counts substance: a required check is covered by any case that exercises it with a correct expectation, whatever notes or other errors
@@ -392,8 +399,8 @@ class UndoTests(unittest.TestCase):
 # results ("in that order") without their order. It is a note, not an error (D27): a case-level error is only what the author could fix in the case's own
 # grammar, and the plain columns cannot state an order ("within N ms" is an upper bound from the trigger, for every output alike). The order is reported
 # instead as a required check no case covers, for every item whose results follow in order.
-HELD_OUT_REAL = {'C15': 'positive_cannot_fail', 'C46': 'positive_cannot_fail', 'C34': 'effect_not_asserted',
-                 'C35': 'requirement_not_exercised'}
+HELD_OUT_REAL = {'C34': 'effect_not_asserted', 'C35': 'requirement_not_exercised'}
+# C15 and C46 (a positive that cannot fail) are real defects too, but of a class the adjudicators split on: each needs a look since D37 (D37Tests).
 # C49 (R8.2 cited and never exercised) was an error as a negative that cannot fail. Its R8.2 is undecided, not false: a reset edge alone still reads
 # leak_alarm, which the case never gives. Since D26 that is a note naming leak_alarm: S TC-R11.1-06 and TC-R11.2-05 have the same steps and the same
 # citation and are adjudicated clean, so no rule on the case's own columns tells C49 apart from them (HeldOutTests.test_c49_is_a_note_now).
@@ -415,11 +422,12 @@ class HeldOutTests(unittest.TestCase):
             if kind:
                 self.assertIn(kind, kinds(v), case_id)
 
-    def test_a_positive_that_cannot_fail_is_an_error(self):
-        """C15 and C46 expect the valve to open to 1 in Dosing, where it is 1 before anything happens (T09, T15): they pass whether or not the rule is built."""
+    def test_a_positive_that_cannot_fail_is_found(self):
+        """C15 and C46 expect the valve to open to 1 in Dosing, where it is 1 before anything happens (T09, T15): they pass whether or not the rule is built.
+        Found, at the severity D37 gives the class: a look."""
         for case_id in ('C15', 'C46'):
             check = check_of(verdict(self.result, case_id), 'positives_fail')
-            self.assertEqual((check['severity'], [c['cell'] for c in check['facts']['cells']]), ('error', ['inlet_valve_cmd=1']), case_id)
+            self.assertEqual((check['severity'], [c['cell'] for c in check['facts']['cells']]), ('look', ['inlet_valve_cmd=1']), case_id)
 
     def test_results_in_order_are_a_note_on_the_case_and_an_omission_of_the_set(self):
         """C26: a note that it cannot check the order of R5.1's results (see HELD_OUT_REAL), and the order an omission of the set."""
@@ -499,6 +507,55 @@ class D26Tests(unittest.TestCase):
             self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
 
 
+class D37Tests(unittest.TestCase):
+    """D37 (ops/DECISIONS.md): an error class whose errors on independent adjudicated sets are not majority real reports its cases as "needs a look", the
+    status #195 added (needs_runs), with the class's reason, counted apart from passes and fails. On the D26 sets positive_cannot_fail was 15 real against
+    13 clean (P1, the valve already at 1: C15 and C46) and 15 against 16 (P2, a rule whose writes another undoes: TC-087). Classes with more real than clean
+    (requirement_not_exercised's unheld item, value_never_seen with no rule and no run) stay errors."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.held = case_check.judge(HELD_OUT, RECORDS, items(), VOCABULARY, STATE_NAMES, 1)
+        cls.indep = run()
+
+    def test_c15_and_c46_need_a_look_with_the_reason(self):
+        for case_id, item in (('C15', 'R3.2'), ('C46', 'R10.1')):
+            v = verdict(self.held, case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('needs_runs', []), case_id)
+            self.assertEqual(check_of(v, 'positives_fail')['severity'], 'look', case_id)
+            [look] = v['no_runs']
+            self.assertEqual((look['check'], look['why'], look['cell'], look['item'], look['state']),
+                             ('positives_fail', 'may_not_fail', 'inlet_valve_cmd=1', item, 'pump_state=Dosing'), case_id)
+            with speaking('en'):
+                self.assertEqual(case_check._no_runs_says(look), f'this case may not be able to fail: inlet_valve_cmd already rests at 1 in pump_state=Dosing ({item}; T09, T15)')
+            with speaking('zh'):
+                self.assertEqual(case_check._no_runs_says(look), f'这个用例可能不会失败：inlet_valve_cmd 在 pump_state=Dosing 里本来就是 1（{item}；T09, T15）')
+
+    def test_a_rule_another_undoes_needs_a_look(self):
+        """TC-087 cites R9.1 in Priming: R9.2 reopens the valve R9.1 closed, and every expected value comes out the same without R9.1."""
+        v = verdict(self.indep, 'TC-087')
+        self.assertEqual((v['verdict'], kinds(v), v['no_runs']), ('needs_runs', [], [{'check': 'positives_fail', 'why': 'undone', 'item': 'R9.1'}]))
+        with speaking('en'):
+            self.assertIn('this case may not be able to fail: other rules change back what R9.1 sets', case_check._no_runs_says(v['no_runs'][0]))
+        with speaking('zh'):
+            self.assertIn('R9.1', case_check._no_runs_says(v['no_runs'][0]))
+
+    def test_unheld_and_unseen_values_stay_errors(self):
+        """C35 (real: 30 s counted from the stop, not from the pump going off) expects what R6.2 gives without making R6.2 hold (U2), and a value no rule
+        gives and no run observed (V2): both classes have more real than clean, so the case still fails."""
+        v = verdict(self.held, 'C35')
+        self.assertEqual(v['verdict'], 'fails')
+        self.assertIn('requirement_not_exercised', kinds(v))
+        self.assertIn('value_never_seen', kinds(v))
+        self.assertEqual(check_of(v, 'requirements')['facts']['unheld'][0]['item'], 'R6.2')
+
+    def test_a_set_with_cases_that_need_a_look_is_counted_apart(self):
+        for result in (self.held, self.indep):
+            self.assertGreater(result['needs_runs'], 0)
+            self.assertEqual(result['passes'] + result['fails'] + result['needs_runs'], result['cases'])
+            self.assertEqual(result['errors']['by_kind']['positive_cannot_fail'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()
 
@@ -507,17 +564,19 @@ class NoRunEvidenceTests(unittest.TestCase):
     """Review of 9d59915f: with no passed run the check cannot know what an output rests at before the trigger (positives_fail learns it from the runs:
     _resting) nor whether a run goes against a value a case reads (values_seen turns that note into an error only on a run that contradicts it). A verdict
     that rests on either is "needs a look: no run evidence" (needs_runs), never "passes", and is counted apart from passes and fails. C15 and C46 are real
-    defects of the held-out set; TC-027, TC-028 and TC-089 share them: each fails with the fixture's records."""
+    defects of the held-out set; TC-027, TC-028 and TC-089 share them. With the fixture's records each needs a look as well, for another reason (D37):
+    the runs show the valve already at 1, and the adjudicators split on whether that is a defect."""
 
     @classmethod
     def setUpClass(cls):
         cls.held, cls.held_alone = (case_check.judge(HELD_OUT, r, items(), VOCABULARY, STATE_NAMES, 1) for r in (RECORDS, []))
         cls.indep, cls.indep_alone = (case_check.judge(INDEPENDENT, r, items(), VOCABULARY, STATE_NAMES, 1) for r in (RECORDS, []))
 
-    def test_the_repro_cases_need_a_look_with_no_runs_and_fail_with_the_records(self):
+    def test_the_repro_cases_need_a_look_with_no_runs_and_with_the_records(self):
         for with_runs, alone, ids in ((self.held, self.held_alone, ('C15', 'C46')), (self.indep, self.indep_alone, ('TC-027', 'TC-028', 'TC-089'))):
             for case_id in ids:
-                self.assertEqual(verdict(with_runs, case_id)['verdict'], 'fails', case_id)
+                self.assertEqual([n['why'] for n in verdict(with_runs, case_id)['no_runs']], ['may_not_fail'], case_id)
+                self.assertEqual(verdict(with_runs, case_id)['verdict'], 'needs_runs', case_id)
                 v = verdict(alone, case_id)
                 self.assertEqual(v['verdict'], 'needs_runs', case_id)
                 self.assertTrue(v['no_runs'], case_id)
@@ -536,10 +595,13 @@ class NoRunEvidenceTests(unittest.TestCase):
             self.assertGreater(alone['needs_runs'], 0)
             self.assertEqual(alone['evidence'], False)
 
-    def test_with_the_records_nothing_needs_runs(self):
+    def test_with_the_records_only_a_positive_that_may_not_fail_needs_a_look(self):
+        """With records every check a run settles is made: what is left to look at is D37's (a positive that may not be able to fail), never "no run"."""
         for result in (self.held, self.indep):
-            self.assertEqual((result['needs_runs'], result['evidence']), (0, True))
-            self.assertEqual([v['id'] for v in result['verdicts'] if v['no_runs']], [])
+            self.assertEqual(result['evidence'], True)
+            looks = [v for v in result['verdicts'] if v['no_runs']]
+            self.assertEqual(result['needs_runs'], len(looks))
+            self.assertEqual({n.get('why') for v in looks for n in v['no_runs']} - {'may_not_fail', 'undone'}, set())
 
     def test_a_case_that_needs_runs_does_not_cover_the_positive_it_cannot_show_can_fail(self):
         missing = {(m['clause'], m['check']) for m in case_check.judge([c for c in HELD_OUT if c['id'] == 'C15'], [], items(), VOCABULARY, STATE_NAMES, 1)['omissions']['missing']}
