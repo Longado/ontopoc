@@ -174,7 +174,7 @@ function RequirementBody({ node }) {
       {node.kind === "rule_item" && <List title={t("lineage.drawer.terms")} empty={t("lineage.drawer.terms_empty")} items={(node.terms ?? []).map((term) => ({ key: term, name: term }))} />}
       {node.kind === "case_set" && <List title={t("lineage.drawer.runs")} empty="" items={node.runs.map((r) => ({ key: r.id, name: t("lineage.drawer.run_value", { document: r.document_name, passes: r.passes, fails: r.fails, cases: r.cases }) }))} />}
       {node.kind === "case_set" && <List title={t("lineage.drawer.cites")} empty={t("lineage.drawer.cites_empty")} items={node.cites.map((c) => ({ key: c.item, name: c.clause ?? c.item, note: t("lineage.drawer.cites_value", { count: c.cases.length }) }))} />}
-      {(node.kind === "case_set" || node.kind === "board" || (["page", "profile"].includes(node.kind) && cant.length > 0)) && (
+      {(node.kind === "case_set" || node.kind === "board" || (["watch", "page", "profile"].includes(node.kind) && cant.length > 0)) && (
         <List title={t("lineage.drawer.cant_trace")} empty={t("lineage.drawer.cant_trace_empty")}
           items={cant.map((c, i) => ({ key: `${c.case ?? c.card}-${i}`, name: c.case ? `${c.case} → ${c.cited}` : c.card, note: c.reason }))} />
       )}
