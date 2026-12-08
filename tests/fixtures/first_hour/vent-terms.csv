@@ -1,0 +1,5 @@
+term,kind,values,unit,description
+inside_temp,input,-10..60,°C,Air temperature inside the greenhouse
+rain_sensor,input,0|1,,Rain sensor on the roof
+vent_cmd,output,0|1,,Roof vent command
+heat_alarm,output,0|1,,Heat alarm on the panel

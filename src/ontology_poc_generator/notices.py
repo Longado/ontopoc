@@ -286,51 +286,71 @@ def condition_lines(conn, english: str, conditions: list[dict]) -> list[str]:
 
 
 def aggregate_of(conn, english: str, aggregate: dict, row: dict) -> tuple[object, str | None]:
-    """(the aggregate over the relation for this object of `english`, why it could not be worked out). Worked out by the derived statistics' walk
-    (derived_properties.evaluate, over every row: a notice condition is about the data, and who may hear of it is decided per person after), on confirmed
-    relations only; the object is found again in the type's current data by its key."""
-    from ontology_poc_generator.derived_properties import _output_type, _walk, evaluate
+    """(the aggregate over the relation for this object of `english`, why it could not be worked out). See _aggregate."""
+    value, problem, _ = _aggregate(conn, english, aggregate, row)
+    return value, problem
+
+
+def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, str | None, dict | None]:
+    """(the aggregate over the relation for this object of `english`, why it could not be worked out, the doubled-sum flag of the statistic or None). Worked out
+    by the derived statistics' walk (derived_properties.evaluate, over every row: a notice condition is about the data, and who may hear of it is decided per
+    person after), on confirmed relations only: a many-to-many relation (through its link table or a shared key) and one on several column pairs too. A sum
+    or an average across a many-to-many relation carries the flag when this object's own value counted one far object more than once (derived_properties.
+    doubled_over over this one object: the flag follows the rows a value is worked out over). The object is found again in the type's current data by its key."""
+    from ontology_poc_generator.derived_properties import _output_type, _walk, doubled_over, evaluate
     from ontology_poc_generator.object_types import dataset_columns
     from ontology_poc_generator.workspace_store import _key_of
     hops, problems = _walk(conn, english, [aggregate['relation']], None, confirmed_only=True)
     if problems:
-        return None, problems[0]
+        return None, problems[0], None
     far = element_row(conn, type_id(hops[0]['to_type']))
     dataset = current_dataset(conn, _content(far)['dataset']) if far else None
     if dataset is None:
-        return None, tr('关系另一端的数据不在了', 'The data at the other end of the relation is gone')
+        return None, tr('关系另一端的数据不在了', 'The data at the other end of the relation is gone'), None
     cols = dataset_columns(conn, dataset['id'])
     column = aggregate.get('column')
     if column and column not in cols:
-        return None, tr(f'“{column}”这一列不在了', f'The column "{column}" is gone')
+        return None, tr(f'“{column}”这一列不在了', f'The column "{column}" is gone'), None
     content = {'type': english, 'kind': 'statistic', 'path': [aggregate['relation']], 'measure': {'column': column}, 'fn': aggregate['fn'], 'conditions': [], 'latest': None,
                'output_type': _output_type(aggregate['fn'], cols[column]['type'] if column else None)}
     result = evaluate(conn, content, None)
     if result['problems']:
-        return None, result['problems'][0]
+        return None, result['problems'][0], None
     owner = _content(element_row(conn, type_id(english)))
     mine = current_dataset(conn, owner['dataset'])
     wanted = _key_of(row, owner['key'])
     at = [i for i, r in enumerate(dataset_records(conn, mine), 1) if _key_of(r, owner['key']) == wanted] if mine else []
     if len(at) != 1:
-        return None, tr('在现在的数据里找不到这个对象', 'This object cannot be found in the data now')
-    return result['values'].get(at[0]), None
+        return None, tr('在现在的数据里找不到这个对象', 'This object cannot be found in the data now'), None
+    return result['values'].get(at[0]), None, doubled_over(result.get('doubled_rows'), [at[0]])
 
 
-def _condition_holds(conn, english: str, props: dict, cond: dict, row: dict) -> tuple[bool | None, str | None]:
+def _condition_holds(conn, english: str, props: dict, cond: dict, row: dict, flags: list | None = None) -> tuple[bool | None, str | None]:
+    """(whether the condition holds for the row, why it could not be worked out). An aggregate condition whose statistic carries the doubled-sum flag adds
+    {'relation', 'fn', 'column', **the flag} to `flags`."""
     from ontology_poc_generator.object_actions import _holds
     if 'aggregate' not in cond:
         if cond['column'] not in props:
             return None, tr(f'条件读的“{cond["column"]}”不在了', f'The column "{cond["column"]}" the condition reads is gone')
         return _holds(cond, row.get(cond['column']), props[cond['column']]['type']), None
-    value, problem = aggregate_of(conn, english, cond['aggregate'], row)
+    value, problem, doubled = _aggregate(conn, english, cond['aggregate'], row)
     if problem:
         return None, problem
+    if doubled and flags is not None:
+        agg = cond['aggregate']
+        flags.append({'relation': agg['relation'], 'fn': agg['fn'], 'column': agg.get('column'), **doubled})
     number = _number(value) if not isinstance(value, (int, float)) else float(value)
     if number is None:   # no related rows to average, or nothing readable: the comparison does not hold
         return False, None
     wanted = float(cond['value'])
     return {'eq': number == wanted, 'ne': number != wanted, 'gt': number > wanted, 'ge': number >= wanted, 'lt': number < wanted, 'le': number <= wanted}[cond['op']], None
+
+
+def _doubled_sentence(flags: list[dict]) -> str:
+    """The doubled-sum flag of a notice's conditions, in one sentence for its text."""
+    names = tr('、', ', ').join(dict.fromkeys(tr(f'“{n}”', f'"{n}"') for f in flags for n in f['relations']))
+    return tr(f'（条件里的合计经过多对多关系{names}：有的对象算进了不止一个值，把这些值加起来会重复算。）',
+              f'(The total in the condition goes across the many-to-many relation {names}: some objects went into more than one value, so adding those values up counts them twice.)')
 
 
 def _matching(people: list[dict], attr: str, value) -> list[dict]:
@@ -359,7 +379,6 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
     """Tell the people the action names that this change (to `row`, as it is after the change) was approved, when its conditions hold. Runs inside the approval's
     write: in-app notices are written, e-mails queued (the service's sender sends them once the write is committed: notice_email.wake). `columns`: the properties the text quotes (the
     key besides). Records the run and each person's outcome, and logs the run. Returns how many were told."""
-    text = kept_in_both(text)
     spec = spec_of(conn, action_row['element_id'])
     recipients = spec['recipients']
     if not recipients:
@@ -369,13 +388,18 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
     t = _content(type_row)
     props = {p['column']: p for p in t['properties']}
     run_id = open_run(conn, 'action', action_row['element_id'], record_id, 'approved')
+    flags: list[dict] = []   # the doubled-sum flags of the aggregate conditions: kept on the run, and said in the notice
     for cond in spec['conditions']:
-        holds, problem = _condition_holds(conn, content['type'], props, cond, row)
+        holds, problem = _condition_holds(conn, content['type'], props, cond, row, flags)
         if problem is not None or not holds:
             outcome = 'not_evaluated' if problem is not None else 'condition_false'
-            close_run(conn, run_id, outcome, problem)
+            close_run(conn, run_id, outcome, problem, {'doubled': flags} if flags else None)
             _log_run(conn, action_row['element_id'], record_id, run_id, outcome, problem)
             return 0
+    if flags:   # every reader of the notice may read every row the aggregates read (_aggregates_readable): the flag may go into its text
+        said = text
+        text = lambda: f'{said() if callable(said) else said} {_doubled_sentence(flags)}'
+    text = kept_in_both(text)
     people = [p for p in list_users(conn) if not p['disabled']]
     found: dict[int, dict] = {}
     for r in recipients:
@@ -414,7 +438,7 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
         if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
             model_text.check('record', 'notice/approved', {'text': text})
         told += send(conn, run_id, person, spec['channel'], content['name'], record_id, text, f'OntoPoc: {content["name"]}')
-    outcome = close_run(conn, run_id)
+    outcome = close_run(conn, run_id, detail={'doubled': flags} if flags else None)
     _log_run(conn, action_row['element_id'], record_id, run_id, outcome, None)
     return told
 
@@ -503,10 +527,13 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
     out = []
     if not has_schema(conn):
         return out
-    for run_id, at, record_id, outcome, reason in conn.execute("SELECT id, at, record_id, outcome, reason FROM notify_run WHERE kind = 'action' AND subject = ? ORDER BY id DESC LIMIT ?",
-                                                                (action_row['element_id'], RUNS_SHOWN)).fetchall():
+    english = _content(action_row)['type']
+    for run_id, at, record_id, outcome, reason, detail in conn.execute(
+            "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? ORDER BY id DESC LIMIT ?", (action_row['element_id'], RUNS_SHOWN)).fetchall():
         if _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
-            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': outcome, 'reason': reason, 'counts': run_counts(conn, run_id)})
+            doubled = (json.loads(detail) if detail else {}).get('doubled') or []
+            seen = [f for f in doubled if user is None or _aggregates_readable(conn, english, [{'aggregate': {'relation': f['relation'], 'column': f['column']}}], user)]   # what it says of the far rows: to whoever may read them all
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': outcome, 'reason': reason, 'counts': run_counts(conn, run_id), **({'doubled': seen} if seen else {})})
     return out
 
 

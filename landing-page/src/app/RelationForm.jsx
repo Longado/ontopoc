@@ -78,9 +78,9 @@ export function RelationForm({ id }) {
     if (!ready || form) return;
     const r = saved.data;
     setForm(r
-      ? { english: r.id, name: r.name, description: r.description, from: r.from, to: r.to, cardinality: r.cardinality, fromColumn: asList(r.from_column), toColumn: asList(r.to_column),
+      ? { english: r.id, name: r.name, reverseName: r.reverse_name ?? "", description: r.description, from: r.from, to: r.to, cardinality: r.cardinality, fromColumn: asList(r.from_column), toColumn: asList(r.to_column),
           link: r.link ? { dataset: r.link.dataset, fromColumn: asList(r.link.from_column), toColumn: asList(r.link.to_column) } : null }
-      : { english: "", name: "", description: "", from: "", to: "", cardinality: "many_to_one", fromColumn: [""], toColumn: [""], link: null });
+      : { english: "", name: "", reverseName: "", description: "", from: "", to: "", cardinality: "many_to_one", fromColumn: [""], toColumn: [""], link: null });
   }, [ready]);
 
   const byId = Object.fromEntries((types.data ?? []).map((ty) => [ty.id, ty]));
@@ -207,6 +207,10 @@ export function RelationForm({ id }) {
               <label className="field">
                 <span className="caption">{t("relations.form.name")}</span>
                 <input type="text" value={form.name} maxLength={40} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+              </label>
+              <label className="field">
+                <span className="caption">{t("relations.form.reverseName")}</span>
+                <input type="text" value={form.reverseName} maxLength={40} placeholder={t("relations.form.reverseNameHint")} onChange={(e) => setForm({ ...form, reverseName: e.target.value })} />
               </label>
               <label className="field">
                 <span className="caption">{t("relations.form.english", { fixed: editing ? t("relations.form.fixedEdit") : t("relations.form.fixedNew") })}</span>

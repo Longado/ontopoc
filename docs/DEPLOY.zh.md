@@ -125,3 +125,11 @@ CPU 限额（5 秒）用 wasmtime 的燃料计，每秒多少燃料按架构（`
 curl -s https://ontopoc.example.com/api/ontology/health      # {"ok": true}
 PYTHONPATH=src:. python3 scripts/real_model_check.py --out /tmp/check   # 在内置数据上对照 SQL 检查真实模型；只有错数才算失败
 ```
+
+## 7. 公开演示的值守
+
+`.github/workflows/demo-watch.yml` 每 30 分钟检查一次公开演示（也可以点 Run workflow 手动跑）。它运行 `deploy/demo/watch.sh`，GET 首页和 `/api/ontology/health`：两个都返回 200，且健康检查的 JSON 里是 `"ok": true`，才算正常。失败会再试两次，间隔 30 秒，偶尔一次抖动不会开 issue。演示挂了，就开一个带 `demo-down` 标签的 issue，写上时间、两个状态码和每个响应的前 300 字节；之后一直没恢复，最多每 6 小时在这个 issue 下评论一次（从上一条评论算起），长时间宕机不会每 30 分钟提醒一次。恢复后评论 "Back up" 和时间，并关闭这个 issue。只用内置的 `GITHUB_TOKEN`（issues: write、contents: read）。演示地址只写在工作流顶部的 `DEMO_URL` 里：换域名只改这一处。手动检查：`sh deploy/demo/watch.sh https://<演示地址>`（退出码 0 正常，1 挂了）。
+
+**计划内维护：**开始前把仓库变量 `DEMO_WATCH_OFF` 设为 `1`（Settings → Secrets and variables → Actions → Variables），定时检查和手动运行都会跳过。演示恢复后删掉这个变量。
+
+公开仓库 60 天没有任何活动时，GitHub 会停用定时工作流；Actions 页面会显示值守已停用，点 Enable workflow 重新打开。

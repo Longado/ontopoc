@@ -25,8 +25,11 @@ export const pipelineStateText = (item) => (item.state === "needs_look" && item.
 export const numberText =(value) => (typeof value === "number" ? value.toLocaleString("en-US") : value == null ? "—" : String(value));
 export const rowsText = (n, shown = numberText(n)) => t("pipeline.m.rows", { count: typeof n === "number" ? n : 2, n: shown });
 
+/** Whether a step is a Python step in table mode: it reads whole tables (`inputs`), as a union does, not `from`. */
+export const isTableStep = (step) => step?.type === "python" && step.mode === "table";
+
 /** The ids a step reads (a branch id stands for the split that makes it). */
-export const inputsOf = (step) => (step.type === "join" ? [step.left, step.right] : step.type === "union" ? [...(step.inputs ?? [])] : step.type === "input" ? [] : [step.from]).filter(Boolean);
+export const inputsOf = (step) => (step.type === "join" ? [step.left, step.right] : step.type === "union" || isTableStep(step) ? [...(step.inputs ?? [])] : step.type === "input" ? [] : [step.from]).filter(Boolean);
 
 /** {branch id: the id of the split that makes it}. */
 export const branchOwners = (steps) => Object.fromEntries(steps.filter((s) => s.type === "split").flatMap((s) => (s.branches ?? []).map((b) => [b.id, s.id])));
@@ -75,7 +78,8 @@ export function placed(lay, moved) {
 }
 
 /** A link drawn from `from`'s out-port to `to`'s in-port (`slot` "left" | "right" for a join), as {id, patch} for `to`, or {error} with the reason's key:
- * input (an input reads a dataset), output (an output has no out-port), self, same (already linked), loop (`from` already reads `to`), branchless (a split with no branch). */
+ * input (an input reads a dataset), output (an output has no out-port), self, same (already linked), loop (`from` already reads `to`), branchless (a split with no branch),
+ * full (a table-mode Python step already reads PYTHON_MAX_INPUTS tables). */
 export function linkSteps(steps, from, to, slot = "left") {
   const byId = Object.fromEntries(steps.map((s) => [s.id, s]));
   const src = byId[from];
@@ -105,6 +109,7 @@ export function linkSteps(steps, from, to, slot = "left") {
   }
   if (dst.type === "join") return { id: to, patch: { [slot === "right" ? "right" : "left"]: id } };
   if (dst.type === "union") return { id: to, patch: { inputs: [...(dst.inputs ?? []), id] } };
+  if (isTableStep(dst)) return (dst.inputs ?? []).length >= PYTHON_MAX_INPUTS ? { error: "full" } : { id: to, patch: { inputs: [...(dst.inputs ?? []), id] } };
   return { id: to, patch: { from: id } };
 }
 
@@ -130,7 +135,7 @@ export function unlinkSteps(steps, from, to) {
   if (!dst) return null;
   const owners = branchOwners(steps);
   const hit = (i) => i != null && (owners[i] ?? i) === from;
-  if (dst.type === "union") return (dst.inputs ?? []).some(hit) ? { id: to, patch: { inputs: dst.inputs.filter((i) => !hit(i)) } } : null;
+  if (dst.type === "union" || isTableStep(dst)) return (dst.inputs ?? []).some(hit) ? { id: to, patch: { inputs: dst.inputs.filter((i) => !hit(i)) } } : null;
   if (dst.type === "join") {
     const patch = { ...(hit(dst.left) ? { left: null } : {}), ...(hit(dst.right) ? { right: null } : {}) };
     return Object.keys(patch).length ? { id: to, patch } : null;
@@ -217,6 +222,12 @@ export function stepIssues(step) {
   }
   if (step.type === "output") return String(step.name ?? "").trim() ? [] : [t("pipeline.m.issue.output_name")];
   if (step.type === "union") return (step.inputs ?? []).length < 2 ? [t("pipeline.m.issue.union_two")] : [];
+  if (isTableStep(step)) {
+    const n = (step.inputs ?? []).length;
+    return [...(n ? [] : [t("pipeline.m.issue.py_inputs")]), ...(n > PYTHON_MAX_INPUTS ? [t("pipeline.m.issue.py_inputs_most", { most: PYTHON_MAX_INPUTS })] : []),
+      ...((step.columns ?? []).length && step.columns.every((c) => String(c.name ?? "").trim()) ? [] : [t("pipeline.m.issue.py_columns")]),
+      ...(/\bdef\s+process\s*\(/.test(step.code ?? "") ? [] : [t("pipeline.m.issue.py_process_table")])];
+  }
   if (step.type === "python") {
     return [...((step.reads ?? []).length ? [] : [t("pipeline.m.issue.py_reads")]), ...((step.columns ?? []).length && step.columns.every((c) => String(c.name ?? "").trim()) ? [] : [t("pipeline.m.issue.py_columns")]),
       ...(/\bdef\s+process\s*\(/.test(step.code ?? "") ? [] : [t("pipeline.m.issue.py_process")])];
@@ -345,6 +356,7 @@ export function readPatch(step, slot, id, nodes = {}) {
   if (step.type === "join" && slot === "right") return { right: id, on: [suggestJoinKeys(cols(step.left), cols(id)).best ?? blank], right_columns: undefined };
   if (step.type === "join") return { left: id, on: [suggestJoinKeys(cols(id), cols(step.right)).best ?? blank] };
   if (step.type === "union") return { inputs: [...(step.inputs ?? []), id] };
+  if (isTableStep(step)) return (step.inputs ?? []).includes(id) || (step.inputs ?? []).length >= PYTHON_MAX_INPUTS ? {} : { inputs: [...(step.inputs ?? []), id] };
   if (step.type === "output") return { from: id, columns: undefined, key: undefined };
   return { from: id };
 }
@@ -680,7 +692,7 @@ export function stepSummary(step, steps = []) {
       ...(step.right_columns ? [t("pipeline.m.sum.join_right", { cols: list(step.right_columns) })] : [])];
   }
   if (step.type === "transform") return [t("pipeline.m.sum.reads", { from: from() }), ...(step.operators ?? []).map(operatorTitle)];
-  if (step.type === "python") return pythonSettingLines(step, from());
+  if (step.type === "python") return pythonSettingLines(step, isTableStep(step) ? (step.inputs ?? []).map((i) => nameOf(i, steps)).join(t("pipeline.m.sep.list")) : from());
   if (step.type === "llm") return [t("pipeline.m.sum.llm", { from: from(), name: step.name, template: LLM_TEMPLATE[step.template ?? "empty"] }), t("pipeline.m.sum.model", { model: step.model }), ...llmSettingLines(step)];
   if (step.type === "union") {
     return [t("pipeline.m.sum.union", { title: stepTitle(step, steps) }), step.missing === "empty" ? t("pipeline.m.sum.union_empty") : t("pipeline.m.sum.union_strict"),
@@ -823,12 +835,50 @@ export function findSteps(steps, query) {
 
 /** What a new Python step starts with: the shape of the function, nothing that runs on its own. */
 export const PYTHON_TEMPLATE = "def process(rows):\n    for row in rows:\n        row[\"new_column\"] = row[\"column\"]\n    return rows\n";
+/** Table mode's start: every input table by the id of the step it comes from; one list of rows back, any number of them. */
+export const PYTHON_TABLE_TEMPLATE = "def process(tables):\n    out = []\n    for name, rows in tables.items():\n        out.append({\"new_column\": len(rows)})\n    return out\n";
 export const PYTHON_TYPES = ["text", "integer", "decimal", "boolean", "date", "datetime"];
+export const PYTHON_MAX_INPUTS = 3;   // the service's TABLE_LIMITS["inputs"]: a fourth is refused at save
+
+/** What switching a Python step between map (row by row) and table (whole tables) sets: map reads `from` and its ticked `reads`, table its `inputs`. The code
+ * is swapped only while it is the other mode's untouched template: code a person wrote stays. */
+export function pythonModePatch(step, mode) {
+  if (mode === (step.mode ?? "map")) return {};
+  const code = step.code === (mode === "table" ? PYTHON_TEMPLATE : PYTHON_TABLE_TEMPLATE) || !String(step.code ?? "").trim() ? { code: mode === "table" ? PYTHON_TABLE_TEMPLATE : PYTHON_TEMPLATE } : {};
+  return mode === "table" ? { mode, inputs: [step.from].filter(Boolean), from: undefined, reads: undefined, ...code }
+    : { mode, from: (step.inputs ?? [])[0] ?? null, reads: [], inputs: undefined, ...code };
+}
+
+/** A table step reading one more table: `{step}` an earlier step, `{dataset}` a dataset, read through its input step (one is put in before the Python step when
+ * none reads it yet, so the run reads it under the person's access like any input). The same spec when it is already read or the step reads PYTHON_MAX_INPUTS. */
+export function addTableInput(spec, stepId, { step: ref, dataset } = {}) {
+  const at = spec.steps.findIndex((s) => s.id === stepId);
+  const target = spec.steps[at];
+  if (!isTableStep(target) || (target.inputs ?? []).length >= PYTHON_MAX_INPUTS) return spec;
+  let steps = spec.steps;
+  let id = ref;
+  if (dataset) {
+    const found = steps.slice(0, at).find((s) => s.type === "input" && s.dataset === dataset && s.version == null);
+    id = found?.id ?? unusedId(steps, "input");
+    if (!found) steps = [...steps.slice(0, at), { id, type: "input", dataset }, ...steps.slice(at)];
+  }
+  if (!id || (target.inputs ?? []).includes(id)) return spec;
+  return { ...spec, steps: steps.map((s) => (s.id === stepId ? { ...s, inputs: [...(s.inputs ?? []), id] } : s)) };
+}
 
 /** A Python step in words, for the confirm screen's before / after: what it reads and writes, then its code line by line (the confirmer reads the code). */
 export function pythonSettingLines(step, from = nameOf(step.from, [])) {
-  return [t("pipeline.m.sum.python", { from, reads: list(step.reads ?? []) || "—", writes: (step.columns ?? []).map((c) => `${c.name} (${t(`pipeline.m.pytype.${c.type}`)})`).join(t("pipeline.m.sep.list")) || "—" }),
+  const writes = (step.columns ?? []).map((c) => `${c.name} (${t(`pipeline.m.pytype.${c.type}`)})`).join(t("pipeline.m.sep.list")) || "—";
+  return [isTableStep(step) ? t("pipeline.m.sum.python_table", { from: from || "—", writes }) : t("pipeline.m.sum.python", { from, reads: list(step.reads ?? []) || "—", writes }),
     ...String(step.code ?? "").split("\n").filter((l) => l.trim()).map((l) => `  ${l}`)];
+}
+
+/** "3 in → 5 out (+2)": a Python run's rows in (all inputs together) against its rows out, with the change; empty when the record has no counts (a failed run). */
+export function pythonCountsText(record) {
+  if (typeof record?.rows_in !== "number" || typeof record?.rows_out !== "number") return "";
+  const change = record.rows_out - record.rows_in;
+  const diff = change === 0 ? t("pipeline.m.py.same") : change > 0 ? `+${numberText(change)}` : `\u2212${numberText(-change)}`;
+  return t("pipeline.m.py.counts", { rows_in: numberText(record.rows_in), rows_out: numberText(record.rows_out), diff });
 }
 
 /** The limits a Python step runs under, as the service gives them (options.python.limits). */
@@ -847,5 +897,9 @@ export function pythonAvailability(python) {
 export function pythonRunText(record) {
   if (!record) return "";
   const outcome = ["ok", "error", "memory", "cpu", "timeout", "output", "bad_output", "bad_runtime", "killed", "input"].includes(record.outcome) ? t(`pipeline.m.py.outcome.${record.outcome}`) : String(record.outcome ?? "");
+  if (record.mode === "table") {
+    const each = Object.entries(record.rows_in_by_input ?? {}).map(([name, n]) => `${name} ${numberText(n)}`).join(t("pipeline.m.sep.comma"));
+    return t("pipeline.m.py.run_table", { outcome, counts: pythonCountsText(record) || "—", inputs: each || "—", time: durationText(record.wall_ms), hash: String(record.step_sha256 ?? "").slice(0, 12) });
+  }
   return t("pipeline.m.py.run", { outcome, rows_in: numberText(record.rows_in), rows_out: numberText(record.rows_out), time: durationText(record.wall_ms), hash: String(record.step_sha256 ?? "").slice(0, 12) });
 }
