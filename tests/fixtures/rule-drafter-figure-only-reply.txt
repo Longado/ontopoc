@@ -1,0 +1,7 @@
+```json
+{"items":[{"clause":"4.3","quote":"4.3 [fig-1]","kind":"state","start":"Flushing","when":{"all":[{"form":"duration","of":{"form":"value","term":"pump_run_cmd","equals":"0"},"at_least":{"value":30,"unit":"s"}}]},"then":[{"form":"reach","state":"Standby"}]},{"clause":"4.3","quote":"4.3 [fig-1]","kind":"state","start":"Flushing","when":{"all":[{"form":"value","term":"leak_sensor","equals":"1"}]},"then":[{"form":"reach","state":"Fault"}]}]}
+```
+
+The clause text is only "4.3 [fig-1]", so both rules come from the figure. That text has just six letters and digits, so the quote cannot reach the 10-character minimum and the code check may reject both items. The figure shows two exits from Flushing:
+- **Standby:** `pump_run_cmd` stays at 0 for 30 s.
+- **Fault:** `leak_sensor` equals 1.

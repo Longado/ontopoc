@@ -67,13 +67,14 @@ CLAUSE_51 = 'In dose modes 1, 5 and 6 the pump run command shall be 0.'
 TABLE = [['dose_mode', 'pump_run_cmd'], ['2', '1'], ['5', '0']]
 
 
-def spec_docx(figures: bool = True) -> bytes:
-    """4. Start-up / 4.1 / 4.2 / 4.3 (a figure and nothing else) / 5. Dose modes / 5.1 (the second level restarts) / a table / a bullet / an EMF figure."""
+def spec_docx(figures: bool = True, figure_words: str = '') -> bytes:
+    """4. Start-up / 4.1 / 4.2 / 4.3 (a figure and nothing else, or `figure_words` before it) / 5. Dose modes / 5.1 (the second level restarts) / a table /
+    a bullet / an EMF figure."""
     body = [para(text_run(TITLE)),
             para(text_run('Start-up'), num=(1, 0)),
             para(text_run(CLAUSE_41), num=(1, 1)),
             para(text_run(CLAUSE_42), num=(1, 1)),
-            para(picture('rId10') if figures else '', num=(1, 1)),
+            para((text_run(figure_words) if figure_words else '') + (picture('rId10') if figures else ''), num=(1, 1)),
             para(text_run('Dose modes'), num=(1, 0)),
             para(text_run(CLAUSE_51), num=(1, 1)),
             table(TABLE),

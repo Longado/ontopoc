@@ -16,6 +16,7 @@ Built on an invented .docx made in code (tests/docx_fixture.py): no customer mat
   (eval-rehearsal, 2026-12-08), none of the flags this raises was adjudicated a citation error, so it stays a note."""
 import base64
 import json
+from pathlib import Path
 import unittest
 from unittest import mock
 from urllib.parse import quote
@@ -111,12 +112,12 @@ FIGURE_CASE = case('The figure shows Priming going on to Dosing', ['4.3'], 'stat
 
 
 class WordCase(Case):
-    def word(self, model_class=ImageModel, by_clause=None, builders_only=False, report=None) -> dict:
+    def word(self, model_class=ImageModel, by_clause=None, builders_only=False, report=None, docx: bytes | None = None) -> dict:
         self.model_ = model_class(by_clause or {}, report)
         with mock.patch('tests.test_rule_items.NoModel', lambda: self.model_):
             DosingCase.start(self)   # the dosing workspace, its vocabulary and state map
         self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('executed-records.csv', RECORDS_TEXT)]}))
-        doc = self.ok(self.ann.post('/api/workspace/documents/upload', docx_part(fx.spec_docx(), builders_only=builders_only)))
+        doc = self.ok(self.ann.post('/api/workspace/documents/upload', docx_part(docx or fx.spec_docx(), builders_only=builders_only)))
         self.word_doc = self.ok(self.bob.post('/api/workspace/documents/confirm', {'id': doc['id'], 'version': doc['version']}))
         return self.word_doc
 
@@ -234,19 +235,51 @@ class CitationSupportTests(WordCase):
         self.assertEqual([n['kind'] for n in notes], ['not_checkable'])
 
 
+FIGURE_WORDS = 'The exits from flushing are drawn below: '
+RECORDED = (Path(__file__).parent / 'fixtures' / 'rule-drafter-figure-only-reply.txt').read_text(encoding='utf-8')   # the real model's reply, 2026-12-08
+
+
 class RuleDrafterFigureTests(WordCase):
-    def test_the_rule_drafter_sends_the_clauses_figures(self):
+    def _items_model(self, content):
         class Items(ImageModel):
             def complete_json(self, *, system_prompt, user_prompt, **limits):
                 self.images.append(limits.pop('images', None))
                 self.requests.append(json.loads(user_prompt))
                 self.systems.append(system_prompt)
-                return ModelCompletion(provider='fake', model='fake-rule-drafter', content=json.dumps({'items': []}))
-        self.word(model_class=Items)
+                return ModelCompletion(provider='fake', model='fake-rule-drafter', content=content)
+        return Items
+
+    def test_the_rule_drafter_sends_the_clauses_figures(self):
+        self.word(model_class=self._items_model(json.dumps({'items': []})), docx=fx.spec_docx(figure_words=FIGURE_WORDS))
         body = {'document': self.word_doc['id'], 'clauses': ['4.2', '4.3'], 'vocabulary': 'term', 'states': STATES}
         self.ok(self.ann.post('/api/workspace/rule-items/draft', body, headers=EN))
         self.assertEqual([i['id'] for i in self.model_.images[0]], ['fig-1'])
         self.assertEqual(self.model_.requests[0]['figures'], [{'id': 'fig-1', 'clause': '4.3'}])
+
+    def test_a_clause_that_is_only_a_figure_is_refused_before_the_model_with_a_reason(self):
+        # asked, the real model read the figure, quoted "4.3 [fig-1]" (too short to anchor an item) and said so in prose after its JSON: not the agreed JSON
+        self.word(model_class=self._items_model(RECORDED))
+        body = {'document': self.word_doc['id'], 'clauses': ['4.3'], 'vocabulary': 'term', 'states': STATES}
+        refused = self.ok(self.ann.post('/api/workspace/rule-items/draft', body, headers=EN), 409)
+        self.assertIn('4.3 holds only a figure, no words to quote', refused['error'])
+        self.assertIn('draft its cases', refused['error'])
+        self.assertEqual(self.model_.requests, [])   # never asked
+
+    def test_with_other_clauses_the_figure_only_clause_is_listed_as_not_sent(self):
+        self.word(model_class=self._items_model(json.dumps({'items': []})))
+        body = {'document': self.word_doc['id'], 'clauses': ['4.2', '4.3'], 'vocabulary': 'term', 'states': STATES}
+        out = self.ok(self.ann.post('/api/workspace/rule-items/draft', body, headers=EN))
+        self.assertEqual([c['id'] for c in self.model_.requests[0]['clauses']], ['4.2'])
+        self.assertNotIn('figures', self.model_.requests[0])
+        self.assertEqual([f['clauses'] for f in out['failed']], [['4.3']])
+        self.assertIn('not sent to the model', out['failed'][0]['reason'])
+
+    def test_the_recorded_reply_is_not_the_agreed_json(self):
+        # the parser stays strict: prose after a fenced JSON is refused whole, never mended
+        self.word(model_class=self._items_model(RECORDED), docx=fx.spec_docx(figure_words=FIGURE_WORDS))
+        body = {'document': self.word_doc['id'], 'clauses': ['4.3'], 'vocabulary': 'term', 'states': STATES}
+        refused = self.ok(self.ann.post('/api/workspace/rule-items/draft', body, headers=EN), 502)
+        self.assertIn('agreed JSON', refused['error'])
 
 
 class GatewayTests(unittest.TestCase):
