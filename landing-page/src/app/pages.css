@@ -1,0 +1,13 @@
+/* Low-code pages (AppPages.jsx): parts on a grid of the page's own columns; each part is a board card (boards-home.css) or a button. */
+.page .ap-grid { display: grid; gap: var(--s2); margin: var(--s2) 0; align-items: stretch; }
+.page .ap-grid > .board-card { min-width: 0; }
+.page .ap-button form { gap: 6px; }
+.page .ap-button.is-grey .item-title { color: var(--faint); }
+.page .ap-layout { align-items: start; }
+.page .ap-part { display: flex; flex-direction: column; gap: 6px; padding: var(--s2); border: 1px dashed var(--border); border-radius: var(--radius-lg); background: var(--surface); min-width: 0; }
+.page .ap-part .inline { flex-wrap: wrap; }
+.page .ap-input-name { min-width: 8em; }
+@media (max-width: 760px) {
+  .page .ap-grid { grid-template-columns: minmax(0, 1fr) !important; }
+  .page .ap-grid > * { grid-column: auto !important; }
+}

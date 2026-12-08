@@ -1,4 +1,4 @@
-"""The routes of the use layer, as plain functions of (connection, person, path, payload): the explorer, dashboards, what an outside agent reads, the numbers the team
+"""The routes of the use layer, as plain functions of (connection, person, path, payload): the explorer, dashboards, low-code pages (app_pages), what an outside agent reads, the numbers the team
 checked, the watches on confirmed numbers (watches.py), and what a change does to the boards before and after it is confirmed (change_preview, workspace_receipt: they read; the preview writes only on a copy). The service's
 handler opens the connection, takes the write lock for the ones that write, and turns the refusals into answers. Who may call what is access.py's table."""
 from __future__ import annotations
@@ -7,13 +7,14 @@ from ontology_poc_generator.lang import tr, unknown_endpoint
 import re
 from urllib.parse import unquote
 
-from ontology_poc_generator import agent_access, change_preview, checked_numbers, dashboards, explorer, owl_export, watches, workspace_receipt
+from ontology_poc_generator import agent_access, app_pages, change_preview, checked_numbers, dashboards, explorer, owl_export, watches, workspace_receipt
 from ontology_poc_generator.object_types import TypeRefused
 
 PREFIXES = ('/api/workspace/explore', '/api/workspace/dashboards', '/api/workspace/agent', '/api/workspace/impact', '/api/workspace/receipt', '/api/workspace/checked',
-            '/api/workspace/watches')
+            '/api/workspace/watches', '/api/workspace/pages')
 WRITES = ('/api/workspace/dashboards', '/api/workspace/dashboards/update', '/api/workspace/dashboards/delete', '/api/workspace/checked',   # the POSTs that change what is stored
-          '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run', '/api/workspace/watches/subscribe')
+          '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run', '/api/workspace/watches/subscribe',
+          '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit')   # submit: an action record, under the lock actions take
 SKILL_FILE = ('application/zip', 'ontopoc-definitions.zip')
 LIVE_SKILL_FILE = ('application/zip', f'{agent_access.LIVE_SKILL_NAME}.zip')
 
@@ -47,6 +48,13 @@ def get(conn, user: dict | None, path: str, query: dict[str, list[str]]):
             return {'dashboards': dashboards.list_dashboards(conn, user), 'people': dashboards.people(conn, user), 'sign_in_note': dashboards.sign_in_note()}
         if len(parts) == 2:
             return dashboards.dashboard_detail(conn, user, _whole(parts[1], tr('看板的编号', 'The board id')))
+    elif parts[0] == 'pages':
+        if len(parts) == 1:
+            return app_pages.list_pages(conn, user)
+        if len(parts) == 2 and parts[1] == 'parts':
+            return app_pages.parts(conn, user)
+        if len(parts) == 2:
+            return app_pages.page_data(conn, user, _whole(parts[1], tr('页面的编号', 'The page id')))
     elif parts[0] == 'receipt' and len(parts) == 1:
         if 'element' in query:   # the receipt of a change copies the workspace: a POST, which a read-only token cannot make
             raise TypeRefused(tr('变更回执要用 POST /api/workspace/receipt，elements 写在请求体里', 'Ask for the receipt of a change with POST /api/workspace/receipt, with elements in the request body'), 405)
@@ -94,6 +102,14 @@ def post(conn, user: dict | None, path: str, payload: dict):
         return dashboards.dashboard_data(conn, user, payload.get('id'), payload.get('bar'), payload.get('params'))
     if route == '/api/workspace/dashboards/preview':
         return dashboards.preview(conn, user, payload)
+    if route == '/api/workspace/pages':
+        return app_pages.create_page(conn, user, payload)
+    if route == '/api/workspace/pages/update':
+        return app_pages.update_page(conn, user, payload)
+    if route == '/api/workspace/pages/delete':
+        return app_pages.delete_page(conn, user, payload)
+    if route == '/api/workspace/pages/submit':   # signed by the person at the page: their display name, as every action submit is (a name in the request is ignored)
+        return app_pages.press(conn, user, (user or {}).get('display_name'), payload)
     if route == '/api/workspace/impact':
         return change_preview.impact(conn, user, payload)
     if route == '/api/workspace/receipt':

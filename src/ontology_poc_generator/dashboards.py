@@ -31,7 +31,7 @@ import json
 import re
 
 from ontology_poc_generator.explorer import _standing, explore_chart, explore_meta, explore_table, normalize_chart, normalize_query
-from ontology_poc_generator.object_types import VIEW_PREFIX, TypeRefused, _confirmers, _content, _type_row, element_row, presented_row, type_id, was_confirmed, waiting_for_viewer
+from ontology_poc_generator.object_types import VIEW_PREFIX, TypeRefused, _confirmers, _content, _type_row, _visible as _type_visible, element_row, presented_row, type_id, was_confirmed, waiting_for_viewer
 from ontology_poc_generator.object_views import view_id
 from ontology_poc_generator.ontopoc_query import QueryError, is_graph, param_names
 from ontology_poc_generator.type_access import can_access, hidden_columns
@@ -391,10 +391,14 @@ def _changed_view(conn, component: dict) -> bool:
 
 
 def _kept_from(conn, user: dict | None, component: dict) -> set[str]:
-    """The columns of the component's type kept from this person (none for a query card: it is told it is closed, not which columns)."""
+    """The columns of the component's type kept from this person (none for a query card: it is told it is closed, not which columns). None either for a type they
+    may not see at all, so that it reads exactly as a type that is not there: only one they see, or one that waits for them, is theirs to be told a column of it is not."""
     if 'text' in component:
         return set()
-    return hidden_columns(conn, type_id(str(component['query'].get('type'))), user)
+    row = element_row(conn, type_id(str(component['query'].get('type'))))
+    if row is None or not (_type_visible(conn, row, user) or waiting_for_viewer(conn, row, user)):
+        return set()
+    return hidden_columns(conn, row['element_id'], user)
 
 
 def _failed(conn, user: dict | None, component: dict, exc: Exception) -> dict:

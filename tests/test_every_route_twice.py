@@ -225,6 +225,9 @@ CALLS = [
     ('GET', '/api/workspace/dashboards/{board}', None),
     ('POST', '/api/workspace/dashboards/data', {'id': '{board}'}),
     ('POST', '/api/workspace/dashboards/preview', {'name': 'Preview', 'spec': {'components': [{'id': 'n', 'title': 'Orders', 'query': {'type': 'order'}, 'chart': {'kind': 'number'}}], 'filters': []}}),
+    ('GET', '/api/workspace/pages', None),   # low-code pages (app_pages): each part worked out for whoever opens it, over what they may read
+    ('GET', '/api/workspace/pages/parts', None),
+    ('GET', '/api/workspace/pages/{page}', None),
     ('GET', '/api/workspace/agent', None),
     ('GET', '/api/workspace/agent/skill', None),
     ('GET', LIVE_PACK, None),   # the live skill pack: pins only (agent_access.live_files); a reader's own pins fill {pins} below
@@ -290,6 +293,7 @@ POST_CLASSES = {
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE, '/api/workspace/agent/skill/live': RUN_TWICE,
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
+    '/api/workspace/pages(/(update|delete|submit))?': WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
     '/api/workspace/dashboards/draft': 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
@@ -392,7 +396,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 21, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
+                 'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
@@ -567,10 +571,15 @@ def build_state(team, variant: str):
     view = next(v for v in must(bob.get('/api/workspace/types/order/views'), 'views')['views'] if v['name'] == 'Valid orders')
     must(bob.post('/api/workspace/types/views/confirm', {'id': 'Valid orders', 'version': view['version'], 'seen': view['seen']}), 'confirm view')
     valid, every = {'type': 'order', 'view': 'Valid orders'}, {'type': 'order'}
-    must(ann.post('/api/workspace/dashboards', {'name': 'Orders overview', 'scope': 'everyone', 'spec': {'components': [
+    board = must(ann.post('/api/workspace/dashboards', {'name': 'Orders overview', 'scope': 'everyone', 'spec': {'components': [
         {'id': 'valid_amount', 'title': 'Valid order amount', 'query': valid, 'chart': {'kind': 'number', 'measure': 'amount', 'fn': 'sum'}},
         {'id': 'all_count', 'title': 'All orders', 'query': every, 'chart': {'kind': 'number'}},
         {'id': 'by_status', 'title': 'Amount by status', 'query': every, 'chart': {'kind': 'bar', 'group': 'status_code', 'measure': 'amount', 'fn': 'sum'}}], 'filters': []}}), 'board')
+    must(ann.post('/api/workspace/pages', {'name': 'Order desk', 'scope': 'everyone', 'spec': {'columns': 2, 'components': [   # a board card and object views, by key and by filter
+        {'id': 'amount', 'kind': 'board', 'board': board['id'], 'component': 'valid_amount', 'span': 1},
+        {'id': 'one', 'kind': 'object', 'title': 'Order O0001', 'type': 'order', 'key': {'order_id': 'O0001'}, 'span': 1},
+        {'id': 'valid', 'kind': 'object', 'title': 'Valid orders', 'type': 'order', 'view': 'Valid orders', 'filters': [{'field': 'amount', 'op': 'gt', 'value': '0'}], 'span': 2},
+        {'id': 'customers', 'kind': 'object', 'title': 'Customers', 'type': 'customer', 'span': 2}]}}), 'page')
     put_doc(ann, bob, *VISIBLE_DOC)
     must(ann.post('/api/workspace/types', {'english_name': 'order_term', 'name': 'Order term', 'dataset': 'order_terms', 'key': ['term'],
                                            'properties': [{'column': c} for c in ('term', 'kind', 'values', 'unit')]}), 'order term')
@@ -611,7 +620,7 @@ def build_state(team, variant: str):
 
 
 def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
     for headers in LANGUAGES:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
@@ -626,6 +635,8 @@ def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
                     fill['q'] = str(got['id'])
                 elif path == '/api/workspace/dashboards' and got.get('dashboards'):
                     fill['board'] = str(got['dashboards'][0]['id'])
+                elif path == '/api/workspace/pages' and got.get('pages'):
+                    fill['page'] = str(got['pages'][0]['id'])
                 elif path == '/api/workspace/documents':
                     fill['doc'] = next((quote(d['id'], safe='') for d in got.get('documents', []) if d.get('name') == VISIBLE_DOC[0]), 'none')
                 elif path == '/api/workspace/rule-items':
@@ -839,7 +850,7 @@ class OneReplyTests(_Harness):
             ann = team['ann']
             cookie = {'Cookie': f'{ann.cookie_name}={ann.cookie}'}
             token = must(ann.post('/api/auth/tokens', {'label': 'one reply', 'scope': 'all'}), 'token')['token']
-            fill = {'doc': 'none', 'q': '1', 'board': '1', 'rule': 'none', 'link': '1.x'}
+            fill = {'doc': 'none', 'q': '1', 'board': '1', 'rule': 'none', 'link': '1.x', 'page': '1'}
             calls = [(m, p.format(**fill), json.loads(json.dumps(b).replace('"{board}"', '1').replace('{link}', '1.x')) if b is not None else None, cookie) for m, p, b in CALLS]
             calls += [('GET', '/api/workspace/agent-requests', None, cookie), ('GET', '/api/workspace/agent-requests/1', None, cookie),
                       ('POST', '/api/workspace/agent-requests', {'action': 'none'}, cookie),
