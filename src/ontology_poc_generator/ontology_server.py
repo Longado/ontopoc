@@ -77,7 +77,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, SET
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, download_headers, list_datasets, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1306,7 +1306,12 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], {**drafted, **({
                                 'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))} if changed else {})} or None)
                         return
-                    found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
+                    conn.execute('BEGIN')   # one read: the version, its rows and the model-written marks it carries (model_written_columns)
+                    try:
+                        found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
+                    finally:
+                        if conn.in_transaction:
+                            conn.execute('COMMIT')
                     self.reply(*((200, found) if found else (404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})))
                     return
             finally:
@@ -1373,6 +1378,34 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, deleted)
 
+        def workspace_own(self, confirming: bool):
+            """POST /api/workspace/datasets/own {who, name, version, columns}: the uploader of a version asks to own the model-written words of named columns they
+            changed; POST /api/workspace/datasets/own/confirm {who, name, version}: another builder or an admin confirms, and the mark comes off those columns. Both are
+            logged (workspace_datasets.own_words, confirm_own). 403 for the wrong person, 409 when there is nothing to own or confirm."""
+            try:
+                payload = self.read_json()
+                if payload is None:
+                    return
+                with runs_lock:   # the lock an upload takes: the version owned is the one read
+                    conn = open_workspace(output_dir / 'workspace.sqlite')
+                    try:
+                        if confirming:
+                            done = confirm_own(conn, payload.get('name'), payload.get('version'), self.signer(payload, 'who'), self.user)
+                        else:
+                            done = own_words(conn, payload.get('name'), payload.get('version'), payload.get('columns'), self.signer(payload, 'who'), self.user)
+                    except OwnRefused as exc:
+                        self.reply(exc.status, {'error': str(exc)})
+                        return
+                    finally:
+                        conn.close()
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            cells = done.pop('cells', [])
+            if model_text.ENABLED and confirming:   # tests only: words two people said are the uploader's own, by the named act, are theirs from now on (model_text.owned)
+                model_text.owned(cells)
+            self.reply(200, done)
+
         def types_get(self):
             """/api/workspace/types, /types/<id>, /types/<id>/objects?page=N, /types/<id>/log: the object types of the workspace (a viewer sees the confirmed ones)."""
             url = urlsplit(self.path)
@@ -1388,8 +1421,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 elif len(parts) == 1:
                     body = type_page(conn, parts[0], self.user)
                 elif len(parts) == 2 and parts[1] == 'objects':
-                    with derived_time_limit(conn):
-                        body = type_objects(conn, parts[0], int(page), self.user)
+                    conn.execute('BEGIN')   # one read: the rows and the model-written marks of the same version (model_written_columns)
+                    try:
+                        with derived_time_limit(conn):
+                            body = type_objects(conn, parts[0], int(page), self.user)
+                    finally:
+                        if conn.in_transaction:   # a read stopped for time has ended it already
+                            conn.execute('COMMIT')
                 elif len(parts) == 2 and parts[1] == 'log':
                     body = {'log': type_log(conn, parts[0], self.user)}
                 elif len(parts) == 2 and parts[1] == 'uses':   # what uses this type, and the data it stands on
@@ -2826,6 +2864,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/datasets/delete':
                 self.workspace_delete()
+                return
+            if self.path in ('/api/workspace/datasets/own', '/api/workspace/datasets/own/confirm'):
+                self.workspace_own(self.path.endswith('/confirm'))
                 return
             if self.path in ('/api/ontology/reference/preview', '/api/ontology/reference/confirm'):
                 with runs_lock:

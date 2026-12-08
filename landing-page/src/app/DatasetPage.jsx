@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { csvHref, getDataset, getTypes, xlsxHref } from "./api.js";
+import { confirmOwnWords, csvHref, getDataset, getTypes, ownDatasetWords, xlsxHref } from "./api.js";
 import { DeleteDialog } from "./DeleteDialog.jsx";
-import { downloadNote, originLink, readerLinks } from "./datasetModel.js";
+import { downloadNote, mayConfirmOwn, modelWrittenBadge, originLink, ownPendingText, ownableColumns, readerLinks } from "./datasetModel.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import { isNumeric, keyText, multiCheckText, percentText, timeText, typeLabel } from "./format.js";
 import { t, useT } from "./i18n/index.js";
@@ -52,8 +52,41 @@ function Fields({ page }) {
   );
 }
 
-function Preview({ page, name }) {
+/** Owning AI-written words takes two people: the uploader asks for the columns they changed, another builder or an admin confirms. */
+function OwnWords({ page, name, onChanged }) {
+  const [error, setError] = useState("");
+  const [picked, setPicked] = useState([]);
+  const ownable = ownableColumns(page);
+  const pending = ownPendingText(page);
+  const run = async (call) => {
+    try {
+      await call();
+      setPicked([]);
+      onChanged();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  if (!pending && !ownable.length) return null;
+  return (
+    <span className="own-words">
+      {pending && <span className="warn small">{pending}</span>}
+      {pending && mayConfirmOwn(page) && <button className="secondary small" onClick={() => run(() => confirmOwnWords(name, page.version))}>{t("data.preview.ownConfirm")}</button>}
+      {!pending && ownable.map(({ column, changed }) => (
+        <label key={column} className="small">
+          <input type="checkbox" checked={picked.includes(column)} onChange={(e) => setPicked(e.target.checked ? [...picked, column] : picked.filter((c) => c !== column))} />
+          {t("data.preview.ownColumn", { column, n: changed })}
+        </label>
+      ))}
+      {!pending && <button className="secondary small" disabled={!picked.length} onClick={() => run(() => ownDatasetWords(name, page.version, picked))}>{t("data.preview.ownAsk")}</button>}
+      {error && <span className="error small">{error}</span>}
+    </span>
+  );
+}
+
+function Preview({ page, name, mayBuild, onChanged }) {
   const { preview } = page;
+  const badges = Object.fromEntries(page.columns.map((c) => [c.name, modelWrittenBadge(c)]));
   const at = (n) => hrefFor({ page: "dataset", name, tab: "preview", version: page.version === page.current_version ? null : page.version, pageNo: n });
   const numeric = page.columns.map((c) => isNumeric(c.type));
   return (
@@ -71,12 +104,13 @@ function Preview({ page, name }) {
         <a className="download" href={csvHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.download")}</a>
         <span className="muted small">{t("data.preview.csvNote")}</span>
         {downloadNote(page) && <span className="warn small">{downloadNote(page)}</span>}
+        {mayBuild && <OwnWords page={page} name={name} onChanged={onChanged} />}
         {page.xlsx_changes && <span className="warn small">{exportChangeText(page.xlsx_changes)}</span>}
       </div>
       <div className="table-wrap tall dense">
         <table>
           <thead>
-            <tr>{preview.columns.map((c, i) => <th key={c} className={numeric[i] ? "num" : ""}>{c}</th>)}</tr>
+            <tr>{preview.columns.map((c, i) => <th key={c} className={numeric[i] ? "num" : ""}>{c}{badges[c] && <> <span className="warn small">{badges[c]}</span></>}</th>)}</tr>
           </thead>
           <tbody>
             {preview.rows.map((row, r) => (
@@ -208,7 +242,7 @@ export function DatasetPage({ route }) {
             ))}
           </nav>
           {(tab === "fields" || (tab === "preview" && !mayBuild)) && <Fields page={page} />}
-          {tab === "preview" && mayBuild && <Preview page={page} name={name} />}
+          {tab === "preview" && mayBuild && <Preview page={page} name={name} mayBuild={mayBuild} onChanged={reload} />}
           {tab === "versions" && <Versions page={page} name={name} mayRead={mayBuild} />}
         </>
       )}

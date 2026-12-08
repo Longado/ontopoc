@@ -28,8 +28,39 @@ export function sortDatasets(list, key, dir = "asc") {
   return [...list].sort((a, b) => sign * cmp(a, b));
 }
 
-/** The line beside the download links of a version the case drafter wrote (the service says so in drafted_by_model): the file is the model's draft; null for any other. */
-export const downloadNote = (page) => (page?.drafted_by_model === true ? t("data.preview.drafted") : null);
+/** The line beside the download links: for a version the case drafter wrote (drafted_by_model) the file is the model's draft; for any other version with columns that
+ * hold what a model wrote (model_written: a pipeline's AI step, or a person's upload over such columns, with who edited it), which columns say so; null for the rest. */
+export function downloadNote(page) {
+  if (page?.drafted_by_model === true) return t("data.preview.drafted");
+  if (page?.model_written !== true) return null;
+  const edited = page.model_edited_by?.length ? t("data.preview.editedBy", { who: page.model_edited_by.join(t("data.listSep")) }) : "";
+  return t("data.preview.modelWritten", { edited });
+}
+
+/** The badge beside a column whose cells a model wrote (the service marks it model_written; the mark travels with the data): null for any other, and for an
+ * AI-generated property, whose own badge says so already. */
+export const modelWrittenBadge = (column) => (column?.model_written === true && !column.ai_generated ? t("data.modelWritten.badge") : null);
+
+/** The columns whose model-written mark the uploader may ask to take off: on a person's upload (never the drafter's or a pipeline's own version), the marked
+ * columns whose content is not what the model wrote (model_ownable: at least half their cells hold no model content), with how many cells differ. Empty while a
+ * request waits. The service checks it again on every request and confirmation; this only offers the choice. */
+export function ownableColumns(page) {
+  if (page?.model_written !== true || page.drafted_by_model === true || page.origin !== "upload" || page.own_request) return [];
+  return Object.entries(page.model_ownable ?? {}).map(([column, changed]) => ({ column, changed }));
+}
+
+/** A request to own named columns, waiting for a second person: the line the page shows; null when none waits. */
+export function ownPendingText(page) {
+  const asked = page?.own_request;
+  if (!asked) return null;
+  return t("data.preview.ownPending", { who: asked.who, columns: asked.columns.join(t("data.listSep")) });
+}
+
+/** Whether to offer Confirm on a waiting request: to anyone but the person who asked (the service refuses them, and a token, all the same). */
+export const mayConfirmOwn = (page) => Boolean(page?.own_request) && page.own_request.mine !== true;
+
+/** The line under a chart, a board card or an answer whose groups are values a model wrote (groups_model_written); null otherwise. What code counted is not. */
+export const groupsNote = (result) => (result?.groups_model_written === true ? t("data.modelWritten.groups") : null);
 
 /** Where a dataset came from: {kind: upload | source | pipeline | other, label, href}. href is null where there is no page to go to (an upload; a pipeline the person may not see). */
 export function originLink(origin) {

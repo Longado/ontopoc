@@ -83,7 +83,7 @@ from ontology_poc_generator import document_answers, rule_items, rule_levels
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_origin, dataset_records, drafted_by_model, now_text
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_origin, dataset_records, drafted_by_model, now_text, version_model_written
 
 CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'positives_fail', 'effects_asserted', 'order_checked', 'agrees', 'purpose_terms',
           'no_default')
@@ -1470,6 +1470,8 @@ def latest(conn, user: dict | None, document=None) -> dict:
     head = {'defaults': result.pop('defaults')}   # the number of defaults comes first
     if drafted_by_model(dataset_origin(conn, cases_name, cases_version)):
         head['drafted_by_model'] = True   # the cases are the case drafter's: each purpose is the model's words (model_text.LABELS)
+    elif version_model_written(conn, cases_name, cases_version):
+        head['model_written'] = True   # a person's version of them that still holds the model's words (workspace_store.carry_model_marks): labelled the same way
     return {'run': {**head, **result, 'id': run_id, 'document': doc_id, 'document_name': _content(doc)['name'] if doc else None, 'cases_dataset': cases_name,
                     'cases_version': cases_version, 'records_dataset': records_name if records_name != NO_RECORDS else None,
                     'records_version': records_version if records_name != NO_RECORDS else None, 'grammar': grammar, 'run_by': run_by,
