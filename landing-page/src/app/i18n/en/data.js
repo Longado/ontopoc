@@ -136,6 +136,7 @@ export default {
   "formula.asTextCount_one": "{count} formula cell had no saved result and was read as its formula text",
   "formula.asTextCount_other": "{count} formula cells had no saved result and were read as their formula text",
   "preview.csvNote": "Text starting with = + - @ gets a leading ' in the download",
+  "preview.drafted": "These cases were drafted by AI and none is confirmed: the file name says AI-drafted, and so does the X-OntoPoc-Drafted-By-Model header",
   "preview.pagerAria": "Preview pages",
   "preview.prev": "Previous",
   "preview.next": "Next",

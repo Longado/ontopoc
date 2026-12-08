@@ -77,7 +77,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, Gat
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, download_headers, list_datasets, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1293,13 +1293,18 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             self.reply(403, {'error': tr('查看者读不到数据集的行：数据要通过你能看到的对象类型来读', 'A viewer cannot read the rows of a dataset: read data through the object types you can see')})
                             return
                         excel = query['format'][0] == 'xlsx'
-                        made = (dataset_xlsx if excel else dataset_csv)(conn, name, int(version) if version else None, self.user)
+                        conn.execute('BEGIN')   # one read: the file, the cells it changes and the headers that say what it is, of the same version
+                        try:
+                            made = (dataset_xlsx if excel else dataset_csv)(conn, name, int(version) if version else None, self.user)
+                            changed = xlsx_changes(conn, name, int(version) if version else None, self.user) if excel and made else None   # the cells the workbook could not hold as they are
+                            drafted = download_headers(conn, name, int(version) if version else None, self.user)   # a set the case drafter wrote: said in a header too
+                        finally:
+                            conn.execute('COMMIT')
                         if made is None:
                             self.reply(404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})
                         else:
-                            changed = xlsx_changes(conn, name, int(version) if version else None, self.user) if excel else None   # the cells the workbook could not hold as they are
-                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], changed and {
-                                'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))})
+                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], {**drafted, **({
+                                'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))} if changed else {})} or None)
                         return
                     found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
                     self.reply(*((200, found) if found else (404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})))

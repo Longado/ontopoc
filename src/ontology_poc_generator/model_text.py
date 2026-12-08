@@ -304,7 +304,7 @@ def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
             yield from _hits(v, whole, runs, f'{path}[{i}]', labels)
 
 
-DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # a download of a dataset version the case drafter wrote carries its origin here (workspace_datasets.drafted_header)
+DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # a download of a dataset version the case drafter wrote carries its origin here (workspace_datasets.download_headers)
 _TAG = re.compile(r'<[^>]*>')
 
 
