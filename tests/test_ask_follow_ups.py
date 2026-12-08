@@ -47,7 +47,7 @@ class FollowUpTests(StepsCase):
             (earlier,) = model.requests[1]['earlier']
             self.assertEqual(earlier['figures'], [{'step': 2, 'what': 'total', 'value': 24}])   # the number the answer showed, as a number
             self.assertEqual([s['count'] for s in earlier['results']], [3, 24])
-            self.assertEqual(body['carried'], {'turns': 1, 'dropped': []})
+            self.assertNotIn('carried', body)   # nothing dropped; how many turns went in is not said: it would depend on what is kept from the reader (D-2)
             self.assertEqual(len(model.requests), 2)   # one call a question
 
     def test_group_values_are_carried_as_numbers_without_their_labels_and_an_amount_kept_from_the_model_is_not(self):
@@ -116,7 +116,7 @@ class FollowUpTests(StepsCase):
             status, body = self.ask(vera, '买过电机类产品的客户有多少个？', conversation='v1')
             self.assertEqual((status, body['status']), (200, 'answered'), body)
             self.assertNotIn('earlier', model.requests[1])   # the turn is not carried at all
-            self.assertEqual(body['carried']['turns'], 0)
+            self.assertEqual(set(body['carried']), {'dropped'})
             (dropped,) = body['carried']['dropped']
             self.assertEqual(dropped['question_id'], first['id'])
             self.assertEqual(dropped['why'], 'type_not_visible')
