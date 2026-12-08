@@ -6,7 +6,8 @@ download carries X-OntoPoc-Drafted-By-Model and AI-drafted in its file name, and
 the model's values is not the model's words.
 
 The re-upload rule goes by content, not by header: a column of a version a person uploads over a version with model-written columns keeps the mark when at
-least half of its filled cells (spaces trimmed) are cells of one marked column, whatever its name or place, with "edited by <person>" beside it. The mark comes
+least half of its filled cells match one marked column (the same cell, a D-1 run of one, or a piece of 3 words or 6 CJK characters), whatever its name or
+place, merged or split, with "edited by <person>" beside it. The mark comes
 off only by two people: the uploader asks to own named columns whose cells they changed (POST /api/workspace/datasets/own), another builder or an admin
 confirms (POST /api/workspace/datasets/own/confirm). The log keeps both.
 

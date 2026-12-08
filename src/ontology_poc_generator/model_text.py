@@ -227,22 +227,39 @@ def sentences(text: str) -> list[str]:
     return [p for p in (_flat(x) for x in _SPLIT.split(text)) if _prose(p)]
 
 
+def noted_runs(text: str) -> tuple[list[str], list[str]]:
+    """(the runs of `text` the check notes, the sentences too short for a run): a sentence's 6-word runs, or a CJK sentence's 12-character runs with at least 8 CJK
+    characters (a CJK run is CJK prose, not code around it). The check notes a model's reply by these (note), and the carry of a model-written mark to a person's
+    re-upload matches by them (workspace_store.carry_model_marks), so the two cannot drift apart."""
+    runs, short = [], []
+    for piece in sentences(text):
+        cjk = _cjk(piece)
+        mine = [run for run in _windows(piece, cjk) if not cjk or len(_CJK.findall(run)) >= 8]
+        runs.extend(mine) if mine else short.append(piece)
+    return runs, short
+
+
+def text_runs(text: str) -> set[str]:
+    """Every window of `text` a noted run could equal: what the check looks for at an exit (_found), and what a re-uploaded cell is matched by."""
+    flat = _flat(text)
+    return {*_windows(flat, True), *_windows(flat, False)}
+
+
 def note(reply, *sent) -> None:
     """At the door: remember the sentences of a parsed reply, less what the model was sent (a run it was given is not the model's)."""
     given = _flat('\n'.join(_strings(list(sent))))
-    whole, runs = {}, {}
+    whole, found = {}, {}
     for key, text in _keyed(reply):
         for piece in sentences(text):
-            cjk = _cjk(piece)
-            mine = [run for run in _windows(piece, cjk) if not cjk or len(_CJK.findall(run)) >= 8]   # a CJK run is CJK prose, not code around it
-            if not mine:   # shorter than a run: found only whole, and only from a field that holds prose (a short name is the feature's to check)
+            mine, short = noted_runs(piece)
+            if short:   # shorter than a run: found only whole, and only from a field that holds prose (a short name is the feature's to check)
                 if key in PROSE_KEYS and piece not in given:
                     whole[piece] = piece
                 continue
-            runs.update((run, piece) for run in mine if run not in given)
+            found.update((run, piece) for run in mine if run not in given)
     with _lock:
         _whole.update(whole)
-        _runs.update(runs)
+        _runs.update(found)
 
 
 def owned(texts) -> None:
@@ -291,10 +308,9 @@ def _found(text: str, whole: dict, runs: dict) -> str | None:
         if piece in flat:
             return piece
     if runs:
-        for cjk in (True, False):
-            for run in _windows(flat, cjk):
-                if run in runs:
-                    return runs[run]
+        for run in text_runs(flat):
+            if run in runs:
+                return runs[run]
     return None
 
 
