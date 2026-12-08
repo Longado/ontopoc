@@ -18,6 +18,7 @@ import socket
 import sqlite3
 import sys
 import threading
+import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
@@ -871,7 +872,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         """The job as it stands, on disk, so a restarted service can still say how it ended. Called under jobs_lock."""
         jobs_dir.mkdir(parents=True, exist_ok=True)
         kept = {'state': job['state'], 'events': job['events'], 'error': job['error'],
-                'saved_as': (job['result'] or {}).get('saved_as')}
+                'saved_as': (job['result'] or {}).get('saved_as'), 'started_ns': job.get('started_ns')}
         partial = jobs_dir / f'{job_id}.json.part'
         partial.write_text(json.dumps(kept, ensure_ascii=False), encoding='utf-8')
         partial.replace(jobs_dir / f'{job_id}.json')   # a reader never sees half a file
@@ -2913,7 +2914,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 self.reply(503, {'error': no_key()})
                 return
             job_id = uuid.uuid4().hex[:12]
-            job = {'state': 'running', 'events': [], 'result': None, 'error': None}
+            job = {'state': 'running', 'events': [], 'result': None, 'error': None, 'started_ns': time.time_ns()}   # orders the jobs of one second (workspace_tasks)
             with jobs_lock:
                 jobs[job_id] = job
                 keep_job(job_id, job)
@@ -2946,6 +2947,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if snapshot is None:
                 self.reply(404, {'error': tr('找不到这个任务', 'Job not found')})
                 return
+            snapshot.pop('started_ns', None)   # only for the order of the task list
             self.reply(200, snapshot)
 
         def load_run(self, payload):

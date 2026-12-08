@@ -660,7 +660,7 @@ def _removed(conn) -> list[dict]:
     if not _removed_table(conn):
         return []
     return [{'id': e, 'name': n, 'removed_by': by, 'removed_at': at, 'reason': why}
-            for e, n, by, at, why in conn.execute('SELECT element_id, name, removed_by, removed_at, reason FROM doc_removed ORDER BY removed_at DESC, element_id')]
+            for e, n, by, at, why in conn.execute('SELECT element_id, name, removed_by, removed_at, reason FROM doc_removed ORDER BY removed_at DESC, rowid DESC')]   # one second: the later removal first
 
 
 def _act(conn, user: dict | None, payload: dict, verb: tuple[str, str]) -> tuple[dict, str]:

@@ -834,6 +834,13 @@ def drain(conn, sender: 'Sender | None' = None) -> float | None:
     return found[0] if found else None
 
 
+def _interrupted(conn) -> None:
+    """A send the last service was making when it stopped: it may or may not have arrived, and is not sent again by itself. Only when there is one, a write:
+    an idle start-up takes no write lock."""
+    if _made(conn) and conn.execute("SELECT 1 FROM writeback_send WHERE state = 'sending' LIMIT 1").fetchone():
+        conn.execute("UPDATE writeback_send SET state = 'failed', reason = 'interrupted', ended_at = ?, next_at = NULL WHERE state = 'sending'", (now_text(),))
+
+
 class Sender:
     """The service's write-back sender: a thread that wakes when an approval or a person queued a send (and when the next retry is due, or every IDLE seconds),
     opens the workspace itself and sends."""
@@ -879,8 +886,8 @@ class Sender:
             try:
                 conn = open_workspace(self.path)
                 try:
-                    if first and _made(conn):   # a send the last service was making when it stopped: it may or may not have arrived, and is not sent again by itself
-                        conn.execute("UPDATE writeback_send SET state = 'failed', reason = 'interrupted', ended_at = ?, next_at = NULL WHERE state = 'sending'", (now_text(),))
+                    if first:
+                        _interrupted(conn)
                     first = False
                     due = drain(conn, self)
                     if due is not None:

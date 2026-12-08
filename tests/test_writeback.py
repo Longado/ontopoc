@@ -9,14 +9,18 @@ import base64
 import contextlib
 import io
 import json
+import re
 import sqlite3
+import tempfile
 import threading
 import time
+import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from urllib.parse import quote
 
-from ontology_poc_generator import object_actions, source_rest
+from ontology_poc_generator import notice_email, notices, object_actions, source_rest, writeback
+from ontology_poc_generator.workspace_store import now_text, open_workspace
 from tests.test_access import Client
 from tests.test_derived_properties import DerivedTestCase, ORDER
 from tests.test_explorer import ORDERS
@@ -547,3 +551,76 @@ class ReviewTests(WritebackCase):
                     status, body = self.save(ann, config(f'http://{name}'))
                     self.assertEqual(status, 400, body)
                     self.assertIn('metadata', body['error'])
+
+
+# A statement that writes, or asks for the write lock: a CREATE that is not IF NOT EXISTS on a workspace that already has every table, or any other change.
+WRITE = re.compile(r'\s*(INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|BEGIN|SAVEPOINT|CREATE(?!\s+(UNIQUE\s+)?(TABLE|INDEX)\s+IF\s+NOT\s+EXISTS))\b', re.I)
+
+
+class StartUpTests(unittest.TestCase):
+    """The first look of each sender when the service starts (the write-back sender and the notice e-mail sender, each on a connection of its own): a send it
+    was making when the last service stopped is marked interrupted; with nothing of the kind and nothing queued it writes nothing, so it never holds the write
+    lock that a notice told at start (object_types.tell_safely, BEGIN IMMEDIATE) would wait on."""
+
+    def workspace(self) -> str:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = f'{folder.name}/workspace.sqlite'
+        conn = open_workspace(path)
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            writeback._tables(conn)
+            notices.ensure_schema(conn)
+            conn.execute('COMMIT')
+        finally:
+            conn.close()
+        return path
+
+    def first_look(self, module, path: str) -> list[str]:
+        """Every SQL statement the sender's own connection ran in its first look, opening the workspace included; the look is over when its drain returns."""
+        said, looked, real_connect, real_drain = [], threading.Event(), sqlite3.connect, module.drain
+
+        def connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            conn.set_trace_callback(said.append)
+            return conn
+
+        def drain(conn, sender=None):
+            try:
+                return real_drain(conn, sender)
+            finally:
+                looked.set()
+        with mock.patch.object(sqlite3, 'connect', connect), mock.patch.object(module, 'drain', drain):
+            sender = module.Sender(path).start()
+            try:
+                self.assertTrue(looked.wait(20), 'the first look did not end')
+            finally:
+                sender.stop()
+        return said
+
+    def test_an_idle_sender_writes_nothing_at_start_up(self):
+        for module in (writeback, notice_email):
+            with self.subTest(sender=module.__name__):
+                said = self.first_look(module, self.workspace())
+                self.assertTrue(any('writeback_send' in s or 'notify_delivery' in s for s in said), said)   # it did look
+                self.assertEqual([s for s in said if WRITE.match(s)], [], 'an idle start-up wrote')
+
+    def test_a_send_cut_off_by_the_last_stop_is_marked_interrupted_at_start_up(self):
+        path = self.workspace()
+        conn = open_workspace(path)
+        try:
+            conn.execute("INSERT INTO writeback_send (action_id, state, method, url, headers_json, body, columns_json, limits_json, created_at, started_at) "
+                         "VALUES ('objaction:set_days', 'sending', 'POST', 'http://127.0.0.1:9/', '{}', '{}', '[]', '{}', ?, ?)", (now_text(), time.time()))
+            conn.execute("INSERT INTO notify_delivery (run_id, user_id, channel, outcome, address, subject, text, at) "
+                         "VALUES (1, 1, 'email', 'sending', 'ann@example.com', 's', 't', ?)", (now_text(),))
+        finally:
+            conn.close()
+        for module in (writeback, notice_email):
+            with self.subTest(sender=module.__name__):
+                self.assertTrue([s for s in self.first_look(module, path) if WRITE.match(s)])
+        conn = open_workspace(path)
+        try:
+            self.assertEqual(conn.execute('SELECT state, reason FROM writeback_send').fetchall(), [('failed', 'interrupted')])
+            self.assertEqual(conn.execute('SELECT outcome, reason FROM notify_delivery').fetchall(), [('failed', 'interrupted')])
+        finally:
+            conn.close()

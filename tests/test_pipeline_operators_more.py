@@ -316,16 +316,24 @@ class RegexCheckTests(unittest.TestCase):
         self.assertEqual(regexp_extract('7' * 1000, '[0-9]+'), '7' * 1000)
 
 
-# a server stand-in: it starts a worker on a slow pattern, prints the worker's pid, and waits on it in the main thread or in a thread of its own (as a request does)
+# a server stand-in: it starts a worker on a slow pattern and waits on it in the main thread or in a thread of its own (as a request does). It prints the worker's
+# pid once the worker is inside the slow cell (the worker marks the cell it is on), so a signal sent after that line always finds the server waiting on the worker.
+# Ctrl-C is a KeyboardInterrupt here as in a server started from a terminal: a test run started as a background job of a shell inherits SIGINT ignored.
 DRIVER = """
-import sys, threading, time
+import signal, sys, threading, time
 from ontology_poc_generator.pipeline_regex import pattern_scope
+signal.signal(signal.SIGINT, signal.default_int_handler)
 where, budget = sys.argv[1], float(sys.argv[2])
 
 def work():
     with pattern_scope(budget) as scope:
         scope.run([('x', 0, ['x'])])
-        print(scope.process.pid, flush=True)
+
+        def inside(at=scope.at, pid=scope.process.pid):
+            while at.value != 0:   # -1 between jobs; 0 once the worker is on the slow job's only cell
+                time.sleep(0.01)
+            print(pid, flush=True)
+        threading.Thread(target=inside, daemon=True).start()
         scope.run([(r'\\w+α+\\w+!', 0, ['α' * 999])])
 
 if where == 'main':
@@ -357,8 +365,7 @@ class WorkerEndsTests(unittest.TestCase):
         env = {**os.environ, 'PYTHONPATH': os.pathsep.join([os.path.abspath('src'), os.path.abspath('.')])}
         server = subprocess.Popen([sys.executable, '-c', DRIVER, where, str(budget)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
         self.addCleanup(lambda: (server.poll() is None and server.kill(), server.wait(), server.stdout.close()))
-        worker = int(server.stdout.readline())
-        time.sleep(0.5)   # the worker is now inside the slow cell
+        worker = int(server.stdout.readline())   # written once the worker is inside the slow cell
         self.assertTrue(alive(worker))
         return server, worker
 

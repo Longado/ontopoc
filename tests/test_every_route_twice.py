@@ -559,7 +559,7 @@ def build_state(team, variant: str):
     ids = {u['username']: u['id'] for u in must(admin.get('/api/users'), 'users')['users']}
     must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_text(HIDDEN_ROWS.get(variant))),
                                                              csv_part('customers.csv', (SAMPLE / 'customers.csv').read_text(encoding='utf-8')),
-                                                             csv_part('order_terms.csv', ORDER_TERMS)]}), 'upload')   # one upload: tasks are ordered by the second they were made in
+                                                             csv_part('order_terms.csv', ORDER_TERMS)]}), 'upload')   # one upload of three datasets: tasks, newest first even within a second (workspace_tasks)
     must(ann.post('/api/workspace/types', {'english_name': 'order', 'name': 'Order', 'dataset': 'orders', 'key': ['order_id'],
                                            'properties': [{'column': c, **({'enum': True} if c == 'status_code' else {})} for c in ('order_id', 'customer_id', 'order_date', 'amount', 'status_code')],
                                            'enums': {'status_code': MEANINGS}}), 'order')
