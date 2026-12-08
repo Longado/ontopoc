@@ -300,7 +300,23 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
             if item.filename == 'docProps/core.xml':
                 data = re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), data)
             kept.writestr(zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6]), data, zipfile.ZIP_DEFLATED)
-    return tr(f'{name}-第{shown["version"]}版.xlsx', f'{name}-v{shown["version"]}.xlsx'), out.getvalue()
+    return _file_name(name, shown, 'xlsx'), out.getvalue()
+
+
+DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a version the case drafter wrote carries: its origin (model_text.DRAFTED_HEADER)
+
+
+def _file_name(name: str, shown: dict, suffix: str) -> str:
+    """A download's file name: the dataset and the version, and for a version the case drafter wrote, that the AI drafted it (its cells are the model's)."""
+    drafted = drafted_by_model(shown['origin'])
+    return tr(f'{name}-第{shown["version"]}版{"-AI起草" if drafted else ""}.{suffix}', f'{name}-v{shown["version"]}{"-AI-drafted" if drafted else ""}.{suffix}')
+
+
+def download_headers(conn, name: str, version: int | None = None, user: dict | None = None) -> dict:
+    """The headers a download of this version carries besides the file: for a version the case drafter wrote, DRAFTED_HEADER with its origin (the model and
+    the prompt version), so an agent or a script reading the file is told the cells are the model's words; otherwise none."""
+    shown = _export_version(conn, name, version, user)
+    return {DRAFTED_HEADER: shown['origin']} if shown is not None and drafted_by_model(shown['origin']) else {}
 
 
 def dataset_csv(conn, name: str, version: int | None = None, user: dict | None = None) -> tuple[str, bytes] | None:
@@ -314,7 +330,7 @@ def dataset_csv(conn, name: str, version: int | None = None, user: dict | None =
     writer = csv.writer(out)
     writer.writerow(_csv_cell(c[0]) for c in cursor.description)
     writer.writerows(map(_csv_cell, row) for row in cursor)
-    return tr(f'{name}-第{shown["version"]}版.csv', f'{name}-v{shown["version"]}.csv'), out.getvalue().encode('utf-8-sig')
+    return _file_name(name, shown, 'csv'), out.getvalue().encode('utf-8-sig')
 
 
 def _decode(part: dict) -> tuple[str, bytes]:

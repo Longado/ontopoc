@@ -1662,9 +1662,14 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         sc = agent_profiles.narrow(sc, chosen['content'])
     actions = action_drafts.told(conn, user, sc) if writes == 'json' and chosen is None else []   # the confirmed actions this person may submit: none (or a profile, which has no such skill), and asking is as it was
     blockers = _blockers(conn, user, question) or (action_drafts.blockers(conn, user, question) if actions else [])
+    # no confirmed type in scope: a confirmed document may still answer (its quotes checked by code, document_answers); only a question its passages may
+    # answer goes to the model, a document that waits is named without a call, and with neither the refusal names what is missing and where it is made
+    docs = document_answers.found(conn, user, question) if not blockers and not sc['types'] and writes == 'json' else None
     if blockers:
         result = {**_refused_unsettled(blockers), 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('核对定义', 'Check definitions'), 'text': tr('问题里提到的定义还没有确认，没有去问模型', 'A definition the question mentions is not confirmed, so the model was not asked'), 'failed': True}]}
-    elif not sc['types']:
+    elif not sc['types'] and docs is not None and not docs['passages'] and docs['waiting']:
+        result = document_answers.waiting_before_types(conn, user, docs)
+    elif not sc['types'] and not (docs is not None and docs['passages']):
         waiting = _waiting_lines(conn, user) if user is not None and user['role'] == 'viewer' else []   # a viewer's scope emptied by definitions that wait
         if VIEWERS_TOLD_WHAT_WAITS:   # which, and for whom
             said = tr(f'在等再确认的：{tr("；", "; ").join(_waiting_text(d) for d in waiting)}。', f' Waiting to be confirmed again: {"; ".join(_waiting_text(d) for d in waiting)}.')
@@ -1675,6 +1680,8 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         result = {'status': 'refused', 'reason': tr('范围里还没有已确认的对象类型，没有东西可以回答。', 'There is no confirmed object type in scope yet, so there is nothing to answer from.') + (said if waiting else ''),
                   'refusal': {'kind': 'not_in_scope', 'in_scope': [], 'left_out': [*_unsettled(conn, user), *lines]},
                   'definitions': [], 'types': [], 'datasets': {}, 'steps': []}
+        if user is None or user['role'] != 'viewer':   # a builder or an admin: what is missing, and the pages it is made on
+            result = _nothing_to_answer_from(result, docs, writes)
     else:
         if model_missing(gateway):
             raise QaRefused(tr('本机服务没有模型凭据：设置 DEEPSEEK_API_KEY 或 OPENROUTER_API_KEY 后重启 ontology_server。', 'This server has no model credentials. Set DEEPSEEK_API_KEY or OPENROUTER_API_KEY and restart ontology_server.'), 503)
@@ -1711,6 +1718,21 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
     else:
         question_id = insert()
     return {'id': question_id, 'question': question, 'asked_at': now, **result}
+
+
+def _nothing_to_answer_from(result: dict, docs: dict | None, writes: str) -> dict:
+    """The refusal of a question with no confirmed object type in scope and no confirmed passage that speaks of it, for someone who may make either: it says
+    which is missing and links the page each is made on (refusal.next: [{kind, href, text}]). Q&A answers a data question from a confirmed object type, and a
+    question a confirmed document answers from that document's own words. Asked for a written query or a plan of steps (`writes`), only a type can answer:
+    the reason stays as it was and only the type's page is linked; so too when answers from documents are off (no FTS5)."""
+    type_step = {'kind': 'type', 'href': '#/types', 'text': tr('数据问题：在“对象类型”里建一个类型并确认', 'For a question about the data: make an object type on Object types and confirm it')}
+    if writes != 'json' or not document_answers.fts5_available():
+        return {**result, 'refusal': {**result['refusal'], 'next': [type_step]}}
+    said = (tr('确认过的文档里没有说到这件事，范围里也还没有已确认的对象类型。', 'The confirmed documents say nothing about this, and there is no confirmed object type in scope yet.')
+            if docs is not None and docs['readable'] else
+            tr('还没有可以回答的东西：没有已确认的对象类型，也没有已确认的文档。', 'There is nothing to answer from yet: no object type is confirmed, and no document is confirmed.'))
+    next_steps = [type_step, {'kind': 'document', 'href': '#/documents', 'text': tr('文档里写着的事：在“文档”里上传并确认文档，就按原话回答', 'For what a document says: upload and confirm it on Documents, and it is answered in its own words')}]
+    return {**result, 'reason': said, 'refusal': {**result['refusal'], 'next': next_steps}}   # a builder's or an admin's: no viewer's waiting lines to keep
 
 
 def _without_rows(result: dict) -> dict:
