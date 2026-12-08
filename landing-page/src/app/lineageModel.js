@@ -13,9 +13,29 @@ const GAP = 14;
 const COLUMN_GAP = 44;
 const TOP = 44;   // room above the first card for the column headings
 const MARGIN = 16;
-/** The map's columns, left to right. The last two: what the types are tied together and viewed by, then what is worked out from them or done with them. */
-const LAYERS = ["source", "dataset", "pipeline", "written", "type", "model", "derived"].map((key) => ({ key, get label() { return t(`lineage.twin.layer.${key}`); } }));
-const LAYER_OF = { source: 0, dataset: 1, pipeline: 2, type: 4, relation: 5, view: 5, derived: 6, action: 6, answer: 6 };
+/** The map's columns, left to right. Requirement documents and their clauses come in beside the data; after the types, what ties them together and views them (and the
+ * vocabulary terms rule items use), then what is worked out from them or written on them (derived properties, actions, rule items), then what uses all that (boards, case sets). */
+const LAYERS = ["source", "document", "dataset", "clause", "pipeline", "written", "type", "model", "derived", "use"].map((key) => ({ key, get label() { return t(`lineage.twin.layer.${key}`); } }));
+const LAYER_OF = { source: 0, document: 1, dataset: 2, clause: 3, pipeline: 4, type: 6, relation: 7, view: 7, term: 7, derived: 8, action: 8, answer: 8, rule_item: 8, board: 9, case_set: 9, watch: 9 };
+const WRITTEN = LAYERS.findIndex((l) => l.key === "written");
+const LAST = LAYER_OF.board;
+
+/** The outline of each kind that has one of its own; the rest are plain rounded cards. */
+export const KIND_SHAPE = { document: "folded", clause: "tag", term: "pill", rule_item: "chamfer", case_set: "stack", board: "square", watch: "round" };
+
+/** The SVG path of a card's outline, `w` by `h`, for its kind: a document has a folded corner, a clause the point of a tag, a term is a pill, a rule item has cut corners,
+ * a case set is a card on a stack, a board is square, a watch has round ends on the left; anything else is the plain rounded card. */
+export function cardOutline(kind, w, h) {
+  const shape = KIND_SHAPE[kind];
+  if (shape === "folded") return `M0 6 A6 6 0 0 1 6 0 H${w - 14} L${w} 14 V${h - 6} A6 6 0 0 1 ${w - 6} ${h} H6 A6 6 0 0 1 0 ${h - 6} Z`;
+  if (shape === "tag") return `M10 0 H${w - 6} A6 6 0 0 1 ${w} 6 V${h - 6} A6 6 0 0 1 ${w - 6} ${h} H10 L0 ${h / 2} Z`;
+  if (shape === "pill") return `M16 0 H${w - 16} A16 16 0 0 1 ${w} 16 V${h - 16} A16 16 0 0 1 ${w - 16} ${h} H16 A16 16 0 0 1 0 ${h - 16} V16 A16 16 0 0 1 16 0 Z`;
+  if (shape === "chamfer") return `M9 0 H${w - 9} L${w} 9 V${h - 9} L${w - 9} ${h} H9 L0 ${h - 9} V9 Z`;
+  if (shape === "stack") return `M0 8 A6 6 0 0 1 6 2 H${w - 10} A6 6 0 0 1 ${w - 4} 8 V${h - 6} A6 6 0 0 1 ${w - 10} ${h} H6 A6 6 0 0 1 0 ${h - 6} Z`;
+  if (shape === "square") return `M0 0 H${w} V${h} H0 Z`;
+  if (shape === "round") return `M${h / 2} 0 H${w - 6} A6 6 0 0 1 ${w} 6 V${h - 6} A6 6 0 0 1 ${w - 6} ${h} H${h / 2} A${h / 2} ${h / 2} 0 0 1 ${h / 2} 0 Z`;
+  return `M0 6 A6 6 0 0 1 6 0 H${w - 6} A6 6 0 0 1 ${w} 6 V${h - 6} A6 6 0 0 1 ${w - 6} ${h} H6 A6 6 0 0 1 0 ${h - 6} Z`;
+}
 
 /** The size of a node's box: a card, or for a pipeline a group box with a row for each of its steps. */
 export function sizeOf(node) {
@@ -30,7 +50,7 @@ export function mapLayout(nodes, edges) {
   const kind = Object.fromEntries(nodes.map((n) => [n.id, n.kind]));
   const live = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
   const written = new Set(live.filter((e) => kind[e.from] === "pipeline" && kind[e.to] === "dataset").map((e) => e.to));
-  const layerOf = Object.fromEntries(nodes.map((n) => [n.id, n.kind === "dataset" && written.has(n.id) ? 3 : LAYER_OF[n.kind] ?? 6]));
+  const layerOf = Object.fromEntries(nodes.map((n) => [n.id, n.kind === "dataset" && written.has(n.id) ? WRITTEN : LAYER_OF[n.kind] ?? LAST]));
   const lists = LAYERS.map(() => []);
   for (const n of [...nodes].sort((a, b) => String(a.name).localeCompare(String(b.name)))) lists[layerOf[n.id]].push(n);
   const used = lists.map((list, layer) => ({ layer, list })).filter((c) => c.list.length);
@@ -125,6 +145,21 @@ export function cardFacts(node) {
     sub = node.kind_label ?? "";
   } else if (node.kind === "relation") {
     sub = [node.from_name, node.to_name].filter(Boolean).join(" → ");
+  } else if (node.kind === "case_set") {
+    stats.push(stat("cases", node.cases ?? 0));
+    if (node.cant_trace_count) stats.push(stat("cant_trace", node.cant_trace_count));
+    const on = node.ran_on;
+    sub = on ? t(on.now != null && on.now !== on.version ? "lineage.node.ran_on_moved" : "lineage.node.ran_on", { version: on.version, now: on.now }) : "";
+  } else if (node.kind === "board") {
+    stats.push(stat("cards", node.cards ?? 0));
+  } else if (node.kind === "watch") {
+    sub = node.when_text ?? "";
+  } else if (node.kind === "derived" && node.ai_generated) {   // its values come from the model: drawn as derived, labelled wherever it is named
+    sub = [node.type_name, t("types.ai.badge")].filter(Boolean).join(" · ");
+  } else if (node.kind === "rule_item" || node.kind === "clause") {
+    sub = node.document_name ?? "";
+  } else if (node.kind === "document") {
+    sub = node.version ? t("lineage.node.version", { version: node.version }) : "";
   } else if (node.type_name) {
     sub = node.type_name;
   }
@@ -140,4 +175,25 @@ export const centreOn = (frame, box, k) => ({ k, x: frame.w / 2 - (box.x + box.w
 export function minimapScale(content, box) {
   const k = Math.min(box.w / content.width, box.h / content.height);
   return { k, w: content.width * k, h: content.height * k };
+}
+
+/** The nodes a change to `result.touches` lights (POST /api/workspace/impact {touches}): it and everything that reads it. */
+export function touchedSet(result) {
+  return result ? new Set([result.touches, ...(result.touched ?? [])]) : new Set();
+}
+
+/** What the touch says in words: how many it touches by kind, the cases of each case set citing a touched rule item, and what a touched case set or board could not trace. */
+export function touchLines(result, byId) {
+  const touched = result?.touched ?? [];
+  if (!touched.length) return [t("lineage.touch.none")];
+  const counts = new Map();
+  for (const id of touched) {
+    const kind = byId[id]?.kind;
+    if (kind) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  const parts = [...counts].map(([kind, count]) => t(`lineage.touch.kind.${kind}`, { count }));
+  const lines = [t("lineage.touch.count", { count: touched.length, parts: parts.join(t("lineage.touch.join")) })];
+  for (const [set, ids] of Object.entries(result.cases ?? {})) lines.push(t("lineage.touch.cases", { set, ids: ids.join(t("lineage.touch.join")) }));
+  for (const c of result.cant_trace ?? []) lines.push(c.card ? t("lineage.touch.cant_card", { card: c.card, reason: c.reason }) : t("lineage.touch.cant_case", { case: c.case, cited: c.cited, reason: c.reason }));
+  return lines;
 }

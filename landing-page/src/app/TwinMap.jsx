@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fitView, fitText, STATE_COLOUR } from "./graphModel.js";
-import { CARD, GROUP, TWIN_STYLE, cardFacts, centreOn, minimapScale } from "./lineageModel.js";
+import { CARD, GROUP, KIND_SHAPE, TWIN_STYLE, cardFacts, cardOutline, centreOn, minimapScale } from "./lineageModel.js";
 import { useT } from "./i18n/index.js";
 import { stepTitle } from "./pipelineModel.js";
 
@@ -32,6 +32,9 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingF
 .tw-node:focus { outline: none; }
 .tw-node:focus-visible .card, .tw-node:focus-visible .box { stroke: #2d72d2; stroke-width: 2; }
 .tw-node.faded { opacity: 0.22; }
+.tw-node .card.back { fill: #f6f7f9; }
+.tw-node.touched .card { stroke: #c22762; stroke-width: 2; }
+.tw-node.touched .ring { stroke: rgba(194, 39, 98, 0.28); }
 .tw-edge .line { fill: none; stroke: #b4bcc7; stroke-width: 1.4; }
 .tw-edge.s-needs_look .line { stroke: #c87619; stroke-dasharray: 6 4; }
 .tw-edge.s-rejected .line { stroke: #cd4246; stroke-dasharray: 6 4; }
@@ -50,6 +53,16 @@ const STAT_ICON = {
   objects: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
   properties: "M4 6h16M4 12h10M4 18h6",
   tables: "M4 5h16v14H4zM4 10h16M10 5v14",
+  cases: "M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11",
+  cant_trace: "M12 4v9M12 18v.5M4 20L12 4l8 16z",
+  cards: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z",
+};
+
+/** A short id for a node's clip path (an SVG id may not hold the characters a node id can). */
+const clipId = (id) => {
+  let h = 0;
+  for (const ch of String(id)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return `twc-${h.toString(36)}`;
 };
 const ICONS = {
   plus: "M12 5v14M5 12h14",
@@ -211,7 +224,7 @@ function Stat({ stat, x, y, max }) {
 
 /** One node of the map. A pipeline is a tinted group box holding a row for each step; everything else is a compact card: a coloured header with the kind's icon and the name, the numbers
  * that matter (columns and rows of a dataset, objects of a type), and a line that says when it needs another look. The dot on the header is its state. */
-export function TwinNode({ node, box, picked, faded, interactive = true, onPick }) {
+export function TwinNode({ node, box, picked, faded, touched = false, interactive = true, onPick }) {
   const t = useT();
   const { w, h } = box;
   const style = TWIN_STYLE[node.kind] ?? TWIN_STYLE.view;
@@ -221,10 +234,10 @@ export function TwinNode({ node, box, picked, faded, interactive = true, onPick 
   const group = node.kind === "pipeline" && node.steps?.length;
   const act = (e) => { e.stopPropagation(); if (interactive) onPick(); };
   return (
-    <g className={`tw-node s-${facts.tone}${picked ? " picked" : ""}${faded ? " faded" : ""}${interactive ? "" : " inert"}`} data-node={node.id} transform={`translate(${box.x} ${box.y})`} tabIndex={0} role="button" aria-label={hint} aria-pressed={picked}
+    <g className={`tw-node s-${facts.tone}${picked ? " picked" : ""}${touched ? " touched" : ""}${faded ? " faded" : ""}${interactive ? "" : " inert"}`} data-node={node.id} transform={`translate(${box.x} ${box.y})`} tabIndex={0} role="button" aria-label={hint} aria-pressed={picked}
       onClick={act} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(); } }}>
       <title>{hint}</title>
-      {picked && <rect className="ring" x="-3" y="-3" width={w + 6} height={h + 6} rx={group ? 11 : 9} />}
+      {(picked || touched) && <rect className="ring" x="-3" y="-3" width={w + 6} height={h + 6} rx={group ? 11 : 9} />}
       {group ? (
         <>
           <rect className="box" width={w} height={h} rx="8" />
@@ -241,6 +254,22 @@ export function TwinNode({ node, box, picked, faded, interactive = true, onPick 
               </g>
             );
           })}
+        </>
+      ) : KIND_SHAPE[node.kind] ? (
+        <>
+          {KIND_SHAPE[node.kind] === "stack" && <path className="card back" d={cardOutline(node.kind, w, h)} transform="translate(4 -2)" />}
+          <path className="card" d={cardOutline(node.kind, w, h)} />
+          <clipPath id={clipId(node.id)}><path d={cardOutline(node.kind, w, h)} /></clipPath>
+          <g clipPath={`url(#${clipId(node.id)})`}>
+            {facts.note && facts.tone === "needs_look" && <rect className="tint" x="1" y="26" width={w - 2} height={h - 27} />}
+            <rect x="0" y="0" width={w} height="26" fill={style.colour} />
+          </g>
+          <g transform={`translate(${KIND_SHAPE[node.kind] === "tag" ? 13 : 9} 6) scale(0.58)`}><path className="glyph" d={style.icon} /></g>
+          <text className="name" x={KIND_SHAPE[node.kind] === "tag" ? 32 : 28} y="17">{fitText(node.name, w - 28 - 22, 12)}</text>
+          <circle className="dot" cx={w - 13} cy="13" r="4.5" fill={colour} />
+          {facts.stats.map((s, i) => <Stat key={s.key} stat={s} x={i ? 102 : 14} y={43} max={i ? w - 102 - 22 : 72} />)}
+          {facts.sub && <text className="sub" x="14" y={facts.stats.length ? 57 : 44}>{fitText(facts.sub, w - 24, 11)}</text>}
+          {facts.note && <text className="note" x="14" y={facts.stats.length || facts.sub ? 57 : 44}>{fitText(facts.note, w - 24, 11)}</text>}
         </>
       ) : (
         <>
