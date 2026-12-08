@@ -456,7 +456,8 @@ class DraftTests(Workspace):
         listed = lambda: {t['name']: t for t in mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, None)['result']['tools']}
         with mock.patch.object(action_drafts, 'DRAFTS', False):
             off = listed()['ask']['description']
-        self.assertEqual(hashlib.sha256(off.encode()).hexdigest(), MAIN_ASK_DESCRIPTION)
+        self.assertTrue(off.endswith(mcp_server.ASK_PROFILE_NOTE))   # A3: main's text, then the line on asking through a profile and its outside text
+        self.assertEqual(hashlib.sha256(off[:-len(mcp_server.ASK_PROFILE_NOTE)].encode()).hexdigest(), MAIN_ASK_DESCRIPTION)
         on = listed()['ask']['description']
         self.assertTrue(on.startswith(off))
         self.assertIn('draft', on[len(off):])
@@ -480,7 +481,8 @@ class DraftTests(Workspace):
             self.assertIn(mcp_server.ASK_DRAFT_NOTE, page())
             with mock.patch.object(action_drafts, 'DRAFTS', False):
                 self.assertEqual(page(), served())
-                self.assertEqual(hashlib.sha256(page().encode()).hexdigest(), MAIN_ASK_DESCRIPTION)
+                self.assertTrue(page().endswith(mcp_server.ASK_PROFILE_NOTE))   # A3: main's text, then the profile line
+                self.assertEqual(hashlib.sha256(page()[:-len(mcp_server.ASK_PROFILE_NOTE)].encode()).hexdigest(), MAIN_ASK_DESCRIPTION)
 
 
 if __name__ == '__main__':
