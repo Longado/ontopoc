@@ -28,6 +28,8 @@ class QaAnswers(Sample):
             self.assertEqual(counted['query_text'], HIGH)
             written = self.ask(ann, model, '高风险加急订单有多少？', {'text': 'SELECT count(o) FROM (o:订单)', 'views': ['高风险加急订单']}, writes='query')
             self.assertEqual((written['answer']['total'], written['query_text']), (len(URGENT_HIGH), HIGH))
+            inline = self.ask(ann, model, '高风险加急订单有多少？', {'text': 'SELECT count(o) FROM (o:订单) WHERE o IN VIEW 高风险加急订单'}, writes='query')   # written in the text, not in "views"
+            self.assertEqual((inline['answer']['total'], inline['query_text']), (len(URGENT_HIGH), HIGH))
             listed = self.ask(ann, model, '哪些加急订单是高风险的？', item({'start': 'order', 'where': [], 'list': {}}, VIEW_USED))
             self.assertEqual(listed['query_text'], 'SELECT LIST o\nFROM (o:订单)\nWHERE o IN VIEW 高风险加急订单')
             for body in (counted, written, listed):   # copied back into the query box: the same answer, on the same view
@@ -67,6 +69,9 @@ class Steps(StepsCase):
             self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', len(ORDERS) - CANCELLED), body)
             text = 'SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单'
             self.assertEqual((body['trace'][0]['query_text'], body['query_text'], body['numbers'][0]['query_text']), (text, text, text))
+            model.replies = [{'reasoning': '数有效订单', 'steps': [{'purpose': '有效订单', 'query': 'SELECT count(o) FROM (o:订单) WHERE o IN VIEW 有效订单'}]}]   # written in the step's text
+            status, inline = self.ask(ann, '有效订单一共几张？')
+            self.assertEqual((status, inline['answer']['total'], inline['query_text']), (200, len(ORDERS) - CANCELLED, text), inline)
 
 
 class Needed(NeededCase):
@@ -162,8 +167,8 @@ class BoardText(UseLayerCase):
             saved = {c['title']: c for c in body['spec']['components']}
             self.assertEqual(saved['有效订单数']['query']['view'], '有效订单')
             self.assertIn('o IN VIEW 有效订单', saved['有效订单里已交付的占比']['text'])   # a query card runs its text, the view in it
-            delivered = sum(r['状态码'] == '0' for r in LIVE) / len(LIVE)
-            self.assertAlmostEqual(numbers['有效订单里已交付的占比']['answer']['share'], delivered)
+            answer = numbers['有效订单里已交付的占比']['answer']
+            self.assertEqual((answer['total'], answer['matched']), (len(LIVE), sum(r['状态码'] == '0' for r in LIVE)))   # worked out on the view's rows
             shown = {c['title']: c['query_text'] for c in body['components']}
             self.assertEqual(shown['有效订单数'], 'SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单')
 

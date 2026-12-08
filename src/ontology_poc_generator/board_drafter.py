@@ -316,12 +316,15 @@ def _component(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, 
     except (KeyError, TypeError, AttributeError):
         raise _Drop(tr('这条查询读不了，请检查写法', 'This query cannot be read. Check how it is written')) from None
     _shape(kind, query)
-    view = _view(conn, user, view, query['start'])
+    written = query.pop('views', [])   # o IN VIEW name in the query (on its start: compile_query): the component's view, as "view" is
+    named = list(dict.fromkeys([*([view] if view not in (None, '') else []), *written]))
+    if len(named) > 1:
+        raise _Drop(tr(f'一个组件只能按一个视图取行，这里写了{"、".join(f"“{n}”" for n in named)}：只留一个',
+                       f'A component takes its rows by one view only, and this one names {", ".join(f"{chr(34)}{n}{chr(34)}" for n in named)}: keep one'))
+    view = _view(conn, user, named[0] if named else None, query['start'])
     chart = _as_chart(conn, kind, query, view, derived, catalog)
-    if chart is None:
-        if view:
-            raise _Drop(tr('这条查询要放在本体查询卡片上，卡片不能再套视图：把视图的条件写进 WHERE', 'This query goes on an ontology query card, which takes no view: write the view\'s conditions in WHERE'))
-        spec = {'id': ident, 'title': caption.strip(), 'text': to_text(query, catalog), 'chart': {'kind': 'query'}}
+    if chart is None:   # a query card runs its text: the view goes in it, o IN VIEW name
+        spec = {'id': ident, 'title': caption.strip(), 'text': to_text({**query, 'views': [view]} if view else query, catalog), 'chart': {'kind': 'query'}}
     else:
         spec = {'id': ident, 'title': caption.strip(), **chart}
     waits = [derived['waiting'][r] for r in sorted(_reads(query, catalog)) if r in derived['waiting']]
