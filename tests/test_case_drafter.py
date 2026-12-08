@@ -196,14 +196,16 @@ class CitationTests(Case):
         self.assertEqual(made, self.latest_set(headers=EN)['set'])   # stored as returned
 
     def test_a_correct_case_whose_clauses_name_other_terms_carries_no_citation_error(self):
-        """The review's failing input: R2.2 names only the state Dosing, R1.1 and R1.2 name start_cmd and Priming/Dosing; the case check passes the case."""
+        """The review's failing input: R2.2 names only the state Dosing, R1.1 and R1.2 name start_cmd and Priming/Dosing; the case check finds no error
+        in it. It needs a look rather than passing: its pump_run_cmd=1 rests on R2.2, which its steps leave undecided, and no passed run has its setup
+        (review of 99af8df8)."""
         r22 = case('Dose mode 3 runs the pump in Dosing', ['R2.2'], 'equivalence_class',
                    [step('dose_mode', '3', ['R2.2']), edge('start_cmd', '0', '1', ['R1.1']), step('flow_rate', '8', ['R1.2'], **{'for': {'value': 3, 'unit': 's'}})],
                    [expect('pump_run_cmd', '1', 'clause', ['R2.2'])])
         self.begin({'R2.2': [r22]})
         made = self.draft(['R1.1', 'R1.2', 'R2.2'], headers=EN)['set']
         drafted = by_purpose(made, r22['purpose'])
-        self.assertEqual((drafted['errors'], drafted['verdict']), ([], 'passes'))
+        self.assertEqual((drafted['errors'], drafted['verdict']), ([], 'needs_runs'))
         self.assertEqual(made['citation_failures'], 0)
         self.assertTrue(drafted['notes'])   # what names alone could not confirm is shown, as notes
 
