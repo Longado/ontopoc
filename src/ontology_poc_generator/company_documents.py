@@ -68,14 +68,16 @@ _VML_IMAGE = '{urn:schemas-microsoft-com:vml}imagedata'
 _ROMAN = ((1000, 'm'), (900, 'cm'), (500, 'd'), (400, 'cd'), (100, 'c'), (90, 'xc'), (50, 'l'), (40, 'xl'), (10, 'x'), (9, 'ix'), (5, 'v'), (4, 'iv'), (1, 'i'))
 _CJK_DIGITS = '〇一二三四五六七八九'
 _NO_NUMBER = ('bullet', 'none')
+WORD_NUMBER_MAX = 32767   # Word's range for a list number (w:start, and the numbers it shows): past it, or not a number, it is shown in decimal, with a note
+WORD_LEVELS = 9   # w:ilvl 0..8
 
 
 def _roman(n: int) -> str:
-    out = ''
-    for value, letters in _ROMAN:
-        while n >= value:
-            out, n = out + letters, n - value
-    return out
+    out = []
+    for value, letters in _ROMAN:   # a step per numeral, not per unit: the callers keep n within WORD_NUMBER_MAX
+        count, n = divmod(n, value)
+        out.append(letters * count)
+    return ''.join(out)
 
 
 def _letters(n: int) -> str:
@@ -91,6 +93,8 @@ def _chinese(n: int) -> str:
 
 
 def _formatted(n: int, fmt: str) -> str:
+    if not 0 <= n <= WORD_NUMBER_MAX:
+        return str(n)
     if fmt in ('upperRoman', 'lowerRoman'):
         return _roman(n).upper() if fmt == 'upperRoman' else _roman(n)
     if fmt in ('upperLetter', 'lowerLetter'):
@@ -113,19 +117,23 @@ class _Numbering:
     """Word's own paragraph numbers (word/numbering.xml), worked out in document order as Word does: each list (a w:num) reads its levels from its abstract
     list, with any level override; lists of one abstract list share their counters unless a list restarts a level (startOverride), which gives it its own;
     a level counts on from its start, and using a level resets every deeper one (or, with lvlRestart, those it names; 0: never). A paragraph is numbered by
-    its own w:numPr, else by its style's (and the styles it is based on); numId 0 takes the number off. Bullets and "none" give no number."""
+    its own w:numPr, else by its style's (and the styles it is based on); numId 0 takes the number off. Bullets and "none" give no number.
+
+    The file may say anything: a start outside Word's range 0..WORD_NUMBER_MAX, or not a number, is clamped into it and its level shown in decimal; a number
+    that counts past the range is shown in decimal; a level that is not 0..8 is read as level 0. Each is counted in `notes` (out_of_range: numbers shown
+    in decimal, one per paragraph; bad_level: levels read as 0), and formatting a number is a few steps whatever the file says."""
 
     def __init__(self, numbering, styles):
-        self.levels, self.lists, self.counters, self.style_num = {}, {}, {}, {}
+        self.levels, self.lists, self.counters, self.style_num, self.notes = {}, {}, {}, {}, {}
         if numbering is not None:
             for a in numbering.iter(f'{_W}abstractNum'):
-                self.levels[a.get(f'{_W}abstractNumId')] = {int(l.get(f'{_W}ilvl') or 0): self._level(l) for l in a.iter(f'{_W}lvl')}
+                self.levels[a.get(f'{_W}abstractNumId')] = {self._ilvl(l.get(f'{_W}ilvl')): self._level(l) for l in a.iter(f'{_W}lvl')}
             for n in numbering.iter(f'{_W}num'):
                 overrides, starts = {}, {}
                 for o in n.iter(f'{_W}lvlOverride'):
-                    level = int(o.get(f'{_W}ilvl') or 0)
+                    level = self._ilvl(o.get(f'{_W}ilvl'))
                     if o.find(f'{_W}startOverride') is not None:
-                        starts[level] = _int(o.find(f'{_W}startOverride'), 1)
+                        starts[level] = self._start(o.find(f'{_W}startOverride'))
                     if o.find(f'{_W}lvl') is not None:
                         overrides[level] = self._level(o.find(f'{_W}lvl'))
                 self.lists[n.get(f'{_W}numId')] = {'abstract': _int(n.find(f'{_W}abstractNumId')), 'overrides': overrides, 'starts': starts}
@@ -144,13 +152,36 @@ class _Numbering:
                     at = based.get(at)
                 if at in own:
                     num_id, ilvl = own[at]
-                    self.style_num[sid] = (num_id.get(f'{_W}val') if num_id is not None else None, _int(ilvl, 0))
+                    self.style_num[sid] = (num_id.get(f'{_W}val') if num_id is not None else None, self._ilvl(ilvl.get(f'{_W}val') if ilvl is not None else None))
+
+    def _note(self, why: str) -> None:
+        self.notes[why] = self.notes.get(why, 0) + 1
+
+    def _ilvl(self, raw) -> int:
+        """A level as written (0..8); anything else is read as level 0, with a note."""
+        if raw is None:
+            return 0
+        if isinstance(raw, str) and raw.strip().isdigit() and len(raw.strip()) <= 2 and int(raw) < WORD_LEVELS:
+            return int(raw)
+        self._note('bad_level')
+        return 0
 
     @staticmethod
-    def _level(node) -> dict:
+    def _start(node) -> tuple[int, bool]:
+        """(the start, clamped into Word's range, and whether it had to be: then its level is shown in decimal). No w:start: 1."""
+        if node is None:
+            return 1, False
+        raw = (node.get(f'{_W}val') or '').strip()
+        if not re.fullmatch(r'-?\d{1,12}', raw):   # never a long number to parse
+            return 1, True
+        value = int(raw)
+        return min(max(value, 0), WORD_NUMBER_MAX), not 0 <= value <= WORD_NUMBER_MAX
+
+    def _level(self, node) -> dict:
         fmt = node.find(f'{_W}numFmt')
         text = node.find(f'{_W}lvlText')
-        return {'start': _int(node.find(f'{_W}start'), 1), 'fmt': fmt.get(f'{_W}val') if fmt is not None else 'decimal',
+        start, clamped = self._start(node.find(f'{_W}start'))
+        return {'start': start, 'clamped': clamped, 'fmt': fmt.get(f'{_W}val') if fmt is not None else 'decimal',
                 'text': text.get(f'{_W}val') if text is not None else '', 'restart': _int(node.find(f'{_W}lvlRestart')),
                 'legal': node.find(f'{_W}isLgl') is not None}
 
@@ -166,7 +197,7 @@ class _Numbering:
             if own.find(f'{_W}numId') is not None:
                 num_id = own.find(f'{_W}numId').get(f'{_W}val')
             if own.find(f'{_W}ilvl') is not None:
-                ilvl = _int(own.find(f'{_W}ilvl'), 0)
+                ilvl = self._ilvl(own.find(f'{_W}ilvl').get(f'{_W}val'))
         found = self.lists.get(num_id)
         if found is None or str(found['abstract']) not in self.levels:
             return None
@@ -174,7 +205,10 @@ class _Numbering:
         if ilvl not in levels or levels[ilvl]['fmt'] in _NO_NUMBER:
             return None
         def start(level: int) -> int:
-            return found['starts'].get(level, levels.get(level, {}).get('start', 1))
+            return found['starts'][level][0] if level in found['starts'] else levels.get(level, {}).get('start', 1)
+
+        def clamped(level: int) -> bool:
+            return found['starts'][level][1] if level in found['starts'] else levels.get(level, {}).get('clamped', False)
         counters = self.counters.setdefault(('num', num_id) if found['starts'] else ('abstract', found['abstract']), {})
         counters[ilvl] = counters[ilvl] + 1 if counters.get(ilvl) is not None else start(ilvl)
         for deeper in [d for d in counters if d > ilvl]:
@@ -182,11 +216,19 @@ class _Numbering:
             if restart is None or (restart != 0 and ilvl <= restart - 1):
                 counters[deeper] = None   # its next use starts again
         legal = levels[ilvl]['legal']   # isLgl: every level shown as a decimal number
+        decimal = []
 
         def shown(match):
             level = int(match.group(1)) - 1
             value = counters.get(level)
-            return _formatted(start(level) if value is None else max(value, 0), 'decimal' if legal else levels.get(level, {}).get('fmt', 'decimal'))
+            value = start(level) if value is None else max(value, 0)
+            fmt = 'decimal' if legal else levels.get(level, {}).get('fmt', 'decimal')
+            if clamped(level) or value > WORD_NUMBER_MAX:
+                if not decimal:
+                    decimal.append(True)
+                    self._note('out_of_range')
+                fmt = 'decimal'
+            return _formatted(value, fmt)
         text = re.sub(r'%([1-9])', shown, levels[ilvl]['text']).strip()
         return text or None
 
@@ -289,22 +331,20 @@ def _docx_read(data: bytes) -> dict:
                 number = numbering.number(p)
                 return f'{number} {text}' if number else text
 
-            out = []
-
-            def walk(node):
+            out, stack = [], [root]
+            while stack:   # in document order, without recursion: a file may nest elements thousands deep
+                node = stack.pop()
                 if node.tag == f'{_W}tbl':
                     for row in node.findall(f'{_W}tr'):
                         cells = [' '.join(t for t in (text_of(p).strip() for p in cell.iter(f'{_W}p')) if t) for cell in row.findall(f'{_W}tc')]
                         out.append(' | '.join(cells))
-                    return
+                    continue
                 if node.tag == f'{_W}p':
                     out.append(text_of(node))
-                for child in node:
-                    walk(child)
-            walk(root)
+                stack.extend(reversed(node))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as exc:
         raise DocumentFileError(tr(f'无法作为 Word（.docx）读取：{exc}', f'This cannot be read as Word (.docx): {exc}')) from None
-    return {'text': '\n\n'.join(out), 'figures': figures.kept, 'skipped': figures.skipped}
+    return {'text': '\n\n'.join(out), 'figures': figures.kept, 'skipped': figures.skipped, 'numbering': numbering.notes}
 
 
 def _docx_text(data: bytes) -> str:
@@ -340,7 +380,8 @@ def chunk_paragraphs(paragraphs: list[str], size: int = CHUNK_CHARS) -> list[str
 def load_document_file(filename: str, data: bytes, purpose: str | None = None, keep_figures: bool = False) -> dict:
     """The document as paragraphs and chunks. A Word file's figures are at their place in the text ("[fig-1]") whatever is asked; with keep_figures the
     bundle also holds them ('figures': [{id, mime, bytes, sha256, data, paragraph}]) and what was not read ('figures_skipped': {why: count}), each only when
-    there is one: a bundle saved as JSON (the early screen) never carries image bytes."""
+    there is one: a bundle saved as JSON (the early screen) never carries image bytes. With keep_figures a Word file's numbering notes are there too
+    ('numbering_notes': {why: count}, _Numbering), only when there is one."""
     suffix = PurePath(filename).suffix.lower()
     if suffix not in DOCUMENT_SUFFIXES:
         raise DocumentFileError(tr(f'文档只支持 {" / ".join(DOCUMENT_SUFFIXES)}，不支持 {suffix or "无扩展名"} 文件', f'Documents can only be {" / ".join(DOCUMENT_SUFFIXES)}, not {suffix or "a file without an extension"}'))
@@ -363,6 +404,8 @@ def load_document_file(filename: str, data: bytes, purpose: str | None = None, k
         for figure in word['figures']:
             figure['paragraph'] = next((n for n, p in enumerate(paragraphs, 1) if f'[{figure["id"]}]' in p), None)
         bundle.update(figures=word['figures'], figures_skipped=word['skipped'])
+    if keep_figures and word and word['numbering']:
+        bundle['numbering_notes'] = word['numbering']
     return bundle
 
 

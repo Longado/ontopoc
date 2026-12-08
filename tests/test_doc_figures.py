@@ -22,7 +22,7 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from ontology_poc_generator import access, change_walk, document_answers
+from ontology_poc_generator import access, change_walk, document_answers, lang
 from ontology_poc_generator.company_documents import load_document_file
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
 from ontology_poc_generator.recognition import ModelCompletion
@@ -89,9 +89,11 @@ class HostileNumberingTests(unittest.TestCase):
         self.assertNotIn('numbering_notes', bundle)
 
     def test_the_document_page_says_what_was_shown_in_decimal(self):
-        self.assertIn('decimal', document_answers.numbering_text({'out_of_range': 3}))
-        self.assertIn('3', document_answers.numbering_text({'out_of_range': 3}))
-        self.assertIn('level', document_answers.numbering_text({'bad_level': 2}))
+        with lang.speaking('en'):
+            self.assertEqual(document_answers.numbering_text({'out_of_range': 3, 'bad_level': 2}),
+                             "3 paragraph numbers outside Word's range (0 to 32767) or not a number, shown as decimal; 2 list levels not 0 to 8, read as level 0")
+        with lang.speaking('zh'):
+            self.assertIn('十进制', document_answers.numbering_text({'out_of_range': 3}))
 
 
 class ReadingTests(unittest.TestCase):
@@ -180,6 +182,13 @@ class WordCase(Case):
 
 
 class FigureRouteTests(WordCase):
+    def test_the_document_page_carries_the_numbering_note(self):
+        doc = self.word(docx=fx.numbered_docx(fx.level('0', '100000000000', 'upperRoman'), fx.numbered('Clause text number one')))
+        page = self.ok(self.vera.get('/api/workspace/documents/' + quote(doc['id'], safe=''), headers=EN))
+        self.assertEqual(page['numbering_notes'], {'out_of_range': 1})
+        self.assertIn('shown as decimal', page['numbering_note'])
+        self.assertEqual(page['passages'][0]['text'], '32767. Clause text number one')
+
     def test_figures_are_listed_with_their_clause_and_served(self):
         doc = self.word()
         page = self.ok(self.vera.get('/api/workspace/documents/' + quote(doc['id'], safe=''), headers=EN))

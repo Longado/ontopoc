@@ -23,7 +23,7 @@ import re
 import sqlite3
 import unicodedata
 
-from ontology_poc_generator.company_documents import MAX_FIGURE_BYTES, MAX_FIGURES, DocumentFileError, load_document_file
+from ontology_poc_generator.company_documents import MAX_FIGURE_BYTES, MAX_FIGURES, WORD_NUMBER_MAX, DocumentFileError, load_document_file
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, held_note, one_telling, write_confirmation
 from ontology_poc_generator.workspace_store import SelfConfirmation, drop_was, element_state_writes, log_line, may_confirm, now_text
@@ -264,6 +264,9 @@ def document(conn, user: dict | None, element_id: str) -> dict:
     skipped = _content(row).get('figures_skipped')
     if skipped:
         out.update(figures_skipped=skipped, figures_note=skipped_text(skipped))
+    numbering = _content(row).get('numbering_notes')
+    if numbering:
+        out.update(numbering_notes=numbering, numbering_note=numbering_text(numbering))
     return out
 
 
@@ -294,6 +297,19 @@ def skipped_text(skipped: dict) -> str:
     total = sum(n for n, _ in parts)
     return tr(f'有 {total} 张图没有读：' + '，'.join(f'{why[0]} {n} 张' for n, why in parts),
               f'{total} figure{"s" if total != 1 else ""} not read: ' + ', '.join(f'{why[1]} ({n})' for n, why in parts))
+
+
+def numbering_text(notes: dict) -> str:
+    """What a Word file's numbering said that Word itself cannot show (company_documents._Numbering), in a sentence."""
+    parts = []
+    if notes.get('out_of_range'):
+        n = notes['out_of_range']
+        parts.append(tr(f'{n} 个段落的编号超出 Word 的范围（0 到 {WORD_NUMBER_MAX}）或不是数字，按十进制数字显示',
+                        f'{n} paragraph number{"s" if n != 1 else ""} outside Word\'s range (0 to {WORD_NUMBER_MAX}) or not a number, shown as decimal'))
+    if notes.get('bad_level'):
+        n = notes['bad_level']
+        parts.append(tr(f'{n} 处列表级别不是 0 到 8，按第 0 级读', f'{n} list level{"s" if n != 1 else ""} not 0 to 8, read as level 0'))
+    return tr('；', '; ').join(parts)
 
 
 def _figure_table(conn) -> bool:
@@ -364,7 +380,8 @@ def upload(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     element_id = _id_for(conn, name)
     pieces = [(i, k, text) for i, paragraph in enumerate(bundle['paragraphs'], start=1) for k, text in enumerate(_pieces(paragraph), start=1)]
     content = {'name': name, 'kind': name.rpartition('.')[2].lower(), 'sha256': bundle['file']['sha256'], 'chars': chars, 'passages': len(pieces), 'builders_only': builders_only,
-               **({'figures': len(bundle['figures'])} if bundle.get('figures') else {}), **({'figures_skipped': bundle['figures_skipped']} if bundle.get('figures_skipped') else {})}
+               **({'figures': len(bundle['figures'])} if bundle.get('figures') else {}), **({'figures_skipped': bundle['figures_skipped']} if bundle.get('figures_skipped') else {}),
+               **({'numbering_notes': bundle['numbering_notes']} if bundle.get('numbering_notes') else {})}
     conn.executescript(_SCHEMA)
     row = element_row(conn, element_id)
     if row is not None and _content(row) == content:   # the document as it stands: nothing to put forward again
