@@ -23,7 +23,7 @@ from unittest import mock
 from urllib.parse import quote
 
 from ontology_poc_generator import access, change_walk, document_answers, lang
-from ontology_poc_generator.company_documents import load_document_file
+from ontology_poc_generator.company_documents import DocumentFileError, load_document_file
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
 from ontology_poc_generator.recognition import ModelCompletion
 from tests import docx_fixture as fx
@@ -79,6 +79,26 @@ class HostileNumberingTests(unittest.TestCase):
         bundle, _ = self.read(fx.numbered_docx(fx.level('abc', '1', 'decimal'), fx.numbered('Clause text number one', ilvl='abc')))
         self.assertEqual(bundle['paragraphs'], ['1. Clause text number one'])
         self.assertEqual(bundle['numbering_notes'], {'bad_level': 2})
+
+    def test_a_long_level_text_gives_the_plain_number_at_once(self):
+        data = fx.numbered_docx(fx.level('0', '1', 'decimal', '%1' * 50000), ''.join(fx.numbered(f'Clause text number {n}') for n in range(1000)))
+        bundle, took = self.read(data)
+        self.assertLess(took, 1.0)
+        self.assertEqual(bundle['paragraphs'][:2], ['1 Clause text number 0', '2 Clause text number 1'])
+        self.assertEqual(bundle['numbering_notes'], {'long_text': 1000})
+
+    def test_a_level_text_with_more_than_nine_placeholders_gives_the_plain_number(self):
+        bundle, _ = self.read(fx.numbered_docx(fx.level('0', '1', 'decimal', '%1.' * 10), fx.numbered('Clause text number one')))
+        self.assertEqual(bundle['paragraphs'], ['1 Clause text number one'])
+        self.assertEqual(bundle['numbering_notes'], {'long_text': 1})
+
+    def test_numbers_that_add_too_much_text_refuse_the_file_at_once(self):
+        data = fx.numbered_docx(fx.level('0', '32000', 'lowerLetter', '%1' * 9), ''.join(fx.numbered(f'Clause text number {n}') for n in range(1000)))
+        began = time.monotonic()
+        with lang.speaking('en'), self.assertRaises(DocumentFileError) as refused:
+            load_document_file(DOCX, data, keep_figures=True)
+        self.assertLess(time.monotonic() - began, 1.0)
+        self.assertIn('numbers', str(refused.exception))
 
     def test_deeply_nested_elements_are_read_without_recursion(self):
         depth = 3000
