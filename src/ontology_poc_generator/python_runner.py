@@ -3,7 +3,7 @@ environment, no inherited file descriptors and a session of its own. It imports 
 
 Its own limits come first, before wasmtime is imported (Linux: address space, CPU seconds, no file writes, few open files, no core file, first in line for the
 OOM killer). Then the module the service compiled this boot is read (not followed through a link), its SHA-256 checked against the hash the service holds in
-memory, on the bytes that are loaded, and only then deserialized: a missing file or another hash stops here (bad_module), with no slower path that compiles
+memory and gives on this process's stdin, on the bytes that are loaded, and only then deserialized: a missing file or another hash stops here (bad_module), with no slower path that compiles
 instead. It is run with:
 argv, stdin from the job's input file, stdout and stderr through callbacks (stdout to this process's stdout up to a cap, stderr kept as a short tail), two
 read-only preopened directories (/lib: the standard library, /code: the bootstrap and the step's code), no environment variables, no sockets, no threads, no
@@ -128,7 +128,8 @@ def main(runtime: str, job: str) -> int:
         return len(data)
 
     try:
-        compiled, problem = read_module(limits.get('module_path') or '', limits.get('module_sha256'))
+        expected = sys.stdin.readline(100).strip()   # the hash the service holds in memory, given on stdin, not in the job's files
+        compiled, problem = read_module(limits.get('module_path') or '', expected)
         if problem:   # checked before wasmtime is even imported: nothing is loaded that the service did not write this boot
             status['outcome'], status['module_problem'] = 'bad_module', problem
             return _done(status, started, tail)

@@ -62,18 +62,20 @@ after a hash check). On first use, or at start when a workspace has Python steps
 service has `python.wasm` compiled by `python_runner.py --compile` in a child of its own: `env={}`, its own limits
 (`RLIMIT_CPU` 120 s, `RLIMIT_AS` 4 GiB on Linux, `RLIMIT_FSIZE` 512 MiB, no core file, `oom_score_adj` 1000), the wasm's
 sha256 checked on the bytes it compiles, one line in the service log. The module goes to `module.cwasm` (0600, created with
-`O_EXCL`) in a fresh `boot-*` directory made with `mkdtemp` (0700) under `~/.cache/ontopoc/python-wasi-compiled`
+`O_EXCL`) in a fresh `boot-<pid>-<start>-<random>` directory made with `mkdtemp` (0700; `<start>` is a hash of when this process started,
+as the kernel keeps it) under `~/.cache/ontopoc/python-wasi-compiled`
 (`ONTOPOC_PYTHON_COMPILED` to move it). That folder must be the service user's own and 0700, and no folder above it may be
-writable by a group or other users, so `/tmp` and other shared places are refused (`shared_place`). Directories left by
-earlier boots are removed and never used. The service hashes the file once and keeps the sha256, the directory's
+writable by a group or other users, so `/tmp` and other shared places are refused (`shared_place`). A boot removes only
+directories whose service is gone: the pid is not alive, or it is alive but started at another time (a reused pid). Another
+live service of the same user keeps its directory, and no boot ever uses another's. The service hashes the file once and keeps the sha256, the directory's
 device and inode, and its path in memory only. Before each run it checks that the directory is the one it made (same
-identity), its own and 0700, and that the file is its own, 0600, a plain file with one link. The runner gets the path and
-the hash in `limits.json`, reads the file without following a link, checks the hash, and only then deserializes, before it
+identity), its own and 0700, and that the file is its own, 0600, a plain file with one link. The runner gets the path in
+`limits.json` and the hash on its stdin (the hash is never written to disk), reads the file without following a link, checks the hash, and only then deserializes, before it
 imports anything else. A failed compile, a missing file, another directory, loose permissions or another hash fails that run
 with outcome `bad_module` and a `module_problem` code (`compile`, `missing`, `not_this_boot`, `permissions`,
 `shared_place`, `link`, `hash`, `deserialize`), and starts no runner. Nothing falls back to compiling inside the step's limits.
 The module is forgotten (its own directory removed), so the next run compiles again into a new directory. At exit the
-directory is removed (`atexit`; a killed process leaves it for the next boot to remove). Both modes build the engine with
+directory is removed (`atexit`; a killed process leaves it for a later boot to remove, once that pid is gone or reused). Both modes build the engine with
 one `configure()`, so the module always matches the engine that loads it.
 
 **Pinned artefacts** (ruling 2): `brettcannon/cpython-wasi-build` v3.15.2 (`python-3.15.2-wasi_sdk-33.zip`, sha256
@@ -222,7 +224,7 @@ hashes, the token rule, the explainer and "unavailable" always run. Run on the M
 | Parsing | duplicate keys, nested values, extra or missing keys, `__` keys, NaN, `1e400`, a 23-digit integer, wrong type, a forged line written past the bootstrap |
 | Input | hostile cells (100k text, lone surrogate, NUL, U+2028, JSON-looking and SQL-looking text) come back unchanged; two runs share no state |
 | Runner | `RLIMIT_AS`, `RLIMIT_FSIZE`, `RLIMIT_CORE`, `oom_score_adj` read back on Linux; `fs_mutable=False` |
-| Compiled module | compiled once into a 0700 directory made this boot, file 0600, hash in memory only; a previous boot's directory removed, never used; a directory put in its place, a missing file, loose modes, a second link, another owner, a shared folder above it refused with their codes and no runner started; the runner refuses another hash, a missing file and a link before loading; a changed module fails the run and the next run compiles again; the compile's own CPU limit |
+| Compiled module | compiled once into a 0700 directory made this boot, file 0600, hash in memory only; a previous boot's directory removed, never used; a second live service on the same folder keeps working (a real second process); a directory whose pid is gone or was reused removed; a directory put in its place, a missing file, loose modes, a second link, another owner, a shared folder above it refused with their codes and no runner started; the runner refuses another hash, a missing file and a link before loading; a changed module fails the run and the next run compiles again; the compile's own CPU limit |
 | Service | tokens creating, changing (incl. only `reads`) or removing a step; tokens running one; admin-only switch; unavailable with the reason; demo off; the explainer never sends code; a guest marker never reaches the error, log, server output or model; a failing step keeps the previous output; a changed runtime sends a confirmed pipeline back |
 
 ## 8. Decisions taken and what is left

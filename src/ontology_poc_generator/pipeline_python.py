@@ -343,12 +343,69 @@ def _run_compiler(boot: Path) -> dict:
     return _status(done.stderr)
 
 
+_BOOT_NAME = re.compile(r'boot-(\d+)-([0-9a-f]{16})-')
+
+
+def _process_start(pid: int) -> str | None:
+    """When process `pid` started, as the kernel keeps it (Linux: clock ticks since boot, field 22 of /proc/<pid>/stat; macOS: p_starttime from
+    sysctl KERN_PROC_PID), or None when there is no such process or this system does not say."""
+    if sys.platform.startswith('linux'):
+        try:
+            with open(f'/proc/{pid}/stat', 'rb') as fh:
+                data = fh.read()
+            return data[data.rindex(b')') + 2:].split()[19].decode()
+        except (OSError, ValueError, IndexError):
+            return None
+    if sys.platform == 'darwin':
+        try:
+            import ctypes
+            import ctypes.util
+            import struct
+            libc = ctypes.CDLL(ctypes.util.find_library('c'))
+            mib = (ctypes.c_int * 4)(1, 14, 1, pid)   # CTL_KERN, KERN_PROC, KERN_PROC_PID: a kinfo_proc, whose first field is the start timeval
+            buf = ctypes.create_string_buffer(1024)
+            size = ctypes.c_size_t(len(buf))
+            if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0 or size.value < 16:
+                return None
+            sec, usec = struct.unpack_from('qq', buf.raw)
+            return f'{sec}.{usec:06d}'
+        except (OSError, AttributeError, ValueError):
+            return None
+    return None
+
+
+UNKNOWN_START = '0' * 16   # in a name when this process could not read its own start: others then go by the pid alone and leave it while that pid lives
+
+
+def _start_token(start: str | None) -> str:
+    return hashlib.sha256(start.encode()).hexdigest()[:16] if start else UNKNOWN_START
+
+
+def _owner_alive(name: str) -> bool:
+    """Whether the service that made boot directory `name` still runs: its pid is alive and started when the name says, so a reused pid does not keep a
+    stale directory. An old-style name says neither and counts as gone. When the start of a live pid cannot be read, it counts as alive (left alone)."""
+    found = _BOOT_NAME.match(name)
+    if not found:
+        return False
+    pid = int(found.group(1))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    except OverflowError:
+        return False
+    start = _process_start(pid)
+    return start is None or found.group(2) == UNKNOWN_START or _start_token(start) == found.group(2)
+
+
 def _compile() -> dict:
     root = _private_root()
-    for old in root.iterdir():   # a previous boot's directory is never used: removed, and this boot compiles its own
-        if old.name.startswith('boot-') and not old.is_symlink():
+    for old in root.iterdir():   # an earlier boot's directory is never used: removed when its service is gone; another live service's is left alone
+        if old.name.startswith('boot-') and not old.is_symlink() and not _owner_alive(old.name):
             _remove(old)
-    boot = Path(tempfile.mkdtemp(prefix='boot-', dir=root))   # 0700, a name no one could guess beforehand
+    boot = Path(tempfile.mkdtemp(prefix=f'boot-{os.getpid()}-{_start_token(_process_start(os.getpid()))}-', dir=root))   # 0700; this process's, with a random part
     st = os.lstat(boot)
     state = {'dir': boot, 'dir_id': (st.st_dev, st.st_ino), 'path': boot / 'module.cwasm'}
     status = _run_compiler(boot)
@@ -600,7 +657,7 @@ def stored(value, kind: str):
 def _limits_for_runner(module: dict | None = None) -> dict:
     return {'wall_seconds': LIMITS['wall_seconds'], 'fuel': LIMITS['cpu_seconds'] * FUEL_PER_SECOND, 'guest_memory_bytes': LIMITS['guest_memory_mib'] << 20,
             'runner_as_bytes': LIMITS['runner_as_mib'] << 20, 'runner_cpu_seconds': LIMITS['cpu_seconds'] + GRACE_SECONDS, 'output_bytes': LIMITS['output_mib'] << 20,
-            'module_path': str(module['path']) if module else None, 'module_sha256': module['sha256'] if module else None}
+            'module_path': str(module['path']) if module else None}   # the expected hash is not written here: the runner gets it on stdin
 
 
 def _write_job(job: Path, step: dict, rows, module: dict | None = None) -> int:
@@ -650,8 +707,13 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
         except ModuleProblem as exc:
             raise PythonStepFailed(_failure_text('bad_module'), {'outcome': 'bad_module', 'module_problem': exc.code, 'stderr_tail': ''}) from None
         expected = _write_job(job, step, rows, module)
-        proc = subprocess.Popen([sys.executable, '-I', str(RUNNER), str(runtime_dir()), str(job)], env={}, cwd=str(job), stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen([sys.executable, '-I', str(RUNNER), str(runtime_dir()), str(job)], env={}, cwd=str(job), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, start_new_session=True)
+        try:
+            proc.stdin.write((module['sha256'] + '\n').encode())   # the hash goes from memory to the runner, never to disk
+            proc.stdin.close()
+        except OSError:
+            pass
         killer = threading.Timer(LIMITS['wall_seconds'] + GRACE_SECONDS, _kill, (proc,))
         killer.daemon = True
         killer.start()
