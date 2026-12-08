@@ -107,6 +107,8 @@ class LivePackTests(LiveCase):
             self.assertEqual(ann.post('/api/workspace/types/views/update', {**VALID, 'id': '有效订单', 'version': view['version'], 'filters': NARROWER})[0], 200)
             view = bob.get('/api/workspace/types/order/views')[1]['views'][0]
             self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': '有效订单', 'version': view['version'], 'seen': view['seen']})[0], 200)
+            view = bob.get('/api/workspace/types/order/views')[1]['views'][0]   # a confirmation is a version too
+            self.assertEqual(view['state'], 'confirmed')
             status, body = self.check(bob, pins)
             self.assertEqual(status, 409, body)
             changed = {c['id']: c for c in body['changed']}
@@ -162,7 +164,8 @@ class LiveScopeTests(LiveCase):
             mine = {**pins, 'definitions': [p for p in pins['definitions'] if 'product' not in p['id'] and '产品' not in p['name']]}
             status, body = self.check(vera, mine)
             self.assertEqual((status, body['status']), (200, 'current'), body)
-            self.assertNotIn('产品', json.dumps(body['definitions'], ensure_ascii=False))
+            self.assertNotIn('product', [t['id'] for t in body['definitions']['types']])
+            self.assertNotIn('order_product', [r['id'] for r in body['definitions']['relations']])
 
     def test_a_read_token_uses_a_live_skill_within_its_person_s_scope_over_the_api_and_mcp(self):
         with self.service(gateway=AskModel(cancelled())) as (base, out):
@@ -181,7 +184,13 @@ class LiveScopeTests(LiveCase):
             replies = self.mcp(base, token, [('use_live_skill', {'pins': pins}), ('use_live_skill', {})])
             refused = replies[10]['result']
             self.assertTrue(refused['isError'])
-            self.assertIn('订单', refused['content'][0]['text'])
+            self.assertNotIn('订单（objtype:order）', refused['content'][0]['text'])   # a viewer is told of nothing unconfirmed: counted, not named
+            self.assertIn('看不到', refused['content'][0]['text'])
+            builder = self.token_for(admin, 'bob', label='bob agent')['token']
+            named = self.mcp(base, builder, [('use_live_skill', {'pins': pins})])[10]['result']
+            self.assertTrue(named['isError'])
+            self.assertIn('订单（objtype:order）', named['content'][0]['text'])
+            self.assertIn('可以确认的人', named['content'][0]['text'])
             self.assertTrue(replies[11]['result']['isError'])
             self.assertIn('pins', replies[11]['result']['content'][0]['text'])
             self.assertIn('use_live_skill', mcp_server.READ_TOOLS)
