@@ -9,7 +9,9 @@ from ontology_poc_generator.object_relations import _pair_count
 from ontology_poc_generator.pipeline_ops import new_context
 from ontology_poc_generator.pipelines import _key_counts, run_pipeline
 from ontology_poc_generator.relation_checks import _side_numbers
-from ontology_poc_generator.workspace_store import current_dataset, dataset_records, import_records, key_form, open_workspace, records_sha256
+from ontology_poc_generator.named_views import compile_views, read_views
+from ontology_poc_generator.workspace_datasets import upload
+from ontology_poc_generator.workspace_store import apply_upload, current_dataset, dataset_records, import_records, key_form, open_workspace, plan_upload, records_sha256
 
 
 def engine(rows, columns=('who', 'n', 'id')):
@@ -214,6 +216,95 @@ class RowNameTests(unittest.TestCase):
                                {'id': 'last', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'latest', 'keys': ['who'], 'order_by': 'id'}]}])
                 self.assertEqual(got['first'], [('b', 1, 9), ('c', 1, 5)])   # a tie is broken by the order of the rows, not by the column
                 self.assertEqual(got['last'], [('b', 1, 1), ('c', 1, 5)])
+
+
+class UpdateByKeyNameTests(unittest.TestCase):
+    """An update by key reads the file's headers as the upload stored them: the third of rowid, _rowid_ and oid became oid_2, a header equal to another apart from
+    case became name_2. The update writes into those columns, not into new ones beside them (oid_3, name_3), and a key may be named as the file writes it."""
+
+    def setUp(self):
+        self.conn = open_workspace(':memory:')
+        self.addCleanup(self.conn.close)
+
+    def stored(self, name, rows, **update):
+        plan = plan_upload(self.conn, name, rows, **({'mode': 'update_by_key', **update} if update else {}))
+        apply_upload(self.conn, plan, 'test')
+        dataset = current_dataset(self.conn, name)
+        return [r[0] for r in self.conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],))], dataset_records(self.conn, dataset)
+
+    def test_an_update_writes_into_oid_2(self):
+        self.stored('odd', [{'id': '1', 'rowid': 'a', '_rowid_': 'b', 'oid': 'c'}])
+        names, rows = self.stored('odd', [{'id': '1', 'rowid': 'a', '_rowid_': 'b', 'oid': 'NEW'}], key_columns=['id'])
+        self.assertEqual(names, ['id', 'rowid', '_rowid_', 'oid_2'])
+        self.assertEqual(rows, [{'id': '1', 'rowid': 'a', '_rowid_': 'b', 'oid_2': 'NEW'}])
+
+    def test_a_file_with_only_oid_updates_oid_2(self):
+        self.stored('odd', [{'id': '1', 'rowid': 'a', '_rowid_': 'b', 'oid': 'c'}])
+        names, rows = self.stored('odd', [{'id': '1', 'oid': 'NEW'}], key_columns=['id'])
+        self.assertEqual((names, rows), (['id', 'rowid', '_rowid_', 'oid_2'], [{'id': '1', 'rowid': 'a', '_rowid_': 'b', 'oid_2': 'NEW'}]))
+
+    def test_the_key_may_be_named_as_the_file_writes_it(self):
+        self.stored('odd', [{'id': '1', 'rowid': 'a', '_rowid_': 'b', 'oid': 'c'}])
+        names, rows = self.stored('odd', [{'id': '9', 'rowid': 'a', '_rowid_': 'b', 'oid': 'c'}, {'id': '2', 'rowid': 'd', '_rowid_': 'e', 'oid': 'f'}], key_columns=['oid'])
+        self.assertEqual(names, ['id', 'rowid', '_rowid_', 'oid_2'])
+        self.assertEqual(rows, [{'id': '9', 'rowid': 'a', '_rowid_': 'b', 'oid_2': 'c'}, {'id': '2', 'rowid': 'd', '_rowid_': 'e', 'oid_2': 'f'}])
+
+    def test_an_update_writes_into_name_2(self):
+        names, _ = self.stored('people', [{'id': '1', 'Name': 'A', 'name': 'b'}])
+        self.assertEqual(names, ['id', 'Name', 'name_2'])
+        names, rows = self.stored('people', [{'id': '1', 'Name': 'A', 'name': 'B2'}], key_columns=['id'])
+        self.assertEqual((names, rows), (['id', 'Name', 'name_2'], [{'id': '1', 'Name': 'A', 'name_2': 'B2'}]))
+
+    def test_an_uploaded_file_says_oid_is_stored_as_oid_2_and_updates_it(self):
+        from tests.test_workspace_datasets import part
+        [made] = upload(self.conn, [part('odd.csv', b'id,rowid,_rowid_,oid\n1,a,b,c\n')], 'test')
+        self.assertEqual(made['read_changes'], {'renamed_headers': [{'written': 'oid', 'stored': 'oid_2'}]})
+        [updated] = upload(self.conn, [part('odd.csv', b'id,rowid,_rowid_,oid\n2,a,b,c\n', target='odd', mode='update_by_key', key_columns=['oid'])], 'test')
+        self.assertEqual((updated['changes']['changed'], updated['changes']['added']), (1, 0))
+        self.assertEqual(dataset_records(self.conn, current_dataset(self.conn, 'odd')), [{'id': '2', 'rowid': 'a', '_rowid_': 'b', 'oid_2': 'c'}])
+
+
+class NamedViewNameTests(unittest.TestCase):
+    """The labels view adds {column}_含义 beside a confirmed code column and carries the row's number as _行号. A column of the table may already have either name,
+    in another case too (SQLite reads Status_含义 and status_含义 as one name): the view's names are then other ones, and a filter reads the view's own."""
+    CODES = {'values': [{'value': '0', 'label': 'open'}, {'value': '2', 'label': 'cancelled'}], 'confirmed_by': 'a', 'confirmed_at': '2026-12-01'}
+    FILTER = {'kind': 'filter', 'base': 't', 'column': 'Status', 'op': 'is_not', 'label': 'cancelled', 'confirmed_by': 'a', 'confirmed_at': '2026-12-01'}
+
+    def views(self, beside):
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        conn.execute(f'CREATE TABLE tbl (id, Status, "{beside}")')
+        conn.executemany('INSERT INTO tbl VALUES (?, ?, ?)', [(1, '0', 'x'), (2, '2', 'y'), (3, '0', 'z')])
+        tables = {'t': {'table': 'tbl', 'columns': [{'name': 'id', 'type': 'integer'}, {'name': 'Status', 'type': 'text'}, {'name': beside, 'type': 'text'}]}}
+        views = compile_views('run00001', {'object_types': [], 'relations': []}, tables, {'t.Status': self.CODES}, {}, {'live': self.FILTER})
+        read_views(conn, 'run00001', views)
+        return conn, {v['name']: v for v in views}
+
+    def test_a_filter_reads_the_meaning_beside_a_column_of_that_name_in_any_case(self):
+        for beside in ('status_含义', 'Status_含义', 'STATUS_含义'):
+            with self.subTest(beside=beside):
+                conn, views = self.views(beside)
+                self.assertEqual((views['t']['state'], views['live']['state']), ('confirmed', 'confirmed'))
+                live = views['live']
+                self.assertEqual(conn.execute(f'SELECT id, "{beside}", "{live["row_alias"]}" FROM "{live["sql_name"]}" ORDER BY id').fetchall(), [(1, 'x', 1), (3, 'z', 3)])
+
+    def test_the_row_number_beside_a_column_called__行号_is_the_row_number(self):
+        conn, views = self.views('_行号')
+        row = views['live']['row_alias']
+        self.assertNotEqual(row, '_行号')
+        self.assertEqual(conn.execute(f'SELECT id, "_行号", "{row}" FROM "{views["live"]["sql_name"]}" ORDER BY id').fetchall(), [(1, 'x', 1), (3, 'z', 3)])
+
+
+class PipelineRowNameTests(unittest.TestCase):
+    def test_a_step_that_makes_the_third_row_name_is_refused_with_its_own_fix(self):
+        with self.assertRaises(ValueError) as caught:
+            rows_of([('a', 1, 2), ('b', 3, 4)], ('who', 'rowid', '_rowid_'),
+                    [{'id': 't1', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'calc', 'name': 'oid', 'expression': '1'}]},
+                     {'id': 't2', 'type': 'transform', 'from': 't1', 'operators': [{'op': 'dedupe', 'keys': ['who'], 'order_by': 'rowid', 'keep': 'first'}]}])
+        said = str(caught.exception)
+        self.assertIn('t1', said)   # the step that made it, not the one that read it
+        self.assertIn('oid', said)
+        self.assertNotIn('上传', said)   # nothing to upload again: the pipeline names the column
 
 
 # --- the sweep ----------------------------------------------------------------------------------------------------------------------------------------
