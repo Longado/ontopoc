@@ -68,7 +68,7 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/mcp-servers', 'builder'), ('GET', '/api/workspace/mcp-servers/depot', 'builder'), ('GET', '/api/workspace/outside-calls', 'viewer'),
                 ('POST', '/api/workspace/mcp-servers', 'admin'), ('POST', '/api/workspace/mcp-servers/test', 'admin'), ('POST', '/api/workspace/mcp-servers/update', 'admin'),
                 ('POST', '/api/workspace/mcp-servers/delete', 'admin'),
-                ('POST', '/api/auth/login', PUBLIC), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
+                ('POST', '/api/auth/login', PUBLIC), ('POST', '/api/auth/setup', PUBLIC), ('GET', '/api/auth/setup', 'admin'), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
             self.assertEqual(required_role(method, path), role, (method, path))
 
     def test_checked_numbers_are_recorded_and_read_in_full_by_builders(self):

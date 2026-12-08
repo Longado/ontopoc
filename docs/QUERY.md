@@ -39,6 +39,7 @@ Writing OntoPoc Query instead of JSON cuts the characters needed for the same 5 
 - Object types and relations can be written by their Chinese name or their English name (`order`, `order_customer`). Other names are only for questions; in a query, write the name or the English name.
 - `SELECT` computes one number only: `count(o)`, `count(*)`, `sum(o.金额)`, `avg(o.金额)`, `share(o.状态码 = '已取消')` (a share). Any other column goes in `GROUP BY`, as in SQL.
 - `WHERE` goes on the object being counted or computed. You can use `=`, `<>`, `NOT IN (…)`, and join several conditions with `AND`. For a code column, write the meaning directly, for example `'已取消'`; the query swaps in its code and notes in the result that this meaning was used.
+- A confirmed view: `WHERE o IN VIEW 有效订单` takes o's rows by the view before anything is counted, as a view named in Q&A does, and the answer's definitions name it with who confirmed it. Like a condition, it goes on the object being counted or computed, and only a confirmed view of its type that you may use can be named; another name is refused, listing the views of that type. `NOT IN VIEW` and a view in `SELECT GRAPH` are refused.
 - Ranges: `o.金额 > 20000`, `>=`, `<`, `<=`, `o.下单日期 BETWEEN '2026-01-01' AND '2026-03-31'` (both ends included).
   - When both sides read as numbers, they are compared as numbers; when both read as dates, as dates.
   - Dates are read as `2026-01-02`, `2026/1/2`, `2026.01.02` or `2026年1月2日`, with or without a time, and count as that whole day. One date may use only one separator; `2026.5` and `2026-01/02` are not dates. Dates must be quoted.
@@ -130,6 +131,7 @@ node      := (var[:type])
 edge      := -[:relation]-> | <-[:relation]- | -[:relation]-
 cond      := ref = value | ref <> value | ref != value | ref [NOT] IN (value {, value})
            | ref (> | >= | < | <=) value | ref BETWEEN value AND value
+           | var IN VIEW name
 ref       := var.property
 value     := 'text' | number | $param            (a range bound can also be today)
 target    := name | agg
@@ -144,7 +146,7 @@ Names can be in Chinese, or wrapped in backticks. Keywords are case-insensitive,
 - Viewers and read-only tokens can both use it. It calls no model and is not recorded in the Q&A history.
 - MCP: outside agents use the `ontopoc_query` tool; see [MCP.md](MCP.md).
 - When an answer to "which ones" is saved, only the columns and paging are kept, not the rows. `GET /api/workspace/ask/<id>?page=N` works it out again on opening, from the rows, columns and definitions the person opening it may see now (the answer carries `again: true`), and turning pages works the same way.
-- Every Q&A answer carries `query_text`: the question written as an OntoPoc Query. Code writes it from the query that actually ran, never from text the model wrote (when a number is written beside a list, it is that number's query). Code columns are written as their confirmed meaning (`'已取消'`), not the code itself. It is included only when this text runs as the same query.
+- Every Q&A answer carries `query_text`: the question written as an OntoPoc Query. Code writes it from the query that actually ran, never from text the model wrote (when a number is written beside a list, it is that number's query). Code columns are written as their confirmed meaning (`'已取消'`), not the code itself. When the answer's rows were chosen by a confirmed view, the text names it first in `WHERE` (`o IN VIEW 有效订单`), so pasted back into "Write a query" it runs to the same answer. The same writing is used wherever OntoPoc shows a query: a step of a plan, a needed question's answer, a drafted board's component. It is included only when this text runs as the same query.
 
 ## On the page
 

@@ -101,3 +101,22 @@ test("Draft with AI sits in the Rule items panel beside propose, for a builder o
   }
   setLocale("en");
 });
+
+// The first-hour walk (2026-12-08): drafting asked for the vocabulary type by name. The confirmed vocabulary types the service lists
+// (GET /api/workspace/rule-items/vocabularies) are a pick list, labelled in the page's language; typing a name stays as the last choice.
+test("the vocabulary pick list labels each confirmed type in the page's language and keeps typing a name as the last choice", async () => {
+  const { vocabularyOptions, TYPED_VOCABULARY } = await import("./ruleItemModel.js");
+  const listed = [{ vocabulary: "term", labels: { en: "term", zh: "术语" } }, { vocabulary: "signal", labels: { en: "signal", zh: "signal" } }];
+  setLocale("en");
+  assert.deepEqual(vocabularyOptions(listed).map((o) => [o.value, o.label]), [["term", "term (术语)"], ["signal", "signal"], [TYPED_VOCABULARY, t("documents.draft.vocabularyTyped")]]);
+  setLocale("zh");
+  assert.deepEqual(vocabularyOptions(listed).map((o) => [o.value, o.label]), [["term", "术语（term）"], ["signal", "signal"], [TYPED_VOCABULARY, t("documents.draft.vocabularyTyped")]]);
+  assert.notEqual(t("documents.draft.vocabularyTyped"), "documents.draft.vocabularyTyped");
+  assert.deepEqual(vocabularyOptions([]).map((o) => o.value), [TYPED_VOCABULARY]);
+  const panel = readFileSync(new URL("./RuleItemsPanel.jsx", import.meta.url), "utf8");
+  const form = panel.slice(panel.indexOf("function DraftForm("), panel.indexOf("function", panel.indexOf("function DraftForm(") + 10));
+  assert.match(form, /getRuleVocabularies/);
+  assert.match(form, /vocabularyOptions\(/);
+  assert.match(form, /<select/i);
+  assert.match(form, /TYPED_VOCABULARY/);   // the typed name, when that choice is picked
+});

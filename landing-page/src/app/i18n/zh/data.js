@@ -136,6 +136,7 @@ export default {
   "formula.asTextCount_one": "{count} 个公式格子没有存下计算结果，按公式原文读入",
   "formula.asTextCount_other": "{count} 个公式格子没有存下计算结果，按公式原文读入",
   "preview.csvNote": "以 = + - @ 开头的文字，下载时前面会多一个 '",
+  "preview.drafted": "这些用例是 AI 起草的，一条都没有确认：下载的文件名里写着 AI起草，X-OntoPoc-Drafted-By-Model 头里也写着",
   "preview.pagerAria": "预览分页",
   "preview.prev": "上一页",
   "preview.next": "下一页",

@@ -43,3 +43,22 @@ test("readers link to their page: pipelines by name, types by the id found from 
     { kind: "对象类型", name: "未知", href: null },
   ]);
 });
+
+// The first-hour walk (2026-12-08): the download of a set the case drafter wrote went out with nothing beside it saying the cases are the model's.
+test("the download links of a set the model drafted say the file is the model's draft, in both languages; any other set's say nothing", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { getLocale, t } = await import("./i18n/index.js");
+  const { downloadNote } = await import("./datasetModel.js");
+  const before = getLocale();
+  for (const [language, word] of [["zh", "AI 起草"], ["en", "drafted by AI"]]) {
+    setLocale(language);
+    assert.ok(downloadNote({ drafted_by_model: true }).includes(word), language);
+    assert.equal(downloadNote({ drafted_by_model: false }), null);
+    assert.equal(downloadNote({}), null);
+    assert.notEqual(t("data.preview.drafted"), "data.preview.drafted");
+  }
+  setLocale(before);
+  const page = readFileSync(new URL("./DatasetPage.jsx", import.meta.url), "utf8");
+  const preview = page.slice(page.indexOf("function Preview("), page.indexOf("function", page.indexOf("function Preview(") + 10));
+  assert.match(preview, /downloadNote\(page\)/);
+});

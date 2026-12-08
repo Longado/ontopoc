@@ -81,6 +81,24 @@ class ModelTextCheckTests(unittest.TestCase):
                 server.server_close()
         self.assertTrue(any('GET /api/fake/zip key brief.md' in leak for leak in model_text.LEAKS[self.leaks:]), model_text.LEAKS[self.leaks:])
 
+    def test_a_csv_or_excel_download_is_read_cell_by_cell_and_only_a_drafted_header_labels_it(self):
+        """A cell is a cell: in a CSV the words run into the comma before them, in an .xlsx into the tag (the first-hour walk's leak went out as a CSV)."""
+        said = 'Start edge in Standby enters Priming'   # 6 words: one run, found only when the cell is read on its own
+        ask_model(Gateway(reply={'reasoning': said}), 'question_writer', 'v0', 'system', {'asked': 'cases'})
+        csv_body = f'id,purpose\nC1,{said}\n'.encode('utf-8-sig')
+        from openpyxl import Workbook
+        import io
+        book = Workbook()
+        book.active.append(['id', 'purpose'])
+        book.active.append(['C1', said])
+        packed = io.BytesIO()
+        book.save(packed)
+        for kind, body in (('text/csv; charset=utf-8', csv_body), ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', packed.getvalue())):
+            with self.subTest(kind=kind):
+                with self.assertRaises(model_text.ModelTextLeak):
+                    model_text.check('http', 'GET /api/workspace/datasets/cases', model_text.file_payload(kind, body))
+                model_text.check('http', 'GET /api/workspace/datasets/cases', model_text.file_payload(kind, body, {model_text.DRAFTED_HEADER: 'case_drafter:v1:m'}))
+
     def test_a_turns_outcome_written_later_is_checked(self):
         from ontology_poc_generator import assistant_history, workspace_store
         with tempfile.TemporaryDirectory() as out:

@@ -19,8 +19,13 @@ What it adds over the JSON is the reading, and the refusals, said in words befor
     because the checked query cannot say it yet (rather than being read as something it is not);
   - a type or property this person may not see is "not there", in the same words as one that does not exist.
 
-`catalog` is {'types': {key: {'name', 'properties': [column, ...]}}, 'relations': {key: {'name', 'from', 'to'}}}: what this person may see
-(workspace_questions.query_catalog). `$name` in a value is a parameter: it is filled from `params` as a value, never as text.
+`catalog` is {'types': {key: {'name', 'properties': [column, ...]}}, 'relations': {key: {'name', 'from', 'to'}}, 'views': {name: {'name', 'type'}}}: what this
+person may see (workspace_questions.query_catalog; 'views' may be left out: then no view can be named). `$name` in a value is a parameter: it is filled from
+`params` as a value, never as text.
+
+`o IN VIEW 有效订单` in WHERE takes o's rows by a confirmed view of o's type before anything is counted: the compiled query carries the names in 'views' (only
+when the text names one), and to_text writes them back the same way, first in WHERE. Every query OntoPoc shows (a Q&A answer, a step of a plan, a needed
+question's answer, a board's component) is written by to_text with the views its rows were chosen by, so the text shown is the text that runs.
 """
 from __future__ import annotations
 
@@ -247,8 +252,25 @@ def _step_condition(r: _Reader) -> dict | None:
     return {'var': var, 'step': int(v), 'at': at}
 
 
+def _view_condition(r: _Reader) -> dict | None:
+    """`o IN VIEW name`: o's rows taken by a confirmed view; None when the text says something else here."""
+    negated = r.peek('kw', 'NOT', 1)
+    ahead = 2 if negated else 1
+    if not (r.peek('name') and r.peek('kw', 'IN', ahead) and r.peek('name', ahead=ahead + 1) and r.tokens[r.i + ahead + 1][1].upper() == 'VIEW'):
+        return None
+    at, var = r.at(), r.take()
+    if negated:
+        raise QueryError(tr(f'{var} NOT IN VIEW 还不支持：视图只能用来取它留下的行', f'{var} NOT IN VIEW is not supported: a view can only be used to take the rows it keeps'), at)
+    r.take('kw', 'IN')
+    r.take()
+    return {'var': var, 'view': r.name(tr('视图名', 'a view name')), 'at': at}
+
+
 def _condition(r: _Reader, today: bool = False, steps: bool = False) -> dict:
-    """One condition; `today`: a range bound may be the word today; `steps`: it may be `o IN (STEP k)` (_step_condition)."""
+    """One condition; `today`: a range bound may be the word today; `steps`: it may be `o IN (STEP k)` (_step_condition). `o IN VIEW name` always may be
+    (_view_condition)."""
+    if (found := _view_condition(r)) is not None:
+        return found
     if steps and (found := _step_condition(r)) is not None:
         return found
     at = r.at()
@@ -553,9 +575,13 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
     come back as 'within' ([{'via': relation keys from the start to o, 'step': k, 'type': o's type}]), and only when the text has one."""
     parsed = parse(text, params, rows, steps)
     lists = [c for c in parsed['where'] if 'step' in c]
-    if lists:
-        parsed = {**parsed, 'where': [c for c in parsed['where'] if 'step' not in c]}
+    viewed = [c for c in parsed['where'] if 'view' in c]
+    if lists or viewed:
+        parsed = {**parsed, 'where': [c for c in parsed['where'] if 'step' not in c and 'view' not in c]}
     types, edges = _bind(catalog, parsed)
+    if viewed and parsed['graph']:
+        raise QueryError(tr('SELECT GRAPH 不按视图取行：它画出对象本来的样子；要按视图数，用 count()', 'SELECT GRAPH takes no view: it draws the objects as they are. To count by a view, use count()'), viewed[0]['at'])
+    views = {'views': _views(catalog, viewed, types)} if viewed else {}
     for c in lists:
         if c['var'] not in types:
             raise QueryError(tr(f'简称 {c["var"]} 没有在 FROM 里出现', f'The short name {c["var"]} does not appear in FROM'), c['at'])
@@ -570,7 +596,7 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
         return prop
 
     if parsed.get('rows'):
-        compiled = _compile_rows(parsed, types, prop_of)
+        compiled = {**_compile_rows(parsed, types, prop_of), **views}
         for c in lists:   # a list names objects of its one node: the condition is on them
             if c['var'] != parsed['chains'][0][0]['var']:
                 raise QueryError(tr(f'简称 {c["var"]} 没有在 FROM 里出现', f'The short name {c["var"]} does not appear in FROM'), c['at'])
@@ -597,7 +623,7 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
         if (f['var'], f['prop'], f.get('by')) not in grouped:
             shown = f'{f["by"]}({f["var"]}.{f["prop"]})' if f.get('by') else f'{f["var"]}.{f["prop"]}'
             raise QueryError(tr(f'{shown} 在 SELECT 里，也要写进 GROUP BY（和 SQL 一样，写法也要一样）', f'{shown} is in SELECT, so it must also be in GROUP BY (as in SQL, written the same way)'), f['at'])
-    filtered = {c['var'] for c in parsed['where']}
+    filtered = {c['var'] for c in [*parsed['where'], *viewed]}   # a view chooses rows as a condition does
     group = parsed['group']
     if agg['fn'] == 'count' and not group and len(filtered) == 1 and filtered != {counted}:
         start = next(iter(filtered))   # "the customers of the cancelled orders": filter the orders, count the customers they reach
@@ -611,11 +637,17 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
                                 f'跨对象的条件还不支持',
                                 f'Conditions can only be on the object being counted or calculated ({start}); {c["var"]}.{c["prop"]} is a property of {_type_name(catalog, types[c["var"]])}. '
                                 f'Conditions across objects are not supported yet'), c['at'])
+    for c in viewed:   # a view chooses the rows of the object counted or calculated, as a condition does: on another object it is refused the same way
+        if c['var'] != start:
+            raise QueryError(tr(f'视图只能用在被数或被算的对象（{start}）上；{c["var"]} IN VIEW {c["view"]} 是 {_type_name(catalog, types[c["var"]])} 的视图。'
+                                f'跨对象的条件还不支持',
+                                f'A view can only be on the object being counted or calculated ({start}); {c["var"]} IN VIEW {c["view"]} is a view of {_type_name(catalog, types[c["var"]])}. '
+                                f'Conditions across objects are not supported yet'), c['at'])
     paths = _paths(start, edges)
     unreached = [v for v in types if v not in paths]
     if unreached:
         raise QueryError(tr(f'{"、".join(unreached)} 和 {start} 没有连在一起：FROM 里的节点要沿关系连成一片', f'{", ".join(unreached)} is not connected to {start}: the nodes in FROM must be linked by relations'))
-    used = {start, *(g['var'] for g in group), *([counted] if counted != start else []), *(c['var'] for c in lists)}
+    used = {start, *(g['var'] for g in group), *([counted] if counted != start else []), *(c['var'] for c in [*lists, *viewed])}
     needed = {v for u in used for v in types if paths[v] == paths[u][:len(paths[v])]}   # every node on the way from start to a used one
     idle = [v for v in types if v not in needed]
     if idle:
@@ -651,7 +683,25 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
         top = parsed['limit']['n']
     via = paths[counted] if counted != start else []
     within = {'within': [{'via': paths[c['var']], 'step': c['step'], 'type': types[c['var']]} for c in lists]} if lists else {}
-    return {'start': types[start], 'where': where, 'via': via, 'group_by': group_by or None, 'share': share, 'measure': measure, 'top': top, 'order': order, **within}
+    return {'start': types[start], 'where': where, 'via': via, 'group_by': group_by or None, 'share': share, 'measure': measure, 'top': top, 'order': order, **within, **views}
+
+
+def _views(catalog: dict, viewed: list[dict], types: dict) -> list[str]:
+    """The views `o IN VIEW name` names, each once: a confirmed view this person may use (in catalog['views']) of the type o is."""
+    known = catalog.get('views') or {}
+    out = []
+    for c in viewed:
+        if c['var'] not in types:
+            raise QueryError(tr(f'简称 {c["var"]} 没有在 FROM 里出现', f'The short name {c["var"]} does not appear in FROM'), c['at'])
+        here = types[c['var']]
+        if c['view'] not in known:
+            on = tr('、', ', ').join(n for n, v in known.items() if v['type'] == here) or tr('（没有）', '(none)')
+            raise QueryError(tr(f'没有你能用的已确认视图「{c["view"]}」。{_type_name(catalog, here)} 能用的视图：{on}', f'There is no confirmed view "{c["view"]}" you can use. Views of {_type_name(catalog, here)}: {on}'), c['at'])
+        if known[c['view']]['type'] != here:
+            raise QueryError(tr(f'视图「{c["view"]}」是 {_type_name(catalog, known[c["view"]]["type"])} 的视图，{c["var"]} 是 {_type_name(catalog, here)}',
+                                f'The view "{c["view"]}" is a view of {_type_name(catalog, known[c["view"]]["type"])}, but {c["var"]} is {_type_name(catalog, here)}'), c['at'])
+        out.append(c['view'])
+    return list(dict.fromkeys(out))
 
 
 # --- writing it back -----------------------------------------------------------------------------------------------------------------------------------
@@ -740,6 +790,8 @@ def canonical(query: dict, rows: bool = False) -> dict:
         q['list'] = {'properties': list(dict.fromkeys(props)) if isinstance(props, list) else props, **({'limit': query['list']['limit']} if query['list'].get('limit') is not None else {})}
     elif rows and isinstance(query.get('lookup'), dict):   # SELECT ONE: the key it looks up
         q['lookup'] = {str(k): str(v) for k, v in query['lookup'].items()}
+    if query.get('views'):   # o IN VIEW name: only when the query names one
+        q['views'] = list(dict.fromkeys(query['views']))
     return q
 
 
@@ -760,7 +812,8 @@ def _shown_name(table: dict, key: str) -> str:
 def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False) -> str:
     """The structured query as OntoPoc Query text (compile_query of it gives canonical(query) back). QueryError when it names what the catalog lacks. `rows`: a
     list is written SELECT LIST, a lookup SELECT ONE. `today` (with rows): the query ran with its range bound 'today' read as the date, so that bound is written
-    as the bare word; otherwise a 'today' is text and is written quoted, as it was."""
+    as the bare word; otherwise a 'today' is text and is written quoted, as it was. The views in 'views' (the ones its rows were chosen by) are written first in
+    WHERE, `o IN VIEW name` on the start, as compile_query reads them: QueryError for a view the catalog says is of another type."""
     q = canonical(query, rows)
     if q['start'] not in catalog['types']:
         raise _no_type(catalog, str(q['start']), None)
@@ -837,7 +890,13 @@ def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False)
     else:
         head_line = 'SELECT GRAPH' if graph is not None else f'SELECT {", ".join([*(dim_text(*d) for d in dims), f"{agg} AS {alias}"])}'
     lines = [head_line, f'FROM {", ".join(chains)}']
-    conds = [f'{start_var}.{_ident(str(k))} = {_literal(v)}' for k, v in (lookup or {}).items()]
+    conds = []
+    for name in q.get('views') or []:
+        typ = ((catalog.get('views') or {}).get(name) or {}).get('type')
+        if typ not in (None, q['start']):
+            raise QueryError(tr(f'视图「{name}」不是 {_type_name(catalog, q["start"])} 的视图', f'The view "{name}" is not a view of {_type_name(catalog, q["start"])}'))
+        conds.append(f'{start_var} IN VIEW {_ident(str(name))}')
+    conds += [f'{start_var}.{_ident(str(k))} = {_literal(v)}' for k, v in (lookup or {}).items()]
     bound = lambda v: TODAY if rows and today and v == TODAY else str(v) if re.fullmatch(r'-?\d+(\.\d+)?', str(v)) else _literal(v)
     for w in q['where']:
         ranged = [k for k in COMPARE.values() if isinstance(w, dict) and k in w]

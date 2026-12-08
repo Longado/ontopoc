@@ -30,6 +30,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -119,17 +120,23 @@ def chained_truths() -> list[int]:
         db.close()
 
 
+CODE = re.compile(r'[A-Za-z0-9_-]+')   # an object's key as the planted tables write it (KH004): letters, digits, - and _
+
+
+def _named(label):
+    """A group label shown as "CODE · name" or "name · CODE" (an object named with its key), read by its name: the one part that is a code is dropped. A label
+    with no such part, or two, stays whole."""
+    if not isinstance(label, str):
+        return label
+    parts = label.split(' · ')
+    codes = [bool(CODE.fullmatch(p)) for p in parts]
+    return next(p for p, code in zip(parts, codes) if not code) if len(parts) == 2 and sum(codes) == 1 else label
+
+
 def judge(case: dict, status: int | None, body: dict | None) -> str:
-    """real_model_check.judge, with a group label the answer shows as "CODE · name" or "name · CODE" (an object named with its key) read by its name: the part
-    that is a name the truth lists, else the part after the dot."""
+    """real_model_check.judge, with a group label the answer shows with its code, either side of " · ", read by its name (_named)."""
     if case['expect'] == 'groups' and isinstance(body, dict) and isinstance(body.get('answer'), dict) and isinstance(body['answer'].get('groups'), list):
-        names = {t[0] for t in case['truth'] if isinstance(t, (list, tuple)) and t}
-        def named(label):
-            if not isinstance(label, str) or ' · ' not in label:
-                return label
-            parts = label.split(' · ')
-            return next((p for p in parts if p in names), parts[-1])
-        groups = [[named(g[0]), *g[1:]] if isinstance(g, list) and g else g for g in body['answer']['groups']]
+        groups = [[_named(g[0]), *g[1:]] if isinstance(g, list) and g else g for g in body['answer']['groups']]
         body = {**body, 'answer': {**body['answer'], 'groups': groups}}
     return _real_model_check().judge(case, status, body)
 
