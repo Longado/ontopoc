@@ -92,6 +92,7 @@ LIVE_PACK = '/api/workspace/agent/skill?mode=live'
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)?'), '<time>', 'a wall-clock time: the two states are built some seconds apart'),
+    (re.compile(r'"ms": \d+'), '"ms": "<ms>"', "a run time in milliseconds (a step's trace[].ms, wherever it appears): the machine's speed, not content"),
 ]
 
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
