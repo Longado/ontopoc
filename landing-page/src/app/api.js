@@ -303,6 +303,16 @@ export const draftBoard = (sentence) => readPost("/api/workspace/dashboards/draf
 export const createBoard = (payload) => send("/api/workspace/dashboards", payload);
 export const updateBoard = (payload) => send("/api/workspace/dashboards/update", payload);
 export const deleteBoard = (id) => send("/api/workspace/dashboards/delete", { id });
+// low-code pages (app_pages.py): read as this person; made, changed, deleted and pressed by a person at the page
+export const getAppPages = () => request("/api/workspace/pages");
+export const getAppPage = (id) => request(`/api/workspace/pages/${id}`);
+/** What a page is composed from: {boards: [{id, name, components}], actions: [{name, type_name, says, inputs}]}. */
+export const getPageParts = () => request("/api/workspace/pages/parts");
+export const createAppPage = (payload) => send("/api/workspace/pages", payload);
+export const updateAppPage = (payload) => send("/api/workspace/pages/update", payload);
+export const deleteAppPage = (id) => send("/api/workspace/pages/delete", { id });
+/** A page's button: a pending action record for another builder to approve, {record, state}. */
+export const pressPageButton = (page, component, values, reason) => send("/api/workspace/pages/submit", { page, component, values, reason });
 export const recordCheck = (payload) => send("/api/workspace/checked", payload);   // a number the team checked: {board, component} or {question}, with value and note
 export const getAnswerCheck = (id) => request(`/api/workspace/checked/question/${id}`);
 

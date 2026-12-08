@@ -80,6 +80,15 @@ export function parseRoute(hash) {
     }
     return { page: "notfound" };
   }
+  if (parts[0] === "pages") {   // low-code pages (app_pages.py): a page's address is its number, so "new" is never a page
+    if (parts.length === 1) return { page: "apppages" };
+    if (parts.length === 2 && parts[1] === "new") return { page: "apppagenew" };
+    if (/^[1-9]\d*$/.test(parts[1] ?? "")) {
+      if (parts.length === 2) return { page: "apppage", id: Number(parts[1]) };
+      if (parts.length === 3 && parts[2] === "edit") return { page: "apppageedit", id: Number(parts[1]) };
+    }
+    return { page: "notfound" };
+  }
   if (parts[0] === "types") {
     if (parts.length === 1) return { page: "types" };
     if (parts.length === 2 && parts[1] === "new") return withDataset({ page: "typenew" }, query);   // the service refuses a type called new, so this address is never a type
@@ -143,6 +152,10 @@ export function hrefFor(route) {
   if (route.page === "boardnew") return "#/boards/new";
   if (route.page === "board") return `#/boards/${route.id}`;
   if (route.page === "boardedit") return `#/boards/${route.id}/edit`;
+  if (route.page === "apppages") return "#/pages";
+  if (route.page === "apppagenew") return "#/pages/new";
+  if (route.page === "apppage") return `#/pages/${route.id}`;
+  if (route.page === "apppageedit") return `#/pages/${route.id}/edit`;
   if (route.page === "dataset") {
     const base = `#/datasets/${encodeURIComponent(route.name)}/${route.tab ?? "fields"}`;
     const query = [route.version ? `v=${route.version}` : "", route.pageNo > 1 ? `p=${route.pageNo}` : ""].filter(Boolean).join("&");
@@ -155,7 +168,7 @@ export function hrefFor(route) {
 export const PLANNED = {
 };
 
-const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", boards: "#/boards", watches: "#/watches", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
+const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", boards: "#/boards", pages: "#/pages", watches: "#/watches", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
 const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents", "profiles"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
 const ONLY_WITH = { notices: "notices" };
 const SIGNED_IN = ["watches"];   // in the first group, which shows before anyone signs in: these wait for a person (every role may open them)
@@ -169,7 +182,7 @@ const group = (key, icon, rest) => ({ key, get label() { return t(`nav.group.${k
  * `builders` items are for builders and admins. A viewer sees 首页, 助手, 看板, the definitions they may read (对象类型, 关系, 血缘) and 数据集. The task list is not
  * in the sidebar; every page stays reachable by its address. */
 export const NAV = [
-  { key: "main", items: [item("home", "home"), item("qa", "chat"), item("boards", "board"), item("watches", "eye"), item("notices", "bell")] },
+  { key: "main", items: [item("home", "home"), item("qa", "chat"), item("boards", "board"), item("pages", "apps"), item("watches", "eye"), item("notices", "bell")] },
   group("objects", "cube", { items: [item("confirm", "check"), item("needed", "check-circle"), item("cases", "check"), item("questions", "check-circle"), item("types", "cube"), item("relations", "link"), item("lineage", "lineage")] }),
   group("data", "database", { items: [item("datasets", "table"), item("documents", "tasks"), item("sources", "plug"), item("pipelines", "pipeline"), item("schedules", "clock")] }),
   group("apps", "apps", { items: [item("profiles", "bot"), item("agents", "plug")] }),
@@ -212,6 +225,7 @@ export const PAGES = {
   profiles: { nav: "profiles", role: "builder" },   // proposing, confirming and the test chat are a builder's; a viewer picks a confirmed agent in the assistant
   agentlink: { nav: "qa" },   // a shared agent's link: anyone signed in opens it; the service answers only the people it names
   boards: { nav: "boards" }, board: { nav: "boards" }, boardnew: { nav: "boards", role: "builder" }, boardedit: { nav: "boards", role: "builder" },
+  apppages: { nav: "pages" }, apppage: { nav: "pages" }, apppagenew: { nav: "pages", role: "builder" }, apppageedit: { nav: "pages", role: "builder" },   // a viewer opens the pages published to them; composing is a builder's
   lineage: { nav: "lineage" },
   settings: { nav: "settings", role: "admin" }, users: { nav: "users", role: "admin" }, permissions: { nav: "permissions", role: "admin" },
   account: { nav: null },

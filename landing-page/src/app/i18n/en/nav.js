@@ -3,6 +3,7 @@ export default {
   "home": "Home",
   "qa": "Assistant",
   "boards": "Boards",
+  "pages": "Pages",
   "watches": "Watches",
   "notices": "Notifications",
   "group.data": "Data",

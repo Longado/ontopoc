@@ -3,6 +3,7 @@ import { AccountPage } from "./AccountPage.jsx";
 import { AgentsPage } from "./AgentsPage.jsx";
 import { BoardEditor } from "./BoardEditor.jsx";
 import { BoardPage, BoardsPage } from "./BoardsPage.jsx";
+import { AppPageEditor, AppPageView, AppPagesList } from "./AppPages.jsx";
 import { WORKSPACE_CHANGED, getNotices, getQueueCount } from "./api.js";
 import { NoticesPage } from "./NoticesPage.jsx";
 import { useAuth } from "./Auth.jsx";
@@ -288,6 +289,10 @@ const VIEWS = {
   board: (route) => <BoardPage key={route.id} route={route} />,
   boardnew: () => <BoardEditor key="new" />,
   boardedit: (route) => <BoardEditor key={route.id} id={route.id} />,
+  apppages: () => <AppPagesList />,
+  apppage: (route) => <AppPageView key={route.id} id={route.id} />,
+  apppagenew: () => <AppPageEditor key="new" />,
+  apppageedit: (route) => <AppPageEditor key={route.id} id={route.id} />,
   lineage: () => <LineagePage />,
   settings: () => <SettingsPage />,
   users: () => <UsersPage />,

@@ -2,6 +2,7 @@ export default {
   "home": "首页",
   "qa": "助手",
   "boards": "看板",
+  "pages": "应用页面",
   "watches": "关注",
   "notices": "消息",
   "group.data": "数据",
