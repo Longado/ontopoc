@@ -751,7 +751,7 @@ class EveryRouteTwiceTests(unittest.TestCase):
     """Every read route and read MCP tool, as each reader, in a state and in the same state with one thing kept from them."""
 
     def test_the_early_screen_tools_refuse_every_limited_reader(self):
-        early = [n for n in read_tools() if n != 'health' and n not in mcp_server.READ_TOOLS]
+        early = [n for n in read_tools() if n != 'health' and n not in mcp_server.READ_TOOLS and n not in mcp_server.AGENT_ACTION_TOOLS]   # an agent's own action requests are the team workspace's
         self.assertEqual(len(early), 16)
         for variant in ('base', *VARIANTS):
             for reader in READERS:
