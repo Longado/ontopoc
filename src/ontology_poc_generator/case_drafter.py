@@ -10,7 +10,7 @@ may cite any of them; one that verifies a single clause is refused. (The G2 meas
 covered 53 and 54 of 96 required behaviours against 89 for the same model asked once, missing nearly every cross-clause one: a call could not cite a clause
 it was not sent.) The calls are not chained: none reads another's reply, and none is retried. Temperature 0 is the gateway's (ontology_server.gateway_from_env).
 
-What the model is sent: the clauses' own text (and that of a clause one of them names, as context); the vocabulary's terms with their kind, values or range,
+What the model is sent: the clauses' own text (and, as context, that of every other clause asked and of a clause one of them names); the vocabulary's terms with their kind, values or range,
 unit and description, leaving out any column marked not to be sent and refusing when the term column itself is; the state map's state names, not its codes;
 and the distinct values each term was observed at in passed executed records (and how fast, when a record timed it), never a record, a row or a step, and
 nothing of a column marked not to be sent on any type over the records. Only a confirmed document, vocabulary and state map are drafted from.
@@ -109,7 +109,7 @@ _SOURCES = """For each step and each expected value give the clause ids and voca
 
 SYSTEM_PROMPT = f"""You draft test cases for a controller from clauses of a confirmed requirement document. Code checks every field you write, every source you cite and where every expected value comes from; a person rules on each case.
 
-You are given: the clauses to cover (an id and the clause's text) and, as context only, clauses they name; {_GIVEN}
+You are given: the clauses to cover (an id and the clause's text) and, as context only, the other clauses asked about and clauses they name (use them to set a case up so that it can fail); {_GIVEN}
 
 Work like this:
 1. First list the clause ids you will cover, and the ones you cannot read as a testable requirement, each with why.
@@ -896,7 +896,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         calls.spend()
         if together:
             interactions.update(asked=True, returned='nothing')
-        named = {m for c in batch for m in re.findall(r'(?<![\w.])([A-Z]{1,3}\d+(?:\.\d+)+)', clauses[c]['text'][len(c):])} - set(batch)
+        named = {m for c in asked for m in re.findall(r'(?<![\w.])([A-Z]{1,3}\d+(?:\.\d+)+)', clauses[c]['text'][len(c):])}
+        named = (named | set(asked)) - set(batch)   # as context: every other clause asked (the setup of a case comes from them) and the clauses they name
         request = {**base, 'clauses': [{'id': c, 'text': clauses[c]['text']} for c in batch],
                    'context': [{'id': c, 'text': clauses[c]['text']} for c in clauses if c in named]}
         sent = set(batch) | {c for c in clauses if c in named}
