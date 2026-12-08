@@ -137,9 +137,9 @@ class ThreadTests(ThreadCase):
             self.assertIn(line['question'], NOT_VISIBLE)
             status, body = self.follow(vera, body['thread']['id'], '订单有多少？')
             self.assertEqual(status, 200, body)
-            self.assertEqual(model.requests[-1]['earlier'], [])
+            self.assertNotIn('earlier', model.requests[-1])   # no earlier turn: the key is left out, as for a first ask
             self.assertNotIn(AMOUNT_QUESTION, json.dumps(model.requests[-1], ensure_ascii=False))
-            status, body = self.thread(vera, body['thread']['id'])
+            self.assertEqual(body.get('thread', {}).get('turn'), 2, body)
             # bob may see the column: worked out again for him, the same number on the same rows
             status, seen = self.thread(bob, body['thread']['id'])
             self.assertEqual((seen['turns'][0]['shown'], seen['turns'][0]['answer']['measure']['value'], seen['turns'][0]['question']), ('again', total, AMOUNT_QUESTION))
@@ -194,18 +194,22 @@ class ThreadTests(ThreadCase):
             # her follow-up: the turn is not carried at all, not even as its question
             status, body = self.follow(vera, thread)
             self.assertEqual(status, 200, body)
-            self.assertEqual(model.requests[1]['earlier'], [])
+            self.assertNotIn('earlier', model.requests[1])
             self.assertNotIn('售后工单', json.dumps(model.requests[1], ensure_ascii=False))
             # her own turn is hers; Ann and an admin read the first question
             self.assertEqual([t['question'] for t in self.thread(vera, thread)[1]['turns']][1], '那这些客户有多少个？')
             for person in (ann, admin):
                 self.assertEqual(self.thread(person, thread)[1]['turns'][0]['question'], QUESTION)
                 self.assertEqual(person.get('/api/workspace/ask/threads')[1]['threads'][0]['question'], QUESTION)
-            # the asker herself, once the type is kept from her too, as a token reads it over MCP: fail closed
-            token = ann.post('/api/auth/tokens', {'label': 'reader', 'scope': 'read'})[1]['token']
+            # the asker herself, once the type is kept from her, as her token reads it over MCP: fail closed
+            everyone = [self.user_id(admin, n) for n in ('ann', 'bob', 'vera')]
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': everyone})[0], 200)
+            token = vera.post('/api/auth/tokens', {'label': 'reader', 'scope': 'read'})[1]['token']
             script = Client(base)
-            mine = self.start(script, headers={'Authorization': f'Bearer {token}'}, origin=None)[1]['thread']['id']
-            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            status, asked = self.start(script, headers={'Authorization': f'Bearer {token}'}, origin=None)
+            self.assertEqual((status, asked['status']), (200, 'answered'), asked)
+            mine = asked['thread']['id']
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': everyone[:2]})[0], 200)
             service = mcp_server.LocalService(base, token=token)
             call = lambda name, arguments: json.loads(mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}}, service)['result']['content'][0]['text'])
             listed, read = call('list_threads', {}), call('read_thread', {'id': mine})
@@ -232,7 +236,7 @@ class ThreadTests(ThreadCase):
                 self.assertEqual(self.thread(person, thread)[1]['turns'][0]['question'], '没有这个类型的东西有多少？')
             status, body = self.follow(bob, thread)
             self.assertEqual(status, 200, body)
-            self.assertEqual(model.requests[-1]['earlier'], [])
+            self.assertNotIn('earlier', model.requests[-1])   # no earlier turn: the key is left out, as for a first ask
 
     def test_a_definition_changed_since_shows_stale_with_its_cause_and_continuing_works_out_on_the_current_definitions(self):
         model = PlanModel(CHAIN, FOLLOW)
