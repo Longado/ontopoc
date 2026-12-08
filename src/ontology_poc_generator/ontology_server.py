@@ -77,7 +77,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, SET
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, download_headers, list_datasets, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1240,13 +1240,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
         def reply_file(self, body: bytes, content_type: str, filename: str, headers: dict | None = None):
-            if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) is checked member by member, each member's name as its key
-                where = f"{self.command} {urlsplit(self.path).path}"
-                if content_type.startswith('application/zip') or content_type == XLSX_TYPE:
-                    with zipfile.ZipFile(io.BytesIO(body)) as z:
-                        model_text.check('http', where, {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()})
-                else:
-                    model_text.check('http', where, body)
+            if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) member by member, a CSV cell by cell (model_text.file_payload)
+                model_text.check('http', f"{self.command} {urlsplit(self.path).path}", model_text.file_payload(content_type, body, headers))
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
@@ -1300,13 +1295,18 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             self.reply(403, {'error': tr('查看者读不到数据集的行：数据要通过你能看到的对象类型来读', 'A viewer cannot read the rows of a dataset: read data through the object types you can see')})
                             return
                         excel = query['format'][0] == 'xlsx'
-                        made = (dataset_xlsx if excel else dataset_csv)(conn, name, int(version) if version else None, self.user)
+                        conn.execute('BEGIN')   # one read: the file, the cells it changes and the headers that say what it is, of the same version
+                        try:
+                            made = (dataset_xlsx if excel else dataset_csv)(conn, name, int(version) if version else None, self.user)
+                            changed = xlsx_changes(conn, name, int(version) if version else None, self.user) if excel and made else None   # the cells the workbook could not hold as they are
+                            drafted = download_headers(conn, name, int(version) if version else None, self.user)   # a set the case drafter wrote: said in a header too
+                        finally:
+                            conn.execute('COMMIT')
                         if made is None:
                             self.reply(404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})
                         else:
-                            changed = xlsx_changes(conn, name, int(version) if version else None, self.user) if excel else None   # the cells the workbook could not hold as they are
-                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], changed and {
-                                'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))})
+                            self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], {**drafted, **({
+                                'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))} if changed else {})} or None)
                         return
                     found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
                     self.reply(*((200, found) if found else (404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})))
@@ -1835,6 +1835,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 try:
                     if method == 'GET' and not parts:
                         body = rule_items.listing(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'GET' and parts == ['vocabularies']:   # the pick list of the draft form (a rule item's id is reqrule:..., never this word)
+                        body = rule_drafter.vocabularies(conn, self.user)
                     elif method == 'GET' and len(parts) == 1:
                         body = rule_items.read(conn, self.user, parts[0])
                     elif method == 'POST' and url.path == RULE_ITEMS:

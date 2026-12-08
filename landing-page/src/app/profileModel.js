@@ -86,8 +86,8 @@ export const byLine = (profile) => [profile.proposed_by && t("profiles.proposedB
 /** The profiles the assistant's picker offers: the confirmed ones. */
 export const pickable = (listing) => (listing?.profiles ?? []).filter((p) => p.state === "confirmed");
 
-/** The body of a question in a profile's test chat. */
-export const testPayload = (question, profile) => ({ question, profile: profile.id, test: true });
+/** The body of a question in a profile's test chat, with the chat's conversation (W5: a follow-up is read against its last questions). */
+export const testPayload = (question, profile, conversation) => ({ question, profile: profile.id, test: true, ...(conversation ? { conversation } : {}) });
 
 /** The line an answer through a profile carries in its trace: which agent, which version, and whether it was a test of one not confirmed. "" without one. */
 export function profileLine(said) {

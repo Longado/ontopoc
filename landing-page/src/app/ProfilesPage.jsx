@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { freshConversation } from "./assistantModel.js";
 import { askQuestion, confirmProfile, deleteProfileSkill, getMcpServers, getProfileLinks, getProfiles, importProfileSkill, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
 import { ACCESS_ROLES, MOST_TOOLS, accessText, byLine, charsLeft, editPayload, emptyForm, formOf, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
@@ -289,6 +290,7 @@ function TestChat({ profile }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [records, setRecords] = useState([]);
+  const conversation = useMemo(freshConversation, [profile.id]);   // W5: a follow-up in the test chat is read against its last questions
   const ask = async (e) => {
     e.preventDefault();
     const q = question.trim();
@@ -296,7 +298,7 @@ function TestChat({ profile }) {
     setBusy(true);
     setError("");
     try {
-      const record = await askQuestion(q, testPayload(q, profile));
+      const record = await askQuestion(q, testPayload(q, profile, conversation));
       setRecords((rs) => [...rs, { q, record }]);
       setQuestion("");
     } catch (err) {

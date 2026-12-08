@@ -1,8 +1,8 @@
-"""C6: a question answered in steps. In one model call the question writer returns a plan of at most 3 OntoPoc Queries; a later step may use an earlier
+"""C6: a question answered in steps. In one model call the question writer returns a plan of at most 5 OntoPoc Queries (3 before W5); a later step may use an earlier
 step's objects only as a list condition (`c IN (STEP 1)`), which may cross a confirmed relation, many-to-many included. Code runs each step under the asker's
 row rules and hidden columns, checks every step before any runs (an unconfirmed definition refuses the whole answer, naming the step), checks each filter
 literal against the stored values (an absent one stops the chain with the closest values the asker may read), and keeps a trace per step. A follow-up carries
-the previous turns' questions, plans and counts (never rows) into the next call, per person and conversation.
+the previous turns' questions, plans, counts and figures (numbers, never rows) into the next call, per person and conversation (W5: tests/test_ask_follow_ups.py).
 
 Walked through the real service with a model that writes the plan it is told to write. Expected numbers come from a hand-written SQL join over the planted
 rows (or the invented article and tag rows), never from the service."""
@@ -151,16 +151,16 @@ class AskInStepsTests(StepsCase):
             self.assertEqual([s['status'] for s in body['trace']], ['not_run', 'refused'])   # checked before any step ran
             self.assertEqual(len(model.requests), 1)
 
-    def test_a_fourth_step_is_refused_and_nothing_runs(self):
-        four = {'reasoning': '四步', 'steps': [{'purpose': f'第 {i} 步', 'query': MOTOR} for i in range(1, 5)]}
-        model = PlanModel(four)
+    def test_a_sixth_step_is_refused_and_nothing_runs(self):
+        six = {'reasoning': '六步', 'steps': [{'purpose': f'第 {i} 步', 'query': MOTOR} for i in range(1, 7)]}
+        model = PlanModel(six)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             status, body = self.ask(team['ann'])
             self.assertEqual(status, 200, body)
             self.assertEqual(body['status'], 'refused', body)
             self.assertEqual(body['refusal']['kind'], 'too_many_steps')
-            self.assertIn('3', body['reason'])
+            self.assertIn('5', body['reason'])
             self.assertNotIn('answer', body)
             self.assertEqual(body['trace'], [])
             self.assertEqual(len(model.requests), 1)   # no second call to ask for fewer steps
@@ -232,7 +232,8 @@ class AskInStepsTests(StepsCase):
             self.assertEqual(earlier[0]['asked'], QUESTION)
             self.assertEqual([s['query'] for s in earlier[0]['plan']], [MOTOR, MOTOR_CUSTOMERS, THEIR_TICKETS])
             self.assertEqual([s['count'] for s in earlier[0]['results']], [3, 24, 36])
-            self.assertEqual(set(earlier[0]), {'asked', 'status', 'plan', 'results'})   # the question, the plan and counts: never a number the answer showed
+            self.assertEqual(set(earlier[0]), {'asked', 'status', 'plan', 'results', 'figures'})   # the question, the plan, counts and the figures (W5)
+            self.assertEqual(earlier[0]['figures'], [{'step': 3, 'what': 'total', 'value': 36}])   # a number the answer showed, as a number
             sent = json.dumps(model.requests[1], ensure_ascii=False)
             for r in SOURCES['产品']['records']:
                 self.assertNotIn(r['产品名称'], sent)   # step 1 listed products: their rows never go to the model
@@ -511,6 +512,21 @@ class ScorerSampleTests(StepsCase):
         self.assertEqual(scorer.judge(case, 200, shown), 'right')
         self.assertEqual(scorer.judge(case, 200, {'status': 'answered', 'answer': {'groups': [['KH026 · 苏州汽车零部件客户27', 5]]}}), 'wrong')
         self.assertEqual(scorer.judge(case, 200, {'status': 'answered', 'answer': {'groups': [['苏州汽车零部件客户26', 5]]}}), 'right')
+
+    def test_the_scorer_reads_a_group_label_shown_as_name_then_code_by_its_name(self):
+        """Measured 2026-12-08: the right customer and value, labelled "name · code" (苏州汽车零部件客户04 · KH004, 15600), was scored wrong."""
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location('score_ask_in_steps', Path(__file__).resolve().parent.parent / 'scripts' / 'score_ask_in_steps.py')
+        scorer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scorer)
+        case = {'expect': 'groups', 'truth': [['苏州汽车零部件客户04', 15600]]}
+        said = lambda label, value=15600: {'status': 'answered', 'answer': {'groups': [[label, value]]}}
+        self.assertEqual(scorer.judge(case, 200, said('苏州汽车零部件客户04 · KH004')), 'right')
+        self.assertEqual(scorer.judge(case, 200, said('苏州汽车零部件客户05 · KH004')), 'wrong')   # the code is dropped, never the name
+        self.assertEqual(scorer.judge(case, 200, said('苏州汽车零部件客户04 · KH004', 15601)), 'wrong')
+        self.assertEqual(scorer.judge(case, 200, said('KH004 · 苏州汽车零部件客户04')), 'right')
+        self.assertEqual(scorer.judge({'expect': 'groups', 'truth': [['A · B', 1]]}, 200, said('A · B', 1)), 'right')   # no part is a code: the label stays whole
 
 
 class ModelWordsTests(StepsCase):

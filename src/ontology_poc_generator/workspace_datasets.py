@@ -5,6 +5,7 @@ Nothing here knows about runs: a dataset is a name with versions in the workspac
 """
 from __future__ import annotations
 
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import tr
 import base64
 import binascii
@@ -165,7 +166,7 @@ def dataset_detail(conn, name: str, version: int | None = None, page: int = 1, u
     cols = ', '.join(_quote(c['name']) for c in columns)
     pages = max(1, -(-total // PREVIEW_ROWS))
     page = min(max(page, 1), pages)
-    cursor = conn.execute(f'SELECT {cols} FROM {_quote(shown["table_name"])} ORDER BY rowid LIMIT {PREVIEW_ROWS} OFFSET {(page - 1) * PREVIEW_ROWS}')
+    cursor = conn.execute(f'SELECT {cols} FROM {_quote(shown["table_name"])} ORDER BY {table_row(conn, _quote(shown["table_name"]))} LIMIT {PREVIEW_ROWS} OFFSET {(page - 1) * PREVIEW_ROWS}')
     versions = _rows(conn, 'SELECT * FROM dataset WHERE name = ? ORDER BY version DESC', (name,))
     skipped = _rows(conn, 'SELECT time, who, after_json FROM log WHERE element_id = ? AND change = ? ORDER BY time DESC, rowid DESC', (f'dataset:{name}', NO_CHANGE))   # one second: the later first
     detail = {'name': name, 'origin': _origin(conn, shown['origin'], user), 'version': shown['version'], 'version_at': shown['imported_at'], 'current_version': current['version'],
@@ -235,9 +236,10 @@ def _xlsx_changes_of(conn, shown: dict) -> dict:
     hits = ' OR '.join(f'{_quote(c)} GLOB ? OR instr({_quote(c)}, char(0)) > 0' for c in columns)
     globs = tuple(_NOT_IN_XLSX_GLOB for _ in columns)
     # one pass each: the places of the rows hit (the inner query names only its own two columns, so no column of the data can clash), then those rows' values
-    numbers = [n for (n,) in conn.execute(f'SELECT n FROM (SELECT ROW_NUMBER() OVER (ORDER BY rowid) AS n, ({hits}) AS hit FROM {table}) WHERE hit ORDER BY n', globs)]
+    row = table_row(conn, table)   # rowid, or its other name when a column is called rowid (sql_names)
+    numbers = [n for (n,) in conn.execute(f'SELECT n FROM (SELECT ROW_NUMBER() OVER (ORDER BY {row}) AS n, ({hits}) AS hit FROM {table}) WHERE hit ORDER BY n', globs)]
     cells, first = 0, []
-    found = conn.execute(f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {hits} ORDER BY rowid', globs)
+    found = conn.execute(f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {hits} ORDER BY {row}', globs)
     for number, values in zip(numbers, found):
         for column, value in zip(columns, values):
             if isinstance(value, str) and _NOT_IN_XLSX.search(value):
@@ -267,7 +269,7 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     kinds = dict(conn.execute('SELECT name, inferred_type FROM "column" WHERE dataset_id = ?', (shown['id'],)).fetchall())
-    cursor = conn.execute(f'SELECT * FROM {_quote(shown["table_name"])} ORDER BY rowid')
+    cursor = conn.execute(f'SELECT * FROM {_quote(shown["table_name"])} ORDER BY {table_row(conn, _quote(shown["table_name"]))}')
     columns = [c[0] for c in cursor.description]
     book = Workbook(write_only=True)
     sheet = book.create_sheet(_sheet_name(name))
@@ -300,7 +302,23 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
             if item.filename == 'docProps/core.xml':
                 data = re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), data)
             kept.writestr(zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6]), data, zipfile.ZIP_DEFLATED)
-    return tr(f'{name}-第{shown["version"]}版.xlsx', f'{name}-v{shown["version"]}.xlsx'), out.getvalue()
+    return _file_name(name, shown, 'xlsx'), out.getvalue()
+
+
+DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a version the case drafter wrote carries: its origin (model_text.DRAFTED_HEADER)
+
+
+def _file_name(name: str, shown: dict, suffix: str) -> str:
+    """A download's file name: the dataset and the version, and for a version the case drafter wrote, that the AI drafted it (its cells are the model's)."""
+    drafted = drafted_by_model(shown['origin'])
+    return tr(f'{name}-第{shown["version"]}版{"-AI起草" if drafted else ""}.{suffix}', f'{name}-v{shown["version"]}{"-AI-drafted" if drafted else ""}.{suffix}')
+
+
+def download_headers(conn, name: str, version: int | None = None, user: dict | None = None) -> dict:
+    """The headers a download of this version carries besides the file: for a version the case drafter wrote, DRAFTED_HEADER with its origin (the model and
+    the prompt version), so an agent or a script reading the file is told the cells are the model's words; otherwise none."""
+    shown = _export_version(conn, name, version, user)
+    return {DRAFTED_HEADER: shown['origin']} if shown is not None and drafted_by_model(shown['origin']) else {}
 
 
 def dataset_csv(conn, name: str, version: int | None = None, user: dict | None = None) -> tuple[str, bytes] | None:
@@ -309,12 +327,12 @@ def dataset_csv(conn, name: str, version: int | None = None, user: dict | None =
     shown = _export_version(conn, name, version, user)
     if shown is None:
         return None
-    cursor = conn.execute(f'SELECT * FROM {_quote(shown["table_name"])} ORDER BY rowid')
+    cursor = conn.execute(f'SELECT * FROM {_quote(shown["table_name"])} ORDER BY {table_row(conn, _quote(shown["table_name"]))}')
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(_csv_cell(c[0]) for c in cursor.description)
     writer.writerows(map(_csv_cell, row) for row in cursor)
-    return tr(f'{name}-第{shown["version"]}版.csv', f'{name}-v{shown["version"]}.csv'), out.getvalue().encode('utf-8-sig')
+    return _file_name(name, shown, 'csv'), out.getvalue().encode('utf-8-sig')
 
 
 def _decode(part: dict) -> tuple[str, bytes]:

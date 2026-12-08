@@ -9,6 +9,8 @@ from pathlib import PurePath
 import re
 import zipfile
 
+from ontology_poc_generator.sql_names import ROW_NAMES
+
 MAX_BYTES = 10 * 1024 * 1024  # ponytail: whole file in memory; stream rows if customers bring bigger exports
 MAX_UNPACKED = 50 * 1024 * 1024    # what an .xlsx may unpack to: a few hundred KB of zip can hold a sheet of a million rows
 MAX_CELLS = 1_000_000              # cells read from one file, CSV or Excel: about 10 MB of ordinary rows; each kept cell costs memory
@@ -46,7 +48,8 @@ def _headers(row) -> list[str]:
     for i, label in enumerate(labels, start=1):
         name = label or f'列{i}'
         key = name.lower()
-        if owners.get(key, i) != i:
+        third = key in ROW_NAMES and {*ROW_NAMES} - {key} <= {n.lower() for n in names}   # the third of rowid, _rowid_, oid: one is kept for the row's number
+        if owners.get(key, i) != i or third:
             suffix = next_suffix.get(key, 2)
             while f'{key}_{suffix}' in owners:
                 suffix += 1
@@ -131,7 +134,7 @@ def _formula_changes(formulas: dict, names: dict, sheet: str | None) -> dict:
 
 def read_changes(labels: list, names: list[str], cells: list[list]) -> dict:
     """What reading a table changed of what the file wrote, so the person is told instead of finding out later: 'renamed_headers' (a header taken by another
-    column of the same name, read as name_N: [{'written', 'stored'}]), 'trimmed_headers' and 'trimmed_cells' (spaces at the ends are taken off: the headers
+    column of the same name apart from case, or the third of rowid, _rowid_ and oid, read as name_N: [{'written', 'stored'}]), 'trimmed_headers' and 'trimmed_cells' (spaces at the ends are taken off: the headers
     [{'written', 'stored'}], and {column: how many cells}), and 'trimmed_together' (a column in which two values the file wrote apart are one value once
     trimmed, K1 and 'K1 ': [{'column', 'stored', 'written': [the spellings]}], the first of each column). Empty when nothing changed."""
     out: dict = {}

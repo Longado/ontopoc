@@ -40,6 +40,7 @@ reads it goes back, and the log says who changed it.
 """
 from __future__ import annotations
 
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, tr
 import json
 import re
@@ -133,7 +134,8 @@ def check_relation(conn, content: dict, record: bool = True, user: dict | None =
                 keep = sorted(positions(dataset_records(conn, dataset), limit))
                 name = f'rr_{end}'
                 conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
-                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT * FROM {_quote(dataset["table_name"])} WHERE rowid IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY rowid')
+                row = table_row(conn, _quote(dataset['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
+                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT * FROM {_quote(dataset["table_name"])} WHERE {row} IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY {row}')
                 made.append(name)
                 copies[end] = {**dataset, 'table_name': name, 'rows_stored': len(keep)}
         hide = {end: hidden_columns(conn, type_id(content[end]), user) for end in ('from', 'to')}   # the rows that repeat show no column kept from them
@@ -176,7 +178,7 @@ def _check_relation(conn, content: dict, record: bool, copies: dict, examples: b
     o_key = ', '.join(f'{form}({_quote(c)})' for c in o_cols)
     repeated_rows = _rows(conn, f'SELECT {", ".join(_quote(c) for c in repeated_shown)} FROM {o_table} WHERE ({o_key}) IN '
                                 f'(SELECT {o_key} FROM {o_table} WHERE {_all_filled(o_table, o_cols)} GROUP BY {o_key} HAVING COUNT(*) > 1) '
-                                f'ORDER BY {o_key}, rowid LIMIT {ROW_SAMPLE}') if examples else []
+                                f'ORDER BY {o_key}, {table_row(conn, o_table)} LIMIT {ROW_SAMPLE}') if examples else []
     m_key = ', '.join(f'{form}(t.{_quote(c)})' for c in m_cols)
     many_repeats = conn.execute(f'SELECT COUNT(*) FROM (SELECT 1 FROM {m_table} t WHERE {_all_filled("t", m_cols)} GROUP BY {m_key} HAVING COUNT(*) > 1)').fetchone()[0] \
         if content['cardinality'] == 'one_to_one' else 0   # one to one: the many side may not repeat a key either
@@ -214,7 +216,7 @@ def _unmatched_sample(conn, m_table: str, o_table: str, m_cols: list[str], o_col
         conn.execute(f'CREATE INDEX temp.rel_one_keys_k ON rel_one_keys({", ".join(ks)})')
         on = ' AND '.join(f'o.{k} = {form}(t.{_quote(c)})' for k, c in zip(ks, m_cols))
         return _rows(conn, f'SELECT {", ".join(f"t.{_quote(c)}" for c in shown)} FROM {m_table} t WHERE {_all_filled("t", m_cols)} AND NOT EXISTS '
-                           f'(SELECT 1 FROM temp.rel_one_keys o WHERE {on}) ORDER BY t.rowid LIMIT {ROW_SAMPLE}')
+                           f'(SELECT 1 FROM temp.rel_one_keys o WHERE {on}) ORDER BY t.{table_row(conn, m_table)} LIMIT {ROW_SAMPLE}')
     finally:
         conn.execute('DROP TABLE IF EXISTS temp.rel_one_keys')
 

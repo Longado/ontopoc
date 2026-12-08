@@ -27,6 +27,7 @@ from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_store import now_text
 from ontology_poc_generator import lang
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import row_name, table_row
 
 PROMPT_VERSION = 'pipeline_row_judge.v2'
 TEMPLATES = ('empty', 'classify', 'extract', 'summary')
@@ -232,7 +233,7 @@ def llm_sql(table: str, src: str, source_columns: list[dict], added: list[dict],
     """The statement that puts the answers beside the rows they are for."""
     q = lambda name: '"' + name.replace('"', '""') + '"'
     selects = [f's.{q(c["name"])}' for c in source_columns] + [f'a.v{i} AS {q(c["name"])}' for i, c in enumerate(added[:-1])] + [f'a.err AS {q(added[-1]["name"])}']
-    return f'CREATE TEMP TABLE {table} AS SELECT {", ".join(selects)} FROM {src} AS s LEFT JOIN {answers} AS a ON a.rid = s.rowid'
+    return f'CREATE TEMP TABLE {table} AS SELECT {", ".join(selects)} FROM {src} AS s LEFT JOIN {answers} AS a ON a.rid = s.{row_name(c["name"] for c in source_columns)}'
 
 
 # --- what the model is asked, and what it said --------------------------------------------------------------------------------------------------------
@@ -393,7 +394,8 @@ def _text(value) -> str | None:
 
 def read_rows(engine, table: str, fields: list[str]) -> list[tuple[int, dict]]:
     q = lambda name: '"' + name.replace('"', '""') + '"'
-    return [(r[0], {f: _text(v) for f, v in zip(fields, r[1:])}) for r in engine.execute(f'SELECT rowid, {", ".join(q(f) for f in fields)} FROM {table} ORDER BY rowid')]
+    row = table_row(engine, table)   # rowid, or its other name when a column is called rowid (sql_names)
+    return [(r[0], {f: _text(v) for f, v in zip(fields, r[1:])}) for r in engine.execute(f'SELECT {row}, {", ".join(q(f) for f in fields)} FROM {table} ORDER BY {row}')]
 
 
 def refuse_over(calls: int, limit: int, what: str) -> None:

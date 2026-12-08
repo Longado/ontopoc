@@ -2,7 +2,7 @@
 // its questions, its level, its use check and who may confirm it, in the asker's language; this only lays them out and builds the requests the forms send.
 // The service checks every request again and stays the authority: a refusal comes back as its own sentence, shown at the field it is about.
 import { canBuild } from "./authModel.js";
-import { t } from "./i18n/index.js";
+import { getLocale, t } from "./i18n/index.js";
 
 /** One rule item in a document's list: its clause, what it says, its forms, its state, its open questions and, when it needs another look, why. */
 export function ruleItemLine(item) {
@@ -44,7 +44,22 @@ export function draftSummary(result) {
     ...((r.empty ?? []).length ? [{ kind: "empty", text: t("documents.draft.empty", { clauses: r.empty.join(t("ask.sep")) }), fromModel: false }] : []),
     ...((r.not_returned ?? []).length ? [{ kind: "not_returned", text: t("documents.draft.notReturned", { clauses: r.not_returned.join(t("ask.sep")) }), fromModel: false }] : []),
   ];
-  return { head, notes };
+  return { head, notes, used: r.vocabulary ? t("documents.draft.vocabularyUsed", { name: r.vocabulary }) : "" };
+}
+
+/** The pick's value that means "type the name instead": no English name of a type can be this (they are names a person wrote, never with a leading space). */
+export const TYPED_VOCABULARY = " typed";
+
+/** The draft form's vocabulary choices: each confirmed vocabulary type the service lists ([{vocabulary, labels: {en, zh}}]), labelled in the page's language with
+ * the other language's name beside it when it differs, then "another type: type its name". */
+export function vocabularyOptions(list) {
+  const zh = getLocale() === "zh";
+  const options = (list ?? []).map(({ vocabulary, labels = {} }) => {
+    const mine = (zh ? labels.zh : labels.en) || vocabulary;
+    const other = (zh ? labels.en : labels.zh) || vocabulary;
+    return { value: vocabulary, label: mine === other ? mine : zh ? `${mine}（${other}）` : `${mine} (${other})` };
+  });
+  return [...options, { value: TYPED_VOCABULARY, label: t("documents.draft.vocabularyTyped") }];
 }
 
 /** What a document's Rule items panel offers this person, side by side above the list: propose an item from a clause, and "Draft with AI" (rule_drafter.py).

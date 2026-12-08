@@ -554,10 +554,11 @@ def ask(s, a):
     out = _lean(body, ('id', 'question', 'status', 'answer', 'beside', 'path', 'reason', 'reason_from_model', 'quotes_model', 'refusal', 'query_text', 'definitions', 'datasets', 'limited_by_rule', 'today', 'documents', 'draft',
                        'profile', 'confirmed', 'outside_text', 'outside', 'thread'),
                 '把 query_text 加上 ORDER BY 那个数 DESC LIMIT n 或 WHERE，用 ontopoc_query 再跑（不调用模型）')
-    if body.get('status') in ('answered', 'no_data') and re.search(r'\bWHERE\b', str(body.get('query_text') or ''), re.I):   # the number is the model's reading, not a confirmed view: say so, not "valid orders"
-        where = re.split(r'\bWHERE\b', str(body['query_text']), maxsplit=1, flags=re.I)[1]
+    where = re.split(r'\bWHERE\b', str(body.get('query_text') or ''), maxsplit=1, flags=re.I)[1:]
+    where = re.sub(r'^\s*AND\s+', '', re.sub(r'(?:\s+AND\s+)?\b\w+\s+IN\s+VIEW\s+(`[^`]*`|\S+)', '', where[0], flags=re.I), flags=re.I).strip() if where else ''   # o IN VIEW name is a confirmed view
+    if body.get('status') in ('answered', 'no_data') and where:   # the number is the model's reading, not a confirmed view: say so, not "valid orders"
         coded = any(isinstance(d, dict) and d.get('kind') == 'meaning' and str(d.get('name')) in where for d in body.get('definitions') or [])   # as the page's caliber line tells them apart
-        out['filter_note'] = (f'query_text 里 WHERE 的筛选是模型{"按已确认的代码含义" if coded else ""}写的，不是已确认的视图；只有 definitions 里 kind 为 view 的才是已确认的视图。'
+        out['filter_note'] = (f'query_text 里 WHERE 的筛选是模型{"按已确认的代码含义" if coded else ""}写的，不是已确认的视图；只有 o IN VIEW 写的、definitions 里 kind 为 view 的才是已确认的视图。'
                               '转述这个数时请说明它按的是这个筛选。')
     return out
 

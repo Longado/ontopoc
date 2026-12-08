@@ -63,8 +63,9 @@ def _side_numbers(conn, s_table: str, d_table: str, mine: list[str], d_cols: lis
     ks = [f'k{i}' for i in range(len(mine))]
     kl = ', '.join(ks)
     read = lambda c: f'{form}({_quote(c)})' if form else _quote(c)
+    # grouped by the key expressions themselves: GROUP BY k0 would read a column of the table called k0 before the alias
     keyed = lambda table, columns: (f'CREATE TEMP TABLE {{name}} AS SELECT {", ".join(f"{read(c)} AS k{i}" for i, c in enumerate(columns))}, COUNT(*) AS n '
-                                    f'FROM {table} t WHERE {_filled("t", columns)} GROUP BY {kl}')
+                                    f'FROM {table} t WHERE {_filled("t", columns)} GROUP BY {", ".join(read(c) for c in columns)}')
     on = ' AND '.join(f'rc_d.{k} = rc_s.{k}' for k in ks)
     norm = lambda alias: ' || char(31) || '.join(f'UPPER({_as_number(f"{alias}.{k}")})' for k in ks)
     setup = [keyed(s_table, mine).format(name='rc_s'), keyed(d_table, d_cols).format(name='rc_d'), f'CREATE INDEX temp.rc_d_k ON rc_d({kl})']

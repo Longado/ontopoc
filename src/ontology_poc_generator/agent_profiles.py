@@ -10,7 +10,7 @@ question writer's normal ask (workspace_questions.ask, ask_steps for steps) with
   - the answer records the profile's id, name and version, and whether it was a test of an unconfirmed profile.
 
 Nothing in a profile touches a refusal. Every refusal before the model (an unconfirmed definition the question names, nothing in scope) and after it (a step
-that names an unconfirmed definition or reads a property kept from the asker, a 4th step, a value not in the data) is code that never reads the instructions.
+that names an unconfirmed definition or reads a property kept from the asker, a 6th step, a value not in the data) is code that never reads the instructions.
 A profile has no field for the ask budget or the call caps (a payload that names one is refused), so it cannot raise them.
 
 Confirming follows the rule every definition of the team workspace follows (workspace_store.TRACKED): put forward by one builder at the page (a token cannot,

@@ -21,6 +21,7 @@ connection (read_views), so listing views never needs the write lock."""
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import free_name, row_name
 import json
 import sqlite3
 
@@ -94,7 +95,8 @@ def _cannot_order(column: str, types: dict) -> str:
 
 
 def _free(alias: str, taken: set) -> str:
-    while alias in taken:
+    used = {t.lower() for t in taken}   # SQLite does not tell column names apart by case
+    while alias.lower() in used:
         alias += '_'
     return alias
 
@@ -104,7 +106,7 @@ def _list(items: list[str]) -> str:
 
 
 def _latest_select(base: dict, keys: list[str], order: str) -> str:
-    row = f't.{_q(base["row"])}' if base['has_row'] else 't.rowid'
+    row = f't.{_q(base["row"])}' if base['has_row'] else f't.{base["table_row"]}'
     blank = f"(t.{_q(order)} IS NOT NULL AND t.{_q(order)} <> '')"
     inner = (f'SELECT {_list(["t." + _q(n) for n in base["names"]] + [row + " AS " + _q(base["row"])])},\n'
              f'  ROW_NUMBER() OVER (PARTITION BY {", ".join("t." + _q(k) for k in keys)}\n'
@@ -122,21 +124,24 @@ def _bases(scope: str, tables: dict, enums: dict) -> tuple[dict, list[dict]]:
         names = [c['name'] for c in data['columns']]
         types = {c['name']: c['type'] for c in data['columns']}
         coded = [c for c in names if _labels(enums, source, c)]
-        taken = {*names, *(f'{n}_含义' for n in names)}   # a column of the table may already be called _行号: the aliases must not collide with any name a view has
+        labels = {}
+        for column in coded:   # a column of the table may already be called 状态码_含义, in any case: the meaning goes under 状态码_含义_1
+            labels[column] = free_name(f'{column}_含义', [*names, *labels.values()])
+        taken = {*names, *labels.values()}   # nor may _行号 and _排名 be any name a view has
         row, rank = _free(ROW, taken), _free(RANK, taken)
-        bases[source] = {'ref': _q(data['table']), 'names': names, 'types': types, 'has_row': False, 'row': row, 'rank': rank}
+        table_row = row_name(names)   # rowid, or its other name when a column is called rowid (sql_names)
+        bases[source] = {'ref': _q(data['table']), 'names': names, 'types': types, 'has_row': False, 'row': row, 'rank': rank, 'table_row': table_row}
         if not coded:
             continue
         added, why = [], None
         for column in coded:
-            label_column = f'{column}_含义'
-            if label_column in names:
-                why = tr(f'表里已经有一列叫「{label_column}」', f'The table already has a column named "{label_column}"')
+            label_column = labels[column]
             whens = ''.join(f'\n    WHEN t.{_q(column)} = {_lit(v)} THEN {_lit(label)}' for v, label in sorted(_labels(enums, source, column).items()))
             added.append((label_column, f'CASE\n    WHEN t.{_q(column)} IS NULL THEN NULL{whens}\n    ELSE {_lit(unconfirmed())} END'))
-        columns = ['t.' + _q(n) for n in names] + [f'{expression} AS {_q(label)}' for label, expression in added] + [f't.rowid AS {_q(row)}']
+        columns = ['t.' + _q(n) for n in names] + [f'{expression} AS {_q(label)}' for label, expression in added] + [f't.{table_row} AS {_q(row)}']
         select = f'SELECT {_list(columns)}\nFROM {_q(data["table"])} AS t'
-        labelled = {'ref': '', 'names': names + [label for label, _ in added], 'types': {**types, **{label: 'text' for label, _ in added}}, 'has_row': True, 'row': row, 'rank': rank}
+        labelled = {'ref': '', 'names': names + [label for label, _ in added], 'types': {**types, **{label: 'text' for label, _ in added}}, 'has_row': True, 'row': row, 'rank': rank,
+                    'labels': labels}
         view = _view(scope, source, 'labels', source, select, [enums[f'{source}.{c}'] for c in coded], why,
                      tr('、', ', ').join(tr(f'{source}.{c} 的已确认含义', f'confirmed meanings of {source}.{c}') for c in coded), base=labelled)
         views.append(view)
@@ -166,9 +171,11 @@ def _named_view(scope: str, name: str, definition: dict, bases: dict, enums: dic
             why = tr(f'「{label}」是「{source}.{column}」的含义，它要你再看一眼才能用（数据变了，见“需要再看一眼”）', f'"{label}" is a meaning of "{source}.{column}" that needs another look before it can be used (the data changed; see "Needs another look")')
         elif label not in _labels(enums, source, column).values():
             why = tr(f'「{label}」现在不是「{source}.{column}」已确认的含义', f'"{label}" is no longer a confirmed meaning of "{source}.{column}"')
+        elif column not in base.get('labels', {}):   # the meaning column is the labels view's: over the bare table the filter would read another
+            why = tr(f'「{source}.{column}」的含义视图这次没有建成', f'The meanings view of "{source}.{column}" was not made this time')
         else:
             select = (f'SELECT {_list([_q(n) for n in [*base["names"], base["row"]]])}\nFROM {base["ref"]}\n'
-                      f'WHERE {_q(column + "_含义")} {OPS[definition["op"]]} {_lit(label)}')
+                      f'WHERE {_q(base["labels"][column])} {OPS[definition["op"]]} {_lit(label)}')
     said = (tr(f'你定义的：{source}里每个「{"」「".join(definition["key"])}」只留「{definition["order"]}」最新的一行', f'Your definition: in {source}, for each "{", ".join(definition["key"])}" keep only the latest row by "{definition["order"]}"') if definition['kind'] == 'latest'
             else tr(f'你定义的：{source}.{definition["column"]} {"是" if definition["op"] == "is" else "不是"}「{definition["label"]}」的行', f'Your definition: rows where {source}.{definition["column"]} {"is" if definition["op"] == "is" else "is not"} "{definition["label"]}"'))
     return _view(scope, name, definition['kind'], source, select, [definition], why, said, definition, base)
