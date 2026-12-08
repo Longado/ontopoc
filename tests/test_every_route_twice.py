@@ -399,6 +399,55 @@ def canonical(key: str, seen):
     return seen[0], json.dumps(body, ensure_ascii=False)
 
 
+# Withheld on purpose (Leader ruling, C7 review 3): a member kept from any type or column reads no other member's words in a team thread, so the type variant
+# (a type kept from both readers) turns another member's turns into "not visible". Allowed only where the variant shows less: on the two thread routes, a path
+# whose value in the variant is absent or one of the fixed withheld markers; and in the model's input, a follow-up carrying fewer earlier turns, all of
+# them ones the plain state carried, with every other byte the same. Anything the variant shows that the plain state did not still fails.
+WITHHELD_ROUTES = ('GET /api/workspace/ask/threads', 'GET /api/workspace/ask/threads/1')
+
+
+def _withheld_markers() -> set:
+    from ontology_poc_generator import ask_threads, lang
+    marks = {'<absent>', 'hidden', True}
+    for code in ('zh', 'en'):
+        with lang.use(code):
+            marks |= {ask_threads.QUESTION_HIDDEN(), ask_threads.HIDDEN()}
+    return marks
+
+
+def withheld(variant: str, key: str, path: str, values) -> bool:
+    return variant == 'type' and route_of(key) in WITHHELD_ROUTES and values[1] in _withheld_markers()
+
+
+def _calls(seen) -> list | None:
+    try:
+        calls = [json.loads(line) for line in seen[1].split('\n')] if seen and seen[1] else []
+        return [{**c, 'user': json.loads(c['user'])} if isinstance(c.get('user'), str) and c['user'].startswith('{') else c for c in calls]
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def carries_less(variant: str, key: str, plain, other) -> bool:
+    """The model's input in the variant is the plain state's with some earlier thread turns left out, and nothing else changed."""
+    if variant != 'type' or not key.endswith('model input') or plain is None or other is None or plain[0] != other[0]:
+        return False
+    a, b = _calls(plain), _calls(other)
+    if a is None or b is None or len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        ux, uy = x.get('user'), y.get('user')
+        if not (isinstance(ux, dict) and isinstance(uy, dict)):
+            if x != y:
+                return False
+            continue
+        then, now = ux.get('earlier', []), uy.get('earlier', [])
+        if {k: v for k, v in ux.items() if k != 'earlier'} != {k: v for k, v in uy.items() if k != 'earlier'} or {**x, 'user': None} != {**y, 'user': None}:
+            return False
+        if any(e not in then for e in now) or len(now) > len(then):
+            return False
+    return True
+
+
 def allowed(variant: str, key: str, path: str, values) -> bool:
     return any(variant in a['variants'] and route_of(key) == a['route'] and path == a['path']
                and all(isinstance(v, int) and not isinstance(v, bool) for v in values) for a in ALLOWED)
@@ -686,7 +735,9 @@ def differences(variant: str, reader: str) -> dict:
     plain, other = readout(VARIANTS[variant][0])[reader], readout(variant)[reader]
     found = {}
     for key in dict.fromkeys([*plain, *other]):
-        paths = {p: v for p, v in all_paths(canonical(key, plain.get(key)), canonical(key, other.get(key))).items() if not allowed(variant, key, p, v)}
+        if carries_less(variant, key, plain.get(key), other.get(key)):
+            continue
+        paths = {p: v for p, v in all_paths(canonical(key, plain.get(key)), canonical(key, other.get(key))).items() if not allowed(variant, key, p, v) and not withheld(variant, key, p, v)}
         if paths:
             found[key] = paths
     return found
