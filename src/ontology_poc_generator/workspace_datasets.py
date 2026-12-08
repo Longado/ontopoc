@@ -24,7 +24,7 @@ from ontology_poc_generator.object_types import dataset_readers_of, element_row,
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
     _DECIMAL, _INTEGER, DELETED, MODEL_TEXT_OWN_ASKED, MODEL_TEXT_OWNED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, carry_model_marks, current_dataset, dataset_records, drafted_by_model,
-    fan_marks, log_line, model_changed, model_edited_by, model_written_columns, now_text as _now_text, own_request, plan_upload, set_own_request)
+    fan_marks, log_line, model_changed, model_edited_by, model_matched, model_written_columns, now_text as _now_text, own_request, plan_upload, set_own_request)
 
 PREVIEW_ROWS = 50   # rows on one page of the preview
 MAX_NAME = 100
@@ -183,6 +183,7 @@ def dataset_detail(conn, name: str, version: int | None = None, page: int = 1, u
         detail['model_written'] = True
         detail['model_edited_by'] = model_edited_by(conn, shown['id'])
         detail['model_changed'] = model_changed(conn, shown['id'])   # {column: cells the uploader changed}: the columns their request to own may name
+        detail['model_matched'] = model_matched(conn, shown['id'])   # columns marked only by matching on this upload: ownable with no cell changed
         detail['own_request'] = own_request_of(conn, shown['id'], user)   # a request to own named columns, waiting for another person to confirm it
         detail['columns'] = [{**c, 'model_written': True} if c['name'] in model else c for c in columns]
         detail['preview']['model_written'] = model
@@ -364,7 +365,8 @@ def _is(user: dict | None, user_id, who: str | None, signer: str) -> bool:
 def own_words(conn, name, version, columns, who: str | None, user: dict | None) -> dict:
     """The first half of the named act that takes the model-written mark off (check D-1): the person who uploaded a version asks to own the words of named columns.
     Only a column that kept the mark from the version it was uploaded over, and whose cells they changed (model_changed), can be asked for: an untouched column is
-    still the model's words. The request waits on the version (a new one replaces it); another person confirms it (confirm_own); the log keeps both. One transaction."""
+    still the model's words. A column the upload marked only by matching another's cells (model_matched: a person's own column of R1.1, say) can be asked for
+    unchanged, with the reason 'inherited by match' kept in the request and both log lines. The request waits on the version (a new one replaces it); another person confirms it (confirm_own); the log keeps both. One transaction."""
     if not isinstance(columns, list) or not columns or not all(isinstance(c, str) for c in columns):
         raise ValueError(tr('要写要认领的列（columns，列名的列表）', 'Give the columns to own (columns, a list of column names)'))
     signer = str(who or '').strip() or tr('未署名', 'unsigned')
@@ -373,16 +375,17 @@ def own_words(conn, name, version, columns, who: str | None, user: dict | None) 
         shown = _own_version(conn, name, version, user)
         if not _is(user, shown['who_user_id'], shown['who'], signer):
             raise OwnRefused(tr(f'只有上传这一版的人（{shown["who"]}）能申请把这些内容认作自己写的', f'Only the person who uploaded this version ({shown["who"]}) can ask to own its contents'), 403)
-        marked, changed = model_written_columns(conn, shown['id']), model_changed(conn, shown['id'])
+        marked, changed, inherited = model_written_columns(conn, shown['id']), model_changed(conn, shown['id']), model_matched(conn, shown['id'])
         not_marked = [c for c in columns if c not in marked]
-        untouched = [c for c in columns if c in marked and not changed.get(c)]
+        untouched = [c for c in columns if c in marked and not changed.get(c) and c not in inherited]   # a column marked only by matching needs no changed cell
         if not_marked or untouched:
             raise OwnRefused(tr(f'这些列不能认领：{"、".join(not_marked)}{"没有 AI 写的标记" if not_marked else ""}{"；" if not_marked and untouched else ""}{"、".join(untouched)}{"一格都没改过，还是模型的原话" if untouched else ""}',
                                 f'These columns cannot be owned: {", ".join(not_marked)}{" carry no AI-written mark" if not_marked else ""}{"; " if not_marked and untouched else ""}{", ".join(untouched)}{" have no cell you changed: they are still what the model wrote" if untouched else ""}'), 409)
         columns = list(dict.fromkeys(columns))
         counts = {c: changed[c] for c in columns}
-        set_own_request(conn, shown['id'], {'columns': columns, 'changed': counts, 'who': signer, 'who_user_id': user['id'] if user else None, 'at': _now_text()})   # replaces one waiting
-        log_line(conn, signer, f'dataset:{name}', MODEL_TEXT_OWN_ASKED, after={'version': version, 'columns': columns, 'changed': counts})
+        reasons = {c: 'inherited by match' for c in columns if c in inherited}
+        set_own_request(conn, shown['id'], {'columns': columns, 'changed': counts, **({'reasons': reasons} if reasons else {}), 'who': signer, 'who_user_id': user['id'] if user else None, 'at': _now_text()})   # replaces one waiting
+        log_line(conn, signer, f'dataset:{name}', MODEL_TEXT_OWN_ASKED, after={'version': version, 'columns': columns, 'changed': counts, **({'reasons': reasons} if reasons else {})})
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')
@@ -408,7 +411,8 @@ def confirm_own(conn, name, version, who: str | None, user: dict | None) -> dict
         conn.executemany("DELETE FROM column_mark WHERE dataset_id = ? AND column_name = ? AND mark = 'ai'", [(shown['id'], c) for c in columns])
         set_own_request(conn, shown['id'], None)
         log_line(conn, signer, f'dataset:{name}', MODEL_TEXT_OWNED, before={'columns': columns, 'edited_by': model_edited_by(conn, shown['id'])},
-                 after={'version': version, 'columns': columns, 'requested_by': asked['who'], 'requested_at': asked['at'], 'changed': asked['changed']})
+                 after={'version': version, 'columns': columns, 'requested_by': asked['who'], 'requested_at': asked['at'], 'changed': asked['changed'],
+                        **({'reasons': asked['reasons']} if asked.get('reasons') else {})})
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')
