@@ -206,7 +206,11 @@ class Gate:
         client = self.client(h)[:64]
         seconds = self.limiter.begin(conn, SETUP_LIMIT_KEY, client)
         if seconds:
-            raise accounts.AccountError(tr(f'试得太多了，请 {seconds} 秒后再试', f'Too many tries. Try again in {seconds} seconds'), 429)
+            raise accounts.AccountError(tr(f'试得太多了，请 {seconds} 秒后再试。次数记在工作区里，重启服务也不会解除（重启只换一个新的设置码）。'
+                                           '在服务所在的机器上随时可以运行：python -m ontology_poc_generator.accounts create-admin',
+                                           f'Too many tries. Try again in {seconds} seconds. The count is kept in the workspace, so a restart does not clear it '
+                                           '(a restart only makes a new setup code). On the machine that runs the service, this works at any time: '
+                                           'python -m ontology_poc_generator.accounts create-admin'), 429)
         with self._setup_lock:
             code, until = self.setup_code, self.setup_until
         if code is None or self.clock() >= until:
