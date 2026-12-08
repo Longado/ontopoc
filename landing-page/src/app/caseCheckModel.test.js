@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cellLine, coverageLines, draftPayload, headLines, kindWord, levelWord, mappingLines, noteLines, reasonLines, runPayload, runTitle, setHeadLines, sourceWord } from "./caseCheckModel.js";
+import { cellLine, coverageLines, draftPayload, headLines, kindWord, levelWord, mappingLines, noRunLines, noteLines, reasonLines, runPayload, runTitle, setHeadLines, sourceWord, verdictWord } from "./caseCheckModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const RUN = {
@@ -193,5 +193,23 @@ test("the title of a run with no executed records says so instead of naming none
   assert.equal(runTitle({ document_name: "spec.md", cases_dataset: "drafted", records_dataset: "runs" }), "spec.md: drafted against runs");
   setLocale("zh");
   assert.equal(runTitle({ document_name: "spec.md", cases_dataset: "drafted", records_dataset: null }), "《spec.md》：drafted，没有执行记录");
+  setLocale("en");
+});
+
+test("verdicts that need a run say so apart from passes, and the page says which checks could not be made", () => {
+  setLocale("en");
+  const run = headLines({ ...RUN, records_dataset: null, needs_runs: 3, evidence: false });
+  const line = run.find((l) => l.key === "needsRuns");
+  assert.equal(line.text, "Needs a look, no run evidence: 3 of 24 cases. With no passed run the check cannot tell what an output rests at before the trigger (so whether a positive case can fail), nor whether a run goes against a value a case reads; these verdicts are weaker than with records, and none of them is a pass.");
+  assert.equal(line.warn, true);
+  assert.ok(!headLines(RUN).some((l) => l.key === "needsRuns"));
+  assert.equal(verdictWord("needs_runs"), "Needs a look: no run evidence");
+  const set = setHeadLines({ ...DRAFTED, records: null, check: { ...DRAFTED.check, needs_runs: 2 } });
+  assert.equal(set.find((l) => l.key === "check").text, "Case check: 1 pass, 1 fail, 2 need a look (no run evidence); 3 errors, 2 notes (the run below)");
+  assert.equal(setHeadLines(DRAFTED).find((l) => l.key === "check").text, "Case check: 1 pass, 1 fail; 3 errors, 2 notes (the run below)");
+  assert.deepEqual(noRunLines({ no_runs: [{ check: "positives_fail", says: "a" }, { check: "values_seen", says: "b" }] }), ["a", "b"]);
+  setLocale("zh");
+  assert.equal(verdictWord("needs_runs"), "要看一眼：没有运行证据");
+  assert.ok(headLines({ ...RUN, needs_runs: 3 }).find((l) => l.key === "needsRuns").text.startsWith("要看一眼、没有运行证据：24 个用例中的 3 个"));
   setLocale("en");
 });

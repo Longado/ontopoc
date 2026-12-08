@@ -781,6 +781,21 @@ class NoRecordsTests(Case):
         self.assertIn('records', said['error'])
         self.assertEqual(model.calls, 1)   # both refused before any call
 
+    def test_a_case_whose_verdict_needs_a_run_needs_a_look_and_is_counted_apart(self):
+        """Review of 9d59915f: C15's case (R3.2 opening the valve in Dosing, where it rests at 1 already) passed with no records. With no run the check cannot
+        tell whether the valve was 1 before the trigger, so the case needs a look; the set and its check count it apart from passes and fails."""
+        c15 = case('Refill request below 15 % opens the valve', ['R3.2'], 'boundary',
+                   [step('pump_state', 'Dosing', ['R3.2']), step('dose_mode', '3', ['dose_mode']), edge('tank_level', '20', '12', ['R3.2'])],
+                   [expect('inlet_valve_cmd', '1', 'clause', ['R3.2']), expect('pump_run_cmd', '1', 'clause', ['R3.2'])])   # R2.2 runs the pump in dose mode 3
+        self.begin({'R3.2': [c15]}, records=False)
+        body = self.draft_alone(['R3.2'])
+        made, run = body['set'], body['run']
+        self.assertEqual(by_purpose(made, c15['purpose'])['verdict'], 'needs_runs')
+        self.assertEqual((made['check']['passes'], made['check']['needs_runs']), (0, 1))
+        self.assertEqual((run['passes'], run['needs_runs'], run['evidence']), (0, 1, False))
+        self.assertEqual([n['check'] for n in run['verdicts'][0]['no_runs']], ['positives_fail'])
+        self.assertIn('no run', run['verdicts'][0]['no_runs'][0]['says'])
+
     def test_with_records_the_observed_source_is_still_offered(self):
         model = self.begin({'R1.1': [R11_POSITIVE]})
         made = self.draft(['R1.1'])['set']
@@ -813,6 +828,42 @@ class NoRecordsTests(Case):
         said = self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': ['R1.1'], 'vocabulary': 'draft_terms'}, headers=EN), 409)
         self.assertIn('not confirmed', said['error'])
         self.assertEqual(said['next'], '#/types/draft_terms')
+
+
+class ConfirmedRulesOnlyTests(Case):
+    """Review of 9d59915f (already on main): a drafted set rested on proposed rule items and labelled their values "rule". By D21 drafting rests only on
+    confirmed material: the drafter reads confirmed rule items only (the clauses it asks about by default, the vocabulary they name, and the items its
+    check holds the cases against). A value only a proposed item gives is a default. The stricter of the two options, and the first hour stays usable: its
+    walk confirms the rule items before it drafts, and when only proposed items exist the refusal says so and links to the document."""
+
+    def test_a_value_only_a_proposed_item_gives_is_a_default_and_the_item_is_not_rested_on(self):
+        self.begin({'R1.1': [R11_POSITIVE]}, items=False, records=False)
+        self.propose('R1.1')   # proposed, never confirmed
+        self.propose('R1.2')
+        self.confirm('R1.2')
+        body = self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': ['R1.1']}, headers=EN))
+        made, run = body['set'], body['run']
+        cell = by_purpose(made, R11_POSITIVE['purpose'])['expected'][0]
+        self.assertEqual((cell['label'], cell['by']), ('default', []))
+        self.assertEqual(made['defaults']['count'], 1)
+        self.assertNotIn('R1.1', [r['clause'] for v in run['verdicts'] for r in v['rests_on']])
+        self.assertEqual({lv for v in run['verdicts'] for lv in [v['level']]} - {'confirmed', 'none'}, set())
+
+    def test_the_clauses_asked_by_default_are_those_confirmed_items_cite(self):
+        model = self.begin({'R1.1': [R11_POSITIVE]}, items=False, records=False)
+        self.propose('R1.1')
+        self.propose('R1.2')
+        self.confirm('R1.2')
+        self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id']}, headers=EN))
+        self.assertEqual([c['id'] for c in model.requests[0]['clauses']], ['R1.2'])
+
+    def test_with_only_proposed_items_the_refusal_says_they_wait_and_links_to_the_document(self):
+        model = self.begin(items=False, records=False)
+        self.propose('R1.1')
+        said = self.ok(self.ann.post(DRAFT_URL, {'document': self.doc['id'], 'clauses': ['R1.1']}, headers=EN), 409)
+        self.assertIn('1 rule item waits for confirmation', said['error'])
+        self.assertEqual(said['next'], f'#/documents/{url_quote(self.doc["id"], safe="")}')
+        self.assertEqual(model.calls, 0)
 
 
 class RegisteredTests(unittest.TestCase):
