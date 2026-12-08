@@ -20,9 +20,10 @@ for, and nothing would say so. Working it out again goes through the code every 
 in the cache; the cost is re-running the stored queries (no model call) each time another person opens the turn. Rows of a list are never kept (as outside a
 thread); a list worked out again for another person is shown by its count.
 
-Continuing (earlier): the last FOLLOW_UP_TURNS turns go into the question writer's call under the continuer's access: their own turns (while their access is as
-it was) as C6 carries them, with counts; another person's turn only as its question and, when the continuer may see everything its plan read, its plan; never
-another person's counts or status.
+Continuing (earlier): the last FOLLOW_UP_TURNS turns go into the question writer's call under the continuer's access: their own turns as a follow-up carries
+them (ask_steps.carry: counts and the figures the answer showed, as numbers), or dropped with a reason when one read a type they may not see now or their row
+rules or hidden columns changed since; another person's turn only as its question and, when the continuer may see everything its plan read, its plan; never
+another person's counts, status or figures.
 
 Who reads which thread: every signed-in member reads every thread, except that a demo guest's threads are that guest's alone, and a token lists and reads only
 the threads it started (and continues only those). The asker who started a thread, or an admin, deletes it: its kept answers go, and the log keeps one line that it
@@ -35,7 +36,6 @@ import json
 from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import element_row, type_id, waiting_for_viewer
-from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.workspace_store import log_line
 from ontology_poc_generator import workspace_questions as wq
@@ -246,41 +246,32 @@ def _question_shown(conn, user: dict | None, user_id, record: dict, question: st
     return record.get('status') in TYPED and bool(record.get('types'))
 
 
-def _unchanged(conn, user: dict | None, record: dict) -> bool:
-    """Whether the asker's own row rules and hidden columns are as they were when the turn was worked out (what reopen checks before it shows a kept answer)."""
-    rules, hidden_then = record.get('rules', {}), record.get('hidden_columns', {})
-    for t in record.get('types', []):
-        if t['id'] in rules and wq._limit_list(restriction(conn, type_id(t['id']), user)) != rules[t['id']]:
-            return False
-        if not hidden_columns(conn, type_id(t['id']), user) <= set(hidden_then.get(t['id'], [])):
-            return False
-    return True
-
-
-def earlier(conn, user: dict | None, thread: int) -> list[dict]:
-    """The thread's last FOLLOW_UP_TURNS turns, oldest first, as the continuer may carry them into the call: their own turn (their access as it was then) with its
-    status and each step's count, as a C6 follow-up carries it; another person's turn as its question, with its plan only when the continuer may see all the
-    plan reads. Never a row, never another person's count or status, never a number an answer showed."""
-    from ontology_poc_generator.ask_steps import FOLLOW_UP_TURNS   # it reads this module
+def earlier(conn, user: dict | None, thread: int) -> tuple[list[dict], list[dict]]:
+    """(the turns carried, the turns dropped): the thread's last FOLLOW_UP_TURNS turns, oldest first, as the continuer may carry them into the call. Their own
+    turn as a C6 follow-up carries it (ask_steps.carry: status, each step's count, the figures as numbers), or dropped with why when it read a type they may not
+    see now or their row rules or hidden columns changed since; another person's turn as its question, with its plan only when the continuer may see all the
+    plan reads. Never a row, never another person's count, status or figure, never a label of a group."""
+    from ontology_poc_generator.ask_steps import FOLLOW_UP_TURNS, carry   # it reads this module
     if not _made(conn):
-        return []
-    rows = conn.execute(f'SELECT q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? '
+        return [], []
+    rows = conn.execute(f'SELECT q.id, q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? '
                         f'ORDER BY t.n DESC LIMIT {FOLLOW_UP_TURNS}', (thread,)).fetchall()
-    out, memo = [], {}
-    for user_id, question, kept_json in reversed(rows):
+    out, dropped, memo = [], [], {}
+    for question_id, user_id, question, kept_json in reversed(rows):
         record = json.loads(kept_json)
         if not _question_shown(conn, user, user_id, record, question, memo):   # not carried at all: the follow-up has no earlier turn for it
             continue
+        if _own(user, user_id):
+            line, why = carry(conn, user, record)
+            if why is not None:
+                dropped.append({'question_id': question_id, **why})
+            else:
+                out.append({'asked': question, **line})
+            continue
         trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
-        line = {'asked': question}
         plan = [{'step': s['step'], 'query': s.get('written')} for s in trace]
-        if _own(user, user_id) and _unchanged(conn, user, record):
-            line = {**line, 'status': record.get('status'), 'plan': plan,
-                    'results': [{'step': s['step'], 'status': s.get('status'), **({'count': s['count']} if isinstance(s.get('count'), int) else {})} for s in trace]}
-        elif plan:
-            line['plan'] = plan
-        out.append(line)
-    return out
+        out.append({'asked': question, **({'plan': plan} if plan else {})})
+    return out, dropped
 
 
 HIDDEN = lambda: tr('你看不到这一轮的回答：它用到了你不能看的内容。', 'Not visible to you: this answer reads something you may not see.')

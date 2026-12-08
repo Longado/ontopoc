@@ -226,7 +226,7 @@ def _edge(r: _Reader) -> dict:
     return {'relation': name, 'dir': 'any', 'at': at}
 
 
-MAX_STEPS = 3   # queries one plan may hold (workspace ask in steps): a 4th is refused
+MAX_STEPS = 5   # queries one plan may hold (workspace ask in steps): a 6th is refused
 
 
 def _step_condition(r: _Reader) -> dict | None:

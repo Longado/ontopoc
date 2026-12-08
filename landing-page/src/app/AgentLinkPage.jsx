@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { freshConversation } from "./assistantModel.js";
 import { askQuestion, getProfileLinks } from "./api.js";
 import { useT } from "./i18n/index.js";
 import { expiryText, linkAskPayload, sharedEntry, stateText } from "./linkModel.js";
@@ -19,6 +20,7 @@ export function AgentLinkPage({ token }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [records, setRecords] = useState([]);
+  const conversation = useMemo(freshConversation, [token]);   // W5: a follow-up in the link chat is read against its last questions
   const ask = async (e) => {
     e.preventDefault();
     const q = question.trim();
@@ -26,7 +28,7 @@ export function AgentLinkPage({ token }) {
     setBusy(true);
     setError("");
     try {
-      const record = await askQuestion(q, linkAskPayload(q, token));
+      const record = await askQuestion(q, linkAskPayload(q, token, conversation));
       setRecords((rs) => [...rs, { q, record }]);
       setQuestion("");
     } catch (err) {
