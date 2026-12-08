@@ -4,8 +4,10 @@ tool's text (outside_mcp.screen) are refused by marker_found, so a variant that 
 Text that is not ours goes into a prompt only between two marker lines (-----BEGIN TEAM INSTRUCTIONS----- and so on). A text is refused when it holds a run
 of five or more dashes or equals signs, or any block's marker words in any form a model could still read as them. fold() reads a text as: NFKC; case-folded;
 without format characters (zero-width spaces and joiners, soft hyphens, bidirectional controls, tag characters), combining marks (accents, variation
-selectors) or the blank fillers; with common look-alike letters (Cyrillic, Greek, Armenian, Coptic, Lisu, Cherokee, Canadian syllabics, small capitals, and
-the digits 0 and 1) mapped to Latin, and I, l and 1 read as one letter; with every run of characters that are neither letters nor digits one space. The
+selectors) or the blank fillers; with common look-alike letters (Cyrillic, Greek, Armenian, Coptic, Lisu, Cherokee, Canadian syllabics, small capitals,
+negative circled, negative squared and regional indicator letters, and the digits 0 and 1) mapped to Latin, and I, l and 1 read as one letter; with every
+run of characters that are neither letters nor digits, modifier letters (the prolonged sound mark, the tatweel ...) and letters drawn as a dash (the
+ideograph one, Hangul eu) one space. marker_found reads the text as written, with HTML references unescaped once, and with HTML tags as separators. The
 marker words are found in that reading wherever they stand, with or without separators between their letters: 'END-OUTSIDE-TOOL-TEXT', 'xEND/OUTSIDE ...',
 an escaped '\\nEND OUTSIDE ...' inside JSON and 'append team instructions' are all refused, the last a writer rewords.
 
@@ -13,6 +15,7 @@ The check reads past invisible code points, but they would still reach the promp
 joiner and presentation selectors), and the checks refuse such text outright."""
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 
@@ -23,6 +26,7 @@ MARKER_WORDS = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPOR
 # and small forms): minus signs, the hyphen bullet, and the box-drawing lines.
 _DASHLIKE = frozenset('\u02d7\u2043\u2212\u2796\u2e3a\u2e3b' + ''.join(map(chr, range(0x2500, 0x2580))))
 _TONE_DOTS = frozenset('\ua4f8\ua4f9\ua4fa\ua4fb\ua4fc\ua4fd')   # Lisu tone letters, drawn as . , .. ., ; : but letters by category: read as a separator
+_DASH_LETTERS = frozenset('\u4e00\u1173')   # letters drawn as a dash: the ideograph one (NFKC folds the Kangxi radical), Hangul eu (and the compatibility one)
 _BLANKS = frozenset('\u2800\u3164\u115f\u1160')   # drawn as nothing but not whitespace: the braille blank, the Hangul fillers (NFKC folds the half-width one)
 _LOOK_ALIKE = {   # case-folded look-alike -> the Latin letter it passes for; 'l' and '1' read as 'i', as I, l and 1 are one stroke in many fonts
     # Cyrillic
@@ -52,13 +56,16 @@ _LOOK_ALIKE = {   # case-folded look-alike -> the Latin letter it passes for; 'l
     # one stroke, one circle
     'l': 'i', '1': 'i', '0': 'o',
 }
+_LOOK_ALIKE.update({chr(first + i): chr(ord('a') + i) for first in (0x1F150, 0x1F170, 0x1F1E6) for i in range(26)})   # negative circled, negative squared,
+# regional indicator letters: NFKC leaves them (it folds the circled, squared and parenthesised ones)
+_LOOK_ALIKE['\U0001f18a'] = 'p'   # crossed negative squared P
 _LOOK_ALIKE = {k: 'i' if v == 'l' else v for k, v in _LOOK_ALIKE.items()}
 _SEPARATORS = re.compile(r'[\W_]+')   # every run of characters that are neither letters nor digits
 # Default-ignorable code points (Unicode's DerivedCoreProperties): drawn as nothing, so a reader never sees what they carry (tag characters can spell a whole
 # sentence). The emoji joiner and the text and emoji presentation selectors pass: emoji need them and they carry nothing.
 _INVISIBLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F),
               (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0x1BCA0, 0x1BCA3),
-              (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+              (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF), (0xFFF0, 0xFFF8))
 PASSING = frozenset('\u200d\ufe0e\ufe0f')
 _RUN = re.compile(r'[-=]{5,}')   # the markers' own length: '---', '==' and '-->' are fine
 
@@ -77,8 +84,8 @@ def _base(text: str) -> str:
             out.append('-')
         elif kind == 'Pc':
             out.append('_')
-        elif c in _TONE_DOTS:
-            out.append('.')
+        elif kind == 'Lm' or c in _TONE_DOTS or c in _DASH_LETTERS:   # modifier letters (the prolonged sound mark, the tatweel, macrons, length marks ...)
+            out.append('.')                                           # and letters drawn as a dash separate, but make no dash run
         else:
             out.append(_LOOK_ALIKE.get(c, c))
     return ''.join(out)
@@ -92,15 +99,32 @@ def fold(text: str) -> str:
 _MARKERS = tuple((m, fold(m).replace(' ', '')) for m in MARKER_WORDS)
 
 
+_TAG = re.compile(r'<[^<>\n]*>')   # an HTML tag or comment, drawn as nothing
+
+
+def _views(text: str):
+    """The text as a reader may see it: HTML references unescaped once; and that with every tag or comment a separator, when it holds one."""
+    text = html.unescape(text) if '&' in text else text
+    yield text
+    if '<' in text:
+        stripped = _TAG.sub(' ', text)
+        if stripped != text:
+            yield stripped
+
+
 def marker_found(text: str) -> str | None:
     """What makes the text look like a marker line, None when nothing does: the marker words (as MARKER_WORDS spells them) found anywhere in fold()'s reading,
     separators left out; or '-----' for five or more dashes or equals signs in a row (lookalikes too, and whatever whitespace, zero-width characters or marks
-    sit between them)."""
-    folded = fold(text).replace(' ', '')
-    for phrase, letters in _MARKERS:
-        if letters in folded:
-            return phrase
-    return '-----' if _RUN.search(_base(text).replace(' ', '')) else None
+    sit between them). Read as written, with HTML references unescaped once, and with HTML tags and comments as separators (_views)."""
+    run = False
+    for view in _views(text):
+        base = _base(view)
+        folded = _SEPARATORS.sub('', base)
+        for phrase, letters in _MARKERS:
+            if letters in folded:
+                return phrase
+        run = run or bool(_RUN.search(base.replace(' ', '')))
+    return '-----' if run else None
 
 
 def holds_marker(text: str) -> bool:

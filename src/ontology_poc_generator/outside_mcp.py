@@ -976,7 +976,7 @@ def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], unm
             try:
                 client = Client(_config(tool['row']), _unsealed(conn, tool['row']))
                 text = client.call(tool['name'], arguments)
-                code = screen(text) or ('too_long' if len(text) > MAX_TEXT else None)
+                code = 'too_long' if len(text) > MAX_TEXT else screen(text)   # the length first: the screen never reads more than MAX_TEXT
                 if code:
                     text = None
             except McpError as exc:
