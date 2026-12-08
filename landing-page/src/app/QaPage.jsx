@@ -6,12 +6,12 @@ import { DemoAskNote } from "./DemoAskNote.jsx";
 import { QUICK_START_URL, askOff, holdAsk } from "./demoModel.js";
 import { useDemoAsk } from "./useDemoAsk.js";
 import { canBuild, isAdmin } from "./authModel.js";
-import { allowedMode, askPayload, commandChoices, conversationId, datasetSpec, defaultSelected, isNoModel, loadThread, meaningsPayloads, modesFor, newConversation, nextVersion, numberSource, parseCommand, privacyKey, proposePayload, saveThread, scopeKind, stashDraft, textOptional, traceView } from "./assistantModel.js";
+import { STEPS_BY_DEFAULT, allowedMode, askPayload, commandChoices, conversationId, datasetSpec, defaultSelected, isNoModel, groupSource, loadThread, meaningsPayloads, modesFor, newConversation, nextVersion, numberSource, parseCommand, privacyKey, proposePayload, saveThread, scopeKind, stashDraft, textOptional, traceView } from "./assistantModel.js";
 import { MeaningsCard, NoModel, PlanCard, ProposalCard } from "./AssistantCards.jsx";
 import { filterByMode, filterModes, pastTurn, railItems, scopeOf } from "./assistantHistoryModel.js";
 import { PastTurn, modeLabel } from "./PastTurn.jsx";
 import { timeText } from "./format.js";
-import { answerView, basisConfirmedText, besideView, criteriaLine, dataAsOf, definitionHref, historyView, namedLines, isAnswer, isThenAnswer, objectsView, paramsIn, queryExample, queryParams, queryRecord, rangeNotes, readText, reasonSource, refusalBranch, staleHeading, staleLines, standingText, stepSource, timeWarning, todayNote } from "./qaModel.js";
+import { answerView, basisConfirmedText, besideView, carriedNote, criteriaLine, dataAsOf, definitionHref, historyView, namedLines, isAnswer, isThenAnswer, objectsView, paramsIn, queryExample, queryParams, queryRecord, rangeNotes, readText, reasonSource, refusalBranch, staleHeading, staleLines, standingText, stepSource, timeWarning, todayNote } from "./qaModel.js";
 import { groupByDay, isThinking, newTurn, savedTurn, sendsOn, settle, suggestions, threadTitle } from "./chatModel.js";
 import { ObjectGraph } from "./ObjectGraph.jsx";
 import { RunAction } from "./TypeActions.jsx";
@@ -100,6 +100,18 @@ function Refusal({ record, mayBuild }) {
   );
 }
 
+/** The id of a step of an answer in steps, in its trace: a grouped value opens it. */
+const stepAnchor = (record, step) => `answer-${record?.id ?? "new"}-step-${step}`;
+
+/** Opens the step a value came from: every fold around it, then it, in view and focused. */
+function openStep(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  for (let up = el.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
+  el.scrollIntoView({ block: "center" });
+  el.focus({ preventScroll: true });
+}
+
 export function Answer({ record }) {
   const t = useT();
   const view = answerView(record);
@@ -112,6 +124,7 @@ export function Answer({ record }) {
       <div className="big">{then && <span className="small muted">{t("ask.answer.then")} </span>}{view.big}</div>
       {numberSource(record, record.answer?.total ?? record.answer?.measure?.value) && <p className="muted small step-source">{t("ask.steps.from", { step: numberSource(record, record.answer?.total ?? record.answer?.measure?.value).step })}</p>}
       {view.note && <p className="muted">{view.note}</p>}
+      {carriedNote(record) && <p className="muted small">{carriedNote(record)}</p>}
       {view.note && reasonSource(record, "above") && <p className="muted small">{reasonSource(record, "above")}</p>}
       {beside && (
         <div className="beside">
@@ -132,7 +145,9 @@ export function Answer({ record }) {
         <div className="table-wrap">
           <table>
             <thead><tr>{view.table.head.map((h, i) => <th key={h} className={i ? "num" : ""}>{h}</th>)}</tr></thead>
-            <tbody>{view.table.rows.map((row, i) => <tr key={i}>{row.map((v, j) => <td key={j} className={j ? "num" : ""}>{v}</td>)}</tr>)}</tbody>
+            <tbody>{view.table.rows.map((row, i) => <tr key={i}>{row.map((v, j) => <td key={j} className={j ? "num" : ""}>{j === 1 && groupSource(record, i) != null
+              ? <button type="button" className="link" title={t("ask.steps.groupFrom", { step: groupSource(record, i) })} aria-label={`${v} · ${t("ask.steps.groupFrom", { step: groupSource(record, i) })}`} onClick={() => openStep(stepAnchor(record, groupSource(record, i)))}>{v}</button>
+              : v}</td>)}</tr>)}</tbody>
           </table>
           {view.table.total > view.table.rows.length && <p className="muted small table-note">{t("ask.answer.shown", { shown: view.table.rows.length, total: view.table.total })}</p>}
         </div>
@@ -301,7 +316,7 @@ function StepTrace({ record }) {
       <summary>{t("ask.steps.title", { n: steps.length })}</summary>
       <ol>
         {steps.map((s) => (
-          <li key={s.step} className={[s.failed ? "warn" : "", s.source ? "source" : ""].filter(Boolean).join(" ")} aria-current={s.source ? "step" : undefined}>
+          <li key={s.step} id={stepAnchor(record, s.step)} tabIndex={-1} className={[s.failed ? "warn" : "", s.source ? "source" : ""].filter(Boolean).join(" ")} aria-current={s.source ? "step" : undefined}>
             <strong>{t("ask.steps.step", { step: s.step })}</strong>{s.purpose && <span className="muted"> {s.purpose}</span>}
             {s.source && <span className="small"> {t("ask.steps.source")}</span>}
             {s.query && <pre className="query-text">{s.query}</pre>}
@@ -817,9 +832,9 @@ export function QaPage({ route }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState("ask");
   const [query, setQuery] = useState("");
-  const [inSteps, setInSteps] = useState(false);
+  const [inSteps, setInSteps] = useState(STEPS_BY_DEFAULT);   // W5: on with the box untouched, so a follow-up is read against this conversation
   const [profile, setProfile] = useState(null);   // Ask: a confirmed agent to ask through (agent_profiles.py), or none
-  const [profiles] = useLoad(() => getProfiles().then(pickable, () => []), []);   // Ask: the model may plan up to 3 queries, and a follow-up is read against this thread's last turns
+  const [profiles] = useLoad(() => getProfiles().then(pickable, () => []), []);   // Ask: the model may plan up to 5 queries, and a follow-up is read against this thread's last turns
   const [turns, setTurns] = useState(() => { const kept = loadThread(window.sessionStorage, who); return route.id == null || kept.some((x) => x.record?.id === route.id) ? kept : []; });
   const [rail, setRail] = useState(false);
   const [team, setTeam] = useState(false);   // the next question starts a team thread (asked in steps)
