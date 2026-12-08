@@ -95,12 +95,12 @@ class CommandTests(unittest.TestCase):
     def test_ontopoc_mcp_answers_initialize_and_tools_list_over_stdio(self):
         done = self.smoke('mcp')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('7 tools', done.stdout)   # no token and no ONTOPOC_TOOLSET: the seven read tools
+        self.assertIn('9 tools', done.stdout)   # no token and no ONTOPOC_TOOLSET: the nine read tools
 
     def test_ontopoc_with_no_arguments_is_the_mcp_server_too(self):
         done = self.smoke()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('7 tools', done.stdout)
+        self.assertIn('9 tools', done.stdout)
 
 
 class ServerJsonTests(unittest.TestCase):

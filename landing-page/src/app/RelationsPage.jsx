@@ -274,6 +274,7 @@ export function RelationPage({ route }) {
             <p className="facts">
               <span>{CARDINALITY_LABEL[r.cardinality]}</span>
               <span><code>{keyPairText(r)}</code></span>
+              {r.reverse_name && <span>{t("relations.detail.reverseName", { name: r.reverse_name })}</span>}
               {r.description && <span>{r.description}</span>}
             </p>
             <Health r={{ ...r, numbers: r.check.numbers }} samples={r.check.samples ?? []} />

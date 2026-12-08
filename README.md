@@ -123,13 +123,15 @@ An agent connects as a named person, with a personal token an admin makes on the
 claude mcp add ontopoc -- env ONTOPOC_TOKEN=<your token> ONTOPOC_TOOLSET=read PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server
 ```
 
-With `ONTOPOC_TOOLSET=read` the agent gets seven read-only tools, limited to what that person may see:
+With `ONTOPOC_TOOLSET=read` the agent gets nine read-only tools, limited to what that person may see:
 
 | Tool | What it does |
 |---|---|
 | `describe_definitions` | Lists the confirmed definitions |
 | `ontopoc_query` | Computes a number from an [OntoPoc Query](docs/QUERY.md), with no model |
-| `ask` | Asks a question in one sentence |
+| `ask` | Asks a question in one sentence; `thread` starts or continues a team thread |
+| `list_threads` | Lists the team threads this token started |
+| `read_thread` | Reads one of them, each answer as the person may see it now |
 | `list_unconfirmed` | Lists what cannot be used yet, and why |
 | `read_derived_property` | Reads a confirmed derived property |
 | `definition_standing` | Shows whether each definition is confirmed now, by whom, on which data version |

@@ -471,8 +471,7 @@ VALUES = 'compares the values of a property (a condition, a filter, a choice), n
 RESOLVER_SITES: dict[str, str] = {
     'agent_access.read_derived': 'surface: agent derived read',
     'explorer._matches': 'surface: explorer = filter',
-    'explorer._pivot': 'surface: explorer related objects',
-    'explorer._reach': 'NOT COVERED: a chart grouped through a relation walks it as _pivot does; the table asks the walk through the table view only',
+    'explorer._key': 'surface: explorer related objects',   # a row's key on a relation's columns, every pair: _pivot reads it (and _reach, a chart grouped through a relation, which the table asks only through the pivot)
     'object_actions._find': 'surface: action submit',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store._key_of': 'surface: update-by-key upload, action submit',
@@ -506,7 +505,7 @@ RESOLVER_SITES: dict[str, str] = {
     'object_types._action_line_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its log line',
     'notices._still_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its notice',
     'notices.deliver': 'NOT COVERED: walks a relation from the changed object to the people to notify; needs written records',
-    'notices.aggregate_of': 'NOT COVERED: finds the changed object again in its current data to read its aggregate for a notice condition; needs written records',
+    'notices._aggregate': 'NOT COVERED: finds the changed object again in its current data to read its aggregate for a notice condition; needs written records',
     'notices._matching': 'matches a person attribute to a value, not an object key',
     'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
     'object_actions._moved': VALUES,

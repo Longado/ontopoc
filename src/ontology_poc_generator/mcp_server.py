@@ -548,9 +548,11 @@ def ask(s, a):
     sent = {'question': _text(a.get('question'), 'question')}
     if a.get('profile') is not None:   # through a confirmed agent profile; its outside tools' text comes back labelled (outside, outside_text, confirmed)
         sent['profile'] = _text(a.get('profile'), 'profile')
+    if a.get('thread') is not None:   # a team thread (ask_threads): "new" to start one, or the id of one this token started
+        sent['thread'] = a['thread']
     body = s.request('/api/workspace/ask', sent)
     out = _lean(body, ('id', 'question', 'status', 'answer', 'beside', 'path', 'reason', 'reason_from_model', 'quotes_model', 'refusal', 'query_text', 'definitions', 'datasets', 'limited_by_rule', 'today', 'documents', 'draft',
-                       'profile', 'confirmed', 'outside_text', 'outside'),
+                       'profile', 'confirmed', 'outside_text', 'outside', 'thread'),
                 '把 query_text 加上 ORDER BY 那个数 DESC LIMIT n 或 WHERE，用 ontopoc_query 再跑（不调用模型）')
     if body.get('status') in ('answered', 'no_data') and re.search(r'\bWHERE\b', str(body.get('query_text') or ''), re.I):   # the number is the model's reading, not a confirmed view: say so, not "valid orders"
         where = re.split(r'\bWHERE\b', str(body['query_text']), maxsplit=1, flags=re.I)[1]
@@ -558,6 +560,23 @@ def ask(s, a):
         out['filter_note'] = (f'query_text 里 WHERE 的筛选是模型{"按已确认的代码含义" if coded else ""}写的，不是已确认的视图；只有 definitions 里 kind 为 view 的才是已确认的视图。'
                               '转述这个数时请说明它按的是这个筛选。')
     return out
+
+
+THREAD_TURN = ('n', 'question', 'asked_by', 'asked_at', 'profile', 'shown', 'kept_for', 'hidden', 'waiting', 'status', 'answer', 'reason', 'reason_from_model', 'quotes_model', 'refusal',
+               'query_text', 'definitions', 'datasets', 'limited_by_rule', 'today', 'rows_not_kept', 'stale', 'changed')
+
+
+def list_threads(s, a):
+    return s.request('/api/workspace/ask/threads')
+
+
+def read_thread(s, a):
+    given = a.get('id')
+    if isinstance(given, bool) or not isinstance(given, int) or given < 1:
+        raise ToolError('缺少参数 id：对话的编号，来自 list_threads')
+    body = s.request(f'/api/workspace/ask/threads/{given}')
+    return {**{k: body[k] for k in ('id', 'question', 'started_by', 'started_at', 'last_at') if k in body},
+            'turns': [_lean(t, THREAD_TURN) for t in body.get('turns', [])]}
 
 
 def ontopoc_query(s, a):
@@ -761,7 +780,8 @@ TOOLS = [
           'status 是 from_documents 时回答是已确认文档里的原话，不是数据：documents.quotes 每句带文档名 document、位置 where 和原文 quote（代码核对过逐字在原文里）；没有模型自己写的话。转述时照原话说并说明出处，不要改写成别的意思，也不要说成数据算出的数。'
           '会调用模型，慢且花钱；每问一次都记进问答历史、算一次提问，不要为了重试再问。',
           {'question': {'type': 'string', 'maxLength': 300, 'description': '要问的业务问题'},
-           'profile': {'type': 'string', 'description': '可选：通过哪个已确认的团队智能体问（英文名）；不写就直接问'}}, ('question',)),
+           'profile': {'type': 'string', 'description': '可选：通过哪个已确认的团队智能体问（英文名）；不写就直接问'},
+           'thread': {'description': '可选：在团队对话里问，按步骤回答。写 "new" 开一个新对话，或写这个令牌开过的对话的编号（list_threads）接着问；接着问时前几轮按令牌主人能看的带上'}}, ('question',)),
     _tool(ontopoc_query, '用本体查询（OntoPoc Query，像 SQL）直接算一个数：代码按令牌主人能看的行和已确认的定义算，不调用模型，快，结果和 ask 一样带 definitions 和 limited_by_rule；没有条件时还带 beside（这个类型上每个已确认视图各自的数）。'
           '写法：SELECT 分组列, 一个数 FROM 路径 [WHERE 条件 AND …] [GROUP BY 分组列] [ORDER BY 那个数 DESC|ASC] [LIMIT n]。'
           '路径沿已确认的关系走，不写 JOIN：(o:订单)-[:订单买的产品]->(p:产品)，几条路径用逗号隔开，(o) 再次出现是同一个对象。'
@@ -793,6 +813,11 @@ TOOLS = [
           '有一条退回“需再看”、在等确认，或者按另一个版本、在另一个数据版本上重新确认了：拒绝，错误里写明哪条怎么变了、谁能确认；令牌的主人看不到的只给条数。被拒绝就不要回答，也不要凭记得的内容回答。'
           '只是读，可以重试。',
           {'pins': {'type': 'object', 'description': '实时技能包里 pins.json 的全部内容：{"definitions": [{"id", "version", "data_versions"}, …]}'}}, ('pins',)),
+    _tool(list_threads, '这个令牌自己开过的团队对话，新的在前：第一个问题、谁开的、什么时候、几轮。看不到别人的对话。只是读，可以重试。'),
+    _tool(read_thread, '一个团队对话的每一轮：问题、谁问的、什么时候，和按令牌主人能看的范围给出的回答。shown 是 kept（令牌主人自己问的，当时保存的回答，按现在能看的核对过）、'
+          'again（别人问的，按那一轮的计划在令牌主人能看的行和列上重新算了一遍，没有调用模型）或 hidden（用到了令牌主人不能看的东西，不给回答）。'
+          'changed 列出回答依据的定义后来变了的（状态、原因），stale 列出数据有新版本的。只看得到这个令牌开过的对话。只是读，可以重试。',
+          {'id': {'type': 'integer', 'minimum': 1, 'description': '对话的编号，来自 list_threads'}}, ('id',)),
     _tool(request_action, '把一次行为请求交进团队的待批准队列：用已确认的行为（action，来自行为的页面）改一个对象，key 是主键列 → 取值，params 是行为要写的每个属性 → 新值，reason 写为什么。'
           '它只是请求，什么都不改：人在页面上批准之后才写进数据、才触发写回；令牌本身和令牌的主人都不能批准。检查和人在页面上提交一样（行为已确认、对象看得到、值合规、条件满足、有要改的）。'
           '给 profile 就经这个智能体配置请求：行为的对象类型要在它的范围里。不能写你看不到的列。同一个令牌同时等批准的请求有上限。'
@@ -805,7 +830,7 @@ TOOLS = [
           '只看得到自己令牌的请求；你看不到的行和列，值不给。只是读，可以重试。',
           {'id': {'type': 'integer', 'minimum': 1, 'description': '请求的编号，来自 request_action；不写就是全部'}}),
 ]
-READ_TOOLS = ('describe_definitions', 'ask', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill')   # what an outside agent is given (a token and no ONTOPOC_TOOLSET, or ONTOPOC_TOOLSET=read): no uploading, no confirming, no writing
+READ_TOOLS = ('describe_definitions', 'ask', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill', 'list_threads', 'read_thread')   # what an outside agent is given (a token and no ONTOPOC_TOOLSET, or ONTOPOC_TOOLSET=read): no uploading, no confirming, no writing
 # where each tool works, first in its description, so look-alike tools are told apart (Glama, 2026-11-17): the team's confirmed definitions, one build run (saved_as), or the service
 SCOPE_TEAM, SCOPE_RUN, SCOPE_SERVICE = '【团队已确认的定义】', '【一次建模运行 saved_as】', '【本机服务】'
 AGENT_ACTION_TOOLS = ('request_action', 'action_request_status')   # an agent's action requests on the team workspace (agent_requests), on its confirmed actions: a token of scope all only
@@ -852,6 +877,7 @@ ANNOTATIONS = {
     'describe_definitions': ("The team's confirmed definitions", _READS), 'ask': ('Ask from confirmed definitions', _ADDS), 'ontopoc_query': ('Run an OntoPoc Query', _READS),
     'list_unconfirmed': ('Definitions not confirmed now', _READS), 'definition_standing': ("A definition's standing", _READS),
     'read_derived_property': ('Read a confirmed derived property', _READS), 'use_live_skill': ("Check a live skill's definitions", _READS),
+    'list_threads': ("This token's team threads", _READS), 'read_thread': ('A team thread, as the token may see it', _READS),
     'request_action': ('Request an action for a person to approve', _ADDS), 'action_request_status': ('Your action requests and their state', _READS),
 }
 MODEL_TOOLS = ('ask', 'build_ontology', 'ask_question', 'draft_form', 'find_name_variants')   # a call sends data to the service's model

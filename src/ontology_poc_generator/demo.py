@@ -147,6 +147,9 @@ def cleanup(conn, now: datetime | float | None = None) -> int:
             keys = [f'user:{uid}'] + [f'token:{t}' for t in tokens]
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ask_budget'").fetchone():
                 conn.executemany('DELETE FROM ask_budget WHERE who = ?', [(k,) for k in keys])
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'qa_thread'").fetchone():   # a guest's shared threads are theirs alone (ask_threads)
+                conn.execute('DELETE FROM qa_thread_turn WHERE user_id = ? OR thread_id IN (SELECT id FROM qa_thread WHERE user_id = ?)', (uid, uid))
+                conn.execute('DELETE FROM qa_thread WHERE user_id = ?', (uid,))
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dashboard_last'").fetchone():
                 conn.execute('DELETE FROM dashboard_last WHERE reader = ?', (uid,))   # a later account can be given this id: it must not find this guest's board results
             conn.execute('DELETE FROM log WHERE user_id = ? OR element_id = ?', (uid, f'user:{uid}'))
