@@ -17,6 +17,7 @@ from tests.test_agent_profiles import RELATIONS_ALL, TWO_STEPS, ProfileCase
 from tests.test_ask_in_steps import CHAIN, QUESTION, PlanModel, TICKETS_SQL, planted_sql
 
 LINKS = '/api/workspace/profile-links'
+CUSTOMERS = {'reasoning': '数客户', 'steps': [{'purpose': '客户', 'query': 'SELECT count(c) FROM (c:客户)'}]}   # one step over what Vera may read
 FULL_SCOPE = {'types': ['order', 'customer', 'product', 'ticket'], 'relations': RELATIONS_ALL, 'views': [], 'measures': []}
 
 
@@ -177,7 +178,7 @@ class RefusalTests(LinkCase):
             status, body = self.ask_link(team['vera'], link['token'])
             self.assertEqual(status, 410, body)
             self.assertEqual(len(model.requests), 1)
-            self.assertEqual(team['vera'].get('/api/workspace/ask')[1], [])
+            self.assertEqual(team['vera'].get('/api/workspace/ask')[1]['history'], [])
             self.assertEqual(self.uses(out), [])
 
     def test_a_reader_not_named_is_told_what_they_would_be_told_of_a_link_that_is_not_there(self):
@@ -230,7 +231,7 @@ class NeverWiderTests(LinkCase):
     def test_the_link_sends_the_model_exactly_what_the_readers_own_ask_through_the_profile_sends(self):
         """Vera may not see 产品 (a type list) nor 金额 (a column for Bob only). Through the link, the model is sent byte for byte what her own ask through the
         profile sends, the prompt too, and neither of them is in it."""
-        model = PlanModel(TWO_STEPS, TWO_STEPS)
+        model = PlanModel(CUSTOMERS)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin = team['admin']
@@ -241,12 +242,13 @@ class NeverWiderTests(LinkCase):
             link = self.published(team, made, 'vera')
             direct = self.ask_through(team['vera'], made['id'])
             through = self.ask_link(team['vera'], link['token'])
-            self.assertEqual((direct[0], through[0]), (200, 200), (direct, through))
+            self.assertEqual((direct[0], through[0], direct[1]['status']), (200, 200, 'answered'), (direct, through))
+            self.assertEqual(len(model.requests), 2)
             self.assertEqual(model.requests[0], model.requests[1])
             self.assertEqual(model.prompts[0], model.prompts[1])
             sent = json.dumps(model.requests[1], ensure_ascii=False)
             self.assertNotIn('金额', sent)
-            self.assertNotIn('产品', sent)
+            self.assertEqual(sorted(t['key'] for t in model.requests[1]['ontology']['object_types']), ['customer', 'order'])   # no 产品
             self.assertEqual((through[1]['status'], through[1]['answer'], through[1]['profile']), (direct[1]['status'], direct[1]['answer'], direct[1]['profile']))
 
     def test_only_a_confirmed_profile_is_published_and_a_link_is_never_a_test_chat(self):
