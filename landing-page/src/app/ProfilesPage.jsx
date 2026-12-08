@@ -1,7 +1,8 @@
 import React, { useState } from "react";
-import { askQuestion, confirmProfile, getProfiles, proposeProfile, updateProfile } from "./api.js";
+import { askQuestion, confirmProfile, getProfileLinks, getProfiles, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
 import { byLine, charsLeft, editPayload, emptyForm, formOf, offered, profilePayload, pruned, SCOPE_KEYS, skillText, stateText, testPayload, toggled } from "./profileModel.js";
+import { expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
 import { AnswerCard } from "./QaPage.jsx";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
@@ -102,7 +103,109 @@ function ProfileDetail({ profile, onEdit, onChange }) {
         {waiting && profile.may_confirm && <button type="button" className="primary" onClick={confirm} disabled={busy}>{busy ? t("profiles.detail.confirming") : t("profiles.detail.confirm")}</button>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      <ShareSection profile={profile} />
       {waiting && <TestChat profile={profile} />}
+    </section>
+  );
+}
+
+/** Publishing this agent to named people until a day, and its links, extended or revoked. The service decides who may do each (a builder publishes a
+ * confirmed agent and revokes any link; its publisher or an admin extends one) and checks every field. A new link's address is shown once: only its hash is kept. */
+function ShareSection({ profile }) {
+  const t = useT();
+  const [state, reload] = useLoad(getProfileLinks, []);
+  const [readers, setReaders] = useState([]);
+  const [days, setDays] = useState(14);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [made, setMade] = useState(null);   // the address of the link just published, shown this once
+  const [copied, setCopied] = useState(false);
+  const listing = state.data;
+  const limits = listing?.limits ?? { days: 90, readers: 50 };
+  const links = linksOf(listing, profile.id);
+  const act = async (fn) => {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      reload();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const publish = (e) => {
+    e.preventDefault();
+    act(async () => {
+      const body = await publishProfileLink(publishPayload(profile, readers, days));
+      setMade(linkUrl(body.token));
+      setCopied(false);
+      setReaders([]);
+    });
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(made);
+      setCopied(true);
+    } catch {
+      setCopied(false);   // the field stays selectable to copy by hand
+    }
+  };
+  return (
+    <section className="ap-share" aria-labelledby="ap-share-title">
+      <h2 id="ap-share-title">{t("profiles.share.title")}</h2>
+      <p className="muted small">{t("profiles.share.sub")}</p>
+      {state.status === "error" && <p className="error" role="alert">{state.error}</p>}
+      {profile.state !== "confirmed" ? <p className="muted small">{t("profiles.share.waiting")}</p> : listing && (
+        <form className="ap-share-form" onSubmit={publish}>
+          <fieldset>
+            <legend>{t("profiles.share.people")}</legend>
+            {(listing.people ?? []).map((p) => (
+              <label key={p.id} className="ap-check"><input type="checkbox" checked={readers.includes(p.id)} onChange={() => setReaders(toggled(readers, p.id))} /> {p.name}</label>
+            ))}
+          </fieldset>
+          <div className="ap-actions">
+            <label className="field ap-days">
+              <span className="caption">{t("profiles.share.days")}</span>
+              <input type="number" min={1} max={limits.days} value={days} onChange={(e) => setDays(e.target.value)} />
+            </label>
+            <button className="primary" type="submit" disabled={busy || !readers.length || readers.length > limits.readers}>{busy ? t("profiles.share.publishing") : t("profiles.share.publish")}</button>
+          </div>
+        </form>
+      )}
+      {made && (
+        <div className="ap-made">
+          <p className="small">{t("profiles.share.copyOnce")}</p>
+          <div className="ap-actions">
+            <input type="text" readOnly value={made} onFocus={(e) => e.target.select()} aria-label={t("profiles.share.copy")} />
+            <button type="button" className="secondary" onClick={copy}>{copied ? t("profiles.share.copied") : t("profiles.share.copy")}</button>
+          </div>
+        </div>
+      )}
+      <h3 className="caption">{t("profiles.share.links")}</h3>
+      {listing && links.length === 0 && <p className="muted small">{t("profiles.share.none")}</p>}
+      {links.length > 0 && (
+        <ul className="ap-links">
+          {links.map((l) => (
+            <li key={l.id}>
+              <div className="ap-actions">
+                <strong>#{l.id}</strong>
+                <StatusChip state={l.state === "active" ? "confirmed" : "pending"} label={linkStateText(l.state)} />
+                <span className="muted small">{expiryText(l)} · {t("profiles.share.by", { name: l.published_by })} · {t("profiles.share.uses", { count: l.uses })}</span>
+              </div>
+              <p className="small">{t("profiles.share.readers", { names: l.readers.map((r) => r.name).join(", ") })}{l.revoked_by && <span className="muted"> · {t("profiles.share.revokedBy", { name: l.revoked_by })}</span>}</p>
+              {l.state !== "revoked" && (
+                <div className="ap-actions">
+                  <button type="button" className="secondary" disabled={busy} onClick={() => act(() => publishProfileLink(extendPayload(l, days)))}>{t("profiles.share.extend")} ({days})</button>
+                  <button type="button" className="secondary" disabled={busy} onClick={() => act(() => revokeProfileLink(revokePayload(l)))}>{t("profiles.share.revoke")}</button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
     </section>
   );
 }

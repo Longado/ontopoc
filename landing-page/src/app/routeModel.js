@@ -70,6 +70,7 @@ export function parseRoute(hash) {
   }
   if (parts[0] === "agents" && parts.length === 1) return { page: "agents" };
   if (parts[0] === "profiles" && parts.length === 1) return { page: "profiles" };   // the team's agents (agent_profiles.py)
+  if (parts[0] === "agent-link" && parts.length === 2) return { page: "agentlink", token: parts[1] };   // a shared agent, opened by a person it names (profile_links.py); the token never leaves the browser in a request line
   if (parts[0] === "boards") {
     if (parts.length === 1) return { page: "boards" };
     if (parts.length === 2 && parts[1] === "new") return { page: "boardnew" };   // a board's address is its number, so this one is never a board
@@ -101,7 +102,10 @@ export function parseRoute(hash) {
 }
 
 /** Where the app opens after the sign-in form: the home page. Only a session that ran out while the person was working returns to the address they were at. */
-export const afterSignIn = (hash, ended) => (ended && hash && hash !== "#/" ? hash : "#/home");
+export const afterSignIn = (hash, ended) => ((ended || parseRoute(hash).page === "agentlink") && hash && hash !== "#/" ? hash : "#/home");   // a shared agent's link opened before signing in: back to it after
+
+/** Whether a visited address is kept in the recent list: not a shared agent's link, whose address holds the link's secret. */
+export const keptInRecents = (route) => route.page !== "agentlink";
 
 /** The address of a route; the inverse of parseRoute. */
 export function hrefFor(route) {
@@ -134,6 +138,7 @@ export function hrefFor(route) {
     return `#/types/${encodeURIComponent(route.id)}/${route.tab ?? "props"}${query ? `?${query}` : ""}`;
   }
   if (route.page === "object") return `#/types/${encodeURIComponent(route.id)}/objects/${route.n}`;
+  if (route.page === "agentlink") return `#/agent-link/${encodeURIComponent(route.token)}`;
   if (route.page === "agents" || route.page === "boards") return `#/${route.page}`;
   if (route.page === "boardnew") return "#/boards/new";
   if (route.page === "board") return `#/boards/${route.id}`;
@@ -205,6 +210,7 @@ export const PAGES = {
   questions: { nav: "questions", role: "builder" },   // ruling is a builder's; the service shows each only the questions on items they may see   // the case check reads every type and every row: the service refuses viewers and builders a rule limits
   agents: { nav: "agents", role: "builder" },
   profiles: { nav: "profiles", role: "builder" },   // proposing, confirming and the test chat are a builder's; a viewer picks a confirmed agent in the assistant
+  agentlink: { nav: "qa" },   // a shared agent's link: anyone signed in opens it; the service answers only the people it names
   boards: { nav: "boards" }, board: { nav: "boards" }, boardnew: { nav: "boards", role: "builder" }, boardedit: { nav: "boards", role: "builder" },
   lineage: { nav: "lineage" },
   settings: { nav: "settings", role: "admin" }, users: { nav: "users", role: "admin" }, permissions: { nav: "permissions", role: "admin" },
