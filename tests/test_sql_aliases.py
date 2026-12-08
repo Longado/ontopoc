@@ -6,6 +6,7 @@ import unittest
 from ontology_poc_generator.object_relations import _pair_count
 from ontology_poc_generator.pipeline_ops import new_context
 from ontology_poc_generator.pipelines import _key_counts, run_pipeline
+from ontology_poc_generator.relation_checks import _side_numbers
 
 
 def engine(rows, columns=('who', 'n', 'id')):
@@ -80,6 +81,41 @@ class KeyCountTests(unittest.TestCase):
 
     def test_the_pair_count_of_a_relation_counts_keys_not_a_column_called_k0(self):
         self.assertEqual(_pair_count(self.conn, {'from': 'a', 'to': 'b'}, {'from': ['id'], 'to': ['id']}, 'TRIM'), 2)
+
+
+
+class RelationCheckAliasTests(unittest.TestCase):
+    """relation_checks._side_numbers builds `SELECT <key> AS k0, COUNT(*) AS n FROM t ... GROUP BY k0`. SQLite resolves a bare name in GROUP BY to a column
+    of the table before an alias of the SELECT, so a dataset with its own columns called k0 or k1 is grouped by those, not by the key. The query's text is
+    stored in the check record and pinned by golden/fan_sum_unmarked.json, so the fix (GROUP BY the key expressions) is scheduled apart, with the golden."""
+
+    def setUp(self):
+        self.conn = sqlite3.connect(':memory:')
+        self.conn.execute('CREATE TABLE s (id, k0, k1)')
+        self.conn.execute('CREATE TABLE d (id, k0, k1)')
+        self.conn.executemany('INSERT INTO s VALUES (?, ?, ?)', [('1', 'x', 'x'), ('2', 'x', 'x')])   # two keys, one k0 value
+        self.conn.executemany('INSERT INTO d VALUES (?, ?, ?)', [('1', 'y', 'p'), ('2', 'y', 'q'), ('2', 'z', 'q')])   # key 2 twice on the described side
+
+    @unittest.expectedFailure   # a real bug (SQLite 3.54.1): grouped by the user's k0, the two source keys collapse into one row of 2, so the rows on the
+    # repeated key come out as 2 and the extra rows as 2, where 1 and 1 are right; with the key expressions in GROUP BY both expected failures pass
+    def test_one_key_column_beside_user_columns_called_k0(self):
+        got = _side_numbers(self.conn, 's', 'd', ['id'], ['id'], 2)
+        self.assertEqual((got['unmatched'], got['unmatched_keys'], got['fan_keys'], got['extra_rows'], got['source_rows']), (0, 0, 1, 1, 1))
+
+    @unittest.expectedFailure   # the same with two key columns: GROUP BY k0, k1 reads both user columns
+    def test_two_key_columns_beside_user_columns_called_k0_and_k1(self):
+        for name in ('s', 'd'):
+            self.conn.execute(f'ALTER TABLE {name} ADD COLUMN part')
+            self.conn.execute(f"UPDATE {name} SET part = 'a'")
+        got = _side_numbers(self.conn, 's', 'd', ['id', 'part'], ['id', 'part'], 2)
+        self.assertEqual((got['unmatched'], got['unmatched_keys'], got['fan_keys'], got['extra_rows'], got['source_rows']), (0, 0, 1, 1, 1))
+
+    def test_without_such_columns_the_same_data_counts_right(self):
+        for name in ('s', 'd'):
+            self.conn.execute(f'ALTER TABLE {name} RENAME COLUMN k0 TO other0')
+            self.conn.execute(f'ALTER TABLE {name} RENAME COLUMN k1 TO other1')
+        got = _side_numbers(self.conn, 's', 'd', ['id'], ['id'], 2)
+        self.assertEqual((got['unmatched'], got['unmatched_keys'], got['fan_keys'], got['extra_rows'], got['source_rows']), (0, 0, 1, 1, 1))
 
 
 if __name__ == '__main__':
