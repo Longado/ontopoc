@@ -226,7 +226,11 @@ class AdminConfigTests(OutsideCase):
     def test_the_host_must_be_on_the_mcp_allow_list_and_the_rest_list_does_not_count(self):
         with self.service() as (base, out):
             admin = self.people(base)['admin']
-            with mock.patch.dict('os.environ', {ENV: '', 'ONTOPOC_REST_HOSTS': f'127.0.0.1:{self.mcp.port}'}):
+            with mock.patch.dict('os.environ', {ENV: '', 'ONTOPOC_REST_HOSTS': f'127.0.0.1:{self.mcp.port}'}):   # names nothing: not set up on this server
+                status, body = admin.post('/api/workspace/mcp-servers', self.server_fields())
+                self.assertEqual(status, 400, body)
+                self.assertIn('not_set_up', body['error'])
+            with mock.patch.dict('os.environ', {ENV: 'tools.example.test', 'ONTOPOC_REST_HOSTS': f'127.0.0.1:{self.mcp.port}'}):
                 status, body = admin.post('/api/workspace/mcp-servers', self.server_fields())
                 self.assertEqual(status, 400, body)
                 self.assertIn('not_listed', body['error'])

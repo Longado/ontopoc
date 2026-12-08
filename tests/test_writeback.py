@@ -198,7 +198,11 @@ class HostTests(WritebackCase):
         with Receiver() as hook, Receiver() as elsewhere, self.service() as (base, out):
             team = self.ready(base)
             ann, bob = team['ann'], team['bob']
-            with mock.patch.dict('os.environ', {ENV: ''}):
+            with mock.patch.dict('os.environ', {ENV: ''}):   # a list that names nothing: write-back is not set up on this server (readiness says so too)
+                status, body = self.save(ann, config(hook.url))
+                self.assertEqual(status, 400, body)
+                self.assertIn('not_set_up', body['error'])
+            with mock.patch.dict('os.environ', {ENV: 'hooks.example.test'}):
                 status, body = self.save(ann, config(hook.url))
                 self.assertEqual(status, 400, body)
                 self.assertIn('not_listed', body['error'])

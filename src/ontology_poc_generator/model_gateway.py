@@ -166,3 +166,9 @@ def _detailed(exc: RecognitionError, text: str | None, finish_reason: str | None
     exc.raw = text.strip()[:RAW_KEPT] if text is not None else None   # OpenRouter pads a slow reply with blank lines before the JSON
     exc.finish_reason, exc.usage, exc.sent = finish_reason, usage, sent
     return exc
+
+
+def model_missing(gateway) -> str | None:
+    """'no_model_key' when the service runs with no model (no key was set when it started: ontology_server.gateway_from_env), else None. The one check every
+    route that asks the model refuses with (503, no_key) and the readiness answer (readiness.py) make."""
+    return 'no_model_key' if gateway is None else None

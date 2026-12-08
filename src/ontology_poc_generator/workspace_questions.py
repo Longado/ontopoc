@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 
+from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
 from ontology_poc_generator import action_drafts, document_answers, other_names
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
@@ -1646,7 +1647,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
                   'refusal': {'kind': 'not_in_scope', 'in_scope': [], 'left_out': [*_unsettled(conn, user), *lines]},
                   'definitions': [], 'types': [], 'datasets': {}, 'steps': []}
     else:
-        if gateway is None:
+        if model_missing(gateway):
             raise QaRefused(tr('本机服务没有模型凭据：设置 DEEPSEEK_API_KEY 或 OPENROUTER_API_KEY 后重启 ontology_server。', 'This server has no model credentials. Set DEEPSEEK_API_KEY or OPENROUTER_API_KEY and restart ontology_server.'), 503)
         if writes == 'query':
             result = _answered_in_text(conn, gateway, user, question, sc)

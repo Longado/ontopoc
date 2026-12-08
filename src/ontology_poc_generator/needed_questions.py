@@ -48,6 +48,7 @@ import threading
 import traceback
 import uuid
 
+from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
 from ontology_poc_generator.accounts import transaction, two_person
 from ontology_poc_generator.checked_numbers import ANSWERED, answer_number
@@ -745,7 +746,7 @@ def _prepare(conn, gateway, user: dict | None, payload: dict) -> tuple[list[dict
     rows = _rows(conn)
     if not rows:
         raise QaRefused(tr('列表里还没有问题：先写一个', 'The list has no question yet. Write one first'))
-    if gateway is None:
+    if model_missing(gateway):
         raise QaRefused(tr('本机服务没有模型凭据：设置 DEEPSEEK_API_KEY 或 OPENROUTER_API_KEY 后重启 ontology_server，再来跑。',
                            'This server has no model credentials. Set DEEPSEEK_API_KEY or OPENROUTER_API_KEY and restart ontology_server, then run it.'), 503)
     return rows, repeats

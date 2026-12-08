@@ -193,16 +193,24 @@ export const NAV = [
 /** What only an admin sees. */
 export const ADMIN_NAV = [group("settings", "settings", { items: [item("settings", "settings"), item("users", "users"), item("permissions", "shield")] })];
 
+const REVIEW = ["confirm", "needed", "cases", "questions"];   // what waits for a person to look at: in a workspace with no data yet, shown only once it holds something
+
 /** The groups this person's role sees, in order, each with the items their role may open; a group left with none is not shown, and nobody signed in sees
- * the first group only. `has` says what the person has of the items shown only then ({notices: true} once a notice has arrived). A group keeps its own
- * words (the getters) underneath. */
-export const navFor = (user, has = {}) => [...NAV, ...(isAdmin(user) ? ADMIN_NAV : [])]
-  .filter((g) => !g.label || user)
-  .map((g) => {
-    const items = g.items.filter((i) => (!i.signedIn || user) && (!i.builders || canBuild(user)) && (!i.unlimited || !user?.limited) && (!i.onlyWith || has[i.onlyWith]));
-    return items.length === g.items.length ? g : { __proto__: g, items };
-  })
-  .filter((g) => g.items.length);
+ * the first group only. `has` says what the person has of the items shown only then ({notices: true} once a notice has arrived). While the workspace has no
+ * dataset (`has.datasets === false`) the data group comes right after the main line and a review item shows only when `has` says it holds something
+ * ({confirm: true}); once data exists, or while that is not known, the order is the one above. A group keeps its own words (the getters) underneath. */
+export const navFor = (user, has = {}) => {
+  const empty = has.datasets === false;
+  const groups = empty ? [NAV[0], ...NAV.filter((g) => g.key === "data"), ...NAV.slice(1).filter((g) => g.key !== "data")] : NAV;
+  return [...groups, ...(isAdmin(user) ? ADMIN_NAV : [])]
+    .filter((g) => !g.label || user)
+    .map((g) => {
+      const items = g.items.filter((i) => (!i.signedIn || user) && (!i.builders || canBuild(user)) && (!i.unlimited || !user?.limited) && (!i.onlyWith || has[i.onlyWith])
+        && (!empty || !REVIEW.includes(i.key) || has[i.key]));
+      return items.length === g.items.length ? g : { __proto__: g, items };
+    })
+    .filter((g) => g.items.length);
+};
 
 /** Every page the app draws, once: the sidebar item it lives under (null: none) and the role it needs (none: anyone signed in). A new page is one entry here
  * and one view in Shell.jsx; routeModel.test.js fails when the two differ or an address opens a page that is not here. The service checks roles again. */

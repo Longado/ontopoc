@@ -13,6 +13,10 @@ import { Icon } from "./ui/Icon.jsx";
 import { sentBackLine } from "./relationModel.js";
 import { AGG_FNS, AGG_OPS, KIND_WORD, OP_WORD, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
 import { CHANNELS, channelText } from "./noticeModel.js";
+import { useAuth } from "./Auth.jsx";
+import { isAdmin } from "./authModel.js";
+import { capabilityOf, channelChoices, notSetUpText, ready } from "./readinessModel.js";
+import { useReadiness } from "./useReadiness.js";
 
 /** The notice conditions as rows: a property of the row compared as in the action's own conditions, or an aggregate over one relation (count, sum, average,
  * smallest or largest of a column at the other end) compared with a number. All must hold. */
@@ -100,6 +104,8 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
   const [settings, setSettings] = useState(() => noticeForm(notify));
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const readiness = useReadiness();   // no mail server: e-mail is not offered as a channel, a line says so (a saved e-mail choice stays readable)
+  const { user } = useAuth();
   const mine = (relations.data ?? []).filter((r) => (r.from === type.id) !== (r.to === type.id));
   const condProps = options?.condition_properties ?? options?.properties ?? type.properties;
   const send = async (payload, after) => {
@@ -158,9 +164,10 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
           <div className="field">
             <span className="caption">{t("actions.notice.channel")}</span>
             <Select label={t("actions.notice.channelAria", { name })} value={settings.channel} onChange={(channel) => setSettings({ ...settings, channel })}>
-              {CHANNELS.map((c) => <option key={c} value={c}>{channelText(c)}</option>)}
+              {channelChoices(CHANNELS, readiness, notify.channel).map((c) => <option key={c} value={c}>{channelText(c)}</option>)}
             </Select>
             {settings.channel !== "in_app" && <span className="muted small">{t("actions.notice.emailWho")}</span>}
+            {!ready(readiness, "email") && !wantsEmail && <span className="muted small">{channelText("email")}: {notSetUpText(capabilityOf(readiness, "email"), isAdmin(user))}</span>}
           </div>
           <div className="field">
             <span className="caption">{t("actions.notice.conditions")}</span>
