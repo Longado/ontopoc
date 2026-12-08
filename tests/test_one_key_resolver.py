@@ -540,6 +540,7 @@ KEY_TOOLS: dict[str, str] = {
     'ontopoc_query': 'surface: query ONE, query LIST, query COUNT, query GRAPH edge',
     'find_instances': RUN_BUNDLE,
     'instance_neighbourhood': RUN_BUNDLE,
+    'request_action': 'surface: action submit',   # an agent's action request makes every check a submit makes (agent_requests.submit, object_actions.check_submit)
 }
 
 

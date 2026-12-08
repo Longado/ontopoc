@@ -346,11 +346,15 @@ def _elements(conn, payload: dict, user: dict | None) -> list[str]:
 def impact(conn, user: dict | None, payload: dict) -> dict:
     """{element, version, seen?, new_values?} (what the confirm button sends) or {dataset, version, items} (what confirming one upload's group sends): the board cards
     the confirmation would move, {'refused': why it would be refused, or None; 'cards': [{board, card, now, after, change}]; 'answers': {mine, others}; 'checked':
-    {boards, cards, capped, left}; 'data_moved': [{name, from, to}] the datasets with a newer version than the one it was last confirmed on}. Nothing is written."""
+    {boards, cards, capped, left}; 'data_moved': [{name, from, to}] the datasets with a newer version than the one it was last confirmed on}. Nothing is written.
+    {touches: a node id of the lineage}: what a change there would touch (ontology_graph.touched), not a confirmation."""
     from ontology_poc_generator.batch_confirm import confirm_group
     from ontology_poc_generator.review_queue import confirm_item
     if not isinstance(payload, dict):
         raise TypeRefused(tr('请求要是一个对象', 'The request must be an object'))
+    if 'touches' in payload:   # {touches: a node of the lineage}: what a change there would touch, read from the lines the lineage draws (no copy, no confirmation)
+        from ontology_poc_generator.ontology_graph import touched
+        return touched(conn, user, payload['touches'])
     elements = _elements(conn, payload, user)
     who = user['display_name'] if user else payload.get('who')
     with workspace_copy(conn) as copy:

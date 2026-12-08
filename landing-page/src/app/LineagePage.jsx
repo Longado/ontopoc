@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { getDatasets, getLineageGraph, getPipeline, getPipelines } from "./api.js";
+import { getDatasets, getLineageGraph, getPipeline, getPipelines, previewImpact } from "./api.js";
+import { useAuth } from "./Auth.jsx";
 import { NodeDrawer } from "./GraphDrawer.jsx";
 import { exportPng } from "./GraphCanvas.jsx";
 import { KIND_LABEL, litDepth, shown } from "./graphModel.js";
 import { useT } from "./i18n/index.js";
-import { edgeTone, enrichNodes, mapLayout, searchMatches } from "./lineageModel.js";
+import { edgeTone, enrichNodes, mapLayout, searchMatches, touchLines, touchedSet } from "./lineageModel.js";
 import { IconButton, Search, Segmented, SelectionBar, TraceDialog, TypesPopover } from "./TwinControls.jsx";
 import { Columns, Minimap, TwinEdge, TwinNode, TwinSvg, useViewport } from "./TwinMap.jsx";
 import { useLoad } from "./useLoad.js";
@@ -40,6 +41,9 @@ export function LineagePage() {
   const [full, setFull] = useState(false);
   const [tracing, setTracing] = useState(null);
   const [mini, setMini] = useState(null);   // null: shown only while part of the map is out of view
+  const [touch, setTouch] = useState(null);   // what a change to the picked node touches: {id, status, data?, error?} (POST /api/workspace/impact {touches})
+  const { user } = useAuth() ?? {};
+  const mayTouch = user?.role === "builder" || user?.role === "admin";   // the impact route is a builder's
   const svg = useRef(null);
   const graph = state.data;
   const all = useMemo(() => (graph ? enrichNodes(graph.nodes, extra.data?.datasets, extra.data?.pipelines) : []), [graph, extra.data]);
@@ -51,12 +55,18 @@ export function LineagePage() {
   const { view, size } = viewport;
   const node = byId[picked] ?? null;
   const rawNode = graph?.nodes.find((n) => n.id === picked) ?? null;
-  const reach = useMemo(() => (node ? litDepth(node.id, edges, mode, depth) : null), [node, edges, mode, depth]);
+  const touching = touch && node && touch.id === node.id && touch.data ? touch.data : null;
+  const lighted = useMemo(() => (touching ? touchedSet(touching) : null), [touching]);
+  const reach = useMemo(() => (lighted ?? (node ? litDepth(node.id, edges, mode, depth) : null)), [lighted, node, edges, mode, depth]);
   const found = useMemo(() => (query.trim() ? new Set(searchMatches(nodes, query, (n) => KIND_LABEL[n.kind], Infinity).map((n) => n.id)) : null), [nodes, query]);
   const stale = nodes.filter((n) => n.stale).length;
   const fade = (n) => (Boolean(reach) && !reach.has(n.id)) || off.has(n.kind) || (filter && !shown(n, filter, "")) || (found && !found.has(n.id));
   const lit = (e) => Boolean(reach) && reach.has(e.from) && reach.has(e.to);
-  const pick = (id) => { setPicked(id); setMode("both"); };
+  const pick = (id) => { setPicked(id); setMode("both"); setTouch(null); };
+  const askTouch = (id) => {
+    setTouch({ id, status: "loading" });
+    previewImpact({ touches: id }).then((data) => setTouch({ id, status: "ok", data }), (e) => setTouch({ id, status: "error", error: e.message }));
+  };
   const go = (n) => { setQuery(""); pick(n.id); const box = layout.positions[n.id]; if (box) viewport.centre(box); };
   const hide = (id) => { setHidden((h) => new Set(h).add(id)); setPicked(null); };
   const toggleKind = (kind) => setOff((s) => { const next = new Set(s); if (!next.delete(kind)) next.add(kind); return next; });
@@ -116,7 +126,23 @@ export function LineagePage() {
               <span className="tw-context-name">{node.name}</span>
               <Segmented label={t("lineage.direction.aria", { name: node.name })} value={mode} onChange={setMode} options={MODES.map((m) => [m, t(`lineage.direction.${m}`)])} />
               <Segmented label={t("lineage.depth.aria")} value={depth} onChange={setDepth} lead={t("lineage.depth.lead")} options={DEPTHS.map((n) => [n, n == null ? t("lineage.depth.all") : String(n)])} />
+              {mayTouch && (touching
+                ? <button type="button" className="tw-chip-btn" onClick={() => setTouch(null)}>{t("lineage.touch.clear")}</button>
+                : <button type="button" className="tw-chip-btn" onClick={() => askTouch(node.id)} disabled={touch?.status === "loading"}>{t("lineage.touch.button")}</button>)}
               <button type="button" className="tw-link" title={t("lineage.clear_title")} onClick={() => setPicked(null)}>{t("lineage.clear")}</button>
+            </div>
+          )}
+          {node && touch && touch.id === node.id && (
+            <div className="tw-touch" role="status" aria-live="polite">
+              {touch.status === "loading" && <p className="muted small">{t("lineage.touch.loading")}</p>}
+              {touch.status === "error" && <p className="error">{touch.error}</p>}
+              {touching && (
+                <>
+                  <strong>{t("lineage.touch.title", { name: node.name })}</strong>
+                  <ul>{touchLines(touching, byId).map((line) => <li key={line}>{line}</li>)}</ul>
+                  <p className="muted small">{t("lineage.touch.note")}</p>
+                </>
+              )}
             </div>
           )}
           <div className={`tw-body${rawNode ? " with-panel" : ""}`}>
@@ -132,7 +158,7 @@ export function LineagePage() {
                 {[...edges].filter((e) => layout.positions[e.from] && layout.positions[e.to]).sort((a, b) => Number(lit(a)) - Number(lit(b))).map((e) => (
                   <TwinEdge key={`${e.from}>${e.to}`} from={layout.positions[e.from]} to={layout.positions[e.to]} tone={edgeTone(e, byId)} lit={lit(e)} faded={Boolean(reach) && !lit(e)} curved={curved} />
                 ))}
-                {nodes.map((n) => <TwinNode key={n.id} node={n} box={layout.positions[n.id]} picked={picked === n.id} faded={Boolean(fade(n))} interactive={tool === "select"} onPick={() => pick(n.id)} />)}
+                {nodes.map((n) => <TwinNode key={n.id} node={n} box={layout.positions[n.id]} picked={picked === n.id} touched={Boolean(lighted?.has(n.id)) && n.id !== picked} faded={Boolean(fade(n))} interactive={tool === "select"} onPick={() => pick(n.id)} />)}
               </TwinSvg>
             </div>
             {rawNode && <NodeDrawer key={rawNode.id} node={rawNode} onClose={() => setPicked(null)} />}

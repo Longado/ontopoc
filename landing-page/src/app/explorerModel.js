@@ -126,6 +126,36 @@ export function pivotText(query, relationName, sourceName) {
   return t("objects.pivot.text", { source: sourceName, conditions: n ? t("objects.pivot.conditions", { count: n }) : "", relation: relationName });
 }
 
+/** What a "go to related" link adds after the relation's name: many to many, and for a relation not confirmed yet, that it is not and who can confirm it (a pivot over it is grey). */
+export function gotoNote(relation) {
+  const many = relation.cardinality === "many_to_many" ? t("objects.gotoMany") : "";
+  if (relation.confirmed) return many;
+  const who = relation.who_can_confirm ?? [];
+  return `${many}${t("objects.gotoUnconfirmed")}${who.length ? t("objects.gotoWho", { who: who.join(t("objects.pivot.who_join")) }) : ""}`;
+}
+
+/** The lines under a pivoted set, from the service's `pivot`: the objects on each side; across a many-to-many relation, the overlap (objects that reach, or are reached
+ * from, more than one on the other side); and a grey line naming who can confirm the relation while it is not confirmed. [{text, grey}]. */
+export function pivotLines(pivot) {
+  if (!pivot) return [];
+  const { source, target } = pivot.sides;
+  const objects = (count, type) => t("objects.pivot.objects", { count, type });
+  const lines = [{ text: t("objects.pivot.counts", { sources: objects(source.objects, source.name), linked: source.linked, targets: objects(target.objects, target.name) }), grey: false }];
+  const o = pivot.overlap;
+  if (o?.any) {
+    const parts = [
+      o.sources ? t("objects.pivot.overlap_sources", { count: o.sources, source: source.name, target: target.name }) : "",
+      o.targets ? t("objects.pivot.overlap_targets", { count: o.targets, source: source.name, target: target.name }) : "",
+    ].filter(Boolean);
+    lines.push({ text: parts.join(t("objects.pivot.overlap_and")) + t("objects.pivot.overlap_end", { source: source.name }), grey: false });
+  }
+  if (!pivot.confirmed) {
+    const who = pivot.who_can_confirm ?? [];
+    lines.push({ text: who.length ? t("objects.pivot.waiting", { name: pivot.name, who: who.join(t("objects.pivot.who_join")) }) : t("objects.pivot.waiting_nobody", { name: pivot.name }), grey: true });
+  }
+  return lines;
+}
+
 /** The query kept in an address (the explorer opens from a link with its pivot already set) and read back; anything unreadable is no query. */
 export const queryToParam = (query) => JSON.stringify(query);
 export function queryFromParam(text) {

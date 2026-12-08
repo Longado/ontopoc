@@ -77,6 +77,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
             <State item={item} />
             <span className="q-tag muted small">{row.tag}</span>
           </div>
+          {row.agent && <p className="q-agent small"><Icon name="bot" size={14} /> {row.agent}</p>}
           {row.summary && <p className={`q-summary${row.summaryLevel === "ok" ? "" : " q-" + row.summaryLevel}`}>{row.summary}</p>}
           {row.problems.map((p, i) => (
             <p key={i} className={`q-problem q-${p.level}`}><Icon name="alert" size={14} /> {p.text}</p>

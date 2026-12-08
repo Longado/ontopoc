@@ -313,17 +313,20 @@ class Gate:
             h.reply(200, {'user': made})
         elif path == '/api/settings' and method == 'GET':
             from ontology_poc_generator import notice_email   # the mail server for notices: never its password (notice_email.public)
-            h.reply(200, {'two_person': accounts.two_person(conn), 'smtp': notice_email.public(conn)})
+            from ontology_poc_generator import agent_requests   # how many requests of one agent token may wait at once
+            h.reply(200, {'two_person': accounts.two_person(conn), 'smtp': notice_email.public(conn), 'agent_requests_waiting': agent_requests.waiting_limit(conn)})
         elif path == '/api/settings':
-            from ontology_poc_generator import notice_email
-            if 'two_person' not in payload and 'smtp' not in payload:
-                raise accounts.AccountError(tr('要写明改什么（two_person 或 smtp）', 'Say what to change (two_person or smtp)'))
+            from ontology_poc_generator import agent_requests, notice_email
+            if 'two_person' not in payload and 'smtp' not in payload and agent_requests.SETTING not in payload:
+                raise accounts.AccountError(tr('要写明改什么（two_person、smtp 或 agent_requests_waiting）', 'Say what to change (two_person, smtp or agent_requests_waiting)'))
             with transaction(conn):
                 said = {}
                 if 'two_person' in payload:
                     said['two_person'] = accounts.set_two_person(conn, payload['two_person'], user['username'])
                 if 'smtp' in payload:
                     said['smtp'] = notice_email.set_smtp(conn, payload['smtp'], user['username'])
+                if agent_requests.SETTING in payload:
+                    said[agent_requests.SETTING] = agent_requests.set_waiting_limit(conn, payload[agent_requests.SETTING], user['username'])
             h.reply(200, said)
         elif path in ('/api/users/update', '/api/users/disable', '/api/users/reset-password'):
             with transaction(conn):

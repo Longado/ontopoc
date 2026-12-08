@@ -217,7 +217,8 @@ def approval_item(rec: dict, conn=None, user: dict | None = None) -> dict:
         readers = sum(1 for e in _readers_of_dataset(conn, rec['dataset']) if (row := element_row(conn, e)) and row['state'] == 'confirmed' and seen_by(conn, row, user))   # only what this person may see: not even a count of the rest
     return {'element': f'record:{rec["id"]}', 'kind': 'approval', 'dataset': rec['dataset'], 'readers': readers, 'title': tr(f'{rec["action"]}：{rec["object"]}', f'{rec["action"]}: {rec["object"]}'), 'id': rec['type'], 'record': rec['id'], 'lines': lines, 'version': 0,
             'state': rec['state'], 'can_confirm': rec['can_decide'] and rec['state'] == 'pending', 'can_withdraw': rec['can_withdraw'], 'confirmers': [], 'proposed_by': rec['submitted_by'],
-            'written_at': rec['submitted_at'], 'reason': rec['why'], 'model_draft': False, 'meanings_blocking': [], 'waiting_on': []}
+            'written_at': rec['submitted_at'], 'reason': rec['why'], 'model_draft': False, 'meanings_blocking': [], 'waiting_on': [],
+            **({'agent': rec['agent']} if rec.get('agent') else {})}   # requested by an agent: its token, the token's person and the profile (agent_requests)
 
 
 def _parse(element: str) -> tuple[str, dict]:
