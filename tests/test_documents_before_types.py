@@ -53,6 +53,7 @@ class DocumentsBeforeTypes(SigningTestCase):
                 self.assertEqual(status, 200, doc)
             self.doc = doc
         self.assertEqual(self.ann.get('/api/workspace/types')[1].get('types'), [])   # no object type at all
+        return model
 
     def ask(self, who, question=QUESTION):
         status, body = who.post('/api/workspace/ask', {'question': question}, headers=EN)

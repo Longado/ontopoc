@@ -70,6 +70,7 @@ function Refusal({ record, mayBuild }) {
           {reasonSource(record) && <p className="muted small">{reasonSource(record)}</p>}
           <p className={r.left_out?.some((d) => d.kind === "relation" && d.state === "confirmed") ? "muted reason-text" : "reason-text"}>{record.reason}</p>
           <p className="muted">{t("ask.refusal.inScope", { list: r.in_scope.length ? r.in_scope.join(t("ask.sep")) : t("ask.refusal.noTypes") })}</p>
+          {r.next?.length > 0 && <ul className="named">{r.next.map((n) => <li key={n.href}><a href={n.href}>{n.text}</a></li>)}</ul>}
           {r.left_out?.length > 0 && (
             <>
               <p className="muted refusal-sub">{t("ask.refusal.leftOut")}</p>

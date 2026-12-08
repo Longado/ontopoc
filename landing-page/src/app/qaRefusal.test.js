@@ -85,7 +85,7 @@ test("a refusal with nothing in scope links each next step the service names", (
   const page = readFileSync(new URL("./QaPage.jsx", import.meta.url), "utf8");
   const card = page.slice(page.indexOf("function Refusal("), page.indexOf("export function Answer("));
   const scope = card.slice(card.indexOf('r?.kind === "not_in_scope"'), card.indexOf('r?.kind === "definition_unmet"'));
-  assert.match(scope, /r\.next\?\.map\(/);
+  assert.match(scope, /r\.next\??\.map\(/);
   assert.match(scope, /href=\{n\.href\}/);
   assert.match(scope, /\{n\.text\}/);
 });
