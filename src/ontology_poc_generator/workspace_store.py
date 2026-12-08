@@ -110,12 +110,13 @@ CREATE TABLE IF NOT EXISTS check_result (
     rows_checked INTEGER, violations INTEGER, samples_json TEXT, dataset_id INTEGER, null_key_rows INTEGER,
     status TEXT NOT NULL CHECK (status IN ('passed', 'failed', 'error', 'skipped')),
     checked_at TEXT NOT NULL DEFAULT '');
--- live sources (workspace_sources): a database connection (the password sealed, see source_vault), the tables read as datasets, and every pull
+-- live sources (workspace_sources): a database connection or a REST endpoint (the password or token sealed, see source_vault; a REST source's settings in
+-- rest_json), the tables read as datasets, and every pull
 CREATE TABLE IF NOT EXISTS data_source (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('postgresql', 'mysql')),
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('postgresql', 'mysql', 'rest')),
     host TEXT NOT NULL, port INTEGER NOT NULL, database TEXT NOT NULL, username TEXT NOT NULL, secret TEXT NOT NULL,
     tls TEXT NOT NULL DEFAULT 'required', ca_pem TEXT, status TEXT NOT NULL DEFAULT 'untested' CHECK (status IN ('untested', 'ok', 'failed')), status_at TEXT, status_note TEXT, can_write INTEGER, write_note TEXT,
-    created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, rest_json TEXT);
 CREATE TABLE IF NOT EXISTS source_table (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER NOT NULL REFERENCES data_source(id), table_name TEXT NOT NULL, dataset TEXT NOT NULL UNIQUE,
     mode TEXT NOT NULL, key_json TEXT, UNIQUE (source_id, table_name));
@@ -187,7 +188,7 @@ def open_workspace(path) -> sqlite3.Connection:
                           ('dataset', 'who_user_id'), ('element_state', 'confirmed_by_user_id'), ('element_state', 'proposed_by_user_id'), ('log', 'user_id'), ('log', 'via_token'),
                           ('element_state', 'cause'), ('element_state', 'via'), ('confirmation', 'snapshot_json'), ('llm_review', 'distinct_rows'), ('llm_review', 'detail_json'),
                           ('api_token', 'scope'), ('api_token', 'expires_at'), ('action_record', 'undo_of'), ('action_record', 'op'),
-                          ('data_source', 'tls'), ('data_source', 'ca_pem'), ('refresh_run', 'error_public'), ('schedule', 'created_by_user_id'), ('user', 'attrs_json'), ('row_rule', 'user_attr'),
+                          ('data_source', 'tls'), ('data_source', 'ca_pem'), ('data_source', 'rest_json'), ('refresh_run', 'error_public'), ('schedule', 'created_by_user_id'), ('user', 'attrs_json'), ('row_rule', 'user_attr'),
                           ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
@@ -195,8 +196,10 @@ def open_workspace(path) -> sqlite3.Connection:
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
     _allow_needs_look(conn)
-    conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
-                 '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
+    _allow_rest_sources(conn)
+    if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
+        conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
+                     '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
     return conn
 
 
@@ -243,6 +246,33 @@ def _plain_rename(conn):
         yield
     finally:
         conn.execute('PRAGMA legacy_alter_table = OFF')
+
+
+def _allow_rest_sources(conn) -> None:
+    """A file made before REST sources has a CHECK on data_source.kind that refuses 'rest': rebuild data_source with the same rows (ids kept) and the wider CHECK."""
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]
+    if "'rest'" in sql:
+        return
+    rebuilt = sql.replace("kind IN ('postgresql', 'mysql')", "kind IN ('postgresql', 'mysql', 'rest')")
+    assert rebuilt != sql, 'data_source: its kind CHECK is not the one this migration knows'
+    columns = ', '.join(r[1] for r in conn.execute('PRAGMA table_info(data_source)'))
+    with _plain_rename(conn):
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            if "'rest'" not in conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]:   # another opener may have done it
+                # the id counter: dropping the table drops its sqlite_sequence row, and the copy would start again from the highest id still there; an id once
+                # given out (to a source since deleted) is never given out again
+                counter = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'data_source'), 0), COALESCE((SELECT MAX(id) FROM data_source), 0))").fetchone()[0]
+                conn.execute(re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?data_source"?', 'CREATE TABLE data_source_rebuilt', rebuilt, count=1))
+                conn.execute(f'INSERT INTO data_source_rebuilt({columns}) SELECT {columns} FROM data_source')
+                conn.execute('DROP TABLE data_source')
+                conn.execute('ALTER TABLE data_source_rebuilt RENAME TO data_source')
+                conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('data_source', 'data_source_rebuilt')")
+                conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('data_source', ?)", (counter,))
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
 
 
 def _allow_needs_look(conn) -> None:
@@ -432,7 +462,7 @@ def element_state_writes(conn, changes: list[tuple], versions: dict[str, int] | 
 # back, while it waits}. Nobody in the set and not its proposer may confirm it while two-person confirmation is active (may_confirm); confirming empties it;
 # nothing another person does takes a name out of it. The only ways out: what it says is again exactly what was last confirmed (the set empties and, when
 # nothing else sent it back, it is confirmed again as it was: restore_if_back), or a person outside the set confirms.
-TRACKED = ('objtype:', 'enum:', 'relation:', 'objview:', 'objaction:', 'derived:', 'document:', 'reqrule:')   # document: a document for answers (document_answers); reqrule: a rule item (rule_items)
+TRACKED = ('objtype:', 'enum:', 'relation:', 'objview:', 'objaction:', 'derived:', 'document:', 'reqrule:', 'agentprofile:')   # document: a document for answers (document_answers); reqrule: a rule item (rule_items); agentprofile: an agent profile (agent_profiles)
 
 
 def tracked(element_id: str) -> bool:
@@ -550,8 +580,29 @@ def pipeline_editors(conn, element_id: str) -> set[int]:
 
 
 def barred(conn, row: dict) -> set[int]:
-    """Who may not confirm it while two-person confirmation is active: everyone who changed it since it was last confirmed, and the one who put it forward."""
-    return changers(conn, row) | ({row['proposed_by_user_id']} if row.get('proposed_by_user_id') is not None else set())
+    """Who may not confirm it while two-person confirmation is active: everyone who changed it since it was last confirmed, the one who put it forward, and (an
+    AI-generated derived property) everyone who labelled or reviewed a row of the sample it would be confirmed with (sample_people)."""
+    return changers(conn, row) | ({row['proposed_by_user_id']} if row.get('proposed_by_user_id') is not None else set()) | sample_people(conn, row['element_id'])
+
+
+def sample_people(conn, element_id: str) -> set[int]:
+    """The accounts that labelled a row of a derived property's sample review, or made its last count (ai_properties: its review is part of what is confirmed).
+    Those who removed a label or counted earlier since it was last confirmed are among its changers (note_contributor)."""
+    if not element_id.startswith('derived:'):
+        return set()
+    return {u for (u,) in conn.execute('SELECT who_user_id FROM llm_label WHERE pipeline_id = ? AND who_user_id IS NOT NULL UNION '
+                                       'SELECT who_user_id FROM llm_review WHERE pipeline_id = ? AND who_user_id IS NOT NULL', (element_id, element_id))}
+
+
+def note_contributor(conn, element_id: str, person_id: int | None) -> None:
+    """Add a person to those who changed a definition since it was last confirmed, for a change of what it is confirmed on rather than of what it says (an AI
+    property's labels or review). Its content is not written, so the record keeps describing it."""
+    found = conn.execute('SELECT content_json, changed_json FROM element_state WHERE element_id = ?', (element_id,)).fetchone()
+    if person_id is None or found is None or not tracked(element_id):
+        return
+    kept = parse_record(found[1]) or {'by': [], 'of': fingerprint(found[0])}
+    kept = {**kept, 'by': sorted(set(kept.get('by') or []) | {person_id})}
+    conn.execute('UPDATE element_state SET changed_json = ? WHERE element_id = ?', (json.dumps(kept, ensure_ascii=False, sort_keys=True), element_id))
 
 
 def may_confirm(conn, row: dict, person_id: int | None) -> bool:
@@ -612,8 +663,13 @@ def _stands_as_confirmed(conn, element_id: str, was: dict) -> bool:
     """Whether it would still be confirmed today had the edit never happened: the datasets it was last confirmed on are still at those versions, and everything it
     reads, directly or through what those read, is exactly as it was when the edit set it aside (no change, no move to needs another look, no new confirmation, no
     new data version) and confirmed. Anything else, or anything not known, is no: then a person looks again."""
-    found = conn.execute('SELECT dataset_versions_json, content_json, confirmed_by, confirmed_by_user_id, confirmed_at, evidence_ref, proposed_by FROM confirmation '
+    found = conn.execute('SELECT dataset_versions_json, content_json, confirmed_by, confirmed_by_user_id, confirmed_at, evidence_ref, proposed_by, snapshot_json FROM confirmation '
                          'WHERE element_id = ? ORDER BY id DESC LIMIT 1', (element_id,)).fetchone()
+    if found is not None and not _review_stands(conn, element_id, found[1], found[7]):
+        return False   # an AI-generated property: the sample review it was confirmed with changed, or no longer passes
+    found = found[:7] if found is not None else None
+    if was.get('confirmed_by_user_id') is not None and was['confirmed_by_user_id'] in sample_people(conn, element_id):
+        return False   # the one whose confirmation would be put back has labelled or counted its sample since
     if found is None or list(found[1:]) != [was[k] for k in ('content_json', 'confirmed_by', 'confirmed_by_user_id', 'confirmed_at', 'evidence_ref', 'proposed_by')]:
         return False   # what would be put back is not the confirmation on file
     try:
@@ -628,6 +684,23 @@ def _stands_as_confirmed(conn, element_id: str, was: dict) -> bool:
     if not isinstance(then, dict) or reads_now(conn, was.get('deps') or []) != then:
         return False
     return all(mark[0] in ('confirmed', 'dataset') and mark[1] is not None for mark in then.values())
+
+
+def _review_stands(conn, element_id: str, content_json: str | None, snapshot_json: str | None) -> bool:
+    """For an AI-generated derived property, whether its sample review is still the one it was confirmed with and still passes (ai_properties.review_stands); for
+    anything else, yes."""
+    try:
+        content = json.loads(content_json) if content_json else None
+    except ValueError:
+        return False
+    if not element_id.startswith('derived:') or not isinstance(content, dict) or content.get('kind') != 'ai':
+        return True
+    from ontology_poc_generator.ai_properties import review_stands   # it reads this module: imported where it is used
+    try:
+        snapshot = json.loads(snapshot_json) if snapshot_json else {}
+    except ValueError:
+        return False
+    return review_stands(conn, content, snapshot.get('ai_review') if isinstance(snapshot, dict) else None)
 
 
 def restore_if_back(conn, element_id: str, was: dict) -> bool:
@@ -795,6 +868,19 @@ def fan_refusal(column: str, pipeline: str | None, fn: str) -> str:
     return tr(f'“{column}”是{who}关联后写出的数：关联把一行变成了几行，这个数重复了，{how}会把同一笔算好几次，所以不算。请到每件事只有一行的类型上去算（例如每个订单一行的那个类型）',
               f'"{column}" was written by {who} after a join turned one row into several: the figure repeats, and {how} would count the same amount several times, '
               f'so it is not worked out. Work it out on the type that has one row per thing (for example the one with one row per order)')
+
+
+DRAFTED_BY_MODEL = 'case_drafter:'   # the origin of a dataset version the case drafter wrote: case_drafter:<prompt version>:<model>
+
+
+def drafted_by_model(origin) -> bool:
+    """Whether a dataset version's origin says the case drafter wrote it: its rows are the model's words, labelled so wherever they go out (model_text)."""
+    return isinstance(origin, str) and origin.startswith(DRAFTED_BY_MODEL)
+
+
+def dataset_origin(conn, name: str, version: int):
+    found = conn.execute('SELECT origin FROM dataset WHERE name = ? AND version = ?', (name, version)).fetchone()
+    return found[0] if found else None
 
 
 def current_dataset(conn, name: str) -> dict | None:

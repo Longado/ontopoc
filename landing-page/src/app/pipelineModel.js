@@ -174,7 +174,8 @@ export function stepTitle(step, steps = []) {
   return n ? step.operators.map(operatorName).join(t("pipeline.m.sep.list")) : t("pipeline.m.title.no_ops");
 }
 
-export const OP_NAME = labels("op", ["filter", "fill_null", "text_clean", "cast", "calc", "aggregate", "dedupe", "label", "extract", "split_rows"]);
+export const OP_NAME = labels("op", ["filter", "fill_null", "text_clean", "cast", "calc", "aggregate", "dedupe", "label", "extract", "split_rows", "latest", "split_columns",
+  "select_columns", "json_extract", "json_explode", "constant"]);
 export const operatorName = (op) => OP_NAME[op.op] ?? op.op;
 
 /** The conditions of a filter, flattened in the order the form shows them. */
@@ -234,6 +235,15 @@ export function stepIssues(step) {
       return [...(op.column ? [] : [t("pipeline.m.issue.pick_col", { who })]), ...(op.separator ? [] : [t("pipeline.m.issue.separator", { who })]), ...(op.as ? [] : [t("pipeline.m.issue.calc_name", { who })])];
     }
     if (op.op === "split_rows") return [...(op.column ? [] : [t("pipeline.m.issue.pick_col", { who })]), ...(op.separator ? [] : [t("pipeline.m.issue.separator", { who })])];
+    if (op.op === "latest") return [...(op.keys?.length ? [] : [t("pipeline.m.issue.pick_keys", { who })]), ...(op.order_by ? [] : [t("pipeline.m.issue.pick_order", { who })])];
+    if (op.op === "split_columns") {
+      return [...(op.column ? [] : [t("pipeline.m.issue.pick_col", { who })]), ...(op.widths || op.separator ? [] : [t("pipeline.m.issue.separator", { who })]),
+        ...((op.into ?? []).every((n) => String(n ?? "").trim()) ? [] : [t("pipeline.m.issue.into_names", { who })])];
+    }
+    if (op.op === "select_columns") return (op.columns ?? []).some((c) => c.column) ? [] : [t("pipeline.m.issue.keep_one", { who })];
+    if (op.op === "json_extract") return [...(op.column ? [] : [t("pipeline.m.issue.pick_col", { who })]), ...(op.as ? [] : [t("pipeline.m.issue.calc_name", { who })])];
+    if (op.op === "json_explode") return op.column ? [] : [t("pipeline.m.issue.pick_col", { who })];
+    if (op.op === "constant") return op.as ? [] : [t("pipeline.m.issue.calc_name", { who })];
     return [];
   });
 }
@@ -369,6 +379,12 @@ export function newOperator(kind) {
     label: { column: "", from_meaning: true, unmapped: "null" },
     extract: { column: "", separator: "", part: 1, as: "" },
     split_rows: { column: "", separator: "", trim: true, drop_empty: true },
+    latest: { keys: [], order_by: "" },
+    split_columns: { column: "", separator: "", into: ["", ""] },
+    select_columns: { columns: [] },
+    json_extract: { column: "", path: "$.", as: "" },
+    json_explode: { column: "", path: "$" },
+    constant: { value: "run_time", as: "" },
   };
   return { op: kind, ...structuredClone(starts[kind]) };
 }
@@ -394,6 +410,18 @@ export function operatorTitle(op) {
     const what = [...(op.trim ? [t("pipeline.m.op.split_rows_trim")] : []), ...(op.drop_empty ? [t("pipeline.m.op.split_rows_drop")] : [])];
     return t("pipeline.m.op.split_rows_title", { column: op.column || unset, separator: op.separator ?? "", how: what.length ? t("pipeline.m.op.split_rows_how", { what: what.join(t("pipeline.m.sep.comma")) }) : "" });
   }
+  if (op.op === "latest") return t("pipeline.m.op.latest_title", { keys: list(op.keys), order: op.order_by || unset });
+  if (op.op === "split_columns") {
+    const into = list((op.into ?? []).filter((n) => String(n ?? "").trim()));
+    return op.widths ? t("pipeline.m.op.split_columns_widths", { column: op.column || unset, widths: op.widths.join(", "), into }) : t("pipeline.m.op.split_columns_title", { column: op.column || unset, separator: op.separator ?? "", into });
+  }
+  if (op.op === "select_columns") {
+    const cols = (op.columns ?? []).filter((c) => c.column);
+    return t("pipeline.m.op.select_title", { count: cols.length, cols: cols.map((c) => (c.as && c.as !== c.column ? `${c.column} → ${c.as}` : c.column)).join(t("pipeline.m.sep.list")) });
+  }
+  if (op.op === "json_extract") return t("pipeline.m.op.json_extract_title", { column: op.column || unset, path: op.path || "$", as: op.as || unset });
+  if (op.op === "json_explode") return t("pipeline.m.op.json_explode_title", { column: op.column || unset, path: op.path || "$" });
+  if (op.op === "constant") return t(op.value === "row_number" ? "pipeline.m.op.constant_row" : "pipeline.m.op.constant_time", { as: op.as || unset });
   return operatorName(op);
 }
 
@@ -410,9 +438,24 @@ export function extractProblems(op) {
 /** What the service would refuse in a split into rows, said before it is sent: a separator longer than 10 characters (one not written yet is for stepIssues). */
 export const splitRowsProblems = (op) => ((op.separator ?? "").length > 10 ? [t("pipeline.m.extract.separator_length")] : []);
 
-/** Where a column a person sees came from, for the columns table: the stored column, the column a part was extracted from, the column split into rows, or the statistic that made it. */
+/** What the service would refuse in a split into columns, said before it is sent: new column names that repeat, widths that are not one whole number from 1 to 1000 per
+ * new column, a separator longer than 10 characters. */
+export function splitColumnsProblems(op) {
+  const into = (op.into ?? []).map((n) => String(n ?? "").trim()).filter(Boolean);
+  return [
+    ...(new Set(into).size !== into.length ? [t("pipeline.m.split_columns.repeat")] : []),
+    ...(op.widths && (op.widths.length !== (op.into ?? []).length || !op.widths.every((w) => Number.isInteger(w) && w >= 1 && w <= 1000)) ? [t("pipeline.m.split_columns.widths")] : []),
+    ...(!op.widths && (op.separator ?? "").length > 10 ? [t("pipeline.m.extract.separator_length")] : []),
+  ];
+}
+
+/** Where a column a person sees came from, for the columns table: the stored column, the column a part was extracted from, the column split into rows or columns, the
+ * JSON path it was taken from, the constant it holds, or the statistic that made it. */
 export function columnFrom(c) {
   if (c.origin != null) return c.origin;
+  if (c.cut) return t("pipeline.m.from.cut", { source: c.cut.origin ?? c.cut.column, part: c.cut.part });
+  if (c.json) return t(c.json.each ? "pipeline.m.from.json_each" : "pipeline.m.from.json", { source: c.json.origin ?? c.json.column, path: c.json.path });
+  if (c.constant) return t(c.constant === "row_number" ? "pipeline.m.from.row_number" : "pipeline.m.from.run_time");
   if (c.split) return t("pipeline.m.from.split", { source: c.split.origin ?? c.split.column, separator: c.split.separator });
   if (c.extracted) {
     const { column, origin, separator, part } = c.extracted;
@@ -467,9 +510,21 @@ export function countsText(node) {
   return node.type === "input" ? `${rowsText(node.rows_out)}` : `${rowsText(node.rows_in.length > 1 ? 2 : node.rows_in[0], into)} → ${rowsText(node.rows_out)}`;
 }
 
-const FAILURE_KINDS = ["cast_failures", "calc_errors", "unmapped_rows", "dropped_by_empty_condition", "ai_failed", "ai_off_list", "ai_unanswered"];
+const FAILURE_KINDS = ["cast_failures", "calc_errors", "unmapped_rows", "dropped_by_empty_condition", "ai_failed", "ai_off_list", "ai_unanswered", "bad_json", "too_few_parts", "too_many_parts"];
 export const failureLine = (kind, n) => (FAILURE_KINDS.includes(kind) ? t(`pipeline.m.fail.${kind}`, { count: n }) : `${kind} ${n}`);
 export const failureLines = (node) => Object.entries(node?.failures ?? {}).map(([kind, n]) => failureLine(kind, n));
+
+const shortValue = (v) => { const text = String(v ?? ""); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
+const EXAMPLE_LISTS = [["bad_json_examples", "bad_json", "pipeline.m.example.bad_json"], ["too_few_examples", "too_few", "pipeline.m.example.too_few"], ["too_many_examples", "too_many", "pipeline.m.example.too_many"]];
+
+/** The rows an operator listed (cells that are not JSON, rows with too few or too many parts), one line each, the value cut to 60 characters, and how many more it counted. */
+export function exampleLines(operator) {
+  return EXAMPLE_LISTS.flatMap(([list, count, key]) => {
+    const shown = operator?.[list] ?? [];
+    const more = (operator?.[count] ?? shown.length) - shown.length;
+    return [...shown.map((e) => t(key, { row: e.row, value: shortValue(e.value), parts: e.parts })), ...(shown.length && more > 0 ? [t("pipeline.m.example.more", { count: more })] : [])];
+  });
+}
 
 /** "KH099: total came to 52,620; counting each row once gives 49,470" for each group a statistic counted a source row more than once. */
 export function doubledGroupLines(operator) {
@@ -595,6 +650,12 @@ export const OPERATOR_PARAMS = {
   get label() { return [t("pipeline.m.params.label.0"), t("pipeline.m.params.label.1"), t("pipeline.m.params.label.2")]; },
   get extract() { return [t("pipeline.m.params.extract.0"), t("pipeline.m.params.extract.1"), t("pipeline.m.params.extract.2")]; },
   get split_rows() { return [t("pipeline.m.params.split_rows.0"), t("pipeline.m.params.split_rows.1"), t("pipeline.m.params.split_rows.2")]; },
+  get latest() { return [t("pipeline.m.params.latest.0"), t("pipeline.m.params.latest.1"), t("pipeline.m.params.latest.2")]; },
+  get split_columns() { return [t("pipeline.m.params.split_columns.0"), t("pipeline.m.params.split_columns.1"), t("pipeline.m.params.split_columns.2")]; },
+  get select_columns() { return [t("pipeline.m.params.select_columns.0"), t("pipeline.m.params.select_columns.1")]; },
+  get json_extract() { return [t("pipeline.m.params.json_extract.0"), t("pipeline.m.params.json_extract.1"), t("pipeline.m.params.json_extract.2")]; },
+  get json_explode() { return [t("pipeline.m.params.json_explode.0"), t("pipeline.m.params.json_explode.1")]; },
+  get constant() { return [t("pipeline.m.params.constant.0"), t("pipeline.m.params.constant.1")]; },
 };
 
 export const durationText = (ms) => (ms == null ? "" : ms < 1000 ? t("pipeline.m.dur.ms", { ms }) : t("pipeline.m.dur.s", { s: (ms / 1000).toFixed(1) }));

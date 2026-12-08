@@ -24,7 +24,8 @@ Limits, so the check is not read for more than it is:
 - The dispatcher check reads the source: a branch written another way (a lookup table, a condition on none of parts/url.path/query/first/asked/area) is not
   counted; get_route's own literal paths are held by the role table instead.
 - The case check (GET /api/workspace/case-check, and its change-reach) is for a builder no rule limits, so both readers are refused it in every state: its own fail-closed rule (a
-  run resting on a rule item the reader cannot see is not shown) is not reached here; tests/test_case_check.py holds the refusal.
+  run resting on a rule item the reader cannot see is not shown) is not reached here; tests/test_case_check.py holds the refusal. So is the last drafted case set
+  (GET /api/workspace/case-sets, case_drafter).
 - One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied. Documents are hidden only
   from the viewer (a builder reads every document)."""
 import base64
@@ -74,6 +75,9 @@ HIDDEN_RULE = ('The list price of an order above 5000 is reviewed by a second bu
 VISIBLE_PIPELINE = {'steps': [{'id': 'c', 'type': 'input', 'dataset': 'customers'}, {'id': 'out', 'type': 'output', 'from': 'c', 'name': 'customer_copy', 'key': {'columns': ['customer_id']}}]}
 DERIVED = ({'type': 'order', 'english_name': 'gross', 'name': 'Gross', 'kind': 'function', 'expression': 'amount * 1.13'},
            {'type': 'customer', 'english_name': 'order_count', 'name': 'Order count', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count', 'conditions': []})
+PROFILE = {'english_name': 'desk', 'name': 'Order desk', 'instructions': 'Keep the reasoning short. Name amounts in EUR.',
+           'scope': {'types': ['order', 'customer'], 'relations': ['order_customer'], 'views': ['Valid orders'], 'measures': ['order:gross', 'customer:order_count']},
+           'style': {'language': 'en', 'brevity': 'short', 'units': 'EUR'}, 'skills': ['documents']}
 
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
@@ -138,6 +142,8 @@ CALLS = [
     ('GET', '/api/workspace/actions/nothing', None),
     ('GET', '/api/workspace/actions/expedite', None),
     ('GET', '/api/workspace/actions?type=customer', None),
+    ('GET', '/api/workspace/writeback?action=expedite', None),   # an action's write-back settings and the sends the reader may read
+    ('GET', '/api/workspace/writeback?action=nothing', None),
     ('GET', '/api/workspace/pipelines', None),
     ('GET', '/api/workspace/pipelines/options', None),
     ('GET', '/api/workspace/pipelines/customer_copy', None),
@@ -173,6 +179,8 @@ CALLS = [
     ('GET', '/api/workspace/case-check', None),   # case_check: for a builder no rule limits, so both readers are refused it (a limit, see the docstring)
     ('GET', '/api/workspace/case-check?document={doc}', None),
     ('GET', '/api/workspace/case-check/change-reach?document={doc}&cases=orders', None),   # case_reach: for a builder no rule limits, as the case check
+    ('GET', '/api/workspace/case-sets', None),   # case_drafter: the last drafted case set, for a builder no rule limits, as the case check
+    ('GET', '/api/workspace/case-sets?document={doc}', None),
     ('GET', '/api/workspace/questions-queue', None),   # question_queue: only on documents the reader may read and rule items they may see
     ('GET', '/api/workspace/questions-queue?document={doc}', None),
     ('GET', '/api/workspace/questions-queue?document=' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
@@ -180,6 +188,10 @@ CALLS = [
     ('POST', '/api/workspace/ask', {'question': QUESTION}),
     ('POST', '/api/workspace/ask', {'question': DOC_QUESTION}),
     ('POST', '/api/workspace/ask', {'question': DECLINE_QUESTION}),
+    ('POST', '/api/workspace/ask', {'question': QUESTION, 'profile': 'desk'}),   # through a confirmed agent profile (agent_profiles): its scope, cut to the reader's
+    ('GET', '/api/workspace/profiles', None),
+    ('GET', '/api/workspace/profiles/desk', None),
+    ('GET', '/api/workspace/profiles/nothing', None),
     ('GET', '/api/workspace/ask', None),
     ('GET', '/api/workspace/ask/tally', None),
     ('GET', '/api/workspace/ask/{q}', None),
@@ -228,6 +240,9 @@ CALLS = [
     ('POST', '/api/workspace/impact', {'element': 'objtype:order', 'version': 1}),
     ('GET', '/api/workspace/needed', None),
     ('GET', '/api/workspace/notices', None),
+    ('GET', '/api/workspace/watches', None),   # watches: a reader's own last number, over the rows they may read
+    ('GET', '/api/workspace/watches/1', None),
+    ('GET', '/api/workspace/watches/999', None),
     ('GET', '/api/workspace/assistant/turns', None),
     ('GET', '/api/workspace/assistant/turns/1', None),
     ('GET', '/api/workspace/permissions', None),
@@ -260,21 +275,28 @@ POST_CLASSES = {
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE,
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
+    '/api/workspace/dashboards/draft': 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
     '/api/workspace/rule-items(/(confirm|choose))?': WRITES,
+    '/api/workspace/rule-items/draft': WRITES + '; asks the model at most 3 times, started by a person at the page (rule_drafter)',
+    '/api/workspace/profiles(/(update|confirm))?': WRITES + ' (an agent profile, put forward by a person at the page and confirmed by another: agent_profiles)',
     '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
+    '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
     '/api/workspace/questions-queue/rule': WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
         WRITES + '; key-check, suggest, meanings-draft, derived/trial, shape and expression ' + DRAFT,
+    '/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?': WRITES + '; review and recompute ask the model, started by a person at the page; draw ' + DRAFT,
     '/api/workspace/types/dbt-import': WRITES + '; its preview ' + DRAFT,
     '/api/workspace/relations(/(update|confirm|preview))?': WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': WRITES,
+    '/api/workspace/writeback(/(preview|test|resend))?': WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
     '/api/workspace/notices/read': WRITES,
+    '/api/workspace/watches(/(update|delete|run))?': WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': WRITES,
     '/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?':
         WRITES + '; preview, summary, columns, review, format-guess, expression/*, llm/* and ai/* ' + DRAFT,
     '/api/workspace/sources/(pull|refresh)': WRITES, '/api/workspace/sources(/(update|delete|test))?': WRITES + '; test reaches an outside database',
@@ -351,13 +373,14 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 17, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
-                 'case_check_route': 2, 'questions_route': 1}
+                 'graph_get': 0, 'use_layer.get': 20, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
+                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
                    'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items',
-                   'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue'}
+                   'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
+                   'profiles_route': '/api/workspace/profiles'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
@@ -527,9 +550,14 @@ def build_state(team, variant: str):
         must(ann.post('/api/workspace/types/derived', derived), derived['english_name'])
         line = next(d for d in must(bob.get(f'/api/workspace/types/{derived["type"]}/derived'), 'derived')['derived'] if d['id'] == derived['english_name'])
         must(bob.post('/api/workspace/types/derived/confirm', {'type': derived['type'], 'english_name': derived['english_name'], 'version': line['version'], 'seen': line['seen']}), 'confirm derived')
+    profile = must(ann.post('/api/workspace/profiles', PROFILE), 'agent profile')   # proposed by ann, confirmed by bob; it covers only what every state holds
+    must(bob.post('/api/workspace/profiles/confirm', {'id': profile['id'], 'version': profile['version']}), 'confirm agent profile')
     must(ann.post('/api/workspace/actions', {'name': 'expedite', 'type': 'order', 'properties': ['status_code'], 'description': 'waiting for a second person'}), 'action')
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
+    watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
+                                                   'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')
+    must(ann.post('/api/workspace/watches/run', {'id': watch['id']}), 'watch run')   # each reader's number over the rows they may read, in their notice
     # the hidden additions
     if variant in ('type', 'pipeline'):
         must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('secrets.csv', SECRETS)]}), 'secrets')

@@ -48,6 +48,10 @@ export const setUserDisabled = (id, disabled) => send("/api/users/disable", { id
 export const resetUserPassword = (id, password) => send("/api/users/reset-password", { id, password });
 export const getTwoPerson = () => request("/api/settings").then((b) => b.two_person);
 export const setTwoPerson = (enabled) => send("/api/settings", { two_person: enabled }).then((b) => b.two_person);
+/** The whole settings object ({two_person, smtp}): the Settings page reads both at once. */
+export const getSettings = () => request("/api/settings");
+/** The e-mail (SMTP) settings: `smtp` {host, port, from_address, tls, username, password?, clear_password?}, or null to switch e-mail off. The password never comes back. */
+export const setSmtp = (smtp) => send("/api/settings", { smtp }).then((b) => b.smtp);
 
 export const getDatasets = () => request("/api/workspace/datasets").then((b) => b.datasets);
 
@@ -117,6 +121,14 @@ export const confirmDerived = (type, englishName, version, seen, newValues = und
 export const trialDerived = (payload) => tryDerived("/trial", payload);
 export const shapeDerived = (type, path) => tryDerived("/shape", { type, path });
 export const checkDerivedExpression = (type, expression) => tryDerived("/expression", { type, expression });
+// an AI-generated derived property (ai_properties): defined, labelled, reviewed and computed by a person signed in; confirmed through confirmDerived
+const aiPath = (tail = "") => `/api/workspace/types/derived/ai${tail}`;
+export const createAiProperty = (payload) => send(aiPath(), payload);
+export const updateAiProperty = (payload, version) => send(aiPath("/update"), { ...payload, version });
+export const drawAiRows = (type, englishName, n = 20) => tryDerived("/ai/draw", { type, english_name: englishName, n });
+export const labelAiRows = (type, englishName, labels, remove = []) => send(aiPath("/label"), { type, english_name: englishName, labels, remove });
+export const reviewAiProperty = (type, englishName) => send(aiPath("/review"), { type, english_name: englishName });
+export const recomputeAiProperty = (type, englishName, retryFailed = false) => send(aiPath("/recompute"), { type, english_name: englishName, ...(retryFailed ? { retry_failed: true } : {}) });
 export const suggestTypes = (datasets, purpose) => send("/api/workspace/types/suggest", { datasets, purpose });
 /** A dbt manifest.json (its text): with apply false, what it would propose and skip, nothing written; with apply true, put forward for another builder to confirm. */
 export const importDbt = (manifest, apply) => send("/api/workspace/types/dbt-import", { manifest, apply });
@@ -134,6 +146,14 @@ export const submitAction = (action, key, params, reason) => send("/api/workspac
 export const decideRecord = (id, decision, note = "") => send("/api/workspace/actions/decide", { id, decision, note });
 export const withdrawRecord = (id) => send("/api/workspace/actions/withdraw", { id });
 export const undoRecord = (id) => send("/api/workspace/actions/undo", { id });
+// write-back: an action's settings and sends; save (confirmed again by another builder), show a test send, send it, resend. A person signed in only, never a token.
+export const getWriteback = (action) => request(`/api/workspace/writeback?action=${encodeURIComponent(action)}`);
+export const saveWriteback = (action, version, writeback) => send("/api/workspace/writeback", { action, version, writeback });
+/** What a test send from the row with this key would send ({method, url, headers, body, digest}): shown first, nothing is sent or written. */
+export const previewWriteback = (action, key) => tryOut("/api/workspace/writeback/preview", { action, key });
+/** Send what was shown, once, marked test: `digest` is the preview's, so a body that changed since is refused. */
+export const testWriteback = (action, key, digest) => send("/api/workspace/writeback/test", { action, key, digest });
+export const resendWriteback = (id) => send("/api/workspace/writeback/resend", { id });
 
 // pipelines. A try (preview, summary, expression trial) writes nothing, so it does not tell the navigation to count again.
 const pipelinePath = (name, tail = "") => `/api/workspace/pipelines/${encodeURIComponent(name)}${tail}`;
@@ -213,7 +233,8 @@ export const setPermission = (type, visibleTo) => send("/api/workspace/permissio
 export const setRowRules = (type, rules) => send("/api/workspace/row-rules", { type, rules });
 export const getNotices = () => request("/api/workspace/notices");
 export const readNotices = (fields) => send("/api/workspace/notices/read", fields);
-export const setActionNotify = (action, recipients) => send("/api/workspace/actions/notify", { action, recipients });
+/** The route replaces all four, so every save sends them all: `channel` "in_app" | "email" | "both", `conditions` the notice conditions (all must hold). */
+export const setActionNotify = (action, recipients, channel, conditions) => send("/api/workspace/actions/notify", { action, recipients, channel, conditions });
 export const setColumnAccess = (type, column, visibleTo) => send("/api/workspace/column-access", { type, column, visible_to: visibleTo });
 
 // Q&A: the scope line with the person's own history, one saved answer as it stands now, a new question
@@ -229,7 +250,7 @@ export const keepAssistantTurn = (turn) => send("/api/workspace/assistant/turns"
 export const markAssistantTurn = (id, outcome) => send(`/api/workspace/assistant/turns/${id}/outcome`, outcome);
 export const deleteAssistantTurn = (id) => send(`/api/workspace/assistant/turns/${id}/delete`, {});
 /** The model works out the query: it can take up to a minute, there is no timeout here. */
-export const askQuestion = (question) => send("/api/workspace/ask", { question });
+export const askQuestion = (question, payload) => send("/api/workspace/ask", payload ?? { question });   // payload: assistantModel.askPayload (a plan in steps)
 /** A builder's switch on one property: its values are not sent to the model that reads a question. */
 export const setValuesHidden = (id, column, hide) => send("/api/workspace/types/privacy", { id, column, hide_values: hide });
 
@@ -247,6 +268,15 @@ export const testSource = (name) => send("/api/workspace/sources/test", { name }
 /** Reads a table as a dataset: {source, table, name?, mode?, key_columns?}. Returns the run: {status, rows, version, error, detail}. */
 export const pullTable = (fields) => send("/api/workspace/sources/pull", fields).then((b) => b.run);
 export const refreshDataset = (dataset) => send("/api/workspace/sources/refresh", { dataset }).then((b) => b.run);
+// watches: a number on a type checked after each new data version, and the people told when it crosses a line. A watch never changes data.
+export const getWatches = () => request("/api/workspace/watches");
+export const getWatch = (id) => request(`/api/workspace/watches/${encodeURIComponent(id)}`);
+export const createWatch = (fields) => send("/api/workspace/watches", fields);
+export const updateWatch = (fields) => send("/api/workspace/watches/update", fields);
+export const deleteWatch = (id) => send("/api/workspace/watches/delete", { id });
+export const runWatch = (id) => send("/api/workspace/watches/run", { id }).then((b) => b.run);
+export const subscribeWatch = (id, on) => send("/api/workspace/watches/subscribe", { id, on });
+
 export const getSchedules = () => request("/api/workspace/schedules").then((b) => b.schedules);
 export const getScheduleRuns = (id) => request(`/api/workspace/schedules/${id}/runs`).then((b) => b.runs);
 export const createSchedule = (fields) => send("/api/workspace/schedules", fields);
@@ -268,6 +298,8 @@ export const getBoard = (id) => request(`/api/workspace/dashboards/${id}`);
 /** The board worked out for this person; `bar` is the filter bar's picks {field: value}; `params` the values typed for its parameters {name: value}. */
 export const getBoardData = (id, bar = {}, params = {}) => readPost("/api/workspace/dashboards/data", { id, bar, params });
 export const previewBoard = (spec, bar = {}, params = {}) => readPost("/api/workspace/dashboards/preview", { spec, bar, params });
+/** A board drafted by the model from one sentence and checked by code: {title, spec, components, dropped, preview, refused, calls, max_calls, model}. Nothing is saved. */
+export const draftBoard = (sentence) => readPost("/api/workspace/dashboards/draft", { sentence });
 export const createBoard = (payload) => send("/api/workspace/dashboards", payload);
 export const updateBoard = (payload) => send("/api/workspace/dashboards/update", payload);
 export const deleteBoard = (id) => send("/api/workspace/dashboards/delete", { id });
@@ -281,9 +313,18 @@ export const updateNeeded = (item, fields) => send("/api/workspace/needed/update
 export const deleteNeeded = (item) => send("/api/workspace/needed/delete", { id: item.id, version: item.version });
 export const confirmNeeded = (item) => send("/api/workspace/needed/confirm", { id: item.id, version: item.version });
 export const runNeeded = (repeats) => send("/api/workspace/needed/run", { repeats });
+
+// agent profiles (agent_profiles.py): the team's agents, put forward by one person and confirmed by another; asked through with askQuestion({profile, test})
+export const getProfiles = () => request("/api/workspace/profiles");
+export const proposeProfile = (fields) => send("/api/workspace/profiles", fields);   // profileModel.profilePayload
+export const updateProfile = (fields) => send("/api/workspace/profiles/update", fields);   // profileModel.editPayload
+export const confirmProfile = (profile) => send("/api/workspace/profiles/confirm", { id: profile.id, version: profile.version });
 // case check (case_check.py): the last run, and a new run of a case set against a document's rule items
 export const getCaseCheck = (document) => request(`/api/workspace/case-check${document ? `?document=${encodeURIComponent(document)}` : ""}`);
 export const runCaseCheck = (payload) => send("/api/workspace/case-check/run", payload);   // {document, cases, records}
+// the case drafter (case_drafter.py): the last set the AI drafted, and a new draft (at most 3 model calls; the case check runs on it at once)
+export const getCaseSet = (document) => request(`/api/workspace/case-sets${document ? `?document=${encodeURIComponent(document)}` : ""}`);
+export const draftCaseSet = (payload) => send("/api/workspace/case-sets/draft", payload);   // {document, records}
 export const getChangeReach = (document, cases) => request(`/api/workspace/case-check/change-reach?document=${encodeURIComponent(document)}&cases=${encodeURIComponent(cases)}`);
 // the question queue (question_queue.py): the judgement calls to rule on, and a ruling
 export const getQuestions = () => request("/api/workspace/questions-queue");
@@ -310,6 +351,10 @@ export const sendBackDocument = (id, version, reason) => send("/api/workspace/do
 export const removeDocument = (id, version, reason) => send("/api/workspace/documents/remove", { id, version, reason });
 /** {items, questions, catalogue}: the rule items of one document this person may see (rule_items.py). */
 export const getRuleItems = (document) => request(`/api/workspace/rule-items?document=${encodeURIComponent(document)}`);
+/** The rule drafter (rule_drafter.py): {drafted, covered, dropped, refused, questions, failed, empty, calls, max_calls, model, prompt_version}. At most 3 model calls;
+ * every draft checked by the service, kept in this person's name. `vocabulary` and `states` may be left out when the document's items already name them. */
+export const draftRuleItems = (document, clauses, vocabulary, states) =>
+  send("/api/workspace/rule-items/draft", { document, clauses, ...(vocabulary ? { vocabulary } : {}), ...(states ? { states } : {}) });
 /** One rule item put forward (rule_items.propose): {document, passage, quote, suffix, vocabulary, states?, kind, start?, when?, then, links?} or no_form. */
 export const proposeRuleItem = (payload) => send("/api/workspace/rule-items", payload);
 export const confirmRuleItem = (payload) => send("/api/workspace/rule-items/confirm", payload);   // {id, version, answered}

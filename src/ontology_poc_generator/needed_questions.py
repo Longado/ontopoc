@@ -38,6 +38,7 @@ Viewers do not see the list.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 from datetime import datetime, timedelta, timezone
 import json
@@ -316,12 +317,27 @@ def listing(conn, user: dict | None, model_ready: bool) -> dict:
     the limits, the runs' budget line, the run going now and the last one, and whether this person may start one now and why not."""
     _reader(conn, user)
     _close_cut_off(conn)
-    rows = _rows(conn)
-    run = _last_run(conn)
-    results = _results(conn, run)
-    why = _why_not(conn, user, model_ready, len(rows))
-    return {'questions': [_view(conn, r, user, results.get(r['id'])) for r in rows], 'limits': {'questions': MAX_QUESTIONS, 'repeats': MAX_REPEATS},
-            'budget': _budget(conn), 'running': _running_now(conn), 'last_run': run, 'can_run': {'ok': why is None, 'why': why}, 'two_person': two_person(conn)['active']}
+    with _one_moment(conn):   # a run's thread that finishes meanwhile is either still running here or over with its results, never over without them
+        rows = _rows(conn)
+        run = _last_run(conn)
+        results = _results(conn, run)
+        why = _why_not(conn, user, model_ready, len(rows))
+        return {'questions': [_view(conn, r, user, results.get(r['id'])) for r in rows], 'limits': {'questions': MAX_QUESTIONS, 'repeats': MAX_REPEATS},
+                'budget': _budget(conn), 'running': _running_now(conn), 'last_run': run, 'can_run': {'ok': why is None, 'why': why}, 'two_person': two_person(conn)['active']}
+
+
+@contextlib.contextmanager
+def _one_moment(conn):
+    """The reads inside as one moment of the file: a read transaction (BEGIN, deferred: it writes nothing and waits for no writer; a writer's commit waits for
+    it to end). Inside a caller's transaction, that one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute('BEGIN')
+    try:
+        yield
+    finally:
+        conn.execute('COMMIT')
 
 
 # --- writing ------------------------------------------------------------------------------------------------------------------------------------------------

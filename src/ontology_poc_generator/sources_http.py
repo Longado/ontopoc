@@ -8,7 +8,7 @@ import re
 
 from ontology_poc_generator.source_connect import SourceError
 from ontology_poc_generator.workspace_schedules import (
-    Forbidden, create_schedule, delete_schedule, list_schedules, schedule_runs, update_schedule)
+    Forbidden, NeedsPerson, create_schedule, delete_schedule, list_schedules, schedule_runs, update_schedule)
 from ontology_poc_generator.workspace_sources import (
     NotFound, create_source, delete_source, is_admin, list_sources, pull_table, refresh_dataset, refresh_runs, source_detail, source_tables, test_source,
     update_source, visible_run)
@@ -74,7 +74,8 @@ def schedules_get(conn, parts: list[str], user: dict | None) -> Reply:
 
 
 def schedules_post(conn, route: str, payload: dict, who: str | None, user: dict | None) -> Reply:
-    """POST /api/workspace/schedules (create), /update (change it, or switch it on or off), /delete. Another person's schedule is theirs or an admin's to change (403)."""
+    """POST /api/workspace/schedules (create), /update (change it, or switch it on or off), /delete. Another person's schedule is theirs or an admin's to change (403).
+    A token may not make or change a source's schedule (403, needs_person), as it may not pull."""
     try:
         if route == '':
             return 200, create_schedule(conn, payload, who, user)
@@ -86,6 +87,9 @@ def schedules_post(conn, route: str, payload: dict, who: str | None, user: dict 
         return 404, {'error': tr('没有这个调度', 'There is no such schedule')}
     except Forbidden as exc:
         return 403, {'error': str(exc)}
+    except NeedsPerson:
+        from ontology_poc_generator.auth_http import person_only   # the gate's sentence for the source routes
+        return 403, {'error': person_only('/api/workspace/sources'), 'needs_person': True}
     except NotFound as exc:   # a pipeline that is not there and one kept from this person read the same
         return 404, {'error': str(exc)}
     except ValueError as exc:

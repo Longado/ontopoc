@@ -36,7 +36,7 @@ export function GroupColumns({ fields, reach, current = "" }) {
   const known = fields.some((f) => f.key === current) || (reach ?? []).some((r) => r.key === current);
   return (
     <>
-      {fields.map((f) => <option key={f.key} value={f.key}>{f.name}{f.derived ? t("boards.chart.derived") : ""}</option>)}
+      {fields.filter((f) => f.groupable !== false).map((f) => <option key={f.key} value={f.key}>{f.name}{f.derived ? t("boards.chart.derived") : ""}</option>)}
       {(reach ?? []).map((r) => <option key={r.key} value={r.key}>{t("boards.chart.via", { name: r.name, relation: r.relation_name })}</option>)}
       {current && !known && <option value={current}>{current.startsWith("via:") ? t("boards.chart.viaUnconfirmed") : current}{t("boards.chart.unavailable")}</option>}
     </>

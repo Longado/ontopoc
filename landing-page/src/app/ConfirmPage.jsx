@@ -3,6 +3,7 @@ import { confirmConflictNote, confirmItem, decideRecord, getQueue, previewImpact
 import { ImpactList, ReceiptPanel, WorkspaceReceipt } from "./ImpactList.jsx";
 import { KIND, groupTitle } from "./batchModel.js";
 import { approveWarning, batchPlan, batchSummary, queueCounts, queueLegend, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
+import { emailQueuedText } from "./actionModel.js";
 import { t } from "./i18n/index.js";
 import { timeText } from "./format.js";
 import { itemHref } from "./relationModel.js";
@@ -26,7 +27,7 @@ function waitWords(item, mode) {
 }
 
 /** One item of the queue as one compact row: what it is and its state, one line of what changed, the real problems set apart, and Confirm / Send back in the row. */
-function Row({ item, picked, onPick, onChanged, onConfirmed }) {
+function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
   const row = queueRow(item);
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState("");
@@ -48,7 +49,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed }) {
     setBusy(false);
   };
   const confirm = () => act(async () => {
-    if (row.mode === "approve") return decideRecord(item.record, "approve");
+    if (row.mode === "approve") return onSaid?.(emailQueuedText(await decideRecord(item.record, "approve")));   // e-mail goes afterwards: the approval only says how many wait
     await confirmItem(item.element, item.version, item.seen);
     onConfirmed?.([item.element]);
   });
@@ -230,9 +231,10 @@ export function ConfirmPage() {
     setBusy(true);
     setSaid("");
     const results = [];
+    let queued = 0;
     for (const step of plan) {
       try {
-        if (step.call === "approve") await decideRecord(step.record, "approve");
+        if (step.call === "approve") queued += (await decideRecord(step.record, "approve"))?.email_queued ?? 0;
         else await confirmItem(step.element, step.version, step.seen);
         results.push({ title: step.title, ok: true, element: step.call === "approve" ? null : step.element });
       } catch (e) {
@@ -240,7 +242,7 @@ export function ConfirmPage() {
       }
     }
     setPicked(new Set());
-    setSaid(batchSummary(results));
+    setSaid([batchSummary(results), emailQueuedText({ email_queued: queued })].filter(Boolean).join(" · "));
     const confirmed = results.filter((r) => r.ok && r.element).map((r) => r.element);
     if (confirmed.length) setReceiptFor(confirmed);
     setBusy(false);
@@ -266,7 +268,7 @@ export function ConfirmPage() {
       {data && data.items.length > 0 && (
         <ul className="queue">
           {(data.groups ?? []).map((g) => <GroupRow key={g.key} group={g} items={data.items} />)}
-          {items.map((item) => <Row key={`${item.element}@${item.version}@${item.state}`} item={item} picked={pickedHere.has(item.element)} onPick={pick} onChanged={reload} onConfirmed={setReceiptFor} />)}
+          {items.map((item) => <Row key={`${item.element}@${item.version}@${item.state}`} item={item} picked={pickedHere.has(item.element)} onPick={pick} onChanged={reload} onConfirmed={setReceiptFor} onSaid={setSaid} />)}
           {conflicts.map((item) => <ConflictRow key={item.element} item={item} onChanged={reload} />)}
         </ul>
       )}

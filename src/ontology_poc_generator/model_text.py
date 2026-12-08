@@ -36,11 +36,13 @@ LABELS = {
     'reason_from_model': r'reason|steps\[\d+\]\.text',
     'from_model': r'reason|text|ask|facts\[\d+\]|steps\[\d+\]\.text',
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
+    # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
+    'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*',
 }
 
 # The free-text fields a person types, at the top of an HTTP request body or MCP tool arguments: words there are theirs from then on. The same key nested deeper (a card, a
 # spec, a list of items) is data the page or an agent forwards, often the model's own, and takes no mark off.
-TYPED = ('question', 'purpose', 'sentence', 'message', 'text', 'asked')
+TYPED = ('question', 'purpose', 'sentence', 'message', 'text', 'asked', 'instructions')   # instructions: an agent profile's, a person's words (agent_profiles)
 
 # Where model text may go out as it is, each with its reason. One entry: (exit, path pattern, JSON key pattern, reason).
 # exit: 'http', 'mcp' or 'record'. path: a regex matched in full against the route (HTTP: 'GET /api/...' with the query
@@ -55,6 +57,9 @@ _KEPT = {   # an Ask answer's keys, as it goes out and as it is kept (record qa_
     r'query_text': "code's own rendering of the query it compiled and ran: it repeats what the model wrote only after compile_query checked it",
     r'written': "the query text the model wrote (writes: 'query'); it runs only after compile_query checks it, and the page shows code's query_text",
     r'path|query\..*|steps\[\d+\]\.query\..*': "the model's structured query as code ran it; a lookup value in it is bound as data and shown as what was looked up",
+    r'trace\[\d+\]\.(purpose|written|query_text|path|query\..*|within\..*|anchors\[\d+\]\.value)|numbers\[\d+\]\.query_text|refusal\.anchors\[\d+\]\.value':
+        "a step of a plan in steps (writes: 'steps'): the model's purpose line and query as it wrote them, beside code's compiled query_text, the query it ran and "
+        "the values it checked against the data; the step's count and status are code's",
     r'definitions_used\[\d+\]\.basis': "the model's note on a view it applied, kept in its structured reply; the view itself is resolved against confirmed views",
     r'documents\.quotes\[\d+\]\.(sentence\.)?quote': 'a quote code checked is verbatim in a confirmed passage',
     r'draft\.(reason|object|key\..*|params\..*|values\..*|asked\..*|beside\[\d+\]\..*|submit\..*)':
@@ -95,6 +100,28 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "the explanation goes out with its label: written by AI, the step settings rule"),
     ('http', r'POST /api/workspace/types/suggest|GET /api/workspace/tasks', r'(proposed|tasks\[\d+\]\.proposed)\[\d+\]\.basis',
      "object type suggestions are drafts shown as the model's; applied only with a draft receipt"),
+    # A7, an AI-generated derived property (ai_properties): the value of each row is the model's answer, checked against the output type (a short text at most
+    # max_chars long). Each exit below carries the value beside ai_generated (on the property, its column, or the line that names it): the page badges it "AI-generated".
+    ('http', r'GET /api/workspace/types/[^/]+/derived', r'derived\[\d+\]\.(trial\.examples\[\d+\]\.value|ai\.review_rows\[\d+\]\.(ai\[\d+\]|expected)|ai\.labels\[\d+\]\.expected)',
+     "an AI-generated property's values and its sample review's answers (beside the answer a person expected), on its card, which carries ai_generated and the badge"),
+    ('http', r'POST /api/workspace/types/derived/ai(/(update|review|label))?', r'trial\.examples\[\d+\]\.value|rows\[\d+\]\.(values\[\d+\]|expected)|labels\[\d+\]\.expected',
+     "the same values and review answers (beside the answer a person expected), returned to the person who saves, labels or reviews the AI-generated property"),
+    ('http', _ASK, r'answer\.groups\[\d+\]\[\d+\]',
+     "a group of an answer by an AI-generated category or number: held to its list or range by code, and the answer names it in ai_generated (a short text is never grouped on)"),
+    ('record', 'qa_question', r'(answer\.)?answer\.groups\[\d+\]\[\d+\]', "the same group, as the answer is kept"),
+    ('http', r'POST /api/workspace/(explore/chart|dashboards/(data|preview))', r'(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label)',
+     "a group of a chart by an AI-generated category or number: held to its list or range, and the chart names it in ai_generated (a short text is never grouped on)"),
+    ('http', r'GET /api/workspace/types/[^/]+/objects', r'rows\[\d+\]\[\d+\]',
+     "a cell of a type's objects: an AI-generated property's column is marked ai_generated in columns, and the page badges it"),
+    ('http', r'POST /api/workspace/explore/table', r'rows\[\d+\]\[\d+\]',
+     "a cell of the explorer's table: an AI-generated property's field is marked ai_generated in columns and fields, and the page badges it"),
+    ('http', r'POST /api/workspace/case-sets/draft|GET /api/workspace/case-sets',
+     r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
+     "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
+     "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
+    ('http', r'POST /api/workspace/dashboards/draft',
+     r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
+     "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query is code's own text of the query it compiled and ran, and nothing is saved until the person presses Apply"),
 ]
 
 

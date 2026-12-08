@@ -1,0 +1,21 @@
+/* agent profiles (ProfilesPage.jsx): the list, one agent, its form and its test chat */
+.profiles h2 { margin: 0 0 var(--s1); font-size: var(--body, 15px); font-weight: 600; }
+.ap-layout { display: grid; grid-template-columns: minmax(200px, 260px) 1fr; gap: var(--s3); align-items: start; }
+@media (max-width: 800px) { .ap-layout { grid-template-columns: 1fr; } }
+.ap-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ap-list button { width: 100%; text-align: left; display: grid; gap: 2px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--grey-line); background: var(--bg); }
+.ap-list button[aria-current="true"] { border-color: var(--ink); }
+.ap-list .small { color: var(--muted); }
+.ap-detail { display: grid; gap: var(--s2); }
+.ap-instructions { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-family: inherit; }
+.ap-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ap-form { display: grid; gap: 12px; }
+.ap-form textarea, .ap-form input[type="text"] { width: 100%; }
+.ap-form fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.ap-form legend { padding: 0; margin-bottom: 4px; font-size: var(--small); color: var(--muted); }
+.ap-form .ap-check { display: inline-flex; gap: 6px; align-items: center; }
+.ap-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.ap-test-label { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--orange-soft); color: var(--orange-ink); font-size: 11px; font-weight: 600; line-height: 20px; }
+.ap-test form { display: flex; gap: 8px; margin: 8px 0; }
+.ap-test input { flex: 1; }
+.profile-pick select { max-width: 180px; }

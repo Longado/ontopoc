@@ -96,3 +96,14 @@ export const headlineStands = (headline) => Boolean(headline.grey?.length || hea
 
 /** A component's answer as the card says it: what it could not show, in words, or "". */
 export const unavailableText = (component) => (component.status === "ok" ? "" : component.message);
+
+/** A board drafted from one sentence (POST /api/workspace/dashboards/draft), in what the page lists beside its preview: the components kept grey with who can
+ * confirm them, the queries dropped with the reason, and whether there is anything to apply. */
+export const draftNotes = (draft) => ({
+  grey: (draft?.components ?? []).filter((c) => c.grey).map((c) => ({ id: c.id, title: c.title, waiting: c.waiting })),
+  dropped: (draft?.dropped ?? []).map((d, i) => ({ key: `${i}`, title: d.title || t("boards.draft.untitled"), said: d.said ?? "", reason: d.reason })),
+  applicable: Boolean(draft?.spec?.components?.length),
+});
+
+/** What Apply saves: the drafted board as an ordinary private board, in the name of the person who presses it. Nothing was saved before. */
+export const applyPayload = (draft) => ({ name: draft.title, spec: draft.spec, scope: "private", visible_to: [], expires_at: null, refresh_seconds: 0 });

@@ -1,4 +1,5 @@
-"""Live data sources: a PostgreSQL or MySQL connection an admin sets up, the tables a builder reads from it as datasets, and the log of every pull.
+"""Live data sources: a PostgreSQL or MySQL connection, or a REST API endpoint (source_rest), an admin sets up, the tables a builder reads from it as datasets,
+and the log of every pull. A REST source has one table, `records`: every page of its endpoint, read whole before anything is written.
 
 A pulled table goes through the same door as an uploaded file (plan_upload, apply_upload, recheck_after_write in workspace_store and object_types): the rows
 become a new dataset version, typed from their text, and whatever was confirmed on the version before is checked against it, so a pull that moves the data
@@ -26,6 +27,7 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import recheck_after_write
 from ontology_poc_generator.source_connect import (
     DEFAULT_PORTS, generic_failure, KINDS, MAX_PULL_ROWS, TLS_MODES, SourceError, check_ca, connect, describe, records_of, screen_host)
+from ontology_poc_generator import source_rest
 from ontology_poc_generator.source_vault import seal, unseal
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
@@ -34,6 +36,7 @@ from ontology_poc_generator.workspace_store import (
 NAME_LIMIT = 60
 TEXT_LIMIT = 253
 LOCAL_HOSTS = {'localhost', '127.0.0.1', '::1', '[::1]'}
+SOURCE_KINDS = {**KINDS, 'rest': 'REST API'}
 STATUS_WORDS = TrMap({'untested': ('未测试', 'Not tested'), 'ok': ('正常', 'OK'), 'failed': ('失败', 'Failed')})
 ORIGIN_PREFIX = 'source:'
 RUN_LIST_LIMIT = 50
@@ -115,10 +118,16 @@ def public_source(conn, row: dict, user: dict | None) -> dict:
     admin's. Never the password, not even sealed: `has_password` says one is kept."""
     admin = is_admin(user)
     failed = row['status'] == 'failed'
-    out = {'name': row['name'], 'kind': row['kind'], 'kind_label': KINDS[row['kind']], 'status': row['status'], 'status_label': STATUS_WORDS[row['status']],
+    rest = row['kind'] == 'rest'
+    out = {'name': row['name'], 'kind': row['kind'], 'kind_label': SOURCE_KINDS[row['kind']], 'status': row['status'], 'status_label': STATUS_WORDS[row['status']],
            'status_at': row['status_at'], 'status_note': row['status_note'] if admin else (generic_failure() if failed else None),
            'can_write': None if row['can_write'] is None else bool(row['can_write']), 'tls': row['tls'] or 'required', 'tables': bound_for(conn, row['id'], user)}
-    if admin:
+    if admin and rest:   # the settings, and whether a token or key is kept: never the token
+        config = json.loads(row['rest_json'])
+        out |= {'url': config['url'], 'host': row['host'], 'port': row['port'], 'auth': config['auth'], 'header_name': config.get('header_name'), 'query_param': config.get('query_param'),
+                'has_secret': config['auth'] != 'none', 'records_path': config['records_path'], 'paging': config['paging'], 'on_cap': config['on_cap'],
+                **{field: config.get(field, default) for field, (default, _, _) in source_rest.LIMITS.items()}, 'created_by': row['created_by'], 'created_at': row['created_at']}
+    elif admin:
         out |= {'write_note': row['write_note'], 'host': row['host'], 'port': row['port'], 'database': row['database'], 'username': row['username'], 'has_password': True,
                 'local': row['host'].strip('[]').lower() in LOCAL_HOSTS, 'created_by': row['created_by'], 'created_at': row['created_at'],
                 'custom_ca': bool(row.get('ca_pem'))}   # whether the source carries its own CA, never the certificate
@@ -217,6 +226,8 @@ def create_source(conn, payload: dict, who: str | None) -> dict:
     if re.search(r'[/@\\]', name):
         raise ValueError(tr('数据源的名字里不能有 / @ \\（它会写进数据集的来源里）', 'A source name cannot contain / @ \\ (it is written into the source of a dataset)'))
     kind = payload.get('kind')
+    if kind == 'rest':
+        return _create_rest(conn, name, payload, who)
     if kind not in KINDS:
         raise ValueError(tr('数据库类型只能选 PostgreSQL 或 MySQL', 'The database type can only be PostgreSQL or MySQL'))
     fields = _connection_fields(payload, kind)
@@ -237,6 +248,61 @@ def create_source(conn, payload: dict, who: str | None) -> dict:
     return public_source(conn, _row(conn, name), None)
 
 
+def _rest_fields(payload: dict, current: dict | None = None) -> tuple[dict, tuple]:
+    """(the REST settings checked, (scheme, host, port) of the URL). ValueError in words: a URL off the allow list is refused here, before it is saved."""
+    try:
+        config = source_rest.clean_config(payload, current)
+        source_rest.screen_url(config['url'])
+        return config, source_rest.origin(config['url'])
+    except SourceError as exc:
+        raise ValueError(str(exc)) from None
+
+
+def _create_rest(conn, name: str, payload: dict, who: str | None) -> dict:
+    """{name, kind: rest, url, auth, header_name?, secret?, records_path, paging, max_pages, on_cap, timeout_seconds, deadline_seconds, max_bytes}: save a REST source,
+    status 未测试. The token or key is sealed on the way in, like a database password."""
+    config, (scheme, host, port) = _rest_fields(payload)
+    secret = payload.get('secret') if config['auth'] != 'none' else ''
+    if config['auth'] != 'none':
+        source_rest.check_secret(secret)
+    if _name_taken(conn, name):
+        raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"'))
+    stamp, signer = now_text(), str(who or '').strip() or tr('未署名', 'unsigned')
+    try:
+        conn.execute('INSERT INTO data_source(name, kind, host, port, database, username, secret, tls, ca_pem, created_by, created_at, updated_at, rest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                     (name, 'rest', host, port, '', '', seal(_directory(conn), secret), 'required' if scheme == 'https' else 'none', None, signer, stamp, stamp,
+                      json.dumps(config, ensure_ascii=False)))
+    except sqlite3.IntegrityError:
+        raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"')) from None
+    log_write(conn, signer, f'source:{name}', 'created', {'kind': 'rest', 'url': config['url'], 'auth': config['auth'], 'paging': config['paging']['mode']})
+    return public_source(conn, _row(conn, name), None)
+
+
+def _update_rest(conn, row: dict, payload: dict, who: str | None) -> dict:
+    """Change a REST source's settings; what is left out stays. A new token replaces the saved one; the saved one is kept only while the URL's scheme, host and port,
+    the way it is sent and the header name are what they were: a saved token is not sent to a new place without being typed again."""
+    current = json.loads(row['rest_json'])
+    config, (scheme, host, port) = _rest_fields(payload, current)
+    secret = payload.get('secret')
+    if secret not in (None, ''):
+        source_rest.check_secret(secret)
+    moved = source_rest.origin(current['url']) != (scheme, host, port) or (config['auth'], config.get('header_name'), config.get('query_param')) != (current['auth'], current.get('header_name'), current.get('query_param'))
+    if config['auth'] == 'none':
+        sealed = seal(_directory(conn), '')
+    elif secret:
+        sealed = seal(_directory(conn), secret)
+    elif moved or current['auth'] == 'none':
+        raise ValueError(tr('改了地址的主机、端口或协议，或改了认证方式，要重新填令牌：保存的令牌不会自己送到新的地方去',
+                            'You changed the host, port or scheme of the address, or the way it authenticates, so enter the token again: the saved token is not sent to a new place on its own'))
+    else:
+        sealed = row['secret']
+    signer = str(who or '').strip() or tr('未署名', 'unsigned')
+    conn.execute("UPDATE data_source SET host = ?, port = ?, secret = ?, tls = ?, rest_json = ?, status = 'untested', status_at = NULL, status_note = NULL, updated_at = ? WHERE id = ?",
+                 (host, port, sealed, 'required' if scheme == 'https' else 'none', json.dumps(config, ensure_ascii=False), now_text(), row['id']))
+    log_write(conn, signer, f'source:{row["name"]}', 'updated', {'url': config['url'], 'auth': config['auth'], 'paging': config['paging']['mode'], 'secret_changed': bool(secret)})
+    return public_source(conn, _row(conn, row['name']), None)
+
+
 def update_source(conn, payload: dict, who: str | None) -> dict:
     """{name, host, port, database, username, password?, tls?}: change the connection. The name stays (datasets say where they came from by it). A blank password
     keeps the one saved, but only while the host, port, database and account are what they were: the saved password is not sent to a new place without its owner
@@ -245,6 +311,8 @@ def update_source(conn, payload: dict, who: str | None) -> dict:
         row = _row(conn, payload.get('name'))
     except KeyError:
         raise ValueError(tr('没有这个数据源', 'There is no such source')) from None
+    if row['kind'] == 'rest':
+        return _update_rest(conn, row, payload, who)
     fields = _connection_fields({**{k: row[k] for k in ('host', 'port', 'database', 'username')}, **{k: v for k, v in payload.items() if k in ('host', 'port', 'database', 'username')}}, row['kind'])
     password = payload.get('password')
     if password is not None and not isinstance(password, str):
@@ -290,6 +358,15 @@ def delete_source(conn, name: str, who: str | None) -> dict:
 def _open(conn, row: dict):
     """An open connection to the source, with every failure turned into a SourceError whose text holds no password (and whose `public` text holds nothing of the database)."""
     password = unseal(_directory(conn), row['secret'])
+    if row['kind'] == 'rest':   # nothing is dialled until a page is asked for; every failure is a RestError with no server text
+        try:
+            yield source_rest.RestSource(json.loads(row['rest_json']), password)
+        except SourceError:
+            raise
+        except Exception as exc:   # not ours: its text is not kept (it could hold what the server sent), only what kind it was, in the service's log
+            print(f'REST source “{row["name"]}” stopped with {type(exc).__name__}', file=sys.stderr, flush=True)
+            raise SourceError(internal_error()) from None
+        return
     live = connect(row['kind'], row['host'], row['port'], row['database'], row['username'], password, row['tls'] or 'required', row.get('ca_pem'))
     try:
         yield live
@@ -317,6 +394,8 @@ def test_source(conn, name: str, who: str | None) -> dict:
     """Connect, list the tables (the database's own row estimates) and check whether the account can write. The result is kept on the source (正常 or 失败 and when).
     Returns {status, status_label, note, tables, can_write, write_note}; a failure comes back as status 失败 with its reason, not as an error. An admin's call."""
     row = _row(conn, name)
+    if row['kind'] == 'rest':
+        return _test_rest(conn, row, who)
     result = {'status': 'failed', 'tables': [], 'can_write': None, 'write_note': None}
     try:
         with _open(conn, row) as live:
@@ -334,10 +413,28 @@ def test_source(conn, name: str, who: str | None) -> dict:
     return {**result, 'status_label': STATUS_WORDS[result['status']], 'note': note, 'tables': _annotated(conn, row, result['tables'], None)}
 
 
+def _test_rest(conn, row: dict, who: str | None) -> dict:
+    """The test fetch of a REST source: page 1 only, read and flattened. Returns what test_source returns, with the first page's columns, how many records it held
+    and which fields are arrays (kept as JSON text)."""
+    result = {'status': 'failed', 'tables': [], 'can_write': None, 'write_note': None, 'columns': [], 'records': None, 'arrays': {}}
+    try:
+        with _open(conn, row) as live:
+            first = live.first_page()
+            result = {**result, 'status': 'ok', 'tables': live.tables(), **first}
+        note = None
+    except (SourceError, ValueError) as exc:
+        note = str(exc)
+    conn.execute('UPDATE data_source SET status = ?, status_at = ?, status_note = ? WHERE id = ?', (result['status'], now_text(), note, row['id']))
+    log_write(conn, str(who or '').strip() or tr('未署名', 'unsigned'), f'source:{row["name"]}', 'tested', {'status': result['status']})
+    return {**result, 'status_label': STATUS_WORDS[result['status']], 'note': note, 'tables': _annotated(conn, row, result['tables'], None)}
+
+
 def source_tables(conn, name: str, user: dict | None) -> list[dict]:
     """The tables a builder can pick from a source: the database's own row estimates, as they were up to TABLE_CACHE_SECONDS ago (one look at the database serves every
     click), each with the dataset it is already read as. While one look is under way another asks to wait, or gets the last answer. SourceError otherwise."""
     row = _row(conn, name)
+    if row['kind'] == 'rest':   # one table, whatever the endpoint answers: nothing to ask it
+        return _annotated(conn, row, source_rest.RestSource(json.loads(row['rest_json']), None).tables(), user)
     cached = _table_cache.get(row['name'])
     if cached is None or time.monotonic() - cached[0] >= TABLE_CACHE_SECONDS:
         with claimed(('source', row['name'], '')) as got:
@@ -443,6 +540,7 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
         try:
             with _open(conn, source) as live:
                 columns, rows = live.read(table, MAX_PULL_ROWS + 1)
+                fetched = getattr(live, 'report', None)   # a REST pull: pages read, the page cap, array fields, cells redacted
             if len(rows) > MAX_PULL_ROWS:
                 raise SourceError(tr(f'“{table}”超过 {MAX_PULL_ROWS:,} 行，一次读不完。在数据库里建一个只含需要的行和列的视图，再读那个视图', f'"{table}" has more than {MAX_PULL_ROWS:,} rows and cannot be read in one go. Create a view with only the rows and columns you need in the database, and read that view'))
             records, left_out = records_of(columns, rows)
@@ -475,10 +573,10 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                 problem = recheck_after_write(conn, dataset, who) if done['created'] else None
                 flagged = sorted(before - _confirmed(conn))
             detail = {'changes': {k: v for k, v in done['changes'].items() if k not in ('source', 'pipeline')}, 'left_out': left_out, 'flagged': flagged, 'flagged_count': len(flagged),
-                      'recheck_error': problem, 'overwritten_action_rows': len(overwrites) if done['created'] else 0}
+                      'recheck_error': problem, 'overwritten_action_rows': len(overwrites) if done['created'] else 0, **({'fetch': fetched} if fetched else {})}
             return finish_run(conn, run_id, 'success', rows=len(records), dataset=dataset, version=done['dataset']['version'], changed=done['created'], detail=detail)
-        except (SourceError, ValueError) as exc:
-            return finish_run(conn, run_id, 'failed', dataset=dataset, error=str(exc), error_public=getattr(exc, 'public', str(exc)))
+        except (SourceError, ValueError) as exc:   # a REST failure says which page and why (detail)
+            return finish_run(conn, run_id, 'failed', dataset=dataset, error=str(exc), error_public=getattr(exc, 'public', str(exc)), detail=getattr(exc, 'detail', None))
         except Exception as exc:   # not ours: the run is not left "running", the person is told something went wrong, and what it was is in the service's log
             print(f'pull of “{table}” from “{source["name"]}” stopped with {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
             return finish_run(conn, run_id, 'failed', dataset=dataset, error=internal_error())
@@ -508,7 +606,7 @@ def pull_table(conn, payload: dict, who: str | None, user: dict | None, lock) ->
         raise ValueError(tr('刷新方式只有按主键更新（update_by_key）和覆盖（overwrite）两种', 'The refresh mode can only be update by key (update_by_key) or overwrite (overwrite)'))
     if mode == 'update_by_key' and not (isinstance(keys, list) and keys and all(isinstance(c, str) and c for c in keys)):
         raise ValueError(tr('按主键更新要先选出主键列（key_columns），例如 ["订单号"]', 'Updating by key needs the key columns (key_columns) chosen first, for example ["Order ID"]'))
-    name = bound['dataset'] if bound else str(payload.get('name') or table.rsplit('.', 1)[-1]).strip()
+    name = bound['dataset'] if bound else str(payload.get('name') or (source['name'] if source['kind'] == 'rest' else table.rsplit('.', 1)[-1])).strip()
     if not name or len(name) > 100:
         raise ValueError(tr('数据集名字要写 1 到 100 个字', 'The dataset name must be 1 to 100 characters'))
     if dataset_hidden(conn, name, user):

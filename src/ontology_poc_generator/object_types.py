@@ -32,7 +32,7 @@ from ontology_poc_generator.type_access import can_access, column_allowed, datas
 from ontology_poc_generator.value_rules import EXAMPLES, REASON_EXAMPLES, RuleRefused, broken_text, columns_of, must_hold, note as rules_note, read_rules, run as run_rules, says as rule_says
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
-    SelfConfirmation, barred, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, element_state_writes, fan_marks, log_line,
+    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, element_state_writes, fan_marks, log_line,
     may_confirm, next_record, now_text, record_result, restore_if_back, tracked)
 
 TYPE_PREFIX = 'objtype:'
@@ -42,6 +42,7 @@ VIEW_PREFIX = 'objview:'
 ACTION_PREFIX = 'objaction:'
 PIPELINE_PREFIX = 'pipeline:'
 DERIVED_PREFIX = 'derived:'
+PROFILE_PREFIX = 'agentprofile:'   # an agent profile (agent_profiles): a team's configured agent, confirmed like a definition
 ENGLISH_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,39}')
 MAX_NAME, MAX_DESCRIPTION = 40, 200
 OBJECT_PAGE = 50
@@ -994,45 +995,60 @@ def stale_word(cause: str | None, via: str | None) -> str | None:
 
 
 _MOVES = contextvars.ContextVar('ontopoc_moves', default=None)   # what has gone back to needs_look in the operation running now (one_telling)
+_REFRESHED = contextvars.ContextVar('ontopoc_refreshed', default=None)   # the datasets that got a new version in it (recheck_after_write), for the watchers
 
 
 @contextlib.contextmanager
 def one_telling(conn):
     """One operation (an upload of several files, a pull, a scheduled run, a pipeline run, an edit): everything _flag sends back to needs_look inside it is told once,
-    when the outermost of these ends and its writes are done, so each person gets one notice for the whole of it. One inside another adds to the outer one."""
+    when the outermost of these ends and its writes are done, so each person gets one notice for the whole of it. One inside another adds to the outer one. Then the
+    watchers on the datasets that got a new version in it recompute their numbers, once (watches.after_refresh), after what moved has moved."""
     if _MOVES.get() is not None:
         yield
         return
-    token = _MOVES.set([])
+    token, refreshed = _MOVES.set([]), _REFRESHED.set([])
     try:
         yield
     finally:
-        moved = _MOVES.get()
+        moved, names = _MOVES.get(), _REFRESHED.get()
         _MOVES.reset(token)
+        _REFRESHED.reset(refreshed)
         tell_safely(conn, moved)
+        if names:
+            from ontology_poc_generator.watches import after_refresh   # watches reads this module: imported here, where it is used
+            after_refresh(conn, names)
 
 
 def tell_safely(conn, moved: list[str]) -> None:
     """Tell who can confirm what moved (notices.tell_moved), only what still needs another look now (a write rolled back took its move with it). Telling never
-    undoes or stops the move: the notices are written under a savepoint of their own, and when writing them fails they are dropped and the service's log says so."""
-    outside = not conn.in_transaction   # after the operation's own writes: the savepoint is the whole transaction
+    undoes or stops the move: the notices are written under a savepoint of their own, and when writing them fails they are dropped and the service's log says so.
+    After the operation's own writes (outside a transaction) the write lock is taken first (BEGIN IMMEDIATE waits on the busy timeout while another connection,
+    such as the mail sender's, holds it; a transaction that read first and then asks for the lock is refused at once)."""
+    outside = not conn.in_transaction
     try:
-        wanted = [e for e in dict.fromkeys(moved) if (r := element_row(conn, e)) is not None and r['state'] == 'needs_look']
-        if not wanted:
+        if not moved:
             return
-        from ontology_poc_generator.notices import tell_moved   # notices reads this module: imported here, where it is used
-        conn.execute('SAVEPOINT tell_moved')
-        try:
-            tell_moved(conn, wanted)
-        except BaseException:
-            conn.execute('ROLLBACK TO tell_moved')
+        if outside:
+            conn.execute('BEGIN IMMEDIATE')
+        wanted = [e for e in dict.fromkeys(moved) if (r := element_row(conn, e)) is not None and r['state'] == 'needs_look']
+        if wanted:
+            from ontology_poc_generator.notices import tell_moved   # notices reads this module: imported here, where it is used
+            conn.execute('SAVEPOINT tell_moved')
+            try:
+                tell_moved(conn, wanted)
+            except BaseException:
+                conn.execute('ROLLBACK TO tell_moved')
+                conn.execute('RELEASE tell_moved')
+                raise
             conn.execute('RELEASE tell_moved')
-            raise
-        conn.execute('RELEASE tell_moved')
-    except Exception as exc:
+        if outside:
+            conn.execute('COMMIT')
+    except BaseException as exc:
         if outside and conn.in_transaction:   # never leave a transaction of ours open behind the operation
             with contextlib.suppress(Exception):
                 conn.execute('ROLLBACK')
+        if not isinstance(exc, Exception):
+            raise
         print(f'notices of definitions that went back were not written: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
 
 
@@ -1137,6 +1153,7 @@ def recheck_after_write(conn, name: str, signer: str) -> str | None:
     to still hold: everything confirmed that reads the dataset goes to needs_look saying so, and the error is returned for the answer, so a new version is never
     live with its readers silently left confirmed. Who can confirm what moved is told once, at the end (one_telling)."""
     with one_telling(conn):
+        _REFRESHED.get().append(name)
         try:
             recheck_dependents(conn, name, signer)
         except Exception as exc:   # whatever went wrong, the readers are flagged and the person is told
@@ -1269,6 +1286,8 @@ def write_confirmation(conn, element_id: str, content: dict, evidence: str | Non
     refused with who did and the ways out (held_note); with two-person confirmation off it is allowed and marked a self-confirmation."""
     row = element_row(conn, element_id)
     person = actor_id_for(who)
+    if row is not None and person is not None and two_person(conn)['active'] and person in sample_people(conn, element_id):
+        raise SelfConfirmation(tr('这批样本是你标注或审核的，要另一位来确认', 'You labelled or reviewed this sample, so someone else must confirm it'))
     if row is not None and tracked(element_id) and not may_confirm(conn, row, person):
         raise SelfConfirmation(held_note(conn, row) or tr('这一条是你自己提的，要另一位来确认', 'You put this forward yourself, so someone else must confirm it'))
     own = row is not None and tracked(element_id) and person is not None and person in barred(conn, row)   # with two-person off: theirs, said so
@@ -1295,6 +1314,8 @@ def _types_read(row: dict) -> list[str]:
     content = _content(row) if row['content_json'] else {}
     if row['element_id'].startswith(DERIVED_PREFIX):
         return [type_id(t) for t in content['types']]
+    if row['element_id'].startswith(PROFILE_PREFIX):   # an agent profile (agent_profiles): the types its scope names
+        return [type_id(t) for t in content['scope']['types']]
     if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map
         return [type_id(content['vocabulary']), *([type_id(content['states']['type'])] if content.get('states') else [])]
     return ([type_id(content[e]) for e in ('from', 'to')] if row['element_id'].startswith(RELATION_PREFIX) else [type_id(content['type'])] if row['element_id'].startswith((ENUM_PREFIX, VIEW_PREFIX, ACTION_PREFIX))
@@ -1303,8 +1324,8 @@ def _types_read(row: dict) -> list[str]:
 
 def limited_on(conn, row: dict, person: dict | None) -> bool:
     """Whether a row rule limits this person to some of the rows of what the element is about: they do not see all the data, and what confirming a type, its
-    meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts."""
-    return not row['element_id'].startswith(ACTION_PREFIX) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
+    meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts, nor does an agent profile."""
+    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX)) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
 
 
 def hidden_reason() -> str:
@@ -1585,7 +1606,8 @@ def type_objects(conn, english_name: str, page: int, user: dict | None) -> dict:
     rows = [[*(d['values'].get(n) for d in derived), *row] for n, row in zip(numbers, rows)]
     enums = {p['column']: {'state': p['meanings']['state'], 'labels': {v['value']: v['label'] for v in p['meanings']['values'] if v['label']}}
              for p in detail['properties'] if p['meanings']}
-    return {'columns': [{'column': f'derived:{d["english_name"]}', 'name': d['name'], 'type': d['output_type'], 'key': False, 'derived': True, 'confirmed': d['confirmed'], 'says': d['says']} for d in derived]
+    return {'columns': [{'column': f'derived:{d["english_name"]}', 'name': d['name'], 'type': d['output_type'], 'key': False, 'derived': True, 'confirmed': d['confirmed'], 'says': d['says'],
+                         **({'ai_generated': True} if d.get('ai_generated') else {})} for d in derived]
             + [{'column': p['column'], 'name': p['name'], 'type': p['type'], 'key': p['key']} for p in detail['properties']], 'rows': rows, 'total': total,
             'page': page, 'pages': pages, 'limit': OBJECT_PAGE, 'dataset': detail['dataset'], 'dataset_version': dataset['version'], 'enums': enums, 'rows_limited': limit is not None}
 
@@ -1651,6 +1673,10 @@ def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:
                 after = {**after, 'reason': hidden_reason()}
         if change.startswith('action_') and not _action_line_readable(conn, element, after, user):
             continue
+        if change == 'notify_changed' and after.get('conditions'):   # a condition reading a column or rows kept from this person: the line without it
+            from ontology_poc_generator.notices import notify_line_readable   # notices reads this module
+            if not notify_line_readable(conn, element, after, user):
+                after = {**after, 'summary': tr('改了批准后通知谁和何时通知（有一个你看不到的条件）', "Changed who is notified after approval and when (with a condition you can't see)")}
         kind = ('dataset' if element.startswith('dataset:') else 'meaning' if element.startswith(ENUM_PREFIX) else 'relation' if element.startswith(RELATION_PREFIX)
                 else 'view' if element.startswith(VIEW_PREFIX) else 'derived' if element.startswith(DERIVED_PREFIX) else 'action' if element.startswith(ACTION_PREFIX) else 'pipeline' if element.startswith(PIPELINE_PREFIX) else 'type')
         out.append({'at': at, 'who': who, 'with_token': via_token, 'element': kind, 'column': element.split(':', 2)[2] if kind == 'meaning' else None, 'change': change,

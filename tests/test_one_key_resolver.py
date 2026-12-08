@@ -497,7 +497,7 @@ RESOLVER_SITES: dict[str, str] = {
     'workspace_store.version_diff': "a new version against the previous one, row by row, by the declared key as an update matches it (_key_of): it pairs the rows of two stored versions; no key is supplied to it",
     'workspace_store.keys_made_one': 'a pipeline output: are the keys it checked still apart in the text a dataset keeps; no key is supplied to it',
     'case_check.run': 'the ids of an external case set, read as object keys are (_canonical) so that two spellings of one id are refused as a repeat; no object row is reached',
-    'ontology_questions._matcher': QUERY,
+    'ontology_questions.condition_normalizer': QUERY,   # the key reading a query's WHERE matches with (moved out of _matcher, which calls it); a plan step's value anchors read it too
     'ontology_questions.run_query': QUERY,
     'public_ontology._kept': QUERY,
     'row_rules.keeps': 'the row rule every surface applies (the outside_row_rule case): matches a rule value to a column, not a supplied key',
@@ -506,6 +506,7 @@ RESOLVER_SITES: dict[str, str] = {
     'object_types._action_line_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its log line',
     'notices._still_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its notice',
     'notices.deliver': 'NOT COVERED: walks a relation from the changed object to the people to notify; needs written records',
+    'notices.aggregate_of': 'NOT COVERED: finds the changed object again in its current data to read its aggregate for a notice condition; needs written records',
     'notices._matching': 'matches a person attribute to a value, not an object key',
     'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
     'object_actions._moved': VALUES,

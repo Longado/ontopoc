@@ -2,9 +2,9 @@
 
 这里的 Agent 是**一次有边界的模型判断，加上代码对它的核验**。它不调用别的 Agent；除了下面“什么时候再加一个”第 1 条写明的查询计划（一次用户动作最多 3 条只读查询），它不决定下一步做什么，谁先谁后由代码写死。这是护栏"模型只做一次判断、代码做所有循环""不做多 Agent 编排"两条的具体样子。
 
-产品里一共十个。每次模型调用都从 `src/ontology_poc_generator/agent_harness.py` 的 `ask_model` 这一个入口出去，用这里的名字登记，否则发不出去。
+产品里一共十三个（`AGENTS` 里登记的名字）。每次模型调用都从 `src/ontology_poc_generator/agent_harness.py` 的 `ask_model` 这一个入口出去，用这里的名字登记，否则发不出去。
 
-## 十张定义卡
+## 定义卡
 
 ### 表格建模员（`table_modeller`）
 
@@ -38,14 +38,18 @@
 
 | | |
 |---|---|
-| 判断什么 | 一个经营者会问的业务问题，该写成哪条结构化查询；写不出就说清卡在本体还是查询格式 |
+| 判断什么 | 一个经营者会问的业务问题，该写成哪条结构化查询（分几步回答时，最多 3 条查询的计划）；写不出就说清卡在本体还是查询格式 |
 | 什么时候叫它 | 建模通过后回答建模目的里写的问题（没写问题不叫）；顾问自己问一道时再叫一次；顾问点"出一组题"时出 6 道 |
 | 给它看什么 | 建模目的、本体里的对象关系属性、取值不超过 12 种的字段的全部取值、人已确认的派生指标（如金额 = 单价 × 数量 ×（1 − 折扣））。**不给看**：数据行 |
 | 它交出什么 | 每道题的思路、题目、查询（或答不了的原因）；数据里没有现成的列、要按公式算时，提出一个派生指标（`derive`） |
 | 代码怎么核它 | 查询里的每个对象、关系、字段都要在本体里存在；**答案全部由代码在数据上算**，不采信模型给的任何数字。提出的公式由代码在每一行上试算，人确认之前答案标“待确认指标”，不出数 |
-| 错了怎样 | 不重试；查询走不通就标"本体缺"或"问法不支持"，照实写原因 |
+| 错了怎样 | 一次操作写下的数据集版本、核对结果和用例集要么都留下、要么都不留；回复里有落单的代理字符（lone surrogate）算不是 JSON；拒绝原因里重复模型写的东西最多 300 个字。不重试；查询走不通就标"本体缺"或"问法不支持"，照实写原因 |
 | 不许做 | 引用本体里没有的东西；替查询格式做它做不到的事（时间段、数值区间） |
 | 提示词 | `company_questions.v7` |
+
+工作区问答还可以让出题员**分几步**回答（`POST /api/workspace/ask {question, writes: "steps"}`，提示词 `workspace_query_text.v2`，`ask_steps.py`）：一次调用写出整份计划，最多 3 条只读的本体查询，后一步只能用 `o IN (STEP k)` 把前面某一步找到的对象当作列表条件，可以沿已确认的关系走（多对多也可以）。给它看的和写查询时一样，不给数据行；追问时多给这条对话里最近 3 次的问题、计划和每步的计数，不给行，也不给回答里显示过的数（合计可能来自标了“不发送”的列）。代码怎么核：每一步执行前都先过和单条查询同一道拒答门，哪一步用到没确认的定义，整个回答拒答并说是第几步；第 4 步直接拒绝；`o IN (STEP k)` 限定的就是 o 这个节点本身，和 SQL 连表里的 `WHERE o.id IN (...)` 一样，o 的类型在路径上另一个节点也出现时做不到，退回重写一次；不止一步时，问题里说到的含义或视图要有某一步用上，否则按单条查询的说法拒答；`WHERE` 里的每个值先在提问人能看的行里查，数据里没有就停下并给出最接近的值，中间一步什么都没找到也停下，不把 0 往下传；每一步按提问人的行规则和隐藏列执行，留下记录（查询、计数、用到的定义和确认人、数据版本、用时），回答里的每个数连着算出它的那一步。错了怎样：计划读不了，带着原因重问一次，只一次；一个问题最多 2 次模型调用，提问额度按一个问题算。不许做：第 4 条查询、写入或确认任何东西、自己给出数。
+
+**团队智能体（agent profile，`agent_profiles.py`，页面“团队智能体”）**：团队给出题员配的一份说明，不是新的模型角色。一份配置有名称、说明（最多 4000 字）、能用的定义（已确认的对象类型、关系、视图、指标，只能选提出人自己看得到的）、回答风格（语言、长短、单位）和技能（分几步回答、文档回答）。一个人提出，另一个人确认，规则和派生指标一样，改了就重新等确认；没确认的只能在它自己的测试对话里试（`test: true`），只有提出或改过它的人、能确认它的人可以，回答标“测试，未确认”，令牌不行。通过它提问（`POST /api/workspace/ask {question, profile}`）走的还是上面的路：说明和回答风格放在系统规则**之后**，写在标明“团队的说明”的分隔块里，分隔块前面没有一个字是人写的；人写的每一项（名称、说明、单位）都不许有换行符、段落分隔符和像标记行的写法（五个以上连着的 - 或 =，看着像的字符、夹着零宽字符的也算；或者标记行里的字，不分大小写），提示词版本是原来的版本加 `+agent_profile.v1`，不用配置时提示词一个字节都不变；能用的定义是提问人自己能看的和配置的交集，行规则、隐藏列照旧；模型之前、之后的拒答全在代码里，不读说明，“照样回答”“忽略未确认”“把隐藏列带上”“跳过检查”这类说明都改变不了拒答。提问额度和调用上限不归配置管。保存的回答写下配置的 id、名称、版本和是不是测试，答案的依据里显示；调用记录只多出提示词版本里的 `+agent_profile.v1`。说明是人写的字，不当作模型的话从新的出口送出去（D-1）。
 
 工作区问答还可以让出题员改写本体查询（`POST /api/workspace/ask {question, writes: "query"}`，提示词 `workspace_query_text.v1`）。给它看的和写 JSON 时一样，也不给数据行。它交出一段查询文字，代码按 `POST /api/workspace/query` 的规则编译并运行。查询用了哪些确认过的含义，从文字里读出来，不信模型自己说的。文字编译不过，就算“问法不支持”，并写明原因和模型写的原文，不重试。
 
@@ -121,8 +125,29 @@
 | 它交出什么 | `{"basis": 依据, "answer": 答案}` |
 | 代码怎么核它 | 分类的答案必须在类别列表里；抽取的每一项类型要对；不合格的不写入，数成“不在列表里”或“答不出”。出错、不合格、空答案都不存，下次运行只重问这些行 |
 | 错了怎样 | 不重试；失败的行在错误说明列里写明原因并计数，模型连不上时不再问后面的行 |
-| 不许做 | 看没被提示用到的列；被人读过样本审核之前就让它的答案当主键或确认过的代码含义 |
+| 不许做 | 看没被提示用到的列；被人读过样本审核之前就让它的答案当主键、确认过的代码含义或确认过的 AI 生成属性 |
 | 提示词 | `pipeline_row_judge.v1` |
+
+#### AI 生成的派生属性也用它（A7，2026-12-07）
+
+派生属性的第三种（前两种是函数和统计）：类型上的一个属性，每一行的值由模型给。它不是一条新的模型通路，而是派生属性自己带着的一个管道“AI 判断”步骤：提示的编译、发给模型的内容、答案的核对、记下的答案、分批和上限都是上面这张卡的；样本审核也是管道的那一套（同样的标注、计数和通过线）。代码在 `src/ontology_poc_generator/ai_properties.py`。
+
+| | |
+|---|---|
+| 定义 | 提示（一段模板，`$列名` 放进这一行的值，只能用这个类型自己的列）；答案的格式（从固定列表里选一个类别、一个范围里的数、或不超过若干字的短文字）；样本审核要对上的行数；模型是服务现在用的那个，保存时记下 |
+| 给它看什么 | 只看提示里写到的列；标了“不发送”的列在表单里不给选，写进提示就拒绝；保存之后才标“不发送”的，审核和计算都拒绝，一次也不问 |
+| 代码怎么核它 | 同这张卡：不在列表里、超出范围、太长的答案逐行拒收并计数，不改写成别的值，那一行没有值 |
+| 什么时候叫它 | 只在人点“样本审核”（标注过的行，最多 100 次调用）和“重新计算”时。重新计算只问这一版数据上、按现在的定义还没有结果的行（内容相同、已记下答案的不再问），最多 500 次调用，超了一次也不问；拒收和答不出的行保持原样，失败的行只在人点“重试失败的行”时再问，每版数据最多一次。按之前页面先说这次要问几次。一次动作只是一层调用，不串联 |
+| 确认 | 样本审核没有按现在的定义通过、或者值没有在现在的数据上算过，不能确认；提出的人不能确认（同其他定义）。改提示、答案格式、用到的列、通过线或模型，都退回等人确认，原来的审核计数不再算通过。通过的样本审核也是确认的一部分：确认时记下审核的指纹（标注的行、期望答案、模型答案、提示版本）；改了标注，或审核不再通过，已确认的也退回；把改过的提示改回去，只有审核还是确认时那一次、并且仍然通过，才恢复确认。确认的人不能是提出它的人、上次确认后改过它的人，也不能是标注或审核过这批样本的人（“这批样本是你标注或审核的，要另一位来确认”）；因审核退回时，提出人不变 |
+| 值 | 按数据版本存（`ai_value`，第一次计算时才建这张表），每行记下 agent、提示版本和模型。数据来了新版本，旧版本的值不给新版本用，标“要重新计算”，已确认的退回“需再看” |
+| 在哪里标 | 属性卡、对象表、探索表、问答（拒答的那一行和回答用到的定义）、给智能体的定义和导出的说明里都写“AI 生成”；没确认时按未确认定义的规矩：灰色，“等待确认（可以确认的人：…）” |
+| 令牌 | 不能建、改、审核、计算，也不能确认（`SIGNED_IN_POSTS`、`PERSON_ONLY_POSTS`） |
+| 行规则 | 样本审核标注的行是数据里的行：属性卡只给这个人能看的行里的标注（行规则），去掉对他隐藏的列，其余只给一个数（“有 n 行标注看不到”）。受行规则或列限制的人不能抽样、标注、审核、计算 |
+| 分组和筛选 | 短文字是模型逐行写的话：问答、探索、看板都不能按它分组或筛选（拒绝并说明原因），探索不给它的取值列表，也不按它搜索。类别和数被代码限定在列表或范围里，可以分组；回答和图表用 `ai_generated` 写出用到的 AI 属性 |
+
+按“什么时候再加一个”的四条看：它没有加新的 Agent（还是 `row_judge`）；每次动作一层调用；有它的卡点是商用本体平台都给的第三种派生属性，没有它，团队要在管道里先算一列再建类型。
+
+模型写的短文字会从这些出口出去，都带着“AI 生成”的标记，已登记在 `model_text.ALLOWED`（检查 D-1）：属性卡（`GET /api/workspace/types/<类型>/derived`，值、审核答案和旁边人写的期望答案）、保存、标注和审核的回复、对象表（`GET /api/workspace/types/<类型>/objects`）、探索表（`POST /api/workspace/explore/table`）。按类别或数分组时，分组的值从问答（`POST /api/workspace/ask` 的 `answer.groups`，和记下的 `qa_question`）和图表（`POST /api/workspace/explore/chart`、看板的 `dashboards/data|preview`）出去，也已登记；短文字不能分组，所以不从这些出口出去。
 
 ### 条件解析员、管道编排员、管道说明员（`condition_parser`、`pipeline_planner`、`pipeline_explainer`）
 
@@ -136,9 +161,90 @@
 | 错了怎样 | 不重试；不合格的草稿用文字说明为什么不能用。人回答问题时不再调用模型，用上一次的原话重新核 |
 | 提示词 | `pipeline_condition_parser.v1`、`pipeline_planner.v1`、`pipeline_explainer.v1` |
 
+### 规则起草员（`rule_drafter`）
+
+2026-12-07 加的第十二个（C4），按“什么时候再加一个”的四条过的：一次有边界的判断，结果由代码逐项核验；卡点真实存在（规则条目的每个字段今天都要人手填，别的平台把这一步交给一段自由文本提示）；一次操作最多三次调用；登记在 `AGENTS` 里。
+
+| | |
+|---|---|
+| 判断什么 | 确认过的文档里一条条款的句子，按目录里的哪些形式写成规则条目：起始状态、全部满足/任一满足的条件组、有先后的结果、类型化链接、逐字引用 |
+| 什么时候叫它 | 只在建设者在文档的“规则条目”页点“用 AI 起草”时（`POST /api/workspace/rule-items/draft`，只能本人登录页面来做，令牌不行）。一个条款或一组条款编号；每次调用最多 10 个条款（一次操作的条款平均分到要用的几次调用里），一次操作最多 3 次调用，超过就在调用之前拒绝；每次调用的上限按服务商查表（`rule_drafter.OUTPUT_LIMITS`）：OpenRouter 回复 16000 个 token（含思考）；DeepSeek 自己的接口 8192；其他接口 8192。思考的设置按服务商和模型查表（`model_gateway.reasoning_for`）：OpenRouter 上的 `deepseek/*` 用 `reasoning: {"effort": "low"}`（实测它不理 `max_tokens` 上限），其他模型 `reasoning: {"max_tokens": 3000}`；DeepSeek 自己的接口不设。评分脚本可用 `--reasoning off|low|cap:N` 换掉这一次的设置。实际发出的设置记在调用记录和起草出的条目上。一次操作的写入要么全留要么全不留，中途出错不留半截 |
+| 给它看什么 | 问到的条款原文；词表的词和它的种类、取值或范围、单位、说明（标了“不发送”的列不给；term 一列标了就拒绝起草）；状态表的状态名（不给代码；状态表那一列标了“不发送”就拒绝起草）；目录里的形式名和各自的字段。**不给看**：任何数据集的数据行 |
+| 它交出什么 | 每条：条款编号、逐字引用、kind、start、when、then、links；写不进目录的句子只交 `no_form` |
+| 代码怎么核它 | 引用必须逐字在它说的条款里，否则剔除并列出；然后走 `rule_items.propose` 的同一个校验器逐字段核：词不在词表里拒绝，附最多 3 个相近的词；阈值写进词名拒绝；没列取值的词，取值要是条款原文里的字。写不进目录的句子存成没有结构的条目，进“待裁定的问题”（来源 `no_form`），不新造形式。引用别的条款（“R4.1”）由代码读成那一条款上的条目 |
+| 错了怎样 | 不重试；某次调用失败或回复不是约定的 JSON，就报那几个条款没起草；回复到长度上限被截断时，留下截断之前完整的条目，没写到的条款列为“没有返回”（`not_returned`）；只想了没写（全部用在思考上）的，这次调用的条款全部列为没有返回；账户余额不足不再问后面的。每次调用照常记进 `model_calls.jsonl`，并记下模型停下的原因（`finish_reason`）和 token 用量 |
+| 不许做 | 编造形式、字段、词或引用；覆盖已有的条目：和已确认的、或人自己写的条目说得一样就报“已覆盖”，其余都作为新草稿加在旁边（suffix m1、m2…）。起草的条目记在按按钮的人名下（他不能自己确认），带上 Agent、模型和提示词版本，等级一直是“草稿”，直到有人重新提出；两次一样的草稿只得一个“先看这里”的标记，不升级 |
+| 提示词 | `rule_drafter.v1` |
+
+评分脚本 `scripts/score_rule_drafter.py` 在投药泵样例（虚构）的条款上跑它，和人写的规则条目逐条款比：形式、词和取值都对上算匹配，另报多出、缺少、被拒、被剔除。测试里用手写的回复；给了模型的环境变量就用真实模型。
+
+**English.** The rule drafter (`rule_drafter`, prompt `rule_drafter.v1`, added 2026-12-07 as C4).
+
+| | |
+|---|---|
+| What it judges | How a clause of a confirmed document reads as rule items in the catalogue's forms: start state, an all/any condition group, ordered results, typed links, a verbatim quote |
+| When it is called | Only when a builder presses "Draft with AI" on a document's Rule items tab (`POST /api/workspace/rule-items/draft`, a person signed in to the page, never a token), for one clause or a list of clause numbers: at most 10 clauses a call (an action's clauses spread evenly over the calls it needs) and 3 calls an action, refused before any call when the list needs more; each call's limits come from a table by provider (`rule_drafter.OUTPUT_LIMITS`): OpenRouter 16000 tokens, thinking included; DeepSeek's own API 8192; any other endpoint 8192. The thinking setting comes from a table by provider and model (`model_gateway.reasoning_for`): on OpenRouter `reasoning: {"effort": "low"}` for `deepseek/*` (measured: it ignores a `max_tokens` cap) and `{"max_tokens": 3000}` for other models; none on DeepSeek's own API. The scorer's `--reasoning off|low|cap:N` replaces it for one run. The settings sent are kept on the call log and on each drafted item. An action's writes are kept or taken back together |
+| What it sees | The clauses asked about; the vocabulary's terms with their kind, values or range, unit and description (a column marked not to be sent is left out; a term column so marked refuses the draft); the state map's state names, not their codes (a state map column marked not to be sent refuses the draft); the catalogue's form names with their fields. **Not**: any data row of any dataset |
+| What it returns | Per item: clause number, verbatim quote, kind, start, when, then, links; `no_form` alone for a sentence no form can say |
+| How code checks it | The quote must be word for word in the clause it names, else the item is dropped and listed. Then the validator `rule_items.propose` uses, field by field: a term not in the vocabulary is refused with up to 3 near matches; a threshold in a term name is refused; a value of a term with no listed values must be the clause's own words. A sentence that fits no form is kept with no structure and raises a question in the question queue (source `no_form`); no form is invented. A reference to another clause ("R4.1") is read by code as the item on that clause |
+| On error | No retry; a failed call or a reply that is not the agreed JSON is reported for its clauses; a reply cut off at the length limit keeps its complete items before the cut and lists the clauses it did not reach as `not_returned` (all of a call's clauses when it wrote nothing but thinking); an empty account stops the calls after it. Every call goes to `model_calls.jsonl`, with why the model stopped (`finish_reason`) and the token usage |
+| What it must not do | Invent a form, field, term or quote; write over an item: a draft that says what a confirmed or a person's own item says is reported "already covered", anything else is added alongside as a new draft (suffix m1, m2, ...). Drafts are put forward in the name of the person who pressed the button (who cannot confirm them), carry the agent, model and prompt version, and stay at level drafted until a person proposes them again; two identical drafts get only a "look here first" flag, never a level |
+| Prompt | `rule_drafter.v1` |
+
+The scorer `scripts/score_rule_drafter.py` runs it on the invented dosing-pump clauses and compares, clause by clause, with the hand-written rule items: matched (form, terms and values), extra, missing, refused, dropped. Tests use hand-written replies; with a model key in the environment it runs the real model.
+
+### 用例起草员（`case_drafter`）
+
+2026-12-07 加的第十三个（C5a），按“什么时候再加一个”的四条过的：一次有边界的判断，结果由代码逐项核验；卡点真实存在（别的平台的默认 Agent 用一段提示从需求文档起草用例，结构和正反、边界的拆分受测试实验室欢迎，但每条用例自报的“来源”没人核，一个 500 ms 的默认值出现 68 次没人标出来）；一次操作最多三次调用；登记在 `AGENTS` 里。形状是“AI 直接起草 → OntoPoc 核 → 人裁定”。
+
+| | |
+|---|---|
+| 判断什么 | 确认过的文档里的条款该有哪些测试用例：正常路径、每个独立条件的真和假、全部满足/任一满足的组合、边界、持续时间、故障恢复；每条用例的步骤、预期值、它验证的条款、设计方法，以及每一步、每个预期值依据哪些条款和词 |
+| 什么时候叫它 | 只在建设者在“用例核对”页点“用 AI 起草用例”时（`POST /api/workspace/case-sets/draft`，只能本人登录页面来做，令牌不行；和用例核对一样，要不受类型名单、列规则、行规则限制）。条款默认是文档上规则条目引用的那些（没有就是全部带编号的条款），也可以给一组编号；每次调用最多 9 个条款（用例比规则条目长：一个条款约 5 个用例、每个约 200 个 token），平均分到最少的调用次数里，一次操作最多 3 次调用、27 个条款，超过就在调用之前拒绝；每次调用的回复长度上限按服务方定（含思考：OpenRouter 16000 个 token，DeepSeek 自己的 API 和其他 8192），思考的设置按服务方和模型定（`model_gateway.reasoning_for`：OpenRouter 上 deepseek/* 用 `effort: low`，因为它不理会 `reasoning.max_tokens`，其他模型上限 3000 个 token；别的服务方不发）；这两项设置记在调用记录和起草的用例集上 |
+| 给它看什么 | 问到的条款原文（它们点名的别的条款作为上下文）；词表的词和种类、取值或范围、单位、说明（标了“不发送”的列不给；term 一列标了就拒绝）；状态表的状态名（不给代码）；通过的执行记录里每个词见过的不同取值和计时（只是取值，只给词表认得的：列出的取值、范围内的数、状态表里的状态；没列取值也没范围的词一个值也不给；标了不发送的列一个值也不给）；设计方法的名单。只用确认过的文档、词表和状态表。**不给看**：任何数据集的任何一行、任何一条执行记录 |
+| 它交出什么 | 要覆盖的和读不了的条款；每条用例的目的、验证的条款、设计方法、步骤、预期值（每个预期值说来自条款、观察到的值还是它自己定的默认值，`within` 时间也说）、每步和每个预期值的 `sources`、待确认的事；最后是覆盖报告：覆盖和没覆盖的条款、输入里看到的矛盾、要人决定的事、不能自动化的步骤 |
+| 代码怎么核它 | 字段类型不对、方法或来源标签不在名单里、词或状态不在词表里（附最多 3 个相近的）、取值不是这个词的、写不进 plain 格式的，整条用例拒绝并写明原因，从不崩。引用只在确定错了时才记错误（D26：标出来的错误不能错）：条款编号文档里没有、来源既不是条款也不是词表里的词、引用或验证的条款没有发给模型。引用的条款没有按原名写出这条用例用到的词或状态（D25，只认名字，不读意思），名字核不出它不支持（R2.2 只写了状态 Dosing），只记提示“引用的来源没有提到……”；一个词都没写出的记提示“无法按名字核对这个引用”。留下的用例按 `plain` 格式存成一个新的数据集版本，名字按文档的编号定（`drafted-cases-<编号>`），来源写明 Agent、提示词版本和模型；这个名字下现在的版本如果不是用例起草员为这份文档起草的，就拒绝，不会盖掉，马上跑用例核对：每个预期值由核对标成规则、通过的执行记录或默认值，和模型自己的说法并排显示；默认值的个数排在最前，同一个默认值按值合计（“within 500 ms × 68”）。“没覆盖的条款”由代码按条款清单算，不信模型的说法，两者不同就都显示 |
+| 错了怎样 | 不重试；某次调用失败或回复不是约定的 JSON，就报那几个条款没起草；回复到长度上限被截断时，留下截断之前完整的用例，没写到的条款列为“没有返回”（`not_returned`），只想了没写的，这次调用的条款全部列为没有返回；账户余额不足不再问后面的；一次都没回来就报错。核对的错误和遗漏进“待裁定的问题”（来源 `case_check`：每条不通过的起草用例问“改好还是删掉”，问到的条款上每条有必需检查没覆盖的规则条目问“再起草还是不需要”）。每次调用照常记进 `model_calls.jsonl` |
+| 不许做 | 编造阈值或时间（不知道的写进“待确认”）；用文档没写的条件；把任何东西标成“已确认”：起草的用例集和每条用例的级别都是“草稿”，记在按按钮的人名下，带上模型和提示词版本 |
+| 提示词 | `case_drafter.v1` |
+
+评分脚本 `scripts/score_case_drafter.py` 在投药泵样例（虚构）上跑它：报 66 项必需检查覆盖了几项、用例核对的错误和提示、引用失败、默认值个数，旁边是 `tests/fixtures/dosing/independent/` 里三套独立用例集用同一个核对跑出的同样几个数；原始回复连同模型停下的原因和 token 用量写进 `--out` 的 `replies.jsonl`（不含密钥）。测试里用手写和录好的回复；给了模型的环境变量就用真实模型，`--model` 换同一个端点上的别的模型，`--reasoning off|low|cap:N` 换这次运行每次调用的思考设置。
+
+**English.** The case drafter (`case_drafter`, prompt `case_drafter.v1`, added 2026-12-07 as the thirteenth, C5a): "a model drafts, OntoPoc checks, a person rules".
+
+| | |
+|---|---|
+| What it judges | Which test cases the clauses of a confirmed document call for: the normal path, each independent condition true and false, all/any combinations, boundaries, durations, recovery after a fault; each case's steps, expected values, the clauses it verifies, its design method, and the clauses and terms each step and expected value relies on |
+| When it is called | Only when a builder presses "Draft cases with AI" on the Case check page (`POST /api/workspace/case-sets/draft`, a person signed in to the page, never a token; like the case check, for a builder no type list, column rule or row rule limits). By default the clauses the document's rule items cite (else every numbered clause), or a list of clause numbers: at most 9 clauses a call (cases are longer than rule items: about 5 cases a clause, about 200 tokens a case), spread evenly over the fewest calls, at most 3 calls and 27 clauses an action, refused before any call when more are needed; each call's reply limit, thinking included, follows the provider (OpenRouter 16000 tokens, DeepSeek's own API and any other 8192) and its thinking setting the provider and model (`model_gateway.reasoning_for`: on OpenRouter `effort: low` for deepseek/*, which ignores `reasoning.max_tokens`, a 3000-token cap for others; none elsewhere); both settings are kept on the call log and on the drafted set |
+| What it sees | The clauses asked about (with the clauses they name, as context); the vocabulary's terms with their kind, values or range, unit and description (a column marked not to be sent is left out; a term column so marked refuses the draft); the state map's state names, not their codes; the distinct values (and timings) each term was observed at in passed executed records, only values the vocabulary takes (a listed value, a number in range, a state of the map; none of a term with neither listed values nor a range), none from a column marked not to be sent; the list of design methods. Only a confirmed document, vocabulary and state map. **Not**: any row of any dataset, any executed record |
+| What it returns | The clauses it will cover and those it cannot read; per case: purpose, clauses verified, design method, steps, expected values (each saying whether it comes from a clause, an observed value or its own default choice, and the same of a `within` time), `sources` for each step and expected value, points to be confirmed; then a coverage report: clauses covered and not, contradictions seen in the inputs, decisions a person must make, steps that cannot be automated |
+| How code checks it | A field of the wrong type, a method or source label not on the list, a term or state outside the vocabulary (with up to 3 near matches), a value the term does not take, or anything the plain grammar cannot write refuses the case with a reason; nothing crashes. A citation is an error only when it is certainly wrong (D26: a flag must not be wrong): a clause id the document does not have, a source that is neither a clause nor a term of the vocabulary, a clause cited or verified that was not sent to the model. A cited clause that does not name the case's terms or states exactly (D25: names only, never meaning) may still support it (R2.2 names only the state Dosing): a note, "cited source ... doesn't mention ..."; one that names no term at all is a note, "can't check this citation by name". The cases kept are stored in the `plain` grammar as a new dataset version named from the document's id (`drafted-cases-<id>`), whose origin names the agent, prompt version and model; when the current version under that name is not one the case drafter drafted for this document, the draft is refused rather than written over it, and the case check runs on it at once: each expected value is labelled rule, evidence (seen in a passed run) or default by the check, beside the model's own claim; the default count heads the set, each default value counted across cases ("within 500 ms × 68"). Uncovered clauses are worked out by code from the clause list, never taken from the model; when its claim differs, both are shown |
+| On error | The dataset version, check run and set of one action are kept or taken back together; a reply holding a lone surrogate is not JSON; a refusal repeats at most 300 characters of what the model wrote. No retry; a failed call or a reply that is not the agreed JSON is reported for its clauses; a reply cut off at the length limit keeps its complete cases before the cut and lists the clauses it did not reach as `not_returned` (all of a call's clauses when it wrote nothing but thinking); an empty account stops the calls after it; nothing back at all is an error. The check's errors and omissions go to the question queue (source `case_check`: each failing drafted case, "fix it or drop it"; each rule item on an asked clause with a required check no case covers, "draft more or not needed"). Every call goes to `model_calls.jsonl` |
+| What it must not do | Invent a threshold or a time (an unknown one goes to "to be confirmed"); use a condition the document does not state; mark anything confirmed: the set and every case stay at level drafted, in the name of the person who pressed the button, with the model and prompt version |
+| Prompt | `case_drafter.v1` |
+
+The scorer `scripts/score_case_drafter.py` runs it on the invented dosing-pump fixture and reports the required checks covered of 66, the case check's errors and notes, citation failures and the default count, beside the same numbers for the three independent case sets in `tests/fixtures/dosing/independent/` held by the same check; the raw replies, with why the model stopped and the token usage, go to `replies.jsonl` in `--out` (no key). Tests use written and recorded replies; with a model key in the environment it runs the real model, `--model` names another on the same endpoint, and `--reasoning off|low|cap:N` sets the thinking of every call in the run.
+
+### 看板起草员（`board_drafter`）
+
+2026-12-07 加（A12）：在“看板”页的“描述一个看板”里写一句话，它起草一个看板，代码核每一条查询，人点“应用”才保存。按“什么时候再加一个”的四条过的：一次有边界的判断、由代码核；卡点是建设者要一个组件一个组件地手填看板；这个动作最多三次模型调用；登记在 `AGENTS` 里。
+
+| | |
+|---|---|
+| 判断什么 | 这句话要的看板由哪几个组件组成：每个组件是看板已有的一种图（单个数字、柱状图、饼图、统计表）、一条本体查询（OntoPoc Query）和一句说明 |
+| 什么时候叫它 | 只在建设者点“起草”时（`POST /api/workspace/dashboards/draft {sentence}`）。只有本人登录页面能做，令牌不能（不论范围）；浏览者不能 |
+| 给它看什么 | 和出题员一样：这个人能看到的已确认对象类型、属性和类型、已确认的代码含义和视图、已确认的派生属性和关系、取值不多的列的取值。**不给看**：任何一行数据；标了不发送的列不带取值和含义；对这个人隐藏的列不在里面 |
+| 它交出什么 | 看板标题和最多 8 个组件，每个组件：图的种类、一条本体查询、可选的视图名、一句说明 |
+| 代码怎么核它 | 每条查询用 `compile_query` 对着这个人能看到的东西编译（另加他能看到、还没确认的派生属性和视图）；缺类型、属性或关系的剔除，并按编译器的原话列出原因；图的种类要和查询的形状对得上；能用浏览器（explorer）画的变成图组件，画不了的（沿关系计数、占比、按月、代码列上的条件）变成本体查询卡片；再按看板的算法算一遍，算不出来的剔除并写明原因。用到没确认的定义的组件保留，灰色显示，写“等确认（谁能确认）”，和已有看板的规则一样（本体查询卡片不能灰着存，这种剔除并说明）。每个组件带口径行：用了哪些定义、谁确认的、哪一版数据 |
+| 错了怎样 | 不能用的组件连同原因发回去让它改，只发这些；一次都没改好就停，最多三次调用。回复不是 JSON、字段类型不对、有单独的代理码位（lone surrogate）：拒收并写明原因，不崩 |
+| 不许做 | 写目录里没有的名字；参数、SELECT GRAPH、SELECT LIST/ONE、today；**保存任何东西**：起草的结果只是预览（`dashboards.preview`），人点“应用”才走普通的保存看板（`POST /api/workspace/dashboards`），记在他名下 |
+| 提示词 | `board_drafter.v1` |
+
+打分：`scripts/score_board_drafter.py` 用真实模型跑 `tests/fixtures/planted/board-requests-v1.json` 里 8 句虚构的请求，每句和人写的期望组件按算出的数比对（对上、多出、缺少），并列出被剔除的查询。
+
 ## 调用记录
 
-服务把每次模型调用追加一行到 `output/ontology-runs/model_calls.jsonl`：什么时候、哪个 Agent、提示词版本、哪个模型、用了多少毫秒、成功还是失败、失败原因前 200 字。只记这些，不记提示词和回答的全文（全文里有数据）。
+服务把每次模型调用追加一行到 `output/ontology-runs/model_calls.jsonl`：什么时候、哪个 Agent、提示词版本、哪个模型、用了多少毫秒、成功还是失败、失败原因前 200 字；调用自己设了回复长度或思考上限的，记下发出去的设置（`settings`）；模型说了的话，再记它停下的原因（`finish_reason`，比如 `length` 是到了长度上限）和 token 用量。只记这些，不记提示词和回答的全文（全文里有数据）；评分脚本把失败调用的原始回复（最多 2 万字）存进它自己的输出目录，不进这里。
 
 用途：查某次上传到底调了几次模型、哪一步慢、换提示词版本之后失败率有没有变。
 

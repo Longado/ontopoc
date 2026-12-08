@@ -131,3 +131,18 @@ test("controlsOf: the filter bar keeps the last read of this board while a new p
   assert.equal(controlsOf(undefined, before, "8"), undefined);   // another board's bar is never shown
   assert.equal(controlsOf(undefined, undefined, "7"), undefined);
 });
+
+test("a board drafted from a sentence lists its grey components and dropped queries, and Apply saves it as a private board", async () => {
+  const { applyPayload, draftNotes } = await import("./boardModel.js");
+  const draft = {
+    title: "订单概览", spec: { components: [{ id: "c1", title: "订单数" }], filters: [], params: [] },
+    components: [{ id: "c1", title: "订单数", grey: false }, { id: "c2", title: "含税金额", grey: true, waiting: "等确认（Bob 能确认）" }],
+    dropped: [{ title: "利润", said: "SELECT sum(o.利润) FROM (o:订单)", reason: "订单 没有属性「利润」" }, { title: null, said: null, reason: "图的种类不对" }],
+  };
+  const notes = draftNotes(draft);
+  assert.deepEqual(notes.grey, [{ id: "c2", title: "含税金额", waiting: "等确认（Bob 能确认）" }]);
+  assert.deepEqual(notes.dropped.map((d) => [d.title, d.said, d.reason]), [["利润", "SELECT sum(o.利润) FROM (o:订单)", "订单 没有属性「利润」"], ["（没有说明）", "", "图的种类不对"]]);
+  assert.equal(notes.applicable, true);
+  assert.equal(draftNotes({ spec: null, components: [], dropped: [] }).applicable, false);
+  assert.deepEqual(applyPayload(draft), { name: "订单概览", spec: draft.spec, scope: "private", visible_to: [], expires_at: null, refresh_seconds: 0 });
+});

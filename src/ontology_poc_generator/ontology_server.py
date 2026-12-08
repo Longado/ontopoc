@@ -62,10 +62,12 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_items
-from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
+from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
+from ontology_poc_generator import agent_profiles, ask_steps
+from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
+from ontology_poc_generator import ai_properties
 from ontology_poc_generator.ontology_stability import STABILITY_RUNS, stability_of
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
@@ -75,6 +77,7 @@ from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, list_datasets, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
+from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
 from ontology_poc_generator.workspace_sources import interrupted_runs
@@ -89,6 +92,7 @@ from ontology_poc_generator.workspace_pipelines import (
     preview as pipeline_preview, review as pipeline_review, run_detail, run_list, fill_answers as fill_pipeline_answers, run_now as run_pipeline_now, trial_expression, update_pipeline)
 from ontology_poc_generator.object_actions import (
     action_detail, action_form, confirm_action, create_action, decide as decide_record, list_actions, submit as submit_action, undo as undo_record, update_action, withdraw as withdraw_record)
+from ontology_poc_generator import writeback
 from ontology_poc_generator.derived_properties import time_limit as derived_time_limit, check_expression as check_derived_expression, confirm_derived, create_derived, derived_form, derived_log, derived_shape, list_derived, trial_payload, update_derived
 from ontology_poc_generator.object_views import confirm_view, create_view, list_views, update_view, view_form
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
@@ -98,7 +102,7 @@ from ontology_poc_generator.object_relations import (
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
-from ontology_poc_generator import ask_budget, lang, needed_questions, use_layer, workspace_questions
+from ontology_poc_generator import ask_budget, board_drafter, lang, needed_questions, use_layer, workspace_questions
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.type_access import AccessRefused, access_table, dataset_hidden, hidden_columns, set_access, set_column_access, set_values_hidden
 
@@ -108,8 +112,10 @@ KEPT_RUNS_IN_MEMORY = 8   # runs whose rows and graph stay in memory; the least 
 MAX_BODY = MAX_BYTES * 4 // 3 + 4096  # base64 grows the file by a third, plus the JSON around it
 USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query or a board is a few kilobytes
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
+PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, propose, edit, confirm
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
+CASE_SETS = '/api/workspace/case-sets'   # case sets the model drafted (case_drafter): the last one, and a new draft
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
@@ -148,9 +154,10 @@ def prices_from_env() -> tuple[float | None, float | None]:
         return None, None
 
 
-def gateway_from_env():
+def gateway_from_env(model_name: str | None = None):
     """The model the service asks: DeepSeek's own API with DEEPSEEK_API_KEY (or EIP_MODEL_API_KEY), else OpenRouter with OPENROUTER_API_KEY and DeepSeek
-    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model. None without a key."""
+    V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model; `model_name` (a script's own choice) names
+    the model before either. None without a key."""
     key = os.environ.get('DEEPSEEK_API_KEY') or os.environ.get('EIP_MODEL_API_KEY')
     base, model = 'https://api.deepseek.com', 'deepseek-flash'
     if not key and os.environ.get('OPENROUTER_API_KEY'):
@@ -158,7 +165,7 @@ def gateway_from_env():
     if not key:
         return None
     return OpenAICompatibleGateway(api_base=os.environ.get('EIP_MODEL_API_BASE') or base, api_key=key,
-                                   model=os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
+                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
 
 
 def model_setting_problem() -> str | None:
@@ -201,6 +208,12 @@ def close_to_others(folder: Path) -> None:
 class _WorkspaceHTTPServer(ThreadingHTTPServer):
     # Python before 3.15 otherwise queues only five connections waiting to be accepted.
     request_queue_size = socket.SOMAXCONN
+    mailer = None   # the notice e-mail sender (notice_email.Sender), stopped with the server
+
+    def server_close(self):
+        super().server_close()
+        if self.mailer is not None:
+            self.mailer.stop()
 
 
 def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontology-runs', code_dir: Path = Path(__file__).parent,
@@ -1366,7 +1379,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 elif len(parts) == 2 and parts[1] == 'derived':   # the derived properties of this type and, for a builder, what a form for a new one offers
                     with derived_time_limit(conn):
                         listed = list_derived(conn, parts[0], self.user)
-                    body = {'derived': listed, 'form': None if self.user is not None and self.user['role'] == 'viewer' or self._kept(conn, parts[0]) else derived_form(conn, parts[0], self.user)}
+                    body = {'derived': listed, 'form': None if self.user is not None and self.user['role'] == 'viewer' or self._kept(conn, parts[0]) else derived_form(conn, parts[0], self.user, llm.model)}
                 elif len(parts) == 4 and parts[1] == 'derived' and parts[3] == 'log':   # what happened to one of them and the confirmations it has had
                     body = derived_log(conn, parts[0], parts[2], self.user)
                 else:
@@ -1404,6 +1417,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             self.reply(503, {'error': no_key()})
                             return
                         body = draft_type_meanings(conn, gateway, payload.get('id'), self.user, payload.get('hint'))
+                    elif route in ai_properties.ROUTES:   # an AI-generated derived property: the model is asked without the lock an upload needs, a definition is written under it
+                        body = ai_properties.act(conn, route, payload, who, self.user, llm, runs_lock)
                     else:
                         with runs_lock:   # the lock an upload takes: a check and the write that stands on it are not split by new data
                             if route == '':
@@ -1504,6 +1519,49 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
+            if route == '/decide' and body.get('state') == 'approved':
+                writeback.wake(output_dir / 'workspace.sqlite')   # an approved write may have queued a write-back: the sender sends it, not this request
+            self.reply(200, body)
+
+        def writeback_route(self, method: str):
+            """GET /api/workspace/writeback?action=<name> (the settings and the sends); POST /api/workspace/writeback (save the settings), /writeback/preview (what a
+            test send from a row would send), /writeback/test (send it, once), /writeback/resend: see writeback.py. Saving takes the lock action edits take; nothing
+            here sends: the service's sender does, after the request."""
+            url = urlsplit(self.path)
+            try:
+                if method == 'GET':
+                    payload, who = None, None
+                else:
+                    payload = self.read_json()
+                    if payload is None:
+                        return
+                    who = self.signer(payload, 'who')
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET':
+                        body = writeback.detail(conn, (parse_qs(url.query).get('action') or [''])[0], self.user)
+                    elif url.path == '/api/workspace/writeback':
+                        with runs_lock:
+                            body = writeback.save(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/preview':
+                        body = writeback.preview(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/test':
+                        body = writeback.test_send(conn, payload, who, self.user)
+                    elif url.path == '/api/workspace/writeback/resend':
+                        body = writeback.resend(conn, payload, who, self.user)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except TypeRefused as exc:
+                self.reply(exc.status, {'error': str(exc), **(exc.detail or {})})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if method == 'POST' and url.path in ('/api/workspace/writeback/test', '/api/workspace/writeback/resend'):
+                writeback.wake(output_dir / 'workspace.sqlite')
             self.reply(200, body)
 
         def pipelines_get(self):
@@ -1727,7 +1785,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def rule_items_route(self, method: str):
             """GET /api/workspace/rule-items[?document=<id>] (the rule items this person may see), GET /api/workspace/rule-items/<id> (one); POST
             /api/workspace/rule-items (propose one), /confirm {id, version, answered?, started?} and /choose {id, version, reading} (pick one of its written
-            readings) (see rule_items.py; levels: rule_levels.py). No model is asked. Writes hold runs_lock."""
+            readings) (see rule_items.py; levels: rule_levels.py). No model is asked, but by /draft {document, clause | clauses, vocabulary?, states?}: the
+            rule drafter, at most 3 model calls, asked without the lock and written under it (rule_drafter.py). Writes hold runs_lock."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(RULE_ITEMS):].split('/') if p]
             try:
@@ -1751,12 +1810,55 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     elif method == 'POST' and url.path == RULE_ITEMS + '/choose':
                         with runs_lock:
                             body = rule_items.choose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == RULE_ITEMS + '/draft':
+                        if gateway is None:
+                            self.reply(503, {'error': no_key()})
+                            return
+                        body = rule_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
                     else:
                         self.reply(404, {'error': lang.unknown_endpoint()})
                         return
                 finally:
                     conn.close()
-            except rule_items.RuleItemRefused as exc:
+            except (rule_items.RuleItemRefused, rule_drafter.DraftRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        def profiles_route(self, method: str):
+            """GET /api/workspace/profiles (the agent profiles this person may see), GET /api/workspace/profiles/<id> (one); POST /api/workspace/profiles (put one
+            forward), /update {id, version, ...} (any change puts it forward again) and /confirm {id, version} (see agent_profiles.py). No model is asked; writes
+            hold runs_lock."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(PROFILES):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = agent_profiles.listing(conn, self.user)
+                    elif method == 'GET' and len(parts) == 1:
+                        body = agent_profiles.read(conn, self.user, parts[0])
+                    elif method == 'POST' and url.path == PROFILES:
+                        with runs_lock:
+                            body = agent_profiles.propose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == PROFILES + '/update':
+                        with runs_lock:
+                            body = agent_profiles.update(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == PROFILES + '/confirm':
+                        with runs_lock:
+                            body = agent_profiles.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except agent_profiles.ProfileRefused as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             except (ValueError, UnicodeError) as exc:
@@ -1832,6 +1934,39 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def case_sets_route(self, method: str):
+            """GET /api/workspace/case-sets[?document=<id>] (the last case set the model drafted, as it was kept); POST /api/workspace/case-sets/draft
+            {document, records, clauses?, vocabulary?, states?, record_columns?}: the case drafter, at most 3 model calls, asked without the lock; the set
+            checked, kept and run through the case check under it (case_drafter.py)."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == CASE_SETS:
+                        body = case_drafter.latest(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'POST' and url.path == CASE_SETS + '/draft':
+                        if gateway is None:
+                            self.reply(503, {'error': no_key()})
+                            return
+                        body = case_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except (case_drafter.DraftRefused, case_check.CaseCheckRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def questions_route(self, method: str):
             """GET /api/workspace/questions-queue[?document=<id>] (the judgement calls this person may see, open first); POST
             /api/workspace/questions-queue/rule {id, basis, option, reason} or {id, owner} (a ruling, or an owner named). No model is asked."""
@@ -1874,12 +2009,20 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             try:
                 if payload.get('writes', 'json') not in ASK_WRITES:   # said before the budget is spent on a question that would not be asked
-                    raise QaRefused(tr('writes 只能是 "json"（模型写结构化查询，默认）或 "query"（模型写本体查询）', 'writes can only be "json" (the model writes a structured query; the default) or "query" (the model writes an ontology query)'))
+                    raise QaRefused(ASK_WRITES_REFUSED())
+                profile = payload.get('profile')   # an agent profile to ask through (agent_profiles); its own test chat with test: true
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
+                    if profile is not None:   # one that cannot be used here is said before the budget is spent, as an unknown writes is
+                        agent_profiles.writes_for(agent_profiles.for_asking(conn, self.user, profile, payload.get('test')), payload.get('writes'))
+                    elif payload.get('test') is not None:
+                        raise QaRefused(tr('test 只和 profile 一起用：试一个智能体配置', 'test goes with profile only: it tries an agent profile'))
+                    if payload.get('writes') == 'steps' or (profile is not None and payload.get('writes') is None):
+                        ask_steps.clean_conversation(payload.get('conversation'))
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
                     try:
-                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes', 'json'))
+                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
+                                             profile=profile, test=payload.get('test'))
                     except QaRefused as exc:
                         if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
                             ask_budget.give_back(conn, self.user)
@@ -1888,6 +2031,34 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     conn.close()
             except QaRefused as exc:
                 self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)} if isinstance(exc, ask_budget.AskBudgetSpent) else None)
+                return
+            self.reply(200, body)
+
+        def board_draft_post(self):
+            """POST /api/workspace/dashboards/draft {sentence}: a board drafted by the model and checked by code, nothing saved (board_drafter). The model is asked
+            without the lock: the draft only reads."""
+            try:
+                payload = self.read_json(USE_BODY)
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if payload is None:
+                return
+            if gateway is None:
+                self.reply(503, {'error': no_key()})
+                return
+            try:
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    ask_budget.take(conn, self.user)   # one draft is one ask of the person's hourly allowance, however many calls it makes
+                    body = board_drafter.draft(conn, gateway, self.user, payload)
+                finally:
+                    conn.close()
+            except ask_budget.AskBudgetSpent as exc:
+                self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                return
+            except board_drafter.BoardDraftRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
                 return
             self.reply(200, body)
 
@@ -2106,11 +2277,17 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == RULE_ITEMS or self.path.startswith(RULE_ITEMS + '/'):
                 self.rule_items_route('GET')
                 return
+            if urlsplit(self.path).path == PROFILES or self.path.startswith(PROFILES + '/'):
+                self.profiles_route('GET')
+                return
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')
                 return
             if urlsplit(self.path).path in (CASE_CHECK, CHANGE_REACH):
                 self.case_check_route('GET')
+                return
+            if urlsplit(self.path).path == CASE_SETS:
+                self.case_sets_route('GET')
                 return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
@@ -2120,6 +2297,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == '/api/workspace/needed':
                 self.needed_route('GET')
+                return
+            if urlsplit(self.path).path == '/api/workspace/writeback':
+                self.writeback_route('GET')
                 return
             if self.path.split('?')[0] == '/api/workspace/actions' or self.path.startswith('/api/workspace/actions/'):
                 self.actions_get()
@@ -2359,6 +2539,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def post_route(self):
             if not gate.admit(self, 'POST') or gate.handle(self, 'POST'):
                 return
+            if self.path == '/api/workspace/dashboards/draft':   # under the use layer's prefix, but it asks the model
+                self.board_draft_post()
+                return
             if use_layer.owns(self.path):
                 self.use_route('POST')
                 return
@@ -2371,14 +2554,20 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
                 return
-            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose'):
+            if self.path in (RULE_ITEMS, RULE_ITEMS + '/confirm', RULE_ITEMS + '/choose', RULE_ITEMS + '/draft'):
                 self.rule_items_route('POST')
+                return
+            if self.path in (PROFILES, PROFILES + '/update', PROFILES + '/confirm'):
+                self.profiles_route('POST')
                 return
             if self.path == CHANGE_WALK:
                 self.change_walk_route('POST')
                 return
             if self.path == CASE_CHECK + '/run':
                 self.case_check_route('POST')
+                return
+            if self.path == CASE_SETS + '/draft':
+                self.case_sets_route('POST')
                 return
             if self.path == QUESTIONS + '/rule':
                 self.questions_route('POST')
@@ -2398,6 +2587,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/pipelines' or self.path.startswith('/api/workspace/pipelines/'):
                 self.pipelines_post()
+                return
+            if urlsplit(self.path).path in ('/api/workspace/writeback', '/api/workspace/writeback/preview', '/api/workspace/writeback/test', '/api/workspace/writeback/resend'):
+                self.writeback_route('POST')
                 return
             if self.path == '/api/workspace/actions' or self.path.startswith('/api/workspace/actions/'):
                 self.actions_post()
@@ -3561,6 +3753,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             startup.close()
     server = _WorkspaceHTTPServer(('127.0.0.1', port), Handler)
     server.settled = threading.Event()   # set once the start-up judgement of value rules is done
+    server.writeback = writeback.Sender(output_dir / 'workspace.sqlite').start()   # sends approved write-backs, outside every request and lock
+    close_server = server.server_close
+
+    def server_close():
+        close_server()
+        server.writeback.stop()
+    server.server_close = server_close
 
     def settle_at_start():
         """A confirmed type whose value rules are not known to hold on its data (an older version confirmed it, or took an upload) is judged once the port is
@@ -3579,6 +3778,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     threading.Thread(target=settle_at_start, name='value-rules-at-start', daemon=True).start()
     server.run_schedules = run_schedules
     server.gate = gate
+    server.mailer = notice_email.Sender(output_dir / 'workspace.sqlite').start()   # sends what notices queued, outside every request and lock
     gate.origins |= {f'http://{h}:{server.server_port}' for h in LOOPBACK}   # the port is known only now when port=0
     return server
 

@@ -226,8 +226,31 @@ def _edge(r: _Reader) -> dict:
     return {'relation': name, 'dir': 'any', 'at': at}
 
 
-def _condition(r: _Reader, today: bool = False) -> dict:
-    """One condition; `today`: a range bound may be the word today."""
+MAX_STEPS = 3   # queries one plan may hold (workspace ask in steps): a 4th is refused
+
+
+def _step_condition(r: _Reader) -> dict | None:
+    """With `steps`: `o IN (STEP k)`, the objects o among those an earlier step of the plan found; None when the text says something else here."""
+    if not (r.peek('name') and (r.peek('kw', 'IN', 1) or (r.peek('kw', 'NOT', 1) and r.peek('kw', 'IN', 2)))):
+        return None
+    at, var = r.at(), r.take()
+    if r.peek('kw', 'NOT'):
+        raise QueryError(tr(f'{var} NOT IN (STEP k) 还不支持：一步只能留下前面某一步找到的对象', f'{var} NOT IN (STEP k) is not supported: a step can only keep the objects an earlier step found'), at)
+    r.take('kw', 'IN')
+    r.take('op', '(', tr('“(”：写成 IN (STEP 1)', '"(": write IN (STEP 1)'))
+    word = r.take('name', what='STEP')
+    k, v, here = r.tokens[r.i]
+    if word.upper() != 'STEP' or k != 'number' or not v.isdigit() or not 1 <= int(v) <= MAX_STEPS:
+        raise QueryError(tr(f'第 {here + 1} 个字附近：写成 {var} IN (STEP 1)，STEP 后面是前面某一步的序号（1 到 {MAX_STEPS}）', f'Near character {here + 1}: write {var} IN (STEP 1), with the number of an earlier step (1 to {MAX_STEPS}) after STEP'), here)
+    r.take()
+    r.take('op', ')')
+    return {'var': var, 'step': int(v), 'at': at}
+
+
+def _condition(r: _Reader, today: bool = False, steps: bool = False) -> dict:
+    """One condition; `today`: a range bound may be the word today; `steps`: it may be `o IN (STEP k)` (_step_condition)."""
+    if steps and (found := _step_condition(r)) is not None:
+        return found
     at = r.at()
     var, prop = _ref(r)
     if r.peek('op', '='):
@@ -291,9 +314,9 @@ def _rows_head(r: _Reader) -> dict | None:
     return {'kind': kind, 'var': props[0][0], 'props': props, 'at': at}
 
 
-def parse(text: str, params: dict | None = None, rows: bool = False) -> dict:
+def parse(text: str, params: dict | None = None, rows: bool = False, steps: bool = False) -> dict:
     """The text as its parts (no names are looked up yet): select, chains, where, group, order, limit. `rows`: SELECT LIST, SELECT ONE and the range bound
-    today are read too (without it they are read as before: not at all)."""
+    today are read too (without it they are read as before: not at all). `steps`: a condition may also be `o IN (STEP k)`, one query of a plan in steps."""
     if not isinstance(text, str) or not text.strip():
         raise QueryError(tr('请写一条查询，例如 SELECT count(o) FROM (o:订单)', 'Write a query, for example SELECT count(o) FROM (o:orders)'))
     if len(text) > MAX_TEXT:
@@ -302,7 +325,7 @@ def parse(text: str, params: dict | None = None, rows: bool = False) -> dict:
     r.take('kw', 'SELECT', 'SELECT')
     listing = _rows_head(r) if rows else None
     if listing:
-        return {**_parse_rows(r, listing), 'today': r.today == {'word'}}
+        return {**_parse_rows(r, listing, steps), 'today': r.today == {'word'}}
     graph = r.peek('name') and r.tokens[r.i][1].upper() == 'GRAPH' and (r.peek('kw', 'FROM', 1) or r.peek('op', ',', 1))
     if graph:   # SELECT GRAPH: the objects and how they are related, not a number
         r.take()
@@ -329,10 +352,10 @@ def parse(text: str, params: dict | None = None, rows: bool = False) -> dict:
     where = []
     if r.peek('kw', 'WHERE'):
         r.take()
-        where.append(_condition(r, rows))
+        where.append(_condition(r, rows, steps))
         while r.peek('kw', 'AND'):
             r.take()
-            where.append(_condition(r, rows))
+            where.append(_condition(r, rows, steps))
         if r.peek('kw', 'OR'):
             raise QueryError(tr('现在只能用 AND 连起几个条件；OR 还不支持（同一个属性的几个值可以写 IN）', 'Conditions can only be joined with AND; OR is not supported yet (several values of one property can be written with IN)'), r.at())
     group = []
@@ -381,7 +404,7 @@ def parse(text: str, params: dict | None = None, rows: bool = False) -> dict:
     return {'select': select, 'chains': chains, 'where': where, 'group': group, 'order': order, 'limit': limit, 'graph': bool(graph), **({'today': r.today == {'word'}} if rows else {})}
 
 
-def _parse_rows(r: _Reader, listing: dict) -> dict:
+def _parse_rows(r: _Reader, listing: dict, steps: bool = False) -> dict:
     """The rest of a SELECT LIST or SELECT ONE: FROM one node (no relation), WHERE conditions joined by AND (a range bound may be today), and for a list LIMIT n
     (the page size, at most MAX_LIST)."""
     word = 'SELECT LIST' if listing['kind'] == 'list' else 'SELECT ONE'
@@ -394,10 +417,10 @@ def _parse_rows(r: _Reader, listing: dict) -> dict:
     where = []
     if r.peek('kw', 'WHERE'):
         r.take()
-        where.append(_condition(r, today=True))
+        where.append(_condition(r, today=True, steps=steps))
         while r.peek('kw', 'AND'):
             r.take()
-            where.append(_condition(r, today=True))
+            where.append(_condition(r, today=True, steps=steps))
         if r.peek('kw', 'OR'):
             raise QueryError(tr('现在只能用 AND 连起几个条件；OR 还不支持（同一个属性的几个值可以写 IN）', 'Conditions can only be joined with AND; OR is not supported yet (several values of one property can be written with IN)'), r.at())
     for word_kw in ('GROUP', 'ORDER', 'HAVING'):
@@ -523,11 +546,21 @@ def _paths(start: str, edges: list) -> dict[str, list[str]]:
     return out
 
 
-def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bool = False) -> dict:
+def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bool = False, steps: bool = False) -> dict:
     """The checked query the text says, with every key (see QUERY_KEYS), or QueryError saying what cannot be said and why. `rows`: SELECT LIST and SELECT ONE
-    are read too, and give the same keys plus 'list' ({'properties', 'limit'?}) or 'lookup' ({key column: value}); a range bound may be today."""
-    parsed = parse(text, params, rows)
+    are read too, and give the same keys plus 'list' ({'properties', 'limit'?}) or 'lookup' ({key column: value}); a range bound may be today. `steps`: one
+    query of a plan in steps, which may keep only the objects an earlier step found (`o IN (STEP k)`, o any node: the condition may cross relations); those
+    come back as 'within' ([{'via': relation keys from the start to o, 'step': k, 'type': o's type}]), and only when the text has one."""
+    parsed = parse(text, params, rows, steps)
+    lists = [c for c in parsed['where'] if 'step' in c]
+    if lists:
+        parsed = {**parsed, 'where': [c for c in parsed['where'] if 'step' not in c]}
     types, edges = _bind(catalog, parsed)
+    for c in lists:
+        if c['var'] not in types:
+            raise QueryError(tr(f'简称 {c["var"]} 没有在 FROM 里出现', f'The short name {c["var"]} does not appear in FROM'), c['at'])
+    if lists and (parsed['graph'] or (parsed.get('rows') or {}).get('kind') == 'one'):
+        raise QueryError(tr('IN (STEP k) 只能用在算数（count、sum…）和 SELECT LIST 上', 'IN (STEP k) can only be used when calculating a number (count, sum...) or in SELECT LIST'), lists[0]['at'])
 
     def prop_of(var, prop, at=None):
         if var not in types:
@@ -537,7 +570,11 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
         return prop
 
     if parsed.get('rows'):
-        return _compile_rows(parsed, types, prop_of)
+        compiled = _compile_rows(parsed, types, prop_of)
+        for c in lists:   # a list names objects of its one node: the condition is on them
+            if c['var'] != parsed['chains'][0][0]['var']:
+                raise QueryError(tr(f'简称 {c["var"]} 没有在 FROM 里出现', f'The short name {c["var"]} does not appear in FROM'), c['at'])
+        return {**compiled, 'within': [{'via': [], 'step': c['step'], 'type': types[c['var']]} for c in lists]} if lists else compiled
     if parsed['graph']:
         return _compile_graph(catalog, parsed, types, edges, prop_of)
 
@@ -578,7 +615,7 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
     unreached = [v for v in types if v not in paths]
     if unreached:
         raise QueryError(tr(f'{"、".join(unreached)} 和 {start} 没有连在一起：FROM 里的节点要沿关系连成一片', f'{", ".join(unreached)} is not connected to {start}: the nodes in FROM must be linked by relations'))
-    used = {start, *(g['var'] for g in group), *([counted] if counted != start else [])}
+    used = {start, *(g['var'] for g in group), *([counted] if counted != start else []), *(c['var'] for c in lists)}
     needed = {v for u in used for v in types if paths[v] == paths[u][:len(paths[v])]}   # every node on the way from start to a used one
     idle = [v for v in types if v not in needed]
     if idle:
@@ -613,7 +650,8 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
             raise QueryError(tr('LIMIT 要和 GROUP BY 一起用：它留下排在前面的几组', 'LIMIT goes with GROUP BY: it keeps the first few groups'), parsed['limit']['at'])
         top = parsed['limit']['n']
     via = paths[counted] if counted != start else []
-    return {'start': types[start], 'where': where, 'via': via, 'group_by': group_by or None, 'share': share, 'measure': measure, 'top': top, 'order': order}
+    within = {'within': [{'via': paths[c['var']], 'step': c['step'], 'type': types[c['var']]} for c in lists]} if lists else {}
+    return {'start': types[start], 'where': where, 'via': via, 'group_by': group_by or None, 'share': share, 'measure': measure, 'top': top, 'order': order, **within}
 
 
 # --- writing it back -----------------------------------------------------------------------------------------------------------------------------------
@@ -768,6 +806,7 @@ def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False)
     dims = [(walk(d['via']), d['field'], d.get('by')) for d in q['group_by'] or []]
     dim_text = lambda v, f, by: f'{by}({v}.{_ident(f)})' if by else f'{v}.{_ident(f)}'
     counted = walk(q['via']) if q['via'] else start_var
+    within = [(walk(w['via']) if w.get('via') else start_var, w['step']) for w in query.get('within') or []]   # a query of a plan in steps: o IN (STEP k)
     if chains[0] == head and len(chains) > 1 and chains[1].startswith(f'({start_var})'):
         chains[0] = head + chains.pop(1)[len(f'({start_var})'):]
     m, s = q['measure'], q['share']
@@ -818,6 +857,7 @@ def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False)
             conds.append(f'{f} NOT IN ({", ".join(map(_literal, v))})' if isinstance(v, list) and len(v) != 1 else f'{f} <> {_literal(v[0] if isinstance(v, list) else v)}')
         else:
             conds.append(f'{f} = {_literal(w.get("equals"))}')
+    conds += [f'{v} IN (STEP {k})' for v, k in within]
     if conds:
         lines.append('WHERE ' + '\n  AND '.join(conds))
     if dims:

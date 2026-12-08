@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { aiDraft, askQuestion, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getModelReady, getPipeline, getPipelines, getType, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
+import { aiDraft, askQuestion, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { AnswerCheck } from "./CheckedNumber.jsx";
 import { DemoAskNote } from "./DemoAskNote.jsx";
 import { QUICK_START_URL, askOff, holdAsk } from "./demoModel.js";
 import { useDemoAsk } from "./useDemoAsk.js";
 import { canBuild, isAdmin } from "./authModel.js";
-import { allowedMode, commandChoices, datasetSpec, defaultSelected, isNoModel, loadThread, meaningsPayloads, modesFor, nextVersion, parseCommand, privacyKey, proposePayload, saveThread, scopeKind, stashDraft, textOptional } from "./assistantModel.js";
+import { allowedMode, askPayload, commandChoices, conversationId, datasetSpec, defaultSelected, isNoModel, loadThread, meaningsPayloads, modesFor, newConversation, nextVersion, numberSource, parseCommand, privacyKey, proposePayload, saveThread, scopeKind, stashDraft, textOptional, traceView } from "./assistantModel.js";
 import { MeaningsCard, NoModel, PlanCard, ProposalCard } from "./AssistantCards.jsx";
 import { filterByMode, filterModes, pastTurn, railItems, scopeOf } from "./assistantHistoryModel.js";
 import { PastTurn, modeLabel } from "./PastTurn.jsx";
@@ -20,6 +20,7 @@ import { State } from "./TypesPage.jsx";
 import { formatDate, useT } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { answerFromDocuments } from "./documentModel.js";
+import { pickable, profileLine } from "./profileModel.js";
 import { Icon } from "./ui/Icon.jsx";
 import { useLoad } from "./useLoad.js";
 
@@ -102,6 +103,7 @@ export function Answer({ record }) {
     <div className={then ? "answer then" : "answer"}>
       {then && <p className="warn">{staleHeading(record)}</p>}
       <div className="big">{then && <span className="small muted">{t("ask.answer.then")} </span>}{view.big}</div>
+      {numberSource(record, record.answer?.total ?? record.answer?.measure?.value) && <p className="muted small step-source">{t("ask.steps.from", { step: numberSource(record, record.answer?.total ?? record.answer?.measure?.value).step })}</p>}
       {view.note && <p className="muted">{view.note}</p>}
       {view.note && reasonSource(record, "above") && <p className="muted small">{reasonSource(record, "above")}</p>}
       {beside && (
@@ -254,6 +256,7 @@ export function Basis({ record, onEdit }) {
             </dd>
           </>
         )}
+        {profileLine(record.profile) && <><dt>{t("profiles.answer.title")}</dt><dd>{profileLine(record.profile)}</dd></>}
         {read.length > 0 && <><dt>{t("ask.basis.read")}</dt><dd>{read.map((line) => <span className="block" key={line}>{line}</span>)}</dd></>}
         {record.limited_by_rule?.length > 0 && (
           <>
@@ -262,6 +265,7 @@ export function Basis({ record, onEdit }) {
           </>
         )}
       </dl>
+      <StepTrace record={record} />
       {record.steps.length > 0 && (
         <details className="trace">
           <summary>{t("ask.basis.steps")}</summary>
@@ -276,6 +280,36 @@ export function Basis({ record, onEdit }) {
         </details>
       )}
     </>
+  );
+}
+
+/** The steps of an answer in steps, failed and unrun ones too: each step's query as code compiled it, how many it found, what it stood on and how long it
+ * took. The step a number of the answer comes from is marked. Nothing for an answer of one query. */
+function StepTrace({ record }) {
+  const t = useT();
+  const steps = traceView(record);
+  if (!steps.length) return null;
+  return (
+    <details className="trace steps-trace" open>
+      <summary>{t("ask.steps.title", { n: steps.length })}</summary>
+      <ol>
+        {steps.map((s) => (
+          <li key={s.step} className={[s.failed ? "warn" : "", s.source ? "source" : ""].filter(Boolean).join(" ")} aria-current={s.source ? "step" : undefined}>
+            <strong>{t("ask.steps.step", { step: s.step })}</strong>{s.purpose && <span className="muted"> {s.purpose}</span>}
+            {s.source && <span className="small"> {t("ask.steps.source")}</span>}
+            {s.query && <pre className="query-text">{s.query}</pre>}
+            <span className="block small">
+              {!s.ran ? t("ask.steps.notRun") : s.count != null ? t("ask.steps.count", { n: s.count }) : ""}
+              {s.reason && <> {s.reason}</>}
+            </span>
+            {s.anchors.map((a) => <span className="block small warn" key={`${a.field}=${a.value}`}>{t(`ask.steps.anchor.${a.mark}`, { field: a.field, value: a.value, closest: (a.closest ?? []).join(", ") })}</span>)}
+            {s.ran && (s.confirmers || s.datasets.length > 0 || s.ms != null) && (
+              <span className="block muted small">{[s.confirmers && t("ask.steps.confirmed", { by: s.confirmers }), s.datasets.join(", "), s.ms != null && t("ask.steps.ms", { ms: s.ms })].filter(Boolean).join(" · ")}</span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 
@@ -296,7 +330,7 @@ class CardBoundary extends React.Component {
   }
 }
 
-function AnswerCard(props) {
+export function AnswerCard(props) {
   const t = useT();
   return <CardBoundary fallback={t("ask.card.broken")} reason={props.record?.reason}><AnswerCardBody {...props} /></CardBoundary>;
 }
@@ -308,6 +342,7 @@ function AnswerCardBody({ record, mayBuild, onEdit }) {
   const line = isAnswer(record) ? criteriaLine(record, dataAsOf(record, timeText)) : "";
   return (
     <section className="qa-card">
+      {record.profile?.test && <p className="warn small">{t("profiles.test.label")}</p>}
       {record.withheld ? <p className="warn">{record.reason}</p> : (
         <>
           {isDraft(record) ? <DraftCard record={record} /> : answerFromDocuments(record) ? <DocumentAnswer record={record} /> : isAnswer(record) ? <Answer record={record} /> : <Refusal record={record} mayBuild={mayBuild} />}
@@ -539,7 +574,7 @@ function ScopeChip({ scope }) {
 
 /** The sticky composer: a growing textarea (Enter sends, Shift+Enter breaks the line), the mode chips (a viewer has Ask only), the scope chip of the mode,
  * and the privacy line of the mode. "/model", "/pipeline", "/query" and "/ask" switch the mode. */
-function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQuery, busy, onSend, onRun, scopes }) {
+function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQuery, busy, onSend, onRun, scopes, steps, setSteps, profiles, profile, setProfile }) {
   const t = useT();
   const box = useRef(null);
   const [values, setValues] = useState({});
@@ -617,6 +652,19 @@ function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQue
               {modes.map((m) => <button key={m} type="button" className={m === mode ? "mode on" : "mode"} aria-pressed={m === mode} title={t(`ask.assistant.mode.${m}.hint`)} onClick={() => switchTo(m, m === "query" ? query : text)}>{t(`ask.assistant.mode.${m}`)}</button>)}
             </div>
           )}
+          {mode === "ask" && setSteps && (
+            <label className="steps-toggle small" title={t("ask.steps.toggleHint")}>
+              <input type="checkbox" checked={!!steps} disabled={busy} onChange={(e) => setSteps(e.target.checked)} /> {t("ask.steps.toggle")}
+            </label>
+          )}
+          {mode === "ask" && setProfile && profiles?.length > 0 && (
+            <label className="profile-pick small" title={t("profiles.picker.hint")}>
+              <select aria-label={t("profiles.picker.label")} value={profile ?? ""} disabled={busy} onChange={(e) => setProfile(e.target.value || null)}>
+                <option value="">{t("profiles.picker.none")}</option>
+                {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+          )}
           {scopeKind(mode) === "types" && <ScopeChip scope={scope} />}
           {scopeKind(mode) === "datasets" && <DatasetsChip datasets={scopes.datasets} chosen={scopes.chosen} setChosen={scopes.setChosen} />}
           {scopeKind(mode) === "target" && <TargetChip pipelines={scopes.pipelines} datasets={scopes.datasets} target={scopes.target} setTarget={scopes.setTarget} />}
@@ -691,6 +739,9 @@ export function QaPage({ route }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState("ask");
   const [query, setQuery] = useState("");
+  const [inSteps, setInSteps] = useState(false);
+  const [profile, setProfile] = useState(null);   // Ask: a confirmed agent to ask through (agent_profiles.py), or none
+  const [profiles] = useLoad(() => getProfiles().then(pickable, () => []), []);   // Ask: the model may plan up to 3 queries, and a follow-up is read against this thread's last turns
   const [turns, setTurns] = useState(() => { const kept = loadThread(window.sessionStorage, who); return route.id == null || kept.some((x) => x.record?.id === route.id) ? kept : []; });
   const [rail, setRail] = useState(false);
   const admin = isAdmin(useAuth().user);
@@ -720,7 +771,7 @@ export function QaPage({ route }) {
     setText("");
     setMode("ask");
     try {
-      const saved = await askQuestion(q);
+      const saved = await askQuestion(q, askPayload(q, { steps: inSteps, conversation: inSteps ? conversationId(window.sessionStorage, who) : undefined, profile: profiles.data?.some((p) => p.id === profile) ? profile : undefined }));
       own.current.add(saved.id);
       finish(turn, { status: "done", record: saved });
       reload();
@@ -915,6 +966,7 @@ export function QaPage({ route }) {
   };
   const newChat = () => {
     setTurns([]);
+    newConversation(window.sessionStorage, who);   // a new thread: the service reads no earlier turn into it
     setText("");
     setRail(false);
     if (window.location.hash !== "#/qa") window.location.hash = "#/qa";
@@ -1008,7 +1060,7 @@ export function QaPage({ route }) {
             )}
           </div>
           {noAsk ? <div className="composer-wrap"><DemoAskNote /></div> : <div className="composer-wrap">
-            <Composer scope={scope} mayBuild={mayBuild} mode={queryMode} setMode={setMode} text={text} setText={setText} query={query} setQuery={setQuery} busy={busy} onSend={sendIn} onRun={run}
+            <Composer scope={scope} mayBuild={mayBuild} mode={queryMode} setMode={setMode} text={text} setText={setText} query={query} setQuery={setQuery} busy={busy} onSend={sendIn} onRun={run} steps={inSteps} setSteps={setInSteps} profiles={profiles.data} profile={profile} setProfile={setProfile}
               scopes={{ datasets: datasets.data ?? [], pipelines: pipelines.data ?? [], chosen, setChosen, target, setTarget, types: (types.data ?? []).filter((x) => x.dataset), type: typeScope, setType: setTypeScope }} />
             <p className="composer-fine muted small" title={t(privacyKey(queryMode))}>{t(`${privacyKey(queryMode)}Short`)}</p>
           </div>}

@@ -2,10 +2,10 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { ChartResult, Standing } from "./ChartView.jsx";
 import { CheckForm, CheckMark } from "./CheckedNumber.jsx";
 import { cardNumber, summaryText } from "./checkedModel.js";
-import { deleteBoard, getBoard, getBoardData, getBoards } from "./api.js";
+import { createBoard, deleteBoard, draftBoard, getBoard, getBoardData, getBoards } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
-import { controlsOf, expiryText, headlineStands, paramValues, refreshText, scopeLabel, scopeText, shareLink, unavailableText } from "./boardModel.js";
+import { applyPayload, controlsOf, draftNotes, expiryText, headlineStands, paramValues, refreshText, scopeLabel, scopeText, shareLink, unavailableText } from "./boardModel.js";
 import { useT } from "./i18n/index.js";
 import { Answer, Basis } from "./QaPage.jsx";
 import { queryRecord } from "./qaModel.js";
@@ -238,6 +238,76 @@ export function BoardPage({ route }) {
   );
 }
 
+/** "Describe a board": one sentence, a draft the model writes and code checks, shown as a preview with what was kept grey and what was dropped. Apply is the
+ *  ordinary save of a private board; until then nothing is kept. */
+function DescribeBoard() {
+  const t = useT();
+  const [sentence, setSentence] = useState("");
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const notes = draftNotes(draft);
+  const ask = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setDraft(null);
+    try {
+      setDraft(await draftBoard(sentence));
+    } catch (err) {
+      setError(err.message);
+    }
+    setBusy(false);
+  };
+  const apply = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await createBoard(applyPayload(draft));
+      window.location.hash = `#/boards/${saved.id}`;
+    } catch (err) {
+      setError(err.message);
+    }
+    setBusy(false);
+  };
+  return (
+    <section className="stack wide board-draft">
+      <h2 className="section">{t("boards.draft.title")}</h2>
+      <p className="muted small">{t("boards.draft.note")}</p>
+      <form className="inline wide" onSubmit={ask}>
+        <input type="text" aria-label={t("boards.draft.aria")} placeholder={t("boards.draft.placeholder")} value={sentence} maxLength={300} onChange={(e) => setSentence(e.target.value)} />
+        <button className="secondary" type="submit" disabled={busy || !sentence.trim()}>{busy && !draft ? t("boards.draft.busy") : t("boards.draft.go")}</button>
+      </form>
+      {error && <p className="error" role="alert">{error}</p>}
+      {draft && (
+        <>
+          {draft.refused && <p className="warn">{t("boards.draft.refused", { reason: draft.refused })}</p>}
+          {draft.title && <h3 className="item-title">{t("boards.draft.heading", { title: draft.title })}</h3>}
+          <p className="muted small">{t("boards.draft.byAi", { model: draft.model ?? "?", calls: draft.calls, max: draft.max_calls })}</p>
+          {notes.grey.length > 0 && (
+            <div className="grey-banner">
+              <p className="small">{t("boards.draft.grey")}</p>
+              <ul>{notes.grey.map((g) => <li key={g.id}><strong>{g.title}</strong> · {g.waiting}</li>)}</ul>
+            </div>
+          )}
+          {notes.dropped.length > 0 && (
+            <div className="board-draft-dropped">
+              <p className="small">{t("boards.draft.dropped")}</p>
+              <ul>{notes.dropped.map((d) => <li key={d.key}><strong>{d.title}</strong>: {d.reason}{d.said && <pre className="muted small">{d.said}</pre>}</li>)}</ul>
+            </div>
+          )}
+          {!notes.applicable && !draft.refused && <p className="muted">{t("boards.draft.empty")}</p>}
+          {draft.preview && <BoardCards data={draft.preview} />}
+          <div className="inline">
+            {notes.applicable && <button className="primary" disabled={busy} onClick={apply}>{busy ? t("boards.draft.applying") : t("boards.draft.apply")}</button>}
+            <button className="plain" disabled={busy} onClick={() => setDraft(null)}>{t("boards.draft.discard")}</button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function BoardsPage() {
   const t = useT();
   const { user } = useAuth();
@@ -248,6 +318,7 @@ export function BoardsPage() {
       <PageHeader crumbs={[{ label: t("boards.title") }]} title={t("boards.title")} sub={t("boards.sub")}
         actions={canBuild(user) && <a className="button primary" href="#/boards/new">{t("boards.new")}</a>} />
       {state.status === "error" && <p className="error">{state.error} <button className="plain" onClick={reload}>{t("common.retry")}</button></p>}
+      {canBuild(user) && <DescribeBoard />}
       {state.data && boards.length === 0 && (canBuild(user)
         ? <EmptyState icon="board" title={t("boards.empty.title")} text={t("boards.empty.builder")} action={{ label: t("boards.new"), href: "#/boards/new" }} />
         : <EmptyState icon="board" title={t("boards.empty.title")} text={t("boards.empty.viewer")} action={{ label: t("boards.empty.ask"), href: "#/qa" }} />)}

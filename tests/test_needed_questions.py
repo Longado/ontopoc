@@ -513,6 +513,54 @@ class WhoMayTests(NeededCase):
             conn.close()
 
 
+class ListingWhileARunFinishesTests(unittest.TestCase):
+    """The list the page polls reads the run and its results as one moment: a run that finishes while the list is being read is either still running in it or
+    over with its results, never over without them (the flaky tests.test_document_answers run test: the run's results were written between the list reading
+    the last run and reading whether one is running)."""
+
+    def test_a_run_that_finishes_while_the_list_is_read_is_not_shown_over_without_its_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'workspace.sqlite'
+            conn = open_workspace(path)
+            try:
+                needed_questions.write(conn, None, {'question': '订单一共有几张？'})
+                [row] = needed_questions._rows(conn)
+                run_id, owner = needed_questions._start(conn, None, 1, 1)
+                read = needed_questions._results
+                finished = []
+
+                def finish():
+                    other = open_workspace(path)
+                    try:
+                        needed_questions._finish(other, None, run_id, 1, 'test-model', None, {row['id']: (row, needed_questions._not_run(row))})
+                        finished.append(True)
+                    finally:
+                        other.close()
+
+                def results_then_the_run_finishes(c, run):
+                    got = read(c, run)
+                    if not finished:   # the run's own thread finishes now, between what the list has read and what it has still to read
+                        thread = threading.Thread(target=finish)
+                        thread.start()
+                        thread.join(timeout=0.5)
+                        threads.append(thread)
+                    return got
+                threads = []
+                with mock.patch.object(needed_questions, '_results', results_then_the_run_finishes):
+                    shown = needed_questions.listing(conn, None, True)
+                for thread in threads:
+                    thread.join(timeout=30)
+                self.assertTrue(finished)
+                [question] = shown['questions']
+                self.assertTrue(shown['running'] is not None or question['result'] is not None, shown)
+                [question] = needed_questions.listing(conn, None, True)['questions']
+                self.assertEqual(question['result']['outcome'], 'not_run')
+            finally:
+                with needed_questions._LIVE_LOCK:
+                    needed_questions._LIVE.discard(owner)
+                conn.close()
+
+
 VIEWED = {'reasoning': 'test', 'query': ALL_ORDERS, 'definitions_used': [{'id': '有效订单', 'direction': 'include', 'basis': '有效订单'}]}   # all orders read as the valid ones
 Q_UNREADABLE = '订单的数是多少？'
 Q_EMPTY = '订单数是多少？'
