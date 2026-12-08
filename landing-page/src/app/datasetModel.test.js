@@ -62,3 +62,35 @@ test("the download links of a set the model drafted say the file is the model's 
   const preview = page.slice(page.indexOf("function Preview("), page.indexOf("function", page.indexOf("function Preview(") + 10));
   assert.match(preview, /downloadNote\(page\)/);
 });
+
+// D-1, the mark travels with the data: a pipeline's AI step, or a person's edited re-upload of a drafted set, still holds the model's words.
+test("a version with model-written columns says which, and who edited them; a column says AI-written; only a person's upload offers to own the words", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { getLocale } = await import("./i18n/index.js");
+  const { downloadNote, mayOwnWords, modelWrittenBadge } = await import("./datasetModel.js");
+  const before = getLocale();
+  for (const [language, word, edited] of [["zh", "AI 写的", "Ann 改过"], ["en", "AI-written", "edited by Ann"]]) {
+    setLocale(language);
+    assert.ok(downloadNote({ model_written: true, model_edited_by: [] }).includes(word), language);
+    assert.ok(downloadNote({ model_written: true, model_edited_by: ["Ann"] }).includes(edited), language);
+    assert.ok(!downloadNote({ model_written: true }).includes(edited), language);
+    assert.equal(modelWrittenBadge({ name: "purpose", model_written: true }), word);
+  }
+  setLocale(before);
+  assert.ok(downloadNote({ drafted_by_model: true, model_written: true }).includes("AI 起草"));   // the drafter's own version says it was drafted
+  assert.equal(downloadNote({ model_written: false }), null);
+  assert.equal(modelWrittenBadge({ name: "purpose" }), null);
+  assert.equal(modelWrittenBadge({ name: "label", model_written: true, ai_generated: true }), null);   // an AI-generated property has its own badge
+  assert.equal(mayOwnWords({ model_written: true, origin: "upload" }), true);
+  assert.equal(mayOwnWords({ model_written: true, drafted_by_model: true, origin: "case_drafter:v1:m" }), false);
+  assert.equal(mayOwnWords({ model_written: true, origin: "pipeline:p@run3" }), false);
+  assert.equal(mayOwnWords({ origin: "upload" }), false);
+  const page = readFileSync(new URL("./DatasetPage.jsx", import.meta.url), "utf8");
+  const preview = page.slice(page.indexOf("function Preview("), page.indexOf("function", page.indexOf("function Preview(") + 10));
+  assert.match(preview, /modelWrittenBadge\(c\)/);
+  assert.match(preview, /mayOwnWords\(page\)/);
+  for (const name of ["Explorer.jsx", "ChartView.jsx", "ObjectPage.jsx"]) {
+    assert.match(readFileSync(new URL(`./${name}`, import.meta.url), "utf8"), /<ModelWrittenBadge item=\{c\} \/>/, name);
+  }
+  assert.match(readFileSync(new URL("./PipelinePanel.jsx", import.meta.url), "utf8"), /modelWrittenBadge\(c\)/);
+});
