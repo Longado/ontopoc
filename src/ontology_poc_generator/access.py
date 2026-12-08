@@ -53,6 +53,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/ask', 'viewer'),   # {profile?, test?}: through an agent profile, its scope cut to the asker's (agent_profiles.for_asking)
     ('GET', r'/api/workspace/profiles(/[^/]+)?', 'viewer'),   # agent profiles: every one for a builder, a confirmed one for a viewer; what each covers cut to what the reader may see (agent_profiles)
     ('POST', r'/api/workspace/profiles(/(update|confirm))?', 'builder'),   # put forward and edited by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
+    ('GET', r'/api/workspace/profile-links', 'viewer'),   # agent links: the ones that name the reader; for a builder every link, its readers and uses, never a secret (profile_links)
+    ('POST', r'/api/workspace/profile-links(/revoke)?', 'builder'),   # publish a confirmed profile to named people or extend a link (its publisher or an admin), revoke one: a person at the page (SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
     ('POST', r'/api/workspace/documents/(upload|confirm|send-back|remove)', 'builder'),   # send back or remove one that turned out wrong (with a reason, logged)   # a document is put forward by one builder and confirmed by another (document_answers)
     ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible); each with its level (rule_levels)
@@ -186,7 +188,8 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
                    '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft',
-                   '/api/workspace/profiles', '/api/workspace/profiles/update') + SOURCE_POSTS   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
+                   '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
+                   '/api/workspace/profile-links', '/api/workspace/profile-links/revoke') + SOURCE_POSTS   # who may ask through an agent, until when: a named person at the page (profile_links)
 
 
 def token_allows(method: str, path: str) -> bool:

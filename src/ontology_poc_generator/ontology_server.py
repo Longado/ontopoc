@@ -63,7 +63,7 @@ from ontology_poc_generator.ontology_library import import_definition, library_c
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator import agent_profiles, agent_requests, ask_steps
+from ontology_poc_generator import agent_profiles, agent_requests, ask_steps, profile_links
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -114,6 +114,7 @@ USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query 
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
 PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, propose, edit, confirm
 AGENT_REQUESTS = '/api/workspace/agent-requests'   # agents' action requests and the log of every call (agent_requests)
+PROFILE_LINKS = '/api/workspace/profile-links'   # agent links (profile_links): list, publish or extend, revoke
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
 CASE_SETS = '/api/workspace/case-sets'   # case sets the model drafted (case_drafter): the last one, and a new draft
@@ -1908,6 +1909,38 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def profile_links_route(self, method: str):
+            """GET /api/workspace/profile-links (the links that name this person; for a builder every link, its readers and uses); POST
+            /api/workspace/profile-links (publish a confirmed profile to named people, or extend a link) and /revoke (see profile_links.py). No model is asked;
+            writes hold runs_lock."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and url.path == PROFILE_LINKS:
+                        body = profile_links.listing(conn, self.user)
+                    elif method == 'POST' and url.path == PROFILE_LINKS:
+                        with runs_lock:
+                            body = profile_links.publish(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == PROFILE_LINKS + '/revoke':
+                        with runs_lock:
+                            body = profile_links.revoke(conn, self.user, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except agent_profiles.ProfileRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def change_walk_route(self, method: str):
             """GET /api/workspace/change-walk?document=<id> (the document's latest change and what it reaches, as this person may see it), GET
             /api/workspace/change-walk/history?document=<id> (the recorded changes of its clauses); POST /api/workspace/change-walk {filename, content_base64}
@@ -2053,18 +2086,22 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 if payload.get('writes', 'json') not in ASK_WRITES:   # said before the budget is spent on a question that would not be asked
                     raise QaRefused(ASK_WRITES_REFUSED())
                 profile = payload.get('profile')   # an agent profile to ask through (agent_profiles); its own test chat with test: true
+                link = payload.get('link')   # or an agent link's token (profile_links): the profile it shares, for a person it names
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
-                    if profile is not None:   # one that cannot be used here is said before the budget is spent, as an unknown writes is
+                    if link is not None:   # a link that cannot be used here is said before the budget is spent
+                        shared = profile_links.for_asking(conn, self.user, link, profile, payload.get('test'))['profile']
+                        agent_profiles.writes_for(agent_profiles.for_asking(conn, self.user, shared), payload.get('writes'))
+                    elif profile is not None:   # one that cannot be used here is said before the budget is spent, as an unknown writes is
                         agent_profiles.writes_for(agent_profiles.for_asking(conn, self.user, profile, payload.get('test')), payload.get('writes'))
                     elif payload.get('test') is not None:
                         raise QaRefused(tr('test 只和 profile 一起用：试一个智能体配置', 'test goes with profile only: it tries an agent profile'))
-                    if payload.get('writes') == 'steps' or (profile is not None and payload.get('writes') is None):
+                    if payload.get('writes') == 'steps' or ((profile is not None or link is not None) and payload.get('writes') is None):
                         ask_steps.clean_conversation(payload.get('conversation'))
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
                     try:
                         body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
-                                             profile=profile, test=payload.get('test'))
+                                             profile=profile, test=payload.get('test'), link=link)
                     except QaRefused as exc:
                         if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
                             ask_budget.give_back(conn, self.user)
@@ -2324,6 +2361,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == AGENT_REQUESTS or self.path.startswith(AGENT_REQUESTS + '/'):
                 self.agent_requests_route('GET')
+            if urlsplit(self.path).path == PROFILE_LINKS:
+                self.profile_links_route('GET')
                 return
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')
@@ -2607,6 +2646,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == AGENT_REQUESTS:
                 self.agent_requests_route('POST')
+            if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
+                self.profile_links_route('POST')
                 return
             if self.path == CHANGE_WALK:
                 self.change_walk_route('POST')
