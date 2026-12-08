@@ -14,6 +14,7 @@ database's address, account or server text.
 from __future__ import annotations
 
 from ontology_poc_generator.lang import tr
+import contextlib
 import importlib
 import importlib.util
 import ipaddress
@@ -23,6 +24,7 @@ import socket
 import ssl
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from time import monotonic
 from uuid import UUID
 
 KINDS = {'postgresql': 'PostgreSQL', 'mysql': 'MySQL', 'sqlserver': 'SQL Server'}
@@ -32,6 +34,7 @@ TLS_MODES = ('required', 'none')
 CONNECT_SECONDS = 10
 LIST_SECONDS = 10   # the whole table list: the database stops it after this
 STATEMENT_SECONDS = 60
+CANCEL_SECONDS = 5   # how long a cancelled statement's acknowledgement is waited for (SQL Server)
 MAX_TABLES = 500
 MAX_PULL_ROWS = 500_000   # rows one pull reads into memory; more is refused, with the count, rather than cut
 MAX_PULL_BYTES = 200 * 1024 * 1024   # the payload one pull reads (the text and bytes of the cells, counted as they arrive); more is refused
@@ -528,20 +531,64 @@ class MySql(_Sql):
 # --- SQL Server ----------------------------------------------------------------------------------------------------------------------------------------
 # SQL Server has no read-only session a connection can ask for. What keeps it read-only here: every statement SqlServer sends is first checked to be one SELECT
 # that writes nothing (one_select); the login asks for read-only intent (ApplicationIntent=ReadOnly); autocommit is off, so whatever ran sits in a transaction that
-# is never committed and ends with the connection. The account should still be one with SELECT only: the source test says when it is not.
+# is never committed and ends with the connection; a statement has a wall-clock limit. All of it is defence in depth: the boundary is the login's rights
+# (db_datareader, or SELECT on the needed objects only), and the source test says when the account can write.
 
-_NOT_READ = re.compile(r"\b(INTO|INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|DENY|EXEC|EXECUTE|BULK|BACKUP|RESTORE|DBCC|KILL|SHUTDOWN|"
-                       r"RECONFIGURE|USE|SET|DECLARE|BEGIN|COMMIT|ROLLBACK|SAVE|WAITFOR|OPENROWSET|OPENQUERY|OPENDATASOURCE|OPENXML|NEXT)\b", re.IGNORECASE)
-_QUOTED = re.compile(r"\[(?:[^\]]|\]\])*\]|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")   # a [name], a 'text' or a "name", with their doubled closing marks
+_SELECT_WORDS = frozenset((   # the reserved words one SELECT may use; any other reserved word refuses the statement
+    'SELECT TOP PERCENT DISTINCT AS FROM WHERE AND OR NOT IN IS NULL LIKE ESCAPE BETWEEN EXISTS JOIN INNER LEFT RIGHT FULL OUTER CROSS ON GROUP BY HAVING ORDER '
+    'ASC DESC CASE WHEN THEN ELSE END COALESCE NULLIF CONVERT TRY_CONVERT').split())
+_RESERVED = frozenset((   # T-SQL's reserved keywords
+    'ADD ALL ALTER AND ANY AS ASC AUTHORIZATION BACKUP BEGIN BETWEEN BREAK BROWSE BULK BY CASCADE CASE CHECK CHECKPOINT CLOSE CLUSTERED COALESCE COLLATE COLUMN '
+    'COMMIT COMPUTE CONSTRAINT CONTAINS CONTAINSTABLE CONTINUE CONVERT CREATE CROSS CURRENT CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURSOR '
+    'DATABASE DBCC DEALLOCATE DECLARE DEFAULT DELETE DENY DESC DISK DISTINCT DISTRIBUTED DOUBLE DROP DUMP ELSE END ERRLVL ESCAPE EXCEPT EXEC EXECUTE EXISTS EXIT '
+    'EXTERNAL FETCH FILE FILLFACTOR FOR FOREIGN FREETEXT FREETEXTTABLE FROM FULL FUNCTION GOTO GRANT GROUP HAVING HOLDLOCK IDENTITY IDENTITY_INSERT IDENTITYCOL IF '
+    'IN INDEX INNER INSERT INTERSECT INTO IS JOIN KEY KILL LEFT LIKE LINENO LOAD MERGE NATIONAL NOCHECK NONCLUSTERED NOT NULL NULLIF OF OFF OFFSETS ON OPEN '
+    'OPENDATASOURCE OPENQUERY OPENROWSET OPENXML OPTION OR ORDER OUTER OVER PERCENT PIVOT PLAN PRECISION PRIMARY PRINT PROC PROCEDURE PUBLIC RAISERROR READ '
+    'READTEXT RECONFIGURE REFERENCES REPLICATION RESTORE RESTRICT RETURN REVERT REVOKE RIGHT ROLLBACK ROWCOUNT ROWGUIDCOL RULE SAVE SCHEMA SECURITYAUDIT SELECT '
+    'SEMANTICKEYPHRASETABLE SEMANTICSIMILARITYDETAILSTABLE SEMANTICSIMILARITYTABLE SESSION_USER SET SETUSER SHUTDOWN SOME STATISTICS SYSTEM_USER TABLE '
+    'TABLESAMPLE TEXTSIZE THEN TO TOP TRAN TRANSACTION TRIGGER TRUNCATE TRY_CONVERT TSEQUAL UNION UNIQUE UNPIVOT UPDATE UPDATETEXT USE USER VALUES VARYING VIEW '
+    'WAITFOR WHEN WHERE WHILE WITH WITHIN WRITETEXT').split())
+_TOKEN = re.compile(r"(?P<space>\s+)|(?P<name>\[(?:[^\]]|\]\])*\]|\"(?:[^\"]|\"\")*\")|(?P<text>N?'(?:[^']|'')*')|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+                    r"|(?P<word>[A-Za-z_]\w*)|(?P<mark>[(),.*=<>!+\-/%])")
 
 
 def one_select(sql: str) -> str:
-    """The statement, unchanged, when it is one SELECT that writes nothing; SourceError otherwise, and it is not sent. Names in [brackets] or "quotes" and text in
-    'quotes' are read past; anywhere else a semicolon, a comment, an unclosed quote or a word that writes or runs something else (SELECT … INTO, EXEC, OPENROWSET,
-    WAITFOR, SET, NEXT VALUE FOR …) refuses it."""
-    bare = _QUOTED.sub(' x ', sql)
-    if not re.match(r'\s*SELECT\b', bare, re.IGNORECASE) or re.search(r";|--|/\*|\[|\]|'|\"", bare) or _NOT_READ.search(bare):
-        raise SourceError(tr('发给 SQL Server 的只能是一条只读的 SELECT：这条不是，没有发出去', 'Only one read-only SELECT may be sent to SQL Server; this statement is not one and was not sent'))
+    """The statement, unchanged, when it is one SELECT that writes nothing; SourceError otherwise, and it is not sent. Defence in depth: the boundary is what the
+    login may do. Read token by token outside [names], "names" and 'text': the first word is SELECT; a reserved word must be one a single SELECT uses (not INTO,
+    WITH, UNION, FOR, SET, EXEC, OPENROWSET, WAITFOR …); another SELECT only inside brackets (a subquery); a name right after a complete value is refused, since
+    T-SQL needs no semicolon between statements (SELECT 1 DISABLE TRIGGER …, SELECT 1 RECEIVE …) and an alias needs AS here. A semicolon, a comment, a @variable,
+    a #temp table, an unclosed quote or bracket refuses it too."""
+    refused = SourceError(tr('发给 SQL Server 的只能是一条只读的 SELECT：这条不是，没有发出去', 'Only one read-only SELECT may be sent to SQL Server; this statement is not one and was not sent'))
+    at, depth, words, after_value, after_open = 0, 0, 0, False, False
+    while at < len(sql):
+        if sql.startswith(('--', '/*'), at):
+            raise refused
+        found = _TOKEN.match(sql, at)
+        if found is None:
+            raise refused
+        at, kind, text = found.end(), found.lastgroup, found.group()
+        if kind == 'space':
+            continue
+        if kind == 'word' and text.upper() in _RESERVED:
+            word = text.upper()
+            if word not in _SELECT_WORDS or (word == 'SELECT' and (words if depth == 0 else not after_open)) or (words == 0 and word != 'SELECT'):
+                raise refused
+            after_value = word == 'END'   # END closes a CASE: what follows it is what follows a value
+        elif kind == 'mark':
+            if words == 0:
+                raise refused
+            depth += {'(': 1, ')': -1}.get(text, 0)
+            if depth < 0:
+                raise refused
+            after_value = text == ')'
+        else:   # a name, a number, a text: a value. Two values in a row are two statements, or an alias without AS
+            if words == 0 or after_value:
+                raise refused
+            after_value = True
+        after_open = kind == 'mark' and text == '('
+        words += 1
+    if words == 0 or depth != 0:
+        raise refused
     return sql
 
 
@@ -695,8 +742,8 @@ class SqlServer(_Sql):
     def _listed(self) -> list[dict]:
         rows = self._query(
             "SELECT s.name, o.name, CASE WHEN o.type = 'V' THEN 'VIEW' ELSE 'TABLE' END, "
-            "(SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)) "
-            "FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 ORDER BY 1, 2")[1]
+            "(SELECT SUM(p.rows) FROM sys.partitions AS p WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)) "
+            "FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 ORDER BY 1, 2")[1]
         return [{'name': f'{schema}.{name}', 'parts': (str(schema), str(name)), 'kind': 'VIEW' if kind == 'VIEW' else 'TABLE',
                  'rows': None if kind == 'VIEW' or estimate is None else int(estimate)} for schema, name, kind, estimate in rows]
 
@@ -709,19 +756,54 @@ class SqlServer(_Sql):
     def _select(self, quoted: str, limit: int) -> str:
         return f'SELECT TOP ({limit}) * FROM {quoted}'
 
+    def _wait(self, seconds: float) -> None:
+        tds = getattr(self.raw, '_tds_socket', None)
+        if tds is not None:
+            tds.sock.settimeout(seconds)
+
     def _batches(self, sql: str):
+        """The rows a row at a time, under a wall-clock limit for the whole statement (STATEMENT_SECONDS from when it is sent): the driver's limit is per receive, so
+        a server that sends a row now and then would never trip it. Each receive may wait only for what is left; past the limit the statement is cancelled and the
+        read refused, so the pull fails and writes no version."""
         sql = one_select(sql)
+        deadline = monotonic() + STATEMENT_SECONDS
+        late = SourceError(tr(f'查询超过时限（{STATEMENT_SECONDS} 秒），已经取消', f'The query ran past the time limit ({STATEMENT_SECONDS} seconds) and was cancelled'))
         cursor = self.raw.cursor()
-        cursor.execute(sql)
+
+        def left() -> None:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise late
+            self._wait(remaining)
+        try:
+            left()
+            cursor.execute(sql)
+        except (TimeoutError, socket.timeout):
+            self.raw.close()
+            raise late from None
         columns = [d[0] for d in cursor.description]
 
         def batches():
             try:
                 while True:
-                    batch = list(cursor.fetchmany(FETCH_ROWS))
-                    if not batch:
+                    batch = []
+                    while len(batch) < FETCH_ROWS:
+                        left()
+                        row = cursor.fetchone()
+                        if row is None:
+                            break
+                        batch.append(row)
+                    if batch:
+                        yield batch
+                    if len(batch) < FETCH_ROWS:
                         return
-                    yield batch
+            except (SourceError, TimeoutError, socket.timeout) as exc:
+                with contextlib.suppress(Exception):   # the server is told to stop; a cancel that does not come back in a few seconds is not waited for
+                    self._wait(CANCEL_SECONDS)
+                    cursor.cancel()
+                if isinstance(exc, SourceError):
+                    raise
+                raise late from None
             finally:
                 self.raw.close()   # rows still unread are not drained: closing ends the statement, and the transaction with it, never committed
         return columns, batches()
@@ -729,10 +811,10 @@ class SqlServer(_Sql):
     def writes(self) -> tuple[bool, str]:
         found = self._query(
             "SELECT IS_SRVROLEMEMBER('sysadmin'), "
-            "CASE WHEN EXISTS (SELECT 1 FROM sys.tables t WHERE HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(t.schema_id)) + '.' + QUOTENAME(t.name), 'OBJECT', 'INSERT') = 1 "
+            "CASE WHEN EXISTS (SELECT 1 FROM sys.tables AS t WHERE HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(t.schema_id)) + '.' + QUOTENAME(t.name), 'OBJECT', 'INSERT') = 1 "
             "OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(t.schema_id)) + '.' + QUOTENAME(t.name), 'OBJECT', 'UPDATE') = 1 "
             "OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(t.schema_id)) + '.' + QUOTENAME(t.name), 'OBJECT', 'DELETE') = 1) THEN 1 ELSE 0 END, "
-            "CASE WHEN EXISTS (SELECT 1 FROM fn_my_permissions(NULL, 'DATABASE') WHERE permission_name IN ('CONTROL', 'ALTER', 'CREATE TABLE', 'ALTER ANY SCHEMA', 'TAKE OWNERSHIP')) "
+            "CASE WHEN EXISTS (SELECT 1 FROM fn_my_permissions(NULL, 'DATABASE') AS m WHERE m.permission_name IN ('CONTROL', 'ALTER', 'CREATE TABLE', 'ALTER ANY SCHEMA', 'TAKE OWNERSHIP')) "
             "THEN 1 ELSE 0 END")[1][0]
         sysadmin, on_tables, on_structure = (bool(v) for v in found)
         reasons = [r for r, on in ((tr('是超级用户（sysadmin）', 'it is a superuser (sysadmin)'), sysadmin), (tr('能改某些表的数据', 'it can change data in some tables'), on_tables),
