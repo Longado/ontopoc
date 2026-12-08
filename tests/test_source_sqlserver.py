@@ -172,6 +172,20 @@ class OneSelectTests(unittest.TestCase):
             with self.subTest(sql=sql), self.assertRaises(SourceError):
                 source_connect.one_select(sql)
 
+    def test_every_token_that_ends_a_value_refuses_a_statement_word_after_it(self):
+        """NULL, ASC, DESC, END, a function word, a number with a trailing point, text, a closing bracket and a select-all star each end a value: a word after one is
+        a second statement. A star between two values is a product, so a value after it stands."""
+        after = ' RECEIVE TOP (1) * FROM dbo.q'
+        for head in ('SELECT NULL', 'SELECT 1.', 'SELECT .5', 'SELECT 1e3', "SELECT N'x'", 'SELECT a FROM t ORDER BY 1 DESC', 'SELECT a FROM t ORDER BY 1 ASC',
+                     'SELECT CASE WHEN 1 = 1 THEN 1 END', 'SELECT (1)', 'SELECT *', 'SELECT TOP (1) *', 'SELECT TOP (5) PERCENT *', 'SELECT t.*', 'SELECT COUNT(*)',
+                     'SELECT a, *', 'SELECT COALESCE', 'SELECT a FROM t AS u LEFT'):
+            with self.subTest(sql=head + after), self.assertRaises(SourceError):
+                source_connect.one_select(head + after)
+        for sql in ('SELECT a * b FROM t', 'SELECT (1) * 2', 'SELECT TOP (1) * FROM t', 'SELECT TOP (5) PERCENT * FROM t', 'SELECT t.* FROM t', 'SELECT COUNT(*) FROM t',
+                    'SELECT 1. AS x', 'SELECT NULL AS x', 'SELECT COALESCE(a, 0) FROM t', 'SELECT a FROM t AS u LEFT JOIN v ON u.id = v.id ORDER BY 1 DESC, 2 ASC',
+                    'SELECT a, * FROM t', 'SELECT LEFT(a, 2) FROM t'):
+            self.assertEqual(source_connect.one_select(sql), sql)
+
     def test_the_connection_refuses_a_statement_that_is_not_one_without_touching_the_driver(self):
         raw = mock.Mock()
         live = source_connect.SqlServer(raw, PASSWORD)
