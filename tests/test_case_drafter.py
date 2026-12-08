@@ -376,7 +376,8 @@ ONE_CLAUSE = case('A stop sets the pump run command to 0', ['R10.1'], 'state_tra
 
 class InteractionTests(Case):
     """Behaviour that lives between clauses (a stop, then the valve 30 s later; a reset that a leak alarm blocks; two clauses that want different values)
-    cannot be drafted by a call that sees one batch of clauses: citing a clause it was not sent is an error. The last call sees them all."""
+    was not drafted by calls that saw one batch of clauses each (citing a clause a call was not sent is an error). The last call drafts it from them all;
+    each clause call also sees the other clauses asked, as context."""
 
     def test_the_last_call_sees_every_clause_asked_and_keeps_a_case_citing_both(self):
         module = drafter()
@@ -390,7 +391,7 @@ class InteractionTests(Case):
         self.assertEqual(model.systems[2], module.INTERACTION_PROMPT)
         self.assertEqual({k: v for k, v in model.requests[2].items() if k not in ('clauses', 'context')},
                          {k: v for k, v in model.requests[0].items() if k not in ('clauses', 'context')})   # the same vocabulary, states and observed values
-        self.assertEqual([e['says'] for e in by_purpose(made, per_clause['purpose'])['errors']], ['verifies R10.1, which was not sent to the AI'])
+        self.assertEqual([c['id'] for c in model.requests[0]['context']], ['R10.1'])   # the other clause asked, as context only: drafted from R6.1
         drafted = by_purpose(made, STOP_THEN_CLOSE['purpose'])
         self.assertEqual(drafted['clauses'], ['R10.1', 'R6.1'])
         self.assertEqual(drafted['errors'], [])   # both clauses were sent to the call that wrote it
@@ -398,6 +399,21 @@ class InteractionTests(Case):
         self.assertEqual(made['interactions'], {'asked': True, 'cases': 1, 'refused': 0, 'returned': 'whole'})
         self.assertEqual(made['coverage']['uncovered'], [])
         self.assertIsNotNone(drafted['verdict'])   # the case check ran on it like on any other
+
+    def test_each_clause_call_sees_the_other_clauses_asked_as_context(self):
+        """Measured: the call holding R6.1 never saw R2.1, and three runs out of three started R6.1's cases in dose mode 1, where R2.1 already holds the
+        pump at 0, so the stop never made the 1 to 0 change R6.1 needs. Each clause call now gets the other clauses asked, as context it may cite."""
+        module = drafter()
+        r61 = case('A stop from dose mode 2 closes the valve 30 s later', ['R6.1'], 'state_transition',
+                   [step('dose_mode', '2', ['R2.1', 'dose_mode']), step('pump_state', 'Dosing', ['pump_state']), edge('stop_cmd', '0', '1', ['stop_cmd']),
+                    {'wait': {'value': 30, 'unit': 's'}, 'sources': ['R6.1']}], [expect('inlet_valve_cmd', '0', 'clause', ['R6.1'])])
+        model = self.begin({'R6.1': [r61]})
+        with mock.patch.object(module, 'MAX_CLAUSES_PER_CALL', 1):
+            made = self.draft(['R2.1', 'R6.1'], headers=EN)['set']
+        self.assertEqual([c['id'] for c in model.requests[1]['clauses']], ['R6.1'])
+        self.assertIn('R2.1', [c['id'] for c in model.requests[1]['context']])
+        self.assertIn('R6.1', [c['id'] for c in model.requests[0]['context']])
+        self.assertEqual(by_purpose(made, r61['purpose'])['errors'], [])   # R2.1 was sent, as context
 
     def test_an_interaction_case_that_verifies_one_clause_is_refused_with_a_reason(self):
         self.begin({}, interactions=[ONE_CLAUSE, STOP_THEN_CLOSE])
