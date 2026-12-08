@@ -150,17 +150,28 @@ def _driver(module: str, package: str, kind: str):
         raise SourceError(_missing(kind, package)) from None
 
 
+def driver_missing(kind: str) -> str | None:
+    """'no_driver' when this server has not the driver package of a database type (looked for, not imported: nothing of it runs), else None. The one check that
+    kinds(), saving a source of that type (workspace_sources.create_source) and the readiness answer (readiness.py) make."""
+    try:
+        return None if importlib.util.find_spec(DRIVERS[kind][0]) is not None else 'no_driver'
+    except (ImportError, ValueError):
+        return 'no_driver'
+
+
+def refuse_without_driver(kind: str) -> None:
+    """SourceError (the sentence saying what an operator installs) when driver_missing says so."""
+    if driver_missing(kind):
+        raise SourceError(_missing(kind, DRIVERS[kind][1]))
+
+
 def kinds() -> list[dict]:
-    """[{kind, label, port, available, note}] for every database type: whether this server has its driver (looked for, not imported: nothing of it runs) and, when
-    it does not, the sentence that says what an operator installs."""
+    """[{kind, label, port, available, note}] for every database type: whether this server has its driver (driver_missing) and, when it does not, the sentence
+    that says what an operator installs."""
     out = []
     for kind, label in KINDS.items():
-        module, package = DRIVERS[kind]
-        try:
-            here = importlib.util.find_spec(module) is not None
-        except (ImportError, ValueError):
-            here = False
-        out.append({'kind': kind, 'label': label, 'port': DEFAULT_PORTS[kind], 'available': here, 'note': None if here else _missing(kind, package)})
+        here = driver_missing(kind) is None
+        out.append({'kind': kind, 'label': label, 'port': DEFAULT_PORTS[kind], 'available': here, 'note': None if here else _missing(kind, DRIVERS[kind][1])})
     return out
 
 

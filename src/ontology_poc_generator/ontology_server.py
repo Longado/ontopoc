@@ -37,7 +37,7 @@ from ontology_poc_generator.repeated_keys import check_rule, repeated_keys, sett
 from ontology_poc_generator.workspace_store import (
     RowCountMismatch, SelfConfirmation, check_bundle, describes_rows, element_contents, element_ids, element_rejected, element_rows, element_state_writes, log_write, open_workspace, set_element_states, store_anchors)
 from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, TABLE_SUFFIXES, SourceFileError, load_table_file, load_table_files
-from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
+from ontology_poc_generator.model_gateway import OpenAICompatibleGateway, model_missing
 from ontology_poc_generator.model_preview import model_preview
 from ontology_poc_generator.agent_harness import LoggedGateway
 from ontology_poc_generator import model_text
@@ -64,7 +64,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
+from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -90,6 +90,7 @@ from ontology_poc_generator.pipeline_llm import LlmService
 from ontology_poc_generator.workspace_ai import draft as ai_draft, explain_steps as ai_explain, parse as ai_parse
 from ontology_poc_generator.workspace_llm import clear_cache as llm_clear_cache, label as llm_label, review_rerun as llm_review_rerun, state as llm_state, trial as llm_trial
 from ontology_poc_generator import pipeline_python
+from ontology_poc_generator import readiness
 from ontology_poc_generator.workspace_pipelines import (
     python_drift,
     check_expression, columns_at as pipeline_columns, confirm_pipeline, create_pipeline, format_guess, summary as pipeline_summary, list_pipelines, options as pipeline_options, pipeline_detail, pipeline_log, pipeline_versions,
@@ -134,6 +135,7 @@ SECURITY_HEADERS = (('X-Content-Type-Options', 'nosniff'), ('Referrer-Policy', '
 PAGE_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"   # for the built page only
 API_PREFIX = '/' + 'api' + '/'   # everything under it is the service; the page's files are served only outside it
 MAX_BULK = 200   # relations approved in one request: far above what a run has
+READINESS = '/api/workspace/readiness'
 SOURCE_PATH = re.compile(r'/api/workspace/(sources|schedules)(/.*)?')   # the sources and schedules pages' requests (sources_http.py)
 
 
@@ -243,6 +245,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     if (output_dir / 'workspace.sqlite').exists():   # a Python step whose runtime changed since it was confirmed goes back for another look before anyone reads its output
         with closing(open_workspace(output_dir / 'workspace.sqlite')) as start_conn:
             python_drift(start_conn)
+            if not demo and pipeline_python.enabled(start_conn):   # Python steps on: compile the runtime for this boot now, not in the first run
+                pipeline_python.warm_up()
     jobs, jobs_lock = {}, threading.Lock()
     # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other
     runs_lock = threading.Lock()
@@ -1423,13 +1427,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     if route == '/dbt-import':   # read outside the lock; the preview (on a copy) and the apply run under it (dbt_import)
                         body = dbt_import.import_manifest(output_dir / 'workspace.sqlite', payload, who, self.user, runs_lock)
                     elif route == '/suggest':   # the model takes up to two minutes: asked without the lock, its answer is written under it (suggest_types)
-                        if gateway is None:
+                        if model_missing(gateway):
                             self.reply(503, {'error': no_key()})
                             return
                         body = suggest_types(conn, gateway, payload.get('datasets'), payload.get('purpose') or '', who, datetime.now(timezone.utc).isoformat(timespec='seconds'),
                                              self.user, runs_lock)
                     elif route == '/meanings-draft':   # the assistant's Meanings mode: one bounded call over counts, nothing saved (type_meaning_draft)
-                        if gateway is None:
+                        if model_missing(gateway):
                             self.reply(503, {'error': no_key()})
                             return
                         body = draft_type_meanings(conn, gateway, payload.get('id'), self.user, payload.get('hint'))
@@ -1708,7 +1712,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def ask_get(self):
             """/api/workspace/ask (the scope line and the person's own history), /api/workspace/ask/<id> (one saved answer as it stands now; ?page=N: that page of a
-            list, worked out again)."""
+            list, worked out again), /api/workspace/ask/threads (the team's shared threads this reader may read) and /api/workspace/ask/threads/<id> (one, each turn
+            as this reader may see it: ask_threads)."""
             parts = [p for p in urlsplit(self.path).path[len('/api/workspace/ask'):].split('/') if p]
             page = (parse_qs(urlsplit(self.path).query).get('page') or [None])[0] if workspace_questions.ROW_ANSWERS else None
             if page is not None and not re.fullmatch(r'[0-9]{1,9}', page):
@@ -1717,11 +1722,15 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
                 if not parts:
-                    body = {**scope_line(conn, self.user), 'history': question_history(conn, self.user), 'model_ready': gateway is not None}
+                    body = {**scope_line(conn, self.user), 'history': question_history(conn, self.user), 'model_ready': not model_missing(gateway)}
                 elif parts == ['tally']:
                     body = question_tally(conn, self.user)
                 elif len(parts) == 1 and re.fullmatch(r'[0-9]{1,15}', parts[0]):   # an id sqlite can hold
                     body = reopen_question(conn, self.user, int(parts[0]), int(page) if page is not None else None)
+                elif parts == ['threads']:
+                    body = ask_threads.listing(conn, self.user)
+                elif len(parts) == 2 and parts[0] == 'threads' and re.fullmatch(r'[0-9]{1,14}', parts[1]):
+                    body = ask_threads.read(conn, self.user, int(parts[1]))
                 else:
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
@@ -1836,7 +1845,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         with runs_lock:
                             body = rule_items.choose(conn, self.user, payload, self.signer(payload, 'who'))
                     elif method == 'POST' and url.path == RULE_ITEMS + '/draft':
-                        if gateway is None:
+                        if model_missing(gateway):
                             self.reply(503, {'error': no_key()})
                             return
                         body = rule_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
@@ -2088,7 +2097,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     if method == 'GET' and url.path == CASE_SETS:
                         body = case_drafter.latest(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
                     elif method == 'POST' and url.path == CASE_SETS + '/draft':
-                        if gateway is None:
+                        if model_missing(gateway):
                             self.reply(503, {'error': no_key()})
                             return
                         body = case_drafter.draft(conn, gateway, self.user, payload, self.signer(payload, 'who'), runs_lock)
@@ -2159,12 +2168,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         agent_profiles.writes_for(agent_profiles.for_asking(conn, self.user, profile, payload.get('test')), payload.get('writes'))
                     elif payload.get('test') is not None:
                         raise QaRefused(tr('test 只和 profile 一起用：试一个智能体配置', 'test goes with profile only: it tries an agent profile'))
+                    if payload.get('thread') is not None:   # a team thread: checked before the budget is spent, as a conversation is
+                        ask_threads.check_ask(conn, self.user, payload['thread'], payload.get('writes'), payload.get('conversation'), link, profile, payload.get('test'))
                     if payload.get('writes') == 'steps' or ((profile is not None or link is not None) and payload.get('writes') is None):
                         ask_steps.clean_conversation(payload.get('conversation'))
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
                     try:
                         body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
-                                             profile=profile, test=payload.get('test'), link=link)
+                                             profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'))
                     except QaRefused as exc:
                         if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
                             ask_budget.give_back(conn, self.user)
@@ -2174,6 +2185,25 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except QaRefused as exc:
                 self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)} if isinstance(exc, ask_budget.AskBudgetSpent) else None)
                 return
+            self.reply(200, body)
+
+        def thread_delete_post(self):
+            """POST /api/workspace/ask/threads/delete {id}: a shared thread deleted by the person who started it or an admin (ask_threads.delete)."""
+            try:
+                payload = self.read_json(USE_BODY)
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if payload is None:
+                return
+            conn = open_workspace(output_dir / 'workspace.sqlite')
+            try:
+                body = ask_threads.delete(conn, self.user, payload.get('id'))
+            except QaRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            finally:
+                conn.close()
             self.reply(200, body)
 
         def board_draft_post(self):
@@ -2186,7 +2216,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if payload is None:
                 return
-            if gateway is None:
+            if model_missing(gateway):
                 self.reply(503, {'error': no_key()})
                 return
             try:
@@ -2221,7 +2251,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
                 if method == 'GET' and path == '/api/workspace/needed':
-                    body = needed_questions.listing(conn, self.user, gateway is not None)
+                    body = needed_questions.listing(conn, self.user, not model_missing(gateway))
                 elif method == 'POST' and path == '/api/workspace/needed/run':
                     body = needed_questions.start(conn, gateway, self.user, payload, lambda: open_workspace(output_dir / 'workspace.sqlite'))   # the asking goes on after this answer
                 elif method == 'POST' and path in acts:
@@ -2455,6 +2485,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path.split('?')[0] == '/api/workspace/actions' or self.path.startswith('/api/workspace/actions/'):
                 self.actions_get()
                 return
+            if urlsplit(self.path).path == READINESS:   # what this server is set up for, from the checks the routes refuse with (readiness.py)
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    body = readiness.report(conn, self.user, gateway)
+                finally:
+                    conn.close()
+                self.reply(200, body)
+                return
             if self.path.split('?')[0] == '/api/workspace/notices':
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
@@ -2513,17 +2551,17 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path != '/api/ontology/health':
                 self.reply(404, lang.unknown_ontology_endpoint())
                 return
-            extra = {'demo': True, 'demo_ask': gateway is not None} if gate.demo else {}
+            extra = {'demo': True, 'demo_ask': not model_missing(gateway)} if gate.demo else {}
             if gate.demo and feedback_url() != DEFAULT_FEEDBACK_URL:   # a public demo's "Request access" is for the people at the door; elsewhere a stranger learns only that the service is up
                 extra['feedback_url'] = feedback_url()
             if self.user is None:   # a stranger learns only that the service is up
                 self.reply(200, {'ok': True, **extra})
                 return
             if self.user.get('provider') == 'demo':   # a guest is one anonymous request from a stranger: no build fingerprint for them either
-                self.reply(200, {'model_ready': gateway is not None, **extra})
+                self.reply(200, {'model_ready': not model_missing(gateway), **extra})
                 return
             on_disk = code_fingerprint(code_dir)
-            self.reply(200, {'model_ready': gateway is not None, 'running': running, 'on_disk': on_disk, 'stale': on_disk != running, **extra})
+            self.reply(200, {'model_ready': not model_missing(gateway), 'running': running, 'on_disk': on_disk, 'stale': on_disk != running, **extra})
 
         def list_runs(self):
             """Every run kept on this machine, newest first, so a closed tab or another day does not lose one."""
@@ -2701,6 +2739,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/ask':
                 self.ask_post()
+                return
+            if self.path == '/api/workspace/ask/threads/delete':
+                self.thread_delete_post()
                 return
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
@@ -2884,7 +2925,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
-            if gateway is None:
+            if model_missing(gateway):
                 self.reply(503, {'error': no_key()})
                 return
             self.reply(*finish_build(bundle, is_document, None, previous, self.user))
@@ -2910,7 +2951,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
-            if gateway is None:
+            if model_missing(gateway):
                 self.reply(503, {'error': no_key()})
                 return
             job_id = uuid.uuid4().hex[:12]
@@ -3029,7 +3070,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if not result_path.exists() or not bundle_path.exists():
                 self.reply(404, {'error': tr('找不到这次上传的结果，请重新上传文件', 'The result of this upload was not found. Upload the file again')})
                 return
-            if gateway is None:
+            if model_missing(gateway):
                 self.reply(503, {'error': no_key()})
                 return
             result = json.loads(result_path.read_text(encoding='utf-8'))
@@ -3532,7 +3573,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
-            if gateway is None:
+            if model_missing(gateway):
                 self.reply(503, {'error': no_key()})
                 return
             result, bundle, graph = found
@@ -3562,7 +3603,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
-            if gateway is None:
+            if model_missing(gateway):
                 self.reply(503, {'error': no_key()})
                 return
             handover = result['evaluation'].get('handover') or handover_form(result['ontology'], bundle)
@@ -3857,7 +3898,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if not result_path.exists() or not bundle_path.exists():
                 self.reply(404, {'error': tr('找不到这次上传的结果，请重新上传文件', 'The result of this upload was not found. Upload the file again')})
                 return
-            if gateway is None:
+            if model_missing(gateway):
                 self.reply(503, {'error': no_key()})
                 return
             with runs_lock:

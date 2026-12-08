@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { getDatasets, getPipelineOptions, getPipelineRun, getPipelineVersions, markAssistantTurn, pipelineSummary, previewNode, runPipeline, savePipeline } from "./api.js";
 import { AiDraftPanel, RunDialog } from "./AiDraftPanel.jsx";
+import { useAuth } from "./Auth.jsx";
+import { isAdmin } from "./authModel.js";
 import { takeHandover } from "./assistantModel.js";
 import { canvasLink, countsFrom, moveStep, staleCauses, upstreamNote } from "./canvasModel.js";
 import { t } from "./i18n/index.js";
@@ -11,7 +13,9 @@ import { PipelinePanel } from "./PipelinePanel.jsx";
 import { KIND_LABEL, addStep, allIssues, dataInput, findSteps, unlinkSteps, updateStep, applyDraft, cardFlags, durationText, friendlyError, kindLine, newStep, orphans, removeStep, rowsText, runBlockReason, runResults, sameSpec, stepTitle, withBranchNodes } from "./pipelineModel.js";
 import { CHANGED_BY_OTHER } from "./pipelineServerText.js";
 import { hrefFor } from "./routeModel.js";
+import { addStepGroups, ready } from "./readinessModel.js";
 import { StepEditor } from "./StepEditors.jsx";
+import { useReadiness } from "./useReadiness.js";
 import { useSettled } from "./useSettled.js";
 import { usePopover } from "./ui/MoreMenu.jsx";
 
@@ -51,19 +55,22 @@ function useFullBleed() {
   }, []);
 }
 
-/** "Add step": the kinds of step, grouped, in a menu over the canvas. */
-function AddStep({ onAdd }) {
+/** "Add step": the kinds of step, grouped, in a menu over the canvas. Python is left out where this server cannot run it; an admin sees it greyed, with what to do. */
+function AddStep({ onAdd, readiness }) {
   const [open, setOpen, ref] = usePopover();
+  const admin = isAdmin(useAuth().user);
   return (
     <span className="menu-wrap" ref={ref}>
       <button type="button" className="pl-tool primary-soft" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><PIcon name="plus" /> {t("pipeline.editor.addStep")}</button>
       {open && (
         <div className="menu pl-add-menu" role="menu">
-          {ADDABLE_GROUPS.map(([group, kinds]) => (
+          {addStepGroups(ADDABLE_GROUPS, readiness, admin).map(([group, kinds]) => (
             <div key={group} className="pl-add-group">
               <p className="menu-label">{t(`pipeline.editor.group.${group}`)}</p>
-              {kinds.map((k) => (
-                <button key={k} type="button" role="menuitem" className="menu-item" onClick={() => { setOpen(false); onAdd(k); }}><KindChip step={{ type: k }} /> {KIND_LABEL[k]}</button>
+              {kinds.map(({ kind: k, off }) => (
+                <button key={k} type="button" role="menuitem" className="menu-item" disabled={Boolean(off)} title={off || undefined} onClick={() => { setOpen(false); onAdd(k); }}>
+                  <KindChip step={{ type: k }} /> {KIND_LABEL[k]}{off && <span className="faint small"> · {off}</span>}
+                </button>
               ))}
             </div>
           ))}
@@ -151,6 +158,7 @@ export function PipelineEditor({ detail, reload }) {
   const [upto, setUpto] = useState(null);
   const [datasets, setDatasets] = useState([]);
   const [options, setOptions] = useState(null);
+  const readiness = useReadiness();   // what this server can run: Python is not offered where it cannot
   const [asking, setAsking] = useState(false);
   const [confirmRun, setConfirmRun] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -358,11 +366,11 @@ export function PipelineEditor({ detail, reload }) {
               <span className="pl-tool-sep" aria-hidden="true" />
               <AddData datasets={datasets} onPick={addData} />
               <span className="pl-quick" role="group" aria-label={t("pipeline.editor.addStep")}>
-                {["transform", "join", "union", "split", "llm", "python", "output"].map((k) => (
+                {["transform", "join", "union", "split", "llm", "python", "output"].filter((k) => k !== "python" || ready(readiness, "python_step")).map((k) => (
                   <button key={k} type="button" className="pl-tool icon" title={t("pipeline.editor.addKind", { kind: KIND_LABEL[k] })} aria-label={t("pipeline.editor.addKind", { kind: KIND_LABEL[k] })} onClick={() => add(k)}><KindChip step={{ type: k }} /></button>
                 ))}
               </span>
-              <AddStep onAdd={add} />
+              <AddStep onAdd={add} readiness={readiness} />
               <span className="pl-tool-sep" aria-hidden="true" />
               <button type="button" className="pl-tool icon" disabled={!step || readers.length > 0} title={!step ? t("pipeline.editor.deletePick") : readers.length ? t("steps.edit.readers.blocked", { names: readers.join(", ") }) : t("pipeline.editor.delete")} aria-label={t("pipeline.editor.delete")} onClick={() => remove(step.id)}><PIcon name="trash" /></button>
               <button type="button" className="pl-tool icon" title={t("pipeline.editor.autoLayout")} aria-label={t("pipeline.editor.autoLayout")} onClick={() => setRelayout((n) => n + 1)}><PIcon name="layout" /></button>

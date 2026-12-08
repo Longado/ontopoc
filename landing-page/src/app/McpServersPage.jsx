@@ -6,8 +6,10 @@ import { timeText } from "./format.js";
 import { t, useT } from "./i18n/index.js";
 import { ALLOW_ENV, AUTHS, TRANSPORTS, serverBody, serverForm, serverProblem, serversView } from "./outsideModel.js";
 import { toggled } from "./profileModel.js";
+import { capabilityOf, notSetUpText, ready } from "./readinessModel.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
+import { useReadiness } from "./useReadiness.js";
 import { Drawer } from "./ui/Drawer.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { MoreMenu } from "./ui/MoreMenu.jsx";
@@ -134,6 +136,7 @@ export function McpServersPage() {
   const admin = isAdmin(useAuth().user);
   const [state, reload] = useLoad(getMcpServers, []);
   const [editing, setEditing] = useState(null);   // "new" | a server | null
+  const readiness = useReadiness();   // no host on ONTOPOC_MCP_HOSTS: registering one would be refused, so the button is a line saying so
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const view = serversView(state.data, admin);
@@ -151,7 +154,8 @@ export function McpServersPage() {
   return (
     <main className="page">
       <PageHeader crumbs={[{ label: t("nav.group.apps") }, { label: t("outside.title") }]} title={t("outside.title")} sub={t("outside.sub")} help={t("outside.help")}
-        actions={admin && <button className="primary" onClick={() => setEditing("new")}>{t("outside.add")}</button>} />
+        actions={admin && (ready(readiness, "mcp_hosts") ? <button className="primary" onClick={() => setEditing("new")}>{t("outside.add")}</button>
+          : <span className="muted small">{t("outside.add")}: {notSetUpText(capabilityOf(readiness, "mcp_hosts"), true)}</span>)} />
       {state.status === "error" && <p className="error">{state.error} <button className="plain" onClick={reload}>{t("common.retry")}</button></p>}
       {state.status === "loading" && !state.data && <p className="muted">{t("outside.loading")}</p>}
       {state.data && (

@@ -4,7 +4,7 @@ import { AgentsPage } from "./AgentsPage.jsx";
 import { BoardEditor } from "./BoardEditor.jsx";
 import { BoardPage, BoardsPage } from "./BoardsPage.jsx";
 import { AppPageEditor, AppPageView, AppPagesList } from "./AppPages.jsx";
-import { WORKSPACE_CHANGED, getNotices, getQueueCount } from "./api.js";
+import { WORKSPACE_CHANGED, getCaseSet, getDatasets, getNeeded, getNotices, getQuestions, getQueueCount } from "./api.js";
 import { NoticesPage } from "./NoticesPage.jsx";
 import { useAuth } from "./Auth.jsx";
 import { askOff } from "./demoModel.js";
@@ -88,6 +88,35 @@ function useNoticeCount(route) {
     };
   }, [route.page, route.id, route.name, round]);
   return count;
+}
+
+/** {datasets} once known: whether the workspace has a dataset yet; while it has none, also which review items hold something for a builder ({needed, questions,
+ * cases}), so the sidebar of a new workspace leads with the data (routeModel.navFor). Read again after a change anywhere in the workspace, not on every page. */
+function useWorkspaceStart() {
+  const { user } = useAuth();
+  const [shape, setShape] = useState({});
+  const [round, setRound] = useState(0);
+  const mayBuild = canBuild(user);
+  useEffect(() => {
+    const again = () => setRound((n) => n + 1);
+    window.addEventListener(WORKSPACE_CHANGED, again);
+    return () => window.removeEventListener(WORKSPACE_CHANGED, again);
+  }, []);
+  useEffect(() => {
+    if (!user) return undefined;
+    let live = true;
+    const holds = (load, pick) => load().then(pick, () => false);   // refused or failed: nothing shown as held
+    getDatasets().then(async (datasets) => {
+      if (datasets.length || !mayBuild) return live && setShape({ datasets: datasets.length > 0 });
+      const [needed, questions, cases] = await Promise.all([holds(getNeeded, (b) => (b.questions ?? []).length > 0), holds(getQuestions, (b) => (b.questions ?? []).length > 0),
+        holds(() => getCaseSet(), (b) => Boolean(b.set))]);
+      return live && setShape({ datasets: false, needed, questions, cases });
+    }, () => live && setShape({}));
+    return () => {
+      live = false;
+    };
+  }, [user?.id, mayBuild, round]);
+  return shape;
 }
 
 const store = {
@@ -189,6 +218,9 @@ function TopBar({ onMenu, menuOpen, onSearch, count, unread }) {
 
 function Navigation({ active, open, onPick, count, unread = 0, anyNotice = false, collapsed, onCollapse }) {
   const { user } = useAuth();
+  const start = useWorkspaceStart();
+  const has = { notices: anyNotice || active === "notices", ...start, confirm: count > 0 || active === "confirm",
+    ...Object.fromEntries(["needed", "questions", "cases"].map((k) => [k, Boolean(start[k]) || active === k])) };   // a review item stays while its page is open
   const [closed, setClosed] = useState(() => store.read("ontopoc.nav.closed", {}));
   const toggle = (key) => {
     const next = { ...closed, [key]: !closed[key] };
@@ -197,7 +229,7 @@ function Navigation({ active, open, onPick, count, unread = 0, anyNotice = false
   };
   return (
     <nav className={`nav${open ? " open" : ""}${collapsed ? " icons" : ""}`} aria-label={t("shell.nav.aria")}>
-      {navFor(user, { notices: anyNotice || active === "notices" }).map((group) => {
+      {navFor(user, has).map((group) => {
         const holdsActive = group.items.some((i) => i.key === active);
         const folded = group.label && closed[group.key] && !holdsActive && !collapsed;
         return (
