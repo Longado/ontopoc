@@ -60,7 +60,7 @@ class AgentRequestCase(DerivedTestCase):
     def version(self, out):
         conn = sqlite3.connect(out / 'workspace.sqlite')
         try:
-            return conn.execute("SELECT version FROM current_dataset WHERE name = '订单'").fetchone()[0]
+            return conn.execute("SELECT d.version FROM current_dataset c JOIN dataset d ON d.id = c.dataset_id WHERE c.name = '订单'").fetchone()[0]
         finally:
             conn.close()
 
@@ -329,7 +329,8 @@ class McpTests(AgentRequestCase):
         with self.service() as (base, _):
             team = self.ready(base)
             service = mcp_server.LocalService(base, token=team['tokens']['ann'])
-            self.assertIn('request_action', mcp_server.Toolset(service, None)())
+            self.assertIsNone(mcp_server.Toolset(service, None)())   # a token of scope all: every tool, request_action with them
+            self.assertNotIn('request_action', mcp_server.Toolset(service, 'read')())
             read = team['ann'].post('/api/auth/tokens', {'label': 'reader', 'scope': 'read'})[1]['token']
             self.assertNotIn('request_action', mcp_server.Toolset(mcp_server.LocalService(base, token=read), None)())
             result = self.call(service, 'request_action', {'action': ACTION['name'], 'key': {'订单号': FIRST['订单号']}, 'params': {'交付天数': '45'}, 'reason': 'customer asked'})
