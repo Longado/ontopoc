@@ -56,6 +56,9 @@ const STAT_ICON = {
   cases: "M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11",
   cant_trace: "M12 4v9M12 18v.5M4 20L12 4l8 16z",
   cards: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z",
+  parts: "M3 4h18v16H3zM3 9h18M9 9v11",
+  skills: "M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z",
+  tools: "M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z",
 };
 
 /** A short id for a node's clip path (an SVG id may not hold the characters a node id can). */
