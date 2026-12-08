@@ -101,7 +101,7 @@ it and no plain-subprocess path.
 | Limit | Value | Enforced by |
 |---|---|---|
 | Wall time per step | 10 s (preview the same) | Epoch deadline; the service also kills the process group at 10 s + 20 s grace |
-| CPU | 5 s of guest work = 5 × 2.3e10 fuel | Fuel trap; `RLIMIT_CPU` 25 s on the runner |
+| CPU | 5 s of guest work = 5 × the machine's fuel rate (aarch64 2.3e10, x86_64 2.5e9, other 2.5e9) | Fuel trap; `RLIMIT_CPU` 25 s on the runner |
 | Guest memory | 256 MiB | Store limits → `MemoryError` (exit 3) or trap |
 | Runner address space | 1536 MiB (Linux) | `RLIMIT_AS`; `oom_score_adj` 1000 |
 | Output | 64 MiB, a line ≤ 1 MiB, ≤ 200,000 rows | `stdout_custom` counter; bounded readline |
@@ -110,7 +110,34 @@ it and no plain-subprocess path.
 | Per run | 30 s of Python time in total | Run budget in the context; time spent is given back to the SQLite lease |
 
 Fuel rate: measured 2.3e10 fuel/s on Linux aarch64 (a VM on the Mac), about 2e10/s on the Mac. Interpreter start and
-compile: 0.6–0.7 s on the Mac, about 1.9 s in that VM. The demo's x86_64 rate is not measured (the demo never runs it).
+compile: 0.6–0.7 s on the Mac, about 1.9 s in that VM.
+
+x86_64, measured 2026-12-08 on the demo VM (GCE e2-small, 2 vCPUs, `lscpu`: Intel(R) Xeon(R) CPU @ 2.20GHz, family 6
+model 79, Broadwell; Ubuntu 24.04) in a throwaway `/tmp` venv beside the demo, with the pinned wheel (sha256 checked against
+`requirements/python-step.txt`) and runtime (`pipeline_python install`), the job written by `_write_job` and run by
+`python_runner.main` itself. Two measurement-only changes: higher fuel, wall and runner-CPU limits so a 2 s workload is not
+stopped, and the module compiled once with the runner's exact `Config` and deserialized per run (so the VM was not loaded
+by a compile per run). Guest CPU is the thread CPU time of `_start`; the host's steal ticks over all 20 runs: 1.
+
+| Guest workload (5 runs each, about 1.9 s of guest CPU) | Fuel per CPU second, min / median / max |
+|---|---|
+| Pure loop (`s += i`, 4M) | 2.55e9 / 2.59e9 / 2.62e9 |
+| String work (format, repeat, upper, replace, split, join; 300k) | 2.63e9 / 2.76e9 / 2.77e9 |
+| Dict work (get, set, pop over 5,000 string keys; 800k) | 2.73e9 / 2.82e9 / 2.87e9 |
+| All three, start-up taken off | 2.55e9 / 2.74e9 / 2.87e9 |
+| All three, whole `_start` (start-up included) | 2.51e9 / 2.66e9 / 2.76e9 |
+
+Interpreter start-up: 1.113e9 fuel (range 1.1126e9–1.1136e9, the same on the Mac) and 0.47 s of CPU. So x86_64 here is
+about 8× below the aarch64 rate: with one rate of 2.3e10 the 5 s limit would have been about 42 s of CPU on this host. The
+rate is chosen per `platform.machine()` (`FUEL_RATES`): x86_64 takes 2.5e9, below every x86_64 run; an architecture not
+measured takes the lowest rate. A faster x86_64 CPU gets a CPU limit shorter than 5 s, never longer. The same harness on
+the Mac (while other work ran) gave 1.4e10–1.7e10.
+
+Compile on this host: 14.5 s of wall time once, and in the first runs through the unchanged runner (a compile each) 28–33 s
+of process CPU per run (parallel compilation on 2 vCPUs), more than `RLIMIT_CPU` 25 s. Inferred from those numbers, not
+run: on an e2-small the runner would be stopped by `RLIMIT_CPU` while compiling, before the guest starts; and the burst
+of compiles exhausted the shared core's CPU (one 1.2 s dict run took 5.5 s right after them). A server needs more CPU,
+or a compiled-module cache, before the step is turned on there.
 The demo container gets `mem_limit: 1500m` as defence in depth (ruling 3); store limits stay the primary cap.
 
 ## 5. Who may write and run it
@@ -160,5 +187,5 @@ hashes, the token rule, the explainer and "unavailable" always run. Run on the M
 Rulings: stdlib only; pinned published build; demo memory limit as defence in depth; `map` only. Unsent columns may go
 in and the mark follows. A runtime change sends outputs back (through `step_sha256`).
 
-Left for later: measure the fuel rate on the x86_64 server before enabling it anywhere but a laptop; moving the runner into
+Left for later: compile time on small x86_64 hosts (§4: an e2-small compiles for longer than `RLIMIT_CPU` allows); moving the runner into
 a sidecar container (no network, no `/data`) as a further layer; whether pilots need more than 10 s or 256 MiB.

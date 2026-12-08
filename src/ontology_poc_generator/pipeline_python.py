@@ -25,6 +25,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import signal
@@ -48,7 +49,20 @@ RUNTIME = {'name': 'cpython-3.15.2-wasi', 'python': '3.15.2',
 WASMTIME_VERSION = '48.0.0'
 MODES = ('map',)
 TYPES = ('text', 'integer', 'decimal', 'boolean', 'date', 'datetime')
-FUEL_PER_SECOND = 23_000_000_000   # measured on Linux (2026-12-08, aarch64 VM on Apple silicon): see docs/design/PYTHON-STEP.md §4
+# Fuel per second of guest CPU, by platform.machine(), measured with the pinned wasmtime and runtime (docs/design/PYTHON-STEP.md §4). The rate depends on the
+# CPU, not only the architecture; a faster CPU than the one measured gets a shorter CPU limit, never a longer one.
+FUEL_RATES = {'aarch64': 23_000_000_000,   # 2026-12-08, Linux aarch64 VM on Apple silicon
+              'arm64': 23_000_000_000,     # macOS's name for aarch64
+              'x86_64': 2_500_000_000,     # 2026-12-08, demo VM (GCE e2-small, Intel Xeon @ 2.20GHz, Broadwell): 2.51e9–2.89e9 measured, the lowest kept
+              'amd64': 2_500_000_000}      # Windows's name for x86_64
+FUEL_RATE_UNKNOWN = min(FUEL_RATES.values())   # a machine not measured: the lowest rate, so the limit stops sooner, not later
+
+
+def fuel_per_second(machine: str | None = None) -> int:
+    return FUEL_RATES.get((platform.machine() if machine is None else machine).lower(), FUEL_RATE_UNKNOWN)
+
+
+FUEL_PER_SECOND = fuel_per_second()
 LIMITS = {'wall_seconds': 10, 'cpu_seconds': 5, 'guest_memory_mib': 256, 'runner_as_mib': 1536, 'output_mib': 64, 'input_mib': 64, 'line_bytes': 1 << 20,
           'run_python_seconds': 30, 'code_chars': 20_000, 'steps': 5, 'reads': 50, 'columns': 20, 'text_chars': 100_000, 'int_digits': 18}
 ROW_CAP = 200_000   # pipelines.OUTPUT_CAP: the most rows that go in

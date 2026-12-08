@@ -83,6 +83,8 @@ python -m ontology_poc_generator.pipeline_python install                # the pi
 python -m ontology_poc_generator.pipeline_python check                  # {"available": true, ...} or the reason it is not
 ```
 
+The CPU limit (5 s) is counted in wasmtime fuel at a rate measured per architecture (`platform.machine()`): 2.3e10 fuel/s on aarch64, 2.5e9 on x86_64 (measured 2026-12-08 on a GCE e2-small, Intel Xeon @ 2.20GHz: 2.51e9–2.89e9, median 2.7e9); any other architecture takes the lowest rate, so the limit stops sooner. On that e2-small, compiling the runtime took 14.5 s and about 30 s of CPU, more than the runner's 25 s CPU limit: give the server more CPU before turning Python steps on. The measurements are in [design/PYTHON-STEP.md](design/PYTHON-STEP.md) §4.
+
 Set `ONTOPOC_PYTHON_RUNTIME` to keep the runtime elsewhere (it must be the same for `install` and the service). With no network, pass the release zip: `... pipeline_python install python-3.15.2-wasi_sdk-33.zip`. The Docker image includes them only when built with `--build-arg PYTHON_STEP=1`. Limits, what is recorded and the threat model are in [design/PYTHON-STEP.md](design/PYTHON-STEP.md).
 
 ## 4. Data and backups
