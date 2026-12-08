@@ -6,11 +6,13 @@ service's own output or anything sent to a model. Tokens and agents never write 
 Tests that need the sandbox are skipped where the pinned wasmtime and runtime are not installed (python -m ontology_poc_generator.pipeline_python install), and
 say so; the checks that need no sandbox (parsing, types, hashes, the token rule, the explainer, "unavailable") always run."""
 import base64
+import hashlib
 import io
 import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -261,6 +263,174 @@ class UnavailableTests(unittest.TestCase):
             with self.assertRaises(pipeline_python.RuntimeBroken):
                 pipeline_python.install(Path(base) / 'rt', str(fake))
             self.assertFalse((Path(base) / 'rt').exists())
+
+
+# --- the compiled module: once per boot, private, loaded only after its hash (no sandbox needed) ---------------------------------------------------
+
+FAKE_MODULE = b'compiled module bytes of this boot'
+REAL_OPEN_TO_OTHERS = getattr(pipeline_python, '_open_to_others', None)
+
+
+class CompiledModuleTests(unittest.TestCase):
+    """The rule from the security review: load only a file this service wrote at this boot, after a hash check. The compile is faked here (a child that
+    writes fixed bytes the way the real one does), so these run without wasmtime; the real compile and load are in CompiledModuleSandboxTests."""
+
+    def setUp(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
+        self.root = base / 'compiled'
+        self.compiles = 0
+
+        def fake(boot):
+            self.compiles += 1
+            fd = os.open(boot / 'module.cwasm', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, FAKE_MODULE)
+            os.close(fd)
+            return {'outcome': 'ok', 'wall_ms': 1, 'cpu_s': 0.0, 'bytes': len(FAKE_MODULE)}
+        for patch in (mock.patch.dict(os.environ, {'ONTOPOC_PYTHON_COMPILED': str(self.root)}), mock.patch.object(pipeline_python, '_run_compiler', fake),
+                      mock.patch.object(pipeline_python, '_open_to_others', return_value=None), redirect_stderr(io.StringIO())):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+        was = dict(pipeline_python._MODULE)
+        pipeline_python._MODULE.clear()
+        self.addCleanup(lambda: (pipeline_python._MODULE.clear(), pipeline_python._MODULE.update(was)))
+
+    def problem(self) -> str:
+        with self.assertRaises(pipeline_python.ModuleProblem) as caught:
+            pipeline_python.module_for_run()
+        return caught.exception.code
+
+    def test_it_compiles_once_into_a_private_directory_made_this_boot_and_keeps_the_hash_in_memory(self):
+        first = pipeline_python.module_for_run()
+        self.assertEqual(pipeline_python.module_for_run()['path'], first['path'])
+        self.assertEqual(self.compiles, 1)
+        path = Path(first['path'])
+        self.assertEqual(path.parent.parent, self.root)
+        self.assertEqual(first['sha256'], hashlib.sha256(FAKE_MODULE).hexdigest())
+        for where, mode in ((self.root, 0o700), (path.parent, 0o700), (path, 0o600)):
+            st = os.lstat(where)
+            self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (mode, os.getuid()), str(where))
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ['module.cwasm'])   # the hash is not written beside it
+        pipeline_python.discard_module()
+        self.assertFalse(path.parent.exists())   # at shutdown the directory goes
+
+    def test_a_directory_from_a_previous_boot_is_never_used(self):
+        old = self.root / 'boot-previous'
+        old.mkdir(parents=True, mode=0o700)
+        (old / 'module.cwasm').write_bytes(FAKE_MODULE)
+        os.chmod(old / 'module.cwasm', 0o600)
+        made = pipeline_python.module_for_run()
+        self.assertNotEqual(Path(made['path']).parent, old)
+        self.assertFalse(old.exists())   # removed, not reused
+        self.assertEqual(self.compiles, 1)
+
+    def test_a_directory_put_in_place_of_this_boots_one_is_refused_and_left_alone(self):
+        made = pipeline_python.module_for_run()
+        boot = Path(made['path']).parent
+        os.rename(boot, self.root / 'moved')
+        boot.mkdir(mode=0o700)   # same name, same bytes, same modes: not the directory this boot made
+        shutil.copyfile(self.root / 'moved' / 'module.cwasm', boot / 'module.cwasm')
+        os.chmod(boot / 'module.cwasm', 0o600)
+        self.assertEqual(self.problem(), 'not_this_boot')
+        self.assertTrue((boot / 'module.cwasm').exists())
+        again = pipeline_python.module_for_run()   # the next run compiles its own again
+        self.assertEqual(self.compiles, 2)
+        self.assertNotEqual(Path(again['path']).parent, boot)
+
+    def test_a_missing_file_is_refused_and_the_next_run_compiles_again(self):
+        made = pipeline_python.module_for_run()
+        os.remove(made['path'])
+        self.assertEqual(self.problem(), 'missing')
+        self.assertFalse(pipeline_python._MODULE)
+        pipeline_python.module_for_run()
+        self.assertEqual(self.compiles, 2)
+
+    def test_a_file_or_directory_others_could_read_or_write_is_refused(self):
+        for target, mode in (('file', 0o644), ('file', 0o666), ('dir', 0o755), ('dir', 0o770)):
+            with self.subTest(target=target, mode=oct(mode)):
+                made = pipeline_python.module_for_run()
+                path = Path(made['path'])
+                os.chmod(path if target == 'file' else path.parent, mode)
+                self.assertEqual(self.problem(), 'permissions')
+                self.assertFalse(path.parent.exists())   # this boot's own directory, refused: removed, and the next run compiles a new one
+        made = pipeline_python.module_for_run()
+        os.link(made['path'], Path(made['path']).parent / 'second-name')   # a hard link elsewhere could change it behind the check
+        self.assertEqual(self.problem(), 'permissions')
+
+    def test_a_file_owned_by_someone_else_is_refused(self):
+        pipeline_python.module_for_run()
+        with mock.patch('os.getuid', return_value=os.getuid() + 1):
+            self.assertEqual(self.problem(), 'permissions')
+
+    def test_a_place_others_can_write_above_it_is_refused(self):
+        with tempfile.TemporaryDirectory() as shared:
+            os.chmod(shared, 0o777)
+            with mock.patch.dict(os.environ, {'ONTOPOC_PYTHON_COMPILED': str(Path(shared) / 'compiled')}), \
+                    mock.patch.object(pipeline_python, '_open_to_others', REAL_OPEN_TO_OTHERS):
+                self.assertEqual(self.problem(), 'shared_place')
+            self.assertFalse((Path(shared) / 'compiled').exists())
+        self.assertEqual(self.compiles, 0)
+
+    def test_a_failed_compile_makes_the_run_fail_with_its_reason_and_starts_nothing(self):
+        with mock.patch.object(pipeline_python, '_run_compiler', return_value={'outcome': 'cpu'}), mock.patch('subprocess.Popen') as popen:
+            with self.assertRaises(PythonStepFailed) as caught:
+                sandbox('def process(rows):\n    return [{"y": "a"} for r in rows]\n')
+        popen.assert_not_called()   # no runner, so no slower path that would compile within the step's limits
+        self.assertEqual((caught.exception.detail['outcome'], caught.exception.detail['module_problem']), ('bad_module', 'compile'))
+        self.assertEqual(list(self.root.iterdir()), [])   # the failed boot directory is removed
+
+    def test_a_missing_module_makes_the_run_fail_with_its_reason_and_starts_nothing(self):
+        made = pipeline_python.module_for_run()
+        os.remove(made['path'])
+        with mock.patch('subprocess.Popen') as popen, self.assertRaises(PythonStepFailed) as caught:
+            sandbox('def process(rows):\n    return [{"y": "a"} for r in rows]\n')
+        popen.assert_not_called()
+        self.assertEqual((caught.exception.detail['outcome'], caught.exception.detail['module_problem']), ('bad_module', 'missing'))
+        self.assertNotIn(str(self.root), str(caught.exception))
+
+    def test_the_runner_checks_the_hash_before_it_loads_anything(self):
+        """The real runner, no wasmtime needed: it reads the file, compares its SHA-256 with the one the service gave, and stops on any difference."""
+        made = pipeline_python.module_for_run()
+        cases = {'hash': {**made, 'sha256': hashlib.sha256(FAKE_MODULE + b'x').hexdigest()}, 'missing': {**made, 'path': Path(made['path']).with_name('gone')}}
+        link = Path(made['path']).with_name('link.cwasm')
+        link.symlink_to(made['path'])
+        cases['link'] = {**made, 'path': link}
+        for code, module in cases.items():
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as job:
+                pipeline_python._write_job(Path(job), {'code': 'def process(rows):\n    return rows\n', 'columns': [{'name': 'y', 'type': 'text'}]}, [(1, {'x': 1})], module)
+                done = subprocess.run([sys.executable, '-I', str(pipeline_python.RUNNER), str(pipeline_python.runtime_dir()), job], env={}, capture_output=True, timeout=60)
+                status = pipeline_python._status(done.stderr)
+                self.assertEqual((status['outcome'], status.get('module_problem')), ('bad_module', code))
+                self.assertNotIn(b'Traceback', done.stderr)
+
+    def test_the_runner_gets_the_path_and_the_hash_and_no_python_wasm_to_compile(self):
+        limits = pipeline_python._limits_for_runner({'path': Path('/x/module.cwasm'), 'sha256': 'ab' * 32})
+        self.assertEqual((limits['module_path'], limits['module_sha256']), ('/x/module.cwasm', 'ab' * 32))
+        self.assertNotIn('wasm_sha256', limits)
+
+
+@NEEDS_SANDBOX
+class CompiledModuleSandboxTests(unittest.TestCase):
+    def test_a_changed_module_fails_the_run_in_the_runner_and_the_next_run_compiles_again(self):
+        code = 'def process(rows):\n    return [{"y": "a"} for r in rows]\n'
+        sandbox(code)
+        made = pipeline_python.module_for_run()
+        os.chmod(made['path'], 0o600)
+        with open(made['path'], 'ab') as fh:
+            fh.write(b'\0')   # same file, same modes, other bytes: only the hash tells
+        with self.assertRaises(PythonStepFailed) as caught:
+            sandbox(code)
+        self.assertEqual((caught.exception.detail['outcome'], caught.exception.detail['module_problem']), ('bad_module', 'hash'))
+        self.assertFalse(Path(made['path']).exists())   # forgotten and removed
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(sandbox(code)[0], [['a']])
+        self.assertNotEqual(pipeline_python.module_for_run()['path'], made['path'])
+
+    def test_the_compile_ran_under_its_own_cpu_limit(self):
+        sandbox('def process(rows):\n    return [{"y": "a"} for r in rows]\n')
+        record = pipeline_python._MODULE['compile']
+        self.assertEqual(record['limits_applied']['RLIMIT_CPU'], pipeline_python.COMPILE['cpu_seconds'])
+        self.assertEqual(record['compiler'], {'strategy': 'cranelift', 'opt_level': 'speed'})
 
 
 # --- escapes: each must fail safely inside the real sandbox ------------------------------------------------------------------------------------------
