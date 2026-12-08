@@ -95,3 +95,22 @@ def spec_docx(figures: bool = True, figure_words: str = '') -> bytes:
             z.writestr('word/media/image1.png', png())
             z.writestr('word/media/image2.emf', EMF)
     return buffer.getvalue()
+
+
+def numbered_docx(levels: str, body: str) -> bytes:
+    """A Word file whose list 1 has the given w:lvl elements (abstract list 0) and the given body: for numbering a hostile file may carry."""
+    numbering = (f'<w:numbering {NS}><w:abstractNum w:abstractNumId="0">{levels}</w:abstractNum>'
+                 f'<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>')
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', f'<w:document {NS}><w:body>{body}</w:body></w:document>')
+        z.writestr('word/numbering.xml', numbering)
+    return buffer.getvalue()
+
+
+def level(ilvl: str, start: str, fmt: str, text: str = '%1.') -> str:
+    return f'<w:lvl w:ilvl="{ilvl}"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/></w:lvl>'
+
+
+def numbered(text: str, ilvl: str = '0') -> str:
+    return f'<w:p><w:pPr><w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="1"/></w:numPr></w:pPr>{text_run(text)}</w:p>'

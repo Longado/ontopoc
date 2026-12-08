@@ -16,12 +16,13 @@ Built on an invented .docx made in code (tests/docx_fixture.py): no customer mat
   (eval-rehearsal, 2026-12-08), none of the flags this raises was adjudicated a citation error, so it stays a note."""
 import base64
 import json
+import time
 from pathlib import Path
 import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from ontology_poc_generator import access, change_walk
+from ontology_poc_generator import access, change_walk, document_answers
 from ontology_poc_generator.company_documents import load_document_file
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
 from ontology_poc_generator.recognition import ModelCompletion
@@ -39,6 +40,58 @@ def passages(paragraphs):
 
 def docx_part(data: bytes, name: str = DOCX, **more) -> dict:
     return {'filename': name, 'content_base64': base64.b64encode(data).decode(), **more}
+
+
+class HostileNumberingTests(unittest.TestCase):
+    """A numbering.xml may say anything: what Word cannot show is read as a plain decimal number, with a counted note, and quickly (review of W4)."""
+
+    def read(self, data: bytes) -> tuple[dict, float]:
+        began = time.monotonic()
+        bundle = load_document_file(DOCX, data, keep_figures=True)
+        return bundle, time.monotonic() - began
+
+    def test_a_start_past_words_range_is_shown_as_a_decimal_number_at_once(self):
+        data = fx.numbered_docx(fx.level('0', '100000000000', 'upperRoman'), ''.join(fx.numbered(f'Clause text number {n}') for n in range(3)))
+        bundle, took = self.read(data)
+        self.assertLess(took, 1.0)
+        self.assertEqual(bundle['paragraphs'], ['32767. Clause text number 0', '32768. Clause text number 1', '32769. Clause text number 2'])
+        self.assertEqual(bundle['numbering_notes'], {'out_of_range': 3})
+
+    def test_letters_far_from_their_start_do_not_grow_the_text(self):
+        data = fx.numbered_docx(fx.level('0', '100000000', 'lowerLetter'), ''.join(fx.numbered(f'Clause text number {n}') for n in range(200)))
+        bundle, took = self.read(data)
+        self.assertLess(took, 1.0)
+        self.assertLess(sum(map(len, bundle['paragraphs'])), 200 * 40)
+        self.assertEqual(bundle['numbering_notes'], {'out_of_range': 200})
+
+    def test_a_counter_that_passes_words_range_goes_on_in_decimal(self):
+        data = fx.numbered_docx(fx.level('0', '32766', 'upperRoman'), ''.join(fx.numbered(f'Clause text number {n}') for n in range(3)))
+        bundle, _ = self.read(data)
+        self.assertEqual([p.split('.')[0] for p in bundle['paragraphs']], ['MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMDCCLXVI', 'MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMDCCLXVII', '32768'])
+        self.assertEqual(bundle['numbering_notes'], {'out_of_range': 1})
+
+    def test_a_start_that_is_not_a_number_counts_from_one_in_decimal(self):
+        bundle, _ = self.read(fx.numbered_docx(fx.level('0', 'ten', 'lowerLetter'), fx.numbered('Clause text number one')))
+        self.assertEqual(bundle['paragraphs'], ['1. Clause text number one'])
+        self.assertEqual(bundle['numbering_notes'], {'out_of_range': 1})
+
+    def test_a_level_that_is_not_a_number_is_read_as_level_0_with_a_note(self):
+        bundle, _ = self.read(fx.numbered_docx(fx.level('abc', '1', 'decimal'), fx.numbered('Clause text number one', ilvl='abc')))
+        self.assertEqual(bundle['paragraphs'], ['1. Clause text number one'])
+        self.assertEqual(bundle['numbering_notes'], {'bad_level': 2})
+
+    def test_deeply_nested_elements_are_read_without_recursion(self):
+        depth = 3000
+        body = '<w:customXml>' * depth + '<w:p>' + fx.text_run('Deep clause text') + '</w:p>' + '</w:customXml>' * depth
+        bundle, took = self.read(fx.numbered_docx(fx.level('0', '1', 'decimal'), body))
+        self.assertLess(took, 1.0)
+        self.assertEqual(bundle['paragraphs'], ['Deep clause text'])
+        self.assertNotIn('numbering_notes', bundle)
+
+    def test_the_document_page_says_what_was_shown_in_decimal(self):
+        self.assertIn('decimal', document_answers.numbering_text({'out_of_range': 3}))
+        self.assertIn('3', document_answers.numbering_text({'out_of_range': 3}))
+        self.assertIn('level', document_answers.numbering_text({'bad_level': 2}))
 
 
 class ReadingTests(unittest.TestCase):
