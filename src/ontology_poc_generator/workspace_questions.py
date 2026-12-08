@@ -1602,7 +1602,7 @@ def _hidden_read(sc: dict, result: dict) -> dict:
     return {t['id']: sorted(sc['types'][t['id']]['hidden']) for t in result.get('types', []) if t['id'] in sc['types']}
 
 
-def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None, link=None) -> dict:
+def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None, link=None, thread=None) -> dict:
     """Answer one question from what this person may see and what is confirmed, keep it with the definitions and dataset versions it used, and return it.
     QaRefused (503 without a model, 502 when it failed) when no answer could be worked out at all; a refusal to answer is an answer, saved like the rest.
     `writes`: what the model writes, the JSON query ('json', the default) or OntoPoc Query text ('query'). `keep=False`: the same answer, not kept as one of
@@ -1611,8 +1611,12 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
     it into the call. `profile` (an agent profile's English name, agent_profiles): asked through it, its instructions in the prompt below every rule and the
     scope cut to it; `test`: in the test chat of one not confirmed yet. Not given, `writes` is 'json', or what the profile's skills say. `link` (an agent link's
     token, profile_links): asked through the confirmed profile it shares, by a person it names; the answer is kept only if the link still holds then, with a
-    record of the use."""
+    record of the use. `thread` (ask_threads): 'new' to start a shared thread with this ask, or a thread's id to continue it; asked in steps, the thread's earlier
+    turns carried under this person's access, the answer kept as its next turn and returned with `thread: {id, turn}`. Not given: as before, in no thread."""
     chosen = through = None
+    if thread is not None:
+        from ontology_poc_generator import ask_threads   # it reads this module
+        thread = ask_threads.check_ask(conn, user, thread, writes, conversation, link, profile, test)
     if link is not None:
         from ontology_poc_generator import profile_links   # it reads agent_profiles, which reads this module
         through = profile_links.for_asking(conn, user, link, profile, test)
@@ -1621,7 +1625,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         from ontology_poc_generator import agent_profiles   # it reads this module
         chosen = agent_profiles.for_asking(conn, user, profile, test)
         writes = agent_profiles.writes_for(chosen, writes)
-    writes = 'json' if writes is None else writes
+    writes = ('steps' if thread is not None else 'json') if writes is None else writes
     if writes not in WRITES:
         raise QaRefused(WRITES_REFUSED())
     from ontology_poc_generator import ask_steps   # it reads this module
@@ -1651,7 +1655,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         if writes == 'query':
             result = _answered_in_text(conn, gateway, user, question, sc)
         elif writes == 'steps':
-            result = ask_steps.answer(conn, gateway, user, question, sc, conversation, profile=chosen)
+            result = ask_steps.answer(conn, gateway, user, question, sc, conversation, profile=chosen, thread=thread if isinstance(thread, int) else None)
         else:
             result = _answered(conn, gateway, user, question, sc, actions, profile=chosen)
             ran = result.pop('ran', None)   # with ROW_ANSWERS: the query that was run (a list or lookup let be beside a number is not in it), not what the model wrote
@@ -1675,6 +1679,9 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
                              json.dumps(result['definitions'], ensure_ascii=False), json.dumps(result['datasets'], ensure_ascii=False), json.dumps(result['types'], ensure_ascii=False))).lastrowid
     if through is not None:   # the link checked again under the write lock: revoked or expired since the ask began, nothing is kept or returned
         question_id = profile_links.kept(conn, user, link, lambda: (insert(), chosen['said']['version']))
+    elif thread is not None:   # kept as the thread's next turn under the write lock: a thread deleted since the ask began keeps nothing
+        question_id, said = ask_threads.kept(conn, user, thread, insert)
+        return {'id': question_id, 'question': question, 'asked_at': now, **result, 'thread': said}
     else:
         question_id = insert()
     return {'id': question_id, 'question': question, 'asked_at': now, **result}
@@ -1799,11 +1806,33 @@ def _may_see(conn, user: dict | None, element_id: str) -> bool:
     return type_row is not None and _visible(conn, type_row, user) and not reads_hidden(conn, element_id, user)   # a meaning of a column kept from them is not theirs
 
 
-def reopen(conn, user: dict | None, question_id: int, page=None) -> dict:
+def stale_datasets(conn, record: dict) -> list[dict]:
+    """The datasets a kept answer read that have another current version now (or are gone)."""
+    stale = []
+    for name, read in record['datasets'].items():
+        now = current_dataset(conn, name)
+        if now is None or now['version'] != read:
+            stale.append({'dataset': name, 'read': read, 'now': now['version'] if now else None})
+    return stale
+
+
+def changed_definitions(conn, user: dict | None, record: dict) -> list[dict]:
+    """The definitions a kept answer used that are not as they were (not confirmed, or confirmed again since), each with why and its cause when it went back."""
+    changed = []
+    for d in record['definitions']:
+        row = presented_row(conn, element_row(conn, d['id']))   # a type whose value rules are not known to hold is not as it was
+        if row is None or row['state'] != 'confirmed' or row['version'] != d['version']:
+            changed.append({'id': d['id'], 'name': d['name'], 'state': row['state'] if row else None,
+                            **({'reason': reason_for(conn, row, user)[0], 'reason_hidden': reason_for(conn, row, user)[1], 'cause': row['cause'], 'cause_word': CAUSE_WORDS.get(row['cause']), 'stale_word': stale_word(row['cause'], row['via'])} if row and row['state'] == 'needs_look' else {})})
+    return changed
+
+
+def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = True) -> dict:
     """A saved answer as it stands now: `stale` lists the datasets it read that have another current version, `changed` the definitions it used that are not as
     they were (not confirmed, or confirmed again since), and when the asker may no longer see a type it used the answer is withheld and says which. A list or a
-    lookup kept no rows: it is worked out again (_again) for the person reopening it, page `page` of it, and says so with `again`."""
-    where, args = _mine(user)
+    lookup kept no rows: it is worked out again (_again) for the person reopening it, page `page` of it, and says so with `again`.
+    `owner=False`: an admin reading another person's answer in a shared thread (ask_threads): any asker's, and a row rule is not compared (an admin has none)."""
+    where, args = _mine(user) if owner else ('1 = 1', ())
     found = conn.execute(f'SELECT id, question, asked_at, answer_json FROM qa_question WHERE id = ? AND {where}', (question_id, *args)).fetchone()
     if found is None:
         raise QaRefused(tr('没有这条问题', 'No such question'), 404)
@@ -1831,7 +1860,7 @@ def reopen(conn, user: dict | None, question_id: int, page=None) -> dict:
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': types},
                 'reason': tr(f'这条回答用到的对象类型你现在看不到了：{"、".join(types)}，所以不再显示它。', f'You can no longer see the object types this answer used: {", ".join(types)}, so it is no longer shown.') if types else tr('这条回答说到的定义你现在看不到了，所以不再显示它。', 'You can no longer see a definition this answer mentions, so it is no longer shown.')}
     rules = record.pop('rules', {})
-    moved = [t['name'] for t in record['types'] if t['id'] in rules and _limit_list(restriction(conn, type_id(t['id']), user)) != rules[t['id']]]
+    moved = [t['name'] for t in record['types'] if t['id'] in rules and _limit_list(restriction(conn, type_id(t['id']), user)) != rules[t['id']]] if owner else []
     hidden_then = record.pop('hidden_columns', {})
     kept_now = [t['name'] for t in record['types'] if not hidden_columns(conn, type_id(t['id']), user) <= set(hidden_then.get(t['id'], []))]
     if kept_now:   # a column read then may now be kept from this person: the answer may hold its values
@@ -1842,17 +1871,8 @@ def reopen(conn, user: dict | None, question_id: int, page=None) -> dict:
                 'reason': tr(f'这条回答算的是你当时能看到的行；“{"、".join(moved)}”的行规则后来变了，所以不再显示它，请重新问一次。', f'This answer was worked out from the rows you could see then. The row rule of "{", ".join(moved)}" has changed since, so it is no longer shown. Ask again.')}
     if user is not None and user['role'] == 'viewer':   # a person made a viewer since asking: no rows in what was saved
         record = _strip_rows(record)
-    stale = []
-    for name, read in record['datasets'].items():
-        now = current_dataset(conn, name)
-        if now is None or now['version'] != read:
-            stale.append({'dataset': name, 'read': read, 'now': now['version'] if now else None})
-    changed = []
-    for d in record['definitions']:
-        row = presented_row(conn, element_row(conn, d['id']))   # a type whose value rules are not known to hold is not as it was
-        if row is None or row['state'] != 'confirmed' or row['version'] != d['version']:
-            changed.append({'id': d['id'], 'name': d['name'], 'state': row['state'] if row else None,
-                            **({'reason': reason_for(conn, row, user)[0], 'reason_hidden': reason_for(conn, row, user)[1], 'cause': row['cause'], 'cause_word': CAUSE_WORDS.get(row['cause']), 'stale_word': stale_word(row['cause'], row['via'])} if row and row['state'] == 'needs_look' else {})})
+    stale = stale_datasets(conn, record)
+    changed = changed_definitions(conn, user, record)
     if ROW_ANSWERS and record.get('writes') == 'steps' and isinstance(record.get('answer'), dict) and isinstance(record['answer'].get('objects'), dict):
         record['rows_not_kept'] = True   # a list at the end of a plan stood on the steps before it: its rows are not worked out again from its own query alone
     elif ROW_ANSWERS and isinstance(record.get('answer'), dict) and isinstance(record['answer'].get('objects'), dict):   # no rows were kept: they are read again, as this person may read them now

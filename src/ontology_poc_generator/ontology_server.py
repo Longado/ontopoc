@@ -64,7 +64,7 @@ from ontology_poc_generator.ontology_confirm import confirmed_reference, element
 from ontology_poc_generator.ontology_library import import_definition, library_catalogue, library_definition
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
-from ontology_poc_generator import assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
+from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -1708,7 +1708,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def ask_get(self):
             """/api/workspace/ask (the scope line and the person's own history), /api/workspace/ask/<id> (one saved answer as it stands now; ?page=N: that page of a
-            list, worked out again)."""
+            list, worked out again), /api/workspace/ask/threads (the team's shared threads this reader may read) and /api/workspace/ask/threads/<id> (one, each turn
+            as this reader may see it: ask_threads)."""
             parts = [p for p in urlsplit(self.path).path[len('/api/workspace/ask'):].split('/') if p]
             page = (parse_qs(urlsplit(self.path).query).get('page') or [None])[0] if workspace_questions.ROW_ANSWERS else None
             if page is not None and not re.fullmatch(r'[0-9]{1,9}', page):
@@ -1722,6 +1723,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = question_tally(conn, self.user)
                 elif len(parts) == 1 and re.fullmatch(r'[0-9]{1,15}', parts[0]):   # an id sqlite can hold
                     body = reopen_question(conn, self.user, int(parts[0]), int(page) if page is not None else None)
+                elif parts == ['threads']:
+                    body = ask_threads.listing(conn, self.user)
+                elif len(parts) == 2 and parts[0] == 'threads' and re.fullmatch(r'[0-9]{1,14}', parts[1]):
+                    body = ask_threads.read(conn, self.user, int(parts[1]))
                 else:
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
@@ -2159,12 +2164,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         agent_profiles.writes_for(agent_profiles.for_asking(conn, self.user, profile, payload.get('test')), payload.get('writes'))
                     elif payload.get('test') is not None:
                         raise QaRefused(tr('test 只和 profile 一起用：试一个智能体配置', 'test goes with profile only: it tries an agent profile'))
+                    if payload.get('thread') is not None:   # a team thread: checked before the budget is spent, as a conversation is
+                        ask_threads.check_ask(conn, self.user, payload['thread'], payload.get('writes'), payload.get('conversation'), link, profile, payload.get('test'))
                     if payload.get('writes') == 'steps' or ((profile is not None or link is not None) and payload.get('writes') is None):
                         ask_steps.clean_conversation(payload.get('conversation'))
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
                     try:
                         body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
-                                             profile=profile, test=payload.get('test'), link=link)
+                                             profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'))
                     except QaRefused as exc:
                         if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
                             ask_budget.give_back(conn, self.user)
@@ -2174,6 +2181,25 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except QaRefused as exc:
                 self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)} if isinstance(exc, ask_budget.AskBudgetSpent) else None)
                 return
+            self.reply(200, body)
+
+        def thread_delete_post(self):
+            """POST /api/workspace/ask/threads/delete {id}: a shared thread deleted by the person who started it or an admin (ask_threads.delete)."""
+            try:
+                payload = self.read_json(USE_BODY)
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if payload is None:
+                return
+            conn = open_workspace(output_dir / 'workspace.sqlite')
+            try:
+                body = ask_threads.delete(conn, self.user, payload.get('id'))
+            except QaRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            finally:
+                conn.close()
             self.reply(200, body)
 
         def board_draft_post(self):
@@ -2701,6 +2727,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/ask':
                 self.ask_post()
+                return
+            if self.path == '/api/workspace/ask/threads/delete':
+                self.thread_delete_post()
                 return
             if self.path in ('/api/workspace/documents/upload', '/api/workspace/documents/confirm', '/api/workspace/documents/send-back', '/api/workspace/documents/remove'):
                 self.documents_route('POST')
