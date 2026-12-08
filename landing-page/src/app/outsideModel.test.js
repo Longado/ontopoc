@@ -108,6 +108,14 @@ test("a server form sends numbers as numbers and the key only when typed; the ke
   assert.equal(serverProblem({ ...kept, auth: "none" }, true, ADMIN_SERVER), "");
 });
 
+test("a tool's own readOnlyHint only pre-fills the admin's read-only mark; it is the admin's tick that is saved", () => {
+  const tools = [{ ...TOOL, read_only: false, read_only_hint: true }, { name: "alerts", ref: "weather_desk:alerts", read_only: false, read_only_hint: false }];
+  const unmarked = { ...ADMIN_SERVER, read_only: [], tools };
+  assert.deepEqual(serverForm(unmarked).read_only, ["forecast"]);   // pre-filled from the server's word, for the admin to keep or untick
+  assert.deepEqual(serverBody({ ...serverForm(unmarked), read_only: [] }).read_only, []);   // untick it, and nothing is marked
+  assert.deepEqual(serverForm({ ...unmarked, read_only: ["alerts"] }).read_only, ["alerts"]);   // once the admin has marked some, their marks stand alone
+});
+
 test("the tool picker shows each chosen tool's state: available, changed since written, or unavailable", () => {
   setLocale("en");
   const profile = { id: "desk", version: 2, tools: [
@@ -123,7 +131,7 @@ test("the tool picker shows each chosen tool's state: available, changed since w
   const states = toolStates(["weather_desk:forecast", "parcel_track:where_is", "parcel_track:eta", "weather_desk:alerts", "gone:tool"], profile, choices);
   assert.deepEqual(states.map((s) => [s.ref, s.state, s.stateText]), [
     ["weather_desk:forecast", "changed", "Changed since this agent was written"],
-    ["parcel_track:where_is", "unavailable", "Unavailable now"],
+    ["parcel_track:where_is", "notReadOnly", "Not marked read-only by an admin: never called"],
     ["parcel_track:eta", "available", "Available"],
     ["weather_desk:alerts", "available", "Available"],   // picked now from what is offered
     ["gone:tool", "unavailable", "Unavailable now"],
@@ -139,6 +147,8 @@ test("the tool picker shows each chosen tool's state: available, changed since w
   assert.equal(toolsNeedSteps({ tools: ["parcel_track:eta"], skills: ["documents"] }), true);
   assert.equal(toolsNeedSteps({ tools: ["parcel_track:eta"], skills: ["ask_steps"] }), false);
   assert.equal(toolsNeedSteps({ tools: [], skills: [] }), false);
+  const writing = [...choices, { ref: "parcel_track:book", server: "parcel_track", name: "book", description: "Books a pickup", read_only: false }];
+  assert.ok(pickerRows([], profile, writing).every((r) => r.ref !== "parcel_track:book"));   // a tool no admin marked read-only is never offered to pick
 });
 
 test("chosen tools are saved as refs in the propose and update bodies; taking every tool out is said", () => {

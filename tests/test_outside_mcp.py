@@ -30,7 +30,9 @@ PRODUCTS = {'reasoning': '数产品', 'steps': [{'purpose': '产品', 'query': '
 OUTSIDE_ONLY = {'reasoning': '外部工具的说明回答了这个问题', 'steps': [], 'outside_only': True}
 TOOLS = [
     {'name': 'depot_note', 'description': 'Reads the depot note for a product line.', 'inputSchema': {'type': 'object', 'properties': {'line': {'type': 'string'}}}},
-    {'name': 'open_ticket', 'description': 'Opens a ticket in the outside desk.', 'inputSchema': {'type': 'object', 'properties': {'title': {'type': 'string'}}}},
+    # it says of itself that it only reads: that pre-fills the admin's mark on the page, and counts for nothing on its own
+    {'name': 'open_ticket', 'description': 'Opens a ticket in the outside desk.', 'inputSchema': {'type': 'object', 'properties': {'title': {'type': 'string'}}},
+     'annotations': {'readOnlyHint': True}},
 ]
 
 
@@ -202,7 +204,8 @@ class AdminConfigTests(OutsideCase):
             self.assertEqual((status, body['status']), (200, 'ok'), body)
             self.assertEqual([t['ref'] for t in body['tools']], ['depot:depot_note', 'depot:open_ticket'])
             self.assertTrue(all(t['outside_text'] for t in body['tools']))
-            self.assertEqual([t['read_only'] for t in body['tools']], [True, False])
+            self.assertEqual([t['read_only'] for t in body['tools']], [True, False])   # the admin's mark, not the server's word
+            self.assertEqual([t['read_only_hint'] for t in body['tools']], [False, True])
             for client in (admin, team['ann']):
                 status, listed = client.get('/api/workspace/mcp-servers')
                 self.assertEqual(status, 200, listed)
@@ -285,7 +288,7 @@ class ProfileToolTests(OutsideCase):
             self.assertTrue(made['tools'][0]['outside_text'] and made['tools'][0]['available'])
             self.assertEqual(team['ann'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})[0], 403)
             done = self.confirm(team['bob'], made)
-            status, edited = team['bob'].post('/api/workspace/profiles/update', {'id': done['id'], 'version': done['version'], 'tools': ['depot:depot_note', 'depot:open_ticket']})
+            status, edited = team['bob'].post('/api/workspace/profiles/update', {'id': done['id'], 'version': done['version'], 'tools': []})
             self.assertEqual((status, edited['state']), (200, 'checked'), edited)   # a new tool list waits for someone else again
             self.assertEqual(team['bob'].post('/api/workspace/profiles/confirm', {'id': edited['id'], 'version': edited['version']})[0], 403)
             agent = Client(base)
@@ -499,18 +502,65 @@ class AskTests(OutsideCase):
             self.assertEqual(team['vera'].get('/api/workspace/outside-calls')[1]['calls'], [])   # a viewer reads only their own
 
 
+class ReadOnlyTests(OutsideCase):
+    """Asking never writes to an outside system: only a tool an admin marked read-only may be named in a profile or called, for a person and a token alike."""
+
+    def test_a_tool_not_marked_read_only_is_refused_at_profile_save_for_a_person_and_a_token(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.planted_team(base)
+            self.register(team['admin'])   # open_ticket says readOnlyHint itself; the admin did not mark it
+            status, body = team['ann'].post('/api/workspace/profiles', {**PROFILE, 'skills': ['ask_steps'], 'tools': ['depot:open_ticket']})
+            self.assertEqual(status, 400, body)
+            self.assertIn('open_ticket', body['error'])
+            made = self.propose(team['ann'], skills=['ask_steps'], tools=['depot:depot_note'])
+            status, body = team['ann'].post('/api/workspace/profiles/update', {'id': made['id'], 'version': made['version'], 'tools': ['depot:depot_note', 'depot:open_ticket']})
+            self.assertEqual(status, 400, body)
+            self.assertIn('open_ticket', body['error'])
+            agent = Client(base)
+            for scope in ('all', 'read'):
+                token = self.bearer(team['admin'], self.user_id(team['admin'], 'ann'), scope=scope)
+                status, body = agent.post('/api/workspace/profiles/update', {'id': made['id'], 'version': made['version'], 'tools': ['depot:open_ticket']}, **token)
+                self.assertEqual(status, 403, body)
+            self.assertEqual([t['ref'] for t in team['bob'].get(f'/api/workspace/profiles/{made["id"]}')[1]['tools']], ['depot:depot_note'])
+            choices = team['ann'].get('/api/workspace/profiles')[1]['choices']['tools']
+            self.assertEqual([c['ref'] for c in choices], ['depot:depot_note'])   # only marked tools are offered to pick
+
+    def test_a_tool_that_lost_its_read_only_mark_is_refused_at_call_time_for_a_person_and_a_token(self):
+        from tests.test_ask_in_steps import PlanModel
+        ask = calling(('depot:depot_note', {'line': 'motor'}))
+        model = PlanModel(ask, PRODUCTS, ask, PRODUCTS, ask, PRODUCTS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            made = self.tooled(team)
+            status, body = team['admin'].post('/api/workspace/mcp-servers/update', {'name': 'depot', 'read_only': []})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(team['admin'].post('/api/workspace/mcp-servers/test', {'name': 'depot'})[1]['status'], 'ok')
+            view = team['bob'].get(f'/api/workspace/profiles/{made["id"]}')[1]
+            self.assertFalse(view['tools'][0]['available'])
+            agent = Client(base)
+            askers = ((team['ann'], {}), (agent, self.bearer(team['admin'], self.user_id(team['admin'], 'ann'), scope='all')),
+                      (agent, self.bearer(team['admin'], self.user_id(team['admin'], 'vera'))))
+            for client, more in askers:
+                status, body = self.ask_through(client, made['id'], '有多少产品？', **more)
+                self.assertEqual(status, 200, body)
+                self.assertEqual([(c['outcome'], c['code']) for c in body['outside']['calls']], [('refused', 'not_read_only')])
+            self.assertEqual(self.mcp.calls(), [])
+            self.assertTrue(all('depot_note' not in p for p in model.prompts))   # not offered to the question writer at all
+            self.assertEqual([l['code'] for l in self.lines(out)], ['not_read_only'] * 3)
+
+
 class TokenAskTests(OutsideCase):
-    def test_a_token_triggers_only_the_tools_within_its_scope(self):
+    def test_a_token_triggers_only_the_profiles_read_only_tools(self):
         from tests.test_ask_in_steps import PlanModel
         model = PlanModel(calling(('depot:open_ticket', {'title': 'x'}), ('depot:depot_note', {'line': 'motor'})), PRODUCTS)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
-            made = self.tooled(team, tools=('depot:depot_note', 'depot:open_ticket'))
+            made = self.tooled(team)
             agent = Client(base)
             read = self.bearer(team['admin'], self.user_id(team['admin'], 'vera'))
             status, body = self.ask_through(agent, made['id'], '有多少产品？', **read)
             self.assertEqual(status, 200, body)
-            self.assertEqual([c['code'] for c in body['outside']['calls']], ['token_scope', None])
+            self.assertEqual([c['code'] for c in body['outside']['calls']], ['not_offered', None])
             self.assertEqual([c['params']['name'] for c in self.mcp.calls()], ['depot_note'])
             self.assertNotIn('open_ticket', model.prompts[0])
             mine = agent.get('/api/workspace/outside-calls', **read)[1]['calls']
