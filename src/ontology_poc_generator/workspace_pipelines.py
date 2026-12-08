@@ -38,7 +38,7 @@ from ontology_poc_generator.pipelines import (
 from ontology_poc_generator.row_rules import has_rules
 from ontology_poc_generator.type_access import dataset_hidden, view_input_hidden
 from ontology_poc_generator.workspace_store import (
-    SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
+    DRAFTED_BY_MODEL, SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
 from ontology_poc_generator.object_views import view_summary, view_visible
 from ontology_poc_generator.lang import tr
 
@@ -141,6 +141,8 @@ def build_context(conn, user: dict | None = None) -> tuple[dict, dict]:
     ai = set()
     for dataset, column, mark in conn.execute('SELECT d.name, m.column_name, m.mark FROM column_mark m JOIN dataset d ON d.id = m.dataset_id'):   # a column a pipeline wrote carries its marks on (any version of the dataset: the safer reading)
         (unsent if mark == 'unsent' else ai).add(f'{dataset}.{column}')
+    ai |= {f'{dataset}.{column}' for dataset, column in conn.execute('SELECT d.name, c.name FROM dataset d JOIN "column" c ON c.dataset_id = d.id WHERE substr(d.origin, 1, ?) = ?',
+                                                                     (len(DRAFTED_BY_MODEL), DRAFTED_BY_MODEL))}   # every column the case drafter wrote is the model's (model_written_columns), any version too
     for content, in conn.execute("SELECT content_json FROM element_state WHERE element_id LIKE 'objtype:%' AND content_json IS NOT NULL"):
         c = json.loads(content)
         codes |= {f'{c["dataset"]}.{p["column"]}' for p in c['properties'] if p['enum']}
@@ -382,7 +384,8 @@ def node_stats(conn, table: str, columns: list[dict]) -> list[dict]:
     for c in visible(columns):
         q = _q(c['name'])
         nulls = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {q} IS NULL OR TRIM(CAST({q} AS TEXT)) = ''").fetchone()[0]
-        stat = {'name': c['name'], 'type': c['type'], 'nulls': nulls, 'distinct': conn.execute(f'SELECT COUNT(DISTINCT {q}) FROM {table}').fetchone()[0]}
+        stat = {'name': c['name'], 'type': c['type'], 'nulls': nulls, 'distinct': conn.execute(f'SELECT COUNT(DISTINCT {q}) FROM {table}').fetchone()[0],
+                **({'model_written': True} if c.get('ai') else {})}   # its min, max and commonest values are what a model wrote (model_text.LABELS)
         if c['type'] in ('integer', 'decimal'):
             low, high, mean = conn.execute(f'SELECT MIN(CAST({q} AS REAL)), MAX(CAST({q} AS REAL)), AVG(CAST({q} AS REAL)) FROM {table}').fetchone()
             stat |= {'min': _plain(low), 'max': _plain(high), 'mean': None if mean is None else round(mean, 4)}
@@ -405,7 +408,8 @@ def _column_info(columns: list[dict], ctx: dict) -> list[dict]:
     aggregations it may have."""
     options = aggregation_options(columns, ctx['codes'])
     return [{**{k: c[k] for k in ('name', 'type', 'badge', 'aggregation', 'origin', 'english_name', 'extracted', 'split', 'cut', 'json', 'constant', 'renamed_from') if k in c},
-             'code': c.get('origin') in ctx['codes'], 'meanings': ctx['meanings'].get(c.get('origin')), 'aggregations': options[c['name']]} for c in visible(columns)]
+             'code': c.get('origin') in ctx['codes'], 'meanings': ctx['meanings'].get(c.get('origin')), 'aggregations': options[c['name']],
+             **({'model_written': True} if c.get('ai') else {})} for c in visible(columns)]   # made from what a model wrote: its cells are labelled (check D-1)
 
 
 def preview(conn, engine, payload: dict, user: dict | None, llm: LlmService | None = None) -> dict:

@@ -42,6 +42,9 @@ LABELS = {
     # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
     'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*|file(\[\d+\]\[\d+\]|\..+)',
     # ...and a download of such a version (file_payload): its file name and its X-OntoPoc-Drafted-By-Model header say so, so every cell of it is the model's
+    # what a model wrote, by the mark that travels with the data (workspace_store.model_written_columns): a column of a dataset, a pipeline or an object type, a
+    # pipeline step's trial answer, a statistic of such a column, a case check over such cases. A table ({columns, rows}) is labelled by column, not here: see _marked
+    'model_written': r'(verdicts|affected|unsure)\[\d+\]\.purpose|(values|raw|min|max|top|options|near_key|key_check)((\[\d+\])?(\..+)?)',
     # what an outside MCP tool returned or says of itself (outside_mcp, A3): a call's text, a tool's description, a value a step wrote that the outside text
     # also says. Marked at its own door (outside_mcp.run) like the model's words, and shown only where this label says it is outside text
     'outside_text': r'text|description|value',
@@ -124,13 +127,10 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     ('record', 'qa_question', r'(answer\.)?answer\.groups\[\d+\]\[\d+\]', "the same group, as the answer is kept"),
     ('http', r'POST /api/workspace/(explore/chart|dashboards/(data|preview))', r'(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label)',
      "a group of a chart by an AI-generated category or number: held to its list or range, and the chart names it in ai_generated (a short text is never grouped on)"),
-    ('http', r'GET /api/workspace/types/[^/]+/objects', r'rows\[\d+\]\[\d+\]',
-     "a cell of a type's objects: an AI-generated property's column is marked ai_generated in columns, and the page badges it"),
-    ('http', r'POST /api/workspace/explore/table', r'rows\[\d+\]\[\d+\]',
-     "a cell of the explorer's table: an AI-generated property's field is marked ai_generated in columns and fields, and the page badges it"),
-    ('http', r'GET /api/workspace/pages/\d+|POST /api/workspace/pages(/update)?', r'components\[\d+\]\.(result|last\.result)\.(rows\[\d+\]\[\d+\]|(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label))',
-     "a low-code page's object view or board card (app_pages): a cell of an AI-generated property, whose column is marked ai_generated in the part's columns and badged "
-     "on the page, and a group of a chart by an AI-generated category or number, as on a board"),
+    # A cell of a type's objects, of the explorer's table and of a low-code page's object view is no longer let through by route: its column says model_written
+    # (an AI-generated property, or a column of the dataset the model wrote: model_written_columns), and _marked clears that column's cells only.
+    ('http', r'GET /api/workspace/pages/\d+|POST /api/workspace/pages(/update)?', r'components\[\d+\]\.(result|last\.result)\.(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label)',
+     "a low-code page's board card (app_pages): a group of a chart by an AI-generated category or number, as on a board"),
     ('http', r'POST /api/workspace/case-sets/draft|GET /api/workspace/case-sets',
      r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
      "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
@@ -250,6 +250,17 @@ def note(reply, *sent) -> None:
         _runs.update(runs)
 
 
+def owned(texts) -> None:
+    """At the named action (POST /api/workspace/datasets/own): the cells a person said are their own words are theirs from then on, as if they had typed them."""
+    with _lock:
+        for text in (_flat(t) for t in texts if isinstance(t, str)):
+            for piece in [w for w in _whole if w in text]:
+                del _whole[piece]
+            for cjk in (True, False):
+                for run in _windows(text, cjk):
+                    _runs.pop(run, None)
+
+
 def typed(payload) -> None:
     """At an entry: words a person typed in a free-text field at the top of the request are theirs, even where the model wrote the same."""
     texts = [_flat(payload[k]) for k in TYPED if isinstance(payload, dict) and isinstance(payload.get(k), str)]
@@ -292,6 +303,16 @@ def _found(text: str, whole: dict, runs: dict) -> str | None:
     return None
 
 
+def _marked(table: dict) -> list[int]:
+    """A table ({columns, rows: [[cell, ...], ...]}) labels its cells by column: the positions of the columns that say model_written (a column dict with
+    model_written true, or a column the table's own model_written list names). Nothing for any other dict."""
+    columns, named = table.get('columns'), table.get('model_written')
+    if not isinstance(columns, list) or not isinstance(table.get('rows'), list):
+        return []
+    named = named if isinstance(named, list) else ()
+    return [j for j, c in enumerate(columns) if (isinstance(c, dict) and (c.get('model_written') is True or c.get('name') in named)) or (isinstance(c, str) and c in named)]
+
+
 def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
     """(dotted key, sentence, labelled) for each string that holds a noted sentence. `labels`: (prefix, pattern) of the
     labelled dicts above, each clearing only the keys its pattern names below it."""
@@ -303,6 +324,9 @@ def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
     elif isinstance(value, dict):
         here = f'{path}.' if path else ''
         mine = labels + tuple((here, LABELS[k]) for k in LABELS if value.get(k) is True)
+        cells = _marked(value)
+        if cells:
+            mine += ((here, rf'rows\[\d+\]\[({"|".join(map(str, cells))})\]'),)
         for k, v in value.items():
             yield from _hits(v, whole, runs, f'{here}{k}', mine)
     elif isinstance(value, (list, tuple)):
@@ -311,14 +335,28 @@ def _hits(value, whole, runs, path: str = '', labels: tuple = ()):
 
 
 DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # a download of a dataset version the case drafter wrote carries its origin here (workspace_datasets.download_headers)
+MODEL_WRITTEN_HEADER = 'X-OntoPoc-Model-Written-Columns'   # a download names the columns that hold what a model wrote here, URL-quoted JSON (download_headers)
 _TAG = re.compile(r'<[^>]*>')
+_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 
 def file_payload(content_type: str, body: bytes, headers: dict | None = None):
     """A downloaded file as the check reads it: a zip (an .xlsx is one) member by member, each member's name as its key and an XML tag read as a line break (a
     cell's text is not run into the tag before it); a CSV cell by cell ([row][column]); anything else as its text. A file whose headers carry DRAFTED_HEADER
-    is read as {drafted_by_model: true, file: ...}: the file says it is the model's, and only its contents are cleared by that (LABELS)."""
-    if content_type.startswith('application/zip') or content_type == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+    is read as {drafted_by_model: true, file: ...}: the file says it is the model's, and only its contents are cleared by that (LABELS). A CSV or a workbook whose
+    headers carry MODEL_WRITTEN_HEADER is read as a table {columns: its first row, rows, model_written: the columns named}: only those columns' cells are cleared."""
+    headers = headers or {}
+    named = headers.get(MODEL_WRITTEN_HEADER)
+    if named and not headers.get(DRAFTED_HEADER) and (content_type.startswith('text/csv') or content_type == _XLSX):
+        from urllib.parse import unquote
+        if content_type == _XLSX:
+            from openpyxl import load_workbook
+            sheet = load_workbook(io.BytesIO(body), read_only=True).worksheets[0]
+            table = [['' if v is None else str(v) for v in row] for row in sheet.iter_rows(values_only=True)]
+        else:
+            table = [list(row) for row in csv.reader(io.StringIO(body.decode('utf-8-sig', 'replace')))]
+        return {'columns': table[0] if table else [], 'rows': table[1:], 'model_written': json.loads(unquote(named))}
+    if content_type.startswith('application/zip') or content_type == _XLSX:
         with zipfile.ZipFile(io.BytesIO(body)) as z:
             read = {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()}
         read = {n: _TAG.sub('\n', t) if n.endswith('.xml') else t for n, t in read.items()}
@@ -326,7 +364,7 @@ def file_payload(content_type: str, body: bytes, headers: dict | None = None):
         read = [list(row) for row in csv.reader(io.StringIO(body.decode('utf-8-sig', 'replace')))]
     else:
         read = body
-    return {'drafted_by_model': True, 'file': read} if (headers or {}).get(DRAFTED_HEADER) else read
+    return {'drafted_by_model': True, 'file': read} if headers.get(DRAFTED_HEADER) else read
 
 
 def allowed(exit: str, where: str, key: str) -> bool:

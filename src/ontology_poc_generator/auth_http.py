@@ -112,6 +112,9 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/case-sets/draft':
         return tr('用 AI 起草用例要由本人登录页面来做，令牌不能做（不论令牌的范围）：起草的用例记在按按钮的人名下。请登录团队应用，在“用例核对”页上点“用 AI 起草用例”。',
                   'Drafting cases with AI is done by a person signed in to the page, not with a token (whatever its scope): the set is kept in the name of who pressed the button. Sign in to the team app and choose Draft cases with AI on the Case check page.')
+    if path == '/api/workspace/datasets/own':
+        return tr('确认 AI 写的内容是自己的文字要由本人登录页面来做，令牌不能做（不论令牌的范围）：这会以这个人的名义去掉 AI 写的标记。请登录团队应用，在数据集的“预览”页上点“确认这些是我自己的文字”。',
+                  'Saying AI-written content is your own is done by a person signed in to the page, not with a token (whatever its scope): it takes the AI-written mark off in that person\'s name. Sign in to the team app and choose These words are my own on the dataset\'s Preview tab.')
     if path == '/api/workspace/checked':
         return tr('核对过的数要由本人登录页面来记，令牌不能记（不论令牌的范围）。请登录团队应用，在看板卡片上或自己存下的回答上点“核对过”。',
                   'A checked number is recorded by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and choose Mark as checked on the board card or on your saved answer.')

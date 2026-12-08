@@ -28,8 +28,22 @@ export function sortDatasets(list, key, dir = "asc") {
   return [...list].sort((a, b) => sign * cmp(a, b));
 }
 
-/** The line beside the download links of a version the case drafter wrote (the service says so in drafted_by_model): the file is the model's draft; null for any other. */
-export const downloadNote = (page) => (page?.drafted_by_model === true ? t("data.preview.drafted") : null);
+/** The line beside the download links: for a version the case drafter wrote (drafted_by_model) the file is the model's draft; for any other version with columns that
+ * hold what a model wrote (model_written: a pipeline's AI step, or a person's upload over such columns, with who edited it), which columns say so; null for the rest. */
+export function downloadNote(page) {
+  if (page?.drafted_by_model === true) return t("data.preview.drafted");
+  if (page?.model_written !== true) return null;
+  const edited = page.model_edited_by?.length ? t("data.preview.editedBy", { who: page.model_edited_by.join(t("data.listSep")) }) : "";
+  return t("data.preview.modelWritten", { edited });
+}
+
+/** The badge beside a column whose cells a model wrote (the service marks it model_written; the mark travels with the data): null for any other, and for an
+ * AI-generated property, whose own badge says so already. */
+export const modelWrittenBadge = (column) => (column?.model_written === true && !column.ai_generated ? t("data.modelWritten.badge") : null);
+
+/** Whether this version's model-written mark can be taken off by its uploader saying the words are their own: a person's upload only (the drafter's and a pipeline's
+ * versions stay the model's). The service decides who may; this only offers the button. */
+export const mayOwnWords = (page) => page?.model_written === true && page.drafted_by_model !== true && page.origin === "upload";
 
 /** Where a dataset came from: {kind: upload | source | pipeline | other, label, href}. href is null where there is no page to go to (an upload; a pipeline the person may not see). */
 export function originLink(origin) {

@@ -134,7 +134,8 @@ def trial(conn, engine, payload: dict, user: dict | None, llm: LlmService | None
         done = run_rows(conn, llm or LlmService(), scope, step, names, chosen)
     except LlmError as exc:
         raise TypeRefused(str(exc), 409) from None
-    return {'trials': [{**d, 'row_hash': row_hash(d['fields'], fields)} for d in done], 'fields': fields, 'columns': [c['name'] for c in eff['columns']], 'basis': basis,
+    # each trial's values and raw reply are the model's: model_written labels them (check D-1)
+    return {'trials': [{**d, 'row_hash': row_hash(d['fields'], fields), 'model_written': True} for d in done], 'fields': fields, 'columns': [c['name'] for c in eff['columns']], 'basis': basis,
             'rows_in_input': len(rows) if mode != 'values' else None, 'model': (llm.model if llm else None) or step.get('model')}
 
 

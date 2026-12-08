@@ -14,6 +14,7 @@ import io
 import json
 import re
 from pathlib import PurePath
+from urllib.parse import quote as url_quote
 import zipfile
 
 from ontology_poc_generator.actor import actor_id_for, token_mark
@@ -22,8 +23,8 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import dataset_readers_of, element_row, one_telling, recheck_after_write
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
-    _DECIMAL, _INTEGER, DELETED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, current_dataset, dataset_records, drafted_by_model, fan_marks,
-    now_text as _now_text, plan_upload)
+    _DECIMAL, _INTEGER, DELETED, MODEL_TEXT_OWNED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, carry_model_marks, current_dataset, dataset_records, drafted_by_model,
+    fan_marks, log_line, model_edited_by, model_written_columns, now_text as _now_text, plan_upload)
 
 PREVIEW_ROWS = 50   # rows on one page of the preview
 MAX_NAME = 100
@@ -177,6 +178,12 @@ def dataset_detail(conn, name: str, version: int | None = None, page: int = 1, u
                         'page': page, 'pages': pages}}
     if drafted_by_model(shown['origin']):
         detail['drafted_by_model'] = True   # cases the case drafter wrote: the rows are the model's words (model_text.LABELS)
+    model = model_written_columns(conn, shown['id'])
+    if model:   # columns that hold what a model wrote, by the mark that travels with the data: each says so, and the dataset does (model_text.LABELS)
+        detail['model_written'] = True
+        detail['model_edited_by'] = model_edited_by(conn, shown['id'])
+        detail['columns'] = [{**c, 'model_written': True} if c['name'] in model else c for c in columns]
+        detail['preview']['model_written'] = model
     changed = _xlsx_changes_of(conn, shown)
     if changed['cells']:
         detail['xlsx_changes'] = changed   # what the Excel download of this version changes (dataset_xlsx), said before anyone downloads it
@@ -300,23 +307,72 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
             if item.filename == 'docProps/core.xml':
                 data = re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), data)
             kept.writestr(zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6]), data, zipfile.ZIP_DEFLATED)
-    return _file_name(name, shown, 'xlsx'), out.getvalue()
+    return _file_name(conn, name, shown, 'xlsx'), out.getvalue()
 
 
 DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a version the case drafter wrote carries: its origin (model_text.DRAFTED_HEADER)
 
 
-def _file_name(name: str, shown: dict, suffix: str) -> str:
-    """A download's file name: the dataset and the version, and for a version the case drafter wrote, that the AI drafted it (its cells are the model's)."""
-    drafted = drafted_by_model(shown['origin'])
-    return tr(f'{name}-第{shown["version"]}版{"-AI起草" if drafted else ""}.{suffix}', f'{name}-v{shown["version"]}{"-AI-drafted" if drafted else ""}.{suffix}')
+MODEL_WRITTEN_HEADER = 'X-OntoPoc-Model-Written-Columns'   # the columns of a download that hold what a model wrote, as URL-quoted JSON (model_text.MODEL_WRITTEN_HEADER)
+
+
+def _file_name(conn, name: str, shown: dict, suffix: str) -> str:
+    """A download's file name: the dataset and the version; for a version the case drafter wrote, that the AI drafted it (its cells are the model's), and for any
+    other version with model-written columns (model_written_columns), that it holds AI-written text."""
+    mark = tr('-AI起草', '-AI-drafted') if drafted_by_model(shown['origin']) else tr('-含AI生成', '-AI-written') if model_written_columns(conn, shown['id']) else ''
+    return tr(f'{name}-第{shown["version"]}版{mark}.{suffix}', f'{name}-v{shown["version"]}{mark}.{suffix}')
 
 
 def download_headers(conn, name: str, version: int | None = None, user: dict | None = None) -> dict:
-    """The headers a download of this version carries besides the file: for a version the case drafter wrote, DRAFTED_HEADER with its origin (the model and
-    the prompt version), so an agent or a script reading the file is told the cells are the model's words; otherwise none."""
+    """The headers a download of this version carries besides the file: MODEL_WRITTEN_HEADER naming the columns that hold what a model wrote, and for a version the
+    case drafter wrote, DRAFTED_HEADER with its origin (the model and the prompt version), so an agent or a script reading the file is told which cells are the
+    model's words; none for a version without them."""
     shown = _export_version(conn, name, version, user)
-    return {DRAFTED_HEADER: shown['origin']} if shown is not None and drafted_by_model(shown['origin']) else {}
+    model = model_written_columns(conn, shown['id']) if shown is not None else []
+    return {**({MODEL_WRITTEN_HEADER: url_quote(json.dumps(model, ensure_ascii=False))} if model else {}),
+            **({DRAFTED_HEADER: shown['origin']} if shown is not None and drafted_by_model(shown['origin']) else {})}
+
+
+class OwnRefused(ValueError):
+    """Why the words of a version cannot be owned: status 403 (not the person who uploaded it), 404 (no such version, or hidden), 409 (nothing to own, or the
+    model's own version)."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
+def own_words(conn, name, version, who: str | None, user: dict | None) -> dict:
+    """The named action that takes the model-written mark off a version (check D-1): the person who uploaded it says its words are their own, and the log keeps
+    who, when, the version and the columns (MODEL_TEXT_OWNED). Only a person's upload can be owned, by that person: a version the case drafter wrote stays the
+    model's (edit it and upload your version), and a pipeline's output is written again by its next run. One transaction from the read to the write.
+    Returns {'name', 'version', 'columns', 'cells'}: cells are the texts that were marked, for the check's own record (model_text.owned)."""
+    if not isinstance(name, str) or not isinstance(version, int) or isinstance(version, bool):
+        raise ValueError(tr('要写数据集（name）和版本（version，整数）', 'Give the dataset (name) and the version (version, a whole number)'))
+    signer = str(who or '').strip() or tr('未署名', 'unsigned')
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        shown = None if dataset_hidden(conn, name, user) else (_rows(conn, 'SELECT * FROM dataset WHERE name = ? AND version = ?', (name, version)) or [None])[0]
+        if shown is None:
+            raise OwnRefused(tr('没有这个数据集或这个版本', 'There is no such dataset or version'), 404)
+        if drafted_by_model(shown['origin']) or str(shown['origin'] or '').startswith('pipeline:'):
+            raise OwnRefused(tr('这一版是模型或管道直接写出的，不能认作自己写的：改好后上传你自己的版本，再在那一版上确认',
+                                'This version was written by the model or a pipeline itself and cannot be owned: edit it, upload your version, then confirm that one'), 409)
+        columns = model_written_columns(conn, shown['id'])
+        if not columns:
+            raise OwnRefused(tr('这一版没有标着 AI 生成的列', 'This version has no column marked as AI-written'), 409)
+        mine = shown['who_user_id'] == user['id'] if user is not None else shown['who'] == signer
+        if not mine:
+            raise OwnRefused(tr(f'只有上传这一版的人（{shown["who"]}）能确认这些内容是自己写的', f'Only the person who uploaded this version ({shown["who"]}) can confirm its contents as their own'), 403)
+        cells = [v for c in columns for (v,) in conn.execute(f'SELECT {_quote(c)} FROM {_quote(shown["table_name"])} WHERE {_quote(c)} IS NOT NULL')]
+        conn.execute("DELETE FROM column_mark WHERE dataset_id = ? AND mark = 'ai'", (shown['id'],))
+        log_line(conn, signer, f'dataset:{name}', MODEL_TEXT_OWNED, before={'columns': columns, 'edited_by': model_edited_by(conn, shown['id'])},
+                 after={'version': version, 'columns': columns})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    return {'name': name, 'version': version, 'columns': columns, 'cells': cells}
 
 
 def dataset_csv(conn, name: str, version: int | None = None, user: dict | None = None) -> tuple[str, bytes] | None:
@@ -330,7 +386,7 @@ def dataset_csv(conn, name: str, version: int | None = None, user: dict | None =
     writer = csv.writer(out)
     writer.writerow(_csv_cell(c[0]) for c in cursor.description)
     writer.writerows(map(_csv_cell, row) for row in cursor)
-    return _file_name(name, shown, 'csv'), out.getvalue().encode('utf-8-sig')
+    return _file_name(conn, name, shown, 'csv'), out.getvalue().encode('utf-8-sig')
 
 
 def _decode(part: dict) -> tuple[str, bytes]:
@@ -456,7 +512,16 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None) -> list
             plan = job['plan']
             current = current_dataset(conn, plan['name'])
             overwrites = overwritten_by_upload(conn, plan['name'], dataset_records(conn, current), plan['records']) if current and not plan['unchanged'] else []   # a warning, not a block
-            done = apply_upload(conn, plan, signer)
+            conn.execute('BEGIN IMMEDIATE')   # the version and the marks it keeps from the one it was uploaded over, together
+            try:
+                done = apply_upload(conn, plan, signer)
+                if done['created'] and current:   # over a version with model-written columns: they stay marked, edited by this person (carry_model_marks)
+                    twin = done['changes'].get('same_as')
+                    carry_model_marks(conn, done['dataset'], [current, *_rows(conn, 'SELECT * FROM dataset WHERE name = ? AND version = ?', (plan['name'], twin))], signer)
+                conn.execute('COMMIT')
+            except BaseException:
+                conn.execute('ROLLBACK')
+                raise
             error = recheck_after_write(conn, plan['name'], signer) if done['created'] else None
             outcomes.append({**_outcome(job, done), 'recheck_error': error, 'overwrites_action_rows': overwrites if done['created'] else []})
     return outcomes

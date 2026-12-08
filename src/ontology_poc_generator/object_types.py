@@ -33,7 +33,7 @@ from ontology_poc_generator.value_rules import EXAMPLES, REASON_EXAMPLES, RuleRe
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
     SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, element_state_writes, fan_marks, log_line,
-    may_confirm, next_record, now_text, record_result, restore_if_back, tracked)
+    may_confirm, model_written_columns, next_record, now_text, record_result, restore_if_back, tracked)
 
 TYPE_PREFIX = 'objtype:'
 ENUM_PREFIX = 'enum:'
@@ -1606,9 +1606,11 @@ def type_objects(conn, english_name: str, page: int, user: dict | None) -> dict:
     rows = [[*(d['values'].get(n) for d in derived), *row] for n, row in zip(numbers, rows)]
     enums = {p['column']: {'state': p['meanings']['state'], 'labels': {v['value']: v['label'] for v in p['meanings']['values'] if v['label']}}
              for p in detail['properties'] if p['meanings']}
+    model = set(model_written_columns(conn, dataset['id']))   # columns of the dataset that hold what a model wrote: each cell of them is labelled (check D-1)
     return {'columns': [{'column': f'derived:{d["english_name"]}', 'name': d['name'], 'type': d['output_type'], 'key': False, 'derived': True, 'confirmed': d['confirmed'], 'says': d['says'],
-                         **({'ai_generated': True} if d.get('ai_generated') else {})} for d in derived]
-            + [{'column': p['column'], 'name': p['name'], 'type': p['type'], 'key': p['key']} for p in detail['properties']], 'rows': rows, 'total': total,
+                         **({'ai_generated': True, 'model_written': True} if d.get('ai_generated') else {})} for d in derived]
+            + [{'column': p['column'], 'name': p['name'], 'type': p['type'], 'key': p['key'], **({'model_written': True} if p['column'] in model else {})} for p in detail['properties']],
+            'rows': rows, 'total': total,
             'page': page, 'pages': pages, 'limit': OBJECT_PAGE, 'dataset': detail['dataset'], 'dataset_version': dataset['version'], 'enums': enums, 'rows_limited': limit is not None}
 
 

@@ -49,6 +49,29 @@ def marked(columns) -> list[str]:
 
 
 class ObjectsAllowanceTests(unittest.TestCase):
+    def setUp(self):
+        self.leaks = len(model_text.LEAKS)
+        model_text.reset()
+
+    def tearDown(self):
+        del model_text.LEAKS[self.leaks:]   # the leaks made here on purpose are not the suite's
+        model_text.reset()
+
+    def test_a_table_is_labelled_by_column_and_a_download_by_the_columns_its_header_names(self):
+        model_text.note({'answer': SAID})
+        model_text.check('http', 'GET /api/x', {'columns': [{'name': 'n'}, {'name': 'say', 'model_written': True}], 'rows': [['1', SAID]]})
+        model_text.check('http', 'GET /api/x', {'preview': {'columns': ['n', 'say'], 'rows': [['1', SAID]], 'model_written': ['say']}})
+        for wrong in ({'columns': [{'name': 'n', 'model_written': True}, {'name': 'say'}], 'rows': [['1', SAID]]},   # the mark is on another column
+                      {'columns': ['n', 'say'], 'rows': [['1', SAID]], 'model_written': ['n']},
+                      {'columns': ['n', 'say'], 'rows': [['1', SAID]], 'model_written': True}):   # a dataset-wide true does not clear a table's cells
+            with self.subTest(wrong=wrong), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('http', 'GET /api/x', wrong)
+        body = f'n,say\n1,{SAID}\n'.encode('utf-8-sig')
+        model_text.check('http', 'GET /api/x', model_text.file_payload('text/csv; charset=utf-8', body, {model_text.MODEL_WRITTEN_HEADER: quote(json.dumps(['say']))}))
+        for headers in ({model_text.MODEL_WRITTEN_HEADER: quote(json.dumps(['n']))}, {}):
+            with self.subTest(headers=headers), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('http', 'GET /api/x', model_text.file_payload('text/csv; charset=utf-8', body, headers))
+
     def test_the_objects_route_and_the_explorer_no_longer_let_every_cell_through(self):
         """The objects route passed model text in any cell (rows[i][j] allowed wholesale): a type over drafted cases went out unlabelled and the check
         said nothing. Each cell now needs its column to say model_written."""
@@ -146,7 +169,7 @@ class DraftedCasesTravelTests(Case):
         self.assertNotIn('drafted_by_model', detail)   # a person's version, not the drafter's
         self.assertIs(detail['model_written'], True)
         self.assertEqual(marked(detail['columns']), rows[0])
-        self.assertEqual(detail['model_edited_by'], ['ann'])
+        self.assertEqual(detail['model_edited_by'], ['Ann'])
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), rows[0])
@@ -165,7 +188,7 @@ class DraftedCasesTravelTests(Case):
             line = conn.execute("SELECT who, after_json FROM log WHERE element_id = ? AND change = 'model_text_owned'", (f'dataset:{name}',)).fetchone()
         finally:
             conn.close()
-        self.assertEqual((line[0], json.loads(line[1])['version'], json.loads(line[1])['columns']), ('ann', 2, rows[0]))
+        self.assertEqual((line[0], json.loads(line[1])['version'], json.loads(line[1])['columns']), ('Ann', 2, rows[0]))
         self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2}), 409)   # nothing left to own
 
     def test_a_case_check_over_an_edited_reupload_still_labels_the_purposes(self):

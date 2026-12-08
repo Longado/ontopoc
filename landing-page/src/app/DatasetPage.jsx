@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { csvHref, getDataset, getTypes, xlsxHref } from "./api.js";
+import { csvHref, getDataset, getTypes, ownDatasetWords, xlsxHref } from "./api.js";
 import { DeleteDialog } from "./DeleteDialog.jsx";
-import { downloadNote, originLink, readerLinks } from "./datasetModel.js";
+import { downloadNote, mayOwnWords, modelWrittenBadge, originLink, readerLinks } from "./datasetModel.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import { isNumeric, keyText, multiCheckText, percentText, timeText, typeLabel } from "./format.js";
 import { t, useT } from "./i18n/index.js";
@@ -52,8 +52,27 @@ function Fields({ page }) {
   );
 }
 
-function Preview({ page, name }) {
+function OwnWords({ page, name, onChanged }) {
+  const [error, setError] = useState("");
+  const own = async () => {
+    try {
+      await ownDatasetWords(name, page.version);
+      onChanged();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  return (
+    <>
+      <button className="secondary small" title={t("data.preview.ownWordsHint")} onClick={own}>{t("data.preview.ownWords")}</button>
+      {error && <span className="error small">{error}</span>}
+    </>
+  );
+}
+
+function Preview({ page, name, mayBuild, onChanged }) {
   const { preview } = page;
+  const badges = Object.fromEntries(page.columns.map((c) => [c.name, modelWrittenBadge(c)]));
   const at = (n) => hrefFor({ page: "dataset", name, tab: "preview", version: page.version === page.current_version ? null : page.version, pageNo: n });
   const numeric = page.columns.map((c) => isNumeric(c.type));
   return (
@@ -71,12 +90,13 @@ function Preview({ page, name }) {
         <a className="download" href={csvHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.download")}</a>
         <span className="muted small">{t("data.preview.csvNote")}</span>
         {downloadNote(page) && <span className="warn small">{downloadNote(page)}</span>}
+        {mayBuild && mayOwnWords(page) && <OwnWords page={page} name={name} onChanged={onChanged} />}
         {page.xlsx_changes && <span className="warn small">{exportChangeText(page.xlsx_changes)}</span>}
       </div>
       <div className="table-wrap tall dense">
         <table>
           <thead>
-            <tr>{preview.columns.map((c, i) => <th key={c} className={numeric[i] ? "num" : ""}>{c}</th>)}</tr>
+            <tr>{preview.columns.map((c, i) => <th key={c} className={numeric[i] ? "num" : ""}>{c}{badges[c] && <> <span className="warn small">{badges[c]}</span></>}</th>)}</tr>
           </thead>
           <tbody>
             {preview.rows.map((row, r) => (
@@ -208,7 +228,7 @@ export function DatasetPage({ route }) {
             ))}
           </nav>
           {(tab === "fields" || (tab === "preview" && !mayBuild)) && <Fields page={page} />}
-          {tab === "preview" && mayBuild && <Preview page={page} name={name} />}
+          {tab === "preview" && mayBuild && <Preview page={page} name={name} mayBuild={mayBuild} onChanged={reload} />}
           {tab === "versions" && <Versions page={page} name={name} mayRead={mayBuild} />}
         </>
       )}

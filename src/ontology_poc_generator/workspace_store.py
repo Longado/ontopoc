@@ -882,6 +882,55 @@ def drafted_by_model(origin) -> bool:
     return isinstance(origin, str) and origin.startswith(DRAFTED_BY_MODEL)
 
 
+MODEL_TEXT_KEPT = 'model_text_kept'     # the log line of a person's upload over model-written columns: the mark stays, with who edited it
+MODEL_TEXT_OWNED = 'model_text_owned'   # the log line of the named action that takes the mark off: the uploader says the words are their own (own_words)
+
+
+def model_written_columns(conn, dataset_id: int) -> list[str]:
+    """The columns of this dataset version that hold what a model wrote, in the version's order (check D-1: wherever their cells go out, they are labelled).
+    The mark is set by the producer and travels with the data: every column of a version the case drafter wrote (its origin), a column a pipeline wrote from a
+    model's answer or from a marked input (column_mark 'ai'), a column a person's upload kept from a marked version (carry_model_marks). Empty for anything else."""
+    found = conn.execute('SELECT origin FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    if found is None:
+        return []
+    every = drafted_by_model(found[0])
+    return [n for (n,) in conn.execute('SELECT c.name FROM "column" c WHERE c.dataset_id = ? AND (? OR EXISTS (SELECT 1 FROM column_mark m WHERE m.dataset_id = c.dataset_id '
+                                       "AND m.column_name = c.name AND m.mark = 'ai')) ORDER BY c.position", (dataset_id, every))]
+
+
+def model_edited_by(conn, dataset_id: int) -> list[str]:
+    """Who edited model-written columns into this version and the ones it was uploaded over, first to last (carry_model_marks); empty when nobody did."""
+    found = conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    return list(((json.loads(found[0]) if found and found[0] else {}).get('model_written') or {}).get('edited_by') or [])
+
+
+def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list[str]:
+    """A person's upload over a version with model-written columns (the current one, or the older one whose content it repeats): every column the new version still
+    has keeps the mark, however much was edited, because code cannot tell how much of an edited cell is still the model's. The version says who edited it
+    (changes.model_written) and the log keeps a line. Only a person who says the words are their own takes the mark off (own_words). Run inside the upload's
+    transaction. Returns the columns marked."""
+    marked = dict.fromkeys(c for b in before if b for c in model_written_columns(conn, b['id']))
+    if not marked:
+        return []
+    kept = [n for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)) if n in marked]
+    if not kept:
+        return []
+    conn.executemany("INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, 'ai')", [(dataset['id'], c) for c in kept])
+    edited = [*dict.fromkeys(n for b in before if b for n in model_edited_by(conn, b['id']))]
+    edited = [*[n for n in edited if n != who], who]
+    from_version = next(b['version'] for b in before if b and model_written_columns(conn, b['id']))
+    changes = json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0] or '{}')
+    conn.execute('UPDATE dataset SET changes_json = ? WHERE id = ?', (json.dumps({**changes, 'model_written': {'from_version': from_version, 'edited_by': edited}}, ensure_ascii=False), dataset['id']))
+    _log(conn, who, f'dataset:{dataset["name"]}', MODEL_TEXT_KEPT, after={'version': dataset['version'], 'from_version': from_version, 'columns': kept})
+    return kept
+
+
+def version_model_written(conn, name: str, version) -> bool:
+    """Whether this version of the dataset has a column that holds what a model wrote (model_written_columns)."""
+    found = conn.execute('SELECT id FROM dataset WHERE name = ? AND version = ?', (name, version)).fetchone()
+    return bool(found and model_written_columns(conn, found[0]))
+
+
 def dataset_origin(conn, name: str, version: int):
     found = conn.execute('SELECT origin FROM dataset WHERE name = ? AND version = ?', (name, version)).fetchone()
     return found[0] if found else None

@@ -1,5 +1,6 @@
 import React from "react";
 import { getPipelineLog } from "./api.js";
+import { modelWrittenBadge } from "./datasetModel.js";
 import { formatDateTime, t } from "./i18n/index.js";
 import { KindChip, PIcon, TypeMark } from "./PipelineIcons.jsx";
 import { PythonTail } from "./PythonEditor.jsx";
@@ -23,7 +24,7 @@ function Rows({ data }) {
             <th className="gutter" aria-label={t("pipeline.panel.rowNumber")} />
             {data.columns.map((c) => (
               <th key={c.name} className={NUMERIC.includes(c.type) ? "num" : ""} title={c.name}>
-                <span className="col-name"><TypeMark type={c.type} /><span className="col-text">{c.name}</span></span>
+                <span className="col-name"><TypeMark type={c.type} /><span className="col-text">{c.name}</span>{modelWrittenBadge(c) && <span className="badge badge-ai">{modelWrittenBadge(c)}</span>}</span>
                 <span className="col-meta">{typeWord(c.type)}{stats[c.name] && ` · ${t("pipeline.panel.distinct", { count: stats[c.name].distinct, n: numberText(stats[c.name].distinct) })}${stats[c.name].nulls ? ` · ${t("pipeline.panel.nulls", { n: numberText(stats[c.name].nulls) })}` : ""}`}</span>
               </th>
             ))}

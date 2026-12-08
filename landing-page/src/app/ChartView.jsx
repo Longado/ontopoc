@@ -1,6 +1,6 @@
 import React from "react";
 import { SourceValue } from "./SourceValue.jsx";
-import { AiBadge } from "./TypeAiProperty.jsx";
+import { AiBadge, ModelWrittenBadge } from "./TypeAiProperty.jsx";
 import { GROUP_ORDERS, GROUP_TOPS, barRows, formatNumber, greyText, histogramBars, leftOutLines, notOfficial, pieSlices, queryToParam, sliceColor } from "./explorerModel.js";
 import { useT } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
@@ -160,7 +160,7 @@ function Rows({ result }) {
     <>
       <div className="table-wrap">
         <table>
-          <thead><tr>{result.columns.map((c) => <th key={c.column}>{c.name}{c.ai_generated && <> <AiBadge item={c} /></>}</th>)}</tr></thead>
+          <thead><tr>{result.columns.map((c) => <th key={c.column}>{c.name}{c.ai_generated && <> <AiBadge item={c} /></>}<ModelWrittenBadge item={c} /></th>)}</tr></thead>
           <tbody>
             {result.rows.map((row, r) => {
               const openAt = Math.max(0, objectNameIndex(result.columns, row));

@@ -77,7 +77,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, SET
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, download_headers, list_datasets, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, delete_dataset, download_headers, list_datasets, own_words, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1306,7 +1306,11 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             self.reply_file(made[1], XLSX_TYPE if excel else 'text/csv; charset=utf-8', made[0], {**drafted, **({
                                 'X-OntoPoc-Changed-Cells': str(changed['cells']), 'X-OntoPoc-Changed-Cells-First': url_quote(json.dumps(changed['first'], ensure_ascii=False))} if changed else {})} or None)
                         return
-                    found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
+                    conn.execute('BEGIN')   # one read: the version, its rows and the model-written marks it carries (model_written_columns)
+                    try:
+                        found = dataset_detail(conn, name, int(version) if version else None, int(page), self.user)
+                    finally:
+                        conn.execute('COMMIT')
                     self.reply(*((200, found) if found else (404, {'error': tr('没有这个数据集或这个版本', 'There is no such dataset or version')})))
                     return
             finally:
@@ -1372,6 +1376,31 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 self.reply(400, {'error': str(exc)})
                 return
             self.reply(200, deleted)
+
+        def workspace_own(self):
+            """POST /api/workspace/datasets/own {who, name, version}: the person who uploaded a version with model-written columns says its words are their own;
+            the mark comes off that version and the log keeps it (workspace_datasets.own_words). 403 for anyone else, 409 when there is nothing to own or the version
+            is the model's or a pipeline's own."""
+            try:
+                payload = self.read_json()
+                if payload is None:
+                    return
+                with runs_lock:   # the lock an upload takes: the version owned is the one read
+                    conn = open_workspace(output_dir / 'workspace.sqlite')
+                    try:
+                        owned = own_words(conn, payload.get('name'), payload.get('version'), self.signer(payload, 'who'), self.user)
+                    except OwnRefused as exc:
+                        self.reply(exc.status, {'error': str(exc)})
+                        return
+                    finally:
+                        conn.close()
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            cells = owned.pop('cells')
+            if model_text.ENABLED:   # tests only: words a person said are their own, by the named action, are theirs from now on (model_text.owned)
+                model_text.owned(cells)
+            self.reply(200, owned)
 
         def types_get(self):
             """/api/workspace/types, /types/<id>, /types/<id>/objects?page=N, /types/<id>/log: the object types of the workspace (a viewer sees the confirmed ones)."""
@@ -2826,6 +2855,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/datasets/delete':
                 self.workspace_delete()
+                return
+            if self.path == '/api/workspace/datasets/own':
+                self.workspace_own()
                 return
             if self.path in ('/api/ontology/reference/preview', '/api/ontology/reference/confirm'):
                 with runs_lock:

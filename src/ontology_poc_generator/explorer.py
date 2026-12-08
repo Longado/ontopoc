@@ -31,7 +31,7 @@ from ontology_poc_generator.pipeline_funcs import register
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, _aggregate_sql, aggregation_options
 from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns
-from ontology_poc_generator.workspace_store import REPEAT_SAFE, fan_note, _canonical, current_dataset, dataset_records, fan_marks, fan_pipelines, fan_refusal, not_measured, not_measured_refusal, shown_pipeline
+from ontology_poc_generator.workspace_store import REPEAT_SAFE, fan_note, _canonical, current_dataset, dataset_records, fan_marks, fan_pipelines, fan_refusal, model_written_columns, not_measured, not_measured_refusal, shown_pipeline
 
 FILTER_OPS = TrMap({'eq': ('等于', 'equals'), 'ne': ('不等于', 'does not equal'), 'contains': ('包含', 'contains'), 'name_is': ('名称或别名等于', 'matches a name or alias'), 'gt': ('大于', 'is greater than'), 'ge': ('不小于', 'is at least'), 'lt': ('小于', 'is less than'), 'le': ('不大于', 'is at most'), 'empty': ('为空', 'is empty'), 'filled': ('有值', 'has a value')})
 NO_VALUE = ('empty', 'filled')
@@ -75,13 +75,14 @@ def _load(conn, user: dict | None, english: str) -> dict:
     rows = [{'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived},
              'outside': {f'derived:{d["english_name"]}' for d in derived if pos in d['outside']}} for n, (pos, rec) in enumerate(kept, 1)]
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
-               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
+               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True, 'model_written': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
                **({'doubled_rows': d['doubled_rows']} if d.get('doubled_rows') else {})} for d in derived]
+    model = set(model_written_columns(conn, dataset['id']))   # columns of the dataset that hold what a model wrote: labelled wherever their values are shown (check D-1)
     for p in content['properties']:
         held = element_row(conn, enum_id(english, p['column'])) if p['enum'] else None
         fields.append({'key': p['column'], 'column': p['column'], 'name': p['name'], 'type': p['type'], 'code': p['enum'], 'derived': False, 'is_key': p['column'] in content['key'],
                        'confirmed': True, 'says': None, 'element': None, 'labels': meaning_labels(conn, english, p['column']) if p['enum'] else {},
-                       'meaning': {'state': held['state'] if held else None, 'element': held['element_id']} if p['enum'] else None})
+                       'meaning': {'state': held['state'] if held else None, 'element': held['element_id']} if p['enum'] else None, **({'model_written': True} if p['column'] in model else {})})
     return {'row': row, 'content': content, 'dataset': dataset, 'limit': limit, 'fields': fields, 'by_key': {f['key']: f for f in fields}, 'rows': rows}
 
 
@@ -114,6 +115,8 @@ def _field_view(table: dict, f: dict, with_options: bool = True) -> dict:
     out = {k: f[k] for k in ('key', 'name', 'type', 'code', 'derived', 'is_key', 'confirmed', 'says')}
     if f.get('ai_generated'):   # a value the model wrote for each row: labelled wherever it is shown
         out['ai_generated'] = True
+    if f.get('model_written'):   # ...as is a column of the dataset the model wrote (model_text.LABELS: its options too)
+        out['model_written'] = True
     if f.get('ai_text'):   # words the model wrote: no group, no filter, and no list of its values to pick one from (ai_properties.text_only_refusal)
         out['groupable'] = False
     out['numeric'] = f['type'] in NUMBER_TYPES and not f['code']
@@ -472,7 +475,7 @@ def _outside(table: dict, row: dict) -> list[int]:
 
 def _columns(table: dict) -> list[dict]:
     return [{'column': f['key'], 'name': f['name'], 'type': f['type'], 'key': f['is_key'], 'derived': f['derived'], 'confirmed': f['confirmed'], 'says': f['says'],
-             **({'ai_generated': True} if f.get('ai_generated') else {})} for f in table['fields']]
+             **({'ai_generated': True} if f.get('ai_generated') else {}), **({'model_written': True} if f.get('model_written') else {})} for f in table['fields']]
 
 
 def _enums(table: dict) -> dict:
