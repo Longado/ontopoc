@@ -12,7 +12,8 @@ HINTS = ('readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint')
 READ_ONLY = {'describe_definitions', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill',
              'health', 'list_runs', 'preview_upload', 'run_overview', 'list_objects', 'object_fields', 'object_rows', 'list_relations', 'suggest_relations',
              'find_instances', 'instance_neighbourhood', 'list_rules', 'data_layout', 'data_check', 'list_questions', 'get_card', 'list_proposed_views',
-             'action_request_status'}   # an agent's own action requests and their state (agent_requests)
+             'action_request_status',   # an agent's own action requests and their state (agent_requests)
+             'list_threads', 'read_thread'}   # the team threads a token started, each turn as its person may see it (ask_threads)
 
 # the tools whose call has the service send the person's data to a language model, outside this machine (with the service's own model key)
 MODEL_TOOLS = {'ask', 'build_ontology', 'ask_question', 'draft_form', 'find_name_variants'}
