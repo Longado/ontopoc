@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { csvHref, getDataset, getTypes, xlsxHref } from "./api.js";
 import { DeleteDialog } from "./DeleteDialog.jsx";
-import { originLink, readerLinks } from "./datasetModel.js";
+import { downloadNote, originLink, readerLinks } from "./datasetModel.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import { isNumeric, keyText, multiCheckText, percentText, timeText, typeLabel } from "./format.js";
 import { t, useT } from "./i18n/index.js";
@@ -70,6 +70,7 @@ function Preview({ page, name }) {
         <a className="download" href={xlsxHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.downloadXlsx")}</a>
         <a className="download" href={csvHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.download")}</a>
         <span className="muted small">{t("data.preview.csvNote")}</span>
+        {downloadNote(page) && <span className="warn small">{downloadNote(page)}</span>}
         {page.xlsx_changes && <span className="warn small">{exportChangeText(page.xlsx_changes)}</span>}
       </div>
       <div className="table-wrap tall dense">

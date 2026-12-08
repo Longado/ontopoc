@@ -71,6 +71,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/profile-links(/revoke)?', 'builder'),   # publish a confirmed profile to named people or extend a link (its publisher or an admin), revoke one: a person at the page (SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/documents(/[^/]+)?', 'viewer'),   # the documents a person may read: a viewer only confirmed ones not kept for builders (document_answers.may_read)
     ('POST', r'/api/workspace/documents/(upload|confirm|send-back|remove)', 'builder'),   # send back or remove one that turned out wrong (with a reason, logged)   # a document is put forward by one builder and confirmed by another (document_answers)
+    ('GET', r'/api/workspace/rule-items/vocabularies', 'builder'),   # the confirmed vocabulary types the rule drafter may use, the draft form's pick list (rule_drafter.vocabularies)
     ('GET', r'/api/workspace/rule-items(/[^/]+)?', 'viewer'),   # rule items a person may see: a viewer only confirmed ones citing a document they may read (rule_items.visible); each with its level (rule_levels)
     ('POST', r'/api/workspace/rule-items(/(confirm|choose))?', 'builder'),   # put forward by one builder, confirmed by another; choose: one of its written readings, in the picker's name (rule_items)
     ('POST', r'/api/workspace/rule-items/draft', 'builder'),   # the rule drafter: at most 3 model calls, the drafts put forward in the presser's name (rule_drafter; PERSON_ONLY_POSTS)

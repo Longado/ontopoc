@@ -13,8 +13,10 @@ The page walk drives a headless Chromium through scripts/first_hour_walk_browser
 PLAYWRIGHT_MODULE may point to an existing Playwright installation and BROWSER_EXECUTABLE to a Chromium; the page is landing-page/dist/client (npm run build).
 No window opens. When a control the walk looks for is not found, the walk says so (a walk gap, not a product wall) and does that step through the API.
 
-The path, in five phases: 1 the first admin and sign-in; 2 the requirements document and a CSV of terms; 3 terms and rules the product proposes, confirmed;
-4 one question, to the first cited answer; 5 drafted cases and their export (the plain CSV: no case template is on main yet)."""
+The path, in five phases: 1 the first admin and sign-in; 2 the requirements document and a CSV of terms; 3 terms and rules the product proposes, confirmed
+(the rule drafter's vocabulary picked from the list the product offers); 4 one question: asked right after the upload, again once the document is confirmed
+and before any object type (the first cited answer can come here), and again once the rules are confirmed; 5 drafted cases and their export (the plain CSV:
+no case template is on main yet), with whether the download says the cases are the model's (file name and X-OntoPoc-Drafted-By-Model)."""
 from __future__ import annotations
 
 import argparse
@@ -32,7 +34,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from http.client import HTTPException
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +59,7 @@ QUESTION = 'What does the vent do when rain_sensor changes from 0 to 1?'
 PHASES = {1: 'First admin and sign-in', 2: 'Upload a requirements document and a CSV', 3: 'Proposed terms and rules, confirmed',
           4: 'One question, to the first cited answer', 5: 'Drafted cases and their export'}
 SETUP_WORDS = re.compile(r'\byet\b|\bfirst\b|not set up|\bName the\b|\brun:|\binstall\b|\bThere is no dataset\b')   # a refusal that says what is missing
+DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # what a download of a drafted case set carries (workspace_datasets.download_headers)
 CASE_TEMPLATE = None   # codex/case-template has not merged into main: the export is the drafted set's plain CSV
 
 
@@ -118,7 +121,7 @@ def _source_files():
 
 def fragments(text: str) -> list[str]:
     """The literal pieces of a sentence the service or the page wrote, longest first: what a placeholder filled in (a quoted name, a number) is left out."""
-    pieces = [p.strip(' .:;,，。：；()（）') for p in _PLACEHOLDER.split(text)]
+    pieces = [p.strip(' .:;,，。：；()（）') for chunk in _PLACEHOLDER.split(text) for p in [chunk, *re.split(r'(?<=[.;。；])\s+', chunk)]]   # whole, and sentence by sentence
     return sorted({p for p in pieces if len(p) >= 10}, key=len, reverse=True)
 
 
@@ -198,7 +201,7 @@ class Api:
     """One person's requests, with the cookie the service sets. `walk` (when given) counts every call on the current step and records what was refused."""
 
     def __init__(self, base: str, walk: 'Walk | None' = None, lang: str = 'en'):
-        self.base, self.walk, self.lang, self.cookie = base, walk, lang, None
+        self.base, self.walk, self.lang, self.cookie, self.headers = base, walk, lang, None, {}
 
     def call(self, method: str, path: str, payload=None, raw=False, lang=None):
         head = {'Content-Type': 'application/json', 'Accept-Language': lang or self.lang}
@@ -214,6 +217,7 @@ class Api:
             status, data, headers = exc.code, exc.read(), exc.headers
         except (OSError, HTTPException) as exc:   # the service dropped the connection: no answer at all
             status, data, headers = 0, json.dumps({'error': None, 'dropped': type(exc).__name__}).encode(), {}
+        self.headers = headers
         cookie = headers.get('Set-Cookie')
         if cookie:
             self.cookie = cookie.split(';')[0]
@@ -304,6 +308,7 @@ class Walk:
         self.step: dict | None = None
         self.doc: dict | None = None
         self.answer: dict | None = None
+        self.answered_at: str | None = None   # the step that gave the first cited answer
         self.export: dict | None = None
         self.notes: list[str] = []
         self.quiet: list[dict] = []
@@ -468,6 +473,9 @@ class Walk:
             if not self.until(lambda: self.document()['state'] == 'confirmed'):
                 self.confirm_as_needed('/api/workspace/documents/confirm', lambda: {'id': self.doc['id'], 'version': self.document()['version']})
             self.doc = self.document()
+        with self.at(4, 'ask_before_types', 'Ask again once the document is confirmed, before any object type'):
+            self.ask()
+            self.step['result']['types'] = len(self.types())
         with self.at(3, 'propose_terms', 'Let the product propose object types (terms) from the CSV'):
             self.ui(('goto', {'path': '/?lang=en#/types'}), ('click', {'role': 'button', 'name': ui_text('types.list.suggest'), 'exact': True}),
                     ('check', {'role': 'checkbox', 'name': TERMS.rsplit('.', 1)[0], 'within': 'dialog'}),
@@ -481,9 +489,7 @@ class Walk:
                     ('idle', {}))
             if not self.until(lambda: self.type_state() == 'confirmed'):
                 self.confirm_as_needed('/api/workspace/types/confirm', lambda: self.type_confirmation())
-        with self.at(3, 'draft_rules_first', 'Draft rule items with AI, vocabulary left empty as the form allows'):
-            self.draft_rules(vocabulary='')
-        with self.at(3, 'draft_rules', f'Draft rule items with AI, naming the vocabulary type "{VOCABULARY}"'):
+        with self.at(3, 'draft_rules', f'Draft rule items with AI, picking the vocabulary type "{VOCABULARY}" from the list'):
             self.draft_rules(vocabulary=VOCABULARY)
         with self.at(3, 'confirm_rules', 'Confirm the drafted rule items'):
             waiting = lambda: [i for i in self.rule_items() if i['state'] != 'confirmed']
@@ -602,14 +608,19 @@ class Walk:
             got = self.me.post('/api/workspace/ask', {'question': QUESTION})[1]
         quotes = (got.get('documents') or {}).get('quotes') or []
         self.step['result'] = {'status': got.get('status'), 'quote': quotes[0]['quote'] if quotes else None, 'document': quotes[0]['document'] if quotes else None}
-        if got.get('status') == 'from_documents' and quotes:
-            self.answer = self.step['result']
+        if got.get('status') == 'from_documents' and quotes and self.answer is None:
+            self.answer, self.answered_at = self.step['result'], self.step['name']
 
     def answers(self) -> list:
         history = self.probe.get('/api/workspace/ask')[1].get('history') or []
         return sorted(history, key=lambda a: -int(a.get('id') or 0))
 
     def draft_rules(self, vocabulary: str):
+        """The form's vocabulary is a pick list of the confirmed vocabulary types (GET /api/workspace/rule-items/vocabularies): `vocabulary` is picked from
+        it. When the list does not offer it, that is a wall, and the name is typed instead (the form's last choice; the API's vocabulary field)."""
+        offered = [v['vocabulary'] for v in self.probe.get('/api/workspace/rule-items/vocabularies')[1].get('vocabularies', [])]
+        if vocabulary not in offered:
+            self.wall(f'The vocabulary type "{vocabulary}" is not offered in the list ({", ".join(offered) or "empty"})', setup=True, shown='screen')
         before = len(self.rule_items())
         drafted = lambda: len(self.rule_items()) > before
         page = f'/?lang=en#/documents/{quote(self.doc["id"], safe="")}'
@@ -617,34 +628,43 @@ class Walk:
         done = self.ui(('goto', {'path': page}), ('click', {'role': 'tab', 'name': ui_text('documents.tab.rules'), 'exact': True}))
         if done and not self.browser.do('count', label=ui_text('documents.draft.clauses'))['count']:
             done = self.ui(button)   # the form opens behind the same words as its own button
-        done = done and self.ui(('fill', {'label': ui_text('documents.draft.clauses'), 'value': CLAUSES}),
-                                ('fill', {'label': ui_text('documents.draft.vocabulary'), 'value': vocabulary}), button)
+        pick = [('select', {'label': ui_text('documents.draft.vocabulary'), 'exact': True, 'option': vocabulary})] if vocabulary in offered else [
+            ('select', {'label': ui_text('documents.draft.vocabulary'), 'exact': True, 'option': ui_text('documents.draft.vocabularyTyped')}),
+            ('fill', {'label': ui_text('documents.draft.vocabularyName'), 'value': vocabulary})]
+        done = done and self.ui(('fill', {'label': ui_text('documents.draft.clauses'), 'value': CLAUSES}), *pick, button)
         if done:
             self.until(lambda: drafted() or self.browser.do('count', css='form [role="alert"], form .error')['count'] > 0)
         else:
             payload = {'document': self.doc['id'], 'clauses': [c.strip() for c in CLAUSES.split(',')]}
             if vocabulary:
                 payload['vocabulary'] = vocabulary
+            self.me.get('/api/workspace/rule-items/vocabularies')   # what the form loads for its pick list
             self.me.post('/api/workspace/rule-items/draft', payload)
-        self.step['result'] = {'drafted': len(self.rule_items()) - before}
+        self.step['result'] = {'drafted': len(self.rule_items()) - before, 'offered': offered}
 
     def export_cases(self, dataset: str):
-        target = self.out / f'{dataset}.csv'
+        target, served = self.out / f'{dataset}.csv', None
         if self.ui(('goto', {'path': f'/?lang=en#/datasets/{quote(dataset, safe="")}/preview'})):
             try:
                 got = self.browser.do('download', role='link', name=ui_text('data.preview.download'), exact=True)
                 shutil.copyfile(got['file'], target)
+                served = got.get('name')
             except BrowserMiss as exc:
                 self.step['gaps'].append(str(exc))
         if not target.is_file():
             status, body = self.me.get(f'/api/workspace/datasets/{quote(dataset, safe="")}?format=csv', raw=True)
             if status == 200:
                 target.write_bytes(body)
+                served = unquote(self.me.headers.get('Content-Disposition', '').split("''", 1)[-1]) or None
+        self.probe.get(f'/api/workspace/datasets/{quote(dataset, safe="")}?format=csv', raw=True)   # the headers that go with the file: not counted
+        label = {'file_name': served, 'header': self.probe.headers.get(DRAFTED_HEADER)}
         self.notes.append(f'{ui_text("nav.cases")} has no export: the drafted cases are downloaded from Datasets, {dataset}, '
                           f'"{ui_text("data.preview.download")}" ({locate(ui_text("data.preview.download"))["where"]}).')
         if target.is_file():
             rows = target.read_text(encoding='utf-8-sig').strip().splitlines()
-            self.export = {'file': str(target), 'dataset': dataset, 'rows': len(rows) - 1, 'template': CASE_TEMPLATE}
+            self.export = {'file': str(target), 'dataset': dataset, 'rows': len(rows) - 1, 'template': CASE_TEMPLATE, 'labelled': label}
+            if not (label['header'] and 'AI-drafted' in (label['file_name'] or '')):   # the cases are the model's words: a download that does not say so is a finding
+                self.notes.append(f'The drafted cases\' download does not say they are the model\'s: file name {label["file_name"]!r}, {DRAFTED_HEADER} {label["header"]!r}.')
             self.step['result'] = dict(self.export)
 
     # the report
@@ -652,7 +672,7 @@ class Walk:
     def report(self) -> dict:
         walls = [w for s in self.steps for w in s['walls']]
         reached = {'first_cited_answer': self.answer is not None, 'export': self.export is not None}
-        upto = {'first_cited_answer': 'ask_again', 'export': 'export_cases'}
+        upto = {'first_cited_answer': self.answered_at or 'ask_again', 'export': 'export_cases'}
         totals = {}
         for goal, last in upto.items():
             n = next((s['n'] for s in self.steps if s['name'] == last), len(self.steps))
@@ -718,7 +738,9 @@ def markdown(r: dict) -> str:
     if r['answer']:
         lines.append(f'- First cited answer quotes {r["answer"]["document"]}: "{r["answer"]["quote"]}"')
     if r['export']:
-        lines.append(f'- Export: {r["export"]["rows"]} cases from dataset {r["export"]["dataset"]}, plain CSV (no case template on main).')
+        said = r['export'].get('labelled') or {}
+        lines.append(f'- Export: {r["export"]["rows"]} cases from dataset {r["export"]["dataset"]}, plain CSV (no case template on main), file name '
+                     f'{said.get("file_name")!r}, {DRAFTED_HEADER}: {said.get("header")!r}.')
     lines.append(f'- Model calls: {json.dumps(r["model_calls"])}')
     return '\n'.join(lines) + '\n'
 

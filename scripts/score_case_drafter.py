@@ -16,7 +16,7 @@ the same case check. They were written by a direct AI from the same inputs, so t
 The fixture is invented and small: a score here says how the drafter does on this one fixture, nothing about real documents.
 
 Real model (reads DEEPSEEK_API_KEY, or OPENROUTER_API_KEY for deepseek/deepseek-v4.1-flash through OpenRouter; --model or EIP_MODEL_NAME names another
-on the same endpoint; temperature 0; max_tokens by provider (case_drafter.OUTPUT_LIMITS: OpenRouter 16000, DeepSeek direct 8192); the thinking setting by
+on the same endpoint; temperature 0; max_tokens by provider (case_drafter.OUTPUT_LIMITS: OpenRouter 32000, DeepSeek direct 8192); the thinking setting by
 provider and model (model_gateway.reasoning_for: on OpenRouter effort low for deepseek/*, a 3000-token cap for others), or --reasoning off|low|cap:N):
 
     hk run "OpenRouter" -- sh -c 'PYTHONPATH=src .venv/bin/python scripts/score_case_drafter.py --out /tmp/case-drafter-score'
@@ -50,7 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'src') not in sys.path:
     sys.path.insert(0, str(ROOT / 'src'))
 
-from ontology_poc_generator import accounts, ontology_server  # noqa: E402
+from ontology_poc_generator import accounts, case_drafter, ontology_server  # noqa: E402
 from ontology_poc_generator.recognition import ModelCompletion  # noqa: E402
 from ontology_poc_generator.workspace_store import open_workspace  # noqa: E402
 
@@ -64,14 +64,20 @@ DRAFT_URL = '/api/workspace/case-sets/draft'
 
 
 class Recorded:
-    """A model whose replies were written beforehand: for each call, the cases listed in the file ({model, by_clause}) for the clauses it asks about, and a
-    coverage report that claims every asked clause covered."""
+    """A model whose replies were written beforehand: for each call, the cases listed in the file ({model, by_clause, interactions?}) for the clauses it asks
+    about, and a coverage report that claims every asked clause covered; the interaction call (case_drafter.INTERACTION_PROMPT) gets the file's
+    `interactions` (none when it has none). It is replayed at OpenRouter's limits (case_drafter.OUTPUT_LIMITS), the endpoint the recording stands for:
+    at the default 8192 tokens a call takes 3 clauses, and the 27 clauses would not fit the 2 clause calls."""
+    provider = 'openrouter'
 
     def __init__(self, path: Path):
         data = json.loads(Path(path).read_text(encoding='utf-8'))
-        self.model, self.by_clause = data['model'], data['by_clause']
+        self.model, self.by_clause, self.interactions = data['model'], data['by_clause'], data.get('interactions', [])
 
     def complete_json(self, *, system_prompt, user_prompt, **_):
+        if system_prompt == case_drafter.INTERACTION_PROMPT:
+            return ModelCompletion(provider='recorded', model=self.model, content=json.dumps({'cases': self.interactions, 'report': {
+                'contradictions': [], 'decisions': [], 'not_automatable': []}}))
         asked = [c['id'] for c in json.loads(user_prompt).get('clauses', [])]
         cases = [c for a in asked for c in self.by_clause.get(a, [])]
         report = {'covered': asked, 'uncovered': [], 'contradictions': [], 'decisions': [], 'not_automatable': []}
@@ -104,7 +110,7 @@ class Kept:
             clauses = [c.get('id') for c in json.loads(user_prompt).get('clauses', [])]
         except (ValueError, AttributeError):
             clauses = []
-        entry = {'call': len(self.replies) + 1, 'clauses': clauses}
+        entry = {'call': len(self.replies) + 1, 'pass': 'interactions' if system_prompt == case_drafter.INTERACTION_PROMPT else 'clauses', 'clauses': clauses}
         self.replies.append(entry)
         if self._reasoning is not None:
             limits = {**limits, 'reasoning': self._reasoning}

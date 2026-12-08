@@ -1,12 +1,13 @@
 import React, { useState } from "react";
-import { chooseReading, confirmRuleItem, draftRuleItems, getRuleItems, getTypes, proposeRuleItem } from "./api.js";
+import { chooseReading, confirmRuleItem, draftRuleItems, getRuleItems, getRuleVocabularies, getTypes, proposeRuleItem } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { useT } from "./i18n/index.js";
 import {
   CONDITION_FIELDS, CONDITION_FORMS, GROUP, LINK_KINDS, OPS, RESULT_FIELDS, RESULT_FORMS, TIME_UNITS, choosePayload, clauseSentences, confirmPayload, itemCard,
   draftSummary, newCondition, newForm, newGuard, newResult, noFormPayload, panelActions, parseClauses, parseStates, proposalPayload, quoteOf, refusalField,
-  ruleItemLine,
+  ruleItemLine, TYPED_VOCABULARY, vocabularyOptions,
 } from "./ruleItemModel.js";
+import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { StatusChip } from "./ui/StatusChip.jsx";
 
@@ -144,12 +145,16 @@ function Confirm({ item, card, onDone }) {
 
 // --- "Draft with AI" (rule_drafter.py) ---------------------------------------------------------------------------------------------------------------------
 
-/** The clause numbers, and the vocabulary and state map when the document's items do not name them yet. What is sent to the model is said before anything is
- * sent; the outcome is the service's own count, the model's words shown as the model's. */
+/** The clause numbers, and the vocabulary and state map when the document's items do not name them yet. The vocabulary is picked from the confirmed vocabulary
+ * types the service lists (or left to the service: the document's items' one, or the only one there is), or typed by name. What is sent to the model is said
+ * before anything is sent; the outcome is the service's own count, the model's words shown as the model's. */
 function DraftForm({ document, onDone, onClose }) {
   const t = useT();
   const [clauses, setClauses] = useState("");
-  const [vocabulary, setVocabulary] = useState("");
+  const [listed] = useLoad(getRuleVocabularies, []);
+  const [picked, setPicked] = useState("");   // "" leaves it to the service; TYPED_VOCABULARY: the name typed below
+  const [typed, setTyped] = useState("");
+  const vocabulary = picked === TYPED_VOCABULARY ? typed : picked;
   const [states, setStates] = useState("");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState({ error: "", result: null });
@@ -172,7 +177,12 @@ function DraftForm({ document, onDone, onClose }) {
       <p className="muted small">{t("documents.draft.sent")}</p>
       <label className="field"><span>{t("documents.draft.clauses")}</span>
         <input value={clauses} placeholder={t("documents.draft.clausesHint")} onChange={(e) => setClauses(e.target.value)} /></label>
-      <label className="field"><span>{t("documents.draft.vocabulary")}</span><input value={vocabulary} onChange={(e) => setVocabulary(e.target.value)} /></label>
+      <label className="field"><span>{t("documents.draft.vocabulary")}</span>
+        <Select label={t("documents.draft.vocabulary")} value={picked} onChange={setPicked}>
+          <option value="">{t("documents.draft.vocabularyAuto")}</option>
+          {vocabularyOptions(listed.data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </Select></label>
+      {picked === TYPED_VOCABULARY && <label className="field"><span>{t("documents.draft.vocabularyName")}</span><input value={typed} onChange={(e) => setTyped(e.target.value)} /></label>}
       <label className="field"><span>{t("documents.draft.states")}</span><input value={states} onChange={(e) => setStates(e.target.value)} /></label>
       <p className="muted small">{t("documents.draft.basisHint")}</p>
       <div className="ri-actions">
@@ -183,6 +193,7 @@ function DraftForm({ document, onDone, onClose }) {
       {said.result && (
         <>
           <p className="small">{said.result.head}</p>
+          {said.result.used && <p className="muted small">{said.result.used}</p>}
           <ul>{said.result.notes.map((n, i) => <li key={i} className="small">{n.text}{n.fromModel && <span className="muted"> ({t("documents.draft.fromModel")})</span>}</li>)}</ul>
         </>
       )}
