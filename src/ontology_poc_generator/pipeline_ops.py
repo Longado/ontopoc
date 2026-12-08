@@ -72,6 +72,13 @@ def _q(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
+def free_name(name: str, taken) -> str:
+    """`name`, or `name`_1, _2…, the first that no name in `taken` is, ignoring case as SQLite does: the name of a value a query adds beside a person's columns
+    (a row number, a marker) and reads back by name. An upload may call a column anything, so a fixed name could be one of theirs, and SQLite would read theirs."""
+    used = {str(t).lower() for t in taken}
+    return next(c for c in (name, *(f'{name}_{k}' for k in range(1, len(used) + 2))) if c.lower() not in used)
+
+
 def new_context(meanings: dict | None = None, codes=frozenset(), unsent=frozenset(), ai=frozenset(), fan=frozenset()) -> dict:
     """What the operators may ask the workspace: meanings {"dataset.column": {label: [codes]}} (confirmed ones only), codes {"dataset.column"} (columns that are
     code lists, confirmed or not), unsent {"dataset.column"} (columns whose values a builder keeps from the model, or that a pipeline wrote from such columns), ai
@@ -638,8 +645,9 @@ def _dedupe(op, src, columns, ctx, label):
     ref = _ref(order)
     direction = '' if keep == 'first' else ' DESC'
     blank = ' OR '.join(_blank(c['name']) for c in keys)
-    select = (f'SELECT {names} FROM (SELECT {names}, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY ({ref} IS NULL), {ref}{direction}, rowid{direction}) AS __rn, '
-              f'({blank}) AS __blank FROM {src}) WHERE __rn = 1 OR __blank')
+    rn, blanked = (free_name(n, [c['name'] for c in columns]) for n in ('__rn', '__blank'))   # never a column's own name: WHERE would read the column
+    select = (f'SELECT {names} FROM (SELECT {names}, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY ({ref} IS NULL), {ref}{direction}, rowid{direction}) AS {rn}, '
+              f'({blank}) AS {blanked} FROM {src}) WHERE {rn} = 1 OR {blanked}')
     filled = ' AND '.join(f'NOT {_blank(c["name"])}' for c in keys)
 
     def measure(conn, src, out):
@@ -830,14 +838,18 @@ def _latest(op, src, columns, ctx, label):
     names = ', '.join(_q(c['name']) for c in columns)
     part = ', '.join(_q(c['name']) for c in keys)
     ref = _ref(order)
-    select = (f'SELECT {names} FROM (SELECT {names}, rowid AS __latest_at, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {ref} DESC, rowid DESC) AS __latest_rn '
-              f'FROM {src}) WHERE __latest_rn = 1 ORDER BY __latest_at')
+    at, rn = (free_name(n, [c['name'] for c in columns]) for n in ('__latest_at', '__latest_rn'))   # never a column's own name: WHERE and ORDER BY would read the column
+    select = (f'SELECT {names} FROM (SELECT {names}, rowid AS {at}, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {ref} DESC, rowid DESC) AS {rn} '
+              f'FROM {src}) WHERE {rn} = 1 ORDER BY {at}')
     blank_key = ' OR '.join(_blank(c['name']) for c in keys)
+    aliased = ', '.join(f'{_q(c["name"])} AS g{i}' for i, c in enumerate(keys))
+    groups = ', '.join(f'g{i}' for i in range(len(keys)))
 
     def measure(conn, src, out):
         total, kept = _count(conn, src), _count(conn, out)
-        tied = conn.execute(f'SELECT {part}, COUNT(*) AS __n FROM (SELECT {part}, RANK() OVER (PARTITION BY {part} ORDER BY {ref} DESC) AS __r FROM {src}) '
-                            f'WHERE __r = 1 GROUP BY {part} HAVING __n > 1 ORDER BY __n DESC, {part}').fetchall()
+        # the keys as g0, g1… beside the rank r, nothing else: no column of the person's is in the outer query to be read in place of r, and the count is COUNT(*)
+        tied = conn.execute(f'SELECT {groups}, COUNT(*) FROM (SELECT {aliased}, RANK() OVER (PARTITION BY {part} ORDER BY {ref} DESC) AS r FROM {src}) '
+                            f'WHERE r = 1 GROUP BY {groups} HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC, {groups}').fetchall()
         empty_order = conn.execute(f'SELECT COUNT(*) FROM {src} WHERE {_blank(order["name"])}').fetchone()[0]
         blank_rows, blank_groups = conn.execute(f'SELECT COALESCE(SUM(n), 0), COUNT(*) FROM (SELECT COUNT(*) AS n FROM {src} WHERE {blank_key} GROUP BY {part})').fetchone()
         tie_groups, tied_rows = len(tied), sum(r[-1] - 1 for r in tied)

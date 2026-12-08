@@ -37,7 +37,7 @@ from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
 from ontology_poc_generator.pipeline_llm import check_llm_step, llm_sql
 from ontology_poc_generator import pipeline_python
 from ontology_poc_generator.pipeline_regex import PatternFailed, close_scope, open_scope
-from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, new_context, visible
+from ontology_poc_generator.pipeline_ops import MAX_OPERATORS, SPLIT_SIDE, OpError, UPSTREAM, _where, carry, compile_op, free_name, new_context, visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.pipeline_expr import WordMap
 
@@ -495,8 +495,7 @@ def compile_pipeline(spec: dict, datasets: dict, views: dict | None = None, ctx:
             case = ' '.join(f'WHEN ({b["cond"]}) THEN {i}' for i, b in enumerate(ruled))
             params = [p for b in ruled for p in b['params']]
             names = ', '.join(_q(c['name']) for c in columns)
-            taken = {c['name'] for c in columns}
-            marker = next(m for m in (BRANCH, *(f'{BRANCH}_{k}' for k in range(1, len(taken) + 2))) if m not in taken)   # never one of the source's own columns
+            marker = free_name(BRANCH, [c['name'] for c in columns])   # never one of the source's own columns, in any case
             sql = f'CREATE TEMP TABLE {table} AS SELECT {names}, CASE {case} ELSE -1 END AS {_q(marker)} FROM {src}'
             split = []
             for i, b in enumerate(made):

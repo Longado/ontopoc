@@ -59,7 +59,7 @@ from ontology_poc_generator.pipeline_expr import COLUMN_TYPE, FUNCTION_DOCS, MAX
 from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
 from ontology_poc_generator.pipeline_regex import pattern_scope
 from ontology_poc_generator.pipelines import PipelineRunError, deadline
-from ontology_poc_generator.pipeline_ops import AGGREGATIONS, NUMBER_TYPES, _aggregate_sql, _q, aggregation_options
+from ontology_poc_generator.pipeline_ops import AGGREGATIONS, NUMBER_TYPES, _aggregate_sql, _q, aggregation_options, free_name
 from ontology_poc_generator.row_rules import positions, restriction, types_on_dataset_of
 from ontology_poc_generator.type_access import reads_hidden
 from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, dataset_records, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
@@ -257,9 +257,9 @@ _KEY_TABLES = itertools.count()   # names of the temporary key tables: two _tabl
 @contextmanager
 def _tables(conn, chain: dict, user: dict | None):
     """{English name: (quoted table, the column that names a row)} for every type of the chain: the dataset's own table, or for a type a row rule limits this person on a
-    temporary copy of the rows they may read that keeps each row's number in the original table (_src); and ('hop', i): a temporary table of the i-th hop's far
-    end, (r: its row, k0..: the key_form of the near key that reaches it: its own key columns, or through a link table the link's near columns), that _joins goes
-    through. The copies are dropped when the block ends."""
+    temporary copy of the rows they may read that keeps each row's number in the original table (_src, or _src_1… when the table has a column of that name); and
+    ('hop', i): a temporary table of the i-th hop's far end, (r: its row, k0..: the key_form of the near key that reaches it: its own key columns, or through a link
+    table the link's near columns), that _joins goes through. The copies are dropped when the block ends."""
     made, tables = [], {}
     try:
         for english, t in chain['types'].items():
@@ -270,9 +270,11 @@ def _tables(conn, chain: dict, user: dict | None):
             name = f'dp_{len(made)}'
             keep = sorted(positions(dataset_records(conn, t['dataset']), limit))
             conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
-            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS _src, * FROM {_q(t["dataset"]["table_name"])} WHERE rowid IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY rowid')
+            source = _q(t['dataset']['table_name'])
+            row = free_name('_src', [r[1] for r in conn.execute(f'PRAGMA table_info({source})')])   # never a column of the table: that one would be read as the row
+            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS {row}, * FROM {source} WHERE rowid IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY rowid')
             made.append(name)
-            tables[english] = (name, '_src')
+            tables[english] = (name, row)
         form = key_form(conn)
         for i, h in enumerate(chain['hops'], 1):   # each hop's far end by its key as every workspace surface resolves it (7.0 is 7), indexed: rows times log rows
             name = f'dpk_{next(_KEY_TABLES)}'
