@@ -612,6 +612,47 @@ class ServiceTests(SigningTestCase):
             conn.close()
 
     @NEEDS_SANDBOX
+    def test_an_output_key_made_of_guest_values_is_refused_by_counts_not_values(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.switch(team['admin'])
+            ann = team['ann']
+            cases = {   # the values are made at run time: the saved code (logged) does not hold them
+                'repeats': (step(code='def process(rows):\n    return [{"shout": "GUEST" + "SAYS"} for r in rows]\n'), ['shout'], ('GUESTSAYS',)),
+                'made one': (step(code='def process(rows):\n    return [{"n": 7 + (i + 1) * 10 ** -12} for i, r in enumerate(rows)]\n', columns=(('n', 'decimal'),)), ['n'],
+                             ('7.000000000001', '7.000000000002', '7.000000000003', '7.0000000000')),
+            }
+            for name, (python, key, guest) in cases.items():
+                with self.subTest(name):
+                    body = spec(python)
+                    body['steps'][-1] = {'id': 'out', 'type': 'output', 'from': 'py', 'name': f'out_{name.replace(" ", "_")}', 'key': {'columns': key}}
+                    pipeline = name.replace(' ', '_')
+                    self.assertEqual(ann.post(PIPELINES, {'name': pipeline, 'spec': body})[0], 200)
+                    run = ann.post(f'{PIPELINES}/run', {'id': pipeline})[1]
+                    self.assertEqual(run['status'], 'failed', run)
+                    self.assertRegex(run['error'], r'\d+ (个重复|repeat)|\d+ (个主键|keys would)')   # what is wrong is said, by count
+                    conn = self.db(out)
+                    logged = ' '.join(str(r) for r in conn.execute('SELECT * FROM log').fetchall())
+                    errors = ' '.join(str(r) for r in conn.execute('SELECT error FROM pipeline_run').fetchall())
+                    conn.close()
+                    for value in guest:
+                        self.assertNotIn(value, run['error'])
+                        self.assertNotIn(value, logged)
+                        self.assertNotIn(value, errors)
+
+    def test_a_pipeline_without_a_python_step_still_names_its_repeated_keys(self):
+        with self.service() as (base, out):
+            ann = self.team(base)['ann']
+            body = {'steps': [{'id': 'i', 'type': 'input', 'dataset': 'orders'},
+                              {'id': 't', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'calc', 'name': 'k', 'expression': "'SAME'"}]},
+                              {'id': 'out', 'type': 'output', 'from': 't', 'name': 'orders_k', 'key': {'columns': ['k']}}]}
+            status, said = ann.post(PIPELINES, {'name': 'plain', 'spec': body})
+            self.assertEqual(status, 200, said)
+            run = ann.post(f'{PIPELINES}/run', {'id': 'plain'})[1]
+            self.assertEqual(run['status'], 'failed', run)
+            self.assertIn('SAME', run['error'])   # unchanged for every other step
+
+    @NEEDS_SANDBOX
     def test_a_changed_runtime_sends_a_confirmed_pipeline_back_for_another_look(self):
         with self.service() as (base, out):
             team = self.team(base)
