@@ -323,7 +323,8 @@ POST_CLASSES = {
     '/api/workspace/questions-queue/rule': WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
-    '/api/workspace/datasets/own': WRITES + ' (the uploader of a version says its model-written words are their own: the mark comes off and the log keeps it, D-1)',
+    '/api/workspace/datasets/own': WRITES + ' (the uploader of a version asks to own the model-written words of columns they changed: a request, logged, D-1)',
+    '/api/workspace/datasets/own/confirm': WRITES + ' (another person confirms that request: the mark comes off those columns and the log keeps who asked and who confirmed, D-1)',
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
         WRITES + '; key-check, suggest, meanings-draft, derived/trial, shape and expression ' + DRAFT,
     '/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?': WRITES + '; review and recompute ask the model, started by a person at the page; draw ' + DRAFT,

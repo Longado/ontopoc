@@ -36,7 +36,7 @@ from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
 from ontology_poc_generator.row_rules import describe as describe_limit, keeps, limit_as_list, positions as row_positions, restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, hidden_values, reads_hidden, visible_type_ids
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, key_form, not_measured, shown_pipeline
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, key_form, model_written_columns, not_measured, shown_pipeline
 from ontology_poc_generator.lang import english, tr
 
 MAX_QUESTION = 300
@@ -95,7 +95,8 @@ def scope(conn, user: dict | None) -> dict:
             continue
         hidden = hidden_columns(conn, row['element_id'], user)   # a column kept from this person: for them the type has no such property
         content = {**content, 'properties': [p for p in content['properties'] if p['column'] not in hidden]}
-        types[name] = {'row': row, 'content': content, 'dataset': dataset, 'limit': restriction(conn, row['element_id'], user), 'hidden': hidden}   # the rows a row rule lets this person read, or None
+        types[name] = {'row': row, 'content': content, 'dataset': dataset, 'limit': restriction(conn, row['element_id'], user), 'hidden': hidden,
+                       'model_written': model_written_columns(conn, dataset['id'])}   # the columns of its dataset that hold what a model wrote (check D-1)   # the rows a row rule lets this person read, or None
         for p in content['properties']:
             held = element_row(conn, enum_id(name, p['column'])) if p['enum'] else None
             if held and held['state'] == 'confirmed':
@@ -498,8 +499,11 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
                    for c, m in sc['meanings'].get(k, {}).items()} for k, t in sc['types'].items()}
     meanings = {field: m for cols in by_type.values() for field, m in cols.items()}
     fan, unmeasured = _fanned(conn, sc, alias), _unmeasured(conn, sc, alias)
+    model = sorted({f'{alias[t["dataset"]["name"]]}.{c}' for t in sc['types'].values() for c in t['model_written']}
+                   | {field for field, d in derived_attrs.items() if sc['derived'][d['element']]['content'].get('kind') == 'ai'})   # fields whose values a model wrote: a group by one says so
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {})},
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
+                       **({'model_written': model} if model else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}
 
@@ -1017,9 +1021,11 @@ def _column(sc: dict, parts: dict | None, start: str, column: str) -> dict:
     p = next((p for p in t['content']['properties'] if p['column'] == column), None)
     if p is not None:
         labels = (sc['meanings'].get(start, {}).get(column) or {}).get('labels')
-        return {'column': column, 'name': p['name'], 'type': p['type'], 'key': column in t['content']['key'], **({'meanings': labels} if labels else {})}
+        return {'column': column, 'name': p['name'], 'type': p['type'], 'key': column in t['content']['key'], **({'meanings': labels} if labels else {}),
+                **({'model_written': True} if column in t.get('model_written', ()) else {})}   # a column the model wrote: its cells are labelled (check D-1)
     d = next(d for d in sc['derived'].values() if d['content']['type'] == start and d['content']['name'] == column)
-    return {'column': column, 'name': column, 'type': d['content'].get('output_type'), 'key': False, 'derived': True, **({'ai_generated': True} if d['content'].get('kind') == 'ai' else {})}
+    return {'column': column, 'name': column, 'type': d['content'].get('output_type'), 'key': False, 'derived': True,
+            **({'ai_generated': True, 'model_written': True} if d['content'].get('kind') == 'ai' else {})}
 
 
 def _columns_of(sc: dict, start: str, named: list[str]) -> list[str]:
@@ -1151,6 +1157,8 @@ def _finish(conn, user: dict | None, sc: dict, parts: dict, item: dict, applied:
         result['refusal'] = {'kind': 'not_in_scope', 'in_scope': [t['content']['name'] for t in sc['types'].values()], 'left_out': [*_unsettled(conn, user), *_unwalkable(sc)]}
     elif item['status'] == 'definition_unmet':
         result['refusal'] = {'kind': 'definition_unmet', 'definitions': item.get('unmet') or []}
+    if isinstance(item.get('answer'), dict) and item['answer'].get('groups_model_written'):
+        result['groups_model_written'] = True   # its groups are values a model wrote: the evidence that names a group too (model_text.LABELS)
     ai = [sc['derived'][d['id']]['content']['name'] for d in lines if d.get('ai_generated') and d['id'] in sc['derived']]
     if ai and item['status'] in ('answered', 'no_data'):   # a category or a number the model gave each row is in the answer: it says so
         result['ai_generated'] = ai

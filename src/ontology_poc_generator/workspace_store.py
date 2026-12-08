@@ -883,7 +883,9 @@ def drafted_by_model(origin) -> bool:
 
 
 MODEL_TEXT_KEPT = 'model_text_kept'     # the log line of a person's upload over model-written columns: the mark stays, with who edited it
-MODEL_TEXT_OWNED = 'model_text_owned'   # the log line of the named action that takes the mark off: the uploader says the words are their own (own_words)
+MODEL_TEXT_OWN_ASKED = 'model_text_own_requested'   # the uploader asks to own the words of named columns (own_words)
+MODEL_TEXT_OWNED = 'model_text_owned'   # another person confirmed it: the mark comes off those columns (confirm_own)
+MATCH_SHARE = 0.5   # a column of a new upload keeps the mark when at least this share of its filled cells, spaces trimmed, are cells of a marked column it was uploaded over
 
 
 def model_written_columns(conn, dataset_id: int) -> list[str]:
@@ -898,31 +900,74 @@ def model_written_columns(conn, dataset_id: int) -> list[str]:
                                        "AND m.column_name = c.name AND m.mark = 'ai')) ORDER BY c.position", (dataset_id, every))]
 
 
+def _carried(conn, dataset_id: int) -> dict:
+    found = conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    return (json.loads(found[0]) if found and found[0] else {}).get('model_written') or {}
+
+
 def model_edited_by(conn, dataset_id: int) -> list[str]:
     """Who edited model-written columns into this version and the ones it was uploaded over, first to last (carry_model_marks); empty when nobody did."""
-    found = conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
-    return list(((json.loads(found[0]) if found and found[0] else {}).get('model_written') or {}).get('edited_by') or [])
+    return list(_carried(conn, dataset_id).get('edited_by') or [])
+
+
+def model_changed(conn, dataset_id: int) -> dict[str, int]:
+    """{column: cells the uploader changed} for each column of this version that still carries the mark it kept from the version it was uploaded over: its filled
+    cells that are not a cell of that column (carry_model_marks). Only such a column, with at least one changed cell, may be owned (own_words)."""
+    marked = set(model_written_columns(conn, dataset_id))
+    return {c: v['changed'] for c, v in (_carried(conn, dataset_id).get('columns') or {}).items() if c in marked}
+
+
+def _cells(conn, dataset: dict, column: str) -> list[str]:
+    """The filled cells of a column, spaces trimmed and runs of spaces read as one: what a content match compares."""
+    table = conn.execute('SELECT table_name FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0]
+    return [t for (v,) in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)}') if (t := ' '.join(str(v).split()) if v is not None else '')]
 
 
 def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list[str]:
-    """A person's upload over a version with model-written columns (the current one, or the older one whose content it repeats): every column the new version still
-    has keeps the mark, however much was edited, because code cannot tell how much of an edited cell is still the model's. The version says who edited it
-    (changes.model_written) and the log keeps a line. Only a person who says the words are their own takes the mark off (own_words). Run inside the upload's
-    transaction. Returns the columns marked."""
-    marked = dict.fromkeys(c for b in before if b for c in model_written_columns(conn, b['id']))
-    if not marked:
+    """A person's upload over a version with model-written columns (the current one, or the older one whose content it repeats): the mark goes by content, not by
+    header. A column of the new version keeps it when at least MATCH_SHARE of its filled cells (spaces trimmed) are cells of one marked column of that version,
+    whatever its name or place now; a renamed, moved or partly edited column stays marked, a column the person wrote anew does not, and a column left out goes.
+    The version says who edited it and, for each column, which column it came from and how many of its cells are not that column's (changes.model_written); the
+    log keeps a line. Only a person who asks, and another who confirms, take the mark off (own_words). Run inside the upload's transaction. Returns the columns
+    marked."""
+    sources = {(b['version'], c): set(_cells(conn, b, c)) for b in before if b for c in model_written_columns(conn, b['id'])}
+    if not sources:
         return []
-    kept = [n for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)) if n in marked]
+    kept = {}
+    for (name,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)).fetchall():
+        cells = _cells(conn, dataset, name)
+        if not cells:
+            continue
+        (version, column), seen = max(((key, sum(c in values for c in cells)) for key, values in sources.items()), key=lambda kv: kv[1])
+        if seen >= MATCH_SHARE * len(cells):
+            kept[name] = {'version': version, 'column': column, 'changed': len(cells) - seen}
     if not kept:
         return []
     conn.executemany("INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, 'ai')", [(dataset['id'], c) for c in kept])
     edited = [*dict.fromkeys(n for b in before if b for n in model_edited_by(conn, b['id']))]
     edited = [*[n for n in edited if n != who], who]
-    from_version = next(b['version'] for b in before if b and model_written_columns(conn, b['id']))
+    from_version = next(iter(kept.values()))['version']
     changes = json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0] or '{}')
-    conn.execute('UPDATE dataset SET changes_json = ? WHERE id = ?', (json.dumps({**changes, 'model_written': {'from_version': from_version, 'edited_by': edited}}, ensure_ascii=False), dataset['id']))
-    _log(conn, who, f'dataset:{dataset["name"]}', MODEL_TEXT_KEPT, after={'version': dataset['version'], 'from_version': from_version, 'columns': kept})
-    return kept
+    conn.execute('UPDATE dataset SET changes_json = ? WHERE id = ?',
+                 (json.dumps({**changes, 'model_written': {'from_version': from_version, 'edited_by': edited, 'columns': kept}}, ensure_ascii=False), dataset['id']))
+    _log(conn, who, f'dataset:{dataset["name"]}', MODEL_TEXT_KEPT, after={'version': dataset['version'], 'from_version': from_version, 'columns': list(kept),
+                                                                          'came_from': {c: v['column'] for c, v in kept.items() if v['column'] != c}})
+    return list(kept)
+
+
+def own_request(conn, dataset_id: int) -> dict | None:
+    """The request to own named columns of this version that waits for a second person: {columns, changed, who, who_user_id, at}; None when there is none.
+    It is kept on the version (changes.model_written.own_request) and each step in the log, so the file has no table of its own for it."""
+    asked = _carried(conn, dataset_id).get('own_request')
+    return dict(asked) if asked else None
+
+
+def set_own_request(conn, dataset_id: int, asked: dict | None) -> None:
+    """Keep (or, with None, close) the waiting request on the version. Run inside the caller's transaction."""
+    changes = json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset_id,)).fetchone()[0] or '{}')
+    model = {k: v for k, v in (changes.get('model_written') or {}).items() if k != 'own_request'}
+    conn.execute('UPDATE dataset SET changes_json = ? WHERE id = ?',
+                 (json.dumps({**changes, 'model_written': {**model, **({'own_request': asked} if asked else {})}}, ensure_ascii=False), dataset_id))
 
 
 def version_model_written(conn, name: str, version) -> bool:

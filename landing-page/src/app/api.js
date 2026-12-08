@@ -80,9 +80,11 @@ export const xlsxHref = (name, version = null) => datasetPath(name, version, "fo
 export const deleteDataset = (name, who) =>
   request("/api/workspace/datasets/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, who: who.trim() }) });
 
-/** The uploader of a version says its AI-written words are their own: the mark comes off that version, in their name, and the log keeps it (403 for anyone else). */
-export const ownDatasetWords = (name, version) =>
-  request("/api/workspace/datasets/own", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, version }) });
+/** The uploader of a version asks to own the AI-written words of columns they changed; another builder or an admin confirms (403 for the wrong person). Both logged. */
+export const ownDatasetWords = (name, version, columns) =>
+  request("/api/workspace/datasets/own", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, version, columns }) });
+export const confirmOwnWords = (name, version) =>
+  request("/api/workspace/datasets/own/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, version }) });
 
 /** What an upload would send back to "needs another look", worked out on a copy: {moved: [{element, kind, title, reason}], datasets, boards (the board cards it moves, as previewImpact)}. Nothing is written. */
 export const previewUpload = (payload) =>

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { csvHref, getDataset, getTypes, ownDatasetWords, xlsxHref } from "./api.js";
+import { confirmOwnWords, csvHref, getDataset, getTypes, ownDatasetWords, xlsxHref } from "./api.js";
 import { DeleteDialog } from "./DeleteDialog.jsx";
-import { downloadNote, mayOwnWords, modelWrittenBadge, originLink, readerLinks } from "./datasetModel.js";
+import { downloadNote, mayConfirmOwn, modelWrittenBadge, originLink, ownPendingText, ownableColumns, readerLinks } from "./datasetModel.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import { isNumeric, keyText, multiCheckText, percentText, timeText, typeLabel } from "./format.js";
 import { t, useT } from "./i18n/index.js";
@@ -52,21 +52,35 @@ function Fields({ page }) {
   );
 }
 
+/** Owning AI-written words takes two people: the uploader asks for the columns they changed, another builder or an admin confirms. */
 function OwnWords({ page, name, onChanged }) {
   const [error, setError] = useState("");
-  const own = async () => {
+  const [picked, setPicked] = useState([]);
+  const ownable = ownableColumns(page);
+  const pending = ownPendingText(page);
+  const run = async (call) => {
     try {
-      await ownDatasetWords(name, page.version);
+      await call();
+      setPicked([]);
       onChanged();
     } catch (e) {
       setError(e.message);
     }
   };
+  if (!pending && !ownable.length) return null;
   return (
-    <>
-      <button className="secondary small" title={t("data.preview.ownWordsHint")} onClick={own}>{t("data.preview.ownWords")}</button>
+    <span className="own-words">
+      {pending && <span className="warn small">{pending}</span>}
+      {pending && mayConfirmOwn(page) && <button className="secondary small" onClick={() => run(() => confirmOwnWords(name, page.version))}>{t("data.preview.ownConfirm")}</button>}
+      {!pending && ownable.map(({ column, changed }) => (
+        <label key={column} className="small">
+          <input type="checkbox" checked={picked.includes(column)} onChange={(e) => setPicked(e.target.checked ? [...picked, column] : picked.filter((c) => c !== column))} />
+          {t("data.preview.ownColumn", { column, n: changed })}
+        </label>
+      ))}
+      {!pending && <button className="secondary small" disabled={!picked.length} onClick={() => run(() => ownDatasetWords(name, page.version, picked))}>{t("data.preview.ownAsk")}</button>}
       {error && <span className="error small">{error}</span>}
-    </>
+    </span>
   );
 }
 
@@ -90,7 +104,7 @@ function Preview({ page, name, mayBuild, onChanged }) {
         <a className="download" href={csvHref(name, page.version === page.current_version ? null : page.version)} download>{t("data.preview.download")}</a>
         <span className="muted small">{t("data.preview.csvNote")}</span>
         {downloadNote(page) && <span className="warn small">{downloadNote(page)}</span>}
-        {mayBuild && mayOwnWords(page) && <OwnWords page={page} name={name} onChanged={onChanged} />}
+        {mayBuild && <OwnWords page={page} name={name} onChanged={onChanged} />}
         {page.xlsx_changes && <span className="warn small">{exportChangeText(page.xlsx_changes)}</span>}
       </div>
       <div className="table-wrap tall dense">

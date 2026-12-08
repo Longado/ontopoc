@@ -667,7 +667,8 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     doubled = doubled_over(measure['doubled_rows'], [r['pos'] for r in rows]) if adds and group is None else None   # one value over the rows charted
     out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': None, 'group': group and group['name'], 'measure': measure and measure['name'],   # the standing: once the flag is counted (_flagged)
            'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': got['pivot']} if 'pivot' in got else {}),
-           **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {})}   # a category or number the model gave each row
+           **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {}),   # a category or number the model gave each row
+           **({'groups_model_written': True} if group is not None and (group.get('model_written') or group.get('ai_generated')) else {})}   # each group's key is a value the model wrote (model_text.LABELS); what code counts over them is not
     if kind == 'histogram':
         return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), **_histogram(rows, measure, chart['bins'])}
     finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn)

@@ -570,11 +570,14 @@ def _aggregate(op, src, columns, ctx, label):
 
 
 def _fanned(agg: dict) -> dict:
-    """The marks an aggregated column starts with: those of the column it reads, and its own name in `fan_agg` when it adds, averages or counts a column a join repeated."""
+    """The marks an aggregated column starts with: those of the column it reads (but `ai` only for a min or a max, which is one of the values it reads), and its own
+    name in `fan_agg` when it adds, averages or counts a column a join repeated."""
     col = agg['col']
     if col is None:
         return {}
     marks = carry(col)
+    if agg['fn'] not in ('min', 'max'):   # a count, a sum, an average, a percentile is code's figure over the model's values, not the model's words (D-1): only min and max pick one of them
+        marks.pop('ai', None)
     if agg['fn'] in ('sum', 'avg', 'count') and col.get('fan'):
         marks = {**marks, 'fan_agg': sorted({*marks.get('fan_agg', []), agg['name']})}
     return marks

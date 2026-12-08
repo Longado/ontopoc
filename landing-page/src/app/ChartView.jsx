@@ -1,5 +1,6 @@
 import React from "react";
 import { SourceValue } from "./SourceValue.jsx";
+import { groupsNote } from "./datasetModel.js";
 import { AiBadge, ModelWrittenBadge } from "./TypeAiProperty.jsx";
 import { GROUP_ORDERS, GROUP_TOPS, barRows, formatNumber, greyText, histogramBars, leftOutLines, notOfficial, pieSlices, queryToParam, sliceColor } from "./explorerModel.js";
 import { useT } from "./i18n/index.js";
@@ -203,6 +204,7 @@ export function ChartResult({ result, withStanding = true, bare = false }) {
       {kind === "histogram" && (result.bins.length ? <Histogram result={result} grey={grey} /> : <p className="muted">{t("boards.chart.noNumbers")}</p>)}
       {kind === "table" && <StatTable result={result} />}
       {kind === "rows" && <Rows result={result} />}
+      {groupsNote(result) && <p className="warn small">{groupsNote(result)}</p>}
       {(kind === "bar" || kind === "pie" || kind === "table") && leftOutLines(result).map((line) => <p key={line} className="muted small">{line}</p>)}
       {kind !== "rows" && !bare && <p className="muted small">{t("boards.chart.computed", { count: result.rows })}</p>}
       {withStanding && <Standing standing={result.standing} />}

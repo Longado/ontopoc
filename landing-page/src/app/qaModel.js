@@ -22,6 +22,7 @@ export function answerView(record) {
     const m = a.measure;   // a total per group: [group, the total, how many were added up]
     const head = m ? [t("ask.head.group"), t("ask.head.measure", { field: m.field, op: t(m.op === "sum" ? "ask.op.sum" : "ask.op.avg") }), t("ask.head.count", { unit })]
       : shape === "share" ? [t("ask.head.group"), `${a.share.field} = ${a.share.equals}`, t("ask.head.total")] : shape === "measure" ? [t("ask.head.group"), t("ask.head.sumOrAvg"), t("ask.head.withValue")] : [t("ask.head.group"), t("ask.head.count", { unit })];
+    if (a.groups_model_written) head[0] = `${head[0]} (${t("data.modelWritten.badge")})`;   // the group keys are values a model wrote; the numbers are code's
     const rows = a.groups.slice(0, SHOWN_GROUPS).map((g) => g.map((v, i) => (i && typeof v === "number" ? count(v) : String(v))));
     return { big: t("ask.groups", { count: a.total_groups, n: count(a.total_groups) }), note: a.without_value ? t("ask.withoutValue", { count: a.without_value, n: countText(a.without_value, unit) }) : "", table: { head, rows, total: a.total_groups } };
   }
@@ -48,7 +49,7 @@ export function objectsView(answer) {
   if (!o) return null;
   const columns = o.columns ?? [];
   return {
-    head: columns.map((c) => c.name ?? c.column), keys: columns.map((c) => Boolean(c.key)),
+    head: columns.map((c) => (c.model_written ? `${c.name ?? c.column} (${t("data.modelWritten.badge")})` : c.name ?? c.column)), keys: columns.map((c) => Boolean(c.key)),
     rows: (o.rows ?? []).map((r) => r.map((v, i) => cellText(columns[i], v))),
     page: o.page, pages: o.pages, hasPrev: o.page > 1, hasNext: o.page < o.pages,
     pageText: o.pages > 1 ? t("ask.objects.page", { page: o.page, pages: o.pages, size: o.page_size, total: count(answer.total) }) : "",

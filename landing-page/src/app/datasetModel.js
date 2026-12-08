@@ -41,9 +41,25 @@ export function downloadNote(page) {
  * AI-generated property, whose own badge says so already. */
 export const modelWrittenBadge = (column) => (column?.model_written === true && !column.ai_generated ? t("data.modelWritten.badge") : null);
 
-/** Whether this version's model-written mark can be taken off by its uploader saying the words are their own: a person's upload only (the drafter's and a pipeline's
- * versions stay the model's). The service decides who may; this only offers the button. */
-export const mayOwnWords = (page) => page?.model_written === true && page.drafted_by_model !== true && page.origin === "upload";
+/** The columns whose model-written words the uploader may ask to own: on a person's upload (never the drafter's or a pipeline's own version), the marked columns
+ * with at least one cell they changed (model_changed), with the count. Empty while a request waits. The service decides who may; this only offers the choice. */
+export function ownableColumns(page) {
+  if (page?.model_written !== true || page.drafted_by_model === true || page.origin !== "upload" || page.own_request) return [];
+  return Object.entries(page.model_changed ?? {}).filter(([, n]) => n > 0).map(([column, changed]) => ({ column, changed }));
+}
+
+/** A request to own named columns, waiting for a second person: the line the page shows; null when none waits. */
+export function ownPendingText(page) {
+  const asked = page?.own_request;
+  if (!asked) return null;
+  return t("data.preview.ownPending", { who: asked.who, columns: asked.columns.join(t("data.listSep")) });
+}
+
+/** Whether to offer Confirm on a waiting request: to anyone but the person who asked (the service refuses them, and a token, all the same). */
+export const mayConfirmOwn = (page) => Boolean(page?.own_request) && page.own_request.mine !== true;
+
+/** The line under a chart, a board card or an answer whose groups are values a model wrote (groups_model_written); null otherwise. What code counted is not. */
+export const groupsNote = (result) => (result?.groups_model_written === true ? t("data.modelWritten.groups") : null);
 
 /** Where a dataset came from: {kind: upload | source | pipeline | other, label, href}. href is null where there is no page to go to (an upload; a pipeline the person may not see). */
 export function originLink(origin) {

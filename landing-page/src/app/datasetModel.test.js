@@ -64,10 +64,10 @@ test("the download links of a set the model drafted say the file is the model's 
 });
 
 // D-1, the mark travels with the data: a pipeline's AI step, or a person's edited re-upload of a drafted set, still holds the model's words.
-test("a version with model-written columns says which, and who edited them; a column says AI-written; only a person's upload offers to own the words", async () => {
+test("a version with model-written columns says which, and who edited them; a column says AI-written; owning words takes a request and a second person", async () => {
   const { readFileSync } = await import("node:fs");
   const { getLocale } = await import("./i18n/index.js");
-  const { downloadNote, mayOwnWords, modelWrittenBadge } = await import("./datasetModel.js");
+  const { downloadNote, groupsNote, mayConfirmOwn, modelWrittenBadge, ownPendingText, ownableColumns } = await import("./datasetModel.js");
   const before = getLocale();
   for (const [language, word, edited] of [["zh", "AI 写的", "Ann 改过"], ["en", "AI-written", "edited by Ann"]]) {
     setLocale(language);
@@ -75,20 +75,29 @@ test("a version with model-written columns says which, and who edited them; a co
     assert.ok(downloadNote({ model_written: true, model_edited_by: ["Ann"] }).includes(edited), language);
     assert.ok(!downloadNote({ model_written: true }).includes(edited), language);
     assert.equal(modelWrittenBadge({ name: "purpose", model_written: true }), word);
+    const pending = ownPendingText({ own_request: { who: "Ann", columns: ["purpose", "steps"] } });
+    assert.ok(pending.includes("Ann") && pending.includes("purpose"), language);
+    assert.ok(groupsNote({ groups_model_written: true }).includes(language === "zh" ? "模型写的" : "a model wrote"), language);
   }
   setLocale(before);
   assert.ok(downloadNote({ drafted_by_model: true, model_written: true }).includes("AI 起草"));   // the drafter's own version says it was drafted
   assert.equal(downloadNote({ model_written: false }), null);
   assert.equal(modelWrittenBadge({ name: "purpose" }), null);
   assert.equal(modelWrittenBadge({ name: "label", model_written: true, ai_generated: true }), null);   // an AI-generated property has its own badge
-  assert.equal(mayOwnWords({ model_written: true, origin: "upload" }), true);
-  assert.equal(mayOwnWords({ model_written: true, drafted_by_model: true, origin: "case_drafter:v1:m" }), false);
-  assert.equal(mayOwnWords({ model_written: true, origin: "pipeline:p@run3" }), false);
-  assert.equal(mayOwnWords({ origin: "upload" }), false);
+  const changed = { purpose: 1, steps: 0 };
+  assert.deepEqual(ownableColumns({ model_written: true, origin: "upload", model_changed: changed }), [{ column: "purpose", changed: 1 }]);   // an untouched column cannot be owned
+  assert.deepEqual(ownableColumns({ model_written: true, drafted_by_model: true, origin: "case_drafter:v1:m", model_changed: changed }), []);
+  assert.deepEqual(ownableColumns({ model_written: true, origin: "pipeline:p@run3", model_changed: changed }), []);
+  assert.deepEqual(ownableColumns({ model_written: true, origin: "upload", model_changed: changed, own_request: { who: "Ann", columns: ["purpose"] } }), []);   // one waits
+  assert.equal(ownPendingText({}), null);
+  assert.equal(mayConfirmOwn({ own_request: { who: "Ann", columns: ["purpose"], mine: true } }), false);   // the person who asked cannot confirm
+  assert.equal(mayConfirmOwn({ own_request: { who: "Ann", columns: ["purpose"], mine: false } }), true);
+  assert.equal(groupsNote({}), null);
   const page = readFileSync(new URL("./DatasetPage.jsx", import.meta.url), "utf8");
   const preview = page.slice(page.indexOf("function Preview("), page.indexOf("function", page.indexOf("function Preview(") + 10));
   assert.match(preview, /modelWrittenBadge\(c\)/);
-  assert.match(preview, /mayOwnWords\(page\)/);
+  assert.match(preview, /<OwnWords page=\{page\}/);
+  assert.match(readFileSync(new URL("./ChartView.jsx", import.meta.url), "utf8"), /groupsNote\(result\)/);
   for (const name of ["Explorer.jsx", "ChartView.jsx", "ObjectPage.jsx"]) {
     assert.match(readFileSync(new URL(`./${name}`, import.meta.url), "utf8"), /<ModelWrittenBadge item=\{c\} \/>/, name);
   }
