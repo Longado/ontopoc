@@ -1,11 +1,14 @@
 """Check D-1, model provenance travels with the data: a dataset version, or a column of one, that holds what a model wrote carries a mark its producer set
 (the case drafter: the version's origin; an LLM step of a pipeline: column_mark 'ai'), and what is made from it inherits the mark by column: a pipeline's
-preview and output, an object type's objects, a person's edited re-upload. Every route and download that serves those cells says so: the column carries
-model_written in the JSON, a download carries X-OntoPoc-Drafted-By-Model and AI-drafted in its file name, and the page shows a note.
+preview and output, an object type's objects, the explorer's object, a list a query found, the groups of a chart, a board card or an answer, a person's edited
+re-upload. Every route and download that serves those cells says so: the column carries model_written in the JSON, groups carry groups_model_written, a
+download carries X-OntoPoc-Drafted-By-Model and AI-drafted in its file name, and the page shows a note. A count, a sum or an average code worked out over
+the model's values is not the model's words.
 
-The re-upload rule: a new version a person uploads over a version with model-written columns keeps the mark on every column it still has, whatever was edited,
-with "edited by <person>" beside it: code cannot tell how much of an edited cell is still the model's. The mark comes off only when the person who uploaded the
-version says the words are their own (POST /api/workspace/datasets/own), which the log keeps.
+The re-upload rule goes by content, not by header: a column of a version a person uploads over a version with model-written columns keeps the mark when at
+least half of its filled cells (spaces trimmed) are cells of one marked column, whatever its name or place, with "edited by <person>" beside it. The mark comes
+off only by two people: the uploader asks to own named columns whose cells they changed (POST /api/workspace/datasets/own), another builder or an admin
+confirms (POST /api/workspace/datasets/own/confirm). The log keeps both.
 
 The fake models here are invented: they prove the mechanics only."""
 import csv
@@ -18,7 +21,7 @@ from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
 import tests  # noqa: F401  the package turns the check on (tests/__init__.py)
-from ontology_poc_generator import model_text
+from ontology_poc_generator import mcp_server, model_text
 from tests.test_case_drafter import R11_NEGATIVE, R11_POSITIVE, Case
 from tests.test_pipeline_llm import PIPELINES, RowModel, TicketWalkTests
 from tests.test_rule_items import part
@@ -77,6 +80,23 @@ class ObjectsAllowanceTests(unittest.TestCase):
         said nothing. Each cell now needs its column to say model_written."""
         for where in ('GET /api/workspace/types/case/objects', 'POST /api/workspace/explore/table'):
             self.assertFalse(model_text.allowed('http', where, 'rows[0][1]'), where)
+
+    def test_groups_are_read_by_the_check_not_let_through_by_route(self):
+        """A chart, a board card, a page's card and an Ask or Query answer let every group key through: grouped by a drafted purpose, the model's sentences went
+        out as keys and labels, unlabelled. A group now needs its result to say groups_model_written; one object's row is read by column too."""
+        for exit_, where, key in (('http', 'POST /api/workspace/explore/chart', 'groups[0].key'), ('http', 'POST /api/workspace/dashboards/data', 'components[0].groups[0].label'),
+                                  ('http', 'GET /api/workspace/pages/3', 'components[0].result.groups[0].key'), ('http', 'POST /api/workspace/ask', 'answer.groups[0][0]'),
+                                  ('http', 'POST /api/workspace/query', 'answer.groups[0][0]'), ('record', 'qa_question', 'answer.groups[0][0]'),
+                                  ('http', 'GET /api/workspace/ask/threads/2', 'turns[0].answer.groups[0][0]'), ('mcp', 'read_thread', 'turns[0].answer.groups[0][0]')):
+            self.assertFalse(model_text.allowed(exit_, where, key), (where, key))
+        model_text.note({'answer': SAID})
+        model_text.check('http', 'POST /api/x', {'groups': [{'key': SAID, 'label': SAID, 'value': 2}], 'groups_model_written': True})
+        model_text.check('http', 'POST /api/x', {'answer': {'groups': [[SAID, 2]], 'groups_model_written': True}})
+        model_text.check('http', 'GET /api/x', {'columns': [{'name': 'n'}, {'name': 'say', 'model_written': True}], 'row': ['1', SAID]})
+        for wrong in ({'groups': [{'key': SAID, 'value': 2}]}, {'answer': {'groups': [[SAID, 2]]}}, {'answer': {'groups': [['a', SAID]], 'groups_model_written': True}},
+                      {'columns': [{'name': 'n', 'model_written': True}, {'name': 'say'}], 'row': ['1', SAID]}):
+            with self.subTest(wrong=wrong), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('http', 'POST /api/x', wrong)
 
 
 class LlmTextStepTests(SigningTestCase):
@@ -150,46 +170,156 @@ class DraftedCasesTravelTests(Case):
         self.assertEqual(marked(objects['columns']), [key, 'purpose'])
         self.assertIn(R11_POSITIVE['purpose'], [r[1] for r in objects['rows']])
 
-    def edited_upload(self, name) -> list[list[str]]:
+    def drafted_type(self, confirm=False) -> tuple[str, str]:
+        """An object type over a drafted case set, proposed by ann and confirmed by bob when asked (a query reads confirmed definitions only): (dataset, key)."""
+        name = self.drafted()
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        key = next(c['name'] for c in detail['columns'] if c['possible_key'])
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'drafted_case', 'name': 'Drafted case', 'dataset': name, 'key': [key],
+                                                       'properties': [{'column': key}, {'column': 'purpose'}, {'column': 'requirements'}]}))
+        if confirm:
+            shown = self.get(self.bob, '/api/workspace/types/drafted_case')
+            self.ok(self.bob.post('/api/workspace/types/confirm', {'id': 'drafted_case', 'version': shown['version'], 'seen': shown['seen']}))
+        return name, key
+
+    def test_one_object_in_the_explorer_marks_the_model_s_columns(self):
+        _, key = self.drafted_type()
+        shown = self.get(self.bob, '/api/workspace/explore/drafted_case/object/1')
+        self.assertEqual(marked(shown['columns']), [key, 'purpose', 'requirements'])
+        self.assertIn(shown['row'][[c['column'] for c in shown['columns']].index('purpose')], (R11_POSITIVE['purpose'], R11_NEGATIVE['purpose']))
+
+    def test_a_chart_and_a_board_card_grouped_by_a_drafted_purpose_say_their_groups_are_the_model_s(self):
+        self.drafted_type()
+        chart = self.ok(self.bob.post('/api/workspace/explore/chart', {'query': {'type': 'drafted_case'}, 'chart': {'kind': 'bar', 'group': 'purpose', 'fn': 'count'}}))
+        self.assertIs(chart['groups_model_written'], True)
+        self.assertIn(R11_POSITIVE['purpose'], [g['key'] for g in chart['groups']])
+        counted = self.ok(self.bob.post('/api/workspace/explore/chart', {'query': {'type': 'drafted_case'}, 'chart': {'kind': 'number', 'fn': 'count'}}))
+        self.assertNotIn('groups_model_written', counted)   # a count code made is not the model's words
+        spec = {'components': [{'id': 'by', 'title': 'By purpose', 'query': {'type': 'drafted_case'}, 'chart': {'kind': 'bar', 'group': 'purpose', 'fn': 'count'}}]}
+        board = self.ok(self.ann.post('/api/workspace/dashboards', {'name': 'Drafted', 'spec': spec}))
+        data = self.ok(self.ann.post('/api/workspace/dashboards/data', {'id': board['id'], 'bar': {}}))
+        card = next(c for c in data['components'] if c['id'] == 'by')
+        self.assertIs(card['result']['groups_model_written'], True)
+
+    def test_a_query_and_the_mcp_tool_mark_a_list_s_columns_and_groups_by_a_drafted_column(self):
+        _, key = self.drafted_type(confirm=True)
+        listed = self.ok(self.bob.post('/api/workspace/query', {'text': 'SELECT LIST o FROM (o:drafted_case)'}))
+        self.assertEqual(marked(listed['answer']['objects']['columns']), [key, 'purpose', 'requirements'])
+        grouped = self.ok(self.bob.post('/api/workspace/query', {'text': 'SELECT o.purpose, count(o) FROM (o:drafted_case) GROUP BY o.purpose'}))
+        self.assertIs(grouped['answer']['groups_model_written'], True)
+        self.assertIn(R11_POSITIVE['purpose'], [g[0] for g in grouped['answer']['groups']])
+        counted = self.ok(self.bob.post('/api/workspace/query', {'text': 'SELECT count(o) FROM (o:drafted_case)'}))
+        self.assertNotIn('groups_model_written', counted['answer'])
+        bob = self.bob
+
+        class Session:   # the MCP tool as an outside agent calls it, through the same route
+            def request(self, path, payload=None):
+                status, body = bob.post(path, payload)
+                if status != 200:
+                    raise AssertionError(body)
+                return body
+        out = mcp_server.ontopoc_query(Session(), {'text': 'SELECT o.purpose, count(o) FROM (o:drafted_case) GROUP BY o.purpose'})
+        self.assertIs(out['answer']['groups_model_written'], True)
+        out = mcp_server.ontopoc_query(Session(), {'text': 'SELECT LIST o FROM (o:drafted_case)'})
+        self.assertEqual(marked(out['answer']['objects']['columns']), [key, 'purpose', 'requirements'])
+
+    def test_a_count_over_drafted_purposes_is_code_s_and_a_max_is_the_model_s(self):
+        name = self.drafted()
+        spec = {'steps': [{'id': 'i', 'type': 'input', 'dataset': name},
+                          {'id': 'g', 'type': 'transform', 'from': 'i', 'operators': [{'op': 'aggregate', 'group_by': ['requirements'], 'aggregations': [
+                              {'fn': 'count', 'column': 'purpose', 'as': 'how_many'}, {'fn': 'count_distinct', 'column': 'purpose', 'as': 'kinds'},
+                              {'fn': 'max', 'column': 'purpose', 'as': 'last'}]}]},
+                          {'id': 'out', 'type': 'output', 'from': 'g', 'name': 'drafted-counts'}]}
+        self.ok(self.ann.post(PIPELINES, {'name': 'count-drafted', 'spec': spec}))
+        shown = self.ok(self.ann.post(f'{PIPELINES}/preview', {'id': 'count-drafted', 'node': 'out'}))
+        self.assertEqual(marked(shown['columns']), ['requirements', 'last'])
+
+    def edited_upload(self, name, change=None) -> list[list[str]]:
+        """Download the version as CSV, let `change` edit its rows (default: one purpose cell gets a person's words added) and upload it over the name."""
         status, _, body = download(self.ann, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertEqual(status, 200)
         rows = list(csv.reader(io.StringIO(body.decode('utf-8-sig'))))
-        at = rows[0].index('purpose')
-        rows[1][at] = rows[1][at] + ' (checked)'   # one cell edited by a person
+        if change is None:
+            at = rows[0].index('purpose')
+            rows[1][at] = rows[1][at] + ' (checked)'   # one cell edited by a person
+        else:
+            rows = change(rows)
         out = io.StringIO()
         csv.writer(out).writerows(rows)
         self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part(f'{name}.csv', out.getvalue(), target=name, mode='overwrite')]}))
         return rows
 
-    def test_an_edited_reupload_keeps_the_mark_with_who_edited_it_until_its_uploader_owns_the_words(self):
+    def test_renamed_moved_and_added_columns_keep_the_mark_by_content(self):
+        """Renaming headers dropped the mark (it went by name). Now a column keeps it when at least half its filled cells are a marked column's cells."""
+        name = self.drafted()
+
+        def change(rows):
+            head = rows[0]
+            col = {h: [r[head.index(h)] for r in rows[1:]] for h in head}
+            mine = ['Written by me from scratch', 'Also mine, nothing of the model']
+            fresh = {'goal': col['purpose'], 'id': col['id'], 'how': [v + ' ' for v in col['steps']], 'expected': [col['expected'][0], 'a check I wrote'], 'note': mine,
+                     'requirements_rewritten': ['mine one', 'mine two']}
+            return [list(fresh), *[[fresh[h][i] for h in fresh] for i in range(len(rows) - 1)]]
+        self.edited_upload(name, change)
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertEqual(marked(detail['columns']), ['goal', 'id', 'how', 'expected'])   # half of expected is still the model's; note and the rewrite are not
+        self.assertEqual(detail['model_edited_by'], ['Ann'])
+        self.assertEqual(detail['model_changed'], {'goal': 0, 'id': 0, 'how': 0, 'expected': 1})
+        conn = sqlite3.connect(self.out / 'workspace.sqlite')
+        try:
+            line = json.loads(conn.execute("SELECT after_json FROM log WHERE element_id = ? AND change = 'model_text_kept'", (f'dataset:{name}',)).fetchone()[0])
+        finally:
+            conn.close()
+        self.assertEqual(line['came_from'], {'goal': 'purpose', 'how': 'steps'})
+        status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
+        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), ['goal', 'id', 'how', 'expected'])
+
+    def log(self, name, change):
+        conn = sqlite3.connect(self.out / 'workspace.sqlite')
+        try:
+            return [(who, json.loads(after)) for who, after in conn.execute('SELECT who, after_json FROM log WHERE element_id = ? AND change = ? ORDER BY rowid', (f'dataset:{name}', change))]
+        finally:
+            conn.close()
+
+    def test_owning_the_words_takes_the_uploader_s_request_and_another_person_s_confirmation(self):
         name = self.drafted()
         rows = self.edited_upload(name)
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
         self.assertEqual((detail['version'], detail['origin']), (2, 'upload'))
         self.assertNotIn('drafted_by_model', detail)   # a person's version, not the drafter's
         self.assertIs(detail['model_written'], True)
-        self.assertEqual(marked(detail['columns']), rows[0])
+        self.assertEqual(marked(detail['columns']), [c for c in rows[0] if c != 'version' or any(r[rows[0].index(c)] for r in rows[1:])])
         self.assertEqual(detail['model_edited_by'], ['Ann'])
+        self.assertEqual(detail['model_changed']['purpose'], 1)
+        self.assertIsNone(detail['own_request'])
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), rows[0])
-        # only the person who uploaded the version may say the words are theirs; the log keeps it
-        self.ok(self.bob.post('/api/workspace/datasets/own', {'name': name, 'version': 2}), 403)
-        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 1}), 409)   # the drafter's own version stays the model's
-        owned = self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2}))
-        self.assertEqual(owned['columns'], rows[0])
+        # the request: only the uploader, only the version a person uploaded, only columns whose cells they changed
+        self.ok(self.bob.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}), 403)
+        self.ok(self.vera.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}), 403)   # a viewer
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 1, 'columns': ['purpose']}), 409)   # the drafter's own version stays the model's
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose', 'steps']}), 409)   # steps untouched: still the model's
+        self.ok(self.ann.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 409)   # nothing asked yet
+        asked = self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}))
+        self.assertEqual((asked['request']['columns'], asked['request']['changed'], asked['request']['who']), (['purpose'], {'purpose': 1}, 'Ann'))
+        shown = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertEqual((shown['own_request']['columns'], shown['own_request']['mine']), (['purpose'], False))
+        self.assertIn('purpose', marked(shown['columns']))   # still marked while it waits
+        # the confirmation: never the person who asked
+        self.ok(self.ann.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 403)
+        done = self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}))
+        self.assertEqual((done['columns'], done['requested_by']), (['purpose'], 'Ann'))
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
-        self.assertNotIn('model_written', detail)
-        self.assertEqual(marked(detail['columns']), [])
+        self.assertNotIn('purpose', marked(detail['columns']))
+        self.assertIn('steps', marked(detail['columns']))   # the columns nobody changed stay the model's
+        self.assertIsNone(detail['own_request'])
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
-        self.assertIsNone(headers['X-OntoPoc-Model-Written-Columns'])
-        conn = sqlite3.connect(self.out / 'workspace.sqlite')
-        try:
-            line = conn.execute("SELECT who, after_json FROM log WHERE element_id = ? AND change = 'model_text_owned'", (f'dataset:{name}',)).fetchone()
-        finally:
-            conn.close()
-        self.assertEqual((line[0], json.loads(line[1])['version'], json.loads(line[1])['columns']), ('Ann', 2, rows[0]))
-        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2}), 409)   # nothing left to own
+        self.assertNotIn('purpose', json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])))
+        [(who, line)] = self.log(name, 'model_text_own_requested')
+        self.assertEqual((who, line['version'], line['columns'], line['changed']), ('Ann', 2, ['purpose'], {'purpose': 1}))
+        [(who, line)] = self.log(name, 'model_text_owned')
+        self.assertEqual((who, line['version'], line['columns'], line['requested_by']), ('Bob', 2, ['purpose'], 'Ann'))
+        self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 409)   # nothing left waiting
 
     def test_a_case_check_over_an_edited_reupload_still_labels_the_purposes(self):
         name = self.drafted()
