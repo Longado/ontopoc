@@ -279,6 +279,9 @@ def _rerun(conn, asker: dict | None, question_id: int, stored: dict, question: s
     from ontology_poc_generator.workspace_questions import QaRefused, _run_compiled, reopen, scope
     if stored.get('status') not in ANSWERED:   # what the asker was told was no number (a check stopped it): there is nothing to hold against the team's number
         return {'status': 'refused', 'reason': tr('这条回答当时没有算出一个数（被检查拦下或没有算出来），不能对照', 'This answer did not end in a number (a check stopped it, or it was not worked out), so it is not held against anything')}
+    outside = stored.get('outside') if isinstance(stored.get('outside'), dict) else {}
+    if outside.get('values') or outside.get('basis') in ('outside_only', 'data_and_outside') or stored.get('outside_text'):   # it read outside text (outside_mcp): a value may come from it reworded, so never a checked number
+        return {'status': 'refused', 'reason': tr('这条回答读过外部工具的文字，筛选值可能来自外部文字，外部文字不能当成核对过的数', 'This answer read text from an outside tool, a value it filters on may come from that text, and outside text is never a checked number')}
     try:
         shown = reopen(conn, asker, question_id)
     except QaRefused as exc:

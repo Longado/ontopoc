@@ -1725,9 +1725,9 @@ def _mine(user: dict | None) -> tuple[str, tuple]:
 
 def history(conn, user: dict | None) -> list[dict]:
     """The person's own questions, newest first: nobody's but theirs, whatever the role."""
-    where, args = _mine(user)
-    return [{'id': i, 'question': q, 'asked_at': at, 'status': s} for i, q, at, s in conn.execute(
-        f'SELECT id, question, asked_at, status FROM qa_question WHERE {where} ORDER BY id DESC LIMIT {HISTORY_LIMIT}', args)]
+    where, args = _mine(user)   # an answer that read an outside tool's text says so (outside_mcp): the page marks it in the list
+    return [{'id': i, 'question': q, 'asked_at': at, 'status': s, **({'outside_text': True} if outside else {})} for i, q, at, s, outside in conn.execute(
+        f"SELECT id, question, asked_at, status, json_extract(answer_json, '$.outside_text') FROM qa_question WHERE {where} ORDER BY id DESC LIMIT {HISTORY_LIMIT}", args)]
 
 
 TALLY_DAYS = 7

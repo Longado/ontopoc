@@ -57,6 +57,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/ask', 'viewer'),   # {profile?, test?}: through an agent profile, its scope cut to the asker's (agent_profiles.for_asking)
     ('GET', r'/api/workspace/profiles(/[^/]+)?', 'viewer'),   # agent profiles: every one for a builder, a confirmed one for a viewer; what each covers cut to what the reader may see (agent_profiles)
     ('POST', r'/api/workspace/profiles(/(update|confirm))?', 'builder'),   # put forward and edited by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
+    ('GET', r'/api/workspace/mcp-servers(/[^/]+)?', 'builder'),   # outside MCP servers and their tools, for a builder to pick from; the connection details for an admin only (outside_mcp)
+    ('POST', r'/api/workspace/mcp-servers(/(update|delete|test))?', 'admin'),   # register, change, delete and test one: an admin at the page (SIGNED_IN_POSTS); test reaches the outside server
+    ('GET', r'/api/workspace/outside-calls', 'viewer'),   # the log of outside tool calls: every line for a builder at the page (inputs of others' only to one no rule limits), a token's own, a viewer's own (outside_mcp)
     ('POST', r'/api/workspace/profiles/skills(/delete)?', 'builder'),   # a SKILL.md folder imported onto a profile, replaced or deleted: an edit of it, by a person at the page (skill_import; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/profile-links', 'viewer'),   # agent links: the ones that name the reader; for a builder every link, its readers and uses, never a secret (profile_links)
     ('POST', r'/api/workspace/profile-links(/revoke)?', 'builder'),   # publish a confirmed profile to named people or extend a link (its publisher or an admin), revoke one: a person at the page (SIGNED_IN_POSTS)
@@ -186,6 +189,9 @@ WRITEBACK_POSTS = ('/api/workspace/writeback', '/api/workspace/writeback/preview
 # A source's schedule (a pull later) is refused to a token in workspace_schedules (NeedsPerson), on the row the request loads.
 SOURCE_POSTS = ('/api/workspace/sources', '/api/workspace/sources/update', '/api/workspace/sources/delete', '/api/workspace/sources/test', '/api/workspace/sources/pull',
                 '/api/workspace/sources/refresh')
+# Registering, changing, deleting and testing an outside MCP server (outside_mcp) are an admin's at the page: each opens an outbound connection with a sealed secret,
+# and its tool list is what an agent profile may call. Reading the servers and the calls stays open.
+MCP_SERVER_POSTS = ('/api/workspace/mcp-servers', '/api/workspace/mcp-servers/update', '/api/workspace/mcp-servers/delete', '/api/workspace/mcp-servers/test')
 SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
                    # an AI-generated derived property: what it asks the model, the sample a person labels and the count against it, and the calls that work out its values
                    '/api/workspace/types/derived/ai', '/api/workspace/types/derived/ai/update', '/api/workspace/types/derived/ai/draw', '/api/workspace/types/derived/ai/label',
@@ -197,7 +203,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
                    # a low-code page is composed by a person at the page, and its button pressed by one: the submit it makes waits for another person's approval (app_pages)
-                   '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit') + SOURCE_POSTS
+                   '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit') + SOURCE_POSTS + MCP_SERVER_POSTS
 
 
 def token_allows(method: str, path: str) -> bool:

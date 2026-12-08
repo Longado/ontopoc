@@ -30,3 +30,4 @@
 .ap-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .ap-links li { padding: 8px 10px; border: 1px solid var(--grey-line); border-radius: 8px; display: grid; gap: 4px; }
 .ap-links p { margin: 0; }
+.ap-form fieldset.ap-tools { display: grid; gap: 6px; }

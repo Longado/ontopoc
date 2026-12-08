@@ -23,6 +23,8 @@ export const CONVERTED = [
   "ImpactList.jsx",
   "impactModel.js",
   "SourcesPage.jsx",
+  "McpServersPage.jsx",
+  "outsideModel.js",
   "SourcePage.jsx",
   "SourceWizard.jsx",
   "RestSourceDialog.jsx",

@@ -36,6 +36,7 @@ export default {
   "status.noData": "No data",
   "status.refused": "Not answered",
   "status.fromDocuments": "From documents",
+  "status.fromOutside": "From outside text, not confirmed",
   "documents.source": "{name}, {where}",
   "status.draft": "Drafted",
   "read": "{name} v{version}",

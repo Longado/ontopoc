@@ -20,7 +20,11 @@ never by a token. The instructions are a person's words (model_text.TYPED), and 
 
 A profile may also carry skills imported from SKILL.md folders made elsewhere (skill_import, content 'imported'): outside text, kept as it was imported, shown
 labelled as outside text, and sent in a marked block of its own after the team's instructions (prompt version '+imported_skill.v1' besides). Importing,
-replacing or deleting one is an edit of the profile like any other: it waits for someone who did not make it to read it and confirm."""
+replacing or deleting one is an edit of the profile like any other: it waits for someone who did not make it to read it and confirm.
+
+A profile may also name outside MCP tools it may call (outside_mcp, A3: `tools`, refs '<server>:<tool>' of tools an admin registered, with the hash of what
+each said when it was written), only with the skill ask_steps. Naming or changing them is an edit like any other, confirmed by another person; what a tool
+says is outside text, shown labelled, and a profile without tools is exactly what it was."""
 from __future__ import annotations
 
 import hashlib
@@ -47,12 +51,13 @@ SKILLS = ('ask_steps', 'documents')   # ask in steps (ask_steps, writes "steps")
 LANGUAGES = ('', 'zh', 'en')   # '': the asker's
 BREVITY = ('normal', 'short')
 SCOPE_KEYS = ('types', 'relations', 'views', 'measures')
-FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills')
+FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools')
 BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
 BLOCK_END = '-----END TEAM INSTRUCTIONS-----'
 SKILL_START = '-----BEGIN IMPORTED SKILL TEXT-----'
 SKILL_END = '-----END IMPORTED SKILL TEXT-----'
-MARKER_WORDS = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT')   # none of them in anything a person writes or imports
+MARKER_WORDS = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT',
+                'BEGIN OUTSIDE TOOL TEXT', 'END OUTSIDE TOOL TEXT')   # none of them in anything a person writes or imports: the outside tools' block (outside_mcp) too
 
 
 class ProfileRefused(QaRefused):
@@ -197,8 +202,11 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     english = given.get('english_name')
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         _refuse('english_name 写 1 到 40 个字母、数字或 _，以字母开头', 'english_name is 1 to 40 letters, digits or _, starting with a letter')
+    from ontology_poc_generator import outside_mcp   # it reads this module
+    skills = _skills(given.get('skills'))
+    tools = outside_mcp.profile_tools(conn, given.get('tools'), skills, (old or {}).get('tools'))
     return {'english_name': english, 'name': _line(given.get('name'), '名称', 'The name', MAX_NAME, True), 'instructions': _instructions(given.get('instructions', '')),
-            'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': _skills(given.get('skills'))}
+            'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {})}
 
 
 def _write(conn, row: dict | None, content: dict, who: str | None) -> None:
@@ -283,6 +291,12 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         _refuse('已经确认过了', 'Already confirmed', 409)
     content = _content(row)
     missing = _not_usable(conn, user, content)
+    if not missing and content.get('tools'):   # an outside tool that cannot be offered now (its server not tested ok, what it says changed since, or no longer marked read-only)
+        from ontology_poc_generator import outside_mcp
+        tools = outside_mcp.unavailable(conn, content)
+        if tools:
+            _refuse(f'它写上的外部工具现在不能用（服务器没测通、工具说明改过，或管理员没有标为只读）：{"、".join(tools)}',
+                    f'Outside tools it names cannot be used now (their server not tested ok, their description changed, or not marked read-only by an admin): {", ".join(tools)}', 409)
     if missing:
         _refuse(f'它的范围里有现在不能用的定义（没有确认，或你看不到）：{"、".join(missing)}', f'Its scope holds definitions that cannot be used now (not confirmed, or kept from you): {", ".join(missing)}', 409)
     try:
@@ -353,6 +367,9 @@ def view(conn, user: dict | None, row: dict) -> dict:
            'style': content['style'], 'skills': content['skills'], 'imported_skills': imported_view(content), 'state': row['state'], 'version': row['version'],
            'proposed_by': row['proposed_by'], 'confirmed_by': row['confirmed_by'] if row['state'] == 'confirmed' else None,
            'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None, 'prompt_version': prompt_version(content)}
+    if content.get('tools'):   # the outside tools it may call: what each says is outside text, labelled
+        from ontology_poc_generator import outside_mcp
+        out['tools'] = outside_mcp.tools_view(conn, content)
     if _builder(user) and row['state'] != 'confirmed':
         can, others = _confirmers(conn, row, user)
         missing = _not_usable(conn, user, content)
@@ -363,7 +380,9 @@ def view(conn, user: dict | None, row: dict) -> dict:
 def choices(conn, user: dict | None) -> dict:
     """What a builder may put in a profile's scope: the confirmed types, relations, views and measures of their own scope (workspace_questions.scope)."""
     sc = scope(conn, user)
-    return {'types': [{'id': k, 'name': v['content']['name']} for k, v in sc['types'].items()],
+    from ontology_poc_generator import outside_mcp
+    tools = outside_mcp.choices(conn)   # the outside tools of tested servers: none registered, and the choices are what they were
+    return {**({'tools': tools} if tools else {}), 'types': [{'id': k, 'name': v['content']['name']} for k, v in sc['types'].items()],
             'relations': [{'id': k, 'name': v['content']['name'], 'from': v['content']['from'], 'to': v['content']['to']} for k, v in sc['relations'].items()],
             'views': [{'id': k, 'name': k, 'type': v['content']['type']} for k, v in sc['views'].items()],
             'measures': [{'id': f'{v["content"]["type"]}:{v["content"]["english_name"]}', 'name': v['content']['name'], 'type': v['content']['type'],

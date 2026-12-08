@@ -11,6 +11,7 @@ export const emptyForm = () => ({
   scope: { types: [], relations: [], views: [], measures: [] },
   style: { language: "", brevity: "normal", units: "" },
   skills: ["ask_steps"],
+  tools: [],   // refs '<server>:<tool>' of outside MCP tools (outsideModel); they need the skill ask_steps
 });
 
 /** The form of a profile as the service showed it (its scope as this person may see it). */
@@ -19,6 +20,7 @@ export const formOf = (profile) => ({
   scope: Object.fromEntries(SCOPE_KEYS.map((k) => [k, (profile.scope?.[k] ?? []).map((i) => i.id)])),
   style: { language: profile.style?.language ?? "", brevity: profile.style?.brevity ?? "normal", units: profile.style?.units ?? "" },
   skills: [...(profile.skills ?? [])],
+  tools: (profile.tools ?? []).map((x) => x.ref),
 });
 
 /** A list with `id` added, or taken out when it is there. */
@@ -47,16 +49,21 @@ export function pruned(choices, scope) {
   return now;
 }
 
-/** The body of a new profile. */
+/** The most outside tools one profile may call (the service refuses more). */
+export const MOST_TOOLS = 10;
+
+/** The body of a new profile. Its outside tools go as `tools` (refs) only when some are chosen. */
 export const profilePayload = (form) => ({
   english_name: form.english_name.trim(), name: form.name.trim(), instructions: form.instructions,
   scope: form.scope, style: { ...form.style, units: form.style.units.trim() }, skills: SKILLS.filter((s) => form.skills.includes(s)),
+  ...((form.tools ?? []).length ? { tools: [...new Set(form.tools)] } : {}),
 });
 
 /** The body of an edit: what the form says now, against the version that was read. The English name does not change. */
 export const editPayload = (profile, form) => {
   const { english_name: _, ...rest } = profilePayload(form);
-  return { id: profile.id, version: profile.version, ...rest };
+  const cleared = !(form.tools ?? []).length && (profile.tools ?? []).length > 0;   // every tool taken out: say so, or the service keeps them
+  return { id: profile.id, version: profile.version, ...rest, ...(cleared ? { tools: [] } : {}) };
 };
 
 /** Characters left of the instructions (the service refuses more). */

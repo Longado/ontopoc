@@ -545,8 +545,12 @@ def _lean(body: dict, keys: tuple, narrow: str = 'ORDER BY 那个数 DESC LIMIT 
 
 
 def ask(s, a):
-    body = s.request('/api/workspace/ask', {'question': _text(a.get('question'), 'question')})
-    out = _lean(body, ('id', 'question', 'status', 'answer', 'beside', 'path', 'reason', 'reason_from_model', 'quotes_model', 'refusal', 'query_text', 'definitions', 'datasets', 'limited_by_rule', 'today', 'documents', 'draft'),
+    sent = {'question': _text(a.get('question'), 'question')}
+    if a.get('profile') is not None:   # through a confirmed agent profile; its outside tools' text comes back labelled (outside, outside_text, confirmed)
+        sent['profile'] = _text(a.get('profile'), 'profile')
+    body = s.request('/api/workspace/ask', sent)
+    out = _lean(body, ('id', 'question', 'status', 'answer', 'beside', 'path', 'reason', 'reason_from_model', 'quotes_model', 'refusal', 'query_text', 'definitions', 'datasets', 'limited_by_rule', 'today', 'documents', 'draft',
+                       'profile', 'confirmed', 'outside_text', 'outside'),
                 '把 query_text 加上 ORDER BY 那个数 DESC LIMIT n 或 WHERE，用 ontopoc_query 再跑（不调用模型）')
     if body.get('status') in ('answered', 'no_data') and re.search(r'\bWHERE\b', str(body.get('query_text') or ''), re.I):   # the number is the model's reading, not a confirmed view: say so, not "valid orders"
         where = re.split(r'\bWHERE\b', str(body['query_text']), maxsplit=1, flags=re.I)[1]
@@ -644,6 +648,10 @@ def _tool(fn, description, properties=None, required=()):
     return {'name': fn.__name__, 'description': description, 'fn': fn,
             'inputSchema': {'type': 'object', 'properties': properties or {}, 'required': list(required)}}
 
+
+# What the ask tool's description gains with A3, after main's whole text (described: before the drafts note, when drafts are on): asking through a profile, and its outside text
+ASK_PROFILE_NOTE = ('给 profile 就通过那个已确认的团队智能体问；它配了外部 MCP 工具时，回答里的 outside 列出每次外部调用（服务器、工具、结果或原因代码），outside.calls[].text 是外部工具返回的外部文字，'
+                    '团队没有核对也没有确认，转述时要说明是外部文字；outside.values 是查询里也出现在外部文字中的取值。status 是 from_outside、confirmed 为 false 时，回答只来自外部文字，不是数据算出的数，不能当成确认过的答案。')
 
 TOOLS = [
     _tool(health, '本机建模服务是否在跑、有没有模型凭据、是否在跑旧代码。'),
@@ -752,7 +760,8 @@ TOOLS = [
           '后面的页用 ontopoc_query 跑 query_text 并给 page。条件里用了 today 时，today 字段说用的是哪一天。'
           'status 是 from_documents 时回答是已确认文档里的原话，不是数据：documents.quotes 每句带文档名 document、位置 where 和原文 quote（代码核对过逐字在原文里）；没有模型自己写的话。转述时照原话说并说明出处，不要改写成别的意思，也不要说成数据算出的数。'
           '会调用模型，慢且花钱；每问一次都记进问答历史、算一次提问，不要为了重试再问。',
-          {'question': {'type': 'string', 'maxLength': 300, 'description': '要问的业务问题'}}, ('question',)),
+          {'question': {'type': 'string', 'maxLength': 300, 'description': '要问的业务问题'},
+           'profile': {'type': 'string', 'description': '可选：通过哪个已确认的团队智能体问（英文名）；不写就直接问'}}, ('question',)),
     _tool(ontopoc_query, '用本体查询（OntoPoc Query，像 SQL）直接算一个数：代码按令牌主人能看的行和已确认的定义算，不调用模型，快，结果和 ask 一样带 definitions 和 limited_by_rule；没有条件时还带 beside（这个类型上每个已确认视图各自的数）。'
           '写法：SELECT 分组列, 一个数 FROM 路径 [WHERE 条件 AND …] [GROUP BY 分组列] [ORDER BY 那个数 DESC|ASC] [LIMIT n]。'
           '路径沿已确认的关系走，不写 JOIN：(o:订单)-[:订单买的产品]->(p:产品)，几条路径用逗号隔开，(o) 再次出现是同一个对象。'
@@ -858,9 +867,12 @@ ASK_DRAFT_NOTE = ('问的是要改数据（例如 把订单 DD20260004 标成已
 
 
 def described(tool: dict) -> str:
-    """A tool's description as it is served (tools/list) and shown on the agent page: ask's tells of drafts only while they are on."""
+    """A tool's description as it is served (tools/list) and shown on the agent page: ask's tells of asking through a profile (A3), and of drafts only while
+    they are on."""
     from ontology_poc_generator import action_drafts
-    return tool['description'] + (ASK_DRAFT_NOTE if tool['name'] == 'ask' and action_drafts.DRAFTS else '')
+    if tool['name'] != 'ask':
+        return tool['description']
+    return tool['description'] + ASK_PROFILE_NOTE + (ASK_DRAFT_NOTE if action_drafts.DRAFTS else '')
 
 
 def handle(message: dict, service, only: tuple | None = None) -> dict | None:

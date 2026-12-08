@@ -38,6 +38,9 @@ LABELS = {
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
     # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
     'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*',
+    # what an outside MCP tool returned or says of itself (outside_mcp, A3): a call's text, a tool's description, a value a step wrote that the outside text
+    # also says. Marked at its own door (outside_mcp.run) like the model's words, and shown only where this label says it is outside text
+    'outside_text': r'text|description|value',
 }
 
 # The free-text fields a person types, at the top of an HTTP request body or MCP tool arguments: words there are theirs from then on. The same key nested deeper (a card, a

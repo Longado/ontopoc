@@ -22,6 +22,8 @@ import { hrefFor } from "./routeModel.js";
 import { answerFromDocuments } from "./documentModel.js";
 import { pickable, profileLine } from "./profileModel.js";
 import { linkLine } from "./linkModel.js";
+import { isFromOutside, outsideView } from "./outsideModel.js";
+import { OutsideText } from "./McpServersPage.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { useLoad } from "./useLoad.js";
 
@@ -314,6 +316,49 @@ function StepTrace({ record }) {
   );
 }
 
+/** An answer resting only on outside text (status from_outside): no figure, never confirmed, never counted as answered. The outside text is in the block below. */
+function FromOutside() {
+  const t = useT();
+  return (
+    <div className="refusal-card from-outside">
+      <h2 className="section"><Icon name="info" size={16} />{t("outside.fromOutside.title")}</h2>
+      <p>{t("outside.fromOutside.text")}</p>
+    </div>
+  );
+}
+
+/** What outside MCP tools gave an answer: the label, what it rests on, each call (server, tool, outcome or reason code) with the text of a call that returned
+ * some, labelled "Outside text, not confirmed by the team", and the values a step took from that text, labelled too. */
+export function OutsideBlock({ record }) {
+  const t = useT();
+  const view = outsideView(record);
+  if (!view) return null;
+  return (
+    <section className="outside-block" aria-label={view.title}>
+      <p className="caption"><span className="outside-mark">{view.title}</span> {view.label}</p>
+      <p className="muted small">{view.basisText}</p>
+      <ol>
+        {view.calls.map((c) => (
+          <li key={c.key}>
+            <span className="small"><code>{c.lineText}</code> · {c.outcomeText}{c.code && <> · <span title={c.code}>{c.codeText}</span></>}</span>
+            {c.meta && <span className="muted small"> · {c.meta}</span>}
+            {c.reason && <p className="muted small">{c.reason}</p>}
+            {c.text != null && <OutsideText label={c.textLabel}>{c.text}</OutsideText>}
+          </li>
+        ))}
+      </ol>
+      {view.values.length > 0 && (
+        <>
+          <p className="caption">{t("outside.values.title")}</p>
+          <ul className="outside-picks">
+            {view.values.map((v) => <li key={v.key}><OutsideText label={`${t("outside.text.label")} · ${v.label}`}>{v.value}</OutsideText></li>)}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
 /** One answer that cannot be drawn stays one card that says so, with the service's own sentence: the rest of the page and the app go on. */
 class CardBoundary extends React.Component {
   constructor(props) {
@@ -346,7 +391,8 @@ function AnswerCardBody({ record, mayBuild, onEdit }) {
       {record.profile?.test && <p className="warn small">{t("profiles.test.label")}</p>}
       {record.withheld ? <p className="warn">{record.reason}</p> : (
         <>
-          {isDraft(record) ? <DraftCard record={record} /> : answerFromDocuments(record) ? <DocumentAnswer record={record} /> : isAnswer(record) ? <Answer record={record} /> : <Refusal record={record} mayBuild={mayBuild} />}
+          {isDraft(record) ? <DraftCard record={record} /> : answerFromDocuments(record) ? <DocumentAnswer record={record} /> : isFromOutside(record) ? <FromOutside /> : isAnswer(record) ? <Answer record={record} /> : <Refusal record={record} mayBuild={mayBuild} />}
+          <OutsideBlock record={record} />
           {warning && <p className="time-warn" role="alert">{warning}</p>}
           {line && <p className="criteria">{line}</p>}
           <details className="basis">
@@ -715,7 +761,7 @@ function Rail({ scope, turns, activeId, activeTurn, onNew, onPick, onOpenTurn })
                       </a>
                     ) : (
                       <a href={`#/qa/${h.id}`} title={v.meta} onClick={onPick} aria-current={active ? "page" : undefined} className={active ? "active" : ""}>
-                        {chip}<span className="hq">{v.question}</span>
+                        {chip}{v.outside && <span className="outside-mark">{v.outside}</span>}<span className="hq">{v.question}</span>
                       </a>
                     )}
                   </li>

@@ -48,6 +48,8 @@ An answer from `ask` carries `query_text`: the question written as an OntoPoc Qu
 
 When `answer` covers all the rows the token's owner may see, `beside.views` also holds a number for each confirmed view on this type that the owner may see (`name`, `confirmed_by`, `answer`; at most 5, the names of the rest in `beside.more`). When `answer` covers one confirmed view only, the first entry is the number for all rows (`all_rows`). Which rows `answer` covers is decided as before. `ontopoc_query` text with no conditions carries `beside` too.
 
+**Asking through an agent profile, and outside tools.** `ask` takes an optional `profile`, a confirmed agent profile named as for `request_action`: the question is asked as through that profile on the page (`POST /api/workspace/ask {question, profile}`), and the reply carries `profile`. When the profile names outside MCP tools (see [DETAILS](DETAILS.md)) and the question writer asked for any, the reply carries `outside`: `label` ("Outside text: not checked or confirmed by the team"), `basis` (`data`, `data_and_outside` or `outside_only`), `calls` (each with its log id, `server`, `tool`, `outcome` `ok`, `refused` or `failed`, `code` and `reason`, `text` only when `ok`, `bytes` and `ms`) and `values` (filter values or lookup keys a step wrote that appear in outside text); and `outside_text: true` when any call returned text. An answer resting on outside text alone has `status` `from_outside`, `confirmed: false` and `answer: null`: pass it on as outside text, never as a checked number. Only tools an admin marked read-only are ever called, whatever the token: asking never writes to an outside system.
+
 These tools are built the way tools for a model should be (`tests/test_agent_tools.py` guards this):
 
 - **Few, and not overlapping.** The instructions sent on connecting, the description of `ask` and the refusal rules all say: for a number, use `ontopoc_query` first, and `ask` only if you cannot write it. These three places used to mention only `ask`, and agents handed numbers they could have computed directly to the model.
@@ -70,7 +72,7 @@ A refusal's `code` says why: `link` (an agent link is for asking at the page, ne
 
 ## The guardrails still hold
 
-These are entry points, not new agents. Model calls still go only through the six agents of `agent_harness.ask_model`, at most three model calls per user action, and answers are computed by code on the data. The tools do not change data or merge objects (`request_action` only asks; a person approves); confirmations and acceptance questions must be passed in explicitly by the caller. They connect to this machine only.
+These are entry points, not new agents. Model calls still go only through the six agents of `agent_harness.ask_model`, at most three model calls per user action, and answers are computed by code on the data. The tools do not change data or merge objects (`request_action` only asks; a person approves); confirmations and acceptance questions must be passed in explicitly by the caller. They connect to this machine only. The service itself is an MCP client only towards the outside servers an admin registered on a host on `ONTOPOC_MCP_HOSTS`, and only for the tools a confirmed profile names; it starts no local process for them.
 
 ## Appendix: tools for the earlier screen
 
