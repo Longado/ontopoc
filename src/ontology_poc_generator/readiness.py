@@ -21,6 +21,8 @@ from ontology_poc_generator.needed_questions import _one_moment
 
 CAPABILITIES = ('model', 'rest_hosts', 'postgresql', 'mysql', 'sqlserver', 'python_step', 'writeback_hosts', 'mcp_hosts', 'email')
 SOURCES_EXTRA = 'ontopoc[sources]'
+REASONS = ('no_model_key', 'no_hosts', 'no_driver', 'nobody', 'token', 'demo', 'no_wasmtime', 'no_runtime', 'self_test', 'switched_off', 'unavailable',
+           'no_mail_server')   # every reason code an answer can carry; the page has words for each (readinessModel.js READINESS_REASONS, checked by tests)
 PYTHON_STEP = {   # the gate's reason code -> (the admin's step, the setting it names); None: no step an admin of this server takes
     'no_wasmtime': ('install', 'requirements/python-step.txt'),
     'no_runtime': ('install_runtime', 'python -m ontology_poc_generator.pipeline_python install'),

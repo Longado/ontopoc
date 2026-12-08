@@ -101,6 +101,8 @@ export default {
   "code.too_long": "the outside text was too long",
   "code.no_server": "no such server",
   "code.untested": "the server has not passed a test",
+  "code.not_set_up": "this server is not set up for outside MCP servers — ask your admin",
+  "code.secret": "the saved secret cannot be opened; an admin enters it again",
   "tool.available": "Available",
   "tool.changed": "Changed since this agent was written",
   "tool.unavailable": "Unavailable now",

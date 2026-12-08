@@ -1,11 +1,13 @@
 """What this server is set up for (GET /api/workspace/readiness) and what its routes refuse agree, capability by capability, set up and not: the answer comes
 from the same check the refusing route makes, so the page never offers what the service refuses. A person signed in reads a boolean and a reason code for each
 capability; only an admin reads the name of the setting to change, and nobody reads a host list."""
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
-from ontology_poc_generator import access, notices, pipeline_python, source_connect
+from ontology_poc_generator import access, notices, pipeline_python, readiness as readiness_module, source_connect
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_access import Client, GateTestCase
 from tests.test_outside_mcp import ENV as MCP_ENV, OutsideCase
@@ -52,6 +54,7 @@ class AnswerTests(GateTestCase):
                 for name, state in body['capabilities'].items():
                     self.assertIsInstance(state['available'], bool, name)
                     self.assertEqual(state['reason'] is None, state['available'], name)
+                    self.assertIn(state['reason'], (None, *readiness_module.REASONS), name)
                     self.assertEqual('setting' in state, who == 'admin', (who, name))
                 said = str(body)
                 for host in ('orders-api.example.test', 'hooks.example.test', '10.9.8.0'):
@@ -61,6 +64,12 @@ class AnswerTests(GateTestCase):
             admin = team['admin'].get(READINESS)[1]['capabilities']
             self.assertEqual((admin['rest_hosts']['setting'], admin['writeback_hosts']['setting'], admin['mcp_hosts']['setting']), (REST_ENV, WRITEBACK_ENV, MCP_ENV))
             self.assertTrue(admin['rest_hosts']['available'] and admin['writeback_hosts']['available'] and admin['mcp_hosts']['available'])
+
+    def test_the_page_knows_every_reason_code_an_answer_can_carry(self):
+        page = (Path(__file__).resolve().parents[1] / 'landing-page/src/app/readinessModel.js').read_text(encoding='utf-8')
+        listed = re.search(r'READINESS_REASONS = \[([^\]]*)\]', page).group(1)
+        self.assertEqual(tuple(re.findall(r'"([a-z_]+)"', listed)), readiness_module.REASONS)
+        self.assertTrue({*readiness_module.PYTHON_STEP, 'nobody', 'token', 'demo'} <= set(readiness_module.REASONS))
 
 
 class ModelAgreementTests(GateTestCase):

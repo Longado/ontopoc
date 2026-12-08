@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addStepGroups, capabilityOf, channelChoices, notSetUpText, ready, setupRows } from "./readinessModel.js";
-import { setLocale } from "./i18n/index.js";
+import { addStepGroups, capabilityOf, channelChoices, notSetUpText, READINESS_REASONS, ready, reasonText, setupRows } from "./readinessModel.js";
+import { AREAS, setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones follow the same keys
 
@@ -12,11 +12,11 @@ test("a capability the server is not set up for says so: the reason code to a bu
   assert.equal(ready(builder, "rest_hosts"), false);
   assert.equal(ready(builder, "model"), true);   // not in the answer: the page offers it and the service decides
   assert.equal(ready(null, "rest_hosts"), true);   // not known yet: the same
-  assert.equal(notSetUpText(capabilityOf(builder, "rest_hosts"), false), "这台服务器还没设置好，请找管理员（no_hosts）");
+  assert.equal(notSetUpText(capabilityOf(builder, "rest_hosts"), false), "这台服务器还没设置好，请找管理员（没有允许的主机）");
   const admin = off("rest_hosts", "no_hosts", "set_env", "ONTOPOC_REST_HOSTS");
   assert.equal(notSetUpText(capabilityOf(admin, "rest_hosts"), true), "这台服务器还没设置好：设置 ONTOPOC_REST_HOSTS");
   assert.equal(notSetUpText(capabilityOf(off("python_step", "switched_off", "switch_on", "python_steps"), "python_step"), true), "这个工作区还没打开：在设置里打开 Python 步骤");
-  assert.equal(notSetUpText(capabilityOf(off("python_step", "demo", null), "python_step"), true), "这台服务器不提供（demo）");
+  assert.equal(notSetUpText(capabilityOf(off("python_step", "demo", null), "python_step"), true), "这台服务器不提供（这是演示服务器）");
 });
 
 test("Python is left out of the Add-step menu where it cannot run; an admin sees it greyed, with what to do", () => {
@@ -45,4 +45,15 @@ test("e-mail channels are offered only once e-mail is set up, or when the saved 
   assert.deepEqual(channelChoices(channels, noMail, "both"), channels);
   assert.deepEqual(channelChoices(channels, { capabilities: { email: { available: true, reason: null, action: null } } }, "in_app"), channels);
   assert.deepEqual(channelChoices(channels, null, "in_app"), channels);
+});
+
+test("every reason code the service can answer with has words of its own in both languages (zh never falling back to en), and so has not_set_up on the outside-tools page", () => {
+  for (const locale of ["en", "zh"]) {
+    for (const code of READINESS_REASONS) assert.ok(AREAS[locale].settings[`setup.reason.${code}`], `${locale}: settings.setup.reason.${code}`);
+    assert.ok(AREAS[locale].outside["code.not_set_up"], `${locale}: outside.code.not_set_up`);
+  }
+  setLocale("en");
+  assert.equal(reasonText("no_hosts"), "no hosts allowed");
+  assert.equal(reasonText("later_code"), "later_code");
+  setLocale("zh");
 });
