@@ -17,7 +17,7 @@ pass or fail, a tester, a date, remarks) are proposed as "leave empty". No model
 
 The export (GET /api/workspace/case-sets/export?set=&template=) writes nothing: it refuses an unconfirmed mapping, and names each column of the sheet that
 takes the cases that has no mapping and is not marked "leave empty". Otherwise it builds a new workbook from a whitelist: the sheet names and their order;
-every cell's value and look (font, fill, border, alignment, number format) on the kept sheets, and on the sheet that takes the cases those of the header rows
+every cell's value and look (font, fill, border, alignment, number format: below a header only a plain number or date format) on the kept sheets, and on the sheet that takes the cases those of the header rows
 only; column widths, row heights, frozen panes and merged ranges (on the cases sheet, those within the header rows); then one row per case, in the template's
 column order, each cell in the first example row's look. It writes no formula at all: a formula cell becomes the value Excel last saved for it, or empty when
 none was saved, and the provenance sheet lists it with its formula. Nothing else is carried (charts, drawings, images, pivots, tables, data validations,
@@ -557,10 +557,18 @@ def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, f
             (tr('没有带上', 'Left out'), '; '.join(_left_out_said(found)) or tr('没有', 'nothing'))]
 
 
-def _look(source, target) -> None:
-    """A cell's look, from one workbook into another: font, fill, border, alignment and number format; nothing else."""
+# A number format a value cell may keep: digits, separators, percent, exponent and date or time parts only. One with literal text ("=x", \x), sections (;;;
+# hides the value) or a text override (@) would show a reader something other than the value; such a cell gets General.
+_PLAIN_FORMAT = re.compile(r'General|[0#?.,%Ee+\-/: ymdhsAMP]+')
+
+
+def _look(source, target, header: bool = False) -> None:
+    """A cell's look, from one workbook into another: font, fill, border, alignment and number format; nothing else. A header cell keeps its number format;
+    a value cell keeps only a plain one (_PLAIN_FORMAT)."""
     target.font, target.fill, target.border = copy.copy(source.font), copy.copy(source.fill), copy.copy(source.border)
-    target.alignment, target.number_format = copy.copy(source.alignment), source.number_format
+    target.alignment = copy.copy(source.alignment)
+    fmt = source.number_format
+    target.number_format = fmt if header or _PLAIN_FORMAT.fullmatch(fmt or '') else 'General'
 
 
 def _saved(saved, sheet: str, cell):
@@ -568,9 +576,9 @@ def _saved(saved, sheet: str, cell):
     return None if isinstance(value, str) and value.startswith('#') else value   # an error Excel saved (#REF!, #NAME?) is no value
 
 
-def _whitelisted(source, saved, out, last: int | None) -> list[list]:
+def _whitelisted(source, saved, out, last: int | None, header: int | None) -> list[list]:
     """One sheet into the new workbook: values and looks of its cells (up to row `last`, when given), column widths, row heights, frozen panes and merged
-    ranges. A formula becomes its saved value or nothing; the provenance rows of the formulas replaced."""
+    ranges. A formula becomes its saved value or nothing; the provenance rows of the formulas replaced. Rows up to `header` are header rows."""
     from openpyxl.cell.cell import MergedCell
     replaced = []
     for line in source.iter_rows(max_row=last):
@@ -584,7 +592,7 @@ def _whitelisted(source, saved, out, last: int | None) -> list[list]:
             target = out.cell(row=cell.row, column=cell.column)
             _put(target, value)
             if cell.has_style:
-                _look(cell, target)
+                _look(cell, target, header=header is not None and cell.row <= header)
     for key, dim in source.column_dimensions.items():
         if dim.customWidth and dim.width:
             kept = out.column_dimensions[key]
@@ -623,8 +631,9 @@ def _workbook(data: bytes, content: dict, row: dict, the_set: dict, set_id: int)
     book = openpyxl.Workbook()
     book.remove(book.active)
     replaced = []
+    headers = {s['name']: s['header_row'] for s in content['sheets']}
     for ws in source.worksheets:
-        replaced += _whitelisted(ws, saved, book.create_sheet(ws.title), header if ws.title == sheet['name'] else None)
+        replaced += _whitelisted(ws, saved, book.create_sheet(ws.title), header if ws.title == sheet['name'] else None, headers.get(ws.title))
     examples, ws = source[sheet['name']], book[sheet['name']]
     split = any(c['field'] == 'preconditions' for c in sheet['columns'])
     provenance = [[tr('工作表', 'Sheet'), tr('单元格', 'Cell'), tr('用例', 'Case'), tr('列', 'Column'), tr('来源', 'Provenance'), tr('说明', 'Detail')]]
