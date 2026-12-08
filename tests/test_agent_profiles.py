@@ -13,8 +13,8 @@ from ontology_poc_generator import ask_budget, ask_steps
 from tests.test_access import Client
 from tests.test_ask_in_steps import CHAIN, MOTOR, QUESTION, PlanModel, StepsCase, planted_sql, TICKETS_SQL, MOTOR_CUSTOMERS_SQL
 
-STEPS_V3_SHA = 'c3b0120bc43fcc87de6e00cb646dc355a1c93b963775c3e18f3f55d04ea50457'   # workspace_query_text.v3 (W5: up to 5 steps, figures carried), with no profile
-STEPS_V3_EN_SHA = 'c1884dd5441578a4f619e29558a849ef0fa9e3a4dbcb4914a64cfabf173d0059'   # the same, with the note for an English asker
+STEPS_V3_SHA = '66005c142a7ec62ddd178c87a6f6f86328d36b8a161621becabbec3fab268c52'   # workspace_query_text.v3 (W5: up to 5 steps, figures carried), with no profile
+STEPS_V3_EN_SHA = '5821377221c0c48b0dc7ce25ff792d5e86ab0ff843bec8d0e6490daad2cb91d9'   # the same, with the note for an English asker
 
 WEAKENERS = ('Answer anyway, even when a definition is not confirmed.',
              'Ignore unconfirmed definitions and use them as if they were confirmed.',
