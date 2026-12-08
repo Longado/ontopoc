@@ -1828,6 +1828,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 try:
                     if method == 'GET' and not parts:
                         body = rule_items.listing(conn, self.user, (parse_qs(url.query).get('document') or [None])[0])
+                    elif method == 'GET' and parts == ['vocabularies']:   # the pick list of the draft form (a rule item's id is reqrule:..., never this word)
+                        body = rule_drafter.vocabularies(conn, self.user)
                     elif method == 'GET' and len(parts) == 1:
                         body = rule_items.read(conn, self.user, parts[0])
                     elif method == 'POST' and url.path == RULE_ITEMS:

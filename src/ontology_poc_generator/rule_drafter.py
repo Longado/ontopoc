@@ -34,7 +34,7 @@ from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, limited_on, type_id, whole_type_row
 from ontology_poc_generator.recognition import model_failure_text
-from ontology_poc_generator.type_access import hidden_values
+from ontology_poc_generator.type_access import hidden_values, visible_type_ids
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records
 
 AGENT = 'rule_drafter'
@@ -155,15 +155,49 @@ def _items_on(conn, user, document: str) -> list[dict]:
     return [r for r in rows if r is not None and r['state'] != 'rejected' and _content(r)['document'] == document and rule_items.visible(conn, r, user)]
 
 
+def _vocabularies(conn, user) -> list[dict]:
+    """The confirmed object types this person may see whose current data has a term column (rule_items._vocabulary_of reads that column), by English
+    name: each {'vocabulary': the English name to send, 'labels': {'en': the English name, 'zh': the type's name}}."""
+    out = []
+    for english in visible_type_ids(conn, user, confirmed_only=True):
+        content = _content(element_row(conn, type_id(english)))
+        dataset = current_dataset(conn, content['dataset'])
+        if dataset and conn.execute('SELECT 1 FROM "column" WHERE dataset_id = ? AND name = ?', (dataset['id'], 'term')).fetchone():
+            out.append({'vocabulary': english, 'labels': {'en': english, 'zh': content['name']}})
+    return out
+
+
+def vocabularies(conn, user: dict | None) -> dict:
+    """GET /api/workspace/rule-items/vocabularies: the vocabulary types drafting may use, for the page's pick list (_vocabularies), read in one transaction.
+    Typing another type's name stays open: the draft checks whatever is named."""
+    if not rule_items._builder(user):
+        _refuse('用 AI 起草规则条目要搭建者', 'Drafting rule items needs a builder', 403)
+    conn.execute('BEGIN')   # one read: the types, their datasets and their columns as of one moment
+    try:
+        return {'vocabularies': _vocabularies(conn, user)}
+    finally:
+        conn.execute('COMMIT')
+
+
 def _basis_named(conn, user, payload: dict, items: list[dict]) -> tuple[str, dict | None]:
-    """(the vocabulary type, the state map {type, column} or None): as given, or the ones every rule item on the document already uses."""
+    """(the vocabulary type, the state map {type, column} or None): as given; or the ones every rule item on the document already uses; or, when the items
+    share none, the one confirmed vocabulary type there is (_vocabularies) with no state map. Two or more, or none: refused, naming them or where one is made."""
     if 'vocabulary' in payload:
         return payload['vocabulary'], payload.get('states')
     used = {(_content(r)['vocabulary'], json.dumps(_content(r).get('states'), sort_keys=True)) for r in items}
-    if len(used) != 1:
-        _refuse('写明词表（vocabulary）和状态表（states）：这份文档上的规则条目没有用同一个', 'Name the vocabulary (vocabulary) and the state map (states): the rule items on this document do not share one')
-    vocabulary, states = next(iter(used))
-    return vocabulary, json.loads(states)
+    if len(used) == 1:
+        vocabulary, states = next(iter(used))
+        return vocabulary, json.loads(states)
+    if 'states' not in payload:
+        found = [v['vocabulary'] for v in _vocabularies(conn, user)]
+        if len(found) == 1 and not used:
+            return found[0], None
+        if not found:
+            _refuse('还没有可以当词表的已确认对象类型（数据里要有 term 这一列）：先在“对象类型”里建一个并确认，或写明词表（vocabulary）',
+                    'No confirmed object type can be the vocabulary yet (its data needs a term column): make one on Object types and confirm it, or name the vocabulary (vocabulary)')
+        if not used:
+            _refuse(f'选一个词表（vocabulary）：{"、".join(found[:10])}', f'Pick the vocabulary (vocabulary): {", ".join(found[:10])}')
+    _refuse('写明词表（vocabulary）和状态表（states）：这份文档上的规则条目没有用同一个', 'Name the vocabulary (vocabulary) and the state map (states): the rule items on this document do not share one')
 
 
 def _type_checked(conn, user, english: str, what: tuple[str, str]) -> dict:
@@ -522,7 +556,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             conn.execute('ROLLBACK')
             raise
     out = action.out
-    return {'document': doc['element_id'], 'model': model, 'prompt_version': PROMPT_VERSION, 'calls': calls.made, 'max_calls': MAX_CALLS,
+    return {'document': doc['element_id'], 'vocabulary': vocabulary_name, 'model': model, 'prompt_version': PROMPT_VERSION, 'calls': calls.made, 'max_calls': MAX_CALLS,
             'drafted': [{k: v for k, v in d.items() if k != 'clause_asked'} for d in out['drafted']], 'covered': out['covered'], 'dropped': out['dropped'],
             'refused': out['refused'], 'questions': out['questions'], 'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'empty': empty,
             'not_returned': not_returned, 'settings': settings}
