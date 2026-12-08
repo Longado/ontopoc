@@ -1091,10 +1091,20 @@ class RunTableTests(unittest.TestCase):
             for tables in bad:
                 with self.subTest(tables=str(tables)[:40]), self.assertRaises(ValueError):
                     pipeline_python.run_table(self.conn, user, tables, 'def process(tables):\n    return []\n', self.COLUMNS)
-            for limits in ({'rows_out': 10 ** 9}, {'wall_seconds': 1}, {'rows_in': -1}):   # limits only tighten the step's own, and only the caps it knows
+            for limits in ({'rows_out': 10 ** 9}, {'rows_out': pipeline_python.RUN_TABLE_ROWS_OUT + 1}, {'wall_seconds': 1}, {'rows_in': -1}):   # limits only tighten its own, and only the caps it knows
                 with self.subTest(limits=limits), self.assertRaises(ValueError):
                     pipeline_python.run_table(self.conn, user, {'t': [{'x': 1}]}, 'def process(tables):\n    return []\n', self.COLUMNS, limits)
         popen.assert_not_called()
+
+    def test_it_keeps_every_row_in_memory_so_its_own_row_cap_is_lower_than_a_steps(self):
+        self.assertEqual(pipeline_python.RUN_TABLE_ROWS_OUT, 20_000)
+        self.assertLess(pipeline_python.RUN_TABLE_ROWS_OUT, pipeline_python.TABLE_LIMITS['rows_out'])
+        self.assertIn('memory', pipeline_python.run_table.__doc__)
+        with mock.patch.object(pipeline_python, 'availability', return_value={'available': True, 'reason': None, 'code': None, 'runtime': {}}), \
+                mock.patch.object(pipeline_python, '_table_run', return_value=([], {'outcome': 'ok'})) as run:
+            got = pipeline_python.run_table(self.conn, {'username': 'ann', 'token_id': None}, {'t': []}, 'def process(tables):\n    return []\n', self.COLUMNS)
+        self.assertEqual(run.call_args.args[3]['rows_out'], 20_000)
+        self.assertEqual(got['record']['table_limits']['rows_out'], 20_000)
 
     @NEEDS_SANDBOX
     def test_it_returns_the_rows_and_the_record_and_writes_nothing(self):
