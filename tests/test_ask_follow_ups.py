@@ -233,3 +233,11 @@ class ChatsCarryTests(StepsCase):
             status, body = ask(vera, '这些客户里，有多少是宁波的？', link=link['token'], conversation='l1')
             self.assertEqual((status, body['answer']['total']), (200, 4), body)
             self.assertEqual(model.requests[3]['earlier'][0]['figures'], [{'step': 2, 'what': 'total', 'value': 24}])
+
+
+class ScorerJudgeTests(StepsCase):
+    def test_the_scorer_reads_a_group_label_shown_as_name_then_code_by_its_name(self):
+        """drafters-2026-12-08 found two right answers labelled "name · code" counted wrong: the judge reads either order."""
+        case = {'expect': 'groups', 'truth': [['苏州汽车零部件客户04', 15600]]}
+        self.assertEqual(scorer().judge(case, 200, {'status': 'answered', 'answer': {'groups': [['苏州汽车零部件客户04 · KH004', 15600]]}}), 'right')
+        self.assertEqual(scorer().judge(case, 200, {'status': 'answered', 'answer': {'groups': [['苏州汽车零部件客户05 · KH005', 15600]]}}), 'wrong')
