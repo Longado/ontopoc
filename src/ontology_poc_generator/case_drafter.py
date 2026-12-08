@@ -129,7 +129,7 @@ INTERACTION_PROMPT = f"""You draft test cases for a controller from the clauses 
 
 You are given: every clause to cover (an id and the clause's text) and, as context only, clauses they name; {_GIVEN}
 
-Read all the clauses together first. Go through every pair of clauses that share a term, a state, a mode or a timer, and every path through the states (into each state, out of it, and back to the start), and draft a case wherever they meet; a document of twenty clauses or more usually has 30 to 60 such cases:
+Read all the clauses together first. Go through every pair of clauses that share a term, a state, a mode or a timer, and every path through the states (into each state, out of it, and back to the start), and draft a case wherever they meet; a document of twenty clauses or more usually has 30 to 60 such cases. Spread them over the whole document: write one case for each meeting you found, from the first section to the last, before a second case on any one of them (a reply that runs long loses its last cases):
 1. Order and timing: one clause's effect starts another clause's condition or its timer; a sequence through several clauses end to end; effects a clause requires in an order, checked in that order.
 2. Preconditions: a clause that acts only in a state or mode that another clause leads into. Reach that state through the other clause's steps, and show that the clause does not act before it.
 3. Combined conditions: the conditions of two clauses true at once, and each true while the other is false.
@@ -139,7 +139,7 @@ Read all the clauses together first. Go through every pair of clauses that share
 {_INVENT}
 {_CAN_FAIL}
 
-Every case verifies two clauses or more: "clauses" lists every clause it relies on, the clauses that set up its starting state included. Give it one design method. {_SOURCES}
+Every case cites every clause it relies on: "clauses" lists the two clauses or more whose behaviour it checks, and a clause used only to reach the starting state goes in that step's "sources", not in "clauses". Give it one design method. {_SOURCES}
 End with a report: contradictions you saw between clauses, decisions a person must make, and steps that cannot be automated.
 
 Answer with JSON only:
