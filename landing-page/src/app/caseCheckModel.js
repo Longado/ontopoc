@@ -1,4 +1,5 @@
 // Case check (case_check.py): a case set made elsewhere, held against a document's rule items. The service decides every verdict and every count; this only says them.
+import { stateOf } from "./caseTemplateModel.js";
 import { t } from "./i18n/index.js";
 
 export const VERDICTS = ["passes", "fails", "needs_look", "needs_runs"];   // needs_runs: needs a look, each with its reason (no run evidence, or D37) (never a pass)
@@ -153,8 +154,15 @@ export function cellLine(cell) {
 }
 
 /** The draft's request: the document picked, and the executed records when picked (optional: without them the cases are drafted from the confirmed
- * clauses alone). The case set picked is not needed: the AI writes it. */
+ * clauses alone; the case set picked is not needed: the AI writes it), and the clauses, the vocabulary and the state map a person picked; what they left
+ * empty is left to the service. */
 export function draftPayload(form) {
   if (!form.document) return null;
-  return form.records ? { document: form.document, records: form.records } : { document: form.document };
+  return {
+    document: form.document,
+    ...(form.records ? { records: form.records } : {}),
+    ...(form.clauses?.length ? { clauses: form.clauses } : {}),
+    ...(form.vocabulary ? { vocabulary: form.vocabulary } : {}),
+    ...(form.states ? { states: stateOf(form.states) } : {}),
+  };
 }

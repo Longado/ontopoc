@@ -41,8 +41,10 @@ LABELS = {
     'from_model': r'reason|text|ask|facts\[\d+\]|steps\[\d+\]\.text',
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
     # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
-    'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*|file(\[\d+\]\[\d+\]|\..+)',
-    # ...and a download of such a version (file_payload): its file name and its X-OntoPoc-Drafted-By-Model header say so, so every cell of it is the model's
+    'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*|file(\[\d+\]\[\d+\]|\..+)|drafter_cells\..+',
+    # ...and a download of such a version (file_payload): its file name and its X-OntoPoc-Drafted-By-Model header say so, so every cell of it is the model's;
+    # in a set exported into a lab's template, only the cells its provenance sheet says the drafter wrote, in a column its X-OntoPoc-Model-Written-Columns
+    # header names (drafter_cells): the lab's own cells are checked
     # what a model wrote, by the mark that travels with the data (workspace_store.model_written_columns): a column of a dataset, a pipeline or an object type, a
     # pipeline step's trial answer, a statistic of such a column, a case check over such cases. A table ({columns, rows}) is labelled by column, not here: see _marked
     # groups of a chart, a board card or an answer made by a column the model wrote (or an AI-generated property): each group's key and label are the model's
@@ -131,6 +133,10 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
      "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
      "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
+    ('http', r'GET /api/workspace/case-sets/export', r'cells\.OntoPoc (note|provenance)!.+',
+     "a drafted case set written into a lab's template (case_template): OntoPoc's own two sheets, the note (level drafted, the model and the prompt) and the "
+     "provenance of every cell written, may quote the model beside their labels; the cells the drafter wrote are cleared by the drafted label "
+     "(file_payload), and every other cell of the lab's template is checked"),
     ('http', r'POST /api/workspace/dashboards/draft',
      r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query_text is code's own text of the spec the board saves and runs (a chart's view and every statistic included), and nothing is saved until the person presses Apply"),
@@ -362,13 +368,16 @@ DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # a download of a dataset versio
 MODEL_WRITTEN_HEADER = 'X-OntoPoc-Model-Written-Columns'   # a download names the columns that hold what a model wrote here, URL-quoted JSON (download_headers)
 _TAG = re.compile(r'<[^>]*>')
 _XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+_CELL_PARTS = re.compile(r'xl/(sharedStrings\.xml|worksheets/sheet\d+\.xml)')   # an .xlsx's cells: read cell by cell where cells are told apart
 
 
 def file_payload(content_type: str, body: bytes, headers: dict | None = None):
     """A downloaded file as the check reads it: a zip (an .xlsx is one) member by member, each member's name as its key and an XML tag read as a line break (a
     cell's text is not run into the tag before it); a CSV cell by cell ([row][column]); anything else as its text. A file whose headers carry DRAFTED_HEADER
     is read as {drafted_by_model: true, file: ...}: the file says it is the model's, and only its contents are cleared by that (LABELS). A CSV or a workbook whose
-    headers carry MODEL_WRITTEN_HEADER is read as a table {columns: its first row, rows, model_written: the columns named}: only those columns' cells are cleared."""
+    headers carry MODEL_WRITTEN_HEADER is read as a table {columns: its first row, rows, model_written: the columns named}: only those columns' cells are cleared.
+    A drafted set in a lab's template is read cell by cell (_template_cells): only the cells its provenance sheet says the drafter wrote, in a column its
+    MODEL_WRITTEN_HEADER names, are cleared."""
     headers = headers or {}
     named = headers.get(MODEL_WRITTEN_HEADER)
     if named and not headers.get(DRAFTED_HEADER) and (content_type.startswith('text/csv') or content_type == _XLSX):
@@ -388,7 +397,31 @@ def file_payload(content_type: str, body: bytes, headers: dict | None = None):
         read = [list(row) for row in csv.reader(io.StringIO(body.decode('utf-8-sig', 'replace')))]
     else:
         read = body
-    return {'drafted_by_model': True, 'file': read} if headers.get(DRAFTED_HEADER) else read
+    if not headers.get(DRAFTED_HEADER):
+        return read
+    return (content_type == _XLSX and _template_cells(body, read, named)) or {'drafted_by_model': True, 'file': read}
+
+
+def _template_cells(body: bytes, read: dict, named: str | None) -> dict | None:
+    """A drafted set exported into a lab's template (case_template: the workbook has its provenance sheet), cell by cell as 'sheet!A1': under drafter_cells
+    the cells its provenance sheet says the drafter wrote in a column `named` (MODEL_WRITTEN_HEADER) lists (case_template.drafter_cells), cleared by the
+    drafted label; under cells every other one (the lab's own, its headers, code's, the note and provenance sheets: ALLOWED names only those two); under parts
+    every other part of the file, as file_payload reads it. None for any other workbook."""
+    import openpyxl
+    from urllib.parse import unquote
+    from ontology_poc_generator import case_template   # tests only: the export's own sheet and labels
+    book = openpyxl.load_workbook(io.BytesIO(body))
+    if case_template.PROVENANCE_SHEET not in book.sheetnames:
+        return None
+    columns = json.loads(unquote(named)) if named else []
+    drafter = case_template.drafter_cells(book, columns if isinstance(columns, list) else [])
+    out = {'drafted_by_model': True, 'drafter_cells': {}, 'cells': {}, 'parts': {n: t for n, t in read.items() if not _CELL_PARTS.fullmatch(n)}}
+    for ws in book.worksheets:
+        for line in ws.iter_rows():
+            for cell in line:
+                if cell.value is not None:
+                    out['drafter_cells' if (ws.title, cell.coordinate) in drafter else 'cells'][f'{ws.title}!{cell.coordinate}'] = str(cell.value)
+    return out
 
 
 def allowed(exit: str, where: str, key: str) -> bool:

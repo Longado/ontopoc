@@ -25,7 +25,7 @@ Limits, so the check is not read for more than it is:
   counted; get_route's own literal paths are held by the role table instead.
 - The case check (GET /api/workspace/case-check, and its change-reach) is for a builder no rule limits, so both readers are refused it in every state: its own fail-closed rule (a
   run resting on a rule item the reader cannot see is not shown) is not reached here; tests/test_case_check.py holds the refusal. So is the last drafted case set
-  (GET /api/workspace/case-sets, case_drafter).
+  (GET /api/workspace/case-sets, case_drafter), the past sets, the draft's choices, the export into a lab template and the templates (case_template).
 - One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied (a carried figure under a
   column kept from the model: tests/test_ask_follow_ups.py). Documents are hidden only
   from the viewer (a builder reads every document)."""
@@ -195,6 +195,11 @@ CALLS = [
     ('GET', '/api/workspace/case-check/change-reach?document={doc}&cases=orders', None),   # case_reach: for a builder no rule limits, as the case check
     ('GET', '/api/workspace/case-sets', None),   # case_drafter: the last drafted case set, for a builder no rule limits, as the case check
     ('GET', '/api/workspace/case-sets?document={doc}', None),
+    ('GET', '/api/workspace/case-sets?id=1', None),   # a past set reopened (case_drafter), as the last one
+    ('GET', '/api/workspace/case-sets/history', None),   # the past sets, counts and names only, as the case check
+    ('GET', '/api/workspace/case-sets/choices?document={doc}', None),   # the clauses, vocabularies and state maps a draft may pick, as the case check
+    ('GET', '/api/workspace/case-sets/export?set=1&template=x', None),   # a drafted set in a lab's template (case_template), as the case check
+    ('GET', '/api/workspace/case-templates', None),   # the lab templates and their column mappings (case_template), as the case check
     ('GET', '/api/workspace/questions-queue', None),   # question_queue: only on documents the reader may read and rule items they may see
     ('GET', '/api/workspace/questions-queue?document={doc}', None),
     ('GET', '/api/workspace/questions-queue?document=' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
@@ -325,6 +330,7 @@ POST_CLASSES = {
     '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
+    '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
     '/api/workspace/questions-queue/rule': WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
@@ -487,13 +493,14 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
-                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
+                 'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
                    'sources_http.sources_get': '/api/workspace/sources', 'sources_http.schedules_get': '/api/workspace/schedules', 'rule_items_route': '/api/workspace/rule-items',
                    'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
+                   'case_templates_route': '/api/workspace/case-templates',
                    'profiles_route': '/api/workspace/profiles', 'agent_requests_route': '/api/workspace/agent-requests',
                    'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')

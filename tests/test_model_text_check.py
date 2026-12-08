@@ -99,6 +99,45 @@ class ModelTextCheckTests(unittest.TestCase):
                     model_text.check('http', 'GET /api/workspace/datasets/cases', model_text.file_payload(kind, body))
                 model_text.check('http', 'GET /api/workspace/datasets/cases', model_text.file_payload(kind, body, {model_text.DRAFTED_HEADER: 'case_drafter:v1:m'}))
 
+    def test_an_export_into_a_lab_template_is_cleared_only_in_the_cells_its_provenance_sheet_says_the_drafter_wrote(self):
+        """Review of W3: the template export (case_template) holds the lab's own cells beside the model's. With the drafted header, only the cells its
+        provenance sheet labels as the drafter's, and OntoPoc's note and provenance sheets, are cleared; a template cell, a header and a cell code wrote are
+        checked. No route allows the export's sheets as a whole."""
+        said = 'Start edge in Standby enters Priming'
+        ask_model(Gateway(reply={'reasoning': said}), 'question_writer', 'v0', 'system', {'asked': 'cases'})
+        from openpyxl import Workbook
+        import io
+        where, kind = 'GET /api/workspace/case-sets/export', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        drafted = {model_text.DRAFTED_HEADER: 'case_drafter:v2:m', model_text.MODEL_WRITTEN_HEADER: '%5B%22Title%22%5D'}   # #196: the columns named, URL-quoted JSON
+
+        def body(at):
+            book = Workbook()
+            cases = book.active
+            cases.title = 'Test cases'
+            cases.append(['Case ID', 'Title'])
+            cases.append(['AI-001', 'x'])
+            book.create_sheet('OntoPoc note').append(['Drafted', 'x'])
+            provenance = book.create_sheet('OntoPoc provenance')
+            provenance.append(['Sheet', 'Cell', 'Case', 'Column', 'Provenance', 'Detail'])
+            provenance.append(['Test cases', 'A2', 'AI-001', 'Case ID', 'code', ''])
+            provenance.append(['Test cases', 'B2', 'AI-001', 'Title', 'drafted', ''])
+            book[at[0]][at[1]] = said
+            packed = io.BytesIO()
+            book.save(packed)
+            return packed.getvalue()
+
+        for key in ('xl/sharedStrings.xml', 'xl/worksheets/sheet1.xml'):
+            self.assertFalse(model_text.allowed('http', where, key), key)
+        for at in (('Test cases', 'B2'), ('OntoPoc note', 'B1'), ('OntoPoc provenance', 'F3')):
+            model_text.check('http', where, model_text.file_payload(kind, body(at), drafted))
+        for at in (('Test cases', 'A1'), ('Test cases', 'A2'), ('Test cases', 'C5')):
+            with self.subTest(at=at), self.assertRaises(model_text.ModelTextLeak):
+                model_text.check('http', where, model_text.file_payload(kind, body(at), drafted))
+        with self.assertRaises(model_text.ModelTextLeak):
+            model_text.check('http', where, model_text.file_payload(kind, body(('Test cases', 'B2'))))   # no header: nothing is cleared
+        with self.assertRaises(model_text.ModelTextLeak):   # a drafter cell in a column X-OntoPoc-Model-Written-Columns does not name is checked too
+            model_text.check('http', where, model_text.file_payload(kind, body(('Test cases', 'B2')), {model_text.DRAFTED_HEADER: 'case_drafter:v2:m'}))
+
     def test_a_turns_outcome_written_later_is_checked(self):
         from ontology_poc_generator import assistant_history, workspace_store
         with tempfile.TemporaryDirectory() as out:

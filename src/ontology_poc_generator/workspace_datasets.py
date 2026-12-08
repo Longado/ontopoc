@@ -321,21 +321,31 @@ DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a ver
 MODEL_WRITTEN_HEADER = 'X-OntoPoc-Model-Written-Columns'   # the columns of a download that hold what a model wrote, as URL-quoted JSON (model_text.MODEL_WRITTEN_HEADER)
 
 
+def drafted_file_name(stem: str, origin, model_written: bool, suffix: str) -> str:
+    """A download's file name from its stem (already in the reader's language): for a file whose origin says the case drafter wrote it, marked that the AI drafted it (its cells
+    are the model's), and for any other with model-written columns, that it holds AI-written text. One helper for every download that carries the model's
+    words: a dataset version's (_file_name) and a drafted set in a lab's template (case_template)."""
+    mark = tr('-AI起草', '-AI-drafted') if drafted_by_model(origin) else tr('-含AI生成', '-AI-written') if model_written else ''
+    return f'{stem}{mark}.{suffix}'
+
+
+def drafted_headers(origin, model_columns: list[str]) -> dict:
+    """The headers a download carries besides the file: MODEL_WRITTEN_HEADER naming the columns that hold what a model wrote, and for one the case drafter
+    wrote, DRAFTED_HEADER with its origin (the model and the prompt version), so an agent or a script reading the file is told which cells are the model's
+    words; none for a file without them. One helper, as drafted_file_name."""
+    return {**({MODEL_WRITTEN_HEADER: url_quote(json.dumps(model_columns, ensure_ascii=False))} if model_columns else {}),
+            **({DRAFTED_HEADER: origin} if drafted_by_model(origin) else {})}
+
+
 def _file_name(conn, name: str, shown: dict, suffix: str) -> str:
-    """A download's file name: the dataset and the version; for a version the case drafter wrote, that the AI drafted it (its cells are the model's), and for any
-    other version with model-written columns (model_written_columns), that it holds AI-written text."""
-    mark = tr('-AI起草', '-AI-drafted') if drafted_by_model(shown['origin']) else tr('-含AI生成', '-AI-written') if model_written_columns(conn, shown['id']) else ''
-    return tr(f'{name}-第{shown["version"]}版{mark}.{suffix}', f'{name}-v{shown["version"]}{mark}.{suffix}')
+    """A download's file name: the dataset and the version (drafted_file_name), by the version's origin and its model-written columns (model_written_columns)."""
+    return drafted_file_name(tr(f'{name}-第{shown["version"]}版', f'{name}-v{shown["version"]}'), shown['origin'], bool(model_written_columns(conn, shown['id'])), suffix)
 
 
 def download_headers(conn, name: str, version: int | None = None, user: dict | None = None) -> dict:
-    """The headers a download of this version carries besides the file: MODEL_WRITTEN_HEADER naming the columns that hold what a model wrote, and for a version the
-    case drafter wrote, DRAFTED_HEADER with its origin (the model and the prompt version), so an agent or a script reading the file is told which cells are the
-    model's words; none for a version without them."""
+    """The headers a download of this version carries besides the file (drafted_headers)."""
     shown = _export_version(conn, name, version, user)
-    model = model_written_columns(conn, shown['id']) if shown is not None else []
-    return {**({MODEL_WRITTEN_HEADER: url_quote(json.dumps(model, ensure_ascii=False))} if model else {}),
-            **({DRAFTED_HEADER: shown['origin']} if shown is not None and drafted_by_model(shown['origin']) else {})}
+    return {} if shown is None else drafted_headers(shown['origin'], model_written_columns(conn, shown['id']))
 
 
 class OwnRefused(ValueError):
