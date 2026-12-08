@@ -161,3 +161,12 @@ test("chosen tools are saved as refs in the propose and update bodies; taking ev
   assert.deepEqual(editPayload(shown, { ...formOf(shown), tools: [] }).tools, []);
   assert.equal("tools" in editPayload({ ...shown, tools: [] }, { ...formOf(shown), tools: [] }), false);
 });
+
+test("a call whose tool is not one of the agent's says so in fixed words: the service never echoes a name the model wrote", () => {
+  setLocale("en");
+  const view = outsideView({ outside: { calls: [{ call: 9, server: null, tool: null, outcome: "refused", code: "not_offered" }, { call: 10, server: "weather_desk", tool: "forecast", outcome: "ok", text: "Rain" }] } });
+  assert.deepEqual(view.calls.map((c) => c.lineText), ["A tool this agent does not have", "weather_desk · forecast"]);
+  setLocale("zh");
+  assert.equal(outsideView({ outside: { calls: [{ server: null, tool: null, outcome: "refused" }] } }).calls[0].lineText, "这个智能体没有的工具");
+  setLocale("en");
+});
