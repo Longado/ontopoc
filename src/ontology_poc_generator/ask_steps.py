@@ -105,7 +105,7 @@ Rules:
 - `definitions` lists the meanings and views a person confirmed. When a step asks for a view by name, list it in that step's "views".
 - `earlier` (when present) is this conversation's previous turns, oldest first: the question, the plan, how many objects each step found,
   and `figures`, the numbers the answer showed (a group's value without its label). Read a follow-up ("those customers", "of those, how many
-  were cancelled", "and last month?") against them and write a full plan again: code keeps nothing between turns, so to narrow what an
+  shipped late", "and last month?") against them and write a full plan again: code keeps nothing between turns, so to narrow what an
   earlier turn found, write its steps again and add a step that keeps their objects with IN (STEP k). A figure is for reading the question;
   never write it into a query as a value.
 - When the question cannot be written, set "steps" to [], say why in reasoning and set "missing": "ontology" when the objects, relations or
@@ -185,19 +185,17 @@ def carry(conn, user: dict | None, record: dict) -> tuple[dict | None, dict | No
 
 def figures(conn, record: dict) -> list[dict]:
     """The numbers a kept answer showed, each as {'step', 'what', 'value'} ('group' with the group's place in the list, never its label): the total, the
-    measure and the first CARRIED_GROUPS group values. A measure (and the group values, which are of it then) is left out when its column, or one of that
-    name, has its values kept from the model on any type the answer read: an amount may be of such a column."""
+    measure and the first CARRIED_GROUPS group values. A measure (and the group values, which are of it then) is left out when anything it is worked out from
+    has its values kept from the model now (amount_kept): an amount may be of such a column, or of a derived property that reads one."""
     numbers = [n for n in record.get('numbers') or [] if isinstance(n, dict) and isinstance(n.get('value'), (int, float)) and not isinstance(n.get('value'), bool)]
     if not numbers:
         return []
     trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
     query = (trace[-1].get('query') if trace else None) or {}
-    kept = {c for t in record.get('types', []) if isinstance(t, dict) and t.get('id') for c in hidden_values(conn, type_id(t['id']))}
-    fields = [str((query.get(k) or {}).get('field') or '') for k in ('measure', 'share') if isinstance(query.get(k), dict)]
-    amount_kept = any(f in kept or f.partition('.')[2] in kept or f.rpartition('.')[2] in kept for f in fields if f)
+    kept = amount_kept(conn, record, query)
     out, groups = [], 0
     for n in numbers:
-        if n.get('what') in ('measure', 'group') and amount_kept:
+        if n.get('what') in ('measure', 'group') and kept:
             continue
         if n.get('what') == 'group':
             groups += 1
@@ -207,6 +205,40 @@ def figures(conn, record: dict) -> list[dict]:
         elif n.get('what') in ('total', 'measure'):
             out.append({'step': n.get('step'), 'what': n['what'], 'value': n['value']})
     return out
+
+
+def amount_kept(conn, record: dict, query: dict) -> bool:
+    """Whether the final step's measure or share reads, now, a column whose values are kept from the model: the column itself (on any type the answer read,
+    by its name), or, when it names a derived property, any column that property is worked out from (its inputs, the column it measures and the columns of its
+    conditions, on their own types: workspace_questions.scope keeps such a property from the model the same way). Errs on the side of keeping."""
+    names = set()
+    for k in ('measure', 'share'):
+        m = query.get(k)
+        if not isinstance(m, dict):
+            continue
+        field = str(m.get('field') or '')
+        names |= {f for f in (field, field.partition('.')[2], field.rpartition('.')[2], field.lstrip('.')) if f}
+        derived = m.get('derived')
+        if isinstance(derived, dict):
+            names |= {str(derived[k2]) for k2 in ('label', 'name', 'english_name') if derived.get(k2)}
+        elif isinstance(derived, str) and derived:
+            names.add(derived)
+    if not names:
+        return False
+    read_types = [t['id'] for t in record.get('types', []) if isinstance(t, dict) and t.get('id')]
+    if any(c in names for t in read_types for c in hidden_values(conn, type_id(t))):
+        return True
+    for (content_json,) in conn.execute("SELECT content_json FROM element_state WHERE element_id LIKE 'derived:%'").fetchall():
+        content = json.loads(content_json or '{}')
+        if not ({content.get('name'), content.get('english_name')} & names):
+            continue
+        types = content.get('types') or [content.get('type')]
+        measured = types[-1]
+        read = [(measured, (content.get('measure') or {}).get('column')), *((content.get('type'), i.get('column')) for i in content.get('inputs') or []),
+                *((measured, f.get('column')) for f in content.get('conditions') or [])]
+        if any(t and c and c in hidden_values(conn, type_id(t)) for t, c in read):
+            return True
+    return False
 
 
 # --- reading the plan -----------------------------------------------------------------------------------------------------------------------------------
