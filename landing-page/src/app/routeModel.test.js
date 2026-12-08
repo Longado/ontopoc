@@ -184,7 +184,7 @@ test("the screen that confirms what one dataset version moved has an address und
 
 const ADDRESSES = ["#/home", "#/qa", "#/qa/3", "#/datasets", "#/datasets/x", "#/tasks", "#/notices", "#/types", "#/types/new", "#/types/x/edit", "#/types/x/props", "#/types/x/objects/2",
   "#/relations", "#/relations/new", "#/relations/x", "#/relations/x/edit", "#/lineage", "#/confirm", "#/confirm/group/x/2", "#/pipelines", "#/pipelines/new",
-  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/agents", "#/profiles", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3", "#/agent-link/3.abc"];
+  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/pages", "#/pages/new", "#/pages/3", "#/pages/3/edit", "#/agents", "#/profiles", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3", "#/agent-link/3.abc"];
 
 test("every page an address can open has one entry in the page table, and the table has no page no address opens", () => {
   const opened = new Set(ADDRESSES.map((a) => parseRoute(a).page));
@@ -194,8 +194,8 @@ test("every page an address can open has one entry in the page table, and the ta
 
 test("who may open which page comes from the table", () => {
   const viewer = { role: "viewer" }, builder = { role: "builder" }, admin = { role: "admin" };
-  for (const page of ["qa", "datasets", "types", "type", "relations", "lineage", "boards", "board", "account"]) assert.ok(mayOpen(page, viewer), page);
-  for (const page of ["boardnew", "boardedit", "agents", "confirm", "confirmgroup", "pipelines", "pipelinenew", "pipeline", "sources", "source", "schedules", "needed", "cases"]) {
+  for (const page of ["qa", "datasets", "types", "type", "relations", "lineage", "boards", "board", "apppages", "apppage", "account"]) assert.ok(mayOpen(page, viewer), page);
+  for (const page of ["boardnew", "boardedit", "apppagenew", "apppageedit", "agents", "confirm", "confirmgroup", "pipelines", "pipelinenew", "pipeline", "sources", "source", "schedules", "needed", "cases"]) {
     assert.ok(!mayOpen(page, viewer), page);
     assert.ok(mayOpen(page, builder), page);
   }
@@ -303,5 +303,17 @@ test("the watches have an address, one watch has its own under it, and every sig
   for (const role of ["viewer", "builder", "admin"]) {
     assert.equal(mayOpen("watches", { role }) && mayOpen("watch", { role }), true, role);   // the service decides who may make and change one
     assert.ok(navFor({ role }).flatMap((g) => g.items).some((i) => i.key === "watches"), role);
+  }
+});
+
+test("a low-code page has an address of its own: the list, a new one, one by its number, and its editor", () => {
+  assert.deepEqual(parseRoute("#/pages"), { page: "apppages" });
+  assert.deepEqual(parseRoute("#/pages/new"), { page: "apppagenew" });
+  assert.deepEqual(parseRoute("#/pages/3"), { page: "apppage", id: 3 });
+  assert.deepEqual(parseRoute("#/pages/3/edit"), { page: "apppageedit", id: 3 });
+  for (const hash of ["#/pages/0", "#/pages/x", "#/pages/3/other"]) assert.deepEqual(parseRoute(hash), { page: "notfound" }, hash);
+  for (const route of [{ page: "apppages" }, { page: "apppagenew" }, { page: "apppage", id: 3 }, { page: "apppageedit", id: 3 }]) {
+    assert.deepEqual(parseRoute(hrefFor(route)), route);
+    assert.equal(navKeyOf(route), "pages");
   }
 });
