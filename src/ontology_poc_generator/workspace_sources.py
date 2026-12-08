@@ -27,7 +27,7 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import recheck_after_write
 from ontology_poc_generator.source_connect import (
     DEFAULT_PORTS, generic_failure, KINDS, MAX_PULL_ROWS, TLS_MODES, SourceError, check_ca, connect, describe, records_of, screen_host)
-from ontology_poc_generator import source_rest
+from ontology_poc_generator import source_connect, source_rest
 from ontology_poc_generator.source_vault import seal, unseal
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
@@ -230,6 +230,7 @@ def create_source(conn, payload: dict, who: str | None) -> dict:
         return _create_rest(conn, name, payload, who)
     if kind not in KINDS:
         raise ValueError(tr('数据库类型只能选 PostgreSQL、MySQL 或 SQL Server', 'The database type can only be PostgreSQL, MySQL or SQL Server'))
+    source_connect.refuse_without_driver(kind)   # a type this server cannot reach is not saved: the same check the readiness answer makes (readiness.py)
     fields = _connection_fields(payload, kind)
     tls = _tls(payload, fields['host'])
     ca = _ca(payload, tls)

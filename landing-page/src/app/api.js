@@ -56,6 +56,8 @@ export const setPythonSteps = (on) => send("/api/settings", { python_steps: on }
 export const setSmtp = (smtp) => send("/api/settings", { smtp }).then((b) => b.smtp);
 
 export const getDatasets = () => request("/api/workspace/datasets").then((b) => b.datasets);
+/** What this server is set up for: {capabilities: {name: {available, reason, action, setting?}}, admin} (readiness.py; the setting only to an admin). */
+export const getReadiness = () => request("/api/workspace/readiness");
 
 /** {tasks, unreadable}: the tasks, and how many job records the service could not read. */
 export const getTasks = () => request("/api/workspace/tasks");

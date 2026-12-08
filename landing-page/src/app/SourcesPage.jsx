@@ -10,6 +10,8 @@ import { Select } from "./Select.jsx";
 import { ConnectWays, PassiveWay } from "./SourceWays.jsx";
 import { SourceWizard } from "./SourceWizard.jsx";
 import { RestSourceDialog } from "./RestSourceDialog.jsx";
+import { capabilityOf, notSetUpText, ready } from "./readinessModel.js";
+import { useReadiness } from "./useReadiness.js";
 import { KINDS, TLS_MODES, sourceBody, sourceProblem, statusText, tlsDefault, tlsWarning } from "./sourceModel.js";
 import { useLoad } from "./useLoad.js";
 import { FormDialog } from "./FormDialog.jsx";
@@ -96,11 +98,17 @@ export function SourcesPage() {
   const [state, reload] = useLoad(getSources, []);
   const [making, setMaking] = useState(false);
   const [makingRest, setMakingRest] = useState(false);
+  const readiness = useReadiness();
+  const restReady = ready(readiness, "rest_hosts");   // no host on the allow list: every REST source would be refused on save, so the button is a line saying so
   const sources = state.data ?? [];
   return (
     <main className="page">
       <PageHeader crumbs={[{ label: t("data.crumb.data") }, { label: t("sources.title") }]} title={t("sources.title")} sub={t("sources.sub")}
-        actions={admin && <><button className="secondary" onClick={() => setMakingRest(true)}>{t("sources.rest.add")}</button><button className="primary" onClick={() => setMaking(true)}>{t("sources.connect")}</button></>} />
+        actions={admin && <>
+          {restReady ? <button className="secondary" onClick={() => setMakingRest(true)}>{t("sources.rest.add")}</button>
+            : <span className="muted small">{t("sources.rest.add")}: {notSetUpText(capabilityOf(readiness, "rest_hosts"), true)}</span>}
+          <button className="primary" onClick={() => setMaking(true)}>{t("sources.connect")}</button>
+        </>} />
       {state.status === "error" && <p className="error">{state.error} <button className="plain" onClick={reload}>{t("common.retry")}</button></p>}
       {state.status === "loading" && !state.data && <p className="muted">{t("common.loading")}</p>}
       {state.data && !admin && <AskAdmin />}

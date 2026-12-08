@@ -20,6 +20,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/auth/me', SESSION),
     ('POST', r'/api/auth/(logout|password)', SESSION),
     ('GET', r'/api/auth/tokens', SESSION),
+    ('GET', r'/api/workspace/readiness', SESSION),   # what this server is set up for: per capability a boolean and a reason code; the setting's name to an admin only (readiness)
     ('POST', r'/api/auth/tokens(/revoke)?', SESSION),
     # read
     ('GET', r'/api/workspace/(datasets|types|relations)(/.+)?', 'viewer'),   # what a person sees of types and relations is filtered by who they are (type_access); a dataset's rows (?format=csv or xlsx) are refused to a viewer and to whom it is hidden (dataset_hidden)

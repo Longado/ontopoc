@@ -113,6 +113,7 @@ def hidden_rule_id() -> str:
 CALLS = [
     ('GET', '/api/ontology/health', None),
     ('GET', '/api/auth/me', None),
+    ('GET', '/api/workspace/readiness', None),
     ('GET', '/api/workspace/datasets', None),
     ('GET', '/api/workspace/datasets/orders', None),
     ('GET', '/api/workspace/datasets/orders?version=1', None),
