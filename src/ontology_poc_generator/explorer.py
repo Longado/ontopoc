@@ -23,7 +23,7 @@ from ontology_poc_generator.derived_properties import confirmed_columns
 from ontology_poc_generator.entity_names import matches_name
 from ontology_poc_generator.named_views import ORDERED_TEXT
 from ontology_poc_generator.object_relations import _relation_visible, relation_id, walk_limit
-from ontology_poc_generator.object_types import OBJECT_PAGE, RELATION_PREFIX, TypeRefused, _content, _state_view, _type_row, dataset_columns, element_row, enum_id, type_id
+from ontology_poc_generator.object_types import OBJECT_PAGE, RELATION_PREFIX, TypeRefused, _confirmers, _content, _state_view, _type_row, dataset_columns, element_row, enum_id, type_id
 from ontology_poc_generator.object_views import list_views, meaning_labels, view_id, view_summary, view_visible
 from ontology_poc_generator.pipeline_expr import NUMBER_TYPES
 from ontology_poc_generator.pipeline_funcs import register
@@ -241,8 +241,9 @@ def select(conn, user: dict | None, query: dict) -> dict:
         keep = set(summary['positions'])
         rows = [r for r in rows if r['pos'] in keep]
         used.append(vrow['element_id'])
+    walk = None
     if query['pivot']:
-        rows, more = _pivot(conn, user, query, table, rows)
+        rows, more, walk = _pivot(conn, user, query, table, rows)
         used += more
     if query['rows'] is not None:
         wanted = set(query['rows'])
@@ -253,24 +254,77 @@ def select(conn, user: dict | None, query: dict) -> dict:
     if query.get('search'):
         rows = [r for r in rows if _holds_word(r, table['fields'], query['search'])]
     used += [f['element'] for f in fields if f['derived']]
-    return {'table': table, 'rows': rows, 'used': used, 'fields': fields}
+    return {'table': table, 'rows': rows, 'used': used, 'fields': fields, **({'pivot': _pivot_counts(walk, rows)} if walk else {})}
 
 
-def _pivot(conn, user: dict | None, query: dict, table: dict, rows: list[dict]) -> tuple[list[dict], list[str]]:
+def _pivot(conn, user: dict | None, query: dict, table: dict, rows: list[dict]) -> tuple[list[dict], list[str], dict]:
+    """(the rows of the other type the source rows link to, the definitions the pivot stands on, what _pivot_counts needs). A many-to-many relation is walked
+    through its link table (each link row names one object at each end) or on the key both types share; a key is matched as every surface reads one (_canonical)."""
     p = query['pivot']
     relation = element_row(conn, relation_id(p['relation']))
     if relation is None or not _relation_visible(conn, relation, user):
         raise TypeRefused(tr('没有这个关系', 'There is no such relation'), 404)
     rc = _content(relation)
-    if walk_limit(rc):
-        raise TypeRefused(walk_limit(rc))
+    if walk_limit(rc, many=True):
+        raise TypeRefused(walk_limit(rc, many=True))
     other = 'to' if p['side'] == 'from' else 'from'
     if rc[p['side']] != p['source']['type'] or rc[other] != query['type']:
         raise TypeRefused(tr(f'关系“{rc["name"]}”不是从“{p["source"]["type"]}”连到“{query["type"]}”的', f'The relation "{rc["name"]}" does not connect "{p["source"]["type"]}" to "{query["type"]}"'))
     source = select(conn, user, p['source'])
     src_col, dst_col = rc[f'{p["side"]}_column'], rc[f'{other}_column']
-    linked = {_canonical(r['rec'].get(src_col)) for r in source['rows'] if _row_text(r['rec'].get(src_col)) is not None}
-    return [r for r in rows if _row_text(r['rec'].get(dst_col)) is not None and _canonical(r['rec'].get(dst_col)) in linked], [relation['element_id'], *source['used']]
+    key = lambda rec, col: _canonical(rec.get(col)) if _row_text(rec.get(col)) is not None else None
+    through: dict | None = None   # through a link table: {a source key: the target keys its link rows name}
+    link = rc.get('link')
+    if link:
+        dataset = current_dataset(conn, link['dataset'])
+        if dataset is None:
+            raise TypeRefused(tr(f'数据集“{link["dataset"]}”已经不在了', f'The dataset "{link["dataset"]}" is gone'), 409)
+        here, there = (c if isinstance(c, str) else c[0] for c in (link[f'{p["side"]}_column'], link[f'{other}_column']))
+        through = {}
+        for rec in dataset_records(conn, dataset):
+            a, b = key(rec, here), key(rec, there)
+            if a is not None and b is not None:
+                through.setdefault(a, set()).add(b)
+    reached = []   # for each source row: the target keys it reaches
+    for r in source['rows']:
+        k = key(r['rec'], src_col)
+        reached.append(set() if k is None else through.get(k, set()) if through is not None else {k})
+    linked = set().union(*reached)
+    kept = {}
+    for r in rows:
+        k = key(r['rec'], dst_col)
+        if k is not None and k in linked:
+            kept[r['n']] = k
+    walk = {'relation': relation, 'content': rc, 'reached': reached, 'keys': kept,
+            'source': {'type': p['source']['type'], 'name': source['table']['content']['name']}, 'target': {'type': query['type'], 'name': table['content']['name']},
+            'who_can_confirm': [] if relation['state'] == 'confirmed' else _confirmers(conn, relation, user)[1]}
+    return [r for r in rows if r['n'] in kept], [relation['element_id'], *source['used']], walk
+
+
+def _pivot_counts(walk: dict, rows: list[dict]) -> dict:
+    """What a pivot says beside its rows (after the target's own filters): the relation and whether it is confirmed (who can confirm it when not), the objects on
+    each side (the source objects picked, how many of them reach one, the target objects reached) and, across a many-to-many relation, the overlap as the relation
+    reports it for a grouped answer: source objects that reach more than one target, and target objects reached from more than one source (adding up per source
+    counts those twice)."""
+    row, rc = walk['relation'], walk['content']
+    per_key: dict = {}
+    for r in rows:
+        k = walk['keys'][r['n']]
+        per_key[k] = per_key.get(k, 0) + 1
+    reach = [sum(per_key.get(k, 0) for k in keys) for keys in walk['reached']]
+    sources_of: dict = {}
+    for keys in walk['reached']:
+        for k in keys:
+            sources_of[k] = sources_of.get(k, 0) + 1
+    out = {'relation': rc['english_name'], 'name': rc['name'], 'cardinality': rc['cardinality'], 'state': row['state'], 'confirmed': row['state'] == 'confirmed',
+           'who_can_confirm': walk['who_can_confirm'],
+           'sides': {'source': {**walk['source'], 'objects': len(walk['reached']), 'linked': sum(1 for n in reach if n)}, 'target': {**walk['target'], 'objects': len(rows)}},
+           'overlap': None}
+    if rc['cardinality'] == 'many_to_many':
+        several = sum(1 for n in reach if n > 1)
+        shared = sum(n for k, n in per_key.items() if sources_of.get(k, 0) > 1)
+        out['overlap'] = {'sources': several, 'targets': shared, 'any': bool(several or shared)}
+    return out
 
 
 # --- standing ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -318,13 +372,15 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
     for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE element_id LIKE ? ORDER BY element_id', (f'{RELATION_PREFIX}%',)).fetchall():
         rel = element_row(conn, element_id)
         rc = _content(rel)
-        if english not in (rc['from'], rc['to']) or not _relation_visible(conn, rel, user) or walk_limit(rc):   # a pivot joins on one column: not many to many, not several
+        if english not in (rc['from'], rc['to']) or not _relation_visible(conn, rel, user) or walk_limit(rc, many=True):   # a pivot joins on one column pair (many to many too)
             continue
+        who = [] if rel['state'] == 'confirmed' else _confirmers(conn, rel, user)[1]   # a pivot over it is grey until one of them confirms it
         for side in ('from', 'to'):
             if rc[side] == english:   # a relation of a type to itself is two ways: as the one it starts from, and as the one it ends at
                 other = rc['to' if side == 'from' else 'from']
                 relations.append({'id': rc['english_name'], 'name': rc['name'], 'side': side, 'other': other, 'other_name': _content(element_row(conn, type_id(other)))['name'],
-                                  'state': rel['state'], 'confirmed': rel['state'] == 'confirmed', 'cardinality': rc['cardinality']})
+                                  'state': rel['state'], 'confirmed': rel['state'] == 'confirmed', 'cardinality': rc['cardinality'], 'who_can_confirm': who,
+                                  **({'link': rc['link']['dataset']} if rc.get('link') else {})})
     return relations
 
 
@@ -385,7 +441,7 @@ def explore_table(conn, user: dict | None, raw_query, page=1) -> dict:
     shown = rows[(page - 1) * OBJECT_PAGE:page * OBJECT_PAGE]
     return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'outside': [_outside(table, r) for r in shown], 'total': len(rows), 'page': page, 'pages': pages,
             'limit': OBJECT_PAGE, 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows_limited': table['limit'] is not None,
-            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields']))}
+            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields'])), **({'pivot': got['pivot']} if 'pivot' in got else {})}
 
 
 # --- charts --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -553,7 +609,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     if fanned:
         raise TypeRefused(fan_refusal(measure['name'], pipeline, chart['fn'] if kind in ('number', 'bar', 'pie') else 'table'))
     out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), 'group': group and group['name'], 'measure': measure and measure['name'],
-           'fn': chart['fn'], 'rows_limited': table['limit'] is not None}
+           'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': got['pivot']} if 'pivot' in got else {})}
     if kind == 'histogram':
         return {**out, **_histogram(rows, measure, chart['bins'])}
     if reached is not None:
@@ -589,7 +645,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
 
 def _many_end(rel: dict) -> bool:
     """Whether the type this relation is seen from is on its many end, so each of its rows reaches at most one row on the other."""
-    return rel['cardinality'] == 'one_to_one' or (rel['cardinality'] == 'many_to_one') == (rel['side'] == 'from')
+    return rel['cardinality'] != 'many_to_many' and (rel['cardinality'] == 'one_to_one' or (rel['cardinality'] == 'many_to_one') == (rel['side'] == 'from'))
 
 
 def reach_options(conn, user: dict | None, english: str) -> list[dict]:
