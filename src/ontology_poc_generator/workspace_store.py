@@ -921,8 +921,8 @@ def model_edited_by(conn, dataset_id: int) -> list[str]:
 
 
 def model_matched(conn, dataset_id: int) -> list[str]:
-    """The marked columns of this version whose mark an upload gave them by matching a model-written column's cells under another header and in another place
-    (carry_model_marks), not the model's own output: owning one needs no changed cell (own_words), only the two people."""
+    """The marked columns of this version whose mark an upload gave them by matching a model-written column that is still in the upload beside them (a copy,
+    carry_model_marks), not the model's own output: owning one needs no changed cell (own_words), only the two people."""
     marked = set(model_written_columns(conn, dataset_id))
     return [c for c, v in (_carried(conn, dataset_id).get('columns') or {}).items() if v.get('matched') and c in marked]
 
@@ -1055,10 +1055,13 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
     plain = {key for key, m in sources.items() if not m.cells}   # marked columns with no prose (steps, values, clause ids): no similarity can carry them
     inherited = {(b['version'], c) for b in before if b for c in model_matched(conn, b['id'])}
 
-    def matched(key, name, position) -> bool:
-        """Whether the mark came to this column by matching another's cells, not as the model's own column under its header or in its place (nor from a column
-        that itself had it that way): the person may own it with no cell changed, by two people (own_words)."""
-        return key in inherited or (key[1].casefold() != name.casefold() and places[key] != position)
+    headers = {n.casefold() for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (dataset['id'],))}
+
+    def matched(key, name) -> bool:
+        """Whether the mark came to this column by matching a column that is still in the upload beside it under its own header: a copy, which the person may
+        own with no cell changed, by two people (own_words); or from a column that itself had it that way. With that column gone this one is the model's
+        column itself, renamed or moved (however many columns match it), and owning it still needs a changed cell."""
+        return key in inherited or (key[1].casefold() != name.casefold() and key[1].casefold() in headers)
     kept = {}
     for name, position in conn.execute('SELECT name, position FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset['id'],)).fetchall():
         cells = _cells(conn, dataset, name)
@@ -1072,7 +1075,7 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
             next((key for key in sorted(plain) if _unchanged_share(conn, dataset, name, cells, of(key), key[1])), None)
         if same:
             kept[name] = {'version': same[0], 'column': same[1], 'changed': sum(normal(c) not in sources[same].every for c in cells),
-                          **({'matched': True} if matched(same, name, position) else {})}
+                          **({'matched': True} if matched(same, name) else {})}
             continue
         flat = [normal(c) for c in cells]
         windows = [text_runs(c) for c in flat]
@@ -1080,7 +1083,7 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
                                       key=lambda kv: kv[1], default=((None, None), 0))
         if seen and seen >= MATCH_SHARE * len(cells):
             kept[name] = {'version': version, 'column': column, 'changed': sum(c not in sources[(version, column)].every for c in flat),
-                          **({'matched': True} if matched((version, column), name, position) else {})}
+                          **({'matched': True} if matched((version, column), name) else {})}
     if not kept:
         return []
     conn.executemany("INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, 'ai')", [(dataset['id'], c) for c in kept])
