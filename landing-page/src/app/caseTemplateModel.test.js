@@ -17,6 +17,7 @@ const TEMPLATE = {
   id: "clearwater", name: "Clearwater cases", version: 2, state: "checked", may_confirm: true, may_export: false, proposed_by: "Ann",
   problems: ["Test cases: Priority (G) has no mapping"],
   formulas: [{ sheet: "Test cases", cell: "A4", formula: "=ROW()-3" }],
+  external_links: ["http://example.invalid/prices.xlsx"],
   sheets: [
     { name: "Cover", use: "keep", header_row: 3, examples: 1, columns: [] },
     { name: "Test cases", use: "cases", header_row: 3, examples: 2, columns: [
@@ -64,10 +65,11 @@ test("the mapping: the sheet that takes the cases, every column with its field, 
   assert.deepEqual(mappingPayload(TEMPLATE, { Priority: "?" }), { id: "clearwater", version: 2, sheets: { "Test cases": { columns: { Priority: null } } } });
   assert.deepEqual(mappingPayload(TEMPLATE, {}, "Cover"), { id: "clearwater", version: 2, sheets: { Cover: { use: "cases" } } });
   const lines = templateLines(TEMPLATE);
-  assert.deepEqual(lines.map((l) => l.key), ["state", "problems", "formulas"]);
+  assert.deepEqual(lines.map((l) => l.key), ["state", "problems", "formulas", "links"]);
   assert.equal(lines[1].warn, true);
   assert.ok(lines[1].text.includes("Priority"));
-  assert.ok(lines[2].text.includes("A4"));
+  assert.ok(lines[2].text.includes("Test cases!A4 =ROW()-3"), lines[2].text);   // each formula cell with its text: the export writes none
+  assert.ok(lines[3].text.includes("http://example.invalid/prices.xlsx"), lines[3].text);
 });
 
 test("upload and export say exactly what the service takes", () => {
