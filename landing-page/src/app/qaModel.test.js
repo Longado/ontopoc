@@ -129,6 +129,14 @@ test("the caliber line names the view an answer read and no query quoting", () =
   assert.equal(criteriaLine({ query_text: "SELECT count(o) AS 数量\nFROM (o:`Order`)\nWHERE o.`status code` = 'Delivered'", ...view }, ""), "按已确认的定义：视图「Valid orders」，Order.status code = Delivered");
 });
 
+test("a view the query text names (o IN VIEW name) is said once, as the view, never as a filter", () => {
+  const view = { evidence: { views: [{ name: "有效订单", kind: "filter", rows: 144 }] } };
+  assert.equal(criteriaLine({ query_text: "SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单", ...view }, ""), "按已确认的定义：视图「有效订单」");
+  assert.equal(criteriaLine({ query_text: "SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单" }, ""), "按已确认的定义：视图「有效订单」");   // named by the text alone
+  assert.equal(criteriaLine({ model: "m", query_text: "SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW `有效 订单`\n  AND o.金额 > 50000", definitions: [] }, ""),
+    "按已确认的定义：视图「有效 订单」；模型写的筛选：订单.金额 > 50000");
+});
+
 test("a filter the model wrote is said as the model's reading of confirmed code meanings, never as a confirmed definition", () => {
   const meanings = [{ kind: "type", name: "Order" }, { kind: "meaning", name: "Order.status_code" }];
   const ownFilter = { model: "m", definitions: meanings, query_text: "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o.status_code NOT IN ('Cancelled', 'Refunded')" };
