@@ -569,7 +569,10 @@ def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, f
     dataset = f' · {the_set["dataset"]} v{the_set["dataset_version"]}' if the_set.get('dataset') else ''
     return [(tr('用例集', 'Case set'), f'#{set_id}{dataset}'),
             (tr('文档', 'Document'), f'{the_set.get("document_name") or the_set["document"]}' + (f' v{the_set["document_version"]}' if the_set.get('document_version') else '')),
-            (tr('起草', 'Drafted'), f'{the_set.get("model")} · {the_set.get("prompt_version")} · {the_set.get("by") or ""} · {the_set.get("at")}'),
+            (tr('起草', 'Drafted'), tr(f'这些用例是 AI 起草的（模型 {the_set.get("model")}，提示词 {the_set.get("prompt_version")}），一条都没有确认。'
+                                     f'由 {the_set.get("by") or ""} 于 {the_set.get("at")} 发起。',   # the words of the drafted download's page note
+                                     f'These cases were drafted by AI (model {the_set.get("model")}, prompt {the_set.get("prompt_version")}); none is confirmed. '
+                                     f'Requested by {the_set.get("by") or ""} at {the_set.get("at")}.')),
             (tr('级别', 'Level'), tr('草稿', 'drafted')),
             (tr('默认值', 'Defaults'), (tr(f'{d["of"]} 个预期值中的 {d["count"]} 个（{values}）', f'{d["count"]} of {d["of"]} expected values ({values})') if values
                                      else tr(f'{d["of"]} 个预期值中的 {d["count"]} 个', f'{d["count"]} of {d["of"]} expected values'))),
