@@ -368,7 +368,8 @@ class NoticeTests(DepthCase):
     def runs(self, client):
         return self.ok(client.get(ACTION_URL))['notify']['runs']
 
-    def test_a_sum_over_a_many_to_many_relation_is_evaluated_and_its_run_carries_the_doubled_flag(self):
+    def test_a_sum_over_a_many_to_many_relation_is_evaluated_and_one_objects_value_is_not_flagged(self):
+        """The flag follows the rows a value is worked out over: a condition reads one object's value, which counts no far object twice."""
         with self.service(gateway=None) as (base, out):
             team = self.world(base, 'cy')
             self.ready(team)
@@ -377,16 +378,16 @@ class NoticeTests(DepthCase):
             self.change(team)
             run = self.runs(team['ann'])[0]
             self.assertEqual(run['outcome'], 'sent', run)
-            self.assertEqual(run['doubled'], [{'relation': 'article_tag', 'fn': 'sum', 'column': 'score', 'relations': ['Article has tag'], 'shared': 1, 'repeated': 0}])
+            self.assertNotIn('doubled', run)
             told = self.ok(team['cy'].get('/api/workspace/notices'))['notices']
             self.assertEqual(len(told), 1)
-            self.assertIn('Article has tag', told[0]['text'])
+            self.assertNotIn('Article has tag', told[0]['text'])
             conn = self.db(out)
             try:
-                detail = json.loads(conn.execute("SELECT detail_json FROM notify_run WHERE kind = 'action' ORDER BY id DESC LIMIT 1").fetchone()[0])
+                detail = conn.execute("SELECT detail_json FROM notify_run WHERE kind = 'action' ORDER BY id DESC LIMIT 1").fetchone()[0]
             finally:
                 conn.close()
-            self.assertEqual(detail['doubled'], run['doubled'])
+            self.assertIsNone(detail)
 
     def test_a_count_over_a_many_to_many_relation_is_evaluated_and_not_flagged(self):
         with self.service(gateway=None) as (base, out):
