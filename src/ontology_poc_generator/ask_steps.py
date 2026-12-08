@@ -483,7 +483,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
         system, version = system + profile['block'], f'{STEPS_PROMPT_VERSION}+{PROMPT_VERSION}'
     from ontology_poc_generator import outside_mcp
     tooled = profile is not None and bool(profile['content'].get('tools'))
-    tools, scoped_out = outside_mcp.offered(conn, user, profile) if tooled else ([], set())
+    tools, unmarked = outside_mcp.offered(conn, user, profile) if tooled else ([], set())
     if tools:   # the outside tools it may call now, after everything else the prompt has
         system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}
@@ -501,7 +501,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
                 raise wq.QaRefused(model_failure_text(judgement.message), 502)
             model, reply = judgement.model, judgement.reply
             if calls == 1 and tooled and judgement.failure is None and isinstance(reply, dict) and reply.get('tools'):   # calls first: code makes them, the next reply plans
-                outside = box['outside'] = outside_mcp.run(conn, user, profile, sc, tools, scoped_out, reply['tools'])
+                outside = box['outside'] = outside_mcp.run(conn, user, profile, sc, tools, unmarked, reply['tools'])
                 most, problem, reply = 3, None, None
                 continue
             plan, problem = _plan(conn, user, sc, reply, known) if judgement.failure is None else ([], tr('回答不是 JSON', 'The reply is not JSON'))

@@ -41,12 +41,14 @@ export function serversView(listing, admin) {
   return { servers, allowEnv: listing?.allow_env || ALLOW_ENV, callsPerQuestion: callsPerQuestion(listing), admin: Boolean(admin) };
 }
 
-/** The form of a server, empty or filled from the saved one (the secret is never sent back, so it starts blank). */
+/** The form of a server, empty or filled from the saved one (the secret is never sent back, so it starts blank). While the admin has marked no tool as reading
+ * only, the tools whose server says so of them (read_only_hint) start ticked: a pre-fill for the admin to keep or untick, which counts only once saved. */
 export function serverForm(saved) {
   return {
     name: saved?.name ?? "", url: saved?.url ?? "", transport: saved?.transport ?? "streamable", auth: saved?.auth ?? "none", header_name: saved?.header_name ?? "X-Api-Key", secret: "",
     timeout_seconds: String(saved?.timeout_seconds ?? LIMITS.timeout_seconds[2]), deadline_seconds: String(saved?.deadline_seconds ?? LIMITS.deadline_seconds[2]),
-    max_bytes: String(saved?.max_bytes ?? LIMITS.max_bytes[2]), read_only: [...(saved?.read_only ?? [])],
+    max_bytes: String(saved?.max_bytes ?? LIMITS.max_bytes[2]),
+    read_only: (saved?.read_only ?? []).length ? [...saved.read_only] : (saved?.tools ?? []).filter((x) => x.read_only_hint).map((x) => x.name),
   };
 }
 
@@ -95,7 +97,8 @@ export function toolStates(refs, profile, choices) {
     const was = saved.get(ref);
     const now = offered.get(ref);
     const [server, ...rest] = String(ref).split(":");
-    const state = was ? (was.changed ? "changed" : was.available ? "available" : "unavailable") : now ? "available" : "unavailable";
+    const state = was ? (was.changed ? "changed" : was.available ? "available" : was.read_only === false && was.description != null ? "notReadOnly" : "unavailable")
+      : now ? "available" : "unavailable";
     return { ref, server: was?.server ?? now?.server ?? server, name: was?.name ?? now?.name ?? rest.join(":"), description: (now ?? was)?.description ?? "",
       read_only: Boolean((now ?? was)?.read_only), state, stateText: t(`outside.tool.${state}`), outside_text: true, label: t("outside.text.label") };
   });
@@ -106,7 +109,7 @@ export function toolStates(refs, profile, choices) {
 export function pickerRows(refs, profile, choices, most = 10) {
   const chosen = toolStates(refs, profile, choices).map((x) => ({ ...x, chosen: true, disabled: false }));
   const full = chosen.length >= most;
-  const rest = (choices ?? []).filter((c) => !(refs ?? []).includes(c.ref)).map((c) => ({
+  const rest = (choices ?? []).filter((c) => c.read_only && !(refs ?? []).includes(c.ref)).map((c) => ({   // only tools an admin marked read-only
     ref: c.ref, server: c.server, name: c.name, description: c.description ?? "", read_only: Boolean(c.read_only), state: null, stateText: "",
     outside_text: true, label: t("outside.text.label"), chosen: false, disabled: full,
   }));

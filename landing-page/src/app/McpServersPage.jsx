@@ -97,7 +97,7 @@ function ServerDialog({ server, onClose, onDone }) {
       <fieldset className="outside-readonly">
         <legend className="caption">{t("outside.form.readOnly")}</legend>
         {tools.length === 0 ? <p className="muted small">{t("outside.form.readOnlyNone")}</p> : tools.map((tool) => (
-          <label key={tool.name} className="check"><input type="checkbox" checked={f.read_only.includes(tool.name)} onChange={() => setF({ ...f, read_only: toggled(f.read_only, tool.name) })} /> {tool.name}</label>
+          <label key={tool.name} className="check"><input type="checkbox" checked={f.read_only.includes(tool.name)} onChange={() => setF({ ...f, read_only: toggled(f.read_only, tool.name) })} /> {tool.name}{tool.read_only_hint && <span className="muted small"> · {t("outside.tools.serverSays")}</span>}</label>
         ))}
         <p className="hint tight">{t("outside.form.readOnlyHint")}</p>
       </fieldset>

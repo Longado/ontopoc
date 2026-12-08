@@ -8,15 +8,17 @@ ONTOPOC_REST_HOSTS and checked by the same guard (source_rest: after DNS, every 
 dialled; the cloud metadata addresses are refused whatever the list says). The secret (a bearer token or a header key) is sealed (source_vault), goes only to
 the configured origin, and is replaced by *** in anything a server writes back (plain, URL-encoded or base64), so no record, answer or prompt holds it. Each
 server has a per-request timeout, a deadline for one whole call and a cap on the bytes one call may read. Testing a server (initialize, then tools/list) keeps
-its tool list; the admin marks which tools only read (the admin's word, not the server's annotation).
+its tool list; the admin marks which tools only read (the admin's word: a tool's own readOnlyHint only pre-fills the mark on the page, since the server says
+it of itself). Asking never writes to an outside system: only a tool an admin marked read-only may be named in a profile or called, by a person or a token.
+A write to an outside system goes through actions and a person's approval (writeback), never through a question.
 
-The profile. A profile names the tools it may call (agent_profiles: `tools`, refs '<server>:<tool>', with the hash of the description and input schema it was
-written with) and needs the skill ask_steps. Naming or changing them is an edit of the profile: another person confirms it. A tool whose description or schema
+The profile. A profile names the tools it may call (agent_profiles: `tools`, refs '<server>:<tool>' of tools an admin marked read-only, with the hash of the
+description and input schema it was written with) and needs the skill ask_steps. Naming or changing them is an edit of the profile: another person confirms it. A tool whose description or schema
 changed since is not offered until the profile is edited and confirmed again.
 
 Asking. Through such a profile the question writer (ask_steps) is told the tools it may call, below every rule, their names and descriptions inside an
 outside-text block. In its first reply it may ask for at most CALLS_PER_QUESTION calls; code checks each (the profile's, available, within the token's scope: a
-read token only the tools marked read-only; every input value against the same don't-send rule as model calls: no value of a column marked "don't send
+tool still marked read-only, whoever asks; every input value against the same don't-send rule as model calls: no value of a column marked "don't send
 values", of a column kept from the asker, or of rows and types they cannot read), makes it, screens what comes back (no control characters, no marker words
 and no runs of five dashes or equals signs: it cannot close its block), and hands it back in an outside-text block for the plan. A failing, slow or oversized
 call fails only itself, with a reason code and never the server's own words. Every call, refused or not, is a line of outside_call (append-only).
@@ -95,7 +97,7 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the server
     'tool_error': ('工具报告调用出错', 'The tool reported that the call failed'),
     'not_offered': ('这个工具不在这个智能体能用的工具里（没有配置、服务器没测通，或工具说明改过还没重新确认）', 'This tool is not among the tools this agent may use (not named, its server not tested, or its description changed and not confirmed again)'),
     'too_many_calls': (f'一个问题最多调用 {CALLS_PER_QUESTION} 次外部工具', f'A question may call outside tools at most {CALLS_PER_QUESTION} times'),
-    'token_scope': ('这个令牌只能读：只能调用管理员标为只读的工具', 'This token can only read: it may call only the tools an admin marked as reading only'),
+    'not_read_only': ('这个工具没有被管理员标为只读：提问从不写外部系统，所以不调用它（要写外部系统，走行为和人工批准）', 'An admin has not marked this tool as reading only: asking never writes to an outside system, so it is not called (a write goes through actions and a person\'s approval)'),
     'kept_value': ('输入里有不能发出去的值（标了不发送取值的列、你看不到的列或行）', 'The input holds a value that may not be sent (a column marked not to send values, or a column or row kept from you)'),
     'bad_arguments': ('调用要写成 {"tool": 工具, "arguments": {…}}，参数不能太长', 'A call is {"tool": tool, "arguments": {...}}, and its arguments may not be too long'),
     'marker': ('工具返回的文字里有像标记行的写法（标记行的字，或五个以上连着的 - 或 =），没有交给模型', "The tool's text holds something like a marker line (a marker's words, or five or more dashes or equals signs in a row), so it was not given to the model"),
@@ -416,7 +418,9 @@ def _listed_tool(t, client) -> dict | None:
         return None
     if len(description) > MAX_DESCRIPTION or len(shown) > MAX_SCHEMA or screen(description) or screen(shown) or screen(t['name']):
         return None
-    return {'name': t['name'], 'description': description, 'input_schema': schema, 'sha256': _sha(description, schema)}
+    annotations = t.get('annotations') if isinstance(t.get('annotations'), dict) else {}
+    return {'name': t['name'], 'description': description, 'input_schema': schema, 'sha256': _sha(description, schema),
+            'read_only_hint': annotations.get('readOnlyHint') is True}   # what the server says of it: it pre-fills the admin's mark on the page, nothing more
 
 
 # --- what a person reads ------------------------------------------------------------------------------------------------------------------------------------
@@ -427,7 +431,8 @@ def _tools(row: dict) -> list[dict]:
 
 def tool_view(server: str, tool: dict, read_only: list) -> dict:
     """A tool as anyone reads it: its description is the outside server's words, labelled outside text."""
-    return {'name': tool['name'], 'ref': f'{server}:{tool["name"]}', 'description': tool['description'], 'read_only': tool['name'] in read_only, 'outside_text': True}
+    return {'name': tool['name'], 'ref': f'{server}:{tool["name"]}', 'description': tool['description'], 'read_only': tool['name'] in read_only,
+            'read_only_hint': bool(tool.get('read_only_hint')), 'outside_text': True}
 
 
 def server_view(conn, row: dict, admin: bool) -> dict:
@@ -741,6 +746,11 @@ class Client:
 
 # --- a profile's tools --------------------------------------------------------------------------------------------------------------------------------------
 
+def _marked(row: dict, tool: dict) -> bool:
+    """Whether an admin marked this tool as reading only (the admin's word; the server's readOnlyHint does not count)."""
+    return tool['name'] in json.loads(row['config_json'])['read_only']
+
+
 def _listed(conn) -> dict:
     """{ref: (server row, tool)} of every tool of a server whose last test was ok."""
     out = {}
@@ -772,6 +782,9 @@ def profile_tools(conn, value, skills: list, old: list | None) -> list[dict]:
         ref = item if isinstance(item, str) else None
         if ref is None or ref not in listed:
             refuse(f'工具「{str(item)[:80]}」不在测通的外部 MCP 服务器列出的工具里', f'The tool "{str(item)[:80]}" is not among the tools a tested outside MCP server lists')
+        if not _marked(*listed[ref]):   # asking never writes to an outside system: a write goes through actions and a person's approval
+            refuse(f'工具「{ref}」没有被管理员标为只读，不能写进智能体：提问从不写外部系统，要写外部系统请走行为和人工批准',
+                   f'The tool "{ref}" is not marked read-only by an admin, so an agent cannot name it: asking never writes to an outside system; a write goes through actions and a person\'s approval')
         if all(o['ref'] != ref for o in out):
             out.append({'ref': ref, 'sha256': listed[ref][1]['sha256']})
     return out
@@ -789,14 +802,13 @@ def tools_view(conn, content: dict) -> list[dict]:
         found = listed.get(t['ref'])
         changed = found is not None and found[1]['sha256'] != t['sha256']
         out.append({'ref': t['ref'], 'server': server, 'name': name, 'description': found[1]['description'] if found else None, 'outside_text': True,
-                    'read_only': bool(found and name in json.loads(found[0]['config_json'])['read_only']), 'available': found is not None and not changed,
-                    'changed': changed})
+                    'read_only': bool(found and _marked(*found)), 'available': found is not None and not changed and _marked(*found), 'changed': changed})
     return out
 
 
 def choices(conn) -> list[dict]:
-    """What a builder may put in a profile's tools: every tool of a tested server."""
-    return [{**tool_view(row['name'], t, json.loads(row['config_json'])['read_only']), 'server': row['name']} for row, t in _listed(conn).values()]
+    """What a builder may put in a profile's tools: every tool of a tested server that an admin marked read-only."""
+    return [{**tool_view(row['name'], t, json.loads(row['config_json'])['read_only']), 'server': row['name']} for row, t in _listed(conn).values() if _marked(row, t)]
 
 
 def unavailable(conn, content: dict) -> list[str]:
@@ -807,24 +819,23 @@ def unavailable(conn, content: dict) -> list[str]:
 # --- asking -------------------------------------------------------------------------------------------------------------------------------------------------
 
 def offered(conn, user: dict | None, profile: dict | None) -> tuple[list[dict], set]:
-    """(the tools the question writer is offered through this profile, the refs of the profile's tools a read token may not call). A tool is offered when its
-    server tested ok and lists it as the profile was confirmed with it; to a read token only when an admin marked it read-only."""
+    """(the tools the question writer is offered through this profile, the refs of the profile's tools no longer marked read-only). A tool is offered when its
+    server tested ok, lists it as the profile was confirmed with it, and an admin marks it read-only now: for a person and a token alike, asking never writes
+    to an outside system."""
     if profile is None or not profile['content'].get('tools'):
         return [], set()
     listed = _listed(conn)
-    out, scoped_out = [], set()
-    reading = (user or {}).get('token_scope') == 'read'
+    out, unmarked = [], set()
     for t in profile['content']['tools']:
         found = listed.get(t['ref'])
         if found is None or found[1]['sha256'] != t['sha256']:
             continue
         row, tool = found
-        read_only = tool['name'] in json.loads(row['config_json'])['read_only']
-        if reading and not read_only:
-            scoped_out.add(t['ref'])
+        if not _marked(row, tool):   # it lost its mark since the profile was confirmed: refused at call time
+            unmarked.add(t['ref'])
             continue
         out.append({'ref': t['ref'], 'server': row['name'], 'name': tool['name'], 'description': tool['description'], 'input_schema': tool['input_schema'], 'row': row})
-    return out, scoped_out
+    return out, unmarked
 
 
 def prompt_block(tools: list[dict]) -> str:
@@ -916,7 +927,7 @@ def _log(conn, user: dict | None, profile: dict, server: str | None, tool: str |
                          said['version'], server, tool, json.dumps(inputs, ensure_ascii=False)[:MAX_ARGUMENTS + 100], outcome, code, size, ms)).lastrowid
 
 
-def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], scoped_out: set, asked) -> dict:
+def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], unmarked: set, asked) -> dict:
     """The calls the question writer asked for, each checked, made and logged: {'calls': [...], 'block': the outside-text block for the next request}. A
     refused or failed call is one line with its reason code; nothing a server said about a failure goes anywhere."""
     by_ref = {t['ref']: t for t in tools}
@@ -933,8 +944,8 @@ def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], sco
             code = 'too_many_calls'
         elif not isinstance(ref, str) or not isinstance(arguments, dict) or len(json.dumps(arguments, ensure_ascii=False)) > MAX_ARGUMENTS:
             code, inputs = 'bad_arguments', None
-        elif ref in scoped_out:
-            code = 'token_scope'
+        elif ref in unmarked:
+            code = 'not_read_only'
         elif tool is None:
             code = 'not_offered'
         else:

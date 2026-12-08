@@ -261,7 +261,7 @@ function TestChat({ profile }) {
   );
 }
 
-const TOOL_CHIP = { available: "confirmed", changed: "look", unavailable: "failed" };
+const TOOL_CHIP = { available: "confirmed", changed: "look", unavailable: "failed", notReadOnly: "failed" };
 
 /** An agent's outside tools: each with its state (available, changed since written, unavailable) and its description, labelled as the outside server's words. */
 function ToolList({ rows }) {
