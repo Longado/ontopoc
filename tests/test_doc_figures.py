@@ -1,0 +1,290 @@
+"""W4: Word documents keep their auto-numbering and tables, and their figures, tied to their clause; the case and rule drafters send the figures to a
+model that reads images, through the provider layer; a case citing a figure names it; a citation is checked against the terms of the steps that cite it.
+
+Built on an invented .docx made in code (tests/docx_fixture.py): no customer material. The fake models prove the mechanics only.
+
+- Numbering: a paragraph Word numbers itself (numbering.xml: levels, their start, a restart) is read with its number, so "4.1" is a clause of its own; a
+  document with no auto-numbering reads as it did (its clause ids do not move).
+- Tables: each table row is one paragraph, its cells joined by " | ".
+- Figures: PNG and JPEG are kept as document material with their own id (fig-1), at their place in the text ("[fig-1]"), so each belongs to the clause that
+  holds it; EMF and WMF are not read and are counted; a figure over the size limit, or past the count limit, is counted too. A figure is read only by those
+  who may read its document: every route that serves a document's figures answers a hidden one as one that is not there.
+- Drafting: the figures of the clauses sent go to the model only when the configured model reads images (model_gateway); otherwise drafting works as before
+  and says the figures were not read. A case citing a figure names it; a figure the document does not have, or one the model was not sent, is an error.
+- Citation support (D26): a cited clause should name a term or a state of the steps that cite it (after NFKC, case folding, "_" and "-" read as spaces and
+  spacing collapsed, the vocabulary's short description counting as a name), or hold a figure the case cites. Measured on the adjudicated case sets
+  (eval-rehearsal, 2026-12-08), none of the flags this raises was adjudicated a citation error, so it stays a note."""
+import base64
+import json
+import unittest
+from unittest import mock
+from urllib.parse import quote
+
+from ontology_poc_generator import access, change_walk
+from ontology_poc_generator.company_documents import load_document_file
+from ontology_poc_generator.model_gateway import OpenAICompatibleGateway
+from ontology_poc_generator.recognition import ModelCompletion
+from tests import docx_fixture as fx
+from tests.test_case_drafter import EN, Case, CaseModel, case, expect, step
+from tests.test_case_check import RECORDS_TEXT
+from tests.test_rule_items import STATES, DosingCase, part
+
+DOCX = 'controller-word.docx'
+
+
+def passages(paragraphs):
+    return [{'id': f'p{n}', 'where': f'paragraph {n}', 'text': p} for n, p in enumerate(paragraphs, 1)]
+
+
+def docx_part(data: bytes, name: str = DOCX, **more) -> dict:
+    return {'filename': name, 'content_base64': base64.b64encode(data).decode(), **more}
+
+
+class ReadingTests(unittest.TestCase):
+    def test_an_auto_numbered_clause_keeps_its_number(self):
+        read = load_document_file(DOCX, fx.spec_docx())['paragraphs']
+        self.assertIn('4. Start-up', read)
+        self.assertIn('4.1 ' + fx.CLAUSE_41, read)
+        self.assertIn('4.2 ' + fx.CLAUSE_42, read)
+        self.assertIn('5.1 ' + fx.CLAUSE_51, read)   # the second level restarts under 5.
+        self.assertIn('Modes 1, 5 and 6 are the stopped modes.', read)   # a bullet has no number
+        labels = [c['label'] for c in change_walk.clauses(passages(read))]
+        self.assertEqual(labels, [None, '4.', '4.1', '4.2', '4.3', '5.', '5.1'])
+
+    def test_a_table_cell_survives_as_a_row(self):
+        read = load_document_file(DOCX, fx.spec_docx())['paragraphs']
+        for row in fx.TABLE:
+            self.assertIn(' | '.join(row), read)
+        self.assertNotIn('dose_mode', [p for p in read if p == 'dose_mode'])   # never a cell on its own
+
+    def test_a_document_without_numbering_or_figures_reads_as_before(self):
+        read = load_document_file('plain.docx', _without_numbering(fx.spec_docx(figures=False)))['paragraphs']
+        self.assertIn(fx.CLAUSE_41, read)   # no number added where Word gives none
+        self.assertNotIn('4.1 ' + fx.CLAUSE_41, read)
+
+    def test_png_figures_are_kept_with_their_place_and_emf_is_counted(self):
+        bundle = load_document_file(DOCX, fx.spec_docx(), keep_figures=True)
+        self.assertIn('4.3 [fig-1]', bundle['paragraphs'])
+        self.assertEqual([(f['id'], f['mime'], f['data']) for f in bundle['figures']], [('fig-1', 'image/png', fx.png())])
+        self.assertEqual(bundle['figures_skipped'], {'emf_wmf': 1})
+        self.assertNotIn('figures', load_document_file(DOCX, fx.spec_docx()))   # the early screen's bundle carries no image bytes
+
+    def test_a_figure_over_the_size_limit_is_counted_not_read(self):
+        with mock.patch('ontology_poc_generator.company_documents.MAX_FIGURE_BYTES', 10):
+            bundle = load_document_file(DOCX, fx.spec_docx(), keep_figures=True)
+        self.assertEqual(bundle['figures'], [])
+        self.assertEqual(bundle['figures_skipped'], {'emf_wmf': 1, 'too_large': 1})
+        self.assertIn('4.3', bundle['paragraphs'])
+
+
+def _without_numbering(data: bytes) -> bytes:
+    """The same file with every numPr taken out of document.xml: Word gives no number anywhere."""
+    import io
+    import re
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, 'w') as dst:
+        for name in src.namelist():
+            body = src.read(name)
+            if name == 'word/document.xml':
+                body = re.sub(rb'<w:numPr>.*?</w:numPr>', b'', body)
+            dst.writestr(name, body)
+    return out.getvalue()
+
+
+class ImageModel(CaseModel):
+    """A fake case drafter that reads images: every call's images are kept, as the provider layer was handed them."""
+    reads_images = True
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.images = []
+
+    def complete_json(self, *, system_prompt, user_prompt, **limits):
+        self.images.append(limits.pop('images', None))
+        return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
+
+
+FIGURE_CASE = case('The figure shows Priming going on to Dosing', ['4.3'], 'state_transition',
+                   [step('pump_state', 'Priming', ['4.3', 'fig-1']), step('flow_rate', '8', ['4.2', 'fig-1'], **{'for': {'value': 3, 'unit': 's'}})],
+                   [expect('pump_state', 'Dosing', 'clause', ['4.3', 'fig-1'])])
+
+
+class WordCase(Case):
+    def word(self, model_class=ImageModel, by_clause=None, builders_only=False, report=None) -> dict:
+        self.model_ = model_class(by_clause or {}, report)
+        with mock.patch('tests.test_rule_items.NoModel', lambda: self.model_):
+            DosingCase.start(self)   # the dosing workspace, its vocabulary and state map
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('executed-records.csv', RECORDS_TEXT)]}))
+        doc = self.ok(self.ann.post('/api/workspace/documents/upload', docx_part(fx.spec_docx(), builders_only=builders_only)))
+        self.word_doc = self.ok(self.bob.post('/api/workspace/documents/confirm', {'id': doc['id'], 'version': doc['version']}))
+        return self.word_doc
+
+    def draft_word(self, clauses, status=200):
+        body = {'document': self.word_doc['id'], 'records': 'executed-records', 'clauses': clauses, 'vocabulary': 'term', 'states': STATES}
+        return self.ok(self.ann.post('/api/workspace/case-sets/draft', body, headers=EN), status)
+
+
+class FigureRouteTests(WordCase):
+    def test_figures_are_listed_with_their_clause_and_served(self):
+        doc = self.word()
+        page = self.ok(self.vera.get('/api/workspace/documents/' + quote(doc['id'], safe=''), headers=EN))
+        self.assertEqual([(f['id'], f['clause'], f['mime']) for f in page['figures']], [('fig-1', '4.3', 'image/png')])
+        self.assertEqual(page['figures_skipped'], {'emf_wmf': 1})
+        self.assertIn('EMF', page['figures_note'])
+        status, headers, body = self.raw_get(self.vera, f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-1')
+        self.assertEqual((status, headers.get('Content-Type'), body), (200, 'image/png', fx.png()))
+
+    def test_a_hidden_document_hides_its_figures(self):
+        doc = self.word(builders_only=True)
+        missing = self.vera.get('/api/workspace/documents/document:0000000000000000/figures/fig-1')
+        hidden = self.vera.get(f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-1')
+        self.assertEqual(hidden, missing)
+        self.assertEqual(hidden[0], 404)
+        self.assertEqual(self.bob.get(f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-1')[0], 200)
+        self.assertEqual(self.bob.get(f'/api/workspace/documents/{quote(doc["id"], safe="")}/figures/fig-9')[0], 404)
+
+    def test_the_figure_route_is_in_the_role_table_for_readers(self):
+        self.assertEqual(access.required_role('GET', '/api/workspace/documents/document:x/figures/fig-1'), 'viewer')
+
+    def raw_get(self, who, path):
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+        request = Request(self.base + path, headers={'Cookie': f'{who.cookie_name}={who.cookie}', 'Accept-Language': 'en'})
+        try:
+            with urlopen(request, timeout=30) as response:
+                return response.status, dict(response.headers), response.read()
+        except HTTPError as exc:
+            return exc.code, dict(exc.headers), exc.read()
+
+
+class FigureDraftTests(WordCase):
+    def test_a_figure_only_clause_yields_a_case_that_cites_the_figure(self):
+        report = {'covered': ['4.3'], 'uncovered': [], 'contradictions': [], 'decisions': [], 'not_automatable': [],
+                  'figures_read': [{'figure': 'fig-1', 'shows': 'The drawing shows the pump going from Priming to Dosing once the flow holds.'}]}
+        self.word(by_clause={'4.3': [FIGURE_CASE]}, report=report)
+        made = self.draft_word(['4.3'])['set']
+        kept = [c for c in made['cases'] if c['purpose'] == FIGURE_CASE['purpose']]
+        self.assertEqual(len(kept), 1, made['refused'])
+        self.assertEqual(kept[0]['figures'], [{'id': 'fig-1', 'clause': '4.3'}])
+        self.assertEqual(kept[0]['errors'], [])
+        self.assertEqual(made['coverage']['covered'], ['4.3'])
+        self.assertTrue(made['figures']['read'])
+        self.assertEqual(made['figures']['sent'], ['fig-1'])
+        self.assertEqual(made['coverage']['figures_read'], [report['figures_read'][0]])
+        sent = self.model_.requests[0]
+        self.assertEqual(sent['figures'], [{'id': 'fig-1', 'clause': '4.3'}])
+        self.assertIn('figures', self.model_.systems[0])
+        self.assertEqual([(i['id'], i['mime'], i['data']) for i in self.model_.images[0]], [('fig-1', 'image/png', fx.png())])
+
+    def test_without_an_image_model_drafting_works_and_says_figures_were_not_read(self):
+        plain = case('Start edge in Standby enters Priming', ['4.1'], 'state_transition',
+                      [step('pump_state', 'Standby', ['4.1']), {'term': 'start_cmd', 'from': '0', 'value': '1', 'sources': ['4.1']}],
+                      [expect('pump_state', 'Priming', 'clause', ['4.1'])])
+        self.word(model_class=CaseModel, by_clause={'4.1': [plain], '4.3': [FIGURE_CASE]})
+        made = self.draft_word(['4.1', '4.3'])['set']
+        self.assertFalse(made['figures']['read'])
+        self.assertIn('fig-1', made['figures']['says'])
+        self.assertIn('not read', made['figures']['says'])
+        self.assertTrue(all('images' not in limits for limits in self.model_.limits))
+        self.assertTrue(all('figures' not in r for r in self.model_.requests))
+        self.assertEqual(next(c for c in made['cases'] if c['purpose'] == plain['purpose'])['errors'], [])
+        cited = next(c for c in made['cases'] if c['purpose'] == FIGURE_CASE['purpose'])
+        self.assertIn('not_sent', [e['kind'] for e in cited['errors']])
+        self.assertTrue(any('fig-1' in e['says'] for e in cited['errors']))
+
+    def test_a_figure_the_document_does_not_have_is_an_error(self):
+        wrong = case('Cites a figure that is not there', ['4.3'], 'state_transition', [step('pump_state', 'Priming', ['4.3', 'fig-9'])],
+                     [expect('pump_state', 'Dosing', 'clause', ['4.3', 'fig-1'])])
+        self.word(by_clause={'4.3': [wrong]})
+        made = self.draft_word(['4.3'])['set']
+        errors = made['cases'][0]['errors']
+        self.assertEqual([e['kind'] for e in errors], ['no_such_figure'])
+        self.assertIn('fig-9', errors[0]['says'])
+
+
+class CitationSupportTests(WordCase):
+    def test_a_citation_whose_clause_lacks_the_steps_terms_is_flagged_as_a_note_by_D26(self):
+        """4.1 names start_cmd and Standby, never dose_mode or pump_run_cmd. The D26 measurement found no adjudicated citation error among such flags, so
+        it stays a note: the case is not failed for it."""
+        wrong = case('Dose mode 5 stops the pump', ['4.1'], 'equivalence_class', [step('dose_mode', '5', ['4.1'])],
+                     [expect('pump_run_cmd', '0', 'clause', ['4.1'])])
+        self.word(by_clause={'4.1': [wrong]})
+        drafted = self.draft_word(['4.1'])['set']['cases'][0]
+        self.assertEqual(drafted['errors'], [])
+        self.assertEqual([n['kind'] for n in drafted['notes']], ['not_mentioned'])
+        self.assertIn("cited source 4.1 doesn't mention dose_mode, pump_run_cmd", drafted['notes'][0]['says'])
+
+    def test_names_are_matched_after_normalising_and_by_the_short_description(self):
+        """4.2 says "the flow rate" (flow_rate) and 5.1 "the pump run command" (pump_run_cmd, whose vocabulary description is "Pump run command")."""
+        right = case('Mode 5 keeps the pump off while the flow holds', ['5.1'], 'equivalence_class',
+                     [step('flow_rate', '8', ['4.2']), step('dose_mode', '5', ['5.1'])], [expect('pump_run_cmd', '0', 'clause', ['5.1'])])
+        self.word(by_clause={'5.1': [right]})
+        drafted = self.draft_word(['4.2', '5.1'])['set']
+        kept = next(c for c in drafted['cases'] if c['purpose'] == right['purpose'])
+        self.assertEqual(kept['notes'], [])
+
+    def test_a_clause_holding_a_figure_the_case_cites_supports_it(self):
+        uncited = case('Priming goes on to Dosing, figure not cited', ['4.3'], 'state_transition', [step('pump_state', 'Priming', ['4.3'])],
+                       [expect('pump_state', 'Dosing', 'clause', ['4.3'])])
+        self.word(by_clause={'4.3': [FIGURE_CASE, uncited]})
+        made = self.draft_word(['4.3'])['set']
+        self.assertEqual(next(c for c in made['cases'] if c['purpose'] == FIGURE_CASE['purpose'])['notes'], [])
+        notes = next(c for c in made['cases'] if c['purpose'] == uncited['purpose'])['notes']
+        self.assertEqual([n['kind'] for n in notes], ['not_checkable'])
+
+
+class RuleDrafterFigureTests(WordCase):
+    def test_the_rule_drafter_sends_the_clauses_figures(self):
+        class Items(ImageModel):
+            def complete_json(self, *, system_prompt, user_prompt, **limits):
+                self.images.append(limits.pop('images', None))
+                self.requests.append(json.loads(user_prompt))
+                self.systems.append(system_prompt)
+                return ModelCompletion(provider='fake', model='fake-rule-drafter', content=json.dumps({'items': []}))
+        self.word(model_class=Items)
+        body = {'document': self.word_doc['id'], 'clauses': ['4.2', '4.3'], 'vocabulary': 'term', 'states': STATES}
+        self.ok(self.ann.post('/api/workspace/rule-items/draft', body, headers=EN))
+        self.assertEqual([i['id'] for i in self.model_.images[0]], ['fig-1'])
+        self.assertEqual(self.model_.requests[0]['figures'], [{'id': 'fig-1', 'clause': '4.3'}])
+
+
+class GatewayTests(unittest.TestCase):
+    def test_images_go_to_the_endpoint_as_image_parts(self):
+        sent = []
+
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return self.body
+
+        def opener(request, timeout):
+            sent.append(json.loads(request.data))
+            return Response(json.dumps({'choices': [{'message': {'content': '{}'}, 'finish_reason': 'stop'}]}).encode())
+        gateway = OpenAICompatibleGateway(api_base='https://openrouter.ai/api/v1', api_key='k', model='anthropic/claude-sonnet-5.5', opener=opener)
+        self.assertTrue(gateway.reads_images)
+        gateway.complete_json(system_prompt='s', user_prompt='{}', images=[{'id': 'fig-1', 'mime': 'image/png', 'data': fx.png()}])
+        content = sent[0]['messages'][1]['content']
+        self.assertEqual(content[0], {'type': 'text', 'text': '{}'})
+        self.assertEqual(content[1], {'type': 'text', 'text': 'Figure fig-1:'})
+        self.assertEqual(content[2]['image_url']['url'], 'data:image/png;base64,' + base64.b64encode(fx.png()).decode())
+        gateway.complete_json(system_prompt='s', user_prompt='{}')
+        self.assertEqual(sent[1]['messages'][1]['content'], '{}')   # no image: the request is as it always was
+
+    def test_which_models_read_images(self):
+        deepseek = OpenAICompatibleGateway(api_base='https://api.deepseek.com', api_key='k', model='deepseek-flash')
+        self.assertFalse(deepseek.reads_images)
+        told = OpenAICompatibleGateway(api_base='https://example.test/v1', api_key='k', model='m', reads_images=True)
+        self.assertTrue(told.reads_images)
+
+
+if __name__ == '__main__':
+    unittest.main()

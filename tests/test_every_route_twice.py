@@ -50,6 +50,7 @@ from ontology_poc_generator import access, accounts, mcp_server, ontology_server
 from ontology_poc_generator import ask_steps
 from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
+from tests import docx_fixture
 from tests.test_two_person import SigningTestCase
 
 SAMPLE = Path(__file__).resolve().parents[1] / 'docs' / 'pilot' / 'sample'
@@ -62,6 +63,8 @@ COUNT = {'reasoning': 'test', 'query': {'start': 'order', 'where': [], 'via': []
 VISIBLE_DOC = ('order-handling.md', '# Order handling\n\nA paid order is shipped within five working days.\n\nA cancelled order is never shipped and is refunded in full.\n')
 HIDDEN_DOCS = (('pricing-memo.md', '# Pricing memo\n\nThe list price of an order above 5000 is reviewed by a second builder.\n', True, True),   # builders only, confirmed
                ('draft-returns.md', '# Returns draft\n\nA delivered order may be returned within thirty days.\n', False, False))   # waiting for a second person
+# W4: a Word file with a figure, builders only and confirmed: its figure is document material and is hidden with it (tests/docx_fixture.py, invented)
+HIDDEN_FIGURE_DOC = 'figure-memo.docx'
 SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
 QUESTION = 'How many orders are there?'
@@ -99,7 +102,7 @@ VOLATILE = [
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
 VARIANTS = {'row': ('base', READERS), 'row_broken': ('base', READERS), 'type': ('base', READERS), 'doc': ('base', ('vera',)), 'pipeline': ('type', READERS)}
 HIDDEN_KIND = {'row': 'a row outside the reader\'s row rule', 'row_broken': 'a row outside the reader\'s row rule whose customer does not exist (it fails the relation check)', 'type': 'an object type (and its dataset) the reader may not open',
-               'doc': 'a builders-only document and a document waiting for confirmation', 'pipeline': 'a pipeline reading a dataset the reader may not see'}
+               'doc': 'a builders-only document, a document waiting for confirmation and a builders-only Word file with a figure', 'pipeline': 'a pipeline reading a dataset the reader may not see'}
 
 
 def doc_id(name: str) -> str:
@@ -179,6 +182,9 @@ CALLS = [
     ('GET', '/api/workspace/documents/{doc}', None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[1][0]), safe=''), None),
+    ('GET', '/api/workspace/documents/{doc}/figures/fig-1', None),   # the visible document has no figure: the same 404 in every state
+    ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_FIGURE_DOC), safe=''), None),
+    ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_FIGURE_DOC), safe='') + '/figures/fig-1', None),
     ('GET', '/api/workspace/rule-items', None),
     ('GET', '/api/workspace/rule-items?document={doc}', None),
     ('GET', '/api/workspace/rule-items?document=' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
@@ -483,7 +489,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # The GET dispatchers under the role table's wildcard patterns, and how many branches each has on its path or query (counted from the source by BRANCH). A
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
-DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
+DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3}
@@ -711,6 +717,9 @@ def build_state(team, variant: str):
         for name, text, builders_only, confirm in HIDDEN_DOCS:
             put_doc(ann, bob, name, text, builders_only, confirm)
         put_rule(ann, bob, doc_id(HIDDEN_DOCS[0][0]), HIDDEN_RULE)
+        figured = must(ann.post('/api/workspace/documents/upload', {'filename': HIDDEN_FIGURE_DOC, 'content_base64': base64.b64encode(docx_fixture.spec_docx()).decode(),
+                                                                    'builders_only': True}), HIDDEN_FIGURE_DOC)
+        must(bob.post('/api/workspace/documents/confirm', {'id': figured['id'], 'version': figured['version']}), f'confirm {HIDDEN_FIGURE_DOC}')
     return link
 
 
