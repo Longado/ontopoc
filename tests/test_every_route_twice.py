@@ -4,7 +4,7 @@ What a person is served must not depend on anything they may not see. Each works
 steps in the same order; a variant only adds one thing kept from the readers: a row their row rule leaves out (and one that also fails the relation check), an
 object type they may not open, a builders-only and a waiting document, a pipeline on data they may not see. Then every read route (every GET in access.ROUTES,
 the read POSTs a read-only token may make, the two POSTs worked out on a copy) and every read MCP tool is called as each reader, with the same inputs, in both
-states; the bodies are compared after normalising only VOLATILE (times) and TIME_ORDERED (two lists ordered by a one-second time). What the fake model was sent
+states; the bodies are compared after normalising only VOLATILE (times) and TIME_ORDERED (one list ordered by a one-second time). What the fake model was sent
 while a reader asked is compared the same way; one question sends document passages, and one the model declines, so the refusal is compared too.
 
 Every differing JSON path counts. KNOWN_LEAKS (leaks on main, not fixed here) and ALLOWED (deliberate disclosures, Leader ruling) each set aside exact paths of
@@ -371,9 +371,6 @@ TIME_ORDERED = {
     'GET /api/workspace/receipt': ('confirmations', 'sorted newest first by confirmed_at, which has one-second resolution; confirmations made in the same second '
                                                     'keep element-id order, those a second apart do not, so the order depends on how fast the state was built '
                                                     '(workspace_receipt.summary: no tiebreak by confirmation id)'),
-    'GET /api/workspace/tasks': ('tasks', 'sorted newest first by at, which has one-second resolution (workspace_store._now); the one upload stores its datasets '
-                                          'one after another, so whether a second passes between two of them depends on how fast the state was built: in the same '
-                                          'second they keep the order they were stored in, a second apart they do not (workspace_tasks.list_tasks: no tiebreak)'),
 }
 
 
@@ -562,7 +559,7 @@ def build_state(team, variant: str):
     ids = {u['username']: u['id'] for u in must(admin.get('/api/users'), 'users')['users']}
     must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_text(HIDDEN_ROWS.get(variant))),
                                                              csv_part('customers.csv', (SAMPLE / 'customers.csv').read_text(encoding='utf-8')),
-                                                             csv_part('order_terms.csv', ORDER_TERMS)]}), 'upload')   # one upload; its datasets are stamped one by one, to the second (TIME_ORDERED)
+                                                             csv_part('order_terms.csv', ORDER_TERMS)]}), 'upload')   # one upload of three datasets: tasks, newest first even within a second (workspace_tasks)
     must(ann.post('/api/workspace/types', {'english_name': 'order', 'name': 'Order', 'dataset': 'orders', 'key': ['order_id'],
                                            'properties': [{'column': c, **({'enum': True} if c == 'status_code' else {})} for c in ('order_id', 'customer_id', 'order_date', 'amount', 'status_code')],
                                            'enums': {'status_code': MEANINGS}}), 'order')
@@ -739,17 +736,6 @@ class RouteListTests(unittest.TestCase):
         self.assertFalse(allowed('type', key, '$.types (length)', (1, 2)))   # nothing else of the body
         self.assertFalse(allowed('type', 'zh GET /api/workspace/types/order', '$.hidden', (0, 1)))
         self.assertTrue(all(a['why'] for a in ALLOWED) and all(k['why'] for k in KNOWN_LEAKS))
-
-    def test_the_task_list_compares_alike_whether_or_not_a_second_passed_inside_the_upload(self):
-        # one upload stores its datasets one after another, each stamped to the second: in the same second the task list keeps the order they were stored in,
-        # a second apart it is newest first (seen once on CI: test_row_lena_no_new_differences, and made to happen with a clock that ticks at each version)
-        customers = {'kind': 'upload', 'id': 'customers@1', 'title': 'customers', 'at': '<time>', 'rows': 40}
-        terms = {'kind': 'upload', 'id': 'order_terms@1', 'title': 'order_terms', 'at': '<time>', 'rows': 5}
-        same, apart = ({'tasks': list(order), 'unreadable': 0} for order in ((customers, terms), (terms, customers)))
-        for lang in ('zh', 'en'):
-            key = f'{lang} GET /api/workspace/tasks'
-            self.assertEqual(all_paths(canonical(key, (200, json.dumps(same))), canonical(key, (200, json.dumps(apart)))), {})
-            self.assertNotEqual(all_paths(canonical(key, (200, json.dumps(same))), canonical(key, (200, json.dumps({**apart, 'tasks': [terms]})))), {})   # entries still compared
 
     def test_every_dispatcher_branch_has_a_call(self):
         gets = [p for m, p, _ in CALLS if m == 'GET']

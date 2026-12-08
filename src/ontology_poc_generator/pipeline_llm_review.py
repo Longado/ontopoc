@@ -129,7 +129,7 @@ def run_rows(conn, service: LlmService, pipeline_id: str, step: dict, names: lis
 
 def labels_of(conn, pipeline_id: str, step_id: str) -> list[dict]:
     return [{'row_hash': h, 'fields': json.loads(f), 'expected': json.loads(e), 'who': w, 'at': a} for h, f, e, w, a in conn.execute(
-        'SELECT row_hash, fields_json, expected_json, who, at FROM llm_label WHERE pipeline_id = ? AND step_id = ? ORDER BY at, row_hash', (pipeline_id, step_id))]
+        'SELECT row_hash, fields_json, expected_json, who, at FROM llm_label WHERE pipeline_id = ? AND step_id = ? ORDER BY at, rowid', (pipeline_id, step_id))]   # one second: in the order written
 
 
 def save_labels(conn, pipeline_id: str, step: dict, names: list[str], labels, who: str | None, who_user_id: int | None) -> int:

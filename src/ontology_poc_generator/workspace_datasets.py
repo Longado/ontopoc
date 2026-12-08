@@ -167,7 +167,7 @@ def dataset_detail(conn, name: str, version: int | None = None, page: int = 1, u
     page = min(max(page, 1), pages)
     cursor = conn.execute(f'SELECT {cols} FROM {_quote(shown["table_name"])} ORDER BY rowid LIMIT {PREVIEW_ROWS} OFFSET {(page - 1) * PREVIEW_ROWS}')
     versions = _rows(conn, 'SELECT * FROM dataset WHERE name = ? ORDER BY version DESC', (name,))
-    skipped = _rows(conn, 'SELECT time, who, after_json FROM log WHERE element_id = ? AND change = ? ORDER BY time DESC', (f'dataset:{name}', NO_CHANGE))
+    skipped = _rows(conn, 'SELECT time, who, after_json FROM log WHERE element_id = ? AND change = ? ORDER BY time DESC, rowid DESC', (f'dataset:{name}', NO_CHANGE))   # one second: the later first
     detail = {'name': name, 'origin': _origin(conn, shown['origin'], user), 'version': shown['version'], 'version_at': shown['imported_at'], 'current_version': current['version'],
             'rows': total, 'updated_at': _updated_at(conn, name, current['imported_at']), 'who': shown['who'], 'readers': dataset_readers_of(conn, name, user, everyone=False),
             'dropped': json.loads(shown['dropped_json'] or '{}'), 'columns': columns, 'key_checks': checks,
