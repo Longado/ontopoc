@@ -213,9 +213,9 @@ CALLS = [
     ('GET', '/api/workspace/ask/{q}', None),
     ('GET', '/api/workspace/ask/{q}?page=1', None),
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}),   # a shared thread of the reader's own (ask_threads)
-    ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 1}),   # ann's thread continued: its earlier turn carried under the reader's access
+    ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 1}),   # vera's thread continued: its earlier turns carried under the reader's access
     ('GET', '/api/workspace/ask/threads', None),
-    ('GET', '/api/workspace/ask/threads/1', None),   # ann's thread: her turn (asked before the row rule) worked out again for the reader, never her stored count
+    ('GET', '/api/workspace/ask/threads/1', None),   # vera's thread: her turn (asked before the row rule) re-checked for her and worked out again for lena, never the stored count
     ('GET', '/api/workspace/ask/threads/{t}', None),
     ('GET', '/api/workspace/checked/question/{q}', None),
     ('POST', '/api/workspace/query', {'text': 'SELECT count(o) FROM (o:order)'}),
@@ -614,7 +614,10 @@ def build_state(team, variant: str):
     status, text = raw_call(ann.base, '/api/workspace/agent-requests', {'action': 'expedite', 'key': {'order_id': 'O0001'}, 'params': {'status_code': '3'}, 'reason': 'asked', 'profile': 'desk'}, head)
     assert status == 409 and json.loads(text)['code'] == 'confirmed', text
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
-    must(ann.post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')   # thread 1, asked before the row rule: its kept count holds the rows kept from the readers
+    # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
+    # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
+    # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
+    must(team['vera'].post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
                                                    'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')

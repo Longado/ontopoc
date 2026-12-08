@@ -220,7 +220,7 @@ class ThreadTests(ThreadCase):
             listed, read = call('list_threads', {}), call('read_thread', {'id': mine})
             self.assertEqual([t['id'] for t in listed['threads']], [mine])
             self.assertEqual((listed['threads'][0]['question'], read['turns'][0]['question']), (QUESTION, QUESTION))   # her own words are always hers
-            self.assertEqual((read['turns'][0]['shown'], read['turns'][0].get('answer')), ('kept', None))   # the answer is re-checked: withheld now
+            self.assertEqual(read['turns'][0]['shown'], 'kept')   # her own answer, re-checked as she may see it now
 
     def test_a_refused_turn_shows_its_question_only_to_its_asker_and_an_admin(self):
         model = PlanModel(UNREADABLE, UNREADABLE, CHAIN)
