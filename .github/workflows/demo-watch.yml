@@ -1,0 +1,61 @@
+name: demo-watch
+
+# Every 30 minutes, checks the public demo with deploy/demo/watch.sh (home page and health endpoint, 200 on both and
+# {"ok": true}, two retries 30 s apart). Down: opens one issue labelled demo-down, or comments on the open one. Back
+# up: comments and closes it. Only the built-in token; nothing secret goes in, and the report quotes public pages.
+# For planned maintenance set the repository variable DEMO_WATCH_OFF=1 (Settings > Secrets and variables > Actions >
+# Variables); delete it afterwards. Steps in docs/DEPLOY.md.
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: demo-watch
+  cancel-in-progress: false   # two runs at once could both open an issue
+
+env:
+  DEMO_URL: https://35-229-236-140.sslip.io   # the one place the demo's address is written
+
+jobs:
+  watch:
+    if: vars.DEMO_WATCH_OFF != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the demo
+        id: check
+        run: |
+          set +e
+          sh deploy/demo/watch.sh "$DEMO_URL" > "$RUNNER_TEMP/report.md"
+          code=$?
+          cat "$RUNNER_TEMP/report.md"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" -le 1 ]   # 0 up, 1 down; anything else is the script failing, and fails the run
+      - name: Open, update or close the demo-down issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CODE: ${{ steps.check.outputs.code }}
+        run: |
+          set -eu
+          open=$(gh issue list --label demo-down --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ "$CODE" = 1 ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body-file "$RUNNER_TEMP/report.md"
+            else
+              gh label create demo-down --color B60205 --description "The public demo failed its scheduled check" 2>/dev/null || true
+              gh issue create --title "Demo down" --label demo-down --body-file "$RUNNER_TEMP/report.md"
+            fi
+          elif [ -n "$open" ]; then
+            printf 'Back up at %s (UTC).\n\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(cat "$RUNNER_TEMP/report.md")" > "$RUNNER_TEMP/up.md"
+            gh issue comment "$open" --body-file "$RUNNER_TEMP/up.md"
+            gh issue close "$open"
+          fi
