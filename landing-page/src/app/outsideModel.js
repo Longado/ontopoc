@@ -123,6 +123,7 @@ export function outsideView(record) {
   if (!o) return null;
   const calls = (o.calls ?? []).map((c, i) => ({
     key: c.call ?? `call-${i}`, server: c.server ?? "", tool: c.tool ?? "", outcome: c.outcome ?? "failed",
+    lineText: c.server && c.tool ? t("outside.call.line", { server: c.server, tool: c.tool }) : t("outside.call.unknown"),   // a name not the agent's is never echoed
     outcomeText: t(`outside.outcome.${["ok", "refused", "failed"].includes(c.outcome) ? c.outcome : "failed"}`),
     code: c.code ?? null, codeText: codeText(c.code), reason: c.reason ?? "",
     text: c.outcome === "ok" && c.text != null ? String(c.text) : null, textLabel: t("outside.text.notConfirmed"),

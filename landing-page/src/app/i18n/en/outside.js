@@ -123,6 +123,7 @@ export default {
   "outcome.refused": "Refused",
   "outcome.failed": "Failed",
   "call.line": "{server} · {tool}",
+  "call.unknown": "A tool this agent does not have",
   "call.bytes": "{n} bytes",
   "call.ms": "{ms} ms",
   "values.title": "Values a step took from outside text",

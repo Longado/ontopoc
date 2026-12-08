@@ -123,6 +123,7 @@ export default {
   "outcome.refused": "已拒绝",
   "outcome.failed": "失败",
   "call.line": "{server} · {tool}",
+  "call.unknown": "这个智能体没有的工具",
   "call.bytes": "{n} 字节",
   "call.ms": "{ms} 毫秒",
   "values.title": "步骤从外部文字取用的值",

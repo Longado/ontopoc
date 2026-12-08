@@ -340,7 +340,7 @@ export function OutsideBlock({ record }) {
       <ol>
         {view.calls.map((c) => (
           <li key={c.key}>
-            <span className="small"><code>{t("outside.call.line", { server: c.server, tool: c.tool })}</code> · {c.outcomeText}{c.code && <> · <span title={c.code}>{c.codeText}</span></>}</span>
+            <span className="small"><code>{c.lineText}</code> · {c.outcomeText}{c.code && <> · <span title={c.code}>{c.codeText}</span></>}</span>
             {c.meta && <span className="muted small"> · {c.meta}</span>}
             {c.reason && <p className="muted small">{c.reason}</p>}
             {c.text != null && <OutsideText label={c.textLabel}>{c.text}</OutsideText>}

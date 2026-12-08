@@ -279,9 +279,12 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         _refuse('已经确认过了', 'Already confirmed', 409)
     content = _content(row)
     missing = _not_usable(conn, user, content)
-    if not missing and content.get('tools'):   # an outside tool that cannot be offered now (its server not tested ok, or what it says changed since)
+    if not missing and content.get('tools'):   # an outside tool that cannot be offered now (its server not tested ok, what it says changed since, or no longer marked read-only)
         from ontology_poc_generator import outside_mcp
-        missing = outside_mcp.unavailable(conn, content)
+        tools = outside_mcp.unavailable(conn, content)
+        if tools:
+            _refuse(f'它写上的外部工具现在不能用（服务器没测通、工具说明改过，或管理员没有标为只读）：{"、".join(tools)}',
+                    f'Outside tools it names cannot be used now (their server not tested ok, their description changed, or not marked read-only by an admin): {", ".join(tools)}', 409)
     if missing:
         _refuse(f'它的范围里有现在不能用的定义（没有确认，或你看不到）：{"、".join(missing)}', f'Its scope holds definitions that cannot be used now (not confirmed, or kept from you): {", ".join(missing)}', 409)
     try:
