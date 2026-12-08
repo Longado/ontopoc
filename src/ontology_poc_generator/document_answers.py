@@ -23,7 +23,7 @@ import re
 import sqlite3
 import unicodedata
 
-from ontology_poc_generator.company_documents import MAX_FIGURE_BYTES, MAX_FIGURES, WORD_NUMBER_MAX, DocumentFileError, load_document_file
+from ontology_poc_generator.company_documents import MAX_FIGURE_BYTES, MAX_FIGURES, MAX_LEVEL_TEXT, WORD_NUMBER_MAX, DocumentFileError, load_document_file
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, held_note, one_telling, write_confirmation
 from ontology_poc_generator.workspace_store import SelfConfirmation, drop_was, element_state_writes, log_line, may_confirm, now_text
@@ -306,6 +306,10 @@ def numbering_text(notes: dict) -> str:
         n = notes['out_of_range']
         parts.append(tr(f'{n} 个段落的编号超出 Word 的范围（0 到 {WORD_NUMBER_MAX}）或不是数字，按十进制数字显示',
                         f'{n} paragraph number{"s" if n != 1 else ""} outside Word\'s range (0 to {WORD_NUMBER_MAX}) or not a number, shown as decimal'))
+    if notes.get('long_text'):
+        n = notes['long_text']
+        parts.append(tr(f'{n} 个段落的编号格式超过 {MAX_LEVEL_TEXT} 个字或 9 个占位，只显示数字',
+                        f'{n} paragraph number{"s" if n != 1 else ""} whose format is over {MAX_LEVEL_TEXT} characters or 9 placeholders, shown as the plain number'))
     if notes.get('bad_level'):
         n = notes['bad_level']
         parts.append(tr(f'{n} 处列表级别不是 0 到 8，按第 0 级读', f'{n} list level{"s" if n != 1 else ""} not 0 to 8, read as level 0'))

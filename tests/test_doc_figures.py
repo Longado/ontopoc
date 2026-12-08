@@ -114,6 +114,8 @@ class HostileNumberingTests(unittest.TestCase):
                              "3 paragraph numbers outside Word's range (0 to 32767) or not a number, shown as decimal; 2 list levels not 0 to 8, read as level 0")
         with lang.speaking('zh'):
             self.assertIn('十进制', document_answers.numbering_text({'out_of_range': 3}))
+        with lang.speaking('en'):
+            self.assertIn('shown as the plain number', document_answers.numbering_text({'long_text': 1}))
 
 
 class ReadingTests(unittest.TestCase):

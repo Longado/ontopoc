@@ -70,6 +70,8 @@ _CJK_DIGITS = '〇一二三四五六七八九'
 _NO_NUMBER = ('bullet', 'none')
 WORD_NUMBER_MAX = 32767   # Word's range for a list number (w:start, and the numbers it shows): past it, or not a number, it is shown in decimal, with a note
 WORD_LEVELS = 9   # w:ilvl 0..8
+MAX_LEVEL_TEXT = 64   # characters of a level's w:lvlText ("%1.%2."; Word's own are short): longer, or more than 9 placeholders, gives the plain number, with a note
+MAX_NUMBERING_CHARS = 100_000   # characters the numbers may add to one file, all paragraphs together: past it the file is refused, long before its text is
 
 
 def _roman(n: int) -> str:
@@ -121,10 +123,11 @@ class _Numbering:
 
     The file may say anything: a start outside Word's range 0..WORD_NUMBER_MAX, or not a number, is clamped into it and its level shown in decimal; a number
     that counts past the range is shown in decimal; a level that is not 0..8 is read as level 0. Each is counted in `notes` (out_of_range: numbers shown
-    in decimal, one per paragraph; bad_level: levels read as 0), and formatting a number is a few steps whatever the file says."""
+    in decimal, one per paragraph; bad_level: levels read as 0; long_text: a level text over MAX_LEVEL_TEXT characters or 9 placeholders, the plain
+    number shown instead), and formatting a number is a few steps whatever the file says; all numbers together add at most MAX_NUMBERING_CHARS."""
 
     def __init__(self, numbering, styles):
-        self.levels, self.lists, self.counters, self.style_num, self.notes = {}, {}, {}, {}, {}
+        self.levels, self.lists, self.counters, self.style_num, self.notes, self.chars = {}, {}, {}, {}, {}, 0
         if numbering is not None:
             for a in numbering.iter(f'{_W}abstractNum'):
                 self.levels[a.get(f'{_W}abstractNumId')] = {self._ilvl(l.get(f'{_W}ilvl')): self._level(l) for l in a.iter(f'{_W}lvl')}
@@ -181,8 +184,10 @@ class _Numbering:
         fmt = node.find(f'{_W}numFmt')
         text = node.find(f'{_W}lvlText')
         start, clamped = self._start(node.find(f'{_W}start'))
+        shown = text.get(f'{_W}val') if text is not None else ''
+        plain = len(shown) > MAX_LEVEL_TEXT or len(re.findall(r'%[1-9]', shown)) > WORD_LEVELS
         return {'start': start, 'clamped': clamped, 'fmt': fmt.get(f'{_W}val') if fmt is not None else 'decimal',
-                'text': text.get(f'{_W}val') if text is not None else '', 'restart': _int(node.find(f'{_W}lvlRestart')),
+                'text': None if plain else shown, 'restart': _int(node.find(f'{_W}lvlRestart')),
                 'legal': node.find(f'{_W}isLgl') is not None}
 
     def number(self, p) -> str | None:
@@ -215,6 +220,9 @@ class _Numbering:
             restart = levels.get(deeper, {}).get('restart')
             if restart is None or (restart != 0 and ilvl <= restart - 1):
                 counters[deeper] = None   # its next use starts again
+        if levels[ilvl]['text'] is None:   # a level text no list of Word's has: the level's own number, plain
+            self._note('long_text')
+            return self._added(str(counters[ilvl]))
         legal = levels[ilvl]['legal']   # isLgl: every level shown as a decimal number
         decimal = []
 
@@ -230,7 +238,16 @@ class _Numbering:
                 fmt = 'decimal'
             return _formatted(value, fmt)
         text = re.sub(r'%([1-9])', shown, levels[ilvl]['text']).strip()
-        return text or None
+        return self._added(text) if text else None
+
+    def _added(self, text: str) -> str:
+        """The number, counted towards MAX_NUMBERING_CHARS: past it the file is refused, before any more is built."""
+        self.chars += len(text) + 1
+        if self.chars > MAX_NUMBERING_CHARS:
+            raise DocumentFileError(tr(f'这个 Word 文件的自动编号加起来超过 {MAX_NUMBERING_CHARS:,} 个字：编号定义不像正常的 Word 文件，请另存一份再上传',
+                                       f'The numbers this Word file gives its paragraphs come to more than {MAX_NUMBERING_CHARS:,} characters: its numbering '
+                                       f'is not what Word writes. Save a fresh copy and upload that'))
+        return text
 
 
 def _xml(z, name: str):
