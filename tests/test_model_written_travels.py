@@ -28,7 +28,8 @@ from tests.test_pipeline_llm import PIPELINES, RowModel, TicketWalkTests
 from tests.test_rule_items import part
 from tests.test_two_person import SigningTestCase
 
-MODEL_COLUMNS = ['purpose']   # of a drafted case set, the column whose values the model wrote: the rest are ids, a version, and steps and values code wrote from checked terms
+MODEL_COLUMNS = ['purpose', 'requirements', 'steps', 'expected']   # of a drafted case set, the columns the model wrote (the clauses it cited, its steps and expected
+# values in the case grammar too); the id and the specification's version are code's
 SAID = 'The customer wants someone to call them back about this ticket before Friday'   # what the fake model writes for every row: prose, in no request
 
 
@@ -178,7 +179,7 @@ class DraftedCasesTravelTests(Case):
         self.ok(self.ann.post('/api/workspace/types', {'english_name': 'drafted_case', 'name': 'Drafted case', 'dataset': name, 'key': [key],
                                                        'properties': [{'column': key}, {'column': 'purpose'}]}))
         objects = self.get(self.bob, '/api/workspace/types/drafted_case/objects')
-        self.assertEqual(marked(objects['columns']), ['purpose'])
+        self.assertEqual(marked(objects['columns']), ['purpose'])   # the key is an id code assigned
         self.assertIn(R11_POSITIVE['purpose'], [r[1] for r in objects['rows']])
 
     def drafted_type(self, confirm=False) -> tuple[str, str]:
@@ -196,7 +197,7 @@ class DraftedCasesTravelTests(Case):
     def test_one_object_in_the_explorer_marks_the_model_s_columns(self):
         _, key = self.drafted_type()
         shown = self.get(self.bob, '/api/workspace/explore/drafted_case/object/1')
-        self.assertEqual(marked(shown['columns']), ['purpose'])
+        self.assertEqual(marked(shown['columns']), ['purpose', 'requirements'])
         self.assertIn(shown['row'][[c['column'] for c in shown['columns']].index('purpose')], (R11_POSITIVE['purpose'], R11_NEGATIVE['purpose']))
 
     def test_a_chart_and_a_board_card_grouped_by_a_drafted_purpose_say_their_groups_are_the_model_s(self):
@@ -215,7 +216,7 @@ class DraftedCasesTravelTests(Case):
     def test_a_query_and_the_mcp_tool_mark_a_list_s_columns_and_groups_by_a_drafted_column(self):
         _, key = self.drafted_type(confirm=True)
         listed = self.ok(self.bob.post('/api/workspace/query', {'text': 'SELECT LIST o FROM (o:drafted_case)'}))
-        self.assertEqual(marked(listed['answer']['objects']['columns']), ['purpose'])
+        self.assertEqual(marked(listed['answer']['objects']['columns']), ['purpose', 'requirements'])
         grouped = self.ok(self.bob.post('/api/workspace/query', {'text': 'SELECT o.purpose, count(o) FROM (o:drafted_case) GROUP BY o.purpose'}))
         self.assertIs(grouped['answer']['groups_model_written'], True)
         self.assertIn(R11_POSITIVE['purpose'], [g[0] for g in grouped['answer']['groups']])
@@ -232,7 +233,7 @@ class DraftedCasesTravelTests(Case):
         out = mcp_server.ontopoc_query(Session(), {'text': 'SELECT o.purpose, count(o) FROM (o:drafted_case) GROUP BY o.purpose'})
         self.assertIs(out['answer']['groups_model_written'], True)
         out = mcp_server.ontopoc_query(Session(), {'text': 'SELECT LIST o FROM (o:drafted_case)'})
-        self.assertEqual(marked(out['answer']['objects']['columns']), ['purpose'])
+        self.assertEqual(marked(out['answer']['objects']['columns']), ['purpose', 'requirements'])
 
     def test_a_count_over_drafted_purposes_is_code_s_and_a_max_is_the_model_s(self):
         name = self.drafted()
@@ -273,9 +274,10 @@ class DraftedCasesTravelTests(Case):
             return [list(fresh), *[[fresh[h][i] for h in fresh] for i in range(len(rows) - 1)]]
         self.edited_upload(name, change)
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
-        self.assertEqual(marked(detail['columns']), ['goal'])   # the steps, the values and the ids were never the model's text; note and the rewrite are not
+        # goal by its prose; expected by its header; the steps, renamed and moved, are not prose and lose it; note and the rewrite were never the model's
+        self.assertEqual(marked(detail['columns']), ['goal', 'expected'])
         self.assertEqual(detail['model_edited_by'], ['Ann'])
-        self.assertEqual(detail['model_changed'], {'goal': 0})
+        self.assertEqual(detail['model_changed'], {'goal': 0, 'expected': 1})
         conn = sqlite3.connect(self.out / 'workspace.sqlite')
         try:
             line = json.loads(conn.execute("SELECT after_json FROM log WHERE element_id = ? AND change = 'model_text_kept'", (f'dataset:{name}',)).fetchone()[0])
@@ -283,7 +285,7 @@ class DraftedCasesTravelTests(Case):
             conn.close()
         self.assertEqual(line['came_from'], {'goal': 'purpose'})
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
-        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), ['goal'])
+        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), ['goal', 'expected'])
 
     def reshaped(self, change) -> dict:
         """A drafted set downloaded, reshaped by `change` ({header: [cells]} -> {header: [cells]}) and uploaded over itself: the new version's page."""
@@ -323,14 +325,36 @@ class DraftedCasesTravelTests(Case):
     def test_a_person_s_numbers_ids_and_short_values_never_carry_the_mark(self):
         """A person's column of 1, 1 matched the drafted version cells whole and was marked for good (nothing in it counted as changed, so it could not be
         owned). Only cells D-1 counts as prose carry the mark by matching; numbers, dates, ids and short values never do."""
-        detail = self.reshaped(lambda col: {**col, 'round': ['1' for _ in col['purpose']], 'case': col['id'], 'checked_on': ['2026-12-08' for _ in col['purpose']],
-                                            'state': ['Priming' for _ in col['purpose']], 'steps_again': col['steps']})
-        self.assertEqual(marked(detail['columns']), ['purpose'])
+        def change(col):
+            out = {**col, 'round': ['1' for _ in col['purpose']], 'case': col['id'], 'checked_on': ['2026-12-08' for _ in col['purpose']],
+                   'state': ['Priming' for _ in col['purpose']], 'steps_again': col['steps']}
+            return {('score' if h == 'requirements' else h): (['1', '2'][:len(v)] if h == 'requirements' else v) for h, v in out.items()}   # a person's numbers where the clauses were
+        detail = self.reshaped(change)
+        self.assertEqual(marked(detail['columns']), ['purpose', 'steps', 'expected'])
+
+    def test_a_drafted_set_marks_its_steps_and_expected_values_in_the_page_and_the_download(self):
+        """The model wrote the steps and the expected values too, in the case grammar (and chose values the defaults count shows): they are marked; the id and
+        the version code assigned are not."""
+        name = self.drafted()
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertEqual(marked(detail['columns']), MODEL_COLUMNS)
+        status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])), MODEL_COLUMNS)
+
+    def test_columns_that_are_not_prose_keep_the_mark_by_header_or_by_place(self):
+        """Steps and expected values are not prose, so no similarity carries them: a column keeps their mark when its header is theirs (any case), or when it
+        stands where they stood and at least half its cells are theirs unchanged."""
+        def change(col):
+            return {({'steps': 'STEPS', 'expected': 'outcome'}.get(h, h)): v for h, v in col.items()}   # renamed in place
+        detail = self.reshaped(change)
+        self.assertEqual(marked(detail['columns']), ['purpose', 'requirements', 'STEPS', 'outcome'])
+        self.assertEqual({c: n for c, n in detail['model_changed'].items() if c in ('STEPS', 'outcome')}, {'STEPS': 0, 'outcome': 0})
 
     def test_full_width_letters_and_commas_keep_the_mark(self):
         wide = lambda text: ''.join(chr(ord(c) + 0xFEE0) if '!' <= c <= '~' else '\u3000' if c == ' ' else c for c in text)
         detail = self.reshaped(lambda col: {**col, 'purpose': [wide(v) for v in col['purpose']], 'commas': [v.replace(' ', ', ') for v in col['purpose']]})
-        self.assertEqual(marked(detail['columns']), ['purpose', 'commas'])
+        self.assertEqual(marked(detail['columns']), [*MODEL_COLUMNS, 'commas'])
 
     def log(self, name, change):
         conn = sqlite3.connect(self.out / 'workspace.sqlite')
@@ -356,7 +380,7 @@ class DraftedCasesTravelTests(Case):
         self.ok(self.bob.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}), 403)
         self.ok(self.vera.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}), 403)   # a viewer
         self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 1, 'columns': ['purpose']}), 409)   # the drafter's own version stays the model's
-        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose', 'steps']}), 409)   # steps carry no mark to own
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose', 'steps']}), 409)   # steps untouched: still the model's
         self.ok(self.ann.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 409)   # nothing asked yet
         asked = self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['purpose']}))
         self.assertEqual((asked['request']['columns'], asked['request']['changed'], asked['request']['who']), (['purpose'], {'purpose': 1}, 'Ann'))
@@ -368,10 +392,10 @@ class DraftedCasesTravelTests(Case):
         done = self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}))
         self.assertEqual((done['columns'], done['requested_by']), (['purpose'], 'Ann'))
         detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
-        self.assertEqual(marked(detail['columns']), [])
-        self.assertIsNone(detail.get('own_request'))   # nothing model-written is left to own
+        self.assertEqual(marked(detail['columns']), ['requirements', 'steps', 'expected'])   # the columns nobody changed stay the model's
+        self.assertIsNone(detail['own_request'])
         status, headers, _ = download(self.bob, self.base, f'/api/workspace/datasets/{name}?format=csv')
-        self.assertIsNone(headers['X-OntoPoc-Model-Written-Columns'])
+        self.assertNotIn('purpose', json.loads(unquote(headers['X-OntoPoc-Model-Written-Columns'])))
         [(who, line)] = self.log(name, 'model_text_own_requested')
         self.assertEqual((who, line['version'], line['columns'], line['changed']), ('Ann', 2, ['purpose'], {'purpose': 1}))
         [(who, line)] = self.log(name, 'model_text_owned')
