@@ -18,18 +18,23 @@ What code does with each component, in order (a failure drops it and lists it wi
 - it is worked out once as the board would work it out (dashboards.evaluate): one that cannot be is dropped with the board's reason. One that stands on a
   definition that is not confirmed is kept and drawn grey, with who can confirm it (the board's own rule): a query card cannot be, so it is dropped saying so.
 
+The query each kept component shows (query_text) is written by code from the spec the board saves and runs (_shown), never from the text the model wrote: a
+chart's view, conditions, group, every statistic it computes and its order, a query card's own text.
+
 Nothing is saved: the answer carries the spec and the board worked out over it (dashboards.preview); Apply is the ordinary board save, by the person."""
 from __future__ import annotations
 
 import json
+import re
 
 from ontology_poc_generator import dashboards
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.derived_properties import confirmed_columns
+from ontology_poc_generator.explorer import STAT_COLUMNS, VIA
 from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.object_types import _confirmers, _content, element_row, enum_id
 from ontology_poc_generator.object_views import view_id, view_visible
-from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names, to_text
+from ontology_poc_generator.ontopoc_query import QueryError, _ident, compile_query, is_graph, param_names, to_text
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_questions import _catalog_for_model, _inputs, query_catalog, scope
 
@@ -205,6 +210,7 @@ def _field(conn, typ: str, name: str, derived: dict) -> tuple[str, bool]:
 
 
 FILTERS = {'more_than': 'gt', 'at_least': 'ge', 'less_than': 'lt', 'at_most': 'le'}
+BOUNDS = {op: bound for bound, op in FILTERS.items()}
 
 
 def _as_chart(conn, kind: str, query: dict, view: str | None, derived: dict, catalog: dict) -> dict | None:
@@ -245,6 +251,53 @@ def _as_chart(conn, kind: str, query: dict, view: str | None, derived: dict, cat
     return {'query': {'type': start, 'view': view, 'filters': filters}, 'chart': chart}
 
 
+def _shown(spec: dict, catalog: dict, derived: dict) -> str:
+    """The query a component shows, written from its spec as the board saves and runs it (never from what the model wrote). A query card shows its own text,
+    the one the board runs. A chart shows, in OntoPoc Query words, the type it reads, its view (`o IN VIEW name`: the view's rows are taken first), its
+    conditions, its group, what it computes and its order: a number, bar or pie its count, sum or average; a statistics table the objects counted and every
+    statistic explorer.STAT_COLUMNS computes of its number. The view and the statistics past sum and average are more than the query language runs, so a
+    chart's text is read, not run again."""
+    if spec['chart']['kind'] == 'query':
+        return spec['text']
+    query, chart = spec['query'], spec['chart']
+    start = query['type']
+    names = {(typ, key): name for (typ, name), key in ((k, v) for k, v in derived.items() if k != 'waiting')}
+    name = lambda key: names.get((start, key), key)
+    where, unlike = [], {}
+    for f in query['filters']:
+        field = name(f['field'])
+        if f['op'] == 'ne':   # the values one property may not have, as one NOT IN
+            if field not in unlike:
+                unlike[field] = {'field': field, 'not_equals': []}
+                where.append(unlike[field])
+            unlike[field]['not_equals'].append(f['value'])
+        else:
+            where.append({'field': field, ('equals' if f['op'] == 'eq' else BOUNDS[f['op']]): f['value']})
+    group = chart['group']
+    if group and group.startswith(VIA):
+        _, relation, field = group.split(':', 2)
+        group_by = [{'via': [relation], 'field': field}]
+    else:
+        group_by = [{'via': [], 'field': name(group)}] if group else None
+    table = chart['kind'] == 'table'
+    measured = name(chart['measure']) if chart['measure'] else None
+    measure = {'field': measured, 'op': {'sum': 'sum', 'avg': 'average'}[chart['fn']]} if measured and not table else None
+    top = chart.get('top')
+    order = {'desc': 'largest', 'asc': 'smallest'}.get(chart.get('order')) or ('largest' if top else None)   # the top N are the biggest groups
+    lines = to_text({'start': start, 'where': where, 'via': [], 'group_by': group_by, 'share': None, 'measure': measure, 'top': top, 'order': order}, catalog).split('\n')
+    var = re.match(r'FROM \(([^:()]+):', lines[1]).group(1)
+    if table:   # beside the objects counted, every statistic the table computes of its number
+        lines[0] += ''.join(f', {fn}({var}.{_ident(measured)}) AS {_ident(label)}' for fn, label in STAT_COLUMNS.items())
+    if query.get('view'):
+        said = f'WHERE {var} IN VIEW {_ident(query["view"])}'
+        at = next((i for i, line in enumerate(lines) if line.startswith('WHERE ')), None)
+        if at is None:
+            lines.insert(2, said)
+        else:
+            lines[at] = said + '\n  AND ' + lines[at][len('WHERE '):]
+    return '\n'.join(lines)
+
+
 def _component(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, given, ident: str) -> dict:
     """One component checked: {'spec' (as the board stores it), 'kind', 'drawn_as', 'query_text'}; _Drop with the reason otherwise."""
     if not isinstance(given, dict):
@@ -271,15 +324,15 @@ def _component(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, 
     _shape(kind, query)
     view = _view(conn, user, view, query['start'])
     chart = _as_chart(conn, kind, query, view, derived, catalog)
-    shown = to_text(query, catalog)
     if chart is None:
         if view:
             raise _Drop(tr('这条查询要放在本体查询卡片上，卡片不能再套视图：把视图的条件写进 WHERE', 'This query goes on an ontology query card, which takes no view: write the view\'s conditions in WHERE'))
-        spec = {'id': ident, 'title': caption.strip(), 'text': shown, 'chart': {'kind': 'query'}}
+        spec = {'id': ident, 'title': caption.strip(), 'text': to_text(query, catalog), 'chart': {'kind': 'query'}}
     else:
         spec = {'id': ident, 'title': caption.strip(), **chart}
     waits = [derived['waiting'][r] for r in sorted(_reads(query, catalog)) if r in derived['waiting']]
-    return {'spec': spec, 'kind': kind, 'drawn_as': spec['chart']['kind'], 'query_text': shown, 'confirmed_only': _compiles(text, query_catalog(sc)), 'waits': waits}
+    return {'spec': spec, 'kind': kind, 'drawn_as': spec['chart']['kind'], 'query_text': _shown(spec, catalog, derived), 'confirmed_only': _compiles(text, query_catalog(sc)),
+            'waits': waits}
 
 
 def _compiles(text: str, catalog: dict) -> bool:
@@ -350,7 +403,7 @@ def _title(reply: dict) -> str:
 
 def draft(conn, gateway, user: dict | None, payload) -> dict:
     """POST /api/workspace/dashboards/draft {sentence}: {title, spec (what Apply saves, or None when nothing could be kept), components (each kept one: kind, drawn_as,
-    query_text, grey, waiting, waiting_on), dropped ([{title, said, reason}], the model's words: quotes_model), preview (dashboards.preview over the spec), refused (why a
+    query_text (written from the spec, _shown), grey, waiting, waiting_on), dropped ([{title, said, reason}], the model's words: quotes_model), preview (dashboards.preview over the spec), refused (why a
     reply could not be read at all, or None), calls, max_calls, model, prompt_version}. Nothing is written."""
     sentence = _sentence(payload)
     sc = scope(conn, user)
