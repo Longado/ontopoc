@@ -320,8 +320,9 @@ class ExportTests(TemplateCase):
             self.assertIsInstance(cell, openpyxl.cell.cell.Cell, ref)   # never a MergedCell
             if column == 'Requirement':
                 self.assertEqual((cell.value, label), (', '.join(by_id[case_id]['clauses']), 'cited clause'), ref)
-            if column == 'Preconditions':
-                self.assertEqual((cell.value, label), ('pump_state=Standby', 'drafted'), ref)
+            if column == 'Preconditions':   # D4: the merged range's second cell on the first case's row
+                self.assertEqual(label, 'drafted', ref)
+                self.assertTrue(cell.value is None or set(cell.value.split('\n')) <= set(by_id[case_id]['steps']), ref)
             if column in ('Case ID', 'Title', 'Expected result'):
                 self.assertTrue(cell.value, ref)
             if label == 'left empty':

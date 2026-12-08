@@ -50,7 +50,8 @@ export function mappingPayload(template, columns, casesOn) {
   return { ...base, sheets: { [casesSheet(template).name]: { columns: sent } } };
 }
 
-/** The lines under a template: who put it forward or confirmed it, what blocks it (each column without a mapping, by name), and its formula cells. */
+/** The lines under a template: who put it forward or confirmed it, what blocks it (each column without a mapping, by name), its formula cells with their
+ * text and its links to other workbooks (the export writes neither). */
 export function templateLines(template) {
   const lines = [];
   lines.push(template.state === "confirmed"
@@ -58,7 +59,8 @@ export function templateLines(template) {
     : { key: "state", text: [t("cases.template.waiting", { by: template.proposed_by ?? "", version: template.version }), template.held].filter(Boolean).join(" "), warn: true });
   if (template.problems?.length) lines.push({ key: "problems", text: t("cases.template.problems", { list: template.problems.join("; ") }), warn: true });
   const count = template.formula_count ?? template.formulas?.length ?? 0;
-  if (count) lines.push({ key: "formulas", text: t("cases.template.formulas", { count, cells: template.formulas.map((f) => `${f.sheet}!${f.cell}`).join(", ") }) });
+  if (count) lines.push({ key: "formulas", text: t("cases.template.formulas", { count, cells: template.formulas.map((f) => `${f.sheet}!${f.cell} ${f.formula}`).join("; ") }) });
+  if (template.external_links?.length) lines.push({ key: "links", text: t("cases.template.links", { count: template.external_links.length, list: template.external_links.join("; ") }), warn: true });
   return lines;
 }
 
