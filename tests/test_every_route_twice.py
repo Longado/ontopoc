@@ -36,6 +36,7 @@ import inspect
 import io
 import json
 import re
+import types
 import unittest
 import zipfile
 from pathlib import Path
@@ -45,6 +46,8 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from ontology_poc_generator import access, accounts, mcp_server, ontology_server, rule_items, sources_http, use_layer
+from ontology_poc_generator import ask_steps
+from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
 from tests.test_two_person import SigningTestCase
 
@@ -212,6 +215,11 @@ CALLS = [
     ('GET', '/api/workspace/ask/tally', None),
     ('GET', '/api/workspace/ask/{q}', None),
     ('GET', '/api/workspace/ask/{q}?page=1', None),
+    ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}),   # a shared thread of the reader's own (ask_threads)
+    ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 1}),   # vera's thread continued: its earlier turns carried under the reader's access
+    ('GET', '/api/workspace/ask/threads', None),
+    ('GET', '/api/workspace/ask/threads/1', None),   # vera's thread: her turn (asked before the row rule) re-checked for her and worked out again for lena, never the stored count
+    ('GET', '/api/workspace/ask/threads/{t}', None),
     ('GET', '/api/workspace/checked/question/{q}', None),
     ('POST', '/api/workspace/query', {'text': 'SELECT count(o) FROM (o:order)'}),
     ('POST', '/api/workspace/query', {'text': 'SELECT LIST o FROM (o:order)'}),
@@ -295,6 +303,7 @@ DRAFT = ('also a builder\'s preview or trial of a definition still being written
 POST_CLASSES = {
     '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
+    '/api/workspace/ask/threads/delete': WRITES + ' (a shared thread and its kept answers, deleted by the person who started it or an admin: ask_threads)',
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE, '/api/workspace/agent/skill/live': RUN_TWICE,
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
     '/api/workspace/pages(/(update|delete|submit))?': WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
@@ -346,6 +355,7 @@ MCP_CALLS = {
     'describe_definitions': {}, 'ask': [{'question': QUESTION}, {'question': DOC_QUESTION}, {'question': DECLINE_QUESTION}], 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
     'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'}, 'use_live_skill': {'pins': FOREIGN_PINS},
     'action_request_status': [{}, {'id': 1}],
+    'list_threads': {}, 'read_thread': {'id': 1},   # a read token lists only the threads it started: ann's is not its own
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
@@ -392,6 +402,73 @@ def canonical(key: str, seen):
     return seen[0], json.dumps(body, ensure_ascii=False)
 
 
+# Withheld on purpose (Leader ruling, C7 review 3): a member kept from any type or column reads no other member's words in a team thread, so the type variant
+# (a type kept from both readers) turns another member's turns into "not visible". Allowed only where the variant shows less: on the two thread routes, a path
+# whose value in the variant is absent or one of the fixed withheld markers; and in the model's input, a follow-up carrying fewer earlier turns, all of
+# them ones the plain state carried, with every other byte the same. Anything the variant shows that the plain state did not still fails.
+WITHHELD_ROUTES = ('GET /api/workspace/ask/threads', 'GET /api/workspace/ask/threads/1')
+
+
+def _withheld_markers() -> set:
+    from ontology_poc_generator import ask_threads, lang
+    marks = {'<absent>', 'hidden'}   # True only on a turn's own .hidden flag (withheld): any other flag that turns true still fails
+    for code in ('zh', 'en'):
+        with lang.speaking(code):
+            marks |= {ask_threads.QUESTION_HIDDEN(), ask_threads.HIDDEN()}
+    return marks
+
+
+def withheld(variant: str, key: str, path: str, values) -> bool:
+    if variant != 'type' or route_of(key) not in WITHHELD_ROUTES:
+        return False
+    if values[1] is True:
+        return re.fullmatch(r'\$\.turns\[\d+\]\.hidden', path) is not None
+    return not isinstance(values[1], bool) and values[1] in _withheld_markers()
+
+
+def _calls(seen) -> list | None:
+    try:
+        calls = [json.loads(line) for line in seen[1].split('\n')] if seen and seen[1] else []
+        return [{**c, 'user': json.loads(c['user'])} if isinstance(c.get('user'), str) and c['user'].startswith('{') else c for c in calls]
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def carries_less(variant: str, key: str, plain, other) -> bool:
+    """The model's input in the variant is the plain state's with some earlier thread turns left out, and nothing else changed."""
+    if variant != 'type' or not key.endswith('model input') or plain is None or other is None or plain[0] != other[0]:
+        return False
+    a, b = _calls(plain), _calls(other)
+    if a is None or b is None or len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        ux, uy = x.get('user'), y.get('user')
+        if not (isinstance(ux, dict) and isinstance(uy, dict)):
+            if x != y:
+                return False
+            continue
+        then, now = ux.get('earlier', []), uy.get('earlier', [])
+        if {k: v for k, v in ux.items() if k != 'earlier'} != {k: v for k, v in uy.items() if k != 'earlier'} or {**x, 'user': None} != {**y, 'user': None}:
+            return False
+        if any(e not in then for e in now) or len(now) > len(then):
+            return False
+    return True
+
+
+# A step's run time in milliseconds (ask_steps: trace[n].ms, on a fresh ask in steps and on a thread turn worked out again) is the machine's speed, not content:
+# skipped only at that path and only while both values are whole numbers. An ms anywhere else is still compared.
+STEP_MS = re.compile(r'\$(\.[^.\[\]]+|\[\d+\])*\.trace\[\d+\]\.ms')
+
+
+def step_time(path: str, values) -> bool:
+    return STEP_MS.fullmatch(path) is not None and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
+
+
+def compared(key: str, a, b) -> dict:
+    """Every differing path of two responses to the same call, a step's run time left out."""
+    return {p: v for p, v in all_paths(canonical(key, a), canonical(key, b)).items() if not step_time(p, v)}
+
+
 def allowed(variant: str, key: str, path: str, values) -> bool:
     return any(variant in a['variants'] and route_of(key) == a['route'] and path == a['path']
                and all(isinstance(v, int) and not isinstance(v, bool) for v in values) for a in ALLOWED)
@@ -400,7 +477,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # The GET dispatchers under the role table's wildcard patterns, and how many branches each has on its path or query (counted from the source by BRANCH). A
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
-DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 3, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
+DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 2,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3}
@@ -462,6 +539,8 @@ class RecordingModel:
         except (ValueError, AttributeError):
             asked = None
         item = {'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION else COUNT
+        if system_prompt.startswith(STEPS_SYSTEM_PROMPT[:200]):   # a plan in steps (a shared thread is asked so): the same count, as one step
+            return ModelCompletion('test', 'test-model', json.dumps({'reasoning': 'test', 'steps': [{'purpose': 'count', 'query': 'SELECT count(o) FROM (o:order)'}]}))
         return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, **item}]}, ensure_ascii=False))
 
 
@@ -605,6 +684,10 @@ def build_state(team, variant: str):
     status, text = raw_call(ann.base, '/api/workspace/agent-requests', {'action': 'expedite', 'key': {'order_id': 'O0001'}, 'params': {'status_code': '3'}, 'reason': 'asked', 'profile': 'desk'}, head)
     assert status == 409 and json.loads(text)['code'] == 'confirmed', text
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
+    # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
+    # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
+    # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
+    must(team['vera'].post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
                                                    'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')
@@ -626,7 +709,7 @@ def build_state(team, variant: str):
 
 
 def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
     for headers in LANGUAGES:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
@@ -639,6 +722,8 @@ def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
                 got = json.loads(text)
                 if path == '/api/workspace/ask' and method == 'POST' and 'id' in got:
                     fill['q'] = str(got['id'])
+                    if (payload or {}).get('thread') == 'new' and 'thread' in got:
+                        fill['t'] = str(got['thread']['id'])
                 elif path == '/api/workspace/dashboards' and got.get('dashboards'):
                     fill['board'] = str(got['dashboards'][0]['id'])
                 elif path == '/api/workspace/pages' and got.get('pages'):
@@ -671,7 +756,9 @@ def differences(variant: str, reader: str) -> dict:
     plain, other = readout(VARIANTS[variant][0])[reader], readout(variant)[reader]
     found = {}
     for key in dict.fromkeys([*plain, *other]):
-        paths = {p: v for p, v in all_paths(canonical(key, plain.get(key)), canonical(key, other.get(key))).items() if not allowed(variant, key, p, v)}
+        if carries_less(variant, key, plain.get(key), other.get(key)):
+            continue
+        paths = {p: v for p, v in compared(key, plain.get(key), other.get(key)).items() if not allowed(variant, key, p, v) and not withheld(variant, key, p, v)}
         if paths:
             found[key] = paths
     return found
@@ -719,14 +806,14 @@ class RouteListTests(unittest.TestCase):
     def test_every_read_route_is_run_twice_or_exempt_with_a_reason(self):
         called = [(m, p.split('?')[0]) for m, p, _ in CALLS]
         missing = [(m, p) for m, p in read_routes() if (m, p) not in EXEMPT_ROUTES
-                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')) for cm, cp in called)]
+                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')) for cm, cp in called)]
         self.assertEqual(missing, [], 'route has no twice-run entry in CALLS, or an exemption with its reason in EXEMPT_ROUTES')
         self.assertTrue(all(isinstance(why, str) and why for why in EXEMPT_ROUTES.values()))
 
     def test_every_call_is_a_read_route(self):
         routes = read_routes()
         for m, p, _ in CALLS:
-            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')
+            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')
             self.assertTrue(any(m == rm and re.fullmatch(rp, concrete) for rm, rp in routes), (m, p))
 
     def test_the_allow_list_sets_aside_only_the_count_of_hidden_types(self):
@@ -856,7 +943,7 @@ class OneReplyTests(_Harness):
             ann = team['ann']
             cookie = {'Cookie': f'{ann.cookie_name}={ann.cookie}'}
             token = must(ann.post('/api/auth/tokens', {'label': 'one reply', 'scope': 'all'}), 'token')['token']
-            fill = {'doc': 'none', 'q': '1', 'board': '1', 'rule': 'none', 'link': '1.x', 'page': '1'}
+            fill = {'doc': 'none', 'q': '1', 't': '1', 'board': '1', 'rule': 'none', 'link': '1.x', 'page': '1'}
             calls = [(m, p.format(**fill), json.loads(json.dumps(b).replace('"{board}"', '1').replace('{link}', '1.x')) if b is not None else None, cookie) for m, p, b in CALLS]
             calls += [('GET', '/api/workspace/agent-requests', None, cookie), ('GET', '/api/workspace/agent-requests/1', None, cookie),
                       ('POST', '/api/workspace/agent-requests', {'action': 'none'}, cookie),
@@ -871,6 +958,8 @@ class OneReplyTests(_Harness):
             for path in ('/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete'):   # A10: a skill imported or deleted, by a person and refused to a token
                 calls += [('POST', path, {'profile': 'none', 'version': 1}, cookie), ('POST', path, {'profile': 'none', 'version': 1}, {'Authorization': f'Bearer {token}'})]
             calls += [('POST', '/api/workspace/agent/skill/live', {'pins': FOREIGN_PINS}, {'Authorization': f'Bearer {token}'})]   # A10: a live skill checked with a token
+            for thread in (1, 999, 'x'):   # C7: a shared thread deleted, one that is not there, and a body that is not an id, as a person and with a token
+                calls += [('POST', '/api/workspace/ask/threads/delete', {'id': thread}, cookie), ('POST', '/api/workspace/ask/threads/delete', {'id': thread}, {'Authorization': f'Bearer {token}'})]
             for method, path, payload, headers in calls:
                 statuses = replies(base, method, path, payload, headers)
                 self.assertEqual(len(statuses), 1, (method, path, statuses))
@@ -893,3 +982,41 @@ class OneReplyTests(_Harness):
             if body and re.match(r'self\.\w+\(', body[-1]) and not body[-1].startswith('self.reply') and 'return' not in body and not ends_else:
                 found.append((i + 1, body[-1]))
         self.assertEqual(found, [])
+
+
+class TimingTests(unittest.TestCase):
+    """A step's run time (trace[].ms) is a measurement, not content: the same state read on a slower machine must compare equal, wherever the field appears
+    (a fresh ask in steps, a team thread's turn worked out again)."""
+
+    def test_the_same_state_read_with_a_slow_clock_and_a_fast_one_has_no_differences(self):
+        def clock(step):
+            now, calls = [0.0], [0]
+
+            def monotonic():
+                calls[0] += 1
+                now[0] += step
+                return now[0]
+            return types.SimpleNamespace(monotonic=monotonic), calls
+        (fast, fast_calls), (slow, slow_calls) = clock(0.001), clock(0.250)
+        with mock.patch.object(ask_steps, 'time', fast):
+            quick = readout.__wrapped__('base')['lena']
+        with mock.patch.object(ask_steps, 'time', slow):
+            late = readout.__wrapped__('base')['lena']
+        self.assertTrue(fast_calls[0] and slow_calls[0])   # the steps were timed by these clocks: each step 1 ms in one read, 250 ms in the other
+        threads = [k for k in quick if '/ask/threads/' in k or ('POST /api/workspace/ask' in k and '"thread"' in k)]
+        self.assertTrue(threads)
+        found = {k: compared(k, quick.get(k), late.get(k)) for k in dict.fromkeys([*quick, *late])}
+        self.assertEqual({k: v for k, v in found.items() if v}, {})
+        raw = {k: all_paths(canonical(k, quick.get(k)), canonical(k, late.get(k))) for k in threads}
+        self.assertTrue(any(p.endswith('.ms') for paths in raw.values() for p in paths))   # the clocks did make the run times differ
+
+    def test_only_a_whole_number_at_a_steps_trace_ms_is_skipped(self):
+        body = lambda x: (200, json.dumps(x))
+        key = 'zh GET /api/workspace/ask/threads/1'
+        self.assertEqual(compared(key, body({'turns': [{'trace': [{'ms': 1}]}]}), body({'turns': [{'trace': [{'ms': 250}]}]})), {})
+        self.assertEqual(compared(key, body({'trace': [{'ms': 1}]}), body({'trace': [{'ms': 9}]})), {})
+        self.assertEqual(compared(key, body({'foo': {'ms': 1}}), body({'foo': {'ms': 2}})), {'$.foo.ms': (1, 2)})   # an ms anywhere else still counts
+        self.assertEqual(compared(key, body({'trace': [{'ms': 1}]}), body({'trace': [{'ms': 'Secret'}]})), {'$.trace[0].ms': (1, 'Secret')})
+        self.assertEqual(compared(key, body({'trace': [{'ms': 1}]}), body({'trace': [{'ms': True}]})), {'$.trace[0].ms': (1, True)})
+        self.assertEqual(compared(key, body({'trace': {'ms': 1}}), body({'trace': {'ms': 2}})), {'$.trace.ms': (1, 2)})
+

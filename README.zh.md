@@ -122,13 +122,15 @@ cd landing-page && npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
 claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server
 ```
 
-设了 `ONTOPOC_TOOLSET=read`，智能体只拿到 7 个只读工具，能看到的范围和这个人一样：
+设了 `ONTOPOC_TOOLSET=read`，智能体只拿到 9 个只读工具，能看到的范围和这个人一样：
 
 | 工具 | 做什么 |
 |---|---|
 | `describe_definitions` | 列出已确认的定义 |
 | `ontopoc_query` | 按一条 [OntoPoc Query](docs/QUERY.zh.md) 算一个数，不经模型 |
-| `ask` | 用一句话提问 |
+| `ask` | 用一句话提问；`thread` 开一个团队对话或接着问 |
+| `list_threads` | 列出这个令牌开过的团队对话 |
+| `read_thread` | 读其中一个，每个答案按这个人现在能看的给出 |
 | `list_unconfirmed` | 列出还不能用的定义和原因 |
 | `read_derived_property` | 读一个已确认的派生属性 |
 | `definition_standing` | 每条定义现在是否已确认、谁确认的、在哪一版数据上 |

@@ -255,6 +255,10 @@ export const markAssistantTurn = (id, outcome) => send(`/api/workspace/assistant
 export const deleteAssistantTurn = (id) => send(`/api/workspace/assistant/turns/${id}/delete`, {});
 /** The model works out the query: it can take up to a minute, there is no timeout here. */
 export const askQuestion = (question, payload) => send("/api/workspace/ask", payload ?? { question });   // payload: assistantModel.askPayload (a plan in steps)
+// Team threads (ask_threads.py): the workspace's shared threads, one read as this person may see it now, one deleted (its starter or an admin)
+export const getThreads = () => request("/api/workspace/ask/threads").then((b) => b.threads);
+export const getThread = (id) => request(`/api/workspace/ask/threads/${id}`);
+export const deleteThread = (id) => send("/api/workspace/ask/threads/delete", { id });
 /** A builder's switch on one property: its values are not sent to the model that reads a question. */
 export const setValuesHidden = (id, column, hide) => send("/api/workspace/types/privacy", { id, column, hide_values: hide });
 
