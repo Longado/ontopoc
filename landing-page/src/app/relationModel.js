@@ -110,6 +110,7 @@ export function relationPayload(form) {
   return {
     english_name: form.english.trim(), name: form.name.trim(), description: form.description.trim(), from: form.from, to: form.to,
     cardinality: form.cardinality, from_column: stored(form.fromColumn), to_column: stored(form.toColumn), ...linkPayload(form),
+    ...("reverseName" in form ? { reverse_name: String(form.reverseName ?? "").trim() } : {}),   // how it reads from the far end; "" takes it away
   };
 }
 

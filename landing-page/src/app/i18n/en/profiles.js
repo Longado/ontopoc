@@ -39,6 +39,11 @@ export default {
   "form.units": "Units",
   "form.unitsPlaceholder": "EUR, thousands",
   "form.skills": "Skills",
+  "form.access": "Who may use it",
+  "form.accessEveryone": "Everyone who may ask",
+  "form.accessListed": "Only the people and roles ticked (its owner and admins always)",
+  "form.accessPeople": "People",
+  "form.accessRoles": "Roles",
   "form.propose": "Propose",
   "form.save": "Save",
   "form.saving": "Saving…",
@@ -52,6 +57,12 @@ export default {
   "detail.styleLine": "{language} · {brevity} · units: {units}",
   "detail.noUnits": "none named",
   "detail.skills": "Skills",
+  "detail.access": "Who may use it",
+  "detail.accessEveryone": "everyone who may ask",
+  "detail.accessOwner": "its owner and admins only",
+  "access.role.viewer": "every viewer",
+  "access.role.builder": "every builder",
+  "access.role.admin": "every admin",
   "imported.title": "Imported skills",
   "imported.label": "Outside text: imported from elsewhere; read every word before confirming",
   "imported.none": "None imported. A SKILL.md folder made elsewhere can be imported here: its text goes to the model as outside text, after the team's instructions.",
@@ -115,5 +126,6 @@ export default {
   "link.sub": "You ask as yourself: the answer reads only the rows, columns and object types you may see.",
   "link.placeholder": "Ask a question through this agent",
   "share.notBoundary": "A link is not an access boundary: anyone who may ask can still pick this confirmed agent by name. Revoking or letting a link expire stops that link only.",
-  "link.state.deleted": "Agent deleted"
+  "link.state.deleted": "Agent deleted",
+  "link.state.gone": "No longer open to you"
 };

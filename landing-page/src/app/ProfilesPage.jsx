@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { askQuestion, confirmProfile, deleteProfileSkill, getMcpServers, getProfileLinks, getProfiles, importProfileSkill, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { MOST_TOOLS, byLine, charsLeft, editPayload, emptyForm, formOf, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
+import { ACCESS_ROLES, MOST_TOOLS, accessText, byLine, charsLeft, editPayload, emptyForm, formOf, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
 import { boundaryNote, expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
 import { AnswerCard } from "./QaPage.jsx";
 import { OutsideText } from "./McpServersPage.jsx";
@@ -96,6 +96,7 @@ function ProfileDetail({ profile, limits, onEdit, onChange }) {
         {t("profiles.detail.styleLine", { language: t(`profiles.form.language.${style.language || "asker"}`), brevity: t(`profiles.form.brevity.${style.brevity || "normal"}`), units: style.units || t("profiles.detail.noUnits") })}
       </p>
       <p><span className="muted">{t("profiles.detail.skills")}: </span>{(profile.skills ?? []).map(skillText).join(", ")}</p>
+      <p><span className="muted">{t("profiles.detail.access")}: </span>{accessText(profile)}</p>
       {(profile.tools ?? []).length > 0 && <ToolList rows={toolStates(profile.tools.map((x) => x.ref), profile, [])} />}
       {waiting && profile.problems?.length > 0 && <p className="warn">{t("profiles.detail.problems", { items: profile.problems.join(", ") })}</p>}
       {waiting && profile.held && <p className="muted small">{profile.held}</p>}
@@ -380,6 +381,34 @@ function ToolPicker({ form, profile, choices, onChange }) {
 }
 
 /** Proposing a new agent, or editing one (which puts it forward again). The scope offers only what this builder may see. */
+/** Who may use the agent once confirmed: everyone who may ask, or only the people and roles ticked (its owner and admins always). Shown to an admin and to
+ * whoever first put it forward; the service refuses the change to anyone else. */
+function AccessPicker({ access, onChange }) {
+  const t = useT();
+  const [state] = useLoad(getProfileLinks, []);
+  const people = state.data?.people ?? [];
+  const list = access ?? { people: [], roles: [] };
+  return (
+    <fieldset>
+      <legend>{t("profiles.form.access")}</legend>
+      <label className="ap-check"><input type="radio" checked={!access} onChange={() => onChange(null)} /> {t("profiles.form.accessEveryone")}</label>
+      <label className="ap-check"><input type="radio" checked={!!access} onChange={() => onChange(list)} /> {t("profiles.form.accessListed")}</label>
+      {access && (
+        <>
+          <p className="caption">{t("profiles.form.accessRoles")}</p>
+          {ACCESS_ROLES.map((r) => (
+            <label key={r} className="ap-check"><input type="checkbox" checked={list.roles.includes(r)} onChange={() => onChange({ ...list, roles: toggled(list.roles, r) })} /> {t(`profiles.access.role.${r}`)}</label>
+          ))}
+          <p className="caption">{t("profiles.form.accessPeople")}</p>
+          {people.map((p) => (
+            <label key={p.id} className="ap-check"><input type="checkbox" checked={list.people.includes(p.id)} onChange={() => onChange({ ...list, people: toggled(list.people, p.id) })} /> {p.name}</label>
+          ))}
+        </>
+      )}
+    </fieldset>
+  );
+}
+
 function ProfileForm({ profile, listing, onDone, onCancel }) {
   const t = useT();
   const [form, setForm] = useState(() => (profile ? formOf(profile) : emptyForm()));
@@ -459,6 +488,7 @@ function ProfileForm({ profile, listing, onDone, onCancel }) {
         ))}
       </fieldset>
       <ToolPicker form={form} profile={profile} choices={listing.choices?.tools ?? []} onChange={(tools) => set({ tools })} />
+      {(!profile || profile.may_set_access) && <AccessPicker access={form.access} onChange={(access) => set({ access })} />}
       {profile && <p className="muted small">{t("profiles.form.editNote")}</p>}
       <div className="ap-actions">
         <button className="primary" type="submit" disabled={busy || left < 0 || !form.skills.length || toolsNeedSteps(form)}>{busy ? t("profiles.form.saving") : t(profile ? "profiles.form.save" : "profiles.form.propose")}</button>

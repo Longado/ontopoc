@@ -24,7 +24,14 @@ replacing or deleting one is an edit of the profile like any other: it waits for
 
 A profile may also name outside MCP tools it may call (outside_mcp, A3: `tools`, refs '<server>:<tool>' of tools an admin registered, with the hash of what
 each said when it was written), only with the skill ask_steps. Naming or changing them is an edit like any other, confirmed by another person; what a tool
-says is outside text, shown labelled, and a profile without tools is exactly what it was."""
+says is outside text, shown labelled, and a profile without tools is exactly what it was.
+
+A profile may carry an access list (`access`: {'people': user ids, 'roles': of viewer, builder, admin}): who may pick and use it once it is confirmed. Without
+one it is open to everyone eligible, as before. With one, a confirmed profile is shown, picked and asked through (at the page, over MCP or with a token, and
+through a published link: profile_links, where a reader not on the list reads 410 "gone") only by the people it names, the people whose role it names, its
+owner (who first put it forward: the first line of its log) and admins; to anyone else it is not there (404, left out of every listing and of the lineage).
+A profile waiting for confirmation is shown as before to the builders who may confirm it. Only an admin or the owner may set or change the list (403 for
+anyone else), and a change is an edit like any other: it waits for someone else to confirm it."""
 from __future__ import annotations
 
 import hashlib
@@ -52,7 +59,9 @@ SKILLS = ('ask_steps', 'documents')   # ask in steps (ask_steps, writes "steps")
 LANGUAGES = ('', 'zh', 'en')   # '': the asker's
 BREVITY = ('normal', 'short')
 SCOPE_KEYS = ('types', 'relations', 'views', 'measures')
-FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools')
+FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools', 'access')
+ROLES = ('viewer', 'builder', 'admin')   # the roles an access list may name
+MAX_ACCESS = 200   # people on one access list
 BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
 BLOCK_END = '-----END TEAM INSTRUCTIONS-----'
 SKILL_START = '-----BEGIN IMPORTED SKILL TEXT-----'
@@ -197,8 +206,53 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     from ontology_poc_generator import outside_mcp   # it reads this module
     skills = _skills(given.get('skills'))
     tools = outside_mcp.profile_tools(conn, given.get('tools'), skills, (old or {}).get('tools'))
+    access = _access(conn, given.get('access'))
     return {'english_name': english, 'name': _line(given.get('name'), '名称', 'The name', MAX_NAME, True), 'instructions': _instructions(given.get('instructions', '')),
-            'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {})}
+            'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {}),
+            **({'access': access} if access is not None else {})}
+
+
+def _access(conn, value) -> dict | None:
+    """The access list as written: None (no list: everyone eligible), or {'people': ids of accounts that are there and not disabled, sorted, 'roles': names of
+    ROLES in their order}. Both may be empty: then only the owner and admins. 400 for anything else."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {'people', 'roles'}:
+        _refuse('access 写成 {people: [用户编号], roles: [角色]}，或 null 表示所有人', 'access is {people: [user ids], roles: [roles]}, or null for everyone')
+    people, roles = value.get('people', []), value.get('roles', [])
+    if not isinstance(people, list) or not isinstance(roles, list) or len(people) > MAX_ACCESS:
+        _refuse(f'access 的 people 和 roles 要写成列表，people 最多 {MAX_ACCESS} 人', f'access people and roles are lists, with at most {MAX_ACCESS} people')
+    from ontology_poc_generator.accounts import list_users
+    there = {u['id'] for u in list_users(conn) if not u['disabled']}
+    if any(isinstance(p, bool) or not isinstance(p, int) or p not in there for p in people):
+        _refuse('access 里有不在的用户', 'access names a user who is not there')
+    if any(r not in ROLES for r in roles):
+        _refuse(f'access 的角色只能是 {"、".join(ROLES)}', f'access roles are {", ".join(ROLES)}')
+    return {'people': sorted(set(people)), 'roles': [r for r in ROLES if r in roles]}
+
+
+def owner_of(conn, row: dict) -> int | None:
+    """The account that first put the profile forward (the first line of its log written by a person), or None."""
+    found = conn.execute('SELECT user_id FROM log WHERE element_id = ? AND user_id IS NOT NULL ORDER BY time, rowid LIMIT 1', (row['element_id'],)).fetchone()
+    return found[0] if found else None
+
+
+def open_to(conn, row: dict, user: dict | None) -> bool:
+    """Whether the profile's access list lets this person pick and use it: no list, the service itself, an admin, its owner, or someone it names by id or role."""
+    if user is None or user.get('role') == 'admin':
+        return True
+    try:
+        access = _content(row).get('access')
+    except (ValueError, TypeError, AttributeError):   # a stored record that cannot be read (nothing of it can be used): shown as before to the builders who may mend it
+        return _builder(user)
+    if access is None:
+        return True
+    return user.get('id') in access['people'] or user.get('role') in access['roles'] or (conn is not None and user.get('id') is not None and user.get('id') == owner_of(conn, row))
+
+
+def may_set_access(conn, row: dict | None, user: dict | None) -> bool:
+    """Whether this person may set or change the access list: an admin, or the profile's owner (anyone putting a new one forward)."""
+    return user is None or user.get('role') == 'admin' or row is None or (user.get('id') is not None and user.get('id') == owner_of(conn, row))
 
 
 def _write(conn, row: dict | None, content: dict, who: str | None) -> None:
@@ -225,7 +279,7 @@ def propose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 
 def _row(conn, user: dict | None, given) -> dict:
     row = element_row(conn, profile_id(given)) if isinstance(given, str) and ENGLISH_NAME.fullmatch(given) else None
-    if not visible(row, user):
+    if not visible(row, user, conn):
         _refuse('没有这个智能体配置', 'There is no such agent profile', 404)
     return row
 
@@ -246,6 +300,8 @@ def update(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     row = _row(conn, user, payload.get('id'))
     _version(row, payload)
     content = _check(conn, user, payload, _content(row))
+    if content.get('access') != _content(row).get('access') and not may_set_access(conn, row, user):
+        _refuse('只有管理员和提出这个智能体配置的人能改谁可以用它', "Only an admin or whoever first put this agent profile forward may change who can use it", 403)
     if _content(row).get('imported'):   # imported skills change only through their own routes (skill_import); an edit keeps them
         content['imported'] = _content(row)['imported']
     if content != _content(row):
@@ -302,11 +358,14 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 
 # --- what a person reads ----------------------------------------------------------------------------------------------------------------------------------
 
-def visible(row: dict | None, user: dict | None) -> bool:
-    """Every profile for a builder; a confirmed one for a viewer (to pick it). What it covers is shown cut to what the reader may see (_shown)."""
+def visible(row: dict | None, user: dict | None, conn=None) -> bool:
+    """Every profile waiting for confirmation for a builder (who may confirm it); a confirmed one for whoever its access list lets use it (open_to: everyone
+    without a list). What it covers is shown cut to what the reader may see (_shown). Without `conn` a profile with a list is shown only to admins."""
     if row is None or not row['element_id'].startswith(PROFILE_PREFIX):
         return False
-    return _builder(user) or row['state'] == 'confirmed'
+    if row['state'] != 'confirmed':
+        return _builder(user)
+    return open_to(conn, row, user)
 
 
 def _shown(conn, user: dict | None, content: dict) -> dict:
@@ -362,6 +421,12 @@ def view(conn, user: dict | None, row: dict) -> dict:
     if content.get('tools'):   # the outside tools it may call: what each says is outside text, labelled
         from ontology_poc_generator import outside_mcp
         out['tools'] = outside_mcp.tools_view(conn, content)
+    if content.get('access') is not None:   # who may use it: by name and role
+        from ontology_poc_generator.accounts import list_users
+        names = {u['id']: u['display_name'] for u in list_users(conn)}
+        out['access'] = {'people': [{'id': p, 'name': names[p]} for p in content['access']['people'] if p in names], 'roles': content['access']['roles']}
+    if _builder(user):
+        out['may_set_access'] = may_set_access(conn, row, user)
     if _builder(user) and row['state'] != 'confirmed':
         can, others = _confirmers(conn, row, user)
         missing = _not_usable(conn, user, content)
@@ -387,7 +452,7 @@ def listing(conn, user: dict | None) -> dict:
     rows = [element_row(conn, e) for (e,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ? ORDER BY element_id',
                                                            (len(PROFILE_PREFIX), PROFILE_PREFIX)).fetchall()]
     from ontology_poc_generator import skill_import   # not at the top: it is built on this module
-    return {'profiles': [view(conn, user, r) for r in rows if visible(r, user)],
+    return {'profiles': [view(conn, user, r) for r in rows if visible(r, user, conn)],
             'limits': {'instructions': MAX_INSTRUCTIONS, 'name': MAX_NAME, 'units': MAX_UNITS, 'skills': list(SKILLS), 'languages': list(LANGUAGES), 'brevity': list(BREVITY),
                        'imported': skill_import.limits()},
             **({'choices': choices(conn, user)} if _builder(user) else {})}
@@ -408,7 +473,7 @@ def for_asking(conn, user: dict | None, given, test=None) -> dict:
     if not isinstance(given, str) or not ENGLISH_NAME.fullmatch(given):
         _refuse('profile 写智能体配置的英文名', 'profile is the English name of an agent profile')
     row = element_row(conn, profile_id(given))
-    if not visible(row, user):   # not there, or one a viewer is not shown (waiting for confirmation): the same 404 as GET
+    if not visible(row, user, conn):   # not there, or one a viewer is not shown (waiting for confirmation, or not on its list): the same 404 as GET
         _refuse('没有这个智能体配置', 'There is no such agent profile', 404)
     testing = row['state'] != 'confirmed'
     if testing and not test:

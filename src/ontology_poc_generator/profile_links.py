@@ -12,6 +12,8 @@ answer (profile_link_use: the link, the reader, the profile version, the questio
   - A link lives at most MAX_LIFE_DAYS (365) from when it was published: extending past that is refused, and a new link is published instead.
   - A link is not an access boundary: a confirmed profile is open to everyone who may ask, by its name (agent_profiles.visible), so revoking a link or
     letting it run out stops that link only. A profile that is gone (no route deletes one today) makes its links refuse as gone (410) and list as deleted.
+    A profile whose access list does not name a reader (agent_profiles.open_to) is gone for that reader: the link refuses (410) and lists as 'gone' to them,
+    and answers again if the list names them later.
   - Expired or revoked: refused (410) to the people it names. Revoked is final, and refused at once: the check is made again, under the write lock, as the
     answer is kept, so an answer the model was writing when the link was revoked is not returned or kept.
   - A profile edited after publishing (decided here): the link asks through the profile's current confirmed version. While an edit waits for confirmation it is
@@ -30,7 +32,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from ontology_poc_generator.accounts import list_users
-from ontology_poc_generator.agent_profiles import ProfileRefused, profile_id, visible
+from ontology_poc_generator.agent_profiles import ProfileRefused, open_to, profile_id, visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import ENGLISH_NAME, element_row
 from ontology_poc_generator.workspace_store import log_line
@@ -112,7 +114,8 @@ def _readers(row: dict) -> list[int]:
     return json.loads(row['readers_json'])
 
 
-def _state(conn, row: dict, now: datetime) -> str:
+def _state(conn, row: dict, now: datetime, reader: dict | None = None) -> str:
+    """revoked, expired, deleted, waiting or active; for a `reader` the profile's access list leaves out, gone."""
     if row['revoked_at']:
         return 'revoked'
     if datetime.fromisoformat(row['expires_at']) <= now:
@@ -120,6 +123,8 @@ def _state(conn, row: dict, now: datetime) -> str:
     profile = element_row(conn, profile_id(row['profile']))
     if profile is None:   # no route deletes a profile; should its row ever go, its links say so rather than wait for a confirmation that cannot come
         return 'deleted'
+    if reader is not None and not open_to(conn, profile, reader):
+        return 'gone'
     return 'active' if profile['state'] == 'confirmed' else 'waiting'
 
 
@@ -172,7 +177,7 @@ def publish(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             conn.execute(statement)
         readers = _people(conn, payload.get('readers'))
         row = element_row(conn, profile_id(english))
-        if not visible(row, user):
+        if not visible(row, user, conn):
             _refuse('没有这个智能体配置', 'There is no such agent profile', 404)
         if row['state'] != 'confirmed':
             _refuse('只能分享已确认的智能体配置：它在等人确认', 'Only a confirmed agent profile can be shared: this one waits for confirmation', 409)
@@ -255,7 +260,7 @@ def listing(conn, user: dict | None) -> dict:
         now, me = _now(), (user or {}).get('id')
         rows = [_row(conn, i) for (i,) in conn.execute('SELECT id FROM profile_link ORDER BY id DESC').fetchall()] if _made(conn) else []
         mine = [{'id': r['id'], 'profile': r['profile'], 'profile_name': r['profile_name'], 'published_by': r['published_by'], 'expires_at': r['expires_at'],
-                 'state': _state(conn, r, now)} for r in rows if me is not None and me in _readers(r)]
+                 'state': _state(conn, r, now, user)} for r in rows if me is not None and me in _readers(r)]
         out = {'shared_with_me': mine}
         if _builder(user):
             names = _names(conn)
@@ -280,7 +285,9 @@ def _usable(conn, user: dict | None, given) -> dict:
     row = _row(conn, int(found.group(1))) if found else None
     if row is None or not hmac.compare_digest(row['secret_sha256'], _hash(found.group(2))) or user is None or user.get('id') not in _readers(row):
         _not_there()
-    state = _state(conn, row, _now())
+    state = _state(conn, row, _now(), user)
+    if state == 'gone':
+        _refuse('这个链接分享的智能体已经不对你开放了', 'The agent this link shares is no longer open to you', 410)
     if state == 'revoked':
         _refuse(f'这个链接已经被{row["revoked_by"]}撤回', f'This link was revoked by {row["revoked_by"]}', 410)
     if state == 'expired':

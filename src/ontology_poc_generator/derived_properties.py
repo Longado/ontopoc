@@ -17,6 +17,13 @@ What is refused when it is written (a definition error, so the message says what
   - a value of a "one" side read through a "many" side (an order's product reached from a customer): each product is repeated once per order, so a sum or
     average of it counts one product several times; only a distinct count, the extremes and 取最新 are true.
 
+A path follows every confirmed relation: many to one and one to many, one to one, many to many (through its link table, or on the key both types share) and a
+relation on several column pairs (a row finds the other side when every pair holds). Across a many-to-many relation each object reaches several on the other
+side, and a pair the link table names twice is one pair. A sum or an average (and a count that reaches one object more than once for one owner) worked out across
+a many-to-many relation carries the doubled-sum flag (`doubled`: the relations, how many measured objects went into more than one owner's value, and how many
+owners counted one object more than once): each value is right on its own, but adding the values up counts those objects twice. A count of distinct objects on
+the far side is not flagged. The flag travels with the values: the explorer's charts and the boards that add them up, and a notice condition over the relation.
+
 What is counted and shown, never dropped quietly: the objects with no value (no related rows, nothing the aggregation can read, an expression that is empty
 although its inputs are not, a lookup that finds two different values), the rows a statistic used, and the objects that share the join key of another object.
 A number worked out on the sample of an input is labelled 样本.
@@ -38,7 +45,7 @@ import re
 from ontology_poc_generator import ai_properties, other_names
 from ontology_poc_generator.name_checks import STAT_WORDS, claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT, orderable
-from ontology_poc_generator.object_relations import _relation_visible, relation_id, walk_limit
+from ontology_poc_generator.object_relations import _relation_visible, as_list, name_from, relation_id
 from ontology_poc_generator.object_types import (
     edit_sends_back,
     keep_unsaid,
@@ -73,6 +80,7 @@ MAX_CONDITIONS = 5
 OPS = WordMap({'is': ('是', 'is'), 'is_not': ('不是', 'is not')})
 STAT_FNS = WordMap({**{k: dict.__getitem__(AGGREGATIONS, k) for k in AGGREGATIONS}, 'latest': ('取最新', 'Latest')})
 TRUE_ON_REPEATS = ('count_distinct', 'min', 'max', 'latest')   # what a snapshot, a version table or a repeated one-side leaves true
+DOUBLED_FNS = ('sum', 'avg', 'median', 'p25', 'p75')   # what adds or averages values: across a many-to-many relation, one far object is in several owners' values
 FN_FOR_CLAIM = {'sum': 'sum', 'mean': 'avg', 'median': 'median', 'p25': 'p25', 'p75': 'p75', 'min': 'min', 'max': 'max'}   # the statistic a name says -> the aggregation that is it
 CLAIM_OF_FN = {v: k for k, v in FN_FOR_CLAIM.items()}
 VERSION_WORD = re.compile(r'版本|version', re.I)
@@ -112,7 +120,8 @@ def derived_visible(conn, row: dict, user: dict | None) -> bool:
 
 def _walk(conn, owner: str, path: list, user: dict | None, confirmed_only: bool) -> tuple[list[dict], list[str]]:
     """(the hops of a path of relation names from `owner`, the problems). A hop says which way it goes: toward 'one' (each object has one on the other side: a lookup)
-    or toward 'many' (it has several). A relation that joins a type to itself is not walked: it cannot say which role it means."""
+    or toward 'many' (it has several: a many-to-many relation too), the columns it joins on at each end (a list, pairs in order), and for a many-to-many relation
+    through a link table the link's columns for each end. A relation that joins a type to itself is not walked: it cannot say which role it means."""
     here, hops, problems = owner, [], []
     for key in path:
         row = element_row(conn, relation_id(str(key)))
@@ -123,9 +132,6 @@ def _walk(conn, owner: str, path: list, user: dict | None, confirmed_only: bool)
         if c['from'] == c['to']:
             problems.append(tr(f'关系“{c["name"]}”连着同一个类型，派生属性不走它：看不出是哪个角色', f'The relation "{c["name"]}" joins a type to itself, so a derived property does not follow it: it cannot tell which role is meant'))
             break
-        if walk_limit(c):   # a hop joins on one column toward one side or the other
-            problems.append(walk_limit(c))
-            break
         if here not in (c['from'], c['to']):
             problems.append(tr(f'关系“{c["name"]}”连的是“{c["from"]}”和“{c["to"]}”，从“{here}”走不了', f'The relation "{c["name"]}" joins "{c["from"]}" and "{c["to"]}", so it cannot be followed from "{here}"'))
             break
@@ -134,17 +140,23 @@ def _walk(conn, owner: str, path: list, user: dict | None, confirmed_only: bool)
             break
         near, far = ('from', 'to') if here == c['from'] else ('to', 'from')
         many_side = {'many_to_one': 'from', 'one_to_many': 'to'}.get(c['cardinality'])
-        hops.append({'relation': c['english_name'], 'name': c['name'], 'from_type': here, 'to_type': c[far], 'from_column': c[f'{near}_column'], 'to_column': c[f'{far}_column'],
-                     'toward': 'many' if many_side == far else 'one'})
+        crossing = c['cardinality'] == 'many_to_many'
+        link = c.get('link')
+        hops.append({'relation': c['english_name'], 'name': name_from(c, near), 'from_type': here, 'to_type': c[far], 'from_column': c[f'{near}_column'], 'to_column': c[f'{far}_column'],
+                     'from_columns': as_list(c[f'{near}_column']), 'to_columns': as_list(c[f'{far}_column']), 'toward': 'many' if crossing or many_side == far else 'one',
+                     'many_to_many': crossing,
+                     'link': {'dataset': link['dataset'], 'from_columns': as_list(link[f'{near}_column']), 'to_columns': as_list(link[f'{far}_column'])} if link else None})
         here = c[far]
     return hops, problems
 
 
 def _chain(conn, content: dict, user: dict | None) -> dict:
     """What the definition reads now: {'problems': [...]} when it cannot be read (a type, dataset, relation or column is gone, an input changed type, a meaning
-    is no longer written), else {'problems': [], 'types': {English name: {'name', 'content', 'dataset', 'cols'}}, 'hops': [...], 'owner', 'measured', 'output_type'}."""
+    is no longer written), else {'problems': [], 'types': {English name: {'name', 'content', 'dataset', 'cols'}}, 'hops': [...], 'links': {hop number: the link table's
+    dataset}, 'owner', 'measured', 'output_type'}."""
     problems: list[str] = []
     owner = content['type']
+    links: dict[int, dict] = {}   # the link table's dataset of each many-to-many hop through one, by the hop's number from 1
     hops, walk_problems = _walk(conn, owner, content.get('path') or [], user, confirmed_only=False)
     problems += walk_problems
     types: dict[str, dict] = {}
@@ -180,9 +192,18 @@ def _chain(conn, content: dict, user: dict | None) -> dict:
         output = COLUMN_TYPE.get(result['type']) if result['ok'] else None
         compiled = result
     else:
-        for h in hops:
-            need(h['from_type'], [h['from_column']])
-            need(h['to_type'], [h['to_column']])
+        for i, h in enumerate(hops, 1):
+            need(h['from_type'], h['from_columns'])
+            need(h['to_type'], h['to_columns'])
+            if h['link']:   # the link table a many-to-many hop goes through: read as it is now, like the types' datasets
+                dataset = current_dataset(conn, h['link']['dataset'])
+                if dataset is None:
+                    problems.append(tr(f'数据集“{h["link"]["dataset"]}”已经不在了', f'The dataset "{h["link"]["dataset"]}" no longer exists'))
+                    continue
+                gone = [c for c in [*h['link']['from_columns'], *h['link']['to_columns']] if c not in dataset_columns(conn, dataset['id'])]
+                if gone:
+                    problems.append(tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{"、".join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}'))
+                links[i] = dataset
         measured = hops[-1]['to_type']
         need(measured, [c for c in (content['measure']['column'], *(f['column'] for f in content['conditions']), *((content['latest']['order'], content['latest'].get('tie')) if content['latest'] else ())) if c])
         output, compiled = None, None
@@ -204,7 +225,7 @@ def _chain(conn, content: dict, user: dict | None) -> dict:
         problems.append(tr(f'输出类型变了：定义时是{TYPE_WORD.get(content["output_type"], content["output_type"])}，现在是{TYPE_WORD.get(output, output)}', f'The output type changed: it was {TYPE_WORD.get(content["output_type"], content["output_type"])} when defined and is {TYPE_WORD.get(output, output)} now'))
     if problems:
         return {'problems': problems}
-    return {'problems': [], 'types': types, 'hops': hops, 'owner': owner, 'measured': hops[-1]['to_type'] if hops else owner, 'output_type': output, 'compiled': compiled}
+    return {'problems': [], 'types': types, 'hops': hops, 'links': links, 'owner': owner, 'measured': hops[-1]['to_type'] if hops else owner, 'output_type': output, 'compiled': compiled}
 
 
 TYPE_WORD = WordMap({'integer': ('整数', 'whole number'), 'decimal': ('小数', 'decimal'), 'text': ('文本', 'text'), 'date': ('日期', 'date'), 'month': ('月份', 'month'), 'datetime': ('日期时间', 'date and time'), 'boolean': ('是否', 'yes/no')})
@@ -234,7 +255,8 @@ _KEY_TABLES = itertools.count()   # names of the temporary key tables: two _tabl
 def _tables(conn, chain: dict, user: dict | None):
     """{English name: (quoted table, the column that names a row)} for every type of the chain: the dataset's own table, or for a type a row rule limits this person on a
     temporary copy of the rows they may read that keeps each row's number in the original table (_src); and ('hop', i): a temporary table of the i-th hop's far
-    end, (r: its row, k: its key_form), that _joins goes through. The copies are dropped when the block ends."""
+    end, (r: its row, k0..: the key_form of the near key that reaches it: its own key columns, or through a link table the link's near columns), that _joins goes
+    through. The copies are dropped when the block ends."""
     made, tables = [], {}
     try:
         for english, t in chain['types'].items():
@@ -251,9 +273,23 @@ def _tables(conn, chain: dict, user: dict | None):
         form = key_form(conn)
         for i, h in enumerate(chain['hops'], 1):   # each hop's far end by its key as every workspace surface resolves it (7.0 is 7), indexed: rows times log rows
             name = f'dpk_{next(_KEY_TABLES)}'
-            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS r, {form}({_q(h["to_column"])}) AS k FROM {tables[h["to_type"]][0]} WHERE {_q(h["to_column"])} <> \'\'')
-            made.append(name)
-            conn.execute(f'CREATE INDEX temp.{name}_k ON {name}(k)')
+            far = tables[h['to_type']][0]
+            filled = ' AND '.join(f"{_q(c)} <> ''" for c in h['to_columns'])
+            if h['link'] is None:   # (r: a far row, k0.. its key): a near row whose key is k0.. reaches r
+                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT rowid AS r, {", ".join(f"{form}({_q(c)}) AS k{j}" for j, c in enumerate(h["to_columns"]))} FROM {far} WHERE {filled}')
+                made.append(name)
+            else:   # through the link table: (r: a far row, k0..: the near key a link row pairs it with), each pair once however often the link names it
+                keys = f'dpk_{next(_KEY_TABLES)}'
+                conn.execute(f'CREATE TEMP TABLE {keys} AS SELECT rowid AS r, {", ".join(f"{form}({_q(c)}) AS f{j}" for j, c in enumerate(h["to_columns"]))} FROM {far} WHERE {filled}')
+                made.append(keys)
+                conn.execute(f'CREATE INDEX temp.{keys}_f ON {keys}({", ".join(f"f{j}" for j in range(len(h["to_columns"])))})')
+                link = h['link']
+                on = ' AND '.join(f'x.f{j} = {form}(l.{_q(c)})' for j, c in enumerate(link['to_columns']))
+                both = ' AND '.join(f"l.{_q(c)} <> ''" for c in [*link['from_columns'], *link['to_columns']])
+                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT DISTINCT x.r AS r, {", ".join(f"{form}(l.{_q(c)}) AS k{j}" for j, c in enumerate(link["from_columns"]))} '
+                             f'FROM {_q(chain["links"][i]["table_name"])} l JOIN {keys} x ON {on} WHERE {both}')
+                made.append(name)
+            conn.execute(f'CREATE INDEX temp.{name}_k ON {name}({", ".join(f"k{j}" for j in range(len(h["from_columns"])))})')
             tables[('hop', i)] = name
         yield tables
     finally:
@@ -312,7 +348,8 @@ def evaluate(conn, content: dict, user: dict | None = None) -> dict:
     owner = chain['types'][chain['owner']]
     values = body.pop('values')
     return {'problems': [], 'values': values, 'objects': body.pop('objects'), 'with_value': sum(v is not None for v in values.values()), 'output_type': chain['output_type'],
-            'datasets': {t['dataset']['name']: t['dataset']['version'] for t in chain['types'].values()}, 'owner_dataset': owner['dataset']['name'], **body}
+            'datasets': {**{t['dataset']['name']: t['dataset']['version'] for t in chain['types'].values()}, **{d['name']: d['version'] for d in chain.get('links', {}).values()}},
+            'owner_dataset': owner['dataset']['name'], **body}
 
 
 def _evaluate_function(conn, content: dict, chain: dict, tables: dict) -> dict:
@@ -381,8 +418,8 @@ def _outside_the_rows(content: dict, chain: dict, body: dict, outside: set[int])
 def _joins(chain: dict, tables: dict) -> str:
     parts = [f'{tables[chain["owner"]][0]} t0']
     for i, h in enumerate(chain['hops'], 1):
-        parts.append(f"JOIN {tables[('hop', i)]} k{i} ON k{i}.k = {KEY_FORM}(t{i - 1}.{_q(h['from_column'])}) AND t{i - 1}.{_q(h['from_column'])} <> '' "
-                     f"JOIN {tables[h['to_type']][0]} t{i} ON t{i}.rowid = k{i}.r")
+        on = ' AND '.join(f"k{i}.k{j} = {KEY_FORM}(t{i - 1}.{_q(c)}) AND t{i - 1}.{_q(c)} <> ''" for j, c in enumerate(h['from_columns']))
+        parts.append(f"JOIN {tables[('hop', i)]} k{i} ON {on} JOIN {tables[h['to_type']][0]} t{i} ON t{i}.rowid = k{i}.r")
     return ' '.join(parts)
 
 
@@ -433,10 +470,39 @@ def _evaluate_statistic(conn, content: dict, chain: dict, tables: dict) -> dict:
         unreadable += raw is not None and values[i] is None or (raw is None and fn not in ('count', 'count_distinct'))
     shared = 0
     if hops and hops[0]['toward'] == 'many':   # objects that name the same thing by the same join key each count the same rows
-        c = _q(hops[0]['from_column'])
-        shared = conn.execute(f"SELECT COUNT(*) FROM {owner_table} WHERE {c} <> '' AND {c} IN (SELECT {c} FROM {owner_table} WHERE {c} <> '' GROUP BY {c} HAVING COUNT(*) > 1)").fetchone()[0]
+        cs = ', '.join(_q(c) for c in hops[0]['from_columns'])
+        filled = ' AND '.join(f"{_q(c)} <> ''" for c in hops[0]['from_columns'])
+        shared = conn.execute(f"SELECT COUNT(*) FROM {owner_table} WHERE {filled} AND ({cs}) IN (SELECT {cs} FROM {owner_table} WHERE {filled} GROUP BY {cs} HAVING COUNT(*) > 1)").fetchone()[0]
+    doubled = _doubled(conn, chain, fn, f'SELECT t0.{owner_id} AS o, {last}.{last_id} AS m FROM {joined}', params)
     return {'values': values, 'objects': objects, 'failed': unreadable + ambiguous, 'rows_used': rows_used, 'shared_keys': shared, 'orphans': _orphans(conn, chain, tables),
-            'no_value': {'no_rows': no_rows, 'unreadable': unreadable, 'ambiguous': ambiguous}}
+            'no_value': {'no_rows': no_rows, 'unreadable': unreadable, 'ambiguous': ambiguous}, **({'doubled': doubled} if doubled else {})}
+
+
+def _doubled(conn, chain: dict, fn: str, pairs: str, params: list) -> dict | None:
+    """The doubled-sum flag of a statistic whose path crosses a many-to-many relation: {'relations': their names, 'shared': the measured objects that went into more
+    than one owner's value, 'repeated': the owners whose value counted one measured object more than once}; None when the path crosses none, when the aggregation
+    is not one that adds or averages (a distinct count, the extremes, the latest, a lookup), or when nothing was counted twice. A plain count is flagged only when
+    an owner counted one object more than once: else it is the count of distinct objects on the far side. `pairs`: (o: an owner, m: a measured row) for every
+    joined row, over the rows this person may read."""
+    crossing = [h['name'] for h in chain['hops'] if h['many_to_many']]
+    if not crossing or fn not in (*DOUBLED_FNS, 'count'):
+        return None
+    shared = conn.execute(f'SELECT COUNT(*) FROM (SELECT m FROM (SELECT DISTINCT o, m FROM ({pairs})) GROUP BY m HAVING COUNT(*) > 1)', params).fetchone()[0]
+    repeated = conn.execute(f'SELECT COUNT(DISTINCT o) FROM (SELECT o FROM ({pairs}) GROUP BY o, m HAVING COUNT(*) > 1)', params).fetchone()[0]
+    if not repeated and (fn == 'count' or not shared):
+        return None
+    return {'relations': list(dict.fromkeys(crossing)), 'shared': shared, 'repeated': repeated}
+
+
+def doubled_line(doubled: dict, measured: str, owner: str) -> str:
+    """The doubled-sum flag in words."""
+    names = tr('、', ', ').join(tr(f'“{n}”', f'"{n}"') for n in doubled['relations'])
+    parts = []
+    if doubled['shared']:
+        parts.append(tr(f'{doubled["shared"]} 个{measured}算进了不止一个{owner}的值', f'{doubled["shared"]} {measured} objects went into the values of more than one {owner}'))
+    if doubled['repeated']:
+        parts.append(tr(f'{doubled["repeated"]} 个{owner}把同一个{measured}算了不止一次', f'{doubled["repeated"]} {owner} objects counted one {measured} more than once'))
+    return tr(f'经过多对多关系{names}：{"；".join(parts)}。每个值单看是对的，把它们加起来会重复算', f'Across the many-to-many relation {names}: {"; ".join(parts)}. Each value is right on its own, but adding them up counts those twice')
 
 
 def _orphans(conn, chain: dict, tables: dict) -> list[dict]:
@@ -444,11 +510,16 @@ def _orphans(conn, chain: dict, tables: dict) -> list[dict]:
     that goes through the relation leaves those rows out (toward the many end they are in no owner's count, toward the one end the owner has nothing to look up)."""
     out = []
     for h in chain['hops']:
-        many_end, one_end = ((h['to_type'], h['to_column']), (h['from_type'], h['from_column'])) if h['toward'] == 'many' else ((h['from_type'], h['from_column']), (h['to_type'], h['to_column']))
-        (m_type, m_col), (o_type, o_col) = many_end, one_end
+        if h['many_to_many']:   # no "one" end: what finds nothing on either side is the relation check's to report
+            continue
+        many_end, one_end = ((h['to_type'], h['to_columns']), (h['from_type'], h['from_columns'])) if h['toward'] == 'many' else ((h['from_type'], h['from_columns']), (h['to_type'], h['to_columns']))
+        (m_type, m_cols), (o_type, o_cols) = many_end, one_end
         m_table, o_table = tables[m_type][0], tables[o_type][0]
-        missing = f"{_q(m_col)} <> '' AND {KEY_FORM}({_q(m_col)}) NOT IN (SELECT {KEY_FORM}({_q(o_col)}) FROM {o_table} WHERE {_q(o_col)} <> '')"   # as _joins matches
-        lost = conn.execute(f'SELECT {_q(m_col)}, COUNT(*) FROM {m_table} WHERE {missing} GROUP BY {_q(m_col)} ORDER BY 2 DESC, 1 LIMIT {EXAMPLES}').fetchall()
+        filled = lambda cols: ' AND '.join(f"{_q(c)} <> ''" for c in cols)
+        keyed = lambda cols: ', '.join(f'{KEY_FORM}({_q(c)})' for c in cols)
+        missing = f"{filled(m_cols)} AND ({keyed(m_cols)}) NOT IN (SELECT {keyed(o_cols)} FROM {o_table} WHERE {filled(o_cols)})"   # as _joins matches
+        shown = _q(m_cols[0]) if len(m_cols) == 1 else " || ' + ' || ".join(f"COALESCE({_q(c)}, '')" for c in m_cols)
+        lost = conn.execute(f'SELECT {shown}, COUNT(*) FROM {m_table} WHERE {missing} GROUP BY {", ".join(_q(c) for c in m_cols)} ORDER BY 2 DESC, 1 LIMIT {EXAMPLES}').fetchall()
         rows = conn.execute(f'SELECT COUNT(*) FROM {m_table} WHERE {missing}').fetchone()[0]
         if rows:
             out.append({'many': chain['types'][m_type]['name'], 'one': chain['types'][o_type]['name'], 'rows': rows, 'keys': [k for k, _ in lost]})
@@ -489,12 +560,14 @@ def trial(conn, content: dict, user: dict | None = None) -> dict:
     lines += _failure_lines(content, result, owner_name)
     if result['rows_used'] is not None:
         lines.append({'ok': True, 'text': tr(f'一共用了 {result["rows_used"]} 行{chain["types"][chain["measured"]]["name"]}的数据', f'{result["rows_used"]} {chain["types"][chain["measured"]]["name"]} rows were used in total')})
+    if result.get('doubled'):
+        lines.append({'ok': False, 'text': doubled_line(result['doubled'], chain['types'][chain['measured']]['name'], owner_name)})
     with _tables(conn, chain, user) as tables:
         shown = [i for i, v in result['values'].items() if v is not None][:EXAMPLES]
         labels = _owner_key_text(conn, chain, tables, shown)
         sample = _sample(conn, content, chain, tables) if content['kind'] == 'function' else None
     examples = [{'object': labels[i], 'value': text_of(result['values'][i], result['output_type'])} for i in shown]
-    numbers = {k: result.get(k) for k in ('objects', 'with_value', 'failed', 'rows_used', 'shared_keys', 'no_value')}
+    numbers = {**{k: result.get(k) for k in ('objects', 'with_value', 'failed', 'rows_used', 'shared_keys', 'no_value')}, **({'doubled': result['doubled']} if result.get('doubled') else {})}
     return {'problems': [], 'lines': lines, 'examples': examples, 'sample': sample, 'numbers': None if limited else numbers, 'datasets': result['datasets'], 'output_type': result['output_type'],
             'seen': None if limited else seen_of(result), 'limited_note': limited_note() if limited else None}
 
@@ -607,11 +680,11 @@ def _name_claim(name: str, fn: str) -> None:
 def _layers(owner_hop: dict, m_content: dict, cols: dict) -> list[dict]:
     """The columns of the many side's key that make it one row per (the thing it is about) per (time or version): a snapshot (a month, a date) or a version. The
     join column must be part of the key and something else in the key must be a period or called a version; an order's lines (订单号 + 行号) are not layers."""
-    if owner_hop['to_column'] not in m_content['key']:
+    if not set(owner_hop['to_columns']) <= set(m_content['key']):
         return []
     out = []
     for k in m_content['key']:
-        if k == owner_hop['to_column'] or k not in cols:
+        if k in owner_hop['to_columns'] or k not in cols:
             continue
         kind = 'snapshot' if cols[k]['type'] in ORDERED_TEXT else 'version' if VERSION_WORD.search(k) else None
         if kind:
@@ -642,10 +715,10 @@ def _refusals(conn, content: dict, chain: dict) -> None:
             what = tr('数它的行', 'count its rows') if fn == 'count' else tr(f'把它的“{content["measure"]["column"]}”{STAT_FNS[fn]}', f'{STAT_FNS[fn]} its "{content["measure"]["column"]}"')
             why = tr('一个存量（库存）每个月存一次，把各月加在一起不是库存', 'A stock (inventory) is stored once a month, and adding the months together is not the stock') if layer['kind'] == 'snapshot' else tr('同一件事的几个版本会被当成几件事', 'Several versions of the same thing would be counted as several things')
             raise TypeRefused(tr(f'“{t["name"]}”每个{chain["types"][hops[i]["from_type"]]["name"]}有多个{layer["column"]}的记录（{layer["column"]}是它主键的一部分，是{word}），{what}：{why}。'
-                                 f'可以选“取最新”，按“{layer["column"]}”取每个{chain["types"][hops[i]["from_type"]]["name"]}最新的一条；要数个数就数去重的“{hops[i]["to_column"]}”',
+                                 f'可以选“取最新”，按“{layer["column"]}”取每个{chain["types"][hops[i]["from_type"]]["name"]}最新的一条；要数个数就数去重的“{hops[i]["to_columns"][0]}”',
                                  f'Each {chain["types"][hops[i]["from_type"]]["name"]} has several {layer["column"]} records in "{t["name"]}" ({layer["column"]} is part of its key and is the {word}), and you chose to {what}: {why}. '
-                                 f'Choose "Latest" to take the latest row of each {chain["types"][hops[i]["from_type"]]["name"]} by "{layer["column"]}", or to count, count distinct "{hops[i]["to_column"]}"'),
-                              detail={'offer': [{'fn': 'latest', 'order': layer['column']}, {'fn': 'count_distinct', 'column': hops[i]['to_column']}], 'layer': layer})
+                                 f'Choose "Latest" to take the latest row of each {chain["types"][hops[i]["from_type"]]["name"]} by "{layer["column"]}", or to count, count distinct "{hops[i]["to_columns"][0]}"'),
+                              detail={'offer': [{'fn': 'latest', 'order': layer['column']}, {'fn': 'count_distinct', 'column': hops[i]['to_columns'][0]}], 'layer': layer})
         if fn == 'latest' and content['latest']['order'] != layer['column']:
             raise TypeRefused(tr(f'“{t["name"]}”是按“{layer["column"]}”存的{word}，“取最新”要按“{layer["column"]}”比先后，不能按“{content["latest"]["order"]}”', f'"{t["name"]}" stores the {word} by "{layer["column"]}", so "Latest" must compare by "{layer["column"]}", not by "{content["latest"]["order"]}"'), detail={'offer': [{'fn': 'latest', 'order': layer['column']}]})
     first_many = next(iter(many_at), None)
@@ -820,7 +893,7 @@ def reset_reasons(old: dict, new: dict) -> list[str]:
 def _reads(content: dict, chain: dict) -> list[str]:
     measured = content['types'][-1]
     return [*(type_id(t) for t in content['types']), *(relation_id(r) for r in content['path']), *(f'dataset:{t["dataset"]["name"]}' for t in chain['types'].values()),
-            *(enum_id(measured, c) for c in dict.fromkeys(f['column'] for f in content['conditions']))]
+            *(f'dataset:{d["name"]}' for d in chain.get('links', {}).values()), *(enum_id(measured, c) for c in dict.fromkeys(f['column'] for f in content['conditions']))]
 
 
 def _anchors(result: dict) -> dict:
@@ -1138,7 +1211,7 @@ def derived_form(conn, english_type: str, user: dict | None, model: str | None =
     for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'relation:%' AND state = 'confirmed' ORDER BY element_id").fetchall():
         row = element_row(conn, element_id)
         c = _content(row)
-        if _relation_visible(conn, row, user) and c['from'] != c['to'] and not walk_limit(c):
+        if _relation_visible(conn, row, user) and c['from'] != c['to']:
             names = {e: _content(element_row(conn, type_id(c[e])))['name'] for e in ('from', 'to')}
             relations.append({'key': c['english_name'], 'name': c['name'], 'from': c['from'], 'to': c['to'], 'from_name': names['from'], 'to_name': names['to'], 'cardinality': c['cardinality']})
     return {'columns': [{'name': c, 'type': cols[c]['type'], 'sample': sample.get(c)} for c in _own_columns(owner) if c in cols], 'sample_label': tr('样本', 'Sample'),
@@ -1202,5 +1275,6 @@ def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
             continue
         out.append({'id': element_id, 'english_name': content['english_name'], 'name': content['name'], 'output_type': result['output_type'], 'says': describe(conn, content),
                     **({'ai_generated': True} if ai_properties.is_ai(content) else {}), **({'ai_text': True} if ai_properties.is_text(content) else {}),   # a short text: not grouped or filtered on
-                    'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()}, 'outside': result.get('outside', set())})
+                    'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()}, 'outside': result.get('outside', set()),
+                    **({'doubled': result['doubled']} if result.get('doubled') else {})})
     return out

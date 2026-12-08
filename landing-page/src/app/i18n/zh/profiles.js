@@ -39,6 +39,11 @@ export default {
   "form.units": "单位",
   "form.unitsPlaceholder": "元，千元",
   "form.skills": "技能",
+  "form.access": "谁可以用",
+  "form.accessEveryone": "所有能提问的人",
+  "form.accessListed": "只给勾选的人和角色（提出它的人和管理员总能用）",
+  "form.accessPeople": "人",
+  "form.accessRoles": "角色",
   "form.propose": "提出",
   "form.save": "保存",
   "form.saving": "正在保存…",
@@ -52,6 +57,12 @@ export default {
   "detail.styleLine": "{language} · {brevity} · 单位：{units}",
   "detail.noUnits": "没写",
   "detail.skills": "技能",
+  "detail.access": "谁可以用",
+  "detail.accessEveryone": "所有能提问的人",
+  "detail.accessOwner": "只有提出它的人和管理员",
+  "access.role.viewer": "所有查看者",
+  "access.role.builder": "所有搭建者",
+  "access.role.admin": "所有管理员",
   "imported.title": "导入的技能",
   "imported.label": "外来文字：从外部导入，确认之前请逐字读过",
   "imported.none": "还没有导入的技能。可以在这里导入别处做的 SKILL.md 文件夹：它的文字作为外来文字交给模型，放在团队说明之后。",
@@ -115,5 +126,6 @@ export default {
   "link.sub": "你以自己的身份提问：回答只读你自己能看的行、列和对象类型。",
   "link.placeholder": "通过这个智能体问一个问题",
   "share.notBoundary": "链接不是访问边界：能提问的人仍可以按名字选这个已确认的智能体。撤回链接或让它过期，只停掉这一个链接。",
-  "link.state.deleted": "智能体已删除"
+  "link.state.deleted": "智能体已删除",
+  "link.state.gone": "已不对你开放"
 };
