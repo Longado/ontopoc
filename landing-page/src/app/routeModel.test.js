@@ -82,7 +82,7 @@ test("a page not built yet has an address of its own and says what it will do", 
 
 test("the sidebar groups what the product has, and marks what is built: the gate's daily work (定义) before the data that feeds it", () => {
   assert.deepEqual(NAV.map((g) => g.label ?? null), [null, "定义", "数据", "智能体"]);
-  assert.deepEqual(NAV.flatMap((g) => g.items.map((i) => i.label)), ["首页", "助手", "看板", "关注", "消息", "待确认", "要回答的问题", "用例核对", "待裁定的问题", "对象类型", "关系", "血缘", "数据集", "文档", "数据源", "管道", "调度", "团队智能体", "AI 工具接入"]);
+  assert.deepEqual(NAV.flatMap((g) => g.items.map((i) => i.label)), ["首页", "助手", "看板", "应用页面", "关注", "消息", "待确认", "要回答的问题", "用例核对", "待裁定的问题", "对象类型", "关系", "血缘", "数据集", "文档", "数据源", "管道", "调度", "团队智能体", "AI 工具接入"]);
   for (const g of [...NAV, ...ADMIN_NAV].filter((g) => g.label)) assert.ok(g.hint && g.icon, g.label);   // a one-line grey explainer and an icon under each group
   for (const i of [...NAV, ...ADMIN_NAV].flatMap((g) => g.items)) assert.ok(i.icon, i.key);
   assert.equal(navKeyOf({ page: "dataset", name: "x" }), "datasets");
@@ -90,7 +90,7 @@ test("the sidebar groups what the product has, and marks what is built: the gate
 
 test("a viewer sees the main line and the definitions they may read, a builder the review queue first, the data and the agents, an admin settings too", () => {
   const names = (user, has) => navFor(user, has).map((g) => [g.label ?? null, g.items.map((i) => i.label)]);
-  assert.deepEqual(names({ role: "viewer" }), [[null, ["首页", "助手", "看板", "关注"]], ["定义", ["对象类型", "关系", "血缘"]], ["数据", ["数据集", "文档"]]]);   // read-only pages the service serves a viewer; 数据集 stays, as it shipped for viewers; 文档: the confirmed documents a viewer may read
+  assert.deepEqual(names({ role: "viewer" }), [[null, ["首页", "助手", "看板", "应用页面", "关注"]], ["定义", ["对象类型", "关系", "血缘"]], ["数据", ["数据集", "文档"]]]);   // read-only pages the service serves a viewer; 数据集 stays, as it shipped for viewers; 文档: the confirmed documents a viewer may read
   assert.deepEqual(names({ role: "builder" }).map((g) => g[0]), [null, "定义", "数据", "智能体"]);
   assert.deepEqual(names({ role: "admin" }).map((g) => g[0]), [null, "定义", "数据", "智能体", "设置"]);
   assert.deepEqual(names({ role: "admin" })[4][1], ["工作区", "用户", "权限"]);
@@ -104,8 +104,8 @@ test("a viewer sees the main line and the definitions they may read, a builder t
 test("消息 is in the sidebar only for someone who has received a notice; the page stays at its address and in the top bar", () => {
   const main = (user, has) => navFor(user, has)[0].items.map((i) => i.key);
   for (const role of ["viewer", "builder", "admin"]) {
-    assert.deepEqual(main({ role }), ["home", "qa", "boards", "watches"], role);
-    assert.deepEqual(main({ role }, { notices: true }), ["home", "qa", "boards", "watches", "notices"], role);
+    assert.deepEqual(main({ role }), ["home", "qa", "boards", "pages", "watches"], role);
+    assert.deepEqual(main({ role }, { notices: true }), ["home", "qa", "boards", "pages", "watches", "notices"], role);
   }
   assert.equal(mayOpen("notices", { role: "viewer" }), true);
   assert.deepEqual(parseRoute("#/notices"), { page: "notices" });
