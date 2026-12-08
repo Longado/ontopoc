@@ -478,9 +478,15 @@ class ExportTests(TemplateCase):
         with urlopen(request, timeout=30) as response:   # the dataset's own download of the same set: the same header, the same mark in its name
             self.assertEqual(response.headers['X-OntoPoc-Drafted-By-Model'], headers['X-OntoPoc-Drafted-By-Model'])
             self.assertIn('-AI-drafted.xlsx', unquote(response.headers['Content-Disposition']))
-        status, headers, _ = self.export(made['id'], english=False)
+        note = {r[0]: r[1] for r in rows_of(openpyxl.load_workbook(io.BytesIO(data))['OntoPoc note']) if r and r[0]}
+        self.assertEqual(note['Drafted'], f'These cases were drafted by AI (model {made["model"]}, prompt {made["prompt_version"]}); none is confirmed. '
+                                          f'Requested by {made["by"]} at {made["at"]}.')   # the recheck: "Drafted: <model> · ... · Ann" read as if Ann drafted them
+        status, headers, data = self.export(made['id'], english=False)
         self.assertEqual(status, 200)
         self.assertIn('-AI起草.xlsx', unquote(headers['Content-Disposition']))
+        note = {r[0]: r[1] for r in rows_of(openpyxl.load_workbook(io.BytesIO(data))['OntoPoc note']) if r and r[0]}
+        self.assertEqual(note['起草'], f'这些用例是 AI 起草的（模型 {made["model"]}，提示词 {made["prompt_version"]}），一条都没有确认。'
+                                       f'由 {made["by"]} 于 {made["at"]} 发起。')   # the words of the drafted download's page note (#191)
 
     def test_model_text_goes_out_only_in_the_cells_the_drafter_wrote_and_the_ontopoc_sheets(self):
         """Review of W3 (D-1): the check let model text through anywhere in the export (every sheet and the shared strings). Now it is accounted for cell by
