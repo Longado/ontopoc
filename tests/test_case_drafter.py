@@ -903,7 +903,9 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(report['calls'], 3)
         self.assertEqual([r['call'] for r in replies], [1, 2, 3])
         self.assertEqual([r['pass'] for r in replies], ['clauses', 'clauses', 'interactions'])
-        self.assertEqual(len(replies[2]['clauses']), 27)   # the interaction call sees every clause asked
+        # the interaction call sees every clause asked: the 26 the confirmed rule items cite (R12.2's item fits no form and stays proposed: since the
+        # review of 9d59915f, D21, a proposed item names no clause to ask about by default)
+        self.assertEqual(len(replies[2]['clauses']), 26)
         for key in ('errors', 'notes', 'citation_failures', 'defaults', 'cases', 'refused'):
             self.assertIn(key, report)
         self.assertGreaterEqual(report['refused'], 1)   # the recording holds a term outside the vocabulary
