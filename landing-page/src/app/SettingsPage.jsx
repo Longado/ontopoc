@@ -114,9 +114,10 @@ function PythonSection({ python, onSaved }) {
   );
 }
 
-/** Server setup (admin): each optional capability of this server, ready or what to change, as the service's readiness answer says (readiness.py). */
+/** Server setup (admin): each optional capability of this server, ready or what to change, as the service's readiness answer says (readiness.py). The answer
+ * model is left out: the Status card above already says it, once. */
 function ServerSetup() {
-  const rows = setupRows(useReadiness());
+  const rows = setupRows(useReadiness()).filter((r) => r.key !== "model");
   if (!rows.length) return null;
   return (
     <section className="card" aria-labelledby="setup-title">
