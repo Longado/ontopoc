@@ -20,10 +20,10 @@ import sqlite3
 
 from ontology_poc_generator.caliber import grey_reasons, lines_of, root_reason
 from ontology_poc_generator.ai_properties import text_only_refusal
-from ontology_poc_generator.derived_properties import confirmed_columns
+from ontology_poc_generator.derived_properties import DOUBLED_FNS, confirmed_columns, doubled_over
 from ontology_poc_generator.entity_names import matches_name
 from ontology_poc_generator.named_views import ORDERED_TEXT
-from ontology_poc_generator.object_relations import _relation_visible, relation_id, walk_limit
+from ontology_poc_generator.object_relations import _relation_visible, as_list, name_from, relation_id
 from ontology_poc_generator.object_types import OBJECT_PAGE, RELATION_PREFIX, TypeRefused, _confirmers, _content, _state_view, _type_row, dataset_columns, element_row, enum_id, type_id
 from ontology_poc_generator.object_views import list_views, meaning_labels, view_id, view_summary, view_visible
 from ontology_poc_generator.pipeline_expr import NUMBER_TYPES
@@ -75,7 +75,8 @@ def _load(conn, user: dict | None, english: str) -> dict:
     rows = [{'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived},
              'outside': {f'derived:{d["english_name"]}' for d in derived if pos in d['outside']}} for n, (pos, rec) in enumerate(kept, 1)]
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
-               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {})} for d in derived]
+               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
+               **({'doubled_rows': d['doubled_rows']} if d.get('doubled_rows') else {})} for d in derived]
     for p in content['properties']:
         held = element_row(conn, enum_id(english, p['column'])) if p['enum'] else None
         fields.append({'key': p['column'], 'column': p['column'], 'name': p['name'], 'type': p['type'], 'code': p['enum'], 'derived': False, 'is_key': p['column'] in content['key'],
@@ -268,46 +269,55 @@ def select(conn, user: dict | None, query: dict) -> dict:
 
 def _pivot(conn, user: dict | None, query: dict, table: dict, rows: list[dict]) -> tuple[list[dict], list[str], dict]:
     """(the rows of the other type the source rows link to, the definitions the pivot stands on, what _pivot_counts needs). A many-to-many relation is walked
-    through its link table (each link row names one object at each end) or on the key both types share; a key is matched as every surface reads one (_canonical)."""
+    through its link table (each link row names one object at each end) or on the key both types share; a relation on several column pairs matches a row when
+    every pair holds; a key is matched as every surface reads one (_canonical), each column of it, and a key with an empty column finds nothing."""
     p = query['pivot']
     relation = element_row(conn, relation_id(p['relation']))
     if relation is None or not _relation_visible(conn, relation, user):
         raise TypeRefused(tr('没有这个关系', 'There is no such relation'), 404)
     rc = _content(relation)
-    if walk_limit(rc, many=True):
-        raise TypeRefused(walk_limit(rc, many=True))
     other = 'to' if p['side'] == 'from' else 'from'
     if rc[p['side']] != p['source']['type'] or rc[other] != query['type']:
         raise TypeRefused(tr(f'关系“{rc["name"]}”不是从“{p["source"]["type"]}”连到“{query["type"]}”的', f'The relation "{rc["name"]}" does not connect "{p["source"]["type"]}" to "{query["type"]}"'))
     source = select(conn, user, p['source'])
-    src_col, dst_col = rc[f'{p["side"]}_column'], rc[f'{other}_column']
-    key = lambda rec, col: _canonical(rec.get(col)) if _row_text(rec.get(col)) is not None else None
+    src_cols, dst_cols = as_list(rc[f'{p["side"]}_column']), as_list(rc[f'{other}_column'])
     through: dict | None = None   # through a link table: {a source key: the target keys its link rows name}
     link = rc.get('link')
     if link:
         dataset = current_dataset(conn, link['dataset'])
         if dataset is None:
             raise TypeRefused(tr(f'数据集“{link["dataset"]}”已经不在了', f'The dataset "{link["dataset"]}" is gone'), 409)
-        here, there = (c if isinstance(c, str) else c[0] for c in (link[f'{p["side"]}_column'], link[f'{other}_column']))
+        here, there = as_list(link[f'{p["side"]}_column']), as_list(link[f'{other}_column'])
         through = {}
         for rec in dataset_records(conn, dataset):
-            a, b = key(rec, here), key(rec, there)
+            a, b = _key(rec, here), _key(rec, there)
             if a is not None and b is not None:
                 through.setdefault(a, set()).add(b)
     reached = []   # for each source row: the target keys it reaches
     for r in source['rows']:
-        k = key(r['rec'], src_col)
+        k = _key(r['rec'], src_cols)
         reached.append(set() if k is None else through.get(k, set()) if through is not None else {k})
     linked = set().union(*reached)
     kept = {}
     for r in rows:
-        k = key(r['rec'], dst_col)
+        k = _key(r['rec'], dst_cols)
         if k is not None and k in linked:
             kept[r['n']] = k
-    walk = {'relation': relation, 'content': rc, 'reached': reached, 'keys': kept,
+    side_name = name_from(rc, p['side'])
+    walk = {'relation': relation, 'content': rc, 'name': side_name, 'reached': reached, 'keys': kept,
             'source': {'type': p['source']['type'], 'name': source['table']['content']['name']}, 'target': {'type': query['type'], 'name': table['content']['name']},
             'who_can_confirm': [] if relation['state'] == 'confirmed' else _confirmers(conn, relation, user)[1]}
     return [r for r in rows if r['n'] in kept], [relation['element_id'], *source['used']], walk
+
+
+def _key(rec: dict, columns: list[str]) -> tuple | None:
+    """A row's key on these columns as it is matched (_canonical, each column), or None when any of them is empty."""
+    parts = []
+    for c in columns:
+        if _row_text(rec.get(c)) is None:
+            return None
+        parts.append(_canonical(rec.get(c)))
+    return tuple(parts)
 
 
 def _pivot_counts(walk: dict, rows: list[dict]) -> dict:
@@ -325,7 +335,7 @@ def _pivot_counts(walk: dict, rows: list[dict]) -> dict:
     for keys in walk['reached']:
         for k in keys:
             sources_of[k] = sources_of.get(k, 0) + 1
-    out = {'relation': rc['english_name'], 'name': rc['name'], 'cardinality': rc['cardinality'], 'state': row['state'], 'confirmed': row['state'] == 'confirmed',
+    out = {'relation': rc['english_name'], 'name': walk['name'], 'cardinality': rc['cardinality'], 'state': row['state'], 'confirmed': row['state'] == 'confirmed',
            'who_can_confirm': walk['who_can_confirm'],
            'sides': {'source': {**walk['source'], 'objects': len(walk['reached']), 'linked': sum(1 for n in reach if n)}, 'target': {**walk['target'], 'objects': len(rows)}},
            'overlap': None}
@@ -346,6 +356,33 @@ def _standing(conn, used: list[str], notes: list[str] = ()) -> dict:
     shown = [l for l in lines if l['kind'] != 'type' or not l['confirmed']]
     return {'confirmed': all(l['confirmed'] for l in lines), 'reasons': grey_reasons(lines), 'why': root_reason(conn, lines),
             'lines': [*shown, *({'id': f'note:{n}', 'kind': 'note', 'name': n, 'confirmed': True, 'line': n} for n in notes)]}
+
+
+def _doubled_groups(rows: list[dict], group: dict, measure: dict) -> dict:
+    """{a group's key: the doubled-sum flag over its own rows} for the groups that count an object twice."""
+    members: dict = {}
+    for r in rows:
+        members.setdefault(_row_text(_value(r, group)), []).append(r['pos'])
+    return {k: d for k, owners in members.items() if (d := doubled_over(measure['doubled_rows'], owners))}
+
+
+def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict | None, doubled: dict | None, by_group: dict | None, drawn: list[dict] | None) -> dict:
+    """The chart with its standing and the doubled-sum flag over the rows it charts: one value's over all of them; each drawn group's (bar, slice or table row)
+    over its own, and the chart's as a whole (the groups' together) only when a drawn group carries one."""
+    if by_group is not None and drawn is not None:
+        flagged = [i for i in drawn if i['key'] in by_group]
+        for i in flagged:
+            i['doubled'] = by_group[i['key']]
+        if flagged:
+            doubled = {'relations': flagged[0]['doubled']['relations'], 'shared': sum(i['doubled']['shared'] for i in flagged), 'repeated': sum(i['doubled']['repeated'] for i in flagged)}
+    notes = [*notes, *([_doubled_note(measure['name'], doubled)] if doubled else [])]
+    return {**body, 'standing': _standing(conn, used, notes), **({'doubled': doubled} if doubled else {})}
+
+
+def _doubled_note(name: str, doubled: dict) -> str:
+    """The doubled-sum flag of a derived property a chart adds up or averages, as a line of its standing."""
+    names = tr('、', ', ').join(tr(f'“{n}”', f'"{n}"') for n in doubled['relations'])
+    return tr(f'“{name}”经过多对多关系{names}，有的对象算进了不止一个值：把它加起来会重复算', f'"{name}" goes across the many-to-many relation {names} and some objects went into more than one value: adding it up counts them twice')
 
 
 def _fan_notes(conn, table: dict, fields: list) -> list[str]:
@@ -381,13 +418,14 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
     for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE element_id LIKE ? ORDER BY element_id', (f'{RELATION_PREFIX}%',)).fetchall():
         rel = element_row(conn, element_id)
         rc = _content(rel)
-        if english not in (rc['from'], rc['to']) or not _relation_visible(conn, rel, user) or walk_limit(rc, many=True):   # a pivot joins on one column pair (many to many too)
+        if english not in (rc['from'], rc['to']) or not _relation_visible(conn, rel, user):   # every relation: many to many and several column pairs too
             continue
         who = [] if rel['state'] == 'confirmed' else _confirmers(conn, rel, user)[1]   # a pivot over it is grey until one of them confirms it
         for side in ('from', 'to'):
             if rc[side] == english:   # a relation of a type to itself is two ways: as the one it starts from, and as the one it ends at
                 other = rc['to' if side == 'from' else 'from']
-                relations.append({'id': rc['english_name'], 'name': rc['name'], 'side': side, 'other': other, 'other_name': _content(element_row(conn, type_id(other)))['name'],
+                relations.append({'id': rc['english_name'], 'name': name_from(rc, side), **({'relation_name': rc['name']} if name_from(rc, side) != rc['name'] else {}),
+                                  'side': side, 'other': other, 'other_name': _content(element_row(conn, type_id(other)))['name'],
                                   'state': rel['state'], 'confirmed': rel['state'] == 'confirmed', 'cardinality': rc['cardinality'], 'who_can_confirm': who,
                                   **({'link': rc['link']['dataset']} if rc.get('link') else {})})
     return relations
@@ -621,11 +659,15 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     fanned, pipeline = _fan_of(conn, user, table, measure) if distorted and measure is not None else (False, None)
     if fanned:
         raise TypeRefused(fan_refusal(measure['name'], pipeline, chart['fn'] if kind in ('number', 'bar', 'pie') else 'table'))
-    out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), 'group': group and group['name'], 'measure': measure and measure['name'],
+    adds = measure is not None and measure.get('doubled_rows') and (kind == 'table' or (kind in ('number', 'bar', 'pie') and chart['fn'] in DOUBLED_FNS))   # adding up values that may share objects
+    by_group = _doubled_groups(rows, group, measure) if adds and group is not None else None   # each bar over its own rows
+    doubled = doubled_over(measure['doubled_rows'], [r['pos'] for r in rows]) if adds and group is None else None   # one value over the rows charted
+    out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': None, 'group': group and group['name'], 'measure': measure and measure['name'],   # the standing: once the flag is counted (_flagged)
            'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': got['pivot']} if 'pivot' in got else {}),
            **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {})}   # a category or number the model gave each row
     if kind == 'histogram':
-        return {**out, **_histogram(rows, measure, chart['bins'])}
+        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), **_histogram(rows, measure, chart['bins'])}
+    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn)
     if reached is not None:
         out = {**out, **_unplaced(reached, measure, chart)}
     mem = _memory(rows, group, measure)
@@ -633,7 +675,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
         if kind == 'number':
             sql, params, _ = _aggregate_sql(chart['fn'], {'name': 'm', 'type': measure['type']} if measure else None)
             value = mem.execute(f'SELECT {sql} FROM t', params).fetchone()[0]
-            return {**out, 'value': value}
+            return finish({'value': value})
         if kind == 'table':
             col = {'name': 'm', 'type': measure['type']}
             aggs = [_aggregate_sql(fn, col) for fn in STAT_COLUMNS]
@@ -645,12 +687,12 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
             shown, left = _arranged(group, found, chart) if group else (found, [])
             for item in shown:
                 item.pop('value', None)
-            return {**out, 'columns': [{'fn': fn, 'name': name} for fn, name in STAT_COLUMNS.items()], 'table': shown, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left),
-                    'hidden_groups': _named(left, False)}
+            return finish({'columns': [{'fn': fn, 'name': name} for fn, name in STAT_COLUMNS.items()], 'table': shown, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left),
+                           'hidden_groups': _named(left, False)}, shown)
         items, left = _arranged(group, _grouped(mem, group, measure, chart['fn'], meaning), chart)
         if kind == 'pie' and any(isinstance(i['value'], (int, float)) and i['value'] < 0 for i in items):
             raise TypeRefused(tr('这一列有负数，不能画成饼图（份额不能是负的）', 'This column has negative numbers and cannot be drawn as a pie chart (a share cannot be negative)'))
-        return {**out, 'groups': items, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left), 'hidden_groups': _named(left, measure is not None)}
+        return finish({'groups': items, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left), 'hidden_groups': _named(left, measure is not None)}, items)
     finally:
         mem.close()
 
@@ -670,10 +712,10 @@ def reach_options(conn, user: dict | None, english: str) -> list[dict]:
         if not (rel['confirmed'] and _many_end(rel)):
             continue
         other = _content(element_row(conn, type_id(rel['other'])))
-        link = _content(element_row(conn, relation_id(rel['id'])))[f'{"to" if rel["side"] == "from" else "from"}_column']
+        link = as_list(_content(element_row(conn, relation_id(rel['id'])))[f'{"to" if rel["side"] == "from" else "from"}_column'])
         kept = hidden_columns(conn, type_id(rel['other']), user)
         out += [{'key': f'{VIA}{rel["id"]}:{p["column"]}', 'name': tr(f'{rel["other_name"]}的{p["name"]}', f'{rel["other_name"]}: {p["name"]}'), 'relation': rel['id'], 'relation_name': rel['name'], 'other': rel['other'], 'column': p['column']}
-                for p in other['properties'] if p['column'] != link and p['column'] not in kept]
+                for p in other['properties'] if p['column'] not in link and p['column'] not in kept]
     return out
 
 
@@ -690,21 +732,26 @@ def _reach(conn, user: dict | None, table: dict, query: dict, key: str, rows: li
     base = other['by_key'].get(column)
     if base is None or base['derived']:
         raise TypeRefused(tr(f'“{rel["other_name"]}”里没有“{column}”这个字段', f'"{rel["other_name"]}" has no field "{column}"'))
-    here, there = rc[f'{rel["side"]}_column'], rc[f'{other_side}_column']
+    here, there = as_list(rc[f'{rel["side"]}_column']), as_list(rc[f'{other_side}_column'])
     found: dict = {}
     for r in other['rows']:
-        link = _row_text(r['rec'].get(there))
+        link = _key(r['rec'], there)
         if link is not None:
-            found.setdefault(_canonical(link), _value(r, base))   # a key that repeats on the one end keeps its first row: a confirmed relation has none
+            found.setdefault(link, _value(r, base))   # a key that repeats on the one end keeps its first row: a confirmed relation has none
     field = {**base, 'key': key, 'name': tr(f'{rel["other_name"]}的{base["name"]}', f'{rel["other_name"]}: {base["name"]}'), 'via': True, 'is_key': False}
     placed, unplaced = [], []
     for r in rows:
-        link = _row_text(r['rec'].get(here))
-        if link is not None and _canonical(link) in found:
-            placed.append({**r, 'via': {key: found[_canonical(link)]}})
+        link = _key(r['rec'], here)
+        if link is not None and link in found:
+            placed.append({**r, 'via': {key: found[link]}})
         else:
             unplaced.append(r)
-    return {'field': field, 'placed': placed, 'unplaced': unplaced, 'link': {'key': here, 'column': here, 'derived': False, 'via': False}, 'other_name': rel['other_name'],
+    if len(here) == 1:   # the rows it could not place are named by the key they carry: one column as itself
+        shown = {'key': here[0], 'column': here[0], 'derived': False, 'via': False}
+    else:   # several: the columns together (site + slot), as the relation reads them
+        shown = {'key': ' + '.join(here), 'column': None, 'derived': False, 'via': True}
+        unplaced = [{**r, 'via': {**r.get('via', {}), shown['key']: ' + '.join('' if r['rec'].get(c) is None else str(r['rec'].get(c)) for c in here)}} for r in unplaced]
+    return {'field': field, 'placed': placed, 'unplaced': unplaced, 'link': shown, 'other_name': rel['other_name'],
             'used': [relation_id(relation), other['row']['element_id']]}
 
 

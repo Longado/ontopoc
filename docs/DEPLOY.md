@@ -120,3 +120,11 @@ Only the system account that runs the service may read and write these two files
 curl -s https://ontopoc.example.com/api/ontology/health      # {"ok": true}
 PYTHONPATH=src:. python3 scripts/real_model_check.py --out /tmp/check   # checks the real model against SQL on the bundled data; only a wrong number counts as a failure
 ```
+
+## 7. The public demo's watch
+
+`.github/workflows/demo-watch.yml` checks the public demo every 30 minutes (and on Run workflow). It runs `deploy/demo/watch.sh`, which GETs the home page and `/api/ontology/health`: up means 200 on both and the health JSON saying `"ok": true`. A failure is tried twice more, 30 s apart, so one blip opens nothing. When the demo is down, it opens one issue labelled `demo-down` with the time, both status codes and the first 300 bytes of each response, and while it stays down, comments on that issue at most once every 6 hours (counted from the last comment), so a long outage does not notify every 30 minutes. When it is back, it comments "Back up" with the time and closes that issue. It uses only the built-in `GITHUB_TOKEN` (issues: write, contents: read). The demo's address is the `DEMO_URL` value at the top of the workflow: a new domain is that one edit. To check by hand: `sh deploy/demo/watch.sh https://<demo address>` (exit 0 up, 1 down).
+
+**Planned maintenance:** set the repository variable `DEMO_WATCH_OFF` to `1` (Settings → Secrets and variables → Actions → Variables) before you start; scheduled and manual runs are then both skipped. Delete the variable when the demo is back.
+
+GitHub turns off scheduled workflows in a public repository after 60 days with no repository activity; the Actions tab then shows the watch as disabled, and Enable workflow turns it back on.

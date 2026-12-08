@@ -34,6 +34,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/pipelines(/.+)?', 'builder'),   # pipelines are for builders: their steps and previews quote the data (workspace_pipelines.pipeline_visible)
     ('GET', r'/api/workspace/(sources|schedules)(/.+)?', 'builder'),   # a builder picks a source's tables and sets schedules; the connection details are shown to an admin only (workspace_sources.public_source)
     ('GET', r'/api/workspace/ask/+tally/?', 'builder'),   # the team's questions counted by outcome: no question, no asker (workspace_questions.tally)
+    ('GET', r'/api/workspace/ask/threads(/[0-9]+)?', 'viewer'),   # the team's shared threads: every member's list (a token its own, a demo guest theirs), each turn as the reader may see it (ask_threads)
     ('GET', r'/api/workspace/ask(/.+)?', 'viewer'),   # a person's own questions and answers, within what they may see (workspace_questions)
     ('GET', r'/api/workspace/explore/.+', 'viewer'),   # the explorer reads through type visibility, viewer visibility and row rules like the objects tab (explorer)
     ('POST', r'/api/workspace/explore/(table|chart)', 'viewer'),   # a POST only because the query is long; nothing is written
@@ -55,7 +56,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/ontology/jobs/[^/]+', UNLIMITED),
     ('GET', r'/api/ontology/library(/.+)?', 'viewer'),   # reference ontologies, no company data
     ('POST', r'/api/ontology/ask', UNLIMITED),
-    ('POST', r'/api/workspace/ask', 'viewer'),   # {profile?, test?}: through an agent profile, its scope cut to the asker's (agent_profiles.for_asking)
+    ('POST', r'/api/workspace/ask', 'viewer'),   # {profile?, test?}: through an agent profile, its scope cut to the asker's (agent_profiles.for_asking); {thread}: in a shared thread (ask_threads)
+    ('POST', r'/api/workspace/ask/threads/delete', 'viewer'),   # by the person who started the thread, or an admin; a read token may not (ask_threads.delete)
     ('GET', r'/api/workspace/profiles(/[^/]+)?', 'viewer'),   # agent profiles: every one for a builder, a confirmed one for a viewer; what each covers cut to what the reader may see (agent_profiles)
     ('POST', r'/api/workspace/profiles(/(update|confirm))?', 'builder'),   # put forward and edited by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/mcp-servers(/[^/]+)?', 'builder'),   # outside MCP servers and their tools, for a builder to pick from; the connection details for an admin only (outside_mcp)
