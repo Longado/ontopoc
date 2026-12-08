@@ -29,22 +29,32 @@ reads a key, are counted too):
   - on a shared key (no `link`): the two types' rows with equal values in the paired columns are related, many on each side (variable + value). Also: how
     many pairs the join makes. A key repeating is what this form is about, so it never makes the cardinality false.
 A sum or count grouped across a many-to-many relation puts one object in several groups: the answer says so (ontology_questions, evidence.overlap).
+Statistics and derived properties (derived_properties), notice conditions over a relation (notices) and the explorer's pivot follow every relation, many to
+many and several column pairs too; a sum or an average across a many-to-many relation carries the doubled-sum flag (derived_properties._doubled).
+
+A relation may carry a reverse name (`reverse_name`): how it reads from its far end (Tag -> "Tagged articles" for Article -> "Article has tag"). It is shown
+from the far side wherever a relation is listed by one of its types (the type page, an object's page, the explorer) and only where the relation itself is
+shown. It is checked as a name is, and as a person's words that may reach a prompt are (marker_text: no invisible character, nothing like a marker line), and
+may not equal the name or reverse name of another relation, nor its own name. Changing it is an edit of words only: the relation keeps its state, nothing that
+reads it goes back, and the log says who changed it.
 """
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
 import json
 import re
+import unicodedata
 
 from ontology_poc_generator.object_types import (
     edit_sends_back,
     keep_unsaid,
     RELATION_PREFIX, TYPE_PREFIX, TypeRefused, _content, _edit_names, _flag_readers, _state_view, _text, _visible, dataset_columns, element_row, log_entries, refuse_if_limited, type_id,
     write_confirmation, write_elements, MAX_DESCRIPTION, MAX_NAME, ENGLISH_NAME, kept_columns)
+from ontology_poc_generator.marker_text import hidden as _invisible, marker_found
 from ontology_poc_generator.relation_checks import _side_numbers
 from ontology_poc_generator.row_rules import positions, restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, reads_hidden
-from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current_dataset, dataset_records, key_form, record_result
+from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current_dataset, dataset_records, fingerprint, key_form, log_line, parse_record, record_result
 
 CARDINALITY = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one'),
                      'many_to_many': ('多对多', 'many to many')})
@@ -96,14 +106,10 @@ def join_text(content: dict) -> str:
     return f'{columns_text(content["from_column"])} = {columns_text(content["to_column"])}'
 
 
-def walk_limit(content: dict, many: bool = False) -> str | None:
-    """Why the surfaces that join on one column (the explorer's pivot and grouping, a derived statistic's path) do not follow this relation, or None. With `many`
-    (the explorer's pivot, which takes a set of objects to a set) a many-to-many relation on one column pair is followed, through its link table or its shared key."""
-    if content['cardinality'] == 'many_to_many' and not many:
-        return tr(f'“{content["name"]}”是多对多关系：这里还不沿多对多走', f'"{content["name"]}" is a many-to-many relation, which this does not follow yet')
-    if len(key_columns(content, 'from')) > 1:
-        return tr(f'“{content["name"]}”连在几列上：这里还不沿多列的关系走', f'"{content["name"]}" joins on several columns, which this does not follow yet')
-    return None
+def name_from(content: dict, side: str) -> str:
+    """The relation's name as read from one of its ends: from its 'to' end, the reverse name when it has one; else its name. `side` is the end the reader starts
+    from (a relation of a type to itself is read both ways)."""
+    return content.get('reverse_name') or content['name'] if side == 'to' else content['name']
 
 
 def _rows(conn, sql: str) -> list[list]:
@@ -326,7 +332,7 @@ def shared_pairs(conn, content: dict) -> int | None:
 def _pair_count(conn, tables: dict, cols: dict, form: str) -> int:
     """How many pairs of rows a join on the shared key makes: for each key both sides have, the rows of one side times the rows of the other."""
     grouped = lambda end: (f'SELECT {", ".join(f"{form}({_quote(c)}) AS k{i}" for i, c in enumerate(cols[end]))}, COUNT(*) AS n FROM {tables[end]} t '
-                           f'WHERE {_all_filled("t", cols[end])} GROUP BY {", ".join(f"k{i}" for i in range(len(cols[end])))}')
+                           f'WHERE {_all_filled("t", cols[end])} GROUP BY {", ".join(f"{form}({_quote(c)})" for c in cols[end])}')   # by the key itself: GROUP BY k0 would read a column called k0
     on = ' AND '.join(f'a.k{i} = b.k{i}' for i in range(len(cols['from'])))
     return conn.execute(f'SELECT COALESCE(SUM(a.n * b.n), 0) FROM ({grouped("from")}) a JOIN ({grouped("to")}) b ON {on}').fetchone()[0]
 
@@ -574,6 +580,9 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     pair = _column_pair(payload.get('from_column'), payload.get('to_column'))
     content = {'name': name, 'english_name': english, 'description': description, 'from': payload['from'], 'to': payload['to'], 'cardinality': payload['cardinality'],
                'from_column': pair[0], 'to_column': pair[1]}
+    reverse = _reverse_name(payload.get('reverse_name'))
+    if reverse:   # stored only when there is one: a relation without it reads as it always did
+        content['reverse_name'] = reverse
     link = payload.get('link')
     if link is not None:
         if payload['cardinality'] != 'many_to_many':
@@ -588,6 +597,24 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     if problems:
         raise TypeRefused(tr('；', '; ').join(problems), 409)
     return content
+
+
+def _reverse_name(value) -> str:
+    """The reverse name as a person wrote it, trimmed; '' for none. Checked as a name is (1 line, at most MAX_NAME characters) and as a person's words that may
+    reach a prompt are: no control or invisible character, nothing like a marker line (marker_text.marker_found). TypeRefused (400) says what is wrong."""
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise TypeRefused(tr('反向名称要写成文字', 'The reverse name must be text'))
+    text = _text(value, tr('反向名称', 'The reverse name'), MAX_NAME, required=False)
+    if any(unicodedata.category(c).startswith('C') for c in text) or _invisible(text):
+        raise TypeRefused(tr('反向名称里不能有控制字符或看不见的字符', 'The reverse name may not hold control or invisible characters'))
+    found = marker_found(text)
+    if found == '-----':
+        raise TypeRefused(tr('反向名称里不能有像标记行的写法：五个以上连着的 - 或 =', 'The reverse name may not hold anything like a marker line: five or more dashes or equals signs in a row'))
+    if found:
+        raise TypeRefused(tr(f'反向名称里有标记行的字「{found}」，请换个说法', f'The reverse name holds the marker line\'s words "{found}": reword it'))
+    return text
 
 
 def _column_pair(a, b) -> tuple:
@@ -625,14 +652,24 @@ def preview_relation(conn, payload: dict, user: dict | None) -> dict:
 
 
 def check_names_free(conn, content: dict) -> None:
+    """The English name, the name and the reverse name are free: no other relation has them (ignoring case) as its English name, name or reverse name, and the
+    reverse name is not the relation's own name. A refusal names only what this person wrote."""
     mine = relation_id(content['english_name'])
+    reverse = content.get('reverse_name')
+    if reverse and reverse.casefold() == content['name'].casefold():
+        raise TypeRefused(tr('反向名称和名称一样：从另一头读要换个说法', 'The reverse name is the same as the name: say how it reads from the other end'), 409)
     for element_id, other in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'relation:%'"):
         if element_id == mine:
             continue
         if element_id.casefold() == mine.casefold():
             raise TypeRefused(tr(f'英文名“{content["english_name"]}”和已有的“{element_id[len(RELATION_PREFIX):]}”只差大小写', f'The English name "{content["english_name"]}" differs from the existing "{element_id[len(RELATION_PREFIX):]}" only in case'), 409)
-        if json.loads(other)['name'].casefold() == content['name'].casefold():
+        theirs = json.loads(other)
+        if theirs['name'].casefold() == content['name'].casefold():
             raise TypeRefused(tr(f'已经有叫“{content["name"]}”的关系', f'There is already a relation named "{content["name"]}"'), 409)
+        taken = {n.casefold() for n in (theirs['name'], theirs.get('reverse_name')) if n}
+        for said in (content['name'], reverse):
+            if said and said.casefold() in taken:
+                raise TypeRefused(tr(f'已经有关系叫“{said}”（名称或反向名称）', f'Another relation is already called "{said}" (as its name or reverse name)'), 409)
 
 
 def reset_reasons(old: dict, new: dict) -> list[str]:
@@ -675,7 +712,8 @@ def update_relation(conn, payload: dict, who: str | None, user: dict | None) -> 
     if payload.get('version') != row['version']:
         raise TypeRefused(tr('这个关系在你打开之后被改了，请刷新后再改', 'This relation was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
-    content = check_definition(conn, keep_unsaid(payload, old), user, old['english_name'])
+    said = _keep_unsaid_definition(keep_unsaid(payload, old), old)
+    content = check_definition(conn, said, user, old['english_name'])
     check_names_free(conn, content)
     reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description']) != (content['name'], content['description']))
     if reset or row['state'] in ('proposed', 'rejected'):
@@ -687,7 +725,47 @@ def update_relation(conn, payload: dict, who: str | None, user: dict | None) -> 
         warnings = []
         if (old['name'], old['description']) != (content['name'], content['description']):
             _edit_names(conn, row, content, who)
+        if old.get('reverse_name') != content.get('reverse_name'):
+            _edit_reverse(conn, row['element_id'], content.get('reverse_name'), who)
     return {'id': old['english_name'], 'state': element_row(conn, row['element_id'])['state'], 'reset': reset, 'warnings': warnings}
+
+
+SHAPE = ('from', 'to', 'cardinality', 'from_column', 'to_column')
+
+
+def _keep_unsaid_definition(payload: dict, old: dict) -> dict:
+    """An edit keeps what it does not say: the name, the reverse name, each part of the shape (the two types, the cardinality, the columns) and, when it says
+    nothing of the shape, the link table. A field sent empty is a change (an empty reverse name takes it away)."""
+    out = {**{k: old[k] for k in ('name', *SHAPE) if k in old and k not in payload}, **payload}
+    if 'reverse_name' not in payload:
+        out['reverse_name'] = old.get('reverse_name')
+    if 'link' not in payload and old.get('link') and not any(k in payload for k in SHAPE):
+        out['link'] = old['link']
+    return out
+
+
+def _edit_reverse(conn, element_id: str, reverse: str | None, who: str | None) -> None:
+    """A new reverse name (None takes it away) written over the definition as it stands: the state stays (a confirmed relation stays confirmed), nothing that
+    reads it moves, and the person is not counted among those who changed what a confirmation is about (the record of who changed it is kept as it was, for the
+    content as it now stands). The log says who and what."""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        state, text, changed = conn.execute('SELECT state, content_json, changed_json FROM element_state WHERE element_id = ?', (element_id,)).fetchone()
+        content = json.loads(text)
+        before = content.get('reverse_name')
+        content.pop('reverse_name', None)
+        if reverse:
+            content['reverse_name'] = reverse
+        new = json.dumps(content, ensure_ascii=False, sort_keys=True)
+        record = parse_record(changed)
+        if record is not None and record.get('of') == fingerprint(text):   # a record that described the content still describes it: only the reverse name moved
+            changed = json.dumps({**record, 'of': fingerprint(new)}, ensure_ascii=False, sort_keys=True)
+        conn.execute('UPDATE element_state SET content_json = ?, changed_json = ?, version = version + 1 WHERE element_id = ?', (new, changed, element_id))
+        log_line(conn, who or tr('未署名', 'unsigned'), element_id, 'reverse_named', before={'reverse_name': before}, after={'reverse_name': reverse, 'state': state})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
 
 
 def confirm_relation(conn, payload: dict, who: str | None, user: dict | None) -> dict:
@@ -756,7 +834,8 @@ def list_relations(conn, user: dict | None) -> list[dict]:
         content = _content(row)
         result = check_relation(conn, content, record=False, user=user)
         names = _type_names(conn, content)
-        out.append({'id': content['english_name'], 'name': content['name'], 'from': content['from'], 'to': content['to'], 'from_name': names.get('from'), 'to_name': names.get('to'),
+        out.append({'id': content['english_name'], 'name': content['name'], **({'reverse_name': content['reverse_name']} if content.get('reverse_name') else {}),
+                    'from': content['from'], 'to': content['to'], 'from_name': names.get('from'), 'to_name': names.get('to'),
                     'cardinality': content['cardinality'], **({'link': content['link']} if content.get('link') else {}),
                     'numbers': result.get('numbers'), 'problems': result['problems'], **relation_view(conn, row, user)})
     return out
@@ -777,7 +856,8 @@ def relation_detail(conn, english_name: str, user: dict | None) -> dict:
     if user is not None and user['role'] == 'viewer':   # a viewer reads the counts; the rows and keys behind them are data
         result = counts_only(result)
     names = _type_names(conn, content)
-    return {'id': content['english_name'], 'name': content['name'], 'description': content['description'], 'from': content['from'], 'to': content['to'],
+    return {'id': content['english_name'], 'name': content['name'], **({'reverse_name': content['reverse_name']} if content.get('reverse_name') else {}),
+            'description': content['description'], 'from': content['from'], 'to': content['to'],
             'from_name': names.get('from'), 'to_name': names.get('to'), 'cardinality': content['cardinality'], 'from_column': content['from_column'], 'to_column': content['to_column'],
             **({'link': content['link']} if content.get('link') else {}), 'check': result, 'lines': evidence_lines(result), 'anchored': anchors, **relation_view(conn, row, user)}
 

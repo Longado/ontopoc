@@ -3,7 +3,8 @@
 Passwords are hashed with scrypt from the standard library. A session is a random token in a cookie; only its SHA-256 is stored, so
 the table cannot be replayed and a row can be deleted to sign someone out at once. API tokens (for scripts and the MCP server) work the
 same way and never exceed their owner's role; the service's gate also keeps confirming, approving and checked numbers for the person (access.PERSON_ONLY_POSTS). The first admin is made on the host with `python -m ontology_poc_generator.accounts
-create-admin`: there is no default account and no setup page on the network.
+create-admin`, or from the page with the one-time setup code the service writes to its log and data folder while no account exists (auth_http): there is no
+default account.
 
 Everything here takes a workspace connection and returns plain dicts; HTTP lives in auth_http.py.
 """
@@ -16,6 +17,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -652,41 +654,58 @@ def revoke_token(conn, user: dict, token_id) -> None:
 
 def _prompt_password(name: str) -> str:
     while True:
-        first = getpass.getpass(f'{name} 的密码（至少 {MIN_PASSWORD} 个字符）：')
+        first = getpass.getpass(tr(f'{name} 的密码（至少 {MIN_PASSWORD} 个字符）：', f'Password for {name} (at least {MIN_PASSWORD} characters): '))
         problem = password_problem(first, name)
         if problem:
             print(problem, file=sys.stderr)
-        elif first == getpass.getpass('再输一次：'):
+        elif first == getpass.getpass(tr('再输一次：', 'Type it again: ')):
             return first
         else:
-            print('两次不一样', file=sys.stderr)
+            print(tr('两次不一样', 'The two are not the same'), file=sys.stderr)
+
+
+def terminal_language(environ=None) -> str:
+    """The language of the terminal, read the way a page's Accept-Language is (lang.from_header): 'en' when its locale is English, else 'zh'."""
+    from ontology_poc_generator import lang
+    environ = os.environ if environ is None else environ
+    locale = next((environ.get(k) for k in ('LC_ALL', 'LC_MESSAGES', 'LANG') if environ.get(k)), '')
+    return lang.from_header(locale.replace('_', '-'))
 
 
 def main(argv=None) -> int:
+    from ontology_poc_generator import lang
     parser = argparse.ArgumentParser(description='Accounts of the workspace, managed on the machine that holds its data.')
     parser.add_argument('command', choices=('create-admin', 'reset-password', 'list'))
     parser.add_argument('username', nargs='?', help='the account (asked for when left out)')
     parser.add_argument('--data-dir', type=Path, help='the folder the service keeps its data in (default: the service default)')
+    parser.add_argument('--lang', choices=('en', 'zh'), help="the language of the prompts and answers (default: the terminal's locale, English when it is English, else Chinese)")
     args = parser.parse_args(argv)
+    with lang.speaking(args.lang or terminal_language()):   # for this command only: a test or a caller in the same thread keeps its own language
+        return _host_command(args)
+
+
+def _host_command(args) -> int:
     from ontology_poc_generator.ontology_server import ROOT
     from ontology_poc_generator.workspace_store import open_workspace
-    conn = open_workspace((args.data_dir or ROOT / 'output/ontology-runs') / 'workspace.sqlite')
+    data_dir = args.data_dir or ROOT / 'output/ontology-runs'
+    conn = open_workspace(data_dir / 'workspace.sqlite')
     try:
         if args.command == 'list':
             for u in list_users(conn):
-                print(f'{u["id"]:>3}  {u["username"]:<20} {u["role"]:<8} {"停用" if u["disabled"] else "启用"}  {u["display_name"]}')
+                print(f'{u["id"]:>3}  {u["username"]:<20} {u["role"]:<8} {tr("停用", "disabled") if u["disabled"] else tr("启用", "active")}  {u["display_name"]}')
             return 0
-        name = args.username or input('账号：').strip()
+        name = args.username or input(tr('账号：', 'Username: ')).strip()
         if args.command == 'create-admin':
             user = create_user(conn, name, name, 'admin', _prompt_password(name), 'host', must_change=False)
-            print(f'已建好管理员“{user["username"]}”。')
+            (data_dir / 'first-admin-code').unlink(missing_ok=True)   # the page's one-time setup code (auth_http.SETUP_FILE) ends once an account exists
+            print(tr(f'已建好管理员“{user["username"]}”。', f'Made the admin "{user["username"]}".'))
         else:
             found = conn.execute('SELECT id FROM user WHERE username = ?', (fold(name),)).fetchone()
             if not found:
-                print(f'没有叫“{name}”的账号', file=sys.stderr)
+                print(tr(f'没有叫“{name}”的账号', f'There is no account named "{name}"'), file=sys.stderr)
                 return 1
             reset_password(conn, 'host', found[0], _prompt_password(name), must_change=False)
-            print('密码已重置，这个账号的登录都已退出。')
+            print(tr('密码已重置，这个账号的登录都已退出。', 'The password is reset, and every session of this account is signed out.'))
     except AccountError as exc:
         print(str(exc), file=sys.stderr)
         return 1

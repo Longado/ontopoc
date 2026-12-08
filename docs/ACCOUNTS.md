@@ -2,10 +2,10 @@
 
 [中文](ACCOUNTS.zh.md) · Moved from the [README](../README.md).
 
-The service asks for a sign-in by default, and there is no default account or password. Make the first admin on the machine that runs the service:
+The service asks for a sign-in by default, and there is no default account or password. Make the first admin on the page with the one-time setup code the service prints in its log while no account exists ([DEPLOY.md](DEPLOY.md#1-accounts)), or on the machine that runs the service:
 
 ```bash
-PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin     # asks for a name and a password (12 characters or more); reset-password in the same tool if it is forgotten
+PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin     # asks for a name and a password (12 characters or more); reset-password in the same tool if it is forgotten; --lang en|zh
 PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server --origin http://127.0.0.1:5178   # --origin: the address the page is served from (here the dev server); repeatable
 ```
 
