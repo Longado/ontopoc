@@ -6,7 +6,7 @@ import { AGG_SERVER, CATEGORY_ORDER, KEY_LIKE, SERVER_PATTERNS, UNIT_CHARS, UNIT
 
 /** An object whose values are read from the dictionary when they are used, so that a language change shows at once: LABELS.kind.join -> t("pipeline.m.kind.join"). */
 const labels = (prefix, keys) => Object.defineProperties({}, Object.fromEntries(keys.map((k) => [k, { enumerable: true, get: () => t(`pipeline.m.${prefix}.${k}`) }])));
-export const KIND_LABEL = labels("kind", ["input", "join", "transform", "llm", "union", "split", "output", "branch"]);
+export const KIND_LABEL = labels("kind", ["input", "join", "transform", "llm", "python", "union", "split", "output", "branch"]);
 export const HOW_LABEL = labels("how", ["left", "inner", "anti", "semi"]);
 export const NULL_KEYS_LABEL = labels("nullkeys", ["no_match", "equal"]);
 export const STATUS_LABEL = labels("status", ["success", "failed", "running", "cancelled"]);
@@ -16,7 +16,7 @@ export const AGG_LABEL = labels("agg", ["sum", "count", "count_distinct", "avg",
 export const CAST_LABEL = labels("cast", ["date", "datetime", "decimal", "integer", "boolean"]);
 export const CLEAN_LABEL = labels("clean", ["trim", "whitespace", "upper", "lower", "replace"]);
 export const UNMAPPED_LABEL = labels("unmapped", ["null", "keep", "other"]);
-const PREFIX = { input: "in", join: "j", transform: "t", llm: "ai", union: "u", split: "s", output: "out" };
+const PREFIX = { input: "in", join: "j", transform: "t", llm: "ai", python: "py", union: "u", split: "s", output: "out" };
 
 const STATE_WORDS = ["proposed", "checked", "confirmed", "needs_look", "rejected"];
 /** The state chip of a pipeline or of one of its outputs: a pipeline that needs another look says why (the service's own words: data changed / definition changed). */
@@ -170,6 +170,7 @@ export function stepTitle(step, steps = []) {
   if (step.type === "union") return (step.inputs ?? []).map((i) => (branchOwners(steps)[i] ? i : nameOf(i, steps))).join(t("pipeline.m.sep.list")) || t("pipeline.m.title.unset");
   if (step.type === "split") return (step.branches ?? []).map((b) => b.id).join(" / ") || t("pipeline.m.title.no_branches");
   if (step.type === "llm") return step.name || t("pipeline.m.title.no_column_name");
+  if (step.type === "python") return (step.columns ?? []).map((c) => c.name).filter(Boolean).join(t("pipeline.m.sep.list")) || t("pipeline.m.title.no_column_name");
   const n = step.operators?.length ?? 0;
   return n ? step.operators.map(operatorName).join(t("pipeline.m.sep.list")) : t("pipeline.m.title.no_ops");
 }
@@ -216,6 +217,10 @@ export function stepIssues(step) {
   }
   if (step.type === "output") return String(step.name ?? "").trim() ? [] : [t("pipeline.m.issue.output_name")];
   if (step.type === "union") return (step.inputs ?? []).length < 2 ? [t("pipeline.m.issue.union_two")] : [];
+  if (step.type === "python") {
+    return [...((step.reads ?? []).length ? [] : [t("pipeline.m.issue.py_reads")]), ...((step.columns ?? []).length && step.columns.every((c) => String(c.name ?? "").trim()) ? [] : [t("pipeline.m.issue.py_columns")]),
+      ...(/\bdef\s+process\s*\(/.test(step.code ?? "") ? [] : [t("pipeline.m.issue.py_process")])];
+  }
   if (step.type !== "transform") return [];
   if (!step.operators?.length) return [t("pipeline.m.issue.no_ops")];
   return step.operators.flatMap((op) => {
@@ -318,6 +323,7 @@ export function newStep(steps, kind, near, datasets = [], model = "") {
     return { id, type: "union", inputs: [last, other?.id].filter(Boolean), missing: "error" };
   }
   if (kind === "split") return { id, type: "split", from: last, branches: [{ id: `${id}_${t("pipeline.m.default.branch_a")}`, where: { all: [{ column: "", cmp: "eq", value: "" }] } }, { id: `${id}_${t("pipeline.m.default.branch_rest")}`, rest: true }] };
+  if (kind === "python") return { id, type: "python", from: last, mode: "map", reads: [], code: PYTHON_TEMPLATE, columns: [{ name: "", type: "text" }] };
   if (kind === "llm") return { id, type: "llm", from: near ? last : [...steps].reverse().find((s) => s.type !== "output" && s.type !== "split")?.id ?? last, model, name: "", template: "classify", context: "", column: "", categories: [t("pipeline.m.default.other")], multiple: false };
   return { id, type: "output", from: last, name: "" };
 }
@@ -505,7 +511,7 @@ export function insertAt(text, start, end, insert) {
 
 /** "160 rows → 169 rows": what went in and what came out; a join shows both inputs. */
 export function countsText(node) {
-  if (!node) return "";
+  if (!node || !Array.isArray(node.rows_in)) return "";   // a failed run keeps only the node that stopped it (a Python step's record): no counts
   const into = node.rows_in.length > 1 ? node.rows_in.map(numberText).join(" + ") : numberText(node.rows_in[0]);
   return node.type === "input" ? `${rowsText(node.rows_out)}` : `${rowsText(node.rows_in.length > 1 ? 2 : node.rows_in[0], into)} → ${rowsText(node.rows_out)}`;
 }
@@ -674,6 +680,7 @@ export function stepSummary(step, steps = []) {
       ...(step.right_columns ? [t("pipeline.m.sum.join_right", { cols: list(step.right_columns) })] : [])];
   }
   if (step.type === "transform") return [t("pipeline.m.sum.reads", { from: from() }), ...(step.operators ?? []).map(operatorTitle)];
+  if (step.type === "python") return pythonSettingLines(step, from());
   if (step.type === "llm") return [t("pipeline.m.sum.llm", { from: from(), name: step.name, template: LLM_TEMPLATE[step.template ?? "empty"] }), t("pipeline.m.sum.model", { model: step.model }), ...llmSettingLines(step)];
   if (step.type === "union") {
     return [t("pipeline.m.sum.union", { title: stepTitle(step, steps) }), step.missing === "empty" ? t("pipeline.m.sum.union_empty") : t("pipeline.m.sum.union_strict"),
@@ -810,4 +817,35 @@ export function findSteps(steps, query) {
   const q = String(query ?? "").trim().toLowerCase();
   if (!q) return [];
   return steps.filter((s) => [stepTitle(s, steps), KIND_LABEL[s.type] ?? "", s.type, s.dataset ?? ""].some((x) => String(x).toLowerCase().includes(q)));
+}
+
+// --- the Python step ---
+
+/** What a new Python step starts with: the shape of the function, nothing that runs on its own. */
+export const PYTHON_TEMPLATE = "def process(rows):\n    for row in rows:\n        row[\"new_column\"] = row[\"column\"]\n    return rows\n";
+export const PYTHON_TYPES = ["text", "integer", "decimal", "boolean", "date", "datetime"];
+
+/** A Python step in words, for the confirm screen's before / after: what it reads and writes, then its code line by line (the confirmer reads the code). */
+export function pythonSettingLines(step, from = nameOf(step.from, [])) {
+  return [t("pipeline.m.sum.python", { from, reads: list(step.reads ?? []) || "—", writes: (step.columns ?? []).map((c) => `${c.name} (${t(`pipeline.m.pytype.${c.type}`)})`).join(t("pipeline.m.sep.list")) || "—" }),
+    ...String(step.code ?? "").split("\n").filter((l) => l.trim()).map((l) => `  ${l}`)];
+}
+
+/** The limits a Python step runs under, as the service gives them (options.python.limits). */
+export function pythonLimitLines(limits) {
+  if (!limits) return [];
+  return [t("pipeline.m.py.limits", { wall: limits.wall_seconds, cpu: limits.cpu_seconds, mem: limits.guest_memory_mib, out: limits.output_mib, rows: numberText(200000) })];
+}
+
+/** Whether Python steps can run here and, when not, the service's reason in its own words. */
+export function pythonAvailability(python) {
+  if (!python) return { ok: false, text: t("pipeline.m.py.unknown") };
+  return python.enabled ? { ok: true, text: t("pipeline.m.py.on") } : { ok: false, text: t("pipeline.m.py.off", { reason: python.reason ?? "" }) };
+}
+
+/** One line for a Python node of a run or a preview: outcome, rows, time, the start of the step hash. The guest's stderr is not in it: the page shows that apart, as text. */
+export function pythonRunText(record) {
+  if (!record) return "";
+  const outcome = ["ok", "error", "memory", "cpu", "timeout", "output", "bad_output", "bad_runtime", "killed", "input"].includes(record.outcome) ? t(`pipeline.m.py.outcome.${record.outcome}`) : String(record.outcome ?? "");
+  return t("pipeline.m.py.run", { outcome, rows_in: numberText(record.rows_in), rows_out: numberText(record.rows_out), time: durationText(record.wall_ms), hash: String(record.step_sha256 ?? "").slice(0, 12) });
 }

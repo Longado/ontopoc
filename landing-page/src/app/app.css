@@ -1343,7 +1343,7 @@ td.strong { font-weight: 500; }
   --pl-drawer-h: 300px;
   /* the colour of each kind of step: the icon chip only */
   --pl-k-input: #2d72d2; --pl-k-join: #7961db; --pl-k-transform: #5f6b7c; --pl-k-filter: #00a396; --pl-k-aggregate: #d1980b;
-  --pl-k-union: #9d3f9d; --pl-k-split: #db2c6f; --pl-k-llm: #d33d17; --pl-k-output: #238551; --pl-k-branch: #5f6b7c;
+  --pl-k-union: #9d3f9d; --pl-k-split: #db2c6f; --pl-k-llm: #d33d17; --pl-k-python: #3a6ea5; --pl-k-output: #238551; --pl-k-branch: #5f6b7c;
 }
 
 /* the editor owns the whole workspace: the app's navigation folds to its icons while it is open */
@@ -1358,7 +1358,7 @@ body.pl-editing .nav-group + .nav-group { padding-top: var(--s1); }
 .pl-main .pl { min-width: 0; }
 .pl-chip { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: 4px; color: var(--k); background: color-mix(in srgb, var(--k) 12%, var(--pl-surface)); }
 .k-input { --k: var(--pl-k-input); } .k-join { --k: var(--pl-k-join); } .k-transform { --k: var(--pl-k-transform); } .k-filter { --k: var(--pl-k-filter); } .k-aggregate { --k: var(--pl-k-aggregate); }
-.k-union { --k: var(--pl-k-union); } .k-split { --k: var(--pl-k-split); } .k-llm { --k: var(--pl-k-llm); } .k-output { --k: var(--pl-k-output); } .k-branch { --k: var(--pl-k-branch); }
+.k-union { --k: var(--pl-k-union); } .k-split { --k: var(--pl-k-split); } .k-llm { --k: var(--pl-k-llm); } .k-python { --k: var(--pl-k-python); } .k-output { --k: var(--pl-k-output); } .k-branch { --k: var(--pl-k-branch); }
 .pl .icon { flex: none; }
 
 /* badges, notes, buttons */
@@ -2509,3 +2509,8 @@ td .check, .table-wrap label.check { white-space: nowrap; }
 .outside-tools { margin-top: 12px; }
 .outside-mark { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 999px; background: var(--orange-soft); color: var(--orange-ink); font-size: 11px; line-height: 16px; }
 .outside-readonly { border: 0; margin: 0; padding: 0; display: grid; gap: 4px; }
+
+/* the Python step: its code and the text its run wrote on its error output (plain text, never markup) */
+.py-code { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; line-height: 1.45; width: 100%; tab-size: 4; white-space: pre; }
+.py-stderr { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; max-height: 16em; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  background: var(--pl-surface, #f6f7f9); border: 1px solid var(--line, #dfe3e8); border-radius: 4px; padding: 6px 8px; margin: 4px 0 0; }

@@ -9,6 +9,7 @@ const PATHS = {
   aggregate: "M18 5H6l6 7-6 7h12",
   union: "M6 3v6a6 6 0 006 6M18 3v6a6 6 0 01-6 6v6",
   split: "M12 3v6M12 9l-6 6v6M12 9l6 6v6",
+  python: "M8 6l-5 6 5 6M16 6l5 6-5 6M14 4l-4 16",
   llm: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
   output: "M12 4v11M7 10l5 5 5-5M4 20h16",
   branch: "M6 4v8a4 4 0 004 4h8M15 12l3 4-3 4",

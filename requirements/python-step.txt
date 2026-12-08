@@ -1,0 +1,8 @@
+# The Python step's sandbox engine (pipeline_python), pinned with hashes. Install with:
+#   pip install --require-hashes -r requirements/python-step.txt
+# Only the platform wheels below are allowed: macOS arm64 (developer Macs), Linux x86_64 (the demo VM and most servers), Linux aarch64 (Linux VMs on Apple
+# silicon). The pure "any" wheel and the source archive are left out on purpose: neither brings the native library this machine needs.
+wasmtime==48.0.0 \
+    --hash=sha256:ea69889a3c51702e9da5f5f441027ca934f7758f8926a4ed167b0d6877f092e8 \
+    --hash=sha256:58544d539053dff7bd4cf30c40d7a540862d683013c0dfa6ba46a063f5b682f7 \
+    --hash=sha256:26fce3613fefbe29a28e9d659dca3326e800593858e5758cad086eb802b3b766

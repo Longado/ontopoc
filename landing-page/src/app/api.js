@@ -18,7 +18,7 @@ async function request(path, options = {}) {
   if (response.status === 401 && path !== "/api/auth/login") onSignedOut();   // the session ended (or never was): back to the sign-in form
   if (!response.ok) {
     throw Object.assign(new Error(body?.error || (getLocale() === "zh" ? `服务返回了 ${response.status}` : `The service answered ${response.status}`)), {
-      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer,
+      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python,
     });
   }
   return body;
@@ -50,6 +50,8 @@ export const getTwoPerson = () => request("/api/settings").then((b) => b.two_per
 export const setTwoPerson = (enabled) => send("/api/settings", { two_person: enabled }).then((b) => b.two_person);
 /** The whole settings object ({two_person, smtp}): the Settings page reads both at once. */
 export const getSettings = () => request("/api/settings");
+/** Python steps on or off for the workspace (an admin at the page only): the service answers with where they stand ({enabled, reason, available, switched_on, limits}). */
+export const setPythonSteps = (on) => send("/api/settings", { python_steps: on }).then((b) => b.python_steps);
 /** The e-mail (SMTP) settings: `smtp` {host, port, from_address, tls, username, password?, clear_password?}, or null to switch e-mail off. The password never comes back. */
 export const setSmtp = (smtp) => send("/api/settings", { smtp }).then((b) => b.smtp);
 

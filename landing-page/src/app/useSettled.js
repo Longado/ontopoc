@@ -7,7 +7,7 @@ export function useSettled(load, key, wait = 350) {
     let live = true;
     const timer = setTimeout(() => {
       setState((s) => ({ ...s, status: "loading", error: "" }));
-      load().then((data) => live && setState({ status: "ready", data }), (e) => live && setState((s) => ({ status: "error", data: s.data, error: e.message })));
+      load().then((data) => live && setState({ status: "ready", data }), (e) => live && setState((s) => ({ status: "error", data: s.data, error: e.message, python: e.python })));
     }, wait);
     return () => {
       live = false;

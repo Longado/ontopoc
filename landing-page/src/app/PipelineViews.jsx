@@ -4,6 +4,7 @@ import { formatDateTime, t } from "./i18n/index.js";
 import { PipelineGraph } from "./PipelineGraph.jsx";
 import { KindChip, PIcon } from "./PipelineIcons.jsx";
 import { RunStatus } from "./PipelinesPage.jsx";
+import { PythonTail } from "./PythonEditor.jsx";
 import { CHANGE_LABEL, KIND_LABEL, cardFlags, countsText, durationText, failureLines, friendlyError, llmRunText, numberText, offListLines, rowsText, stepSummary, stepTitle, versionsText } from "./pipelineModel.js";
 import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
@@ -94,7 +95,7 @@ export function PipelineRun({ detail, id }) {
                         <tr key={n.id} className="wrap-row">
                           <td><span className="pl-step-cell"><KindChip step={{ type: n.type }} />{KIND_LABEL[n.type]} <span className="muted">{n.id}</span></span></td>
                           <td className="keep">{countsText(n)}</td>
-                          <td>{(n.operators ?? []).map((op, i) => <p key={i} className="small">{i + 1}. {op.text}</p>)}{n.llm && <p className="small">{llmRunText(n.llm)}{n.llm.called > 0 && `; ${t("pipeline.run.asked", { count: n.llm.called, n: numberText(n.llm.called) })}`}</p>}{n.llm && offListLines(n.llm).map((l) => <p key={l} className="warn small">{l}</p>)}{n.join && <p className="small">{t("pipeline.run.joined", { matched: n.join.matched_left, left: n.join.left_rows })}{n.join.extra_rows > 0 ? t("pipeline.run.extra", { count: n.join.extra_rows }) : ""}</p>}</td>
+                          <td>{(n.operators ?? []).map((op, i) => <p key={i} className="small">{i + 1}. {op.text}</p>)}{n.llm && <p className="small">{llmRunText(n.llm)}{n.llm.called > 0 && `; ${t("pipeline.run.asked", { count: n.llm.called, n: numberText(n.llm.called) })}`}</p>}{n.llm && offListLines(n.llm).map((l) => <p key={l} className="warn small">{l}</p>)}{n.python && <PythonTail record={n.python} />}{n.join && <p className="small">{t("pipeline.run.joined", { matched: n.join.matched_left, left: n.join.left_rows })}{n.join.extra_rows > 0 ? t("pipeline.run.extra", { count: n.join.extra_rows }) : ""}</p>}</td>
                           <td>{failureLines(n).map((l) => <p key={l} className="warn small">{l}</p>)}{flags.filter((f) => !failureLines(n).includes(f.text)).map((f) => <p key={f.text} className={`${f.level === "bad" ? "bad" : "warn"} small`}>{f.text}</p>)}</td>
                         </tr>
                       );

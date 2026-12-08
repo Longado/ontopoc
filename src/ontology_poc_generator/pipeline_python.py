@@ -1,0 +1,702 @@
+"""The Python step of a pipeline: a builder's `def process(rows)` run over one step's input in a sandbox, its new columns checked like any other step's.
+
+    {"id": "py", "type": "python", "from": "clean", "mode": "map", "reads": ["订单号", "备注"],
+     "code": "def process(rows):\n    for r in rows:\n        r['型号'] = r['备注'][:4]\n    return rows",
+     "columns": [{"name": "型号", "type": "text"}]}
+
+The sandbox (docs/design/PYTHON-STEP.md): CPython built for WASI (a pinned release, checked by SHA-256), run by the pinned `wasmtime` in a child process of its
+own (python_runner.py) with an empty environment, no inherited descriptors, resource limits, and inside the guest no sockets, no processes, no threads, no
+environment and only two read-only directories. When anything of that is missing or does not check (the package, the runtime files, the self-test), the step
+is unavailable and says why: there is no weaker way to run it. An admin turns Python steps on for the workspace; the public demo never runs them.
+
+`map` is the only mode: the script gets the rows (only the columns in `reads`, as {column: value}) and gives back one row per row, in order; the new columns
+(`columns`, each with a type) are taken from each and put beside the input row, every other column passes through untouched with its marks. A new column
+inherits the marks of the columns read (not sent to the model, written by the model, copied by a join). What comes back is read by the service line by line
+under caps and checked value by value; one bad value fails the run, nothing is dropped or coerced. The guest's words (its stderr, its exception) go into the
+run record's `stderr_tail` only, never into an error message, the log or anything sent to a model.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import date, datetime
+import hashlib
+import importlib.metadata
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
+
+from ontology_poc_generator.lang import tr
+from ontology_poc_generator.pipeline_ops import _new_name, carry, visible
+
+RUNTIME = {'name': 'cpython-3.15.2-wasi', 'python': '3.15.2',
+           'url': 'https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.2/python-3.15.2-wasi_sdk-33.zip',
+           'zip_sha256': 'b8a63559c56760bbdc310dedb74fd69d10bcbafae26b705bea0ad353ad256888',
+           'wasm_sha256': 'dd076791fb6d1286a5dfe105852dfb3367e10562de68ca0a618e615625cdf636',
+           'stdlib_sha256': '61183b27bef8aef27112e5cf9b136fb2f37ec87ddf8ecaca9190cd323d14b1f1'}
+WASMTIME_VERSION = '48.0.0'
+MODES = ('map',)
+TYPES = ('text', 'integer', 'decimal', 'boolean', 'date', 'datetime')
+FUEL_PER_SECOND = 23_000_000_000   # measured on Linux (2026-12-08, aarch64 VM on Apple silicon): see docs/design/PYTHON-STEP.md §4
+LIMITS = {'wall_seconds': 10, 'cpu_seconds': 5, 'guest_memory_mib': 256, 'runner_as_mib': 1536, 'output_mib': 64, 'input_mib': 64, 'line_bytes': 1 << 20,
+          'run_python_seconds': 30, 'code_chars': 20_000, 'steps': 5, 'reads': 50, 'columns': 20, 'text_chars': 100_000, 'int_digits': 18}
+ROW_CAP = 200_000   # pipelines.OUTPUT_CAP: the most rows that go in
+BATCH = 1000
+GRACE_SECONDS = 20   # what the child gets on top of the guest's wall time to start, compile and stop, before it is killed
+SETTING = 'python_steps'
+RUNNER = Path(__file__).with_name('python_runner.py')
+
+BOOTSTRAP = '''import json, sys
+def _main():
+    out = sys.stdout
+    sys.stdout = sys.stderr   # a print() in the step is for its author, in the step's error output; the rows go out on the real stdout only
+    with open('/code/columns.json', encoding='utf-8') as fh:
+        columns = json.load(fh)
+    with open('/code/step.py', encoding='utf-8') as fh:
+        source = fh.read()
+    rows = [json.loads(line) for line in sys.stdin]
+    space = {'__name__': 'step'}
+    exec(compile(source, 'step.py', 'exec'), space)
+    process = space.get('process')
+    if not callable(process):
+        raise SystemExit('step.py defines no process(rows)')
+    got = process(rows)
+    if not isinstance(got, list):
+        raise SystemExit('process(rows) must return a list')
+    for n, row in enumerate(got):
+        if not isinstance(row, dict):
+            raise SystemExit(f'row {n + 1}: process(rows) must return dicts')
+        missing = [c for c in columns if c not in row]
+        if missing:
+            raise SystemExit(f'row {n + 1}: no value for {missing[0]}')
+        out.write(json.dumps({c: row[c] for c in columns}, ensure_ascii=False, allow_nan=False) + '\\n')
+    out.flush()
+try:
+    _main()
+except MemoryError:
+    sys.stderr.write('MemoryError\\n')
+    raise SystemExit(3)
+'''
+BOOTSTRAP_SHA256 = hashlib.sha256(BOOTSTRAP.encode()).hexdigest()
+
+_SERVER_OFF: list[str | None] = [None]   # why this server never runs Python steps (the public demo), or None
+_CHECKED: dict = {}   # the self-test, once per process for the runtime files it ran on
+_ONE_AT_A_TIME = threading.Semaphore(1)
+
+
+class PythonStepFailed(ValueError):
+    """A Python step that did not give a usable result. The message is ours and says what kind of failure; `detail` is the node's record (with the guest's
+    stderr tail), kept in the run record and shown to the builder escaped, never put into the message."""
+
+    def __init__(self, message: str, detail: dict):
+        super().__init__(message)
+        self.detail = detail
+
+
+class RuntimeBroken(Exception):
+    """The pinned runtime is missing, changed or holds a link."""
+
+
+# --- the step as written ---------------------------------------------------------------------------------------------------------------------------------
+
+def check_python_step(step: dict, sid: str, columns: list[dict]) -> list[dict]:
+    """The columns the step leaves: what it read, untouched, then its new columns (marked with what the columns read carry). ValueError names what is wrong."""
+    label = tr(f'步骤 {sid}', f'Step {sid}')
+    if step.get('mode', 'map') not in MODES:
+        raise ValueError(tr(f'{label}：Python 步骤只有 map 一种方式（每行进，每行出）', f'{label}: a Python step has one mode only, map (one row out for each row in)'))
+    code = step.get('code')
+    if not isinstance(code, str) or not code.strip() or len(code) > LIMITS['code_chars']:
+        raise ValueError(tr(f'{label}：代码（code）要写，最多 {LIMITS["code_chars"]} 个字', f'{label}: the code is required, at most {LIMITS["code_chars"]} characters'))
+    if not re.search(r'^def process\(', code, re.M):
+        raise ValueError(tr(f'{label}：代码里要有 def process(rows)', f'{label}: the code must define def process(rows)'))
+    shown = {c['name']: c for c in visible(columns)}
+    reads = step.get('reads')
+    if not isinstance(reads, list) or not 1 <= len(reads) <= LIMITS['reads'] or len(set(map(str, reads))) != len(reads):
+        raise ValueError(tr(f'{label}：要读的列（reads）写成 1 到 {LIMITS["reads"]} 个不重复的列名', f'{label}: the columns it reads (reads) must be 1 to {LIMITS["reads"]} different column names'))
+    for name in reads:
+        if not isinstance(name, str) or name not in shown:
+            raise ValueError(tr(f'{label}：读的步骤里没有列 {name}', f'{label}: the step it reads has no column {name}'))
+    new = step.get('columns')
+    if not isinstance(new, list) or not 1 <= len(new) <= LIMITS['columns'] or not all(isinstance(c, dict) for c in new):
+        raise ValueError(tr(f'{label}：新列（columns）写成 1 到 {LIMITS["columns"]} 个，每个写名字和类型', f'{label}: the new columns (columns) must be 1 to {LIMITS["columns"]}, each with a name and a type'))
+    marks = carry(*(shown[n] for n in reads))
+    added = []
+    for c in new:
+        if c.get('type') not in TYPES:
+            raise ValueError(tr(f'{label}：新列的类型只能是 {"、".join(TYPES)}', f'{label}: a new column type must be one of {", ".join(TYPES)}'))
+        try:
+            _new_name([*columns, *added], c.get('name'), label)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from None
+        added.append({'name': c['name'], 'type': c['type'], 'badge': 'new', 'python': True, **marks})
+    return [*columns, *added]
+
+
+def count_steps(spec: dict) -> None:
+    steps = [s for s in spec.get('steps') or [] if isinstance(s, dict) and s.get('type') == 'python']
+    if len(steps) > LIMITS['steps']:
+        raise ValueError(tr(f'一条管道最多 {LIMITS["steps"]} 个 Python 步骤', f'A pipeline can have at most {LIMITS["steps"]} Python steps'))
+
+
+def python_sql(table: str, src: str, source_columns: list[dict], added: list[dict], answers: str) -> str:
+    q = lambda name: '"' + name.replace('"', '""') + '"'
+    selects = [f's.{q(c["name"])}' for c in source_columns] + [f'a.v{i} AS {q(c["name"])}' for i, c in enumerate(added)]
+    return f'CREATE TEMP TABLE {table} AS SELECT {", ".join(selects)} FROM {src} AS s LEFT JOIN {answers} AS a ON a.rid = s.rowid'
+
+
+def step_fields(step: dict) -> dict:
+    """What of a step counts as the step: the token rule and the hash compare all of it, not only the code."""
+    return {k: step.get(k) for k in ('id', 'from', 'mode', 'reads', 'columns', 'code')}
+
+
+def code_sha256(step: dict) -> str:
+    return hashlib.sha256(str(step.get('code') or '').encode()).hexdigest()
+
+
+def step_sha256(step: dict) -> str:
+    """One hash over everything that decides what the step writes: the code, the bootstrap, the runtime (wasm, standard library, wasmtime), the limits, what
+    it reads and what it writes. Any change sends what reads the outputs back for another look."""
+    body = {'code': step.get('code'), 'mode': step.get('mode', 'map'), 'reads': step.get('reads'), 'columns': step.get('columns'), 'bootstrap': BOOTSTRAP_SHA256,
+            'wasm': RUNTIME['wasm_sha256'], 'stdlib': RUNTIME['stdlib_sha256'], 'python': RUNTIME['python'], 'wasmtime': WASMTIME_VERSION, 'limits': LIMITS,
+            'fuel_per_second': FUEL_PER_SECOND}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def step_hashes(spec: dict) -> dict:
+    return {s['id']: step_sha256(s) for s in spec.get('steps') or [] if isinstance(s, dict) and s.get('type') == 'python'}
+
+
+def without_code(steps: list[dict]) -> list[dict]:
+    """The steps with a Python step's code left out: what may go to a model (the explainer)."""
+    return [{k: v for k, v in s.items() if k != 'code'} if isinstance(s, dict) and s.get('type') == 'python' else s for s in steps]
+
+
+# --- the runtime: where it is, installing it, checking it ---------------------------------------------------------------------------------------------
+
+def runtime_dir() -> Path:
+    base = os.environ.get('ONTOPOC_PYTHON_RUNTIME') or str(Path.home() / '.cache' / 'ontopoc' / 'python-wasi')
+    return Path(base) / RUNTIME['name']
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def tree_sha256(root: Path) -> str:
+    """One hash over every file under root (its path and its SHA-256), in order. A link anywhere is refused: a preopened directory must hold only files."""
+    digest = hashlib.sha256()
+    for here, dirs, files in os.walk(root, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs):
+            if os.path.islink(os.path.join(here, name)):
+                raise RuntimeBroken(tr('标准库里有链接', 'the standard library holds a link'))
+        for name in sorted(files):
+            path = Path(here) / name
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeBroken(tr('标准库里有链接或特殊文件', 'the standard library holds a link or a special file'))
+            digest.update(f'{path.relative_to(root).as_posix()}\0{_file_sha256(path)}\n'.encode())
+    return digest.hexdigest()
+
+
+def verify_runtime(path: Path | None = None) -> None:
+    path = path or runtime_dir()
+    wasm, lib = path / 'python.wasm', path / 'lib'
+    if not wasm.is_file() or not lib.is_dir():
+        raise RuntimeBroken(tr(f'没有装运行环境（{RUNTIME["name"]}）：在服务器上运行 python -m ontology_poc_generator.pipeline_python install',
+                               f'the runtime ({RUNTIME["name"]}) is not installed: run python -m ontology_poc_generator.pipeline_python install on the server'))
+    if wasm.is_symlink() or lib.is_symlink() or _file_sha256(wasm) != RUNTIME['wasm_sha256']:
+        raise RuntimeBroken(tr('运行环境 python.wasm 和固定的 SHA-256 对不上', 'the runtime python.wasm does not match its pinned SHA-256'))
+    if tree_sha256(lib) != RUNTIME['stdlib_sha256']:
+        raise RuntimeBroken(tr('运行环境的标准库和固定的 SHA-256 对不上', 'the runtime standard library does not match its pinned SHA-256'))
+
+
+def install(target: Path | None = None, source: str | None = None) -> Path:
+    """Download the pinned runtime (or read it from `source`, a local copy of the zip), check the zip's SHA-256, unpack python.wasm and lib/ only (no link,
+    no path out of the folder), check both pinned hashes, and move it into place. A copy already there that checks is kept."""
+    target = target or runtime_dir()
+    try:
+        verify_runtime(target)
+        return target
+    except RuntimeBroken:
+        pass
+    target.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix='.install-', dir=target.parent))
+    try:
+        archive = work / 'runtime.zip'
+        if source:
+            shutil.copyfile(source, archive)
+        else:
+            with urllib.request.urlopen(RUNTIME['url'], timeout=120) as response, open(archive, 'wb') as out:
+                shutil.copyfileobj(response, out)
+        if _file_sha256(archive) != RUNTIME['zip_sha256']:
+            raise RuntimeBroken(tr('下载的运行环境和固定的 SHA-256 对不上', 'the downloaded runtime does not match its pinned SHA-256'))
+        unpacked = work / 'runtime'
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                name = info.filename
+                if not (name == 'python.wasm' or name == 'LICENSE' or name.startswith('lib/')):
+                    continue
+                parts = Path(name).parts
+                if name.startswith('/') or '..' in parts or (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise RuntimeBroken(tr('运行环境的压缩包里有不安全的路径', 'the runtime archive holds an unsafe path'))
+                zf.extract(info, unpacked)
+        verify_runtime(unpacked)
+        for here, dirs, files in os.walk(unpacked):
+            for name in dirs:
+                os.chmod(os.path.join(here, name), 0o755)
+            for name in files:
+                os.chmod(os.path.join(here, name), 0o644)
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(unpacked, target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return target
+
+
+def wasmtime_version() -> str | None:
+    try:
+        return importlib.metadata.version('wasmtime')
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def set_server_off(reason: str | None) -> None:
+    """The server says Python steps never run here (the public demo), whatever the workspace setting."""
+    _SERVER_OFF[0] = reason
+
+
+def runtime_record() -> dict:
+    return {'kind': 'cpython-wasi', 'name': RUNTIME['name'], 'python': RUNTIME['python'], 'wasm_sha256': RUNTIME['wasm_sha256'],
+            'stdlib_sha256': RUNTIME['stdlib_sha256'], 'wasmtime': WASMTIME_VERSION, 'bootstrap_sha256': BOOTSTRAP_SHA256}
+
+
+def availability() -> dict:
+    """{'available', 'reason', 'runtime'} for this server: the demo is off; the pinned wasmtime package, the pinned runtime files and the self-test must all hold.
+    The files are checked on every call (a run calls it just before it starts); the self-test once per process for those files."""
+    out = {'available': False, 'reason': None, 'runtime': runtime_record()}
+    if _SERVER_OFF[0]:
+        return {**out, 'reason': _SERVER_OFF[0]}
+    found = wasmtime_version()
+    if found != WASMTIME_VERSION:
+        return {**out, 'reason': tr(f'没有装固定版本的 wasmtime {WASMTIME_VERSION}（现在：{found or "没装"}）：pip install -r requirements/python-step.txt --require-hashes',
+                                    f'the pinned wasmtime {WASMTIME_VERSION} is not installed (now: {found or "none"}): pip install -r requirements/python-step.txt --require-hashes')}
+    try:
+        verify_runtime()
+    except RuntimeBroken as exc:
+        return {**out, 'reason': str(exc)}
+    key = str(runtime_dir())
+    if key not in _CHECKED:
+        _CHECKED[key] = self_test()
+    if _CHECKED[key]:
+        return {**out, 'reason': _CHECKED[key]}
+    return {**out, 'available': True}
+
+
+SELF_TEST = r'''
+import os
+def process(rows):
+    held = []
+    def tries(name, f):
+        try:
+            f()
+            held.append(name)
+        except BaseException:
+            pass
+    import socket
+    tries('socket', lambda: socket.socket().connect(('127.0.0.1', 80)))
+    tries('passwd', lambda: open('/etc/passwd').read())
+    tries('env', lambda: 1 / 0 if not os.environ else None)
+    tries('write_lib', lambda: open('/lib/ontopoc-probe', 'w').write('x'))
+    tries('write_code', lambda: open('/code/ontopoc-probe', 'w').write('x'))
+    tries('fork', lambda: os.fork())
+    tries('thread', lambda: __import__('threading').Thread(target=print).start())
+    return [{'held': ','.join(held) or '-'} for _ in rows]
+'''
+
+
+def self_test() -> str | None:
+    """None when the sandbox holds: every probe in SELF_TEST is refused inside the real sandbox. Otherwise why not (the step is then unavailable)."""
+    rows = [(1, {'x': None})]
+    try:
+        got, status = _sandbox_run({'code': SELF_TEST, 'reads': ['x'], 'columns': [{'name': 'held', 'type': 'text'}]}, rows)
+    except PythonStepFailed as exc:
+        return tr(f'沙箱自检没有跑通（{exc.detail.get("outcome")}）', f'the sandbox self-test did not run ({exc.detail.get("outcome")})')
+    held = got[0][0] if got else None
+    if held != '-':
+        return tr(f'沙箱自检发现没有挡住：{held}', f'the sandbox self-test found something not blocked: {held}')
+    return None
+
+
+# --- reading what comes back -----------------------------------------------------------------------------------------------------------------------------
+
+class BadOutput(ValueError):
+    pass
+
+
+def _no_duplicates(pairs):
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise BadOutput('duplicate key')
+        if isinstance(value, (dict, list)):
+            raise BadOutput('nested value')
+        seen[key] = value
+    return seen
+
+
+def _int(text: str):
+    if len(text.lstrip('-')) > LIMITS['int_digits']:
+        raise BadOutput('integer too long')
+    return int(text)
+
+
+def _float(text: str):
+    value = float(text)
+    if not math.isfinite(value):
+        raise BadOutput('number not finite')
+    return value
+
+
+def _constant(text: str):
+    raise BadOutput('number not finite')
+
+
+def parse_line(line: bytes) -> dict:
+    """One line of output as {column: value}: one JSON object of scalars, no repeated key, no NaN or infinity, integers of at most int_digits digits.
+    BadOutput for anything else, including what would blow the parser's stack or memory."""
+    try:
+        got = json.loads(line, object_pairs_hook=_no_duplicates, parse_int=_int, parse_float=_float, parse_constant=_constant)
+    except (RecursionError, MemoryError):
+        raise BadOutput('too deep or too big') from None
+    except BadOutput:
+        raise
+    except ValueError:
+        raise BadOutput('not JSON') from None
+    if not isinstance(got, dict):
+        raise BadOutput('not an object')
+    return got
+
+
+_DATETIME = re.compile(r'\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}')
+
+
+def stored(value, kind: str):
+    """The value as the pipeline's tables keep it, or BadOutput when it is not of the declared type."""
+    if value is None:
+        return None
+    if kind == 'text':
+        if not isinstance(value, str) or len(value) > LIMITS['text_chars']:
+            raise BadOutput('not text')
+        return value
+    if kind == 'integer':
+        if isinstance(value, bool) or not isinstance(value, int) or not -(2 ** 63) <= value < 2 ** 63:
+            raise BadOutput('not an integer')
+        return value
+    if kind == 'decimal':
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, int) and not -(2 ** 63) <= value < 2 ** 63):
+            raise BadOutput('not a number')
+        return value
+    if kind == 'boolean':
+        if not isinstance(value, bool):
+            raise BadOutput('not true or false')
+        return int(value)
+    if kind == 'date':
+        try:
+            if not isinstance(value, str) or len(value) != 10:
+                raise ValueError
+            return date.fromisoformat(value).isoformat()
+        except ValueError:
+            raise BadOutput('not a date YYYY-MM-DD') from None
+    if not isinstance(value, str) or not _DATETIME.fullmatch(value):
+        raise BadOutput('not a date and time YYYY-MM-DD HH:MM:SS')
+    try:
+        return datetime.fromisoformat(value.replace('T', ' ')).strftime('%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        raise BadOutput('not a date and time YYYY-MM-DD HH:MM:SS') from None
+
+
+# --- running ---------------------------------------------------------------------------------------------------------------------------------------------
+
+def _limits_for_runner() -> dict:
+    return {'wall_seconds': LIMITS['wall_seconds'], 'fuel': LIMITS['cpu_seconds'] * FUEL_PER_SECOND, 'guest_memory_bytes': LIMITS['guest_memory_mib'] << 20,
+            'runner_as_bytes': LIMITS['runner_as_mib'] << 20, 'runner_cpu_seconds': LIMITS['cpu_seconds'] + GRACE_SECONDS, 'output_bytes': LIMITS['output_mib'] << 20,
+            'wasm_sha256': RUNTIME['wasm_sha256']}
+
+
+def _write_job(job: Path, step: dict, rows) -> int:
+    code = job / 'code'
+    code.mkdir(mode=0o700)
+    (code / 'bootstrap.py').write_text(BOOTSTRAP, encoding='utf-8')
+    (code / 'step.py').write_text(step['code'], encoding='utf-8')
+    (code / 'columns.json').write_text(json.dumps([c['name'] for c in step['columns']], ensure_ascii=False), encoding='utf-8')
+    (job / 'limits.json').write_text(json.dumps(_limits_for_runner()), encoding='utf-8')
+    count, size = 0, 0
+    cap = LIMITS['input_mib'] << 20
+    with open(job / 'in.jsonl', 'w', encoding='utf-8') as fh:
+        for _, values in rows:
+            line = json.dumps(values, ensure_ascii=False) + '\n'
+            size += len(line.encode())
+            count += 1
+            if size > cap or count > ROW_CAP:
+                raise PythonStepFailed(tr(f'输入超过 {LIMITS["input_mib"]} MB 或 {ROW_CAP:,} 行，没有运行', f'The input is over {LIMITS["input_mib"]} MB or {ROW_CAP:,} rows, so it was not run'),
+                                       {'outcome': 'input', 'stderr_tail': ''})
+            fh.write(line)
+    for path in code.iterdir():
+        os.chmod(path, 0o400)
+    os.chmod(code, 0o500)
+    return count
+
+
+def _kill(proc) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
+    """Run the step's code over `rows` ([(rid, {column: value})]) in the sandbox. Each row that comes back, checked and stored, goes to `on_row(i, values)`
+    (or into the returned list). PythonStepFailed when the sandbox stops, the output is bad or the rows do not match one for one."""
+    kinds = [c['type'] for c in step['columns']]
+    names = [c['name'] for c in step['columns']]
+    kept: list = []
+    job = Path(tempfile.mkdtemp(prefix='ontopoc-py-'))
+    proc = None
+    detail = {'outcome': 'error', 'stderr_tail': ''}
+    try:
+        rows = list(rows)
+        expected = _write_job(job, step, rows)
+        proc = subprocess.Popen([sys.executable, '-I', str(RUNNER), str(runtime_dir()), str(job)], env={}, cwd=str(job), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, start_new_session=True)
+        killer = threading.Timer(LIMITS['wall_seconds'] + GRACE_SECONDS, _kill, (proc,))
+        killer.daemon = True
+        killer.start()
+        errs = bytearray()
+
+        def drain():
+            for chunk in iter(lambda: proc.stderr.read(65536), b''):
+                errs.extend(chunk)
+                if len(errs) > 65536:
+                    del errs[:len(errs) - 65536]
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        n, bad = 0, None
+        try:
+            while True:
+                line = proc.stdout.readline(LIMITS['line_bytes'] + 1)
+                if not line:
+                    break
+                if len(line) > LIMITS['line_bytes'] or not line.endswith(b'\n'):
+                    bad = tr(f'第 {n + 1} 行输出超过 {LIMITS["line_bytes"] >> 10} KB', f'output line {n + 1} is over {LIMITS["line_bytes"] >> 10} KB')
+                    break
+                if n >= expected:
+                    bad = tr(f'输出的行比输入的 {expected} 行多', f'there are more output rows than the {expected} input rows')
+                    break
+                try:
+                    got = parse_line(line)
+                    if set(got) != set(names):
+                        raise BadOutput('columns')
+                    values = [stored(got[name], kind) for name, kind in zip(names, kinds)]
+                except BadOutput as exc:
+                    bad = tr(f'第 {n + 1} 行输出不合格（{_said(str(exc))}）', f'output row {n + 1} is not valid ({_said(str(exc))})')
+                    break
+                (on_row(rows[n][0], values) if on_row else kept.append(values))
+                n += 1
+        finally:
+            if bad:
+                _kill(proc)
+            proc.wait()
+            killer.cancel()
+            reader.join(5)
+        status = _status(bytes(errs))
+        detail = {'outcome': status.get('outcome', 'error'), 'exit': status.get('exit'), 'fuel_used': status.get('fuel_used'), 'wall_ms': status.get('wall_ms'),
+                  'stdout_bytes': status.get('stdout_bytes'), 'limits_applied': status.get('limits_applied'), 'stderr_tail': status.get('stderr_tail', ''),
+                  'rows_in': expected, 'rows_out': n}
+        if bad:
+            detail['outcome'] = 'bad_output'
+            raise PythonStepFailed(tr(f'Python 步骤的输出不合格：{bad}。没有写任何东西', f'The Python step gave output that is not valid: {bad}. Nothing was written'), detail)
+        if detail['outcome'] != 'ok':
+            raise PythonStepFailed(_failure_text(detail['outcome']), detail)
+        if n != expected:
+            detail['outcome'] = 'bad_output'
+            raise PythonStepFailed(tr(f'Python 步骤进了 {expected} 行、出了 {n} 行；map 方式要每行进、每行出。没有写任何东西',
+                                      f'The Python step took {expected} rows and gave {n}; map mode needs one row out for each row in. Nothing was written'), detail)
+        return kept, detail
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                _kill(proc)
+                proc.wait()
+            proc.stdout.close()
+            proc.stderr.close()
+        _remove(job)
+
+
+def _said(code: str) -> str:
+    return {'duplicate key': tr('键重复', 'a repeated key'), 'nested value': tr('值不是单个值', 'a value that is not a single value'),
+            'integer too long': tr('整数太长', 'an integer that is too long'), 'number not finite': tr('数不是有限的', 'a number that is not finite'),
+            'too deep or too big': tr('太深或太大', 'too deep or too big'), 'not JSON': tr('不是 JSON', 'not JSON'), 'not an object': tr('不是一个对象', 'not an object'),
+            'columns': tr('列和声明的新列不一样', 'columns other than the declared new columns'), 'not text': tr('不是文字或太长', 'text that is not text or too long'),
+            'not an integer': tr('不是整数', 'not a whole number'), 'not a number': tr('不是数', 'not a number'), 'not true or false': tr('不是 true 或 false', 'not true or false'),
+            'not a date YYYY-MM-DD': tr('不是 YYYY-MM-DD 的日期', 'not a date YYYY-MM-DD'),
+            'not a date and time YYYY-MM-DD HH:MM:SS': tr('不是 YYYY-MM-DD HH:MM:SS 的日期时间', 'not a date and time YYYY-MM-DD HH:MM:SS')}.get(code, tr('格式不对', 'malformed'))
+
+
+def _failure_text(outcome: str) -> str:
+    return {'error': tr('Python 步骤的代码出错了（错误输出在这次运行的记录里）。没有写任何东西', 'The Python step\'s code raised an error (its error output is in this run\'s record). Nothing was written'),
+            'memory': tr(f'Python 步骤用的内存超过 {LIMITS["guest_memory_mib"]} MB，已经停下。没有写任何东西', f'The Python step used more than {LIMITS["guest_memory_mib"]} MB of memory and was stopped. Nothing was written'),
+            'cpu': tr(f'Python 步骤算了超过 {LIMITS["cpu_seconds"]} 秒的 CPU，已经停下。没有写任何东西', f'The Python step used more than {LIMITS["cpu_seconds"]} seconds of CPU and was stopped. Nothing was written'),
+            'timeout': tr(f'Python 步骤运行超过 {LIMITS["wall_seconds"]} 秒，已经停下。没有写任何东西', f'The Python step ran for more than {LIMITS["wall_seconds"]} seconds and was stopped. Nothing was written'),
+            'output': tr(f'Python 步骤的输出超过 {LIMITS["output_mib"]} MB，已经停下。没有写任何东西', f'The Python step wrote more than {LIMITS["output_mib"]} MB of output and was stopped. Nothing was written'),
+            'bad_runtime': tr('Python 步骤的运行环境检查没有通过，没有运行', 'The Python step\'s runtime did not check, so it was not run'),
+            'killed': tr('Python 步骤被停下了（超时或超出限制）。没有写任何东西', 'The Python step was stopped (time or a limit). Nothing was written')}.get(
+        outcome, tr('Python 步骤没有跑完。没有写任何东西', 'The Python step did not finish. Nothing was written'))
+
+
+def _status(errs: bytes) -> dict:
+    for line in reversed(errs.decode('utf-8', 'replace').splitlines()):
+        if line.startswith('{'):
+            try:
+                got = json.loads(line)
+                return got if isinstance(got, dict) else {'outcome': 'killed'}
+            except ValueError:
+                break
+    return {'outcome': 'killed'}
+
+
+def _remove(job: Path) -> None:
+    for here, dirs, files in os.walk(job):
+        for name in dirs:
+            try:
+                os.chmod(os.path.join(here, name), 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(job, ignore_errors=True)
+
+
+# --- the workspace switch and the step inside a run --------------------------------------------------------------------------------------------------
+
+def enabled(conn) -> bool:
+    """The admin's switch for this workspace (accounts' setting table): off unless an admin turned it on."""
+    try:
+        row = conn.execute('SELECT value FROM setting WHERE key = ?', (SETTING,)).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return bool(row and row[0] == 'on')
+
+
+def set_enabled(conn, on, user: dict) -> dict:
+    """An admin at the page turns Python steps on or off for the workspace (never a token). Logged. Returns the gate."""
+    from ontology_poc_generator.accounts import AccountError, _log
+    if not isinstance(on, bool):
+        raise AccountError(tr('python_steps 要写 true 或 false', 'python_steps must be true or false'))
+    if user is None or user.get('token_id') is not None:
+        raise AccountError(tr('Python 步骤只能由管理员在页面上打开或关上，令牌不行', 'Only an admin at the page can turn Python steps on or off, not a token'), 403)
+    conn.execute('INSERT OR REPLACE INTO setting(key, value) VALUES (?, ?)', (SETTING, 'on' if on else 'off'))
+    _log(conn, user['username'], f'setting:{SETTING}', 'setting_changed', {SETTING: on})
+    return gate(conn)
+
+
+def gate(conn, user: dict | None = None) -> dict:
+    """{'enabled', 'reason', 'available', 'switched_on', 'runtime', 'limits'}: whether a Python step may run in this workspace now, for `user`, and if not why. A token
+    (an agent, a script) never runs one, not even one a builder wrote: a person at the page or a schedule (which runs as its maker) does."""
+    found = availability()
+    on = enabled(conn)
+    token = user is not None and user.get('token_id') is not None
+    reason = (tr('令牌和智能体不能运行 Python 步骤，要建设者在页面上或按计划运行', 'a token or an agent cannot run a Python step; a builder at the page or a schedule can') if token else
+              found['reason'] if not found['available'] else
+              None if on else tr('管理员还没有在这个工作区打开 Python 步骤', 'an admin has not turned on Python steps in this workspace'))
+    return {'enabled': found['available'] and on and not token, 'reason': reason, 'available': found['available'], 'switched_on': on, 'runtime': found['runtime'], 'limits': LIMITS}
+
+
+def unavailable_text(sid: str, reason: str | None) -> str:
+    return tr(f'步骤 {sid}：这里不能运行 Python 步骤：{reason}', f'Step {sid}: Python steps cannot run here: {reason}')
+
+
+def prepare(engine, ctx: dict, step: dict, src: str, source_columns: list[dict], answers: str, lease=None) -> dict:
+    """Run the step over the rows of `src` and make the table `answers` (rid, v0…) beside them; the node's record. Refused when Python steps are not
+    available or not switched on, before anything runs."""
+    gate_of = ctx.get('python_gate')
+    state = gate_of() if gate_of else {'enabled': False, 'reason': tr('这里没有打开 Python 步骤', 'Python steps are not turned on here')}
+    if not state['enabled']:
+        raise ValueError(unavailable_text(step['id'], state['reason']))
+    spent = ctx.setdefault('python_spent', [0.0])
+    if spent[0] >= LIMITS['run_python_seconds']:
+        raise ValueError(tr(f'步骤 {step["id"]}：这次运行的 Python 步骤一共已经用了 {LIMITS["run_python_seconds"]} 秒，没有再运行', f'Step {step["id"]}: the Python steps of this run have used {LIMITS["run_python_seconds"]} seconds in all, so this one was not run'))
+    q = lambda name: '"' + name.replace('"', '""') + '"'
+    reads = step['reads']
+    rows = [(r[0], dict(zip(reads, r[1:]))) for r in engine.execute(f'SELECT rowid, {", ".join(q(c) for c in reads)} FROM {src} ORDER BY rowid')]
+    width = len(step['columns'])
+    engine.execute(f'DROP TABLE IF EXISTS temp.{answers}')
+    engine.execute(f'CREATE TEMP TABLE {answers} (rid INTEGER PRIMARY KEY{"".join(f", v{i}" for i in range(width))})')
+    batch: list = []
+    insert = f'INSERT INTO temp.{answers} VALUES ({",".join("?" * (width + 1))})'
+
+    def on_row(rid, values):
+        batch.append((rid, *values))
+        if len(batch) >= BATCH:
+            engine.executemany(insert, batch)
+            batch.clear()
+    waited = time.monotonic()
+    record = {'step_sha256': step_sha256(step), 'code_sha256': code_sha256(step), 'mode': step.get('mode', 'map'), 'reads': reads,
+              'columns': step['columns'], 'runtime': runtime_record(), 'limits': LIMITS}
+    if not _ONE_AT_A_TIME.acquire(timeout=LIMITS['wall_seconds']):
+        raise ValueError(tr(f'步骤 {step["id"]}：另一个 Python 步骤正在运行，等了 {LIMITS["wall_seconds"]} 秒还没轮到，请稍后再试', f'Step {step["id"]}: another Python step is running and this one waited {LIMITS["wall_seconds"]} seconds; try again shortly'))
+    try:
+        _, detail = _sandbox_run(step, rows, on_row)
+        if batch:
+            engine.executemany(insert, batch)
+    except PythonStepFailed as exc:
+        exc.detail = {'id': step['id'], **record, **exc.detail}
+        raise PythonStepFailed(tr(f'步骤 {step["id"]}：{exc}', f'Step {step["id"]}: {exc}'), exc.detail) from None
+    finally:
+        _ONE_AT_A_TIME.release()
+        took = time.monotonic() - waited
+        spent[0] += took
+        if lease is not None:
+            lease.extend(took)   # the sandbox's time is not the engine's
+    return {**record, **detail}
+
+
+@contextmanager
+def server_off(reason: str | None):
+    """For tests: the server-wide switch for the length of a block."""
+    was = _SERVER_OFF[0]
+    _SERVER_OFF[0] = reason
+    try:
+        yield
+    finally:
+        _SERVER_OFF[0] = was
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ['install']:
+        path = install(source=argv[1] if len(argv) > 1 else None)
+        print(f'installed {RUNTIME["name"]} at {path}')
+        return 0
+    if argv[:1] == ['check']:
+        found = availability()
+        print(json.dumps({k: found[k] for k in ('available', 'reason')}, ensure_ascii=False))
+        return 0 if found['available'] else 1
+    print('usage: python -m ontology_poc_generator.pipeline_python install [zip] | check')
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

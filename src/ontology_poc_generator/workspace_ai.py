@@ -14,6 +14,7 @@ from ontology_poc_generator.pipeline_assist import (
     MAX_DRAFT_STEPS, ask_plan, column_facts, disclosure, explain, parse_condition, parse_expression, settle_plan, values_seen)
 from ontology_poc_generator.pipeline_expr import FUNCTION_DOCS, compile_expression
 from ontology_poc_generator.pipeline_funcs import register
+from ontology_poc_generator import pipeline_python
 from ontology_poc_generator.pipeline_llm import LlmService
 from ontology_poc_generator.pipeline_ops import OpError, compile_op, visible
 from ontology_poc_generator.pipelines import PREVIEW_SECONDS, PipelineRunError, compile_pipeline, deadline, needed_steps
@@ -204,8 +205,8 @@ def explain_steps(conn, engine, payload: dict, user: dict | None, llm: LlmServic
     found = check_definition(conn, engine, {'name': name or 'preview', 'spec': cut}, user, outputs_free=False)   # who may not see an input gets nothing
     drop_temporary(engine, found['resolved'])
     steps = [s for s in found['content']['spec']['steps'] if s['id'] in selected]
-    said = explain(gateway, steps)
+    said = explain(gateway, pipeline_python.without_code(steps))   # a Python step's code never goes to the model: its settings (what it reads and writes) do
     if 'error' in said:
         raise TypeRefused(said['error'], 409)
     return {**said, 'selected': selected, 'label': tr('AI 写的说明，供读的人参考；以步骤的设置为准', 'Explained by AI, for reading only. The step settings are what counts'),
-            'sees': {'text': tr('会把选中步骤的设置发给模型，设置里写的具体取值（比如过滤条件里的客户名、编号）也在内；不发数据行，也不发取值统计。', 'The settings of the selected steps are sent to the model, including the values written in them (for example a customer name or id in a filter). No data rows and no value counts are sent.')}}
+            'sees': {'text': tr('会把选中步骤的设置发给模型，设置里写的具体取值（比如过滤条件里的客户名、编号）也在内；不发数据行，不发取值统计，也不发 Python 代码。', 'The settings of the selected steps are sent to the model, including the values written in them (for example a customer name or id in a filter). No data rows and no value counts are sent, and no Python code.')}}

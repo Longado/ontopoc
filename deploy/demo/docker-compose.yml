@@ -17,6 +17,8 @@ services:
     restart: unless-stopped
     network_mode: "service:net"
     env_file: demo.env
+    mem_limit: 1500m   # defence in depth below the 2 GB VM, so Caddy and the host keep room; Python steps never run here (the demo turns them off in the service)
+    memswap_limit: 1500m
     volumes:
       - ontopoc-data:/data
     healthcheck:   # the service answers on loopback once the sample workspace is built
