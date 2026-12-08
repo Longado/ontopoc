@@ -25,8 +25,8 @@ export const extendPayload = (link, days) => ({ link: link.id, days: Number(days
 /** The body that revokes a link. */
 export const revokePayload = (link) => ({ link: link.id });
 
-/** A question asked through a link: the token names the agent, so no profile is sent with it. */
-export const linkAskPayload = (question, token) => ({ question, link: token });
+/** A question asked through a link: the token names the agent, so no profile is sent with it; the chat's conversation goes with it (W5). */
+export const linkAskPayload = (question, token, conversation) => ({ question, link: token, ...(conversation ? { conversation } : {}) });
 
 const ORDER = { active: 0, waiting: 1, expired: 2, deleted: 3, revoked: 4 };
 

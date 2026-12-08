@@ -336,3 +336,28 @@ test("the trace of an answer in steps lists every step, failed ones too, and say
   assert.deepEqual(traceView(stopped).map((s) => [s.step, s.failed, s.ran]), [[1, true, true], [2, true, false]]);
   assert.deepEqual(traceView({ status: "answered" }), []);   // a one-query answer has no trace
 });
+
+test("W5: steps and the conversation are on when the box is untouched, and a profile's own skills say how it answers", async () => {
+  const { askPayload, STEPS_BY_DEFAULT } = await import("./assistantModel.js");
+  assert.equal(STEPS_BY_DEFAULT, true);
+  assert.deepEqual(askPayload("and of those, how many were cancelled?", { steps: STEPS_BY_DEFAULT, conversation: "c1" }),
+    { question: "and of those, how many were cancelled?", writes: "steps", conversation: "c1" });
+  // through a profile: its skills decide (a documents-only profile is not refused), and the conversation is carried
+  assert.deepEqual(askPayload("how many?", { steps: STEPS_BY_DEFAULT, conversation: "c1", profile: "a" }), { question: "how many?", profile: "a", conversation: "c1" });
+});
+
+test("W5: each group value names the step it came from, and a dropped earlier turn is said", async () => {
+  const { groupSource } = await import("./assistantModel.js");
+  const { carriedNote } = await import("./qaModel.js");
+  const { setLocale } = await import("./i18n/index.js");
+  setLocale("en");
+  const record = { numbers: [{ value: 7, what: "group", group: 0, step: 4 }, { value: 2, what: "group", group: 1, step: 4 }, { value: 9, what: "total", step: 4 }] };
+  assert.equal(groupSource(record, 0), 4);
+  assert.equal(groupSource(record, 1), 4);
+  assert.equal(groupSource(record, 2), null);
+  assert.equal(groupSource({}, 0), null);
+  assert.equal(carriedNote({ carried: { turns: 1, dropped: [] } }), "");
+  assert.equal(carriedNote({}), "");
+  const said = carriedNote({ carried: { turns: 0, dropped: [{ question_id: 3, why: "type_not_visible", reason: "x" }, { question_id: 4, why: "access_changed", reason: "y" }] } });
+  assert.match(said, /2 earlier questions/);
+});

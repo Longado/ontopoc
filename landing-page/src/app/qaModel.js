@@ -242,3 +242,12 @@ export const dataAsOf = (record, when) => (record.data_as_of ?? []).map((d) => t
 
 /** A row of the history list: the question and one grey line (when, and how it went); `outside`, the mark of an answer that read outside text, only then. */
 export const historyView = (h, whenText) => ({ id: h.id, question: h.question, meta: `${whenText} ${statusText(h.status)}`.trim(), ...(h.outside_text === true ? { outside: outsideMark(h) } : {}) });
+
+/** What the answer says of the earlier questions it did not carry (W5: a type the asker can no longer see, or row rules or hidden columns changed since):
+ * "" when none was dropped. The reasons are the service's words and name nothing kept. */
+export function carriedNote(record) {
+  const dropped = record?.carried?.dropped ?? [];
+  if (!dropped.length) return "";
+  const reasons = [...new Set(dropped.map((d) => d.reason).filter(Boolean))];
+  return t("ask.steps.carriedDropped", { count: dropped.length, n: dropped.length, reasons: reasons.join(" ") });
+}

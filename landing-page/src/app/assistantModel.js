@@ -246,6 +246,8 @@ export function actionState(card, plan = {}) {
 // against them. The id is kept in session storage with the thread, and a new thread gets a new one.
 const conversationKey = (user) => `assistant-conversation:${user}`;
 const freshId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+/** A conversation of its own for a chat outside the assistant (a profile's test chat, an agent link's chat): it lasts as long as the chat is open. */
+export const freshConversation = freshId;
 export function newConversation(storage, user) {
   const id = freshId();
   try {
@@ -264,11 +266,16 @@ export function conversationId(storage, user) {
   }
   return newConversation(storage, user);
 }
-/** What an Ask sends: one query as before, or a plan in steps with the conversation it belongs to. */
+/** W5: "In steps" starts ticked, so a follow-up ("and of those, how many were cancelled?") is read against this conversation with the box untouched. It was
+ * unticked before; the switch rests on the comparison in scripts/score_ask_in_steps.py --compare. */
+export const STEPS_BY_DEFAULT = true;
+
+/** What an Ask sends: one query as before, or a plan in steps with the conversation it belongs to. Through a profile its own skills say how it answers (one
+ * that answers from documents only is not refused for steps), and the conversation goes with it. */
 export const askPayload = (question, { steps = false, conversation, profile } = {}) => ({
   question,
-  ...(profile ? { profile } : {}),   // a confirmed agent (agent_profiles.py): with steps off, its own skills say how it answers
-  ...(steps ? { writes: "steps", conversation } : {}),
+  ...(profile ? { profile } : {}),   // a confirmed agent (agent_profiles.py): its own skills say how it answers
+  ...(steps ? { ...(profile ? {} : { writes: "steps" }), conversation } : {}),
 });
 
 /** The steps of an answer in steps, as the page lists them: each step's query and count, failed and unrun ones too, who confirmed what it stood on, and
@@ -292,6 +299,12 @@ export function traceView(record) {
     source: sources.has(s.step),
   }));
 }
+/** The step a group's value came from (answer.groups[index]), or null: every group value of an answer in steps links to its step. */
+export function groupSource(record, index) {
+  const found = (record?.numbers ?? []).find((n) => n.what === "group" && n.group === index);
+  return found && Number.isInteger(found.step) ? found.step : null;
+}
+
 /** The step and query a number of the answer came from, or null. */
 export function numberSource(record, value) {
   const found = (record?.numbers ?? []).find((n) => n.value === value);

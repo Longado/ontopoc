@@ -26,7 +26,8 @@ Limits, so the check is not read for more than it is:
 - The case check (GET /api/workspace/case-check, and its change-reach) is for a builder no rule limits, so both readers are refused it in every state: its own fail-closed rule (a
   run resting on a rule item the reader cannot see is not shown) is not reached here; tests/test_case_check.py holds the refusal. So is the last drafted case set
   (GET /api/workspace/case-sets, case_drafter).
-- One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied. Documents are hidden only
+- One row rule, one type list, one pair of documents, one pipeline, one fixture; column access and attribute row rules are not varied (a carried figure under a
+  column kept from the model: tests/test_ask_follow_ups.py). Documents are hidden only
   from the viewer (a builder reads every document)."""
 import base64
 import csv
@@ -64,6 +65,7 @@ HIDDEN_DOCS = (('pricing-memo.md', '# Pricing memo\n\nThe list price of an order
 SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
 QUESTION = 'How many orders are there?'
+FOLLOW_QUESTION = 'And of those, how many are there?'   # a follow-up (W5): asked in the reader's own thread and conversation, so an earlier turn and its figures are carried
 # Its words are in the visible document and in both hidden ones, so passages are sent in every state and a hidden one would be sent on a leak.
 DOC_QUESTION = 'Is a paid order shipped within five working days, is the list price of an order reviewed, and may a delivered order be returned within thirty days?'
 # The fake model declines this one (no query), so the refusal, which names waiting documents to those who may read them, is compared too.
@@ -218,6 +220,9 @@ CALLS = [
     ('GET', '/api/workspace/ask/{q}?page=1', None),
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}),   # a shared thread of the reader's own (ask_threads)
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 1}),   # vera's thread continued: its earlier turns carried under the reader's access
+    ('POST', '/api/workspace/ask', {'question': FOLLOW_QUESTION, 'thread': '{t}'}),   # the reader's own thread continued, nothing changed since: its turn and figures carried (W5)
+    ('POST', '/api/workspace/ask', {'question': QUESTION, 'writes': 'steps', 'conversation': 'd2'}),   # an ask in steps in a conversation of the reader's own
+    ('POST', '/api/workspace/ask', {'question': FOLLOW_QUESTION, 'writes': 'steps', 'conversation': 'd2'}),   # its follow-up: the turn before, with its figures, carried (W5)
     ('GET', '/api/workspace/ask/threads', None),
     ('GET', '/api/workspace/ask/threads/1', None),   # vera's thread: her turn (asked before the row rule) re-checked for her and worked out again for lena, never the stored count
     ('GET', '/api/workspace/ask/threads/{t}', None),
@@ -716,7 +721,7 @@ def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
         before = len(model.calls)
         for method, path, payload in CALLS:
             concrete = path.format(**fill)
-            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins'])) if payload is not None else None
+            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins']).replace('"{t}"', fill['t'])) if payload is not None else None
             status, text = raw(client, method, concrete, body, headers)
             seen[f'{lang} {method} {path} {json.dumps(payload, ensure_ascii=False) if payload else ""}'.rstrip()] = (status, normalised(text))
             if status == 200 and text.startswith('{'):
@@ -883,6 +888,18 @@ class EveryRouteTwiceTests(unittest.TestCase):
                 for name in early:
                     reply = json.loads(readout(variant)[reader][f'mcp {name}'][1])['result']
                     self.assertTrue(reply['isError'], (variant, reader, name))
+
+    def test_a_follow_up_carries_an_earlier_turn_with_its_figures_in_every_state(self):
+        """W5 review: the carry must be exercised, or the comparison of the model's input says nothing about it. In every state each reader's own thread
+        continued and own conversation followed up carry the turn before with its figures: their count of orders under their row rule, the same in every state."""
+        for variant in ('base', *VARIANTS):
+            for reader in READERS:
+                calls = _calls(readout(variant)[reader]['zh model input'])
+                carried = [e for c in calls if isinstance(c.get('user'), dict) and c['user'].get('asked') == FOLLOW_QUESTION for e in c['user'].get('earlier', []) if e.get('figures')]
+                self.assertGreaterEqual(len(carried), 2, (variant, reader))   # the thread's own turn and the conversation's turn
+                first = readout('base')[reader]['zh POST /api/workspace/ask ' + json.dumps({'question': QUESTION, 'writes': 'steps', 'conversation': 'd2'}, ensure_ascii=False)]
+                totals = {f['value'] for e in carried for f in e['figures'] if f['what'] == 'total'}
+                self.assertEqual(totals, {json.loads(first[1])['answer']['total']}, (variant, reader))   # the reader's own count, never one with rows kept from them
 
     def test_the_readers_get_answers_at_all(self):
         seen = readout('base')

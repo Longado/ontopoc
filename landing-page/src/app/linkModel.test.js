@@ -20,6 +20,7 @@ test("publishing names the profile, the people and the days; extending and revok
   assert.deepEqual(extendPayload({ id: 7 }, "30"), { link: 7, days: 30 });
   assert.deepEqual(revokePayload({ id: 7 }), { link: 7 });
   assert.deepEqual(linkAskPayload("how many?", "12.abc"), { question: "how many?", link: "12.abc" });
+  assert.deepEqual(linkAskPayload("and of those?", "12.abc", "l1"), { question: "and of those?", link: "12.abc", conversation: "l1" });   // the link chat carries its conversation (W5)
 });
 
 test("a profile's links: its own, live ones first, newest first", () => {
