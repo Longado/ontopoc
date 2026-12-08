@@ -2,7 +2,7 @@
 export default {
   "crumb": "Definitions",
   "title": "Lineage",
-  "sub": "Where data comes from and what uses it: from left to right, sources, documents and datasets, clauses and pipelines, object types, then relations, views and vocabulary terms, derived properties, actions and rule items, and last the boards and case sets that use them.",
+  "sub": "Where data comes from and what uses it: from left to right, sources, documents and datasets, clauses and pipelines, object types, then relations, views and vocabulary terms, derived properties, actions and rule items, and last the boards, watches and case sets that use them.",
   "loading": "Loading…",
   "hidden.title": "No lineage to show",
   "hidden.text": "{count} object types are not open to you. Ask an admin.",
@@ -79,6 +79,7 @@ export default {
   "kind.rule_item": "Rule item",
   "kind.case_set": "Case set",
   "kind.board": "Board",
+  "kind.watch": "Watch",
 
   "node.objects_one": "{count} object",
   "node.objects_other": "{count} objects",
@@ -129,6 +130,8 @@ export default {
   "touch.kind.case_set_other": "{count} case sets",
   "touch.kind.board_one": "{count} board",
   "touch.kind.board_other": "{count} boards",
+  "touch.kind.watch_one": "{count} watch",
+  "touch.kind.watch_other": "{count} watches",
 
   "cause": "{label}: {root}",
   "list.separator": "; ",
@@ -235,6 +238,7 @@ export default {
   "drawer.cant_trace_empty": "Every citation leads to a rule item",
   "drawer.cant_trace_more": "{shown} of {count} shown",
   "drawer.cards": "Cards",
+  "drawer.when": "Tells when",
   "drawer.owner": "Owner",
   "drawer.open_cases": "Open the case check",
   "twin.stat.columns_one": "{value} column",

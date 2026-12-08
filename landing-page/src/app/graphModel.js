@@ -36,6 +36,7 @@ export const KIND_STYLE = {
   rule_item: { colour: "#c22762", icon: "M12 3v18M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z" },
   case_set: { colour: "#147eb3", icon: "M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11" },
   board: { colour: "#29a634", icon: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z" },
+  watch: { colour: "#7961db", icon: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4" },
 };
 /** The colour of a node's state dot and left bar (never the only sign: the state word is on the card's tooltip, in the panel and in the legend). */
 export const STATE_COLOUR = { confirmed: "#238551", needs_look: "#c87619", rejected: "#cd4246", none: "#8f99a8" };

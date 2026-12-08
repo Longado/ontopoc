@@ -2,7 +2,7 @@
 export default {
   "crumb": "定义",
   "title": "血缘",
-  "sub": "数据从哪来、被谁用：从左到右是数据源、文档和数据集、条款和管道、对象类型，再到关系、视图和词表用词，派生、行为和规则条目，最后是用到它们的看板和用例集。",
+  "sub": "数据从哪来、被谁用：从左到右是数据源、文档和数据集、条款和管道、对象类型，再到关系、视图和词表用词，派生、行为和规则条目，最后是用到它们的看板、提醒和用例集。",
   "loading": "加载中",
   "hidden.title": "没有能看的血缘",
   "hidden.text": "有 {count} 个对象类型没有开放给你，找管理员。",
@@ -79,6 +79,7 @@ export default {
   "kind.rule_item": "规则条目",
   "kind.case_set": "用例集",
   "kind.board": "看板",
+  "kind.watch": "提醒",
 
   "node.objects_one": "{count} 个对象",
   "node.objects_other": "{count} 个对象",
@@ -129,6 +130,8 @@ export default {
   "touch.kind.case_set_other": "{count} 个用例集",
   "touch.kind.board_one": "{count} 个看板",
   "touch.kind.board_other": "{count} 个看板",
+  "touch.kind.watch_one": "{count} 个提醒",
+  "touch.kind.watch_other": "{count} 个提醒",
 
   "cause": "{label}：{root}",
   "list.separator": "；",
@@ -235,6 +238,7 @@ export default {
   "drawer.cant_trace_empty": "每条引用都连到了规则条目",
   "drawer.cant_trace_more": "显示 {count} 条中的 {shown} 条",
   "drawer.cards": "卡片",
+  "drawer.when": "何时提醒",
   "drawer.owner": "所有人",
   "drawer.open_cases": "打开用例核对",
   "twin.stat.columns_one": "{value} 列",

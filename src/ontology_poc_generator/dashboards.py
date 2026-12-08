@@ -69,7 +69,11 @@ class DashboardRefused(ValueError):
 
 
 def ensure_schema(conn) -> None:
-    conn.executescript(SCHEMA)
+    """Make the board tables, one statement at a time: inside the caller's transaction (a write, or a listing's one read transaction), never committing it as
+    executescript would."""
+    for statement in (part.strip() for part in SCHEMA.split(';')):
+        if statement:
+            conn.execute(statement)
 
 
 def _now() -> str:

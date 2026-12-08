@@ -143,7 +143,7 @@ function ElementBody({ node }) {
   );
 }
 
-/** A rule item, its clause, its document, a vocabulary term, a case set or a board: what the lineage knows of it, and what could not be traced. */
+/** A rule item, its clause, its document, a vocabulary term, a case set, a board or a watch: what the lineage knows of it, and what could not be traced. */
 function RequirementBody({ node }) {
   const t = useT();
   const doc = node.document && node.document_name ? <a href={hrefFor({ page: "document", id: node.document })}>{node.document_name}</a> : node.document_name;
@@ -161,6 +161,7 @@ function RequirementBody({ node }) {
           [t("lineage.drawer.ran_on"), ran(node.ran_on)],
           [t("lineage.drawer.records"), ran(node.records)],
           [t("lineage.drawer.cards"), node.kind === "board" ? String(node.cards) : ""],
+          [t("lineage.drawer.when"), node.kind === "watch" ? node.when_text : ""],
           [t("lineage.drawer.owner"), node.owner],
         ]} />
       </Section>
@@ -175,13 +176,14 @@ function RequirementBody({ node }) {
       {node.kind === "case_set" && node.cant_trace_count > cant.length && <p className="muted small">{t("lineage.drawer.cant_trace_more", { shown: cant.length, count: node.cant_trace_count })}</p>}
       {node.kind === "case_set" && <OpenLink href={hrefFor({ page: "cases" })}>{t("lineage.drawer.open_cases")}</OpenLink>}
       {node.kind === "board" && <OpenLink href={hrefFor({ page: "board", id: node.key })}>{t("lineage.drawer.open", { name: node.name })}</OpenLink>}
+      {node.kind === "watch" && <OpenLink href={hrefFor({ page: "watch", id: node.key })}>{t("lineage.drawer.open", { name: node.name })}</OpenLink>}
       {(node.kind === "document" || ((node.kind === "rule_item" || node.kind === "clause") && node.document_name)) && <OpenLink href={hrefFor({ page: "document", id: node.document ?? node.id })}>{t("lineage.drawer.open_it")}</OpenLink>}
       {node.kind === "term" && <OpenLink href={hrefFor({ page: "type", id: node.vocabulary, tab: "objects" })}>{t("lineage.drawer.open", { name: node.type_name })}</OpenLink>}
     </>
   );
 }
 
-const REQUIREMENT_KINDS = new Set(["document", "clause", "term", "rule_item", "case_set", "board"]);
+const REQUIREMENT_KINDS = new Set(["document", "clause", "term", "rule_item", "case_set", "board", "watch"]);
 
 /** The right-hand panel for a picked node of either graph: the kind's chip, the name and the state, then what the service knows about it in sections, and the way to its page. */
 export function NodeDrawer({ node, onClose }) {

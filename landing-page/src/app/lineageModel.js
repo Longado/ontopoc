@@ -16,15 +16,15 @@ const MARGIN = 16;
 /** The map's columns, left to right. Requirement documents and their clauses come in beside the data; after the types, what ties them together and views them (and the
  * vocabulary terms rule items use), then what is worked out from them or written on them (derived properties, actions, rule items), then what uses all that (boards, case sets). */
 const LAYERS = ["source", "document", "dataset", "clause", "pipeline", "written", "type", "model", "derived", "use"].map((key) => ({ key, get label() { return t(`lineage.twin.layer.${key}`); } }));
-const LAYER_OF = { source: 0, document: 1, dataset: 2, clause: 3, pipeline: 4, type: 6, relation: 7, view: 7, term: 7, derived: 8, action: 8, answer: 8, rule_item: 8, board: 9, case_set: 9 };
+const LAYER_OF = { source: 0, document: 1, dataset: 2, clause: 3, pipeline: 4, type: 6, relation: 7, view: 7, term: 7, derived: 8, action: 8, answer: 8, rule_item: 8, board: 9, case_set: 9, watch: 9 };
 const WRITTEN = LAYERS.findIndex((l) => l.key === "written");
 const LAST = LAYER_OF.board;
 
 /** The outline of each kind that has one of its own; the rest are plain rounded cards. */
-export const KIND_SHAPE = { document: "folded", clause: "tag", term: "pill", rule_item: "chamfer", case_set: "stack", board: "square" };
+export const KIND_SHAPE = { document: "folded", clause: "tag", term: "pill", rule_item: "chamfer", case_set: "stack", board: "square", watch: "round" };
 
 /** The SVG path of a card's outline, `w` by `h`, for its kind: a document has a folded corner, a clause the point of a tag, a term is a pill, a rule item has cut corners,
- * a case set is a card on a stack, a board is square; anything else is the plain rounded card. */
+ * a case set is a card on a stack, a board is square, a watch has round ends on the left; anything else is the plain rounded card. */
 export function cardOutline(kind, w, h) {
   const shape = KIND_SHAPE[kind];
   if (shape === "folded") return `M0 6 A6 6 0 0 1 6 0 H${w - 14} L${w} 14 V${h - 6} A6 6 0 0 1 ${w - 6} ${h} H6 A6 6 0 0 1 0 ${h - 6} Z`;
@@ -33,6 +33,7 @@ export function cardOutline(kind, w, h) {
   if (shape === "chamfer") return `M9 0 H${w - 9} L${w} 9 V${h - 9} L${w - 9} ${h} H9 L0 ${h - 9} V9 Z`;
   if (shape === "stack") return `M0 8 A6 6 0 0 1 6 2 H${w - 10} A6 6 0 0 1 ${w - 4} 8 V${h - 6} A6 6 0 0 1 ${w - 10} ${h} H6 A6 6 0 0 1 0 ${h - 6} Z`;
   if (shape === "square") return `M0 0 H${w} V${h} H0 Z`;
+  if (shape === "round") return `M${h / 2} 0 H${w - 6} A6 6 0 0 1 ${w} 6 V${h - 6} A6 6 0 0 1 ${w - 6} ${h} H${h / 2} A${h / 2} ${h / 2} 0 0 1 ${h / 2} 0 Z`;
   return `M0 6 A6 6 0 0 1 6 0 H${w - 6} A6 6 0 0 1 ${w} 6 V${h - 6} A6 6 0 0 1 ${w - 6} ${h} H6 A6 6 0 0 1 0 ${h - 6} Z`;
 }
 
@@ -151,6 +152,10 @@ export function cardFacts(node) {
     sub = on ? t(on.now != null && on.now !== on.version ? "lineage.node.ran_on_moved" : "lineage.node.ran_on", { version: on.version, now: on.now }) : "";
   } else if (node.kind === "board") {
     stats.push(stat("cards", node.cards ?? 0));
+  } else if (node.kind === "watch") {
+    sub = node.when_text ?? "";
+  } else if (node.kind === "derived" && node.ai_generated) {   // its values come from the model: drawn as derived, labelled wherever it is named
+    sub = [node.type_name, t("types.ai.badge")].filter(Boolean).join(" · ");
   } else if (node.kind === "rule_item" || node.kind === "clause") {
     sub = node.document_name ?? "";
   } else if (node.kind === "document") {

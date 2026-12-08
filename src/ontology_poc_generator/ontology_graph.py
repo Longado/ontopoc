@@ -352,11 +352,41 @@ def _board_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], li
     return nodes, edges
 
 
+def _watch_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], list[dict]]:
+    """The watches this person may read (watches.readable, as the watches page lists them), each with a line from the type, the view and the derived property its
+    number reads, from its stored spec. Its state is the watches page's: waiting while a definition it reads is not confirmed."""
+    from ontology_poc_generator import watches   # it reads the explorer, which reads this module's neighbours
+    from ontology_poc_generator.derived_properties import derived_id
+    from ontology_poc_generator.object_views import view_id
+    nodes, edges = [], []
+    for w in watches._rows(conn):
+        spec = w['spec']
+        if not watches.readable(conn, spec, user):
+            continue
+        wid = f'watch:{w["id"]}'
+        nodes.append({'id': wid, 'kind': 'watch', 'key': w['id'], 'name': w['name'], 'owner': w['owner'], 'type': spec['type'], 'fn': spec['fn'],
+                      'when_text': watches.when_text(spec['when']), 'state': 'waiting' if watches._waiting(conn, spec) else 'confirmed', 'stale': None})
+        reads = [type_id(spec['type'])] + ([view_id(spec['view'])] if spec['view'] else [])
+        if spec['measure'] and spec['measure'].startswith('derived:'):
+            reads.append(derived_id(spec['type'], spec['measure'][len('derived:'):]))
+        edges += [{'from': r, 'to': wid} for r in reads if r in ids]
+    return nodes, edges
+
+
 def lineage_graph(conn, user: dict | None) -> dict:
+    """The lineage, read as one moment of the file (one read transaction: the definitions, runs and boards it reads cannot move between its reads)."""
+    from ontology_poc_generator import dashboards
+    from ontology_poc_generator.needed_questions import _one_moment
+    dashboards.ensure_schema(conn)   # made before the read transaction, so the boards' listing inside it writes nothing
+    with _one_moment(conn):
+        return _lineage_graph(conn, user)
+
+
+def _lineage_graph(conn, user: dict | None) -> dict:
     """Data sources -> datasets -> pipelines -> the datasets they write -> object types -> relations, views, actions and derived properties -> the person's saved answers, from
     element_dep and the answers' own record. A derived property comes after every type and relation it walks; its data comes in through those types. A dataset is drawn when a type this person may see reads it (a builder also sees one nothing reads); a hidden type is not there at all. A pipeline is
     drawn for the people who may see it, between what it reads (datasets, views) and what it writes. Then what stands on the types and is not one of their own definitions:
-    the boards whose cards read them, and the requirement side (lineage_rules: documents -> clauses -> rule items, with the vocabulary terms they use, -> the case sets
+    the boards whose cards read them, the watches whose number reads them, and the requirement side (lineage_rules: documents -> clauses -> rule items, with the vocabulary terms they use, -> the case sets
     whose cases cite them)."""
     drawn_relations = relation_graph(conn, user)
     types = drawn_relations['nodes']
@@ -364,7 +394,8 @@ def lineage_graph(conn, user: dict | None) -> dict:
     for t in types:
         for kind in ('view', 'action'):
             nodes += [{**v, 'kind': kind, 'type': t['key'], 'type_name': t['name']} for v in t[f'{kind}s']]
-        nodes += [{**d, 'kind': 'derived', 'derived_kind': d['kind'], 'type': t['key'], 'type_name': t['name']} for d in t['derived']]   # d['kind'] is function or statistic
+        nodes += [{**d, 'kind': 'derived', 'derived_kind': d['kind'], 'type': t['key'], 'type_name': t['name'], **({'ai_generated': True} if d['kind'] == 'ai' else {})}
+                  for d in t['derived']]   # d['kind'] is function, statistic or ai (its values come from the model: drawn as derived, labelled AI)
     relations = drawn_relations['edges']
     nodes += relations
     by_dataset: dict[str, list[dict]] = {}
@@ -403,7 +434,7 @@ def lineage_graph(conn, user: dict | None) -> dict:
             edges += [{'from': r, 'to': made[0]['id']} for r in reads]
     from ontology_poc_generator import lineage_rules   # it reads this module's causes
     ids = {n['id'] for n in nodes}
-    for made in (_board_nodes(conn, user, ids), lineage_rules.rule_nodes(conn, user, ids)):
+    for made in (_board_nodes(conn, user, ids), _watch_nodes(conn, user, ids), lineage_rules.rule_nodes(conn, user, ids)):
         nodes += made[0]
         edges += made[1]
     made = lineage_rules.case_set_nodes(conn, user, {n['id'] for n in nodes})
