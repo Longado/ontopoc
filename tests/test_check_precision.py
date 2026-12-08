@@ -142,9 +142,10 @@ class PrecisionTests(unittest.TestCase):
             self.assertNotIn(kind, kinds(verdict(self.result, case_id)), (case_id, kind))
         # TC-029 cites R6.1, whose closing R3.2 undoes unasserted (TC-087's real defect): an error the adjudication's own read calls debatable
         flagged_only_wrongly = {c for c, _ in WRONG} - {c for c, _ in REAL + DEBATABLE} - set(HELD_OUT_CLASS) - {'TC-029'}
-        for case_id in sorted(flagged_only_wrongly):   # and no other error took its place: each of these cases now passes (TC-028: see HELD_OUT_CLASS)
-            v = verdict(self.result, case_id)
-            self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
+        for case_id in sorted(flagged_only_wrongly):   # and no other error took its place (TC-028: see HELD_OUT_CLASS); some need a look (no run with
+            v = verdict(self.result, case_id)          # their setup, review of 99af8df8), none fails
+            self.assertIn(v['verdict'], ('passes', 'needs_runs'), case_id)
+            self.assertEqual(kinds(v), [], case_id)
 
     def test_the_error_cases_are_few_and_each_real_or_debatable(self):
         """The adjudication estimates about 4 failing cases with a real defect (plausible range 2 to 8), and 12 to 20 counting the debatable ones. The first
@@ -351,13 +352,15 @@ class ContextTests(unittest.TestCase):
 
     def test_on_the_independent_set_a_kept_value_is_a_default_noted_not_seen(self):
         """TC-034 keeps first_fault=none, TC-086 keeps Priming, TC-071's Standby rests on R8.2, which the steps leave undecided (leak_alarm unsaid): each
-        was "seen in a passed run" from runs of other steps. Now a default, a note (the adjudication calls these cases fine), never an error."""
+        was "seen in a passed run" from runs of other steps. Now a default, a note (the adjudication calls these cases fine), never an error. No passed run
+        has their setup, so none can show the reading wrong: each needs a look (review of 99af8df8), never passes."""
         result = run()
         for case_id, cell, why in (('TC-034', 'first_fault=none', 'kept'), ('TC-086', 'pump_state=Priming', 'kept'), ('TC-071', 'pump_state=Standby', 'undecided')):
             v = verdict(result, case_id)
             self.assertEqual(next(c['source'] for c in v['cells'] if c['cell'] == cell), 'default', case_id)
             self.assertIn(why, [r['why'] for r in check_of(v, 'no_default')['facts']['read'] if r['cell'] == cell], case_id)
-            self.assertEqual(v['verdict'], 'passes', case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('needs_runs', []), case_id)
+            self.assertIn({'check': 'values_seen', 'cell': cell, 'why': why, 'setup': True}, v['no_runs'], case_id)
 
 
 class CrossCaseTests(unittest.TestCase):
@@ -513,7 +516,7 @@ class D26Tests(unittest.TestCase):
             v = verdict(judged(case(case_id, requirements, steps, expected)), case_id)
             check = check_of(v, 'negatives_fail')
             self.assertEqual((check['severity'], check['facts']['items'], check['facts']['undecided']), ('note', [], [{'item': requirements, 'unsaid': unsaid}]), case_id)
-            self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
+            self.assertEqual(kinds(v), [], case_id)   # (it needs a look: no passed run has its setup)
             with speaking('en'):
                 self.assertIn(f'Cannot tell whether this negative of {requirements} can fail', case_check.says(check), case_id)
                 self.assertIn(said, case_check.says(check), case_id)
@@ -547,7 +550,7 @@ class D37Tests(unittest.TestCase):
             v = verdict(self.held, case_id)
             self.assertEqual((v['verdict'], kinds(v)), ('needs_runs', []), case_id)
             self.assertEqual(check_of(v, 'positives_fail')['severity'], 'look', case_id)
-            [look] = v['no_runs']
+            [look] = [n for n in v['no_runs'] if n.get('why') == 'may_not_fail']
             self.assertEqual((look['check'], look['why'], look['cell'], look['item'], look['state']),
                              ('positives_fail', 'may_not_fail', 'inlet_valve_cmd=1', item, 'pump_state=Dosing'), case_id)
             with speaking('en'):
@@ -599,7 +602,7 @@ class NoRunEvidenceTests(unittest.TestCase):
     def test_the_repro_cases_need_a_look_with_no_runs_and_with_the_records(self):
         for with_runs, alone, ids in ((self.held, self.held_alone, ('C15', 'C46')), (self.indep, self.indep_alone, ('TC-027', 'TC-028', 'TC-089'))):
             for case_id in ids:
-                self.assertEqual([n['why'] for n in verdict(with_runs, case_id)['no_runs']], ['may_not_fail'], case_id)
+                self.assertIn('may_not_fail', [n['why'] for n in verdict(with_runs, case_id)['no_runs']], case_id)
                 self.assertEqual(verdict(with_runs, case_id)['verdict'], 'needs_runs', case_id)
                 v = verdict(alone, case_id)
                 self.assertEqual(v['verdict'], 'needs_runs', case_id)
@@ -619,13 +622,14 @@ class NoRunEvidenceTests(unittest.TestCase):
             self.assertGreater(alone['needs_runs'], 0)
             self.assertEqual(alone['evidence'], False)
 
-    def test_with_the_records_only_a_positive_that_may_not_fail_needs_a_look(self):
-        """With records every check a run settles is made: what is left to look at is D37's (a positive that may not be able to fail), never "no run"."""
+    def test_with_the_records_only_d37_or_a_missing_setup_needs_a_look(self):
+        """With records what is left to look at is D37's (a positive that may not be able to fail), or a reading no passed run with the case's setup could
+        show wrong (review of 99af8df8), never "no run evidence"."""
         for result in (self.held, self.indep):
             self.assertEqual(result['evidence'], True)
             looks = [v for v in result['verdicts'] if v['no_runs']]
-            self.assertEqual(result['needs_runs'], len(looks))
-            self.assertEqual({n.get('why') for v in looks for n in v['no_runs']} - {'may_not_fail', 'undone'}, set())
+            self.assertEqual(result['needs_runs'], sum(v['verdict'] == 'needs_runs' for v in result['verdicts']))
+            self.assertEqual([n for v in looks for n in v['no_runs'] if n.get('why') not in ('may_not_fail', 'undone') and not n.get('setup')], [])
 
     def test_a_case_that_needs_runs_does_not_cover_the_positive_it_cannot_show_can_fail(self):
         missing = {(m['clause'], m['check']) for m in case_check.judge([c for c in HELD_OUT if c['id'] == 'C15'], [], items(), VOCABULARY, STATE_NAMES, 1)['omissions']['missing']}
