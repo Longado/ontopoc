@@ -32,7 +32,7 @@ import unicodedata
 
 from ontology_poc_generator.derived_properties import derived_id, derived_visible
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.marker_text import MARKER_WORDS, holds_marker   # MARKER_WORDS: every block's, the outside tools' too
+from ontology_poc_generator.marker_text import MARKER_WORDS, hidden, invisible, marker_found   # MARKER_WORDS: every block's, the outside tools' too
 from ontology_poc_generator.marker_text import fold as _folded   # noqa: F401  the reading a marker check gives a text
 from ontology_poc_generator.object_relations import _relation_visible, relation_id
 from ontology_poc_generator.object_types import (
@@ -79,16 +79,23 @@ def _builder(user: dict | None) -> bool:
 
 def _plain(text: str, zh: str, en: str, newlines: bool) -> str:
     """A person's words as the prompt may carry them: no control character, line or paragraph separator (\r, \u2028, \u2029, \x85, \x0b, \x0c ...) but the
-    instructions' own newlines and tabs, and nothing that looks like a marker line (marker_text.holds_marker: five or more dashes or equals signs in a row,
-    counting lookalikes and whatever whitespace or zero-width characters sit between them, or any block's marker words in any variant marker_text.fold reads
-    as them)."""
+    instructions' own newlines and tabs, no invisible code point (marker_text.hidden: zero-width characters, direction controls, tag characters ...), and
+    nothing that looks like a marker line (marker_text.marker_found: five or more dashes or equals signs in a row, counting lookalikes and whatever sits
+    between them, or any block's marker words anywhere in any variant marker_text.fold reads as them, named in the refusal)."""
     allowed = '\n\t' if newlines else ''
     if any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') and c not in allowed for c in text):
         _refuse(f'{zh}里不能有控制字符或换行符' + ('（换行用普通的回车）' if newlines else ''),
                 f'{en} may not hold control characters or line breaks' + (' (break lines with a plain newline)' if newlines else ''))
-    if holds_marker(text):
-        _refuse(f'{zh}里不能有像标记行的写法：五个以上连着的 - 或 =（包括看着像的字符），或者标记行里的字',
-                f'{en} may not hold anything like a marker line: five or more dashes or equals signs in a row (lookalikes too), or the marker lines\' words')
+    if hidden(text):
+        _refuse(f'{zh}里不能有看不见的字符（零宽字符、方向控制、标签字符之类）',
+                f'{en} may not hold invisible characters (zero-width characters, direction controls, tag characters and the like)')
+    found = marker_found(text)
+    if found == '-----':
+        _refuse(f'{zh}里不能有像标记行的写法：五个以上连着的 - 或 =（包括看着像的字符）',
+                f'{en} may not hold anything like a marker line: five or more dashes or equals signs in a row (lookalikes too)')
+    if found:
+        _refuse(f'{zh}里有标记行的字「{found}」（不分大小写、分隔符和形近字，夹在别的字里也算），请换个说法',
+                f'{en} holds the marker line\'s words "{found}" (in any case, with any separators or look-alike letters, even inside other words): reword it')
     return text
 
 

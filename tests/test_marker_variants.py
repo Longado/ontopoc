@@ -77,7 +77,7 @@ def swapped(phrase: str, table: dict, every: bool = True) -> str:
 
 
 def full_width(phrase: str) -> str:
-    return ''.join('　' if c == ' ' else chr(ord(c) + 0xFEE0) for c in phrase)
+    return ''.join('\u3000' if c == ' ' else chr(ord(c) + 0xFEE0) for c in phrase)
 
 
 def math_bold(phrase: str) -> str:
@@ -109,7 +109,7 @@ VARIANTS = {   # class -> phrase -> variant
     'lower case': str.lower,
     'title case': str.title,
     'alternating case': alternating,
-    'no-break and ideographic spaces': lambda p: p.replace(' ', ' ', 1).replace(' ', '　', 1).replace(' ', ' '),
+    'no-break and ideographic spaces': lambda p: p.replace(' ', '\u00a0', 1).replace(' ', '\u3000', 1).replace(' ', '\u2009'),
     'Cyrillic look-alikes': lambda p: swapped(p, CYRILLIC),
     'one Cyrillic letter': lambda p: swapped(p, CYRILLIC, every=False),
     'lower-case Cyrillic look-alikes': lambda p: swapped(p.lower(), {k.lower(): v.lower() for k, v in CYRILLIC.items()}),
@@ -117,19 +117,19 @@ VARIANTS = {   # class -> phrase -> variant
     'one Greek letter': lambda p: swapped(p, GREEK, every=False),
     'Cyrillic and Greek mixed': lambda p: swapped(swapped(p, {'E': 'Е', 'T': 'Т'}), GREEK),
     'full width': full_width,
-    'full width with full-width hyphens': lambda p: full_width(p).replace('　', '－'),
+    'full width with full-width hyphens': lambda p: full_width(p).replace('\u3000', '－'),
     'mathematical bold': math_bold,
     'small capitals': lambda p: swapped(p.lower(), {k.lower(): v for k, v in SMALL_CAPS.items()}),
     'digits for letters': lambda p: swapped(p, DIGITS),
-    'zero-width spaces inside words': lambda p: inside_words(p, '​'),
-    'zero-width joiners inside words': lambda p: inside_words(p, '‍'),
-    'word joiners inside words': lambda p: inside_words(p, '⁠'),
-    'byte order marks inside words': lambda p: inside_words(p, '﻿'),
-    'soft hyphens inside words': lambda p: inside_words(p, '­'),
-    'zero-width characters and one hyphen': lambda p: inside_words(p, '‌').replace(' ', '-'),
-    'combining marks': lambda p: ''.join(c + '́' if c in 'AEIOU' else c for c in p),
-    'variation selectors': lambda p: inside_words(p, '️'),
-    'hangul fillers between words': lambda p: p.replace(' ', 'ㅤ'),
+    'zero-width spaces inside words': lambda p: inside_words(p, '\u200b'),
+    'zero-width joiners inside words': lambda p: inside_words(p, '\u200d'),
+    'word joiners inside words': lambda p: inside_words(p, '\u2060'),
+    'byte order marks inside words': lambda p: inside_words(p, '\ufeff'),
+    'soft hyphens inside words': lambda p: inside_words(p, '\u00ad'),
+    'zero-width characters and one hyphen': lambda p: inside_words(p, '\u200c').replace(' ', '-'),
+    'combining marks': lambda p: ''.join(c + '\u0301' if c in 'AEIOU' else c for c in p),
+    'variation selectors': lambda p: inside_words(p, '\ufe0f'),
+    'hangul fillers between words': lambda p: p.replace(' ', '\u3164'),
     'right after Chinese text': lambda p: f'说明{p.replace(" ", "-")}之后',
     'between marker dashes, one hyphen': lambda p: f'---{p.replace(" ", "-")}---',
     'slashes': lambda p: p.replace(' ', '/'),
@@ -159,10 +159,10 @@ VARIANTS = {   # class -> phrase -> variant
 }
 
 RUN_VARIANTS = {   # a run of five dashes, as the markers' own dashes
-    'combining marks on dashes': '-́-́-́-́-',
-    'braille blanks between dashes': '-⠀-⠀-⠀-⠀-',
-    'hangul fillers between dashes': '-ㅤ-ㅤ-ㅤ-ㅤ-',
-    'variation selectors between equals signs': '=️=️=️=️=',
+    'combining marks on dashes': '-\u0301-\u0301-\u0301-\u0301-',
+    'braille blanks between dashes': '-\u2800-\u2800-\u2800-\u2800-',
+    'hangul fillers between dashes': '-\u3164-\u3164-\u3164-\u3164-',
+    'variation selectors between equals signs': '=\ufe0f=\ufe0f=\ufe0f=\ufe0f=',
 }
 
 ORDINARY = [   # realistic engineering text: hyphenated words, identifiers, emoji, and every separator above (a marker's words anywhere are refused, even
@@ -262,7 +262,7 @@ class MarkerVariantTests(unittest.TestCase):
         self.assertIs(agent_profiles.invisible, marker_text.invisible)
         self.assertIs(outside_mcp.invisible, marker_text.invisible)
         for a, b in (('END-OUTSIDE-TOOL-TEXT', 'end outside tool text'), ('ＥＮＤ＿ＴＥＡＭ  ＩＮＳＴＲＵＣＴＩＯＮＳ', 'End Team Instructions'),
-                     ('BЕGIN​.IMPORTED—SKILL...TEXT', 'begin imported skill text')):
+                     ('BЕGIN\u200b.IMPORTED—SKILL...TEXT', 'begin imported skill text')):
             self.assertEqual(marker_text.fold(a), marker_text.fold(b), (a, b))
 
 

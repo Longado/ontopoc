@@ -39,7 +39,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from ontology_poc_generator import model_text, source_rest
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.marker_text import MARKER_WORDS, holds_marker   # MARKER_WORDS: every block's, the team's and an imported skill's too
+from ontology_poc_generator.marker_text import MARKER_WORDS, hidden, invisible, marker_found   # MARKER_WORDS: every block's, the team's and an imported skill's too
 from ontology_poc_generator.source_connect import SourceError
 from ontology_poc_generator.source_vault import VaultError, seal, unseal
 
@@ -69,7 +69,6 @@ NAME = re.compile(r'[a-z][a-z0-9_]{0,39}')
 TOOL_NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 SESSION_ID = re.compile(r'[\x21-\x7e]{1,200}')
 TOOL_REF = re.compile(r'[a-z][a-z0-9_]{0,39}:[A-Za-z0-9_.-]{1,64}')   # NAME:TOOL_NAME, the only form of a tool name ever echoed
-BIDI = frozenset('\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')   # embeddings, overrides and isolates: they can reorder what a reader sees
 OUTSIDE_START = '-----BEGIN OUTSIDE TOOL TEXT-----'
 OUTSIDE_END = '-----END OUTSIDE TOOL TEXT-----'
 _RESERVED_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection', 'cookie', 'accept', 'user-agent', 'accept-encoding', 'content-type',
@@ -103,7 +102,7 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the server
     'kept_value': ('输入里有不能发出去的值（标了不发送取值的列、你看不到的列或行）', 'The input holds a value that may not be sent (a column marked not to send values, or a column or row kept from you)'),
     'bad_arguments': ('调用要写成 {"tool": 工具, "arguments": {…}}，参数不能太长', 'A call is {"tool": tool, "arguments": {...}}, and its arguments may not be too long'),
     'marker': ('工具返回的文字里有像标记行的写法（标记行的字，或五个以上连着的 - 或 =），没有交给模型', "The tool's text holds something like a marker line (a marker's words, or five or more dashes or equals signs in a row), so it was not given to the model"),
-    'unsafe_text': ('工具返回的文字里有控制字符或段落分隔符，没有交给模型', "The tool's text holds control characters or line separators, so it was not given to the model"),
+    'unsafe_text': ('工具返回的文字里有控制字符、段落分隔符或看不见的字符，没有交给模型', "The tool's text holds control characters, line separators or invisible characters, so it was not given to the model"),
     'too_long': (f'工具返回的文字超过 {MAX_TEXT} 个字，没有交给模型', f"The tool's text is longer than {MAX_TEXT} characters, so it was not given to the model"),
     'no_server': ('没有这个外部 MCP 服务器', 'There is no such outside MCP server'),
     'secret': ('保存的密钥打不开，请管理员重新填一次', 'The saved secret cannot be opened; an admin enters it again'),
@@ -396,12 +395,13 @@ def _unsealed(conn, row: dict) -> str:
 
 def screen(text: str) -> str | None:
     """The reason code when a piece of outside text may not go into a prompt: a control character (but newline and tab) or a line or paragraph separator, or
-    a bidirectional embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), or anything like a marker line (marker_text.holds_marker, the check a
-    person's instructions and an imported skill get: any block's marker words in any variant it reads as them, or five or more dashes or equals signs in a
-    row, lookalikes and whatever sits between them too). None: fine."""
-    if any((unicodedata.category(c) in ('Cc', 'Zl', 'Zp') and c not in '\n\t') or c in BIDI for c in text):
+    an invisible code point (marker_text.hidden: a bidirectional embedding, override or isolate, a zero-width character, a tag character, any
+    default-ignorable code point but the emoji joiner and presentation selectors), or anything like a marker line (marker_text.marker_found, the check a
+    person's instructions and an imported skill get: any block's marker words anywhere in any variant it reads as them, or five or more dashes or equals
+    signs in a row, lookalikes and whatever sits between them too). None: fine."""
+    if hidden(text) or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') and c not in '\n\t' for c in text):
         return 'unsafe_text'
-    if holds_marker(text):
+    if marker_found(text):
         return 'marker'
     return None
 
