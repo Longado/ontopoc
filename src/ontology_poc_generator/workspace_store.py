@@ -937,24 +937,35 @@ def _cells(conn, dataset: dict, column: str) -> list[str]:
     return [c for c in _column_cells(conn, dataset, column) if c]
 
 
-def _repetitive(cells: list[str]) -> bool:
-    """A column whose values repeat so much that equal cells say nothing of where it came from: one value, one value in more than half its filled cells, or
-    (from 6 filled cells) fewer than 3 values. Such a column keeps a mark only by header or place, never by its cells."""
-    counts = Counter(normal(c) for c in cells if c)
-    filled = sum(counts.values())
-    return len(counts) <= 1 or 2 * counts.most_common(1)[0][1] > filled or (filled >= 6 and len(counts) < 3)
+CLAUSE_NUMBER = r'(?:[A-Z]{1,3}\d+(?:\.\d+)*|\d+(?:\.\d+)+)[a-z]?'   # a clause's own number in a specification: R4.1, 4.1.2 (rule_items reads labels by it)
+_CLAUSES = re.compile(rf'{CLAUSE_NUMBER}(?:\s*[;,]\s*{CLAUSE_NUMBER})*', re.ASCII)   # a cell that cites clauses: R1.1; R1.2
+_NUMBER = re.compile(r'[+-]?(\d+([.,]\d+)*|\d*\.\d+)(e[+-]?\d+)?%?')
+
+
+def _telling(cell: str) -> bool:
+    """Whether a cell equal to a marked column's cell says it came from there: not a number and not one word (in normal form), for anyone may type those;
+    but a cell citing clauses by their numbers (R1.1) does, since which clauses to cite was the model's choice."""
+    if _NUMBER.fullmatch(cell.strip().casefold()):   # 1, 2.5, 4.1.2: a number first, even where a clause could be numbered so
+        return False
+    if _CLAUSES.fullmatch(cell.strip()):
+        return True
+    flat = normal(cell)
+    return bool(flat) and not _NUMBER.fullmatch(flat) and ' ' in flat
 
 
 def _unchanged_share(conn, dataset: dict, name: str, cells: list[str], old: dict, column: str) -> bool:
-    """Whether at least MATCH_SHARE of a column's filled cells equal, in normal form, the cells of a marked column of the version it was uploaded over: row by
-    row by the upload's key when both versions have it, else as a multiset (each old cell used once)."""
+    """Whether at least MATCH_SHARE of a column's telling cells (_telling: not numbers, not one word) equal, in normal form, the cells of a marked column of
+    the version it was uploaded over: row by row by the upload's key when both versions have it, else as a multiset (each old cell used once). A column with
+    no telling cell is never matched this way."""
     key = (json.loads(conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (dataset['id'],)).fetchone()[0] or '{}').get('key_columns') or [])
     names = lambda d: {n for (n,) in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (d['id'],))}
-    filled = [c for c in cells if c]
+    filled = [c for c in cells if _telling(c)]   # numbers and one-word cells say nothing of where they came from
+    if not filled:
+        return False   # nothing left: the column keeps a mark only by header or place
     if key and set(key) <= names(dataset) and set(key) <= names(old):
         keyed = lambda d, c: zip(zip(*(_column_cells(conn, d, k) for k in key)), _column_cells(conn, d, c))
         before = {k: normal(v) for k, v in keyed(old, column)}
-        same = sum(1 for k, v in keyed(dataset, name) if v and before.get(k) == normal(v))
+        same = sum(1 for k, v in keyed(dataset, name) if _telling(v) and before.get(k) == normal(v))
     else:
         left = Counter(normal(c) for c in _cells(conn, old, column))
         same = 0
@@ -1025,7 +1036,8 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
     the same cell, a D-1 run of one, or a piece of one, in D-1's normal form), whatever its name or place now: a renamed, moved, edited, merged or split column stays marked, a column
     the person wrote anew does not, and a column left out goes. A marked column with no prose (steps, expected values, clause ids) cannot be matched by
     similarity: it keeps its mark when a column has its header (any case), stands in its place with at least MATCH_SHARE of its cells unchanged, or, under
-    any header and in any place, has at least MATCH_SHARE of its cells unchanged (by key, or as a multiset), unless the values repeat (_repetitive). The version says who edited it and, for each column, which column it came from and how many of
+    any header and in any place, has at least MATCH_SHARE of its telling cells unchanged (by key, or as a multiset; _telling leaves out numbers and one-word
+    cells, but not clause numbers). The version says who edited it and, for each column, which column it came from and how many of
     its cells are not that column's own (changes.model_written); the log keeps a line. Only a person who asks, and another who confirms, take the mark off
     (own_words). Run inside the upload's transaction. Returns the columns marked."""
     sources = {(b['version'], c): _Marked(_cells(conn, b, c)) for b in before if b for c in model_written_columns(conn, b['id'])}
@@ -1039,12 +1051,11 @@ def carry_model_marks(conn, dataset: dict, before: list[dict], who: str) -> list
         if not cells:
             continue
         # a marked column without prose keeps its mark by its header (any case), in its place with at least half its cells unchanged, or anywhere under any
-        # header with at least half its cells unchanged (by key, or as a multiset) unless either side repeats its values; a person's own column never takes it
+        # header with at least half its telling cells unchanged (by key, or as a multiset); a person's own numbers or words never take it
         of = lambda key: next(b for b in before if b and b['version'] == key[0])
         same = next((key for key in sorted(plain) if key[1].casefold() == name.casefold()), None) or \
             next((key for key in sorted(plain) if places[key] == position and _in_place(_column_cells(conn, dataset, name), _column_cells(conn, of(key), key[1]))), None) or \
-            next((key for key in sorted(plain) if not _repetitive(cells) and not _repetitive(_cells(conn, of(key), key[1]))
-                  and _unchanged_share(conn, dataset, name, cells, of(key), key[1])), None)
+            next((key for key in sorted(plain) if _unchanged_share(conn, dataset, name, cells, of(key), key[1])), None)
         if same:
             kept[name] = {'version': same[0], 'column': same[1], 'changed': sum(normal(c) not in sources[same].every for c in cells)}
             continue
