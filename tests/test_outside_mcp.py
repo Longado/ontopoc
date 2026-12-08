@@ -484,7 +484,7 @@ class AskTests(OutsideCase):
             self.ask_through(team['ann'], made['id'], '有多少产品？')
             lines = self.lines(out)
             self.assertEqual([(l['who'], l['profile'], l['server'], l['tool'], l['outcome'], l['code']) for l in lines],
-                             [('Ann', 'sales_desk', 'depot', 'depot_note', 'ok', None), ('Ann', 'sales_desk', 'depot', 'open_ticket', 'refused', 'not_offered')])
+                             [('Ann', 'sales_desk', 'depot', 'depot_note', 'ok', None), ('Ann', 'sales_desk', None, None, 'refused', 'not_offered')])   # a name not in the profile is never echoed
             self.assertEqual(json.loads(lines[0]['inputs_json']), {'line': 'motor'})
             self.assertGreater(lines[0]['bytes'], 0)
             self.assertIsNotNone(lines[0]['ms'])
