@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { aiDraft, askQuestion, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
+import { aiDraft, askQuestion, deleteThread, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { AnswerCheck } from "./CheckedNumber.jsx";
 import { DemoAskNote } from "./DemoAskNote.jsx";
@@ -26,6 +26,7 @@ import { isFromOutside, outsideView } from "./outsideModel.js";
 import { OutsideText } from "./McpServersPage.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { useLoad } from "./useLoad.js";
+import { chatTurn, threadLine, threadPayload } from "./threadModel.js";
 import { capabilityOf, notSetUpText, ready } from "./readinessModel.js";
 import { useReadiness } from "./useReadiness.js";
 
@@ -501,10 +502,12 @@ function TurnView({ turn, mayBuild, admin, onEdit, followUps, onAsk, busy, last,
   return (
     <>
       <UserBubble text={turn.text} query={turn.kind === "query"} />
+      {turn.meta && <p className="muted small thread-meta">{turn.meta}</p>}
       {turn.status === "thinking" && <Thinking query={turn.kind === "query"} />}
       {turn.status === "error" && <AssistantMsg><p className="error" role="alert">{turn.error}</p></AssistantMsg>}
       {turn.status === "done" && r && (
         <AssistantMsg>
+          {(turn.causes ?? []).map((c) => <p className="warn" key={c}>{c}</p>)}
           <AnswerCard record={r} mayBuild={mayBuild} onEdit={onEdit} />
           {last && unanswered && turn.kind === "ask" && <FollowUps list={followUps} onAsk={onAsk} disabled={busy} />}
         </AssistantMsg>
@@ -730,7 +733,31 @@ function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQue
 }
 
 /** The history rail: New chat, a filter by mode, then every turn (saved Ask questions and the builder modes) grouped by the day, each with a small mode chip. */
-function Rail({ scope, turns, activeId, activeTurn, onNew, onPick, onOpenTurn }) {
+/** The team's shared threads, newest turn first: open one to read it as this person may see it now, and continue it. */
+function ThreadList({ threads, active, onOpen }) {
+  const t = useT();
+  if (!threads) return null;
+  return (
+    <section className="rail-group rail-threads" aria-label={t("ask.threads.aria")}>
+      <h2 className="history-title">{t("ask.threads.title")}</h2>
+      {threads.length === 0 && <p className="muted small rail-empty">{t("ask.threads.empty")}</p>}
+      <ul className="history-list">
+        {threads.map((th) => {
+          const v = threadLine(th, timeText);
+          return (
+            <li key={v.id}>
+              <a href="#/qa" title={v.meta} onClick={(e) => { e.preventDefault(); onOpen(v.id); }} aria-current={v.id === active ? "page" : undefined} className={v.id === active ? "active" : ""}>
+                <span className="hq">{v.question}</span><span className="muted small rail-meta">{v.meta}</span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Rail({ scope, turns, activeId, activeTurn, onNew, onPick, onOpenTurn, threads, activeThread, onOpenThread }) {
   const t = useT();
   const [only, setOnly] = useState("");
   const items = railItems(scope?.history ?? [], turns ?? []);
@@ -746,6 +773,7 @@ function Rail({ scope, turns, activeId, activeTurn, onNew, onPick, onOpenTurn })
         </div>
       )}
       <div className="rail-scroll">
+        <ThreadList threads={threads} active={activeThread} onOpen={onOpenThread} />
         {scope && items.length === 0 && <p className="muted small rail-empty">{t("ask.history.empty")}</p>}
         {items.length > 0 && groups.length === 0 && <p className="muted small rail-empty">{t("ask.rail.none")}</p>}
         {groups.map((g) => (
@@ -794,6 +822,9 @@ export function QaPage({ route }) {
   const [profiles] = useLoad(() => getProfiles().then(pickable, () => []), []);   // Ask: the model may plan up to 3 queries, and a follow-up is read against this thread's last turns
   const [turns, setTurns] = useState(() => { const kept = loadThread(window.sessionStorage, who); return route.id == null || kept.some((x) => x.record?.id === route.id) ? kept : []; });
   const [rail, setRail] = useState(false);
+  const [team, setTeam] = useState(false);   // the next question starts a team thread (asked in steps)
+  const [open, setOpen] = useState(null);   // the team thread being read and continued: {id, question, mayDelete}
+  const [threads, reloadThreads] = useLoad(() => getThreads().catch(() => null), []);
   const admin = isAdmin(useAuth().user);
   const readiness = useReadiness();   // no model on this server: a line under the composer says so before anything is sent
   const [datasets] = useLoad(() => (mayBuild ? getDatasets() : Promise.resolve([])), [mayBuild]);
@@ -822,7 +853,10 @@ export function QaPage({ route }) {
     setText("");
     setMode("ask");
     try {
-      const saved = await askQuestion(q, askPayload(q, { steps: inSteps, conversation: inSteps ? conversationId(window.sessionStorage, who) : undefined, profile: profiles.data?.some((p) => p.id === profile) ? profile : undefined }));
+      const chosenProfile = profiles.data?.some((p) => p.id === profile) ? profile : undefined;
+      const inThread = team || open;
+      const saved = await askQuestion(q, inThread ? threadPayload(q, open?.id, chosenProfile) : askPayload(q, { steps: inSteps, conversation: inSteps ? conversationId(window.sessionStorage, who) : undefined, profile: chosenProfile }));
+      if (saved.thread) { setOpen((o) => o ?? { id: saved.thread.id, question: q, mayDelete: true }); setTeam(false); reloadThreads(); }
       own.current.add(saved.id);
       finish(turn, { status: "done", record: saved });
       reload();
@@ -845,8 +879,33 @@ export function QaPage({ route }) {
   const mark = (turn, state, name) => {
     if (turn.histId) markAssistantTurn(turn.histId, { state, ...(name ? { name } : {}) }).then(reloadPast, () => {});
   };
+  /** A team thread opens in place, each turn as this person may see it now; the composer then continues it. */
+  const openThread = async (id) => {
+    setRail(false);
+    if (route.id != null) window.location.hash = "#/qa";
+    try {
+      const th = await getThread(id);
+      setOpen({ id: th.id, question: th.question, mayDelete: !!th.may_delete });
+      setTurns(th.turns.map(chatTurn));
+      setMode("ask");
+    } catch (err) {
+      setTurns([{ ...newTurn("ask", ""), status: "error", error: err.message }]);
+    }
+  };
+  const dropThread = async () => {
+    if (!open || !window.confirm(t("ask.threads.deleteConfirm"))) return;
+    try {
+      await deleteThread(open.id);
+      setOpen(null);
+      setTurns([]);
+      reloadThreads();
+    } catch (err) {
+      add({ ...newTurn("ask", ""), status: "error", error: err.message });
+    }
+  };
   /** A past builder-mode turn opens in place, read-only. */
   const openTurn = (id) => {
+    setOpen(null);
     setTurns([pastTurn(id)]);
     setRail(false);
     if (route.id != null) window.location.hash = "#/qa";
@@ -1017,6 +1076,7 @@ export function QaPage({ route }) {
   };
   const newChat = () => {
     setTurns([]);
+    setOpen(null);
     newConversation(window.sessionStorage, who);   // a new thread: the service reads no earlier turn into it
     setText("");
     setRail(false);
@@ -1078,13 +1138,14 @@ export function QaPage({ route }) {
   return (
     <main className="page chat-page">
       <div className={rail ? "chat rail-open" : "chat"}>
-        <Rail scope={scope} turns={past.data?.turns} activeId={route.id} activeTurn={turns[0]?.kind === "past" ? turns[0].turnId : null} onNew={newChat} onPick={() => setRail(false)} onOpenTurn={openTurn} />
+        <Rail threads={threads.data} activeThread={open?.id} onOpenThread={openThread} scope={scope} turns={past.data?.turns} activeId={route.id} activeTurn={turns[0]?.kind === "past" ? turns[0].turnId : null} onNew={newChat} onPick={() => setRail(false)} onOpenTurn={openTurn} />
         {rail && <div className="rail-dim" onClick={() => setRail(false)} />}
         <section className="chat-main">
           <header className="chat-head">
             <button className="icon-button secondary rail-toggle" aria-label={t("ask.chat.historyToggle")} aria-expanded={rail} onClick={() => setRail(!rail)}><Icon name="menu" size={16} /></button>
             <h1 tabIndex={-1}>{t("ask.title")}</h1>
-            <span className="chat-title muted">{title || t("ask.chat.untitled")}</span>
+            <span className="chat-title muted">{open ? open.question : title || t("ask.chat.untitled")}</span>
+            {open?.mayDelete && <button type="button" className="secondary small" onClick={dropThread}><Icon name="trash" size={14} /> {t("ask.threads.delete")}</button>}
           </header>
           <div className="thread" ref={thread}>
             {info.status === "error" && <p className="error">{info.error}</p>}
@@ -1111,6 +1172,11 @@ export function QaPage({ route }) {
             )}
           </div>
           {noAsk ? <div className="composer-wrap"><DemoAskNote /></div> : <div className="composer-wrap">
+            {queryMode === "ask" && (open ? (
+              <p className="thread-bar small"><span>{t("ask.threads.continuing", { question: open.question })}</span> <button type="button" className="link" onClick={newChat}>{t("ask.threads.leave")}</button></p>
+            ) : (
+              <label className="thread-bar small" title={t("ask.threads.toggleHint")}><input type="checkbox" checked={team} onChange={(e) => setTeam(e.target.checked)} /> {t("ask.threads.toggle")}</label>
+            ))}
             <Composer scope={scope} mayBuild={mayBuild} mode={queryMode} setMode={setMode} text={text} setText={setText} query={query} setQuery={setQuery} busy={busy} onSend={sendIn} onRun={run} steps={inSteps} setSteps={setInSteps} profiles={profiles.data} profile={profile} setProfile={setProfile}
               scopes={{ datasets: datasets.data ?? [], pipelines: pipelines.data ?? [], chosen, setChosen, target, setTarget, types: (types.data ?? []).filter((x) => x.dataset), type: typeScope, setType: setTypeScope }} />
             {queryMode !== "query" && !ready(readiness, "model") && <p className="composer-fine muted small">{t("settings.setup.cap.model")}: {notSetUpText(capabilityOf(readiness, "model"), admin)}</p>}

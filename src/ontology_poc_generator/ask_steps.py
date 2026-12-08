@@ -32,6 +32,7 @@ from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.answer_checks import refusal as unmet_refusal
 from ontology_poc_generator.code_meanings import codes_for_label
 from ontology_poc_generator.lang import english, tr
+from ontology_poc_generator.object_types import VIEW_PREFIX
 from ontology_poc_generator.ontopoc_query import MAX_STEPS, QueryError, compile_query, is_graph, parse as parse_query, to_text
 from ontology_poc_generator.ontology_questions import condition_normalizer, _types as _ontology_types
 from ontology_poc_generator.public_ontology import normalize_proposal
@@ -458,23 +459,28 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
             **({'count': _count(result)} if _count(result) is not None else {}), **({'answer': summary} if summary and not final else {}), 'ms': ms}
 
 
-def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None) -> dict:
+def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None, thread: int | None = None) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
     and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
     the version STEPS_PROMPT_VERSION+agent_profile.v1 (and +imported_skill.v1 when it carries imported skills); nothing else here reads it. None: the prompt is exactly what it was.
     A profile that names outside MCP tools (outside_mcp, A3): the tools it may call now are listed after its block (+outside_tools.v1), the first reply may ask
     for calls, code makes them and the next call writes the plan with what they returned in an outside-text block; at most three model calls in all. The answer
-    then carries `outside` (outside_mcp.attach)."""
+    then carries `outside` (outside_mcp.attach). `thread` (ask_threads): a shared thread this ask continues; its earlier turns are carried under this person's access
+    (ask_threads.earlier) in place of a conversation's."""
     from ontology_poc_generator import outside_mcp   # it reads agent_profiles, which reads workspace_questions
     box = {}
-    result = _answer(conn, gateway, user, question, sc, conversation, profile, box)
+    result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread)
     return outside_mcp.attach(result, box.get('outside'))
 
 
-def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict) -> dict:
+def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None) -> dict:
     parts = wq._inputs(conn, sc, question)
     catalog, definitions = wq._catalog_for_model(conn, sc, parts)
-    turns = earlier(conn, user, conversation)
+    if thread is not None:
+        from ontology_poc_generator import ask_threads   # it reads this module
+        turns = ask_threads.earlier(conn, user, thread)
+    else:
+        turns = earlier(conn, user, conversation)
     request = {'asked': question, 'ontology': catalog, **({'definitions': definitions} if definitions else {}), **({'earlier': turns} if turns else {})}
     system = STEPS_SYSTEM_PROMPT + wq.ENGLISH_NOTE if english() else STEPS_SYSTEM_PROMPT
     version = STEPS_PROMPT_VERSION
@@ -525,7 +531,13 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
         else:
             item = {'status': 'no_query', 'reasoning': reasoning, 'reason': tr(f'没有得到能执行的计划：{problem or "计划是空的"}。', f'No plan that could be run came back: {problem or "the plan is empty"}.')}
         return {**wq._finish(conn, user, sc, parts, item, []), **said, 'trace': [], 'numbers': []}
+    return _ran(conn, user, sc, parts, plan, question, said)
 
+
+def _ran(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict) -> dict:
+    """A plan that reads (_plan) run in order by code, for this person: the question-wide check of the definitions it names, each step on the rows they may
+    read, the trace, the numbers. `said` ({'writes', 'reasoning', 'model', ...}) is carried onto the answer; its reasoning is the first step's text."""
+    reasoning = said.get('reasoning') or ''
     query_catalog = wq.query_catalog(sc)
     relations = wq._checked_relations(conn, sc, parts)
     engine = wq._engine(sc, parts, relations, conn)
@@ -594,3 +606,29 @@ def _step_line(s: dict) -> str:
     if s.get('reason') and s['status'] not in ('answered', 'no_data'):
         return s['reason']
     return tr(f'找到 {s["count"]} 个', f'Found {s["count"]}') if isinstance(s.get('count'), int) else tr('算出了结果', 'Worked out the result')
+
+
+# --- worked out again for another person (ask_threads) --------------------------------------------------------------------------------------------------
+
+def again(conn, user: dict | None, sc: dict, record: dict, question: str) -> dict | None:
+    """A kept answer in steps worked out again from its stored plan for this person, with no model call: the query text the model wrote for each step, and the
+    views each stood on, read and checked as a fresh plan is (_plan: an unconfirmed definition refuses it, naming the step) against this person's scope, then run
+    on the rows they may read (_ran). The model's reading and each step's purpose are not carried: they were written for the asker's catalog. None when the
+    answer was not made in steps, has no plan, or its plan does not read for this person (a type, property or relation they may not use)."""
+    trace = record.get('trace') or []
+    if record.get('writes') != 'steps' or not trace or not all(isinstance(s, dict) and isinstance(s.get('written'), str) and s['written'].strip() for s in trace):
+        return None
+    views = lambda s: [d['id'][len(VIEW_PREFIX):] for d in s.get('definitions') or [] if isinstance(d, dict) and str(d.get('id', '')).startswith(VIEW_PREFIX)]
+    reply = {'steps': [{'query': s['written'], 'views': views(s)} for s in trace]}
+    parts = wq._inputs(conn, sc, question)
+    known = {v['name'] for v in parts['views'] if v['definition'] is not None}
+    said = {'writes': 'steps', 'reasoning': ''}
+    try:
+        plan, problem = _plan(conn, user, sc, reply, known)
+    except StepsRefused as refused:
+        result = refused.result
+        return {**result, **said, 'definitions': [], 'types': [], 'datasets': {}, 'numbers': [],
+                'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': result['reason'], 'failed': True}]}
+    if problem is not None or not plan:
+        return None
+    return _ran(conn, user, sc, parts, plan, question, said)

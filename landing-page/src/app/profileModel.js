@@ -12,6 +12,7 @@ export const emptyForm = () => ({
   style: { language: "", brevity: "normal", units: "" },
   skills: ["ask_steps"],
   tools: [],   // refs '<server>:<tool>' of outside MCP tools (outsideModel); they need the skill ask_steps
+  access: null,   // who may use it once confirmed: null for everyone eligible, else { people: [user ids], roles: [...] } (only an admin or its owner sets it)
 });
 
 /** The form of a profile as the service showed it (its scope as this person may see it). */
@@ -21,7 +22,11 @@ export const formOf = (profile) => ({
   style: { language: profile.style?.language ?? "", brevity: profile.style?.brevity ?? "normal", units: profile.style?.units ?? "" },
   skills: [...(profile.skills ?? [])],
   tools: (profile.tools ?? []).map((x) => x.ref),
+  access: profile.access ? { people: (profile.access.people ?? []).map((p) => p.id), roles: [...(profile.access.roles ?? [])] } : null,
 });
+
+/** The roles an access list may name. */
+export const ACCESS_ROLES = ["viewer", "builder", "admin"];
 
 /** A list with `id` added, or taken out when it is there. */
 export const toggled = (list, id) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
@@ -57,13 +62,15 @@ export const profilePayload = (form) => ({
   english_name: form.english_name.trim(), name: form.name.trim(), instructions: form.instructions,
   scope: form.scope, style: { ...form.style, units: form.style.units.trim() }, skills: SKILLS.filter((s) => form.skills.includes(s)),
   ...((form.tools ?? []).length ? { tools: [...new Set(form.tools)] } : {}),
+  ...(form.access ? { access: { people: [...new Set(form.access.people ?? [])], roles: ACCESS_ROLES.filter((r) => (form.access.roles ?? []).includes(r)) } } : {}),
 });
 
 /** The body of an edit: what the form says now, against the version that was read. The English name does not change. */
 export const editPayload = (profile, form) => {
   const { english_name: _, ...rest } = profilePayload(form);
   const cleared = !(form.tools ?? []).length && (profile.tools ?? []).length > 0;   // every tool taken out: say so, or the service keeps them
-  return { id: profile.id, version: profile.version, ...rest, ...(cleared ? { tools: [] } : {}) };
+  const opened = !form.access && profile.access != null;   // the list taken away: say so (null), or the service keeps it
+  return { id: profile.id, version: profile.version, ...rest, ...(cleared ? { tools: [] } : {}), ...(opened ? { access: null } : {}) };
 };
 
 /** Characters left of the instructions (the service refuses more). */
@@ -113,3 +120,11 @@ export function toBase64(buffer) {
 
 /** The skills imported onto a profile, each with the label that says it is outside text; none when it has none. */
 export const importedSkills = (profile) => (profile.imported_skills ?? []).map((s) => ({ ...s, files: s.files ?? [], label: t("profiles.imported.label") }));
+
+/** Who may use a profile, in words: everyone without a list; else the people and roles it names (its owner and admins always). */
+export function accessText(profile) {
+  const a = profile?.access;
+  if (!a) return t("profiles.detail.accessEveryone");
+  const named = [...(a.people ?? []).map((p) => p.name), ...(a.roles ?? []).map((r) => t(`profiles.access.role.${r}`))];
+  return named.length ? named.join(", ") : t("profiles.detail.accessOwner");
+}

@@ -12,6 +12,9 @@ answer (profile_link_use: the link, the reader, the profile version, the questio
   - A link lives at most MAX_LIFE_DAYS (365) from when it was published: extending past that is refused, and a new link is published instead.
   - A link is not an access boundary: a confirmed profile is open to everyone who may ask, by its name (agent_profiles.visible), so revoking a link or
     letting it run out stops that link only. A profile that is gone (no route deletes one today) makes its links refuse as gone (410) and list as deleted.
+    A profile whose access list does not name a reader (agent_profiles.open_to) reads to that reader exactly as a profile that is gone: the same 410 and
+    message, listed as deleted, with no profile id or name (a deleted one is listed without them too); it answers again if the list names them later.
+    Publishing to someone the list does not name is refused (400).
   - Expired or revoked: refused (410) to the people it names. Revoked is final, and refused at once: the check is made again, under the write lock, as the
     answer is kept, so an answer the model was writing when the link was revoked is not returned or kept.
   - A profile edited after publishing (decided here): the link asks through the profile's current confirmed version. While an edit waits for confirmation it is
@@ -30,7 +33,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from ontology_poc_generator.accounts import list_users
-from ontology_poc_generator.agent_profiles import ProfileRefused, profile_id, visible
+from ontology_poc_generator.agent_profiles import ProfileRefused, open_to, profile_id, visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import ENGLISH_NAME, element_row
 from ontology_poc_generator.workspace_store import log_line
@@ -112,13 +115,16 @@ def _readers(row: dict) -> list[int]:
     return json.loads(row['readers_json'])
 
 
-def _state(conn, row: dict, now: datetime) -> str:
+def _state(conn, row: dict, now: datetime, reader: dict | None = None) -> str:
+    """revoked, expired, deleted, waiting or active; for a `reader` the profile's access list leaves out, deleted (as if it were not there)."""
     if row['revoked_at']:
         return 'revoked'
     if datetime.fromisoformat(row['expires_at']) <= now:
         return 'expired'
     profile = element_row(conn, profile_id(row['profile']))
     if profile is None:   # no route deletes a profile; should its row ever go, its links say so rather than wait for a confirmation that cannot come
+        return 'deleted'
+    if reader is not None and not open_to(conn, profile, reader):
         return 'deleted'
     return 'active' if profile['state'] == 'confirmed' else 'waiting'
 
@@ -172,10 +178,14 @@ def publish(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             conn.execute(statement)
         readers = _people(conn, payload.get('readers'))
         row = element_row(conn, profile_id(english))
-        if not visible(row, user):
+        if not visible(row, user, conn):
             _refuse('没有这个智能体配置', 'There is no such agent profile', 404)
         if row['state'] != 'confirmed':
             _refuse('只能分享已确认的智能体配置：它在等人确认', 'Only a confirmed agent profile can be shared: this one waits for confirmation', 409)
+        people = {u['id']: u for u in list_users(conn)}
+        outside = [people[r]['display_name'] for r in readers if r in people and not open_to(conn, row, people[r])]
+        if outside:   # a link adds nobody to the profile's access list
+            _refuse(f'这些人不在这个智能体的使用名单上：{"、".join(outside)}', f'These people are not on the list of who may use this agent: {", ".join(outside)}')
         if conn.execute('SELECT COUNT(*) FROM profile_link WHERE profile = ? AND revoked_at IS NULL', (english,)).fetchone()[0] >= MAX_OPEN:
             _refuse(f'一个智能体最多 {MAX_OPEN} 个没撤回的链接：先撤回不用的', f'An agent has at most {MAX_OPEN} links that are not revoked: revoke the ones not in use first', 409)
         now = _now()
@@ -211,7 +221,7 @@ def extend(conn, user: dict | None, payload: dict, who: str | None) -> dict:
                     f'A link lasts at most {MAX_LIFE_DAYS} days from when it was published: this one until {_stamp(ceiling)[:10]} at the latest. To share for longer, publish a new link (and look again at whom it names)')
         conn.execute('UPDATE profile_link SET expires_at = ?, extended_by = ?, extended_at = ? WHERE id = ?', (until, who or '', _stamp(_now()), link_id))
         log_line(conn, who or '', profile_id(row['profile']), 'link_extended', before={'link': link_id, 'expires_at': row['expires_at']}, after={'link': link_id, 'expires_at': until})
-    return {'link': _view(conn, _row(conn, link_id), _names(conn), _now())}
+    return {'link': _view(conn, _row(conn, link_id), _names(conn), _now(), user)}
 
 
 def revoke(conn, user: dict | None, payload: dict, who: str | None) -> dict:
@@ -229,7 +239,7 @@ def revoke(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             _refuse('这个链接已经撤回了', 'This link is already revoked', 409)
         conn.execute('UPDATE profile_link SET revoked_at = ?, revoked_by = ?, revoked_by_user_id = ? WHERE id = ?', (_stamp(_now()), who or '', user and user.get('id'), link_id))
         log_line(conn, who or '', profile_id(row['profile']), 'link_revoked', after={'link': link_id})
-    return {'link': _view(conn, _row(conn, link_id), _names(conn), _now())}
+    return {'link': _view(conn, _row(conn, link_id), _names(conn), _now(), user)}
 
 
 # --- what a person reads ----------------------------------------------------------------------------------------------------------------------------------
@@ -238,14 +248,20 @@ def _names(conn) -> dict:
     return {u['id']: u['display_name'] for u in list_users(conn)}
 
 
-def _view(conn, row: dict, names: dict, now: datetime) -> dict:
-    """A link as a builder reads it: never its secret or its hash."""
+def _named(link: dict) -> dict:
+    """A link as listed: one whose profile is gone, or kept from the reader by its access list, names no profile."""
+    return {**link, 'profile': None, 'profile_name': None} if link['state'] == 'deleted' else link
+
+
+def _view(conn, row: dict, names: dict, now: datetime, reader: dict | None = None) -> dict:
+    """A link as a builder reads it: never its secret or its hash; to a `reader` its profile's access list leaves out, as a link to a deleted profile."""
     uses = conn.execute('SELECT COUNT(*), MAX(asked_at) FROM profile_link_use WHERE link_id = ?', (row['id'],)).fetchone()
-    return {'id': row['id'], 'profile': row['profile'], 'profile_name': row['profile_name'],
+    state = _state(conn, row, now, reader)
+    return _named({'id': row['id'], 'profile': row['profile'], 'profile_name': row['profile_name'],
             'readers': [{'id': r, 'name': names.get(r, '?')} for r in _readers(row)],
             'published_by': row['published_by'], 'published_at': row['published_at'], 'expires_at': row['expires_at'],
             'extended_by': row['extended_by'], 'extended_at': row['extended_at'], 'revoked_by': row['revoked_by'], 'revoked_at': row['revoked_at'],
-            'state': _state(conn, row, now), 'uses': uses[0], 'last_used_at': uses[1]}
+            'state': state, 'uses': uses[0], 'last_used_at': uses[1]})
 
 
 def listing(conn, user: dict | None) -> dict:
@@ -254,12 +270,12 @@ def listing(conn, user: dict | None) -> dict:
     with _one_moment(conn):
         now, me = _now(), (user or {}).get('id')
         rows = [_row(conn, i) for (i,) in conn.execute('SELECT id FROM profile_link ORDER BY id DESC').fetchall()] if _made(conn) else []
-        mine = [{'id': r['id'], 'profile': r['profile'], 'profile_name': r['profile_name'], 'published_by': r['published_by'], 'expires_at': r['expires_at'],
-                 'state': _state(conn, r, now)} for r in rows if me is not None and me in _readers(r)]
+        mine = [_named({'id': r['id'], 'profile': r['profile'], 'profile_name': r['profile_name'], 'published_by': r['published_by'], 'expires_at': r['expires_at'],
+                        'state': _state(conn, r, now, user)}) for r in rows if me is not None and me in _readers(r)]
         out = {'shared_with_me': mine}
         if _builder(user):
             names = _names(conn)
-            out.update(links=[_view(conn, r, names, now) for r in rows],
+            out.update(links=[_view(conn, r, names, now, user) for r in rows],
                        people=[{'id': u['id'], 'name': u['display_name']} for u in list_users(conn) if not u['disabled']],
                        limits={'days': MAX_DAYS, 'readers': MAX_READERS})
     return out
@@ -280,7 +296,7 @@ def _usable(conn, user: dict | None, given) -> dict:
     row = _row(conn, int(found.group(1))) if found else None
     if row is None or not hmac.compare_digest(row['secret_sha256'], _hash(found.group(2))) or user is None or user.get('id') not in _readers(row):
         _not_there()
-    state = _state(conn, row, _now())
+    state = _state(conn, row, _now(), user)
     if state == 'revoked':
         _refuse(f'这个链接已经被{row["revoked_by"]}撤回', f'This link was revoked by {row["revoked_by"]}', 410)
     if state == 'expired':

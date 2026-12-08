@@ -93,6 +93,12 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     *[('http', _ASK, key, reason) for key, reason in _KEPT.items()],
     *[('record', 'qa_question', rf'(answer\.)?({key})', reason) for key, reason in _KEPT.items()],
     *[('mcp', 'ask', key, reason) for key, reason in _KEPT.items()],   # the MCP ask tool gives the agent the same answer, leaner
+    # a shared thread (ask_threads): each turn is an Ask answer, shown as its viewer may see it; to its asker and an admin as kept, to anyone else worked out
+    # again from its plan with the model's reading and purposes left out
+    *[('http', r'GET /api/workspace/ask/threads/\d+', rf'turns\[\d+\]\.({key})', reason) for key, reason in _KEPT.items()],
+    *[('mcp', 'read_thread', rf'turns\[\d+\]\.({key})', reason) for key, reason in _KEPT.items()],
+    ('http', r'GET /api/workspace/ask/threads/\d+', r'turns\[\d+\]\.answer\.groups\[\d+\]\[\d+\]', "a group of a turn's answer, as an Ask answer's group"),
+    ('mcp', 'read_thread', r'turns\[\d+\]\.answer\.groups\[\d+\]\[\d+\]', "a group of a turn's answer, as an Ask answer's group"),
     ('record', 'assistant_turn', r'card\..*',
      "a kept builder-mode turn's card is the AI panel's card as the page showed it, labelled as the assistant's, and shown again so"),
     ('http', r'GET /api/workspace/notices', r'notices\[\d+\]\.text',
