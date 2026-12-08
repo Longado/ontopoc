@@ -68,9 +68,15 @@ class DashboardRefused(ValueError):
         self.status = status
 
 
+def has_schema(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dashboard_last'").fetchone() is not None
+
+
 def ensure_schema(conn) -> None:
-    """Make the board tables, one statement at a time: inside the caller's transaction (a write, or a listing's one read transaction), never committing it as
-    executescript would."""
+    """Make the board tables, one statement at a time, inside the caller's transaction (never committing it as executescript would). Where they are made already
+    it only reads, so a listing inside a read transaction never takes the write lock (a cached CREATE ... IF NOT EXISTS run again would)."""
+    if has_schema(conn):
+        return
     for statement in (part.strip() for part in SCHEMA.split(';')):
         if statement:
             conn.execute(statement)

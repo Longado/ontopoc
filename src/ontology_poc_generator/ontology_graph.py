@@ -332,6 +332,8 @@ def _board_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], li
     card's query and chart (group, measure), and the board's filter bar. A card written as an OntoPoc Query is listed as "can't trace" instead."""
     from ontology_poc_generator import dashboards   # it reads the explorer, which reads this module's neighbours
     nodes, edges = [], []
+    if not dashboards.has_schema(conn):   # no board was ever made here: nothing to draw, and nothing made (this is a read)
+        return nodes, edges
     for summary in sorted(dashboards.list_dashboards(conn, user), key=lambda b: b['id']):
         try:
             record = dashboards._found(conn, user, summary['id'])
@@ -374,10 +376,9 @@ def _watch_nodes(conn, user: dict | None, ids: set[str]) -> tuple[list[dict], li
 
 
 def lineage_graph(conn, user: dict | None) -> dict:
-    """The lineage, read as one moment of the file (one read transaction: the definitions, runs and boards it reads cannot move between its reads)."""
-    from ontology_poc_generator import dashboards
+    """The lineage, read as one moment of the file (one read transaction: the definitions, runs and boards it reads cannot move between its reads). Nothing
+    inside it writes: a write there would hold the write lock from every other request until the listing ends, or fail when another writer holds it."""
     from ontology_poc_generator.needed_questions import _one_moment
-    dashboards.ensure_schema(conn)   # made before the read transaction, so the boards' listing inside it writes nothing
     with _one_moment(conn):
         return _lineage_graph(conn, user)
 
