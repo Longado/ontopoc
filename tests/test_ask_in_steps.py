@@ -512,6 +512,21 @@ class ScorerSampleTests(StepsCase):
         self.assertEqual(scorer.judge(case, 200, {'status': 'answered', 'answer': {'groups': [['KH026 · 苏州汽车零部件客户27', 5]]}}), 'wrong')
         self.assertEqual(scorer.judge(case, 200, {'status': 'answered', 'answer': {'groups': [['苏州汽车零部件客户26', 5]]}}), 'right')
 
+    def test_the_scorer_reads_a_group_label_shown_as_name_then_code_by_its_name(self):
+        """Measured 2026-12-08: the right customer and value, labelled "name · code" (苏州汽车零部件客户04 · KH004, 15600), was scored wrong."""
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location('score_ask_in_steps', Path(__file__).resolve().parent.parent / 'scripts' / 'score_ask_in_steps.py')
+        scorer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scorer)
+        case = {'expect': 'groups', 'truth': [['苏州汽车零部件客户04', 15600]]}
+        said = lambda label, value=15600: {'status': 'answered', 'answer': {'groups': [[label, value]]}}
+        self.assertEqual(scorer.judge(case, 200, said('苏州汽车零部件客户04 · KH004')), 'right')
+        self.assertEqual(scorer.judge(case, 200, said('苏州汽车零部件客户05 · KH004')), 'wrong')   # the code is dropped, never the name
+        self.assertEqual(scorer.judge(case, 200, said('苏州汽车零部件客户04 · KH004', 15601)), 'wrong')
+        self.assertEqual(scorer.judge(case, 200, said('KH004 · 苏州汽车零部件客户04')), 'right')
+        self.assertEqual(scorer.judge({'expect': 'groups', 'truth': [['A · B', 1]]}, 200, said('A · B', 1)), 'right')   # no part is a code: the label stays whole
+
 
 class ModelWordsTests(StepsCase):
     def test_a_long_value_and_purpose_only_the_model_wrote_go_out_labelled_as_the_models(self):

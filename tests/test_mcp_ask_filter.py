@@ -32,6 +32,12 @@ class AskFilterNoteTests(unittest.TestCase):
         self.assertNotIn('filter_note', mcp_server.ask(Session({**ANSWER, 'query_text': 'SELECT count(o) FROM (o:`Order`)'}), {'question': '一共有多少订单？'}))
         self.assertNotIn('filter_note', mcp_server.ask(Session({'status': 'refused', 'reason': 'x', 'query_text': "SELECT count(o) FROM (o:`Order`) WHERE o.status_code = 'Paid'"}), {'question': 'x'}))
 
+    def test_a_confirmed_view_the_query_names_is_no_filter_of_the_models(self):
+        viewed = "SELECT count(o) AS 数量\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`"
+        self.assertNotIn('filter_note', mcp_server.ask(Session({**ANSWER, 'query_text': viewed}), {'question': '有效订单有多少？'}))
+        got = mcp_server.ask(Session({**ANSWER, 'query_text': viewed + "\n  AND o.tier = 'A'"}), {'question': '有效的 A 级订单有多少？'})
+        self.assertIn('模型写的', got['filter_note'])
+
 
 if __name__ == '__main__':
     unittest.main()

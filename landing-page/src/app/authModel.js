@@ -22,6 +22,13 @@ export const accessUrl = (feedbackUrl) => (typeof feedbackUrl === "string" && /^
 /** The top search box's hint: a viewer has boards and questions, a builder has datasets, types and pipelines. */
 export const searchPlaceholder = (user) => (user?.role === "viewer" ? t("shell.search.viewer") : t("shell.search.builder"));
 
+/** What keeps the first-admin setup form from being sent: "" when nothing does, "empty" while a field is blank (the button waits, nothing is said), else the
+ * sentence to show. The service checks the code and the password rules itself. */
+export function firstAdminProblem({ code, username, password, again }) {
+  if (![code, username, password, again].every((v) => typeof v === "string" && v.trim())) return "empty";
+  return password === again ? "" : t("auth.setup.mismatch");
+}
+
 /** One account's state in a word: disabled, waiting to change the first password, or fine. */
 export const statusText = (user) => (user.disabled ? t("auth.account.disabled") : user.must_change ? t("auth.account.mustChange") : t("auth.account.active"));
 

@@ -1266,7 +1266,8 @@ def _no_query_reason(sc: dict) -> str:
 
 def query_catalog(sc: dict) -> dict:
     """What OntoPoc Query may name for this person (see ontopoc_query): the confirmed types in scope with the properties they may read (their own, the key, the
-    confirmed derived ones), and every confirmed relation between them, a relation a query cannot walk included (it is refused when walked, saying why)."""
+    confirmed derived ones), and every confirmed relation between them, a relation a query cannot walk included (it is refused when walked, saying why); and the
+    confirmed views in scope, by name with their type (o IN VIEW name)."""
     types = {}
     for k, t in sc['types'].items():
         props = [p['column'] for p in t['content']['properties']]
@@ -1274,7 +1275,13 @@ def query_catalog(sc: dict) -> dict:
         props += [d['content']['name'] for d in sc['derived'].values() if d['content']['type'] == k and d['content']['name'] not in props]
         types[k] = {'name': t['content']['name'], 'properties': props}
     relations = {k: {'name': r['content']['name'], 'from': r['content']['from'], 'to': r['content']['to']} for k, r in sc['relations'].items()}
-    return {'types': types, 'relations': relations}
+    views = {n: {'name': n, 'type': v['content']['type']} for n, v in (sc.get('views') or {}).items()}   # o IN VIEW name: the confirmed views in scope
+    return {'types': types, 'relations': relations, 'views': views}
+
+
+def views_ran(result: dict) -> list[str]:
+    """The confirmed views an answer's rows were chosen by (the definitions it stood on of kind view), each once: what a shown query names as o IN VIEW."""
+    return list(dict.fromkeys(d['name'] for d in result.get('definitions') or [] if isinstance(d, dict) and d.get('kind') == 'view' and isinstance(d.get('name'), str)))
 
 
 def _query_blockers(conn, user: dict | None, parsed: dict) -> list[dict]:
@@ -1338,10 +1345,14 @@ def run_text(conn, user: dict | None, text, params=None, beside: bool = False, r
     if blockers:
         result = {**_refused_unsettled(blockers), 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('核对定义', 'Check definitions'), 'text': tr('查询用到的定义还没有确认，没有计算', 'A definition the query uses is not confirmed, so nothing was calculated'), 'failed': True}]}
     else:
-        result = _run_compiled(conn, user, sc, query, beside=beside, page=page or 1, today=parsed['today']) if rows else _run_compiled(conn, user, sc, query, beside=beside)
+        views, run = tuple(query.get('views') or ()), {k: v for k, v in query.items() if k != 'views'}   # o IN VIEW name: the view's rows first, as a question's views
+        result = _run_compiled(conn, user, sc, run, views=views, beside=beside, page=page or 1, today=parsed['today']) if rows else _run_compiled(conn, user, sc, run, views=views, beside=beside)
         if result['status'] == 'query_limit':   # what the writer wrote and the engine cannot run (a bound that is no number or date): theirs to fix, said as such
             raise QaRefused(result['reason'])
-        result['text'] = to_text(query, query_catalog(sc), rows, today='today' in result) if rows else to_text(query, query_catalog(sc))
+        try:   # the text of what ran; an answer is never lost to writing it (without it rather than a wrong one)
+            result['text'] = to_text(query, query_catalog(sc), rows, today='today' in result) if rows else to_text(query, query_catalog(sc))
+        except QueryError:
+            pass
     if user is not None and user['role'] == 'viewer':
         result = _strip_rows(result)
     return result
@@ -1365,7 +1376,8 @@ def _run_compiled(conn, user: dict | None, sc: dict, query: dict, asked: str = '
             return {'status': 'query_limit', 'reason': item['reason'], 'query': query, 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('结果', 'Result'), 'text': item['reason'], 'failed': True}]}
         return _finish(conn, user, sc, parts, item, [])
     parts = _inputs(conn, sc, asked)
-    used = [*_query_used(parts, query), *({'id': v, 'direction': 'include', 'basis': tr('模型说问题要这个视图', 'The model said the question needs this view')} for v in views)]
+    said = tr('模型说问题要这个视图', 'The model said the question needs this view') if asked else tr('查询里写明的视图', 'A view the query names')   # a written query has no question
+    used = [*_query_used(parts, query), *({'id': v, 'direction': 'include', 'basis': said} for v in views)]
     if query.get('graph') is not None:
         return _finish(conn, user, sc, parts, {**_graph_answer(parts, query, asked, used), 'query': query, 'definitions_used': used}, [])
     answer = _engine(sc, parts, _checked_relations(conn, sc, parts), conn)
@@ -1497,6 +1509,7 @@ def _answered_in_text(conn, gateway, user: dict | None, question: str, sc: dict)
     views = tuple(dict.fromkeys(v for v in (reply['views'] if isinstance(reply.get('views'), list) else []) if isinstance(v, str) and v in known))
     try:
         query = compile_query(text, query_catalog(sc), rows=True) if ROW_ANSWERS else compile_query(text, query_catalog(sc))
+        views = tuple(dict.fromkeys([*views, *query.pop('views', [])]))   # a view written as o IN VIEW name is applied as one listed in "views"
     except QueryError as exc:
         item = {'status': 'query_limit', 'reason': tr(f'模型写的查询读不了：{exc}', f'The query the model wrote cannot be read: {exc}'), 'reasoning': reasoning}
         return {**_finish(conn, user, sc, parts, item, []), **said, 'written': text}
@@ -1504,12 +1517,21 @@ def _answered_in_text(conn, gateway, user: dict | None, question: str, sc: dict)
         item = {'status': 'query_limit', 'reason': tr('模型写的查询读不了', 'The query the model wrote cannot be read'), 'reasoning': reasoning}
         return {**_finish(conn, user, sc, parts, item, []), **said, 'written': text}
     result = _quoting_lookup(_run_compiled(conn, user, sc, query, question, views, beside=True, today=ROW_ANSWERS and reads_today(text)))
-    return {**result, **said, 'written': text, **({'query_text': to_text(query, query_catalog(sc), rows=True, today='today' in result) if ROW_ANSWERS else to_text(query, query_catalog(sc))} if result['status'] in ('answered', 'no_data') else {})}
+    return {**result, **said, 'written': text, **({'query_text': shown} if result['status'] in ('answered', 'no_data') and (shown := _shown_text(sc, query, result)) else {})}
 
 
-def _query_text_of(sc: dict, query, today: bool = False) -> str | None:
+def _shown_text(sc: dict, query: dict, result: dict) -> str | None:
+    """The query an answer ran as OntoPoc Query text, with the views its rows were chosen by (o IN VIEW name); None when they cannot be said on it."""
+    try:
+        ran = {**query, 'views': views_ran(result)}
+        return to_text(ran, query_catalog(sc), rows=True, today='today' in result) if ROW_ANSWERS else to_text(ran, query_catalog(sc))
+    except QueryError:
+        return None
+
+
+def _query_text_of(sc: dict, query, today: bool = False, views: list | tuple = ()) -> str | None:
     """The query a Q&A answer ran, as OntoPoc Query text in the asker's names, or None when the text would not run as the same query. A field the model wrote as
-    "table.column" is written as the column of the type it is read on."""
+    "table.column" is written as the column of the type it is read on. `views`: the views its rows were chosen by (views_ran), written o IN VIEW name."""
     if not isinstance(query, dict) or not isinstance(query.get('start'), str) or query['start'] not in sc['types']:
         return None
     catalog = query_catalog(sc)
@@ -1522,6 +1544,9 @@ def _query_text_of(sc: dict, query, today: bool = False) -> str | None:
         return rest if rest in props else field
     try:
         q = canonical_query(query, rows=True) if ROW_ANSWERS else canonical_query(query)
+        q.pop('views', None)   # the views it ran on, never ones a model's query names
+        if views:
+            q['views'] = list(views)
         start = q['start']
         meanings = sc['meanings'].get(start, {})
 
@@ -1667,7 +1692,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         else:
             result = _answered(conn, gateway, user, question, sc, actions, profile=chosen)
             ran = result.pop('ran', None)   # with ROW_ANSWERS: the query that was run (a list or lookup let be beside a number is not in it), not what the model wrote
-            text = _query_text_of(sc, ran if ran is not None else result.get('query'), today='today' in result) if result['status'] in ('answered', 'no_data') else None
+            text = _query_text_of(sc, ran if ran is not None else result.get('query'), today='today' in result, views=views_ran(result)) if result['status'] in ('answered', 'no_data') else None
             if text:   # the question as a query a person can read, check and edit (docs/QUERY.md)
                 result['query_text'] = text
     if user is not None and user['role'] == 'viewer':

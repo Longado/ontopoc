@@ -193,6 +193,7 @@ def _plan(conn, user, sc: dict, reply, known_views: set) -> tuple[list[dict], st
             raise StepsRefused(_refused(steps, reason, {**refused['refusal'], 'step': n}, failed=n))
         try:
             query = compile_query(text, catalog, rows=True, steps=True)
+            views += query.pop('views', [])   # a view written as o IN VIEW name is applied as one listed in the step's "views"
         except QueryError as exc:
             return [], tr(f'第 {n} 步读不了：{exc}', f'Step {n} cannot be read: {exc}')
         except (KeyError, TypeError, AttributeError):
@@ -448,8 +449,8 @@ TRACE_KEYS = ('status', 'reason', 'refusal', 'path', 'definitions', 'datasets', 
 def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> dict:
     """One step as the trace keeps it: no row of what it found (a list keeps its count), the final step's answer is the answer itself."""
     query = step['query']
-    try:
-        text = to_text(query, catalog, rows=True)
+    try:   # with the views its rows were chosen by (o IN VIEW name); a step that did not run, with the views it was planned on
+        text = to_text({**query, 'views': wq.views_ran(result) if result.get('status') in ('answered', 'no_data') else step['views']}, catalog, rows=True)
     except QueryError:
         text = None
     answer = result.get('answer') if isinstance(result.get('answer'), dict) else None

@@ -4,10 +4,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "df438d8b0e9a2a289fa1b1013644e0459bad1584fa3c3253592ee9827f58095b",
+  "digest": "50b5587b82d6f91733c855f47a60560228b1a370c6dcd0cb201408bf6231b35d",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -396,10 +396,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "7d08417140cc8b982cdb1dbf91ac471edc06ad52052cfc4b058a7b9343fd4332",
+  "digest": "8c545d435e506cf6645e03597b96e776dbfdfcd45e9281af153039b001a53ba5",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -615,10 +615,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "30dd8ea716393c7c298f23ae90c11006c10c458b747f35f8df8a5a0761b6f07d",
+  "digest": "b1f5ef417cb9d7ba9751b5c7da32f67f3716ae12ca283b437036bd52adfb046e",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -712,10 +712,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "141a441db0e3f690a7c057036da2048572dbbe655f9cf5ca250002cd9c14da10",
+  "digest": "531933e2e9d3fa1080242808b3343c17dfe8f9c0d0b1b82734bcc2fcc70089e7",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -907,10 +907,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "f05afe69d7ea95395ee6596542e90bf05166fef29f3954c6a49e5096c4d7df43",
+  "digest": "f8cb30d6e61b18844363b425fb1800878ceb96e17e7d96a85f9a374f85e7e3e0",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -943,10 +943,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "e9c280ca03bc0c65a68dbed0a17a3cb72ddf7dccf66e339c6dbb1a4afb7ca456",
+  "digest": "9bdf314e2b3e64c762a269111237518d03e47f71cd3844a3fcd90c1c28687f7f",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -979,10 +979,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "630ff95530a1961a29e3eb2afd33ea6169c9907b7c705504c428ce3d89d00cbc",
+  "digest": "933a18f58c4468bbc1c2e4a3d922447eb151c0786683301fab2b5e533975d306",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -1385,10 +1385,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "4dd42167d89af5469143009ce1a838806ab9c3d44ddb4dc32268e4d518e327a1",
+  "digest": "40852329728e0ad076dc754c18abef07746cd6229603b4d3e00e7fa0246a4a64",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT count(o) AS 数量\nFROM (o:`Order`)",
+  "query_text": "SELECT count(o) AS 数量\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -1703,10 +1703,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "9373bb850954913f73074f36432e2f9ca350b0cc71445a535d98690e6ab29b67",
+  "digest": "855fbd74f2f7e228ddfd3a46d2c7e202967a5ba9bb7500714b6142f653e64407",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -2597,10 +2597,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "92f32b67295d06d1b76286cc33366de0247a31f9ca3b58c9bfe18789069a887f",
+  "digest": "6577def0762672d96772e1eada57b07df3ce82ce0e123531b9f6c19f0b19a03c",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS 合计\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "status": "answered",
   "today": false,
   "total": 107,
@@ -2669,10 +2669,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "614c71c3f80af53366b183d46c2bfd84c78c04c170b943abb9e7d97d9dec5b65",
+  "digest": "4cfdf605c59aae44ac02c7b1a4f484104681225e6433eca85d15df11685da3c7",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -3061,10 +3061,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "c43b16c5e4039ae04122eccf03ff68ae21e7f25e64bc9880fffe0c1c2bba7504",
+  "digest": "04c13285cb007a5987dcaa0d4c38d61d0af19e3e7c142da12bc8008fe772e412",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -3280,10 +3280,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "ef0fa6724f98ecaa84057a291c295606b2a4f7d53e623d5981a578144ca30133",
+  "digest": "459bde11f1c54c368c2661589c8a81364883c59d13a768aa63da96f5a9a66a37",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -3377,10 +3377,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "f25de878842801873f415f6ccea000e885442ba9960e38f150671563d83bdf6a",
+  "digest": "8ceed655547db106bf35d9dc7447f6b517fda3ae8fe8aae30fe2b83ae1df2580",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -3572,10 +3572,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "fed7a3ddd6cd9a17ef3808e628c5619d2ccb3ad8ba4ac4737ee918fb5ec30f28",
+  "digest": "6e176e41f9dad589afbc85b3c3762cf31cebacb94519226b81adf00634603d75",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -3608,10 +3608,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "28bbf6814ce0ecbdeffc34e045e7ae040db6b5589b58d92801ed9c0c1124ea0c",
+  "digest": "e26f096cd6de7bf3536dd48274eceb4dccba89e18b98632d101e6e664208c961",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -3644,10 +3644,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "c108001bd2e78114557728491f0b148ada6bd551cc7e129b60a59e8d9d4b44cd",
+  "digest": "e6618a48da12a53b4632e629904f8ba279eaedb4570026f8973e95303fad619c",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -4050,10 +4050,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "67fd93031cbd2950e02bb18f2f6ff3bc337da007b2d8c919ccd1abaf10896b36",
+  "digest": "4b56793b8b9a7f3f238d4c2a8be1178b86f4cd6c5453899b663f509d6190ed92",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT count(o) AS count\nFROM (o:`Order`)",
+  "query_text": "SELECT count(o) AS count\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -4368,10 +4368,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "3b8d53124614dd9434fdce494ab75d2e3ac99455cb8ae6a27775e0ca9eebaaa0",
+  "digest": "4b80b545e53ccf6a4ceee8e9f6a30026383ebf9c46171c281c2454a49a5ad03e",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "reply": {
    "definitions_used": [
     {
@@ -5262,10 +5262,10 @@
   "beside": [
    "Order"
   ],
-  "digest": "9d2aec2cc735ef1bd0b75b7f0b51453bc91d2495e52722cdae6edca7c838dc55",
+  "digest": "5c4a909f660108d4fdf8bf8d68ca4e2eccf99706da7a97c5fefe812a0aaf0c1b",
   "groups": null,
   "objects": false,
-  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)",
+  "query_text": "SELECT sum(o.amount) AS total\nFROM (o:`Order`)\nWHERE o IN VIEW `Valid orders`",
   "status": "answered",
   "today": false,
   "total": 107,
