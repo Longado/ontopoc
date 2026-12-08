@@ -69,7 +69,7 @@ function ComponentForm({ c, metas, types, onChange, onRemove }) {
         <div className="op-row inline wide">
           <Select label={t("boards.form.measure")} value={c.measure} onChange={(v) => set({ measure: v, fn: fnOptions(fields.find((f) => f.key === v), meta?.aggregations ?? {}).includes(c.fn) ? c.fn : "count" })}>
             {!needsNumber && <option value="">{t("boards.form.rowCount")}</option>}
-            {(needsNumber ? numeric : fields).map((f) => <option key={f.key} value={f.key}>{f.name}</option>)}
+            {(needsNumber ? numeric : fields.filter((f) => f.groupable !== false)).map((f) => <option key={f.key} value={f.key}>{f.name}</option>)}
           </Select>
           {["number", "bar", "pie"].includes(c.kind) && (
             <Select label={t("boards.form.fn")} value={c.fn} onChange={(v) => set({ fn: v })}>

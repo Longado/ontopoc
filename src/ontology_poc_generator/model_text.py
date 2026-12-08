@@ -100,10 +100,28 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "the explanation goes out with its label: written by AI, the step settings rule"),
     ('http', r'POST /api/workspace/types/suggest|GET /api/workspace/tasks', r'(proposed|tasks\[\d+\]\.proposed)\[\d+\]\.basis',
      "object type suggestions are drafts shown as the model's; applied only with a draft receipt"),
+    # A7, an AI-generated derived property (ai_properties): the value of each row is the model's answer, checked against the output type (a short text at most
+    # max_chars long). Each exit below carries the value beside ai_generated (on the property, its column, or the line that names it): the page badges it "AI-generated".
+    ('http', r'GET /api/workspace/types/[^/]+/derived', r'derived\[\d+\]\.(trial\.examples\[\d+\]\.value|ai\.review_rows\[\d+\]\.(ai\[\d+\]|expected)|ai\.labels\[\d+\]\.expected)',
+     "an AI-generated property's values and its sample review's answers (beside the answer a person expected), on its card, which carries ai_generated and the badge"),
+    ('http', r'POST /api/workspace/types/derived/ai(/(update|review|label))?', r'trial\.examples\[\d+\]\.value|rows\[\d+\]\.(values\[\d+\]|expected)|labels\[\d+\]\.expected',
+     "the same values and review answers (beside the answer a person expected), returned to the person who saves, labels or reviews the AI-generated property"),
+    ('http', _ASK, r'answer\.groups\[\d+\]\[\d+\]',
+     "a group of an answer by an AI-generated category or number: held to its list or range by code, and the answer names it in ai_generated (a short text is never grouped on)"),
+    ('record', 'qa_question', r'(answer\.)?answer\.groups\[\d+\]\[\d+\]', "the same group, as the answer is kept"),
+    ('http', r'POST /api/workspace/(explore/chart|dashboards/(data|preview))', r'(.*\.)?(groups|table|hidden_groups)\[\d+\]\.(key|label)',
+     "a group of a chart by an AI-generated category or number: held to its list or range, and the chart names it in ai_generated (a short text is never grouped on)"),
+    ('http', r'GET /api/workspace/types/[^/]+/objects', r'rows\[\d+\]\[\d+\]',
+     "a cell of a type's objects: an AI-generated property's column is marked ai_generated in columns, and the page badges it"),
+    ('http', r'POST /api/workspace/explore/table', r'rows\[\d+\]\[\d+\]',
+     "a cell of the explorer's table: an AI-generated property's field is marked ai_generated in columns and fields, and the page badges it"),
     ('http', r'POST /api/workspace/case-sets/draft|GET /api/workspace/case-sets',
      r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
      "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
      "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
+    ('http', r'POST /api/workspace/dashboards/draft',
+     r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
+     "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query is code's own text of the query it compiled and ran, and nothing is saved until the person presses Apply"),
 ]
 
 

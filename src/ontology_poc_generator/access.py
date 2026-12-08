@@ -37,6 +37,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/dashboards(/.+)?', 'viewer'),   # which boards a person may open follows the board's scope (dashboards._may_open)
     ('POST', r'/api/workspace/dashboards/data', 'viewer'),   # a board worked out for whoever opens it, over what they may see
     ('POST', r'/api/workspace/dashboards(/(update|delete|preview))?', 'builder'),
+    ('POST', r'/api/workspace/dashboards/draft', 'builder'),   # a board drafted from one sentence: at most 3 model calls, nothing saved; a person at the page only (board_drafter; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/agent/(definitions|unconfirmed)', 'viewer'),   # what an outside agent reads, as the token's person (agent_access)
     ('GET', r'/api/workspace/agent/standing', 'viewer'),   # whether each definition the person may see is confirmed, by whom, on which data; ?id= one, ?format=csv the confirmed ones (agent_access.standing)
     ('GET', r'/api/workspace/agent/schema', 'viewer'),   # the same confirmed definitions as OWL and SHACL files, schema only; ?file=ontology or shapes for one (owl_export)
@@ -70,6 +71,7 @@ ROUTES: list[tuple[str, str, str]] = [
     # change data, start model work, write definitions
     ('POST', _UPLOAD_AND_DELETE, 'builder'),
     ('POST', r'/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?', 'builder'),
+    ('POST', r'/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?', 'builder'),   # an AI-generated derived property: defined, its sample labelled and reviewed, its values computed by a person signed in (SIGNED_IN_POSTS); confirmed through derived/confirm (ai_properties)
     ('POST', r'/api/workspace/types/dbt-import', 'builder'),   # a dbt manifest read into proposals: previewed on a copy, applied through the type and relation forms' own functions (dbt_import)
     ('POST', r'/api/workspace/relations(/(update|confirm|preview))?', 'builder'),
     ('POST', r'/api/workspace/queue/(confirm|confirm-group|send-back)', 'builder'),
@@ -163,15 +165,20 @@ WRITEBACK_POSTS = ('/api/workspace/writeback', '/api/workspace/writeback/preview
 # What a token may not do either, though no one vouches by it: write a question we need with what it should give (it is proposed by a named person, like the
 # confirmation it waits for), and start a run of the list (one action that makes many model calls on its own budget line, started by a person at the page);
 # write or edit an agent profile (its instructions go into the question writer's prompt for everyone who asks through it).
+# Drafting a board from a sentence is the same kind of act: it spends model calls, and its draft is read and applied by the person who asked (board_drafter).
+# A token of scope all may still save a board it wrote itself (POST /api/workspace/dashboards), as before.
 # Setting up, testing, deleting and pulling a data source (a database or a REST API) are a person's at the page too: each opens an outbound connection with a sealed
 # password or token, and a pull writes a new dataset version that sends confirmed definitions back (tests/test_source_rest.py). Reading the sources stays open.
 # A source's schedule (a pull later) is refused to a token in workspace_schedules (NeedsPerson), on the row the request loads.
 SOURCE_POSTS = ('/api/workspace/sources', '/api/workspace/sources/update', '/api/workspace/sources/delete', '/api/workspace/sources/test', '/api/workspace/sources/pull',
                 '/api/workspace/sources/refresh')
 SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
+                   # an AI-generated derived property: what it asks the model, the sample a person labels and the count against it, and the calls that work out its values
+                   '/api/workspace/types/derived/ai', '/api/workspace/types/derived/ai/update', '/api/workspace/types/derived/ai/draw', '/api/workspace/types/derived/ai/label',
+                   '/api/workspace/types/derived/ai/review', '/api/workspace/types/derived/ai/recompute',
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
                    '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
-                   '/api/workspace/watches/subscribe',
+                   '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft',
                    '/api/workspace/profiles', '/api/workspace/profiles/update') + SOURCE_POSTS   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
 
 

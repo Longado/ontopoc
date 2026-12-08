@@ -19,6 +19,7 @@ import math
 import sqlite3
 
 from ontology_poc_generator.caliber import grey_reasons, lines_of, root_reason
+from ontology_poc_generator.ai_properties import text_only_refusal
 from ontology_poc_generator.derived_properties import confirmed_columns
 from ontology_poc_generator.entity_names import matches_name
 from ontology_poc_generator.named_views import ORDERED_TEXT
@@ -74,7 +75,7 @@ def _load(conn, user: dict | None, english: str) -> dict:
     rows = [{'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived},
              'outside': {f'derived:{d["english_name"]}' for d in derived if pos in d['outside']}} for n, (pos, rec) in enumerate(kept, 1)]
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
-               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None} for d in derived]
+               'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {})} for d in derived]
     for p in content['properties']:
         held = element_row(conn, enum_id(english, p['column'])) if p['enum'] else None
         fields.append({'key': p['column'], 'column': p['column'], 'name': p['name'], 'type': p['type'], 'code': p['enum'], 'derived': False, 'is_key': p['column'] in content['key'],
@@ -110,12 +111,16 @@ def _options(table: dict, field: dict) -> list[dict] | None:
 
 def _field_view(table: dict, f: dict, with_options: bool = True) -> dict:
     out = {k: f[k] for k in ('key', 'name', 'type', 'code', 'derived', 'is_key', 'confirmed', 'says')}
+    if f.get('ai_generated'):   # a value the model wrote for each row: labelled wherever it is shown
+        out['ai_generated'] = True
+    if f.get('ai_text'):   # words the model wrote: no group, no filter, and no list of its values to pick one from (ai_properties.text_only_refusal)
+        out['groupable'] = False
     out['numeric'] = f['type'] in NUMBER_TYPES and not f['code']
     out['ordered'] = f['type'] in NUMBER_TYPES or f['type'] in ORDERED_TEXT
     out['meaning_state'] = f['meaning']['state'] if f['meaning'] else None
     out['labels'] = f['labels']
     if with_options:
-        out['options'] = _options(table, f)
+        out['options'] = None if f.get('ai_text') else _options(table, f)
     return out
 
 
@@ -204,6 +209,8 @@ def _holds_word(row: dict, fields: list[dict], word: str) -> bool:
     """Whether the word is in the key or any column of the row (a code is also read by its meaning), ignoring case."""
     wanted = word.casefold()
     for f in fields:
+        if f.get('ai_text'):   # words the model wrote are not searched either
+            continue
         v = _row_text(_value(row, f))
         if v is not None and (wanted in v.casefold() or wanted in (f['labels'].get(v) or '').casefold()):
             return True
@@ -216,6 +223,8 @@ def _check_filters(table: dict, filters: list[dict]) -> list[dict]:
         field = table['by_key'].get(flt['field'])
         if field is None:
             raise TypeRefused(tr(f'这个对象类型里没有“{flt["field"]}”这个字段', f'This object type has no field "{flt["field"]}"'))
+        if field.get('ai_text'):
+            raise TypeRefused(text_only_refusal(field['name']))
         if flt['op'] in ORDER_OPS and not (field['type'] in NUMBER_TYPES or field['type'] in ORDERED_TEXT):
             raise TypeRefused(tr(f'“{field["name"]}”是{field["type"]}，不能比大小；数字、年月、日期才可以', f'"{field["name"]}" is {field["type"]} and cannot be compared by size; only numbers, months and dates can'))
         if flt['op'] not in NO_VALUE and not flt['value'].strip():
@@ -368,7 +377,8 @@ def _outside(table: dict, row: dict) -> list[int]:
 
 
 def _columns(table: dict) -> list[dict]:
-    return [{'column': f['key'], 'name': f['name'], 'type': f['type'], 'key': f['is_key'], 'derived': f['derived'], 'confirmed': f['confirmed'], 'says': f['says']} for f in table['fields']]
+    return [{'column': f['key'], 'name': f['name'], 'type': f['type'], 'key': f['is_key'], 'derived': f['derived'], 'confirmed': f['confirmed'], 'says': f['says'],
+             **({'ai_generated': True} if f.get('ai_generated') else {})} for f in table['fields']]
 
 
 def _enums(table: dict) -> dict:
@@ -537,6 +547,9 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
         table, rows = {**table, 'by_key': {**table['by_key'], chart['group']: reached['field']}}, reached['placed']
         used += reached['used']
     group, measure = _chart_fields(table, chart)
+    for f in (group, measure):
+        if f is not None and f.get('ai_text'):
+            raise TypeRefused(text_only_refusal(f['name']))
     meaning = True
     for f in (group, measure):
         if f is not None and f['derived']:
@@ -553,7 +566,8 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     if fanned:
         raise TypeRefused(fan_refusal(measure['name'], pipeline, chart['fn'] if kind in ('number', 'bar', 'pie') else 'table'))
     out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), 'group': group and group['name'], 'measure': measure and measure['name'],
-           'fn': chart['fn'], 'rows_limited': table['limit'] is not None}
+           'fn': chart['fn'], 'rows_limited': table['limit'] is not None,
+           **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {})}   # a category or number the model gave each row
     if kind == 'histogram':
         return {**out, **_histogram(rows, measure, chart['bins'])}
     if reached is not None:

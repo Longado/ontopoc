@@ -121,6 +121,14 @@ export const confirmDerived = (type, englishName, version, seen, newValues = und
 export const trialDerived = (payload) => tryDerived("/trial", payload);
 export const shapeDerived = (type, path) => tryDerived("/shape", { type, path });
 export const checkDerivedExpression = (type, expression) => tryDerived("/expression", { type, expression });
+// an AI-generated derived property (ai_properties): defined, labelled, reviewed and computed by a person signed in; confirmed through confirmDerived
+const aiPath = (tail = "") => `/api/workspace/types/derived/ai${tail}`;
+export const createAiProperty = (payload) => send(aiPath(), payload);
+export const updateAiProperty = (payload, version) => send(aiPath("/update"), { ...payload, version });
+export const drawAiRows = (type, englishName, n = 20) => tryDerived("/ai/draw", { type, english_name: englishName, n });
+export const labelAiRows = (type, englishName, labels, remove = []) => send(aiPath("/label"), { type, english_name: englishName, labels, remove });
+export const reviewAiProperty = (type, englishName) => send(aiPath("/review"), { type, english_name: englishName });
+export const recomputeAiProperty = (type, englishName, retryFailed = false) => send(aiPath("/recompute"), { type, english_name: englishName, ...(retryFailed ? { retry_failed: true } : {}) });
 export const suggestTypes = (datasets, purpose) => send("/api/workspace/types/suggest", { datasets, purpose });
 /** A dbt manifest.json (its text): with apply false, what it would propose and skip, nothing written; with apply true, put forward for another builder to confirm. */
 export const importDbt = (manifest, apply) => send("/api/workspace/types/dbt-import", { manifest, apply });
@@ -290,6 +298,8 @@ export const getBoard = (id) => request(`/api/workspace/dashboards/${id}`);
 /** The board worked out for this person; `bar` is the filter bar's picks {field: value}; `params` the values typed for its parameters {name: value}. */
 export const getBoardData = (id, bar = {}, params = {}) => readPost("/api/workspace/dashboards/data", { id, bar, params });
 export const previewBoard = (spec, bar = {}, params = {}) => readPost("/api/workspace/dashboards/preview", { spec, bar, params });
+/** A board drafted by the model from one sentence and checked by code: {title, spec, components, dropped, preview, refused, calls, max_calls, model}. Nothing is saved. */
+export const draftBoard = (sentence) => readPost("/api/workspace/dashboards/draft", { sentence });
 export const createBoard = (payload) => send("/api/workspace/dashboards", payload);
 export const updateBoard = (payload) => send("/api/workspace/dashboards/update", payload);
 export const deleteBoard = (id) => send("/api/workspace/dashboards/delete", { id });

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { AiBadge } from "./TypeAiProperty.jsx";
 import { SourceValue } from "./SourceValue.jsx";
 import { ChartResult, GroupColumns, GroupShape, NotOfficial, Standing } from "./ChartView.jsx";
 import { exploreChart, exploreTable, getExploreMeta } from "./api.js";
@@ -17,7 +18,7 @@ function FilterRow({ filter, fields, onChange, onRemove }) {
   return (
     <div className="inline wide filter-row">
       <Select label={t("objects.filter.field")} value={filter.field} onChange={(v) => onChange({ field: v, op: "eq", value: "" })}>
-        {fields.map((f) => <option key={f.key} value={f.key}>{f.name}{f.derived ? t("objects.filter.derived") : ""}</option>)}
+        {fields.filter((f) => f.groupable !== false || f.key === filter.field).map((f) => <option key={f.key} value={f.key}>{f.name}{f.derived ? t("objects.filter.derived") : ""}</option>)}
       </Select>
       <Select label={t("objects.filter.compare")} value={filter.op} onChange={(v) => onChange({ ...filter, op: v })}>
         {ops.map((o) => <option key={o} value={o}>{OPS[o]}</option>)}
@@ -57,7 +58,7 @@ function ChartControls({ chart, setChart, fields, reach, aggregations }) {
       <label className="field"><span className="caption">{t("objects.chartCtl.measureBy")}</span>
         <Select label={t("objects.chartCtl.measure")} value={chart.measure} onChange={(v) => set({ measure: v, fn: fnOptions(fields.find((f) => f.key === v), aggregations).includes(chart.fn) ? chart.fn : "count" })}>
           {!needsNumber && <option value="">{t("objects.chartCtl.rows")}</option>}
-          {(needsNumber ? numeric : fields).map((f) => <option key={f.key} value={f.key}>{f.name}{f.derived ? t("objects.filter.derived") : ""}</option>)}
+          {(needsNumber ? numeric : fields.filter((f) => f.groupable !== false)).map((f) => <option key={f.key} value={f.key}>{f.name}{f.derived ? t("objects.filter.derived") : ""}</option>)}
         </Select>
       </label>
       {(chart.kind === "number" || chart.kind === "bar" || chart.kind === "pie") && (
@@ -87,7 +88,7 @@ function TableView({ id, result, page, setPage }) {
         <table>
           <thead>
             <tr>
-              {result.columns.map((c) => <th key={c.column} title={c.says}>{c.derived ? <><a href={hrefFor({ page: "type", id, tab: "derived" })}>{c.name}</a> <span className={c.confirmed ? "small" : "muted small"}>{c.confirmed ? t("objects.table.derived") : t("objects.table.derivedUnconfirmed")}</span></> : c.name}</th>)}
+              {result.columns.map((c) => <th key={c.column} title={c.says}>{c.derived ? <><a href={hrefFor({ page: "type", id, tab: "derived" })}>{c.name}</a> <span className={c.confirmed ? "small" : "muted small"}>{c.confirmed ? t("objects.table.derived") : t("objects.table.derivedUnconfirmed")}</span>{c.ai_generated && <> <AiBadge item={c} /></>}</> : c.name}</th>)}
               <th />
             </tr>
           </thead>
