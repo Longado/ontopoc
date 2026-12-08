@@ -78,3 +78,14 @@ test("under an empty lookup's note the line about the model's words points up, i
   const answer = page.slice(page.indexOf("export function Answer("));
   assert.match(answer, /view\.note && reasonSource\(record, "above"\) && <p className="muted small">\{reasonSource\(record, "above"\)\}<\/p>/);   // it comes after the note
 });
+
+// The first-hour walk (2026-12-08): nothing confirmed to answer from. The service names what is missing and the page it is made on (refusal.next: [{href, text}]);
+// the card shows each as a link.
+test("a refusal with nothing in scope links each next step the service names", () => {
+  const page = readFileSync(new URL("./QaPage.jsx", import.meta.url), "utf8");
+  const card = page.slice(page.indexOf("function Refusal("), page.indexOf("export function Answer("));
+  const scope = card.slice(card.indexOf('r?.kind === "not_in_scope"'), card.indexOf('r?.kind === "definition_unmet"'));
+  assert.match(scope, /r\.next\?\.map\(/);
+  assert.match(scope, /href=\{n\.href\}/);
+  assert.match(scope, /\{n\.text\}/);
+});
