@@ -3,7 +3,7 @@ of tests/fixtures/dosing (a specification, its vocabulary and state map, its rul
 tests/test_relations_many (a link table joins them).
 
 - Lineage draws rule items with the clause each comes from (and its document) and the vocabulary terms each uses; case sets with what their cases cite and the
-  dataset version they ran against; and who uses a derived property (views, boards). Each edge is computed from what is stored; a case citing what no rule item
+  dataset version they ran against; and who uses a derived property (views, boards, watches). An AI-generated derived property is drawn as derived, marked AI. Each edge is computed from what is stored; a case citing what no rule item
   of the document held when the check ran is listed as "can't trace", with the reason, never drawn.
 - What a change touches is asked of the existing impact route ({touches: a node of the lineage}): a clause lights its rule items, the items that refer to them,
   and the cases citing any of them.
@@ -17,7 +17,9 @@ import sqlite3
 from urllib.parse import quote as url_quote
 
 from ontology_poc_generator.grammars import plain
+from tests.test_ai_property import AiPropertyCase
 from tests.test_case_check import CASES_TEXT, NO_FORM, RECORDS_TEXT
+from tests.test_pipeline_llm import RowModel
 from tests.test_relations_many import ARTICLES, LINKS, TAGS, ManyCase
 from tests.test_rule_items import ITEMS, DosingCase, part
 
@@ -120,6 +122,23 @@ class DerivedLineageTests(ManyCase):
             touched = set(self.ok(bob.post(IMPACT, {'touches': derived}))['touched'])
             self.assertEqual(touched, {'objview:Long reads', f'board:{board["id"]}'})
 
+    def test_a_watch_reading_a_derived_property_uses_it(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.tagged(base)
+            ann, bob = team['ann'], team['bob']
+            self.ok(ann.post('/api/workspace/types/derived', {'type': 'article', 'english_name': 'double_words', 'name': 'Double words', 'kind': 'function', 'expression': 'words * 2'}))
+            line = next(d for d in self.ok(bob.get('/api/workspace/types/article/derived'))['derived'] if d['id'] == 'double_words')
+            self.ok(bob.post('/api/workspace/types/derived/confirm', {'type': 'article', 'english_name': 'double_words', 'version': line['version'], 'seen': line['seen']}))
+            made = self.ok(ann.post('/api/workspace/watches', {'name': 'Words written', 'type': 'article', 'measure': 'derived:double_words', 'fn': 'sum',
+                                                               'when': {'op': 'gt', 'value': 1000}, 'channel': 'in_app', 'recipients': []}))
+            graph = self.ok(ann.get(LINEAGE))
+            derived, watch = 'derived:article:double_words', f'watch:{made["id"]}'
+            node = next(n for n in graph['nodes'] if n['id'] == watch)
+            self.assertEqual((node['kind'], node['name'], node['state']), ('watch', 'Words written', 'confirmed'))
+            self.assertIn({'from': derived, 'to': watch}, graph['edges'])   # the number it watches reads the derived property
+            self.assertIn({'from': 'objtype:article', 'to': watch}, graph['edges'])
+            self.assertIn(watch, self.ok(bob.post(IMPACT, {'touches': derived}))['touched'])
+
     def ok(self, response, status=200):
         self.assertEqual(response[0], status, response[1])
         return response[1]
@@ -175,3 +194,17 @@ class ManyPivotTests(ManyCase):
             offered = {r['id']: r for r in self.ok(team['ann'].get('/api/workspace/explore/tag'))['relations']}
             self.assertFalse(offered['article_tag']['confirmed'])
             self.assertIn('Bob', offered['article_tag']['who_can_confirm'])
+
+
+class AiLineageTests(AiPropertyCase):
+    def test_an_ai_property_is_drawn_as_derived_and_labelled_ai(self):
+        with self.service(gateway=RowModel()) as (base, _):
+            team = self.team(base)
+            self.create(team['ann'])
+            status, graph = team['bob'].get(LINEAGE)
+            self.assertEqual(status, 200, graph)
+            node = next(n for n in graph['nodes'] if n['id'] == 'derived:ticket:issue_class')
+            self.assertEqual((node['kind'], node['derived_kind'], node.get('ai_generated')), ('derived', 'ai', True))
+            self.assertIn({'from': 'objtype:ticket', 'to': node['id']}, graph['edges'])
+            plain_ones = [n for n in graph['nodes'] if n['kind'] == 'derived' and n['derived_kind'] != 'ai']
+            self.assertFalse(any('ai_generated' in n for n in plain_ones))
