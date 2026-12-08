@@ -152,6 +152,30 @@ class StepCheckTests(unittest.TestCase):
                 self.assertNotEqual(make(), base)
         self.assertEqual(pipeline_python.step_sha256(step()), base)
 
+    def test_the_fuel_rate_is_the_one_measured_for_this_machine_and_the_lowest_where_none_was(self):
+        # measured fuel per second of guest CPU differs about 8x between the aarch64 VM and the x86_64 demo VM (PYTHON-STEP.md §4): one rate for all
+        # would let the CPU limit run several times longer on the slower one
+        rate = pipeline_python.fuel_per_second
+        self.assertEqual(rate('aarch64'), 23_000_000_000)
+        self.assertEqual(rate('arm64'), rate('aarch64'))   # macOS names the same architecture arm64
+        self.assertEqual(rate('x86_64'), 2_500_000_000)
+        self.assertEqual(rate('AMD64'), rate('x86_64'))   # Windows names it AMD64
+        known = [rate(m) for m in ('aarch64', 'arm64', 'x86_64', 'AMD64')]
+        for unknown in ('riscv64', 'ppc64le', 's390x', ''):
+            with self.subTest(machine=unknown):
+                self.assertEqual(rate(unknown), min(known))   # unknown: the lowest measured rate, so the limit stops sooner, not later
+        for machine, expected in (('x86_64', 2_500_000_000), ('aarch64', 23_000_000_000), ('riscv64', min(known))):
+            with self.subTest(platform=machine), mock.patch('platform.machine', return_value=machine):
+                self.assertEqual(rate(), expected)   # with no argument it asks platform.machine()
+
+    def test_the_runner_gets_the_cpu_limit_at_this_machines_fuel_rate(self):
+        import platform
+        self.assertEqual(pipeline_python.FUEL_PER_SECOND, pipeline_python.fuel_per_second(platform.machine()))
+        with mock.patch.object(pipeline_python, 'FUEL_PER_SECOND', 2_500_000_000):
+            self.assertEqual(pipeline_python._limits_for_runner()['fuel'], pipeline_python.LIMITS['cpu_seconds'] * 2_500_000_000)
+            x86 = pipeline_python.step_sha256(step())
+        self.assertNotEqual(_attr('FUEL_PER_SECOND', 23_000_000_000, lambda: pipeline_python.step_sha256(step())), x86)   # another rate is another limit
+
     def test_the_ai_draft_cannot_write_a_python_step(self):
         self.assertNotIn('python', pipeline_assist.ALLOWED_STEPS)
         raw = {'steps': [{'summary': 'x', 'step': {'type': 'python', 'from': 'i', 'code': 'def process(rows):\n    return rows', 'reads': ['note'],
