@@ -48,6 +48,7 @@ import urllib.request
 import zipfile
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.sql_names import row_name, table_row
 from ontology_poc_generator.pipeline_ops import _new_name, carry, visible
 
 RUNTIME = {'name': 'cpython-3.15.2-wasi', 'python': '3.15.2',
@@ -258,7 +259,7 @@ def count_steps(spec: dict) -> None:
 def python_sql(table: str, src: str, source_columns: list[dict], added: list[dict], answers: str) -> str:
     q = lambda name: '"' + name.replace('"', '""') + '"'
     selects = [f's.{q(c["name"])}' for c in source_columns] + [f'a.v{i} AS {q(c["name"])}' for i, c in enumerate(added)]
-    return f'CREATE TEMP TABLE {table} AS SELECT {", ".join(selects)} FROM {src} AS s LEFT JOIN {answers} AS a ON a.rid = s.rowid'
+    return f'CREATE TEMP TABLE {table} AS SELECT {", ".join(selects)} FROM {src} AS s LEFT JOIN {answers} AS a ON a.rid = s.{row_name(c["name"] for c in source_columns)}'
 
 
 def step_fields(step: dict) -> dict:
@@ -1066,7 +1067,8 @@ def prepare(engine, ctx: dict, step: dict, src: str, source_columns: list[dict],
     spent = _admit(ctx, step)
     q = lambda name: '"' + name.replace('"', '""') + '"'
     reads = step['reads']
-    rows = [(r[0], dict(zip(reads, r[1:]))) for r in engine.execute(f'SELECT rowid, {", ".join(q(c) for c in reads)} FROM {src} ORDER BY rowid')]
+    row = table_row(engine, src)   # rowid, or its other name when a column is called rowid (sql_names)
+    rows = [(r[0], dict(zip(reads, r[1:]))) for r in engine.execute(f'SELECT {row}, {", ".join(q(c) for c in reads)} FROM {src} ORDER BY {row}')]
     width = len(step['columns'])
     engine.execute(f'DROP TABLE IF EXISTS temp.{answers}')
     engine.execute(f'CREATE TEMP TABLE {answers} (rid INTEGER PRIMARY KEY{"".join(f", v{i}" for i in range(width))})')
@@ -1117,7 +1119,7 @@ def prepare_table(engine, ctx: dict, step: dict, sources: list, target: str, lea
             batch.clear()
 
     def rows_of(table: str, columns: list[str]):
-        for row in engine.execute(f'SELECT {", ".join(q(c) for c in columns)} FROM {table} ORDER BY rowid'):
+        for row in engine.execute(f'SELECT {", ".join(q(c) for c in columns)} FROM {table} ORDER BY {table_row(engine, table)}'):
             yield dict(zip(columns, row))
     record = {'step_sha256': step_sha256(step), 'code_sha256': code_sha256(step), 'mode': 'table', 'inputs': [ref for ref, _, _ in sources],
               'columns': step['columns'], 'runtime': runtime_record('table'), 'limits': LIMITS, 'table_limits': TABLE_LIMITS}

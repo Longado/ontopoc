@@ -14,6 +14,7 @@ person who confirmed, and when, are read from the confirmation snapshots.
 """
 from __future__ import annotations
 
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
 import contextlib
 import contextvars
@@ -906,7 +907,8 @@ def _rules_readout(conn, element_id: str, content: dict, dataset: dict | None, u
         return [{**r, 'says': rule_says(r, names), 'broken': f['broken'], 'examples': f['examples']} for r, f in zip(rules, ahead['found']['rules'])]
     only = None
     if limit is not None:   # a row rule names this person: only their rows are counted, through a temporary list of them
-        cursor = conn.execute(f'SELECT rowid, * FROM {_quote(dataset["table_name"])} ORDER BY rowid')
+        row = table_row(conn, _quote(dataset['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
+        cursor = conn.execute(f'SELECT {row}, * FROM {_quote(dataset["table_name"])} ORDER BY {row}')
         names_now = [c[0] for c in cursor.description][1:]
         kept = [(r[0],) for r in cursor if keeps(dict(zip(names_now, r[1:])), limit)]
         only = 'value_rule_rows'
@@ -1591,8 +1593,9 @@ def type_objects(conn, english_name: str, page: int, user: dict | None) -> dict:
         total = dataset['rows_stored']
         pages = max(1, -(-total // OBJECT_PAGE))
         page = min(max(page, 1), pages)
-        fetched = [list(r) for r in conn.execute(f'SELECT rowid, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} '
-                                                 f'ORDER BY rowid LIMIT {OBJECT_PAGE} OFFSET {(page - 1) * OBJECT_PAGE}')]
+        row = table_row(conn, q(dataset['table_name']))
+        fetched = [list(r) for r in conn.execute(f'SELECT {row}, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} '
+                                                 f'ORDER BY {row} LIMIT {OBJECT_PAGE} OFFSET {(page - 1) * OBJECT_PAGE}')]
         numbers, rows = [r[0] for r in fetched], [r[1:] for r in fetched]
     else:   # a row rule names this person (or none does): only the rows it keeps, paged here
         kept = [(i, r) for i, r in enumerate(dataset_records(conn, dataset), 1) if keeps(r, limit)]

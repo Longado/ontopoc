@@ -132,6 +132,8 @@ export default {
   "export.cell": "工作表“{sheet}”第 {row} 行“{column}”列",
   "upl.namedSep": "：",
   "upl.formulaTitle": "读 Excel 公式时改了这些格子（还没有写入）",
+  "upl.renamedHeaders": "表头换了名字存下：{headers}（只差大小写的名字算同一个，rowid、_rowid_、oid 三个要留一个给行号；按主键更新时，文件里的表头也这样对上）",
+  "upl.renamedOne": "“{written}”存为“{stored}”",
   "upl.askFootFormulas": "继续就按上面读到的内容写入新版本",
   "formula.asTextCount_one": "{count} 个公式格子没有存下计算结果，按公式原文读入",
   "formula.asTextCount_other": "{count} 个公式格子没有存下计算结果，按公式原文读入",
