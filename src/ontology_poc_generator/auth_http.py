@@ -322,7 +322,7 @@ class Gate:
             from ontology_poc_generator import agent_requests   # how many requests of one agent token may wait at once
             from ontology_poc_generator import pipeline_python   # whether Python steps may run here, and why not
             h.reply(200, {'two_person': accounts.two_person(conn), 'smtp': notice_email.public(conn), 'agent_requests_waiting': agent_requests.waiting_limit(conn),
-                          'python_steps': pipeline_python.gate(conn)})
+                          'python_steps': pipeline_python.gate(conn, user)})
         elif path == '/api/settings':
             from ontology_poc_generator import agent_requests, notice_email, pipeline_python
             if 'two_person' not in payload and 'smtp' not in payload and agent_requests.SETTING not in payload and pipeline_python.SETTING not in payload:

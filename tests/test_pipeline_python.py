@@ -592,7 +592,8 @@ class ServiceTests(SigningTestCase):
             team = self.team(base)
             self.switch(team['admin'])
             ann = team['ann']
-            code = 'import os\ndef process(rows):\n    os.write(1, b\'{"shout":"\\\\ud800X"}\\n\' * len(rows))\n    os._exit(0)\n'
+            code = 'import os\ndef process(rows):\n    line = \'{"shout":"\\\\\' + \'u\' + \'d8\' + \'00X"}\\n\'   # the escape is made at run time: the saved code (logged) does not hold it\n    os.write(1, bytes(line, "ascii") * len(rows))\n    os._exit(0)\n'
+            self.assertNotIn('ud800', code)
             self.assertEqual(ann.post(PIPELINES, {'name': 'shout', 'spec': spec(step(code=code))})[0], 200)
             caught = io.StringIO()
             with redirect_stderr(caught):

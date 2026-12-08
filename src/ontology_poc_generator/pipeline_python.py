@@ -403,6 +403,10 @@ def stored(value, kind: str):
     if kind == 'text':
         if not isinstance(value, str) or len(value) > LIMITS['text_chars']:
             raise BadOutput('not text')
+        try:
+            value.encode('utf-8')   # JSON can escape a lone surrogate, which SQLite cannot store: refused here, never left to fail in the write with the text in its words
+        except UnicodeEncodeError:
+            raise BadOutput('not text') from None
         return value
     if kind == 'integer':
         if isinstance(value, bool) or not isinstance(value, int) or not -(2 ** 63) <= value < 2 ** 63:
@@ -516,7 +520,11 @@ def _sandbox_run(step: dict, rows, on_row=None) -> tuple[list, dict]:
                 except BadOutput as exc:
                     bad = tr(f'第 {n + 1} 行输出不合格（{_said(str(exc))}）', f'output row {n + 1} is not valid ({_said(str(exc))})')
                     break
-                (on_row(rows[n][0], values) if on_row else kept.append(values))
+                try:
+                    (on_row(rows[n][0], values) if on_row else kept.append(values))
+                except Exception:   # whatever the write says may quote the guest's values: a fixed message only
+                    bad = tr(f'第 {n + 1} 行输出写不进去', f'output row {n + 1} could not be written')
+                    break
                 n += 1
         finally:
             if bad:
@@ -610,7 +618,7 @@ def set_enabled(conn, on, user: dict) -> dict:
         raise AccountError(tr('Python 步骤只能由管理员在页面上打开或关上，令牌不行', 'Only an admin at the page can turn Python steps on or off, not a token'), 403)
     conn.execute('INSERT OR REPLACE INTO setting(key, value) VALUES (?, ?)', (SETTING, 'on' if on else 'off'))
     _log(conn, user['username'], f'setting:{SETTING}', 'setting_changed', {SETTING: on})
-    return gate(conn)
+    return gate(conn, user)
 
 
 def gate(conn, user: dict | None = None) -> dict:
@@ -619,10 +627,11 @@ def gate(conn, user: dict | None = None) -> dict:
     found = availability()
     on = enabled(conn)
     token = user is not None and user.get('token_id') is not None
-    reason = (tr('令牌和智能体不能运行 Python 步骤，要建设者在页面上或按计划运行', 'a token or an agent cannot run a Python step; a builder at the page or a schedule can') if token else
+    reason = (tr('不知道是谁在运行，Python 步骤不运行', 'nobody is signed in for this run, so Python steps do not run') if user is None else
+              tr('令牌和智能体不能运行 Python 步骤，要建设者在页面上或按计划运行', 'a token or an agent cannot run a Python step; a builder at the page or a schedule can') if token else
               found['reason'] if not found['available'] else
               None if on else tr('管理员还没有在这个工作区打开 Python 步骤', 'an admin has not turned on Python steps in this workspace'))
-    return {'enabled': found['available'] and on and not token, 'reason': reason, 'available': found['available'], 'switched_on': on, 'runtime': found['runtime'], 'limits': LIMITS}
+    return {'enabled': found['available'] and on and user is not None and not token, 'reason': reason, 'available': found['available'], 'switched_on': on, 'runtime': found['runtime'], 'limits': LIMITS}
 
 
 def unavailable_text(sid: str, reason: str | None) -> str:
@@ -661,7 +670,11 @@ def prepare(engine, ctx: dict, step: dict, src: str, source_columns: list[dict],
     try:
         _, detail = _sandbox_run(step, rows, on_row)
         if batch:
-            engine.executemany(insert, batch)
+            try:
+                engine.executemany(insert, batch)
+            except Exception:   # whatever the write says may quote the guest's values: a fixed message and a bad_output record only
+                raise PythonStepFailed(tr('Python 步骤的输出写不进去。没有写任何东西', 'The Python step gave output that could not be written. Nothing was written'),
+                                       {**detail, 'outcome': 'bad_output'}) from None
     except PythonStepFailed as exc:
         exc.detail = {'id': step['id'], **record, **exc.detail}
         raise PythonStepFailed(tr(f'步骤 {step["id"]}：{exc}', f'Step {step["id"]}: {exc}'), exc.detail) from None

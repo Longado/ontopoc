@@ -88,7 +88,9 @@ it and no plain-subprocess path.
   `readline`; one JSON object of scalars only (a nested value is refused); duplicate keys refused (`object_pairs_hook`);
   integers at most 18 digits (`parse_int`); floats finite only (`parse_float`, so `1e400` is refused, not `inf`);
   `NaN`/`Infinity` refused (`parse_constant`); `RecursionError` and `MemoryError` become a `ValueError`; keys exactly the
-  declared columns; each value fits its type; text at most 100,000 characters. Rows are inserted in batches of 1,000
+  declared columns; each value fits its type; text at most 100,000 characters and encodable as UTF-8 (a JSON-escaped lone
+  surrogate is `not text`; a NUL is kept, as every other step keeps it). Any error while writing the rows becomes a fixed
+  message and a `bad_output` record, never the exception's words. Rows are inserted in batches of 1,000
   beside the input `rowid`; nothing is held in memory as a whole. A wrong row count fails the run.
 - **Marks**: every new column inherits `carry(*reads)`, so `unsent`, `ai` and `rep` follow as for the AI step.
 
@@ -117,7 +119,7 @@ The demo container gets `mem_limit: 1500m` as defence in depth (ruling 3); store
   `columns`, `code`) before and after: a token or agent that creates, changes or removes one is refused with 403. AI
   drafts (`pipeline_assist`) never propose one.
 - **Run**: a person at the page (preview, dry run, run) and schedules (which run as their maker). A token never runs one,
-  not even one a builder wrote: the gate refuses before anything starts.
+  not even one a builder wrote, and a run with no user at all is refused: the gate fails closed before anything starts.
 - **Explain**: `explain_steps` sends the step's settings (that it is Python, what it reads and writes) and never its code.
 - **Confirm**: the existing two-person rule; the confirm screen shows the code line by line.
 
