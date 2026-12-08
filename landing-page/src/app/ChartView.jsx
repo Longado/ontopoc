@@ -1,6 +1,7 @@
 import React from "react";
 import { SourceValue } from "./SourceValue.jsx";
-import { AiBadge } from "./TypeAiProperty.jsx";
+import { groupsNote } from "./datasetModel.js";
+import { AiBadge, ModelWrittenBadge } from "./TypeAiProperty.jsx";
 import { GROUP_ORDERS, GROUP_TOPS, barRows, formatNumber, greyText, histogramBars, leftOutLines, notOfficial, pieSlices, queryToParam, sliceColor } from "./explorerModel.js";
 import { useT } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
@@ -160,7 +161,7 @@ function Rows({ result }) {
     <>
       <div className="table-wrap">
         <table>
-          <thead><tr>{result.columns.map((c) => <th key={c.column}>{c.name}{c.ai_generated && <> <AiBadge item={c} /></>}</th>)}</tr></thead>
+          <thead><tr>{result.columns.map((c) => <th key={c.column}>{c.name}{c.ai_generated && <> <AiBadge item={c} /></>}<ModelWrittenBadge item={c} /></th>)}</tr></thead>
           <tbody>
             {result.rows.map((row, r) => {
               const openAt = Math.max(0, objectNameIndex(result.columns, row));
@@ -203,6 +204,7 @@ export function ChartResult({ result, withStanding = true, bare = false }) {
       {kind === "histogram" && (result.bins.length ? <Histogram result={result} grey={grey} /> : <p className="muted">{t("boards.chart.noNumbers")}</p>)}
       {kind === "table" && <StatTable result={result} />}
       {kind === "rows" && <Rows result={result} />}
+      {groupsNote(result) && <p className="warn small">{groupsNote(result)}</p>}
       {(kind === "bar" || kind === "pie" || kind === "table") && leftOutLines(result).map((line) => <p key={line} className="muted small">{line}</p>)}
       {kind !== "rows" && !bare && <p className="muted small">{t("boards.chart.computed", { count: result.rows })}</p>}
       {withStanding && <Standing standing={result.standing} />}
