@@ -27,7 +27,8 @@ cries wolf misleads as surely as one that hides a defect):
   positives_fail     every cited item that holds here can fail the case. The steps are walked again without it: an expected value it gives
                      that is still there, set by no rule (what the steps gave, or what the output rests at in the state the case starts
                      in: passed runs show it there, no rule giving it), was "already held before the trigger"; a case whose expected
-                     values all come out the same without it passes whether or not it is built: error                               positive_cannot_fail
+                     values all come out the same without it passes whether or not it is built: a look (D37: the adjudicators split
+                     on this class, so the case needs a look, with the reason, never fails on it)                               positive_cannot_fail
   effects_asserted   every result that stands at the end (what an event rule or a transition set, what a state rule that holds in the end
                      state sets) is among the expected cells: error when no case of the set asserts it where the item fired the same way
                      (the same top-level conditions held; in the same state, for an item the case cites that has a start state or a
@@ -58,8 +59,9 @@ value observed only there is a default. A default is never counted as evidence, 
 defaults heads the result. A run on no executed records (only the case drafter's, for a set drafted from the clauses alone) has no evidence at all: every
 value is rule or default, and it is kept with no records dataset. With no passed run at all, two checks cannot be made: what an output rests at before the
 trigger (positives_fail learns it from the runs) and whether a run goes against a value the case reads (values_seen). A case whose verdict rests on either
-is needs_runs, "needs a look: no run evidence", never passes, and is counted apart (review of 9d59915f: C15 and C46 passed with no runs and fail with them);
-a positive it cannot show can fail is not counted as covered.
+is needs_runs, "needs a look", never passes, and is counted apart (review of 9d59915f: C15 and C46 passed with no runs); a positive it cannot show can fail
+is not counted as covered. So is a case on a check of a class the adjudicators split on (D37: an error class whose errors on independent adjudicated sets
+are not majority real reports its cases as needing a look, with the class's reason): positives_fail, with records too (C15 and C46).
 
 What a run scores, each with its denominator, so that a case set cannot look good by being small: the errors and the notes, by kind, over the cases; the
 omissions, the required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one, and the order of an
@@ -93,11 +95,11 @@ CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail'
 KINDS = {'version': 'wrong_version', 'requirements': 'requirement_not_exercised', 'readable': 'unreadable', 'values_seen': 'value_never_seen',
          'negatives_fail': 'negative_cannot_fail', 'positives_fail': 'positive_cannot_fail', 'effects_asserted': 'effect_not_asserted',
          'order_checked': 'order_not_checked', 'agrees': 'contradicts_rule', 'purpose_terms': 'purpose_terms_differ', 'no_default': 'rests_on_default'}
-SEVERITIES = ('error', 'note')   # a case fails on an error; a note is shown and never fails it
+SEVERITIES = ('error', 'look', 'note')   # a case fails on an error; a look makes it need a look (D37); a note is shown and never fails it
 SOURCES = ('rule', 'evidence', 'default')   # strongest first; evidence is shown as "seen in a passed run"
 ANY_STATE = '*'   # where an effect is excused by another case: the same conditions held, in any state (an item the case does not cite)
 NO_LEVEL = 'none'   # a verdict that rests on no rule item: below drafted, never "confirmed"
-VERDICTS = ('passes', 'fails', 'needs_look', 'needs_runs')   # needs_runs: needs a look, no run evidence (a check that needs a passed run could not be made)
+VERDICTS = ('passes', 'fails', 'needs_look', 'needs_runs')   # needs_runs: needs a look, each reason in no_runs (a check only a passed run could settle; D37)
 GRAMMARS = {plain.NAME: plain}
 MAX_CASES = 500
 MAX_RECORDS = 5000
@@ -728,8 +730,8 @@ def _tally(verdicts: list[dict]) -> dict:
     return out
 
 
-def _check(name: str, errors: bool, notes: bool, facts: dict) -> dict:
-    return {'check': name, 'ok': not errors, 'severity': 'error' if errors else 'note' if notes else None, 'facts': facts}
+def _check(name: str, errors: bool, notes: bool, facts: dict, look: bool = False) -> dict:
+    return {'check': name, 'ok': not errors, 'severity': 'error' if errors else 'look' if look else 'note' if notes else None, 'facts': facts}
 
 
 def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting=None, evidence=True):
@@ -923,20 +925,25 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
             undone = trace.wrote.get(i) and all(trace.vals.get(t) != v and trace.by_rule.get(t) for t, v in trace.wrote[i])
             if undone and all(now) and all(then):
                 idle.append(items[i]['clause'] or i)
-                erring.add(i)
+                no_runs.append({'check': 'positives_fail', 'why': 'undone', 'item': items[i]['clause'] or i})
+                unsure.add(i)
                 continue
             for c, p, a, b in zip(case['expected'], cell_pairs, now, then):
                 if a and b and not without.by_rule.get(p[0]) and any(j == i for j, _ in given.get(p, [])):
                     rests_at = (resting or {}).get((start, p[0])) if p[0] not in without.vals else None
                     unfailing.append({'cell': c['text'], 'item': items[i]['clause'] or i, 'state': terms.shown(state_term, start) if rests_at else None,
                                       'runs': rests_at[1][:3] if rests_at else []})
-                    erring.add(i)
+                    no_runs.append({'check': 'positives_fail', 'why': 'may_not_fail', 'cell': c['text'], 'value': terms.shown(*p),
+                                    'item': items[i]['clause'] or i, **unfailing[-1]})
+                    unsure.add(i)
                 elif (a and not b and not evidence and p[0] not in without.vals and 'within_ms' not in c and start is not None
                       and (terms.vocabulary.get(p[0]) or {}).get('kind') == 'output' and any(j == i for j, _ in given.get(p, []))):
                     # without the item nothing sets the output: whether it already rests at this value in the start state only a passed run can show
                     no_runs.append({'check': 'positives_fail', 'cell': c['text'], 'item': items[i]['clause'] or i, 'state': terms.shown(state_term, start)})
                     unsure.add(i)
-    checks.append(_check('positives_fail', bool(unfailing or idle), False, {'cells': unfailing, 'items': idle}))
+    # D37: the adjudicators split on this class (D26: 15 real against 13 and 16 clean), so it is never an error: the case needs a look, with the reason
+    # (no_runs), counted apart from passes and fails. The author can still fix it in the case's own grammar (D27)
+    checks.append(_check('positives_fail', False, False, {'cells': unfailing, 'items': idle}, look=bool(unfailing or idle)))
     # effects asserted, and values that agree with the rules
     missing, conflicts, contradicts = [], [], []
     # an event that undid another rule's write here: a conflict to look at, naming both, whatever the case asserts; the value it undid is not a contradiction
@@ -1446,7 +1453,16 @@ def _added(conn, document: str, basis: dict, confirmed_only: bool = False) -> li
 
 
 def _no_runs_says(n: dict) -> str:
-    """What a check that needed a passed run could not settle, in one sentence."""
+    """Why a case needs a look, in one sentence: what a check that needed a passed run could not settle, or (D37) a positive the adjudicators split on."""
+    if n.get('why') == 'may_not_fail':
+        term, _, value = n['value'].partition('=')
+        where_zh = f'在 {n["state"]} 里本来就是 {value}' if n['state'] else f'在触发之前就已经是 {value}'
+        where_en = f'already rests at {value} in {n["state"]}' if n['state'] else f'is already {value} before the trigger'
+        runs = f'；{_list(n["runs"])}' if n['runs'] else ''
+        return tr(f'这个用例可能不会失败：{term} {where_zh}（{n["item"]}{runs}）', f'this case may not be able to fail: {term} {where_en} ({n["item"]}{runs.replace("；", "; ")})')
+    if n.get('why') == 'undone':
+        return tr(f'这个用例可能不会失败：{n["item"]} 给出的值后来都被别的规则改回去了，少了它每个预期值都不变',
+                  f'this case may not be able to fail: other rules change back what {n["item"]} sets, and every expected value comes out the same without it')
     if n['check'] == 'positives_fail':
         return tr(f'没有运行证据：{n["cell"]} 由 {n["item"]} 给出，但没有通过的运行说明它在 {n["state"]} 里触发之前是什么值，所以不知道没有 {n["item"]} 时这条用例会不会失败',
                   f'no run evidence: {n["item"]} gives {n["cell"]}, but no passed run shows what it is in {n["state"]} before the trigger, so whether the case '

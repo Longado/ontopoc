@@ -1,7 +1,7 @@
 // Case check (case_check.py): a case set made elsewhere, held against a document's rule items. The service decides every verdict and every count; this only says them.
 import { t } from "./i18n/index.js";
 
-export const VERDICTS = ["passes", "fails", "needs_look", "needs_runs"];   // needs_runs: needs a look, no run evidence (never a pass)
+export const VERDICTS = ["passes", "fails", "needs_look", "needs_runs"];   // needs_runs: needs a look, each with its reason (no run evidence, or D37) (never a pass)
 export const SOURCES = ["rule", "evidence", "default"];   // "evidence" is shown as "seen in a passed run"
 export const LOW_LEVELS = ["none", "drafted"];   // "none": the verdict rests on no confirmed item, never shown as "confirmed"
 
