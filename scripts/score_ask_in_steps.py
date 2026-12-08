@@ -205,12 +205,16 @@ def _compare(args, gateway, out: Path, rmc, ann, bob) -> int:
         lines.append({'arm': arm, 'set': kind, **replies_line(question, kind, verdict, case['truth'], seconds, body)})
 
     for arm, person in (('old', ann), ('new', bob)):
+        if arm not in args.arms:
+            continue
         for _ in range(args.repeat):
             session = f'w5-{arm}-session-{_}'
             for kind, cases in (('single', singles), ('chained', chained)):
+                if kind not in args.sets:
+                    continue
                 for question, case in cases:
                     scored(arm, kind, question, case, ask_in(person, question, arm, session))
-            for i, (first, then, case) in enumerate(follow_ups):
+            for i, (first, then, case) in enumerate(follow_ups if 'follow_up' in args.sets else []):
                 conversation = f'w5-{arm}-follow-{i}-{_}'
                 status, body, seconds = ask_in(person, first, arm, conversation)
                 lines.append({'arm': arm, 'set': 'follow_up_first', **replies_line(first, 'follow_up_first', None, None, seconds, body)})
@@ -233,7 +237,10 @@ def main(argv=None) -> int:
     parser.add_argument('--model', help='the model to ask (passed on as EIP_MODEL_NAME; an OpenRouter name looks like vendor/model)')
     parser.add_argument('--repeat', type=int, default=1, help='ask each question this many times')
     parser.add_argument('--compare', action='store_true', help='W5: the old default (one structured query, no conversation) against the new (steps, conversation carried), with the follow-ups')
+    parser.add_argument('--sets', default='single,chained,follow_up', help='with --compare: which question sets to ask, comma separated')
+    parser.add_argument('--arms', default='old,new', help='with --compare: which arms to run, comma separated')
     args = parser.parse_args(argv)
+    args.sets, args.arms = set(args.sets.split(',')), set(args.arms.split(','))
     if args.model:
         os.environ['EIP_MODEL_NAME'] = args.model
     rmc = _real_model_check()
