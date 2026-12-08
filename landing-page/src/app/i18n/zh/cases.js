@@ -118,6 +118,7 @@ export default {
   "template.problems": "挡住导出：{list}",
   "template.formulas": "公式单元格，导出只留保存的值，没有就留空：{count} 个（{cells}）",
   "template.links": "指向其他工作簿的链接，导出时去掉：{count} 个（{list}）",
+  "template.leftOut": "导出不带的内容：{list}",
   "template.rows": "表头在第 {row} 行 · {examples} 行示例，导出时去掉",
   "field.id": "用例编号",
   "field.title": "标题（目的）",

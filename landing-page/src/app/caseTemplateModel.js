@@ -51,7 +51,7 @@ export function mappingPayload(template, columns, casesOn) {
 }
 
 /** The lines under a template: who put it forward or confirmed it, what blocks it (each column without a mapping, by name), its formula cells with their
- * text and its links to other workbooks (the export writes neither). */
+ * text, its links to other workbooks (the export writes neither) and what else the export leaves out, by kind and count. */
 export function templateLines(template) {
   const lines = [];
   lines.push(template.state === "confirmed"
@@ -61,6 +61,7 @@ export function templateLines(template) {
   const count = template.formula_count ?? template.formulas?.length ?? 0;
   if (count) lines.push({ key: "formulas", text: t("cases.template.formulas", { count, cells: template.formulas.map((f) => `${f.sheet}!${f.cell} ${f.formula}`).join("; ") }) });
   if (template.external_links?.length) lines.push({ key: "links", text: t("cases.template.links", { count: template.external_links.length, list: template.external_links.join("; ") }), warn: true });
+  if (template.left_out?.length) lines.push({ key: "leftOut", text: t("cases.template.leftOut", { list: template.left_out.map((k) => `${k.label}: ${k.count}`).join("; ") }) });
   return lines;
 }
 

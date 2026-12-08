@@ -7,7 +7,8 @@ demo file it was read from; the file itself is kept apart (case_template_file), 
 
 Reading the demo file goes through the uploads' own reader first (company_sources._read_xlsx: its unpacked-size and cell caps), with a smaller cap of its own
 on the file (MAX_BYTES) and the cells (MAX_CELLS). A file that carries macros (a VBA project, macro sheets) is refused; nothing in it is run, and openpyxl
-runs nothing. Every formula cell is reported with its sheet, cell and formula, and every link to another workbook with its target; none is worked out. A
+runs nothing. Every formula cell is reported with its sheet, cell and formula (a pivot's calculated field too), every link to another workbook with its
+target, and every kind of thing the export leaves out with its count; none is worked out. A
 header over MAX_HEADER characters is refused naming its cell, and so is a merged range that runs from a header row down into the rows below it.
 
 The mapping is proposed from the header names alone, by exact name and synonym in English and Chinese after folding case, width and punctuation (propose); a
@@ -15,23 +16,24 @@ header it cannot place, or one whose field an earlier column already took, is le
 pass or fail, a tester, a date, remarks) are proposed as "leave empty". No model is asked.
 
 The export (GET /api/workspace/case-sets/export?set=&template=) writes nothing: it refuses an unconfirmed mapping, and names each column of the sheet that
-takes the cases that has no mapping and is not marked "leave empty". Otherwise it loads the demo file and keeps every sheet and every header row as they are;
-on the sheet that takes the cases it removes every row below the header (the example rows) and every merged range on them, and writes one row per case, in
-the template's column order, each cell in the first example row's style. A table, a data validation or a conditional format on the example rows is stretched
-to cover the rows written (one that reaches the header keeps its start). The export writes no formula at all: a formula cell left in any sheet becomes the
-value Excel last saved for it, or empty when none was saved, and is listed in the provenance sheet; a validation or a format rule whose formula is not a plain
-number or quoted text is dropped, and so is a defined name that calls a function or points to another workbook; links to other workbooks are removed. Text is
-always written as text: a value that begins with "=" is not a formula. Two sheets are added: a note (the set,
-its document, model and level, the default count grouped by value as the case check counted it, the convention and who confirmed it) and the provenance of
-every cell written: drafted (the model wrote it), cited clause (the clauses it cites; an expected value a rule item backs), observed run (an expected value a
-passed run showed), default (an expected value that rests on a default), code (the case id, a count or a name code put there) or left empty; and each
-formula replaced, with its formula."""
+takes the cases that has no mapping and is not marked "leave empty". Otherwise it builds a new workbook from a whitelist: the sheet names and their order;
+every cell's value and look (font, fill, border, alignment, number format) on the kept sheets, and on the sheet that takes the cases those of the header rows
+only; column widths, row heights, frozen panes and merged ranges (on the cases sheet, those within the header rows); then one row per case, in the template's
+column order, each cell in the first example row's look. It writes no formula at all: a formula cell becomes the value Excel last saved for it, or empty when
+none was saved, and the provenance sheet lists it with its formula. Nothing else is carried (charts, drawings, images, pivots, tables, data validations,
+conditional formats, defined names, links to other workbooks, comments, hyperlinks, custom XML, controls); the upload lists each kind found (LEFT_OUT) and the
+provenance sheet counts them. Text is always written as text: a value that begins with "=" is not a formula. Two sheets are added: a note (the set, its
+document, model and level, the default count grouped by value as the case check counted it, the convention and who confirmed it, what was left out) and the
+provenance of every cell written: drafted (the model wrote it), cited clause (the clauses it cites; an expected value a rule item backs), observed run (an
+expected value a passed run showed), default (an expected value that rests on a default), code (the case id, a count or a name code put there) or left empty;
+each formula replaced, with its formula; and each kind left out, with its count."""
 from __future__ import annotations
 
 import base64
 import binascii
 import copy
 import hashlib
+import html
 import io
 import re
 import unicodedata
@@ -171,7 +173,7 @@ def _sheet(ws) -> dict:
 
 
 def read_template(filename, data: bytes) -> dict:
-    """{'file', 'sheets', 'formulas', 'formula_count', 'external_links'} of a demo template, with the mapping proposed; refused (400) for a file that is not an .xlsx, is over a
+    """{'file', 'sheets', 'formulas', 'formula_count', 'external_links', 'left_out'} of a demo template, with the mapping proposed; refused (400) for a file that is not an .xlsx, is over a
     cap, carries macros or cannot be read."""
     if not isinstance(filename, str) or PurePath(filename).suffix.lower() != '.xlsx':
         _refuse('模板要是 Excel（.xlsx）文件', 'A template is an Excel (.xlsx) file')
@@ -204,13 +206,62 @@ def read_template(filename, data: bytes) -> dict:
         _refuse(f'模板里已经有叫“{taken[0]}”的工作表，导出要用这个名字', f'The template already has a sheet named "{taken[0]}", which the export adds')
     formulas = [{'sheet': ws.title, 'cell': c.coordinate, 'formula': company_sources._formula_text(c.value)}
                 for ws in book.worksheets for r in ws.iter_rows() for c in r if c.data_type == 'f']
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:   # within the caps _read_xlsx checked
+        formulas += _pivot_formulas(archive)
     links = [_link_target(link) for link in book._external_links]
     sheets = [_sheet(ws) for ws in book.worksheets]
     placed = [sum(bool(c['field']) for c in s['columns']) for s in sheets]
     if max(placed, default=0) >= 2:
         sheets[placed.index(max(placed))]['use'] = 'cases'
     return {'file': {'filename': PurePath(filename).name[:200], 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}, 'sheets': sheets,
-            'formulas': formulas[:company_sources.FORMULA_LIST_LIMIT], 'formula_count': len(formulas), 'external_links': links}
+            'formulas': formulas[:company_sources.FORMULA_LIST_LIMIT], 'formula_count': len(formulas), 'external_links': links,
+            'left_out': left_out(names, book)}
+
+
+# What the export does not carry, by kind: (Chinese, English) names, and the file's parts that hold one of each (counted by part).
+LEFT_OUT = {'charts': ('图表', 'charts'), 'drawings': ('绘图', 'drawings'), 'images': ('图片', 'images'), 'pivot_tables': ('数据透视表', 'pivot tables'),
+            'pivot_caches': ('数据透视缓存', 'pivot caches'), 'tables': ('表格', 'tables'), 'external_links': ('外部链接', 'external links'),
+            'comments': ('批注', 'comments'), 'hyperlinks': ('超链接', 'hyperlinks'), 'data_validations': ('数据验证', 'data validations'),
+            'conditional_formats': ('条件格式', 'conditional formats'), 'defined_names': ('定义名称', 'defined names'),
+            'filters': ('筛选', 'filters'), 'hidden_sheets': ('隐藏工作表的设置', 'hidden sheet settings'), 'custom_xml': ('自定义 XML', 'custom XML'),
+            'embedded_objects': ('嵌入对象', 'embedded objects'), 'controls': ('控件', 'controls'), 'slicers': ('切片器和日程表', 'slicers and timelines'),
+            'connections': ('数据连接', 'data connections')}
+_PARTS = {'charts': r'xl/charts/chart\d+\.xml', 'drawings': r'xl/drawings/drawing\d+\.xml', 'images': r'xl/media/.+',
+          'pivot_tables': r'xl/pivottables/pivottable\d+\.xml', 'pivot_caches': r'xl/pivotcache/pivotcachedefinition\d+\.xml',
+          'tables': r'xl/tables/table\d+\.xml', 'external_links': r'xl/externallinks/externallink\d+\.xml', 'custom_xml': r'customxml/item\d+\.xml',
+          'embedded_objects': r'xl/embeddings/.+', 'controls': r'xl/(activex|ctrlprops)/[^/]+\.(xml|bin)', 'slicers': r'xl/(slicers|slicercaches|timelines|timelinecaches)/[^/]+\.xml',
+          'connections': r'xl/(connections\.xml|querytables/[^/]+\.xml)'}
+
+
+def left_out(names: list[str], book) -> list[dict]:
+    """[{kind, count}] of what the template holds and the export leaves out: parts of the file (`names`, lower case), and what openpyxl read from it."""
+    counts = {kind: sum(bool(re.fullmatch(pattern, n)) for n in names) for kind, pattern in _PARTS.items()}
+    sheets = book.worksheets
+    cells = [c for ws in sheets for line in ws.iter_rows() for c in line]
+    counts.update(comments=sum(c.comment is not None for c in cells), hyperlinks=sum(c.hyperlink is not None for c in cells),
+                  data_validations=sum(len(ws.data_validations.dataValidation) for ws in sheets),
+                  conditional_formats=sum(len(cf.rules) for ws in sheets for cf in ws.conditional_formatting),
+                  defined_names=len(book.defined_names) + sum(len(ws.defined_names) + bool(ws.print_area) + bool(ws.print_title_rows) + bool(ws.print_title_cols)
+                                                              for ws in sheets),
+                  filters=sum(bool(ws.auto_filter.ref) for ws in sheets), hidden_sheets=sum(ws.sheet_state != 'visible' for ws in sheets))
+    return [{'kind': kind, 'count': counts[kind]} for kind in LEFT_OUT if counts.get(kind)]
+
+
+def _left_out_said(found: list[dict]) -> list[str]:
+    return [f'{tr(*LEFT_OUT[k["kind"]])}: {k["count"]}' for k in found if k['kind'] in LEFT_OUT]
+
+
+def _pivot_formulas(archive) -> list[dict]:
+    """A pivot's calculated fields and items: {sheet (the part), cell (the field's name), formula}."""
+    out = []
+    for item in archive.infolist():
+        if re.fullmatch(r'xl/(pivotcache|pivottables)/[^/]+\.xml', item.filename.lower()):
+            text = archive.read(item).decode('utf-8', 'replace')
+            for tag in re.finditer(r'<(?:\w+:)?\w+\b[^>]*\bformula="([^"]*)"[^>]*>', text):
+                named = re.search(r'\bname="([^"]*)"', tag.group(0))
+                out.append({'sheet': PurePath(item.filename).stem, 'cell': html.unescape(named.group(1)) if named else '',
+                            'formula': company_sources._formula_text(html.unescape(tag.group(1)))})
+    return out
 
 
 def _link_target(link) -> str:
@@ -248,7 +299,8 @@ def view(conn, user: dict | None, row: dict) -> dict:
     content = _content(row)
     held = problems(content)
     out = {'id': content['english_name'], 'name': content['name'], 'file': content['file'], 'sheets': content['sheets'], 'formulas': content['formulas'],
-           'formula_count': content['formula_count'], 'external_links': content.get('external_links', []), 'state': row['state'], 'version': row['version'], 'proposed_by': row['proposed_by'],
+           'formula_count': content['formula_count'], 'external_links': content.get('external_links', []),
+           'left_out': [{**k, 'label': tr(*LEFT_OUT[k['kind']])} for k in content.get('left_out', []) if k['kind'] in LEFT_OUT], 'state': row['state'], 'version': row['version'], 'proposed_by': row['proposed_by'],
            'confirmed_by': row['confirmed_by'] if row['state'] == 'confirmed' else None, 'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None,
            'problems': held, 'may_export': row['state'] == 'confirmed' and not held}
     if row['state'] != 'confirmed':
@@ -423,7 +475,7 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 
 PROVENANCE = {'drafted': ('起草', 'drafted'), 'clause': ('引用条款', 'cited clause'), 'observed': ('执行记录', 'observed run'), 'default': ('默认值', 'default'),
               'code': ('代码', 'code'), 'empty': ('留空', 'left empty'), 'saved': ('公式，保留保存的值', 'formula, saved value kept'),
-              'removed': ('公式，已去掉', 'formula, removed')}
+              'removed': ('公式，已去掉', 'formula, removed'), 'left_out': ('没有带上', 'left out')}
 
 
 def _said(key: str) -> str:
@@ -487,7 +539,8 @@ def _put(cell, value) -> None:
     cell.value = value
 
 
-def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, links: int) -> list[tuple]:
+def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, found: list[dict]) -> list[tuple]:
+    links = sum(k['count'] for k in found if k['kind'] == 'external_links')
     d = the_set['defaults']
     values = ', '.join(f'{v["value"]} × {v["count"]}' for v in d.get('by_value') or [])
     dataset = f' · {the_set["dataset"]} v{the_set["dataset_version"]}' if the_set.get('dataset') else ''
@@ -500,125 +553,101 @@ def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, l
             (tr('用例', 'Cases'), len(the_set['cases'])),
             (tr('约定', 'Convention'), tr(f'{content["english_name"]}，第 {row["version"]} 版，{row["confirmed_by"]} 确认', f'{content["english_name"]}, version {row["version"]}, confirmed by {row["confirmed_by"]}')),
             (tr('公式', 'Formulas'), tr(f'{formulas} 个换成保存的值或去掉；去掉 {links} 个外部链接',
-                                      f'{formulas} replaced by their saved value or removed; {links} external link{"" if links == 1 else "s"} removed'))]
+                                      f'{formulas} replaced by their saved value or removed; {links} external link{"" if links == 1 else "s"} removed')),
+            (tr('没有带上', 'Left out'), '; '.join(_left_out_said(found)) or tr('没有', 'nothing'))]
 
 
-_PLAIN = re.compile(r'\s*(-?\d+(\.\d+)?([eE][-+]?\d+)?|"([^"]|"")*")\s*')
+def _look(source, target) -> None:
+    """A cell's look, from one workbook into another: font, fill, border, alignment and number format; nothing else."""
+    target.font, target.fill, target.border = copy.copy(source.font), copy.copy(source.fill), copy.copy(source.border)
+    target.alignment, target.number_format = copy.copy(source.alignment), source.number_format
 
 
-def _plain(formula) -> bool:
-    """A validation's or a format rule's formula that is only a value: a number or a quoted text ("High,Medium,Low")."""
-    return formula is None or bool(_PLAIN.fullmatch(str(formula)))
+def _saved(saved, sheet: str, cell):
+    value = saved[sheet][cell.coordinate].value
+    return None if isinstance(value, str) and value.startswith('#') else value   # an error Excel saved (#REF!, #NAME?) is no value
 
 
-def _stretched(ranges, header: int, last: int):
-    """A list of cell ranges as the export leaves it: ranges above the first example row as they are; a range on the example rows (or reaching them from
-    the header) runs from its start to the last row written."""
-    from openpyxl.worksheet.cell_range import CellRange
-    out = []
-    for r in sorted(ranges, key=lambda r: r.bounds):
-        if r.max_row <= header:
-            out.append(r.coord)
-        else:
-            out.append(CellRange(min_col=r.min_col, max_col=r.max_col, min_row=min(r.min_row, header + 1), max_row=last).coord)
-    return ' '.join(out)
+def _whitelisted(source, saved, out, last: int | None) -> list[list]:
+    """One sheet into the new workbook: values and looks of its cells (up to row `last`, when given), column widths, row heights, frozen panes and merged
+    ranges. A formula becomes its saved value or nothing; the provenance rows of the formulas replaced."""
+    from openpyxl.cell.cell import MergedCell
+    replaced = []
+    for line in source.iter_rows(max_row=last):
+        for cell in line:
+            value = None if isinstance(cell, MergedCell) else cell.value
+            if cell.data_type == 'f' and not isinstance(cell, MergedCell):
+                value = _saved(saved, source.title, cell)
+                replaced.append([source.title, cell.coordinate, '', '', _said('saved' if value is not None else 'removed'), company_sources._formula_text(cell.value)])
+            if value is None and not cell.has_style:
+                continue
+            target = out.cell(row=cell.row, column=cell.column)
+            _put(target, value)
+            if cell.has_style:
+                _look(cell, target)
+    for key, dim in source.column_dimensions.items():
+        if dim.customWidth and dim.width:
+            kept = out.column_dimensions[key]
+            kept.width, kept.min, kept.max = dim.width, dim.min, dim.max
+    for at, dim in source.row_dimensions.items():
+        if dim.ht is not None and (last is None or at <= last):
+            out.row_dimensions[at].height = dim.ht
+    out.freeze_panes = source.freeze_panes
+    for merged in source.merged_cells.ranges:
+        if last is None or merged.max_row <= last:
+            out.merge_cells(merged.coord)
+    return replaced
 
 
-def _ranges_kept(ws, header: int, cases: int) -> None:
-    """Merged ranges, tables, validations and formats of the sheet that takes the cases, before the example rows go: merges below the header are undone
-    (read_template refused one that crosses it); the rest stretch over the rows written, and those with a formula that is not a plain value are dropped."""
-    from openpyxl.formatting.formatting import ConditionalFormattingList
-    from openpyxl.worksheet.cell_range import CellRange, MultiCellRange
-    last = header + max(cases, 1)
-    for merged in list(ws.merged_cells.ranges):
-        if merged.max_row > header:
-            ws.unmerge_cells(merged.coord)
-    for name in list(ws.tables):
-        table = ws.tables[name]
-        ref = CellRange(table.ref)
-        if ref.min_row > header or ref.max_row < header:   # all on the example rows, or above the header: the first goes with them, the second stays
-            if ref.min_row > header:
-                del ws.tables[name]
-            continue
-        table.ref = _stretched([ref], header, last)   # it keeps its header row, the template's
-        if table.autoFilter is not None:
-            table.autoFilter.ref = table.ref
-    if ws.auto_filter.ref:
-        ws.auto_filter.ref = _stretched(MultiCellRange(ws.auto_filter.ref).ranges, header, last).split(' ')[0]
-    kept = []
-    for dv in ws.data_validations.dataValidation:
-        if _plain(dv.formula1) and _plain(dv.formula2):
-            dv.sqref = MultiCellRange(_stretched(dv.sqref.ranges, header, last))
-            kept.append(dv)
-    ws.data_validations.dataValidation = kept
-    formats = ConditionalFormattingList()
-    for cf in ws.conditional_formatting:
-        where = _stretched(cf.sqref.ranges, header, last)
-        for rule in cf.rules:
-            values = [v for scale in (rule.colorScale, rule.dataBar, rule.iconSet) if scale is not None for v in scale.cfvo or []]
-            if all(_plain(f) for f in rule.formula or []) and not any(v.type == 'formula' for v in values):
-                formats.add(where, rule)
-    ws.conditional_formatting = formats
-
-
-def _no_formulas(book, saved) -> list[list]:
-    """Every formula cell left in the workbook becomes the value Excel last saved for it (`saved`: the file read with data_only) or empty; links to other
-    workbooks go, and so do defined names that call a function or point to one. The provenance rows of the cells changed."""
-    rows = []
-    for ws in book.worksheets:
-        for line in ws.iter_rows():
-            for cell in line:
-                if cell.data_type != 'f':
-                    continue
-                written = company_sources._formula_text(cell.value)
-                value = saved[ws.title][cell.coordinate].value
-                if isinstance(value, str) and value.startswith('#'):   # an error Excel saved (#REF!, #NAME?) is not a value
-                    value = None
-                cell.value = None
-                _put(cell, value)
-                rows.append([ws.title, cell.coordinate, '', '', _said('saved' if value is not None else 'removed'), written])
-    book._external_links = []
-    for names in [book.defined_names, *(ws.defined_names for ws in book.worksheets)]:
-        for name in [n for n, d in names.items() if d.attr_text and ('(' in d.attr_text or '[' in d.attr_text)]:
-            del names[name]
-    return rows
+def _bare(data: bytes) -> bytes:
+    """The saved file without the empty <definedNames /> openpyxl always writes: the export carries no defined name, and holds no element for one."""
+    packed = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as made, zipfile.ZipFile(packed, 'w', zipfile.ZIP_DEFLATED) as kept:
+        for item in made.infolist():
+            part = made.read(item)
+            if item.filename == 'xl/workbook.xml':
+                part = part.replace(b'<definedNames />', b'').replace(b'<definedNames/>', b'')
+            kept.writestr(item, part)
+    return packed.getvalue()
 
 
 def _workbook(data: bytes, content: dict, row: dict, the_set: dict, set_id: int) -> bytes:
+    """A new workbook from the whitelist (the module's note): nothing of the template is carried that is not named there."""
     import openpyxl
-    book = openpyxl.load_workbook(io.BytesIO(data))   # every sheet as it is; no macro was taken in, and none is kept
+    source = openpyxl.load_workbook(io.BytesIO(data))   # read only: values, looks, sizes; nothing in it is run
     saved = openpyxl.load_workbook(io.BytesIO(data), data_only=True)   # the values Excel last saved for its formulas; nothing is worked out
-    links = len(book._external_links)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        found = left_out([i.filename.lower() for i in archive.infolist()], source)
     sheet = _cases_sheet(content)
-    ws = book[sheet['name']]
     header = sheet['header_row']
-    styles = {c['letter']: copy.copy(ws[f'{c["letter"]}{header + 1}']._style) for c in sheet['columns']}   # the first example row's look
-    _ranges_kept(ws, header, len(the_set['cases']))
-    if ws.max_row > header:
-        ws.delete_rows(header + 1, ws.max_row - header)
-    replaced = _no_formulas(book, saved)
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    replaced = []
+    for ws in source.worksheets:
+        replaced += _whitelisted(ws, saved, book.create_sheet(ws.title), header if ws.title == sheet['name'] else None)
+    examples, ws = source[sheet['name']], book[sheet['name']]
     split = any(c['field'] == 'preconditions' for c in sheet['columns'])
     provenance = [[tr('工作表', 'Sheet'), tr('单元格', 'Cell'), tr('用例', 'Case'), tr('列', 'Column'), tr('来源', 'Provenance'), tr('说明', 'Detail')]]
     for n, case in enumerate(the_set['cases']):
         parts = _parts(case, the_set, split)
         for column in sheet['columns']:
             cell = ws[f'{column["letter"]}{header + 1 + n}']
-            cell._style = copy.copy(styles[column['letter']])
+            _look(examples[f'{column["letter"]}{header + 1}'], cell)   # the first example row's look
             if column['field'] == LEAVE_EMPTY:
                 provenance.append([sheet['name'], cell.coordinate, case['id'], column['header'], _said('empty'), ''])
                 continue
-            value, source, detail = parts[column['field']]
+            value, source_of, detail = parts[column['field']]
             _put(cell, value)
-            provenance.append([sheet['name'], cell.coordinate, case['id'], column['header'], _said(source), detail])
-    provenance += replaced
-    for title, lines in ((NOTE_SHEET, _note(the_set, set_id, content, row, len(replaced), links)), (PROVENANCE_SHEET, provenance)):
+            provenance.append([sheet['name'], cell.coordinate, case['id'], column['header'], _said(source_of), detail])
+    provenance += replaced + [[None, None, None, None, _said('left_out'), said] for said in _left_out_said(found)]
+    for title, lines in ((NOTE_SHEET, _note(the_set, set_id, content, row, len(replaced), found)), (PROVENANCE_SHEET, provenance)):
         added = book.create_sheet(title)
         for r, line in enumerate(lines, 1):
             for c, value in enumerate(line, 1):
                 _put(added.cell(row=r, column=c), value)
     out = io.BytesIO()
     book.save(out)
-    return out.getvalue()
+    return _bare(out.getvalue())
 
 
 def export(conn, user: dict | None, set_id, template) -> tuple[str, bytes]:
