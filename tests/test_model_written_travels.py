@@ -375,6 +375,28 @@ class DraftedCasesTravelTests(Case):
         detail = self.reshaped(lambda col: {**{h: v for h, v in col.items() if h != 'requirements'}, 'cites': col['requirements']}, self.REPEATED)
         self.assertIn('cites', marked(detail['columns']))
 
+    def test_a_column_marked_only_by_matching_can_be_owned_with_no_cell_changed(self):
+        """A person's own column of R1.1 matches the drafted clauses and is marked, but has no cell to change: owning it was refused for good. A column whose
+        mark this upload gave it by matching, not one the model wrote under that header or in that place, can be owned unchanged, still by two people, and the
+        log says why. A column that is the model's own output still needs a changed cell."""
+        name = self.drafted(self.REPEATED)
+        self.edited_upload(name, lambda rows: [[*rows[0], 'my_refs'], *[[*r, 'R1.1'] for r in rows[1:]]])
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertIn('my_refs', marked(detail['columns']))
+        self.assertEqual(detail['model_changed']['my_refs'], 0)
+        self.assertEqual(detail['model_matched'], ['my_refs'])
+        self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['requirements']}), 409)   # the model's own, untouched
+        asked = self.ok(self.ann.post('/api/workspace/datasets/own', {'name': name, 'version': 2, 'columns': ['my_refs']}))
+        self.assertEqual(asked['request']['reasons'], {'my_refs': 'inherited by match'})
+        self.ok(self.ann.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}), 403)
+        self.ok(self.bob.post('/api/workspace/datasets/own/confirm', {'name': name, 'version': 2}))
+        detail = self.get(self.bob, f'/api/workspace/datasets/{name}')
+        self.assertNotIn('my_refs', marked(detail['columns']))
+        self.assertIn('requirements', marked(detail['columns']))
+        for change in ('model_text_own_requested', 'model_text_owned'):
+            [(_, line)] = self.log(name, change)
+            self.assertEqual(line['reasons'], {'my_refs': 'inherited by match'}, change)
+
     def test_full_width_letters_and_commas_keep_the_mark(self):
         wide = lambda text: ''.join(chr(ord(c) + 0xFEE0) if '!' <= c <= '~' else '\u3000' if c == ' ' else c for c in text)
         detail = self.reshaped(lambda col: {**col, 'purpose': [wide(v) for v in col['purpose']], 'commas': [v.replace(' ', ', ') for v in col['purpose']]})

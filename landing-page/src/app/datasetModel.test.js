@@ -86,6 +86,8 @@ test("a version with model-written columns says which, and who edited them; a co
   assert.equal(modelWrittenBadge({ name: "label", model_written: true, ai_generated: true }), null);   // an AI-generated property has its own badge
   const changed = { purpose: 1, steps: 0 };
   assert.deepEqual(ownableColumns({ model_written: true, origin: "upload", model_changed: changed }), [{ column: "purpose", changed: 1 }]);   // an untouched column cannot be owned
+  assert.deepEqual(ownableColumns({ model_written: true, origin: "upload", model_changed: { ...changed, my_refs: 0 }, model_matched: ["my_refs"] }),
+    [{ column: "purpose", changed: 1 }, { column: "my_refs", changed: 0 }]);   // marked only by matching on this upload: ownable unchanged, by two people
   assert.deepEqual(ownableColumns({ model_written: true, drafted_by_model: true, origin: "case_drafter:v1:m", model_changed: changed }), []);
   assert.deepEqual(ownableColumns({ model_written: true, origin: "pipeline:p@run3", model_changed: changed }), []);
   assert.deepEqual(ownableColumns({ model_written: true, origin: "upload", model_changed: changed, own_request: { who: "Ann", columns: ["purpose"] } }), []);   // one waits
