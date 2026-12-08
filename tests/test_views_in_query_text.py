@@ -4,10 +4,12 @@ shown (a board's component, a Q&A answer, each step of a plan, a needed question
 
 Measured 2026-12-08 (eval-rehearsal/drafters-2026-12-08 RESULT §3): a card on the view 有效订单 showed the total's text; the same held for every answer on a
 view, whose query_text left the view out, so run again it gave another number."""
-import json
+import itertools
 
 import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
 from tests.test_ask_in_steps import PlanModel, StepsCase
+from tests.test_board_drafter import Drafter, board, part
+from tests.test_explorer import UseLayerCase
 from tests.test_needed_questions import ByQuestion, NeededCase
 from tests.test_object_types import VALID
 from tests.test_which_ones import URGENT_HIGH, VIEW_USED, Sample, Scripted, item, keys
@@ -80,6 +82,68 @@ class Needed(NeededCase):
             answer = self.results(self.run_list(bob, 1))[question]['answer']
             self.assertEqual(answer['number'], len(ORDERS) - CANCELLED)
             self.assertEqual(answer['query_text'], 'SELECT count(o) AS 数量\nFROM (o:订单)\nWHERE o IN VIEW 有效订单')
+
+
+PATH = '(o:订单)-[:订单属于客户]->(c:客户)'
+ENGLISH = {'headers': {'Accept-Language': 'en'}}
+
+
+class ViewPlacement(UseLayerCase):
+    """Review of 3b4b712b: a view on a node other than the one counted or measured was taken, the walk to it dropped, and writing the text back raised: the
+    query box gave no answer at all. Such a view is refused in words, as a condition on another object is."""
+
+    def test_a_view_on_another_node_than_the_start_is_refused_in_words(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            for who in ('ann', 'vera'):
+                for text in (f"SELECT count(c) FROM {PATH} WHERE o IN VIEW 有效订单 AND c.城市 = '苏州'", f'SELECT sum(c.客户编号) FROM {PATH} WHERE o IN VIEW 有效订单'):
+                    with self.subTest(who=who, text=text):
+                        status, body = team[who].post('/api/workspace/query', {'text': text})
+                        self.assertEqual(status, 400, body)
+                        self.assertIn('有效订单', body['error'])
+                        self.assertIn('跨对象', body['error'])
+                        status, body = team[who].post('/api/workspace/query', {'text': text}, **ENGLISH)
+                        self.assertEqual(status, 400, body)
+                        self.assertIn('across objects', body['error'])
+
+    def test_every_placement_of_a_view_answers_or_is_refused_never_a_crash(self):
+        """Fuzz: each number, view placement, condition and group over the same two nodes. An answer's text, run again, gives the same answer."""
+        numbers = ('count(o)', 'count(c)', 'sum(o.金额)', 'avg(o.金额)', 'sum(c.客户编号)')
+        views = ('o IN VIEW 有效订单', 'c IN VIEW 有效订单', 'x IN VIEW 有效订单', 'o IN VIEW 没有这个视图')
+        conditions = ('', " AND o.金额 > 1000", " AND c.城市 = '苏州'")
+        groups = ('', ' GROUP BY c.城市', ' GROUP BY o.状态码')
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            answered = 0
+            for number, view, condition, group in itertools.product(numbers, views, conditions, groups):
+                selected = f'{group[len(" GROUP BY "):]}, {number}' if group else number
+                text = f'SELECT {selected} FROM {PATH} WHERE {view}{condition}{group}'
+                with self.subTest(text=text):
+                    status, body = ann.post('/api/workspace/query', {'text': text})
+                    self.assertIn(status, (200, 400), body)
+                    if status == 400:
+                        self.assertTrue(body['error'])
+                        continue
+                    answered += 1
+                    self.assertIn('IN VIEW 有效订单', body['text'])
+                    again_status, again = ann.post('/api/workspace/query', {'text': body['text']})
+                    self.assertEqual((again_status, again.get('answer'), again.get('text')), (200, body.get('answer'), body['text']), again)
+            self.assertGreater(answered, 5)
+
+
+class BoardText(UseLayerCase):
+    def test_a_bar_past_the_group_cap_shows_the_limit_it_is_drawn_with(self):
+        model = Drafter(board(part('bar', 'SELECT o.订单号, count(o) FROM (o:订单) GROUP BY o.订单号', '每张订单')))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            status, body = team['ann'].post('/api/workspace/dashboards/draft', {'sentence': '每张订单'})
+            self.assertEqual(status, 200, body)
+            self.assertGreater(body['preview']['components'][0]['result']['groups_hidden'], 0)   # 160 orders, 30 drawn
+            self.assertEqual(body['components'][0]['query_text'], 'SELECT o.订单号, count(o) AS 数量\nFROM (o:订单)\nGROUP BY o.订单号\nORDER BY 数量 DESC\nLIMIT 30')
 
 
 if __name__ == '__main__':
