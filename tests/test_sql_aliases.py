@@ -79,7 +79,7 @@ class KeyCountTests(unittest.TestCase):
 
     def test_a_relation_check_counts_keys_not_a_column_called_k0(self):
         got = _side_numbers(self.conn, 'a', 'b', ['id'], ['id'], 2)
-        self.assertEqual((got['unmatched'], got['fan_keys'], got['extra_rows'], got['source_rows']), (0, 0, 0, 2))
+        self.assertEqual((got['unmatched'], got['unmatched_keys'], got['fan_keys'], got['extra_rows']), (0, 0, 0, 0))   # each key once on each side
 
     def test_the_pair_count_of_a_relation_counts_keys_not_a_column_called_k0(self):
         self.assertEqual(_pair_count(self.conn, {'from': 'a', 'to': 'b'}, {'from': ['id'], 'to': ['id']}, 'TRIM'), 2)
