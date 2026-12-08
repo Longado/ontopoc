@@ -11,7 +11,7 @@ scripts/ontopoc-start.sh
 
 The script sets up a virtual environment, builds the page, asks you for the first admin's name and a password (12 characters or more), and starts the service at **http://127.0.0.1:8767**. Run it again any time to start the service again.
 
-If the script is not in your checkout yet, do it by hand (see the main [README.md](../../README.md)): `python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[sources]'`, then `(cd landing-page && npm ci && npm run build)`, then `PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin`, then `PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server`.
+If the script is not in your checkout yet, do it by hand (see the main [README.md](../../README.md)): `python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[sources]'`, then `(cd landing-page && npm ci && npm run build)`, then `PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin`, then `PYTHONPATH=src python3 -m ontology_poc_generator.ontology_server`. You can also skip `create-admin`: on a service with no account yet, the page asks for the one-time setup code the service prints in its log (and writes to `first-admin-code` in its data folder), then a name and a password, and makes the first admin. See [DEPLOY.md](../DEPLOY.md#1-accounts).
 
 The service listens on this machine only. For teammates on other computers, put an HTTPS proxy in front of it ([docs/DEPLOY.md](../DEPLOY.md) has Caddy and nginx snippets and the `--origin` setting); do not open port 8767 to the network.
 

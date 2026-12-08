@@ -14,11 +14,16 @@ The script checks for Python 3.11+ and Node, creates `.venv`, installs the depen
 
 ## 1. Accounts
 
-Create the first admin on the machine that runs the service (there is no default account or password):
+There is no default account or password. Make the first admin in one of two ways:
+
+- **From the page, with the setup code.** While no account exists, the service makes a one-time setup code each time it starts and prints it in its log (`No accounts yet. Open the page and make the first admin with this one-time setup code: ...`). It also writes it to the file `first-admin-code` in the data folder, readable by the service's account only. Open the page, enter the code, a username and a password (at least 12 characters): the admin is made and signed in. The code is never sent over HTTP. It works once, for 30 minutes, and only until the service restarts; a restart makes a new one. Wrong codes are counted like wrong passwords (after 5 tries from one address, a wait that doubles from a minute; 50 tries in an hour from anywhere lock setup for 15 minutes). Once any account exists, the setup route answers 404 and no code is made. On a server open to the internet, make the admin as soon as the service is up, so the window is short; a stranger who reaches the page still needs the code.
+- **On the machine, in a terminal** (this always works, and needs no code):
 
 ```bash
 PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin    # asks for the account and password (at least 12 characters); if you forget it, use reset-password in the same tool
 ```
+
+The tool speaks English when the terminal's locale is English (`LANG=en_US.UTF-8`) and Chinese otherwise; `--lang en` or `--lang zh` chooses. The public demo (`deploy/demo`) builds its admin before the service starts, so it never offers setup.
 
 The admin creates everyone else on the Users page. A **viewer** can only look and ask; a **builder** can also upload data, change definitions and confirm other people's definitions; an **admin** can also manage people, sources and permissions. A new account must change its temporary password on first sign-in. There are two kinds of token. One a person makes on My account works within that person's role, but in the team app it cannot confirm, approve or record a checked number (the person must do those signed in to the page); it is for their own scripts. One an admin issues for someone on the AI tool access page is read-only by default and expires after 90 days; it is for outside agents.
 
