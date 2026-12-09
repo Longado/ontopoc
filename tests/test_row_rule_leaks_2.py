@@ -207,8 +207,10 @@ class WriteTests(LeakCase):
             self.assertEqual(team['ann'].post('/api/workspace/actions/decide', {'id': said['C1'][1]['record'], 'decision': 'approve'})[1].get('state'), 'approved')
 
     def test_an_upload_preview_lists_for_lim_what_moves_only_from_rows_lim_reads(self):
+        card = {'id': 'orders', 'title': 'Orders', 'query': {'type': 'customer'}, 'chart': {'kind': 'number', 'measure': 'derived:order_count', 'fn': 'sum'}}
         with self.service() as (base, out):
             team = self.world(base)
+            self.assertEqual(team['admin'].post('/api/workspace/dashboards', {'name': 'Customers', 'spec': {'components': [card], 'filters': []}, 'scope': 'everyone'})[0], 200)
             said = {}
             for who in ('lim', 'admin'):
                 for c in ('C1', 'C2'):
