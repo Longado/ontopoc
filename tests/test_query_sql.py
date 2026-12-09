@@ -137,7 +137,8 @@ FIELDS = {'place': ['name', 'size'], 'thing': ['id', 'team', 'num', 'txt', 'k', 
 NUMERIC = {'place': ['size'], 'thing': ['num'], 'thing2': [], 'link': ['w'], 'cell': ['size']}
 WALKS = {'link': [['link_thing'], ['link_thing', 'thing_place'], ['link_cell']], 'thing': [['thing_place'], ['link_thing']], 'place': [['thing_place'], ['thing_place', 'link_thing']], 'thing2': [],
          'cell': [['link_cell'], ['link_cell', 'link_thing']]}
-TO = {'link_thing': {'link': 'thing', 'thing': 'link'}, 'thing_place': {'thing': 'place', 'place': 'thing'}, 'link_cell': {'link': 'cell', 'cell': 'link'}}
+TO = {'link_thing': {'link': 'thing', 'thing': 'link'}, 'thing_place': {'thing': 'place', 'place': 'thing'}, 'link_cell': {'link': 'cell', 'cell': 'link'},
+      'thing_cell': {'thing': 'cell', 'cell': 'thing'}}
 
 
 def fields_of(t: str) -> list[str]:
@@ -147,6 +148,9 @@ def fields_of(t: str) -> list[str]:
 
 def numeric_of(t: str) -> list[str]:
     return NUMERIC[t] + (NUMERIC_FORMULAS if t == 'thing' else [])
+
+
+THING_CELL = {'english_name': 'thing_cell', 'name': 'thing sized as cell', 'from': 'thing', 'to': 'cell', 'cardinality': 'many_to_many', 'from_column': 'num', 'to_column': 'w'}
 
 
 def walked_type(start: str, via: list[str]) -> str:
@@ -258,6 +262,8 @@ def _answers(said) -> list:
 
 
 class QueryWorld(SigningTestCase):
+    MANY = False   # ManyToManyWorld: thing_cell, a many-to-many relation on a shared key, is confirmed too
+
     def confirm(self, client, name, enums=()):
         for column in (*enums, None):
             shown = client.get(f'/api/workspace/types/{name}')[1]
@@ -290,6 +296,8 @@ class QueryWorld(SigningTestCase):
         self.relate(ann, bob, {'english_name': 'link_thing', 'name': 'link of thing', 'from': 'link', 'to': 'thing', 'cardinality': 'many_to_one', 'from_column': 'thing', 'to_column': 'id'})
         self.relate(ann, bob, {'english_name': 'link_cell', 'name': 'link in cell', 'from': 'link', 'to': 'cell', 'cardinality': 'many_to_one', 'from_column': ['tag', 'w'], 'to_column': ['tag', 'w']})
         self.relate(ann, bob, {'english_name': 'thing_place', 'name': 'thing at place', 'from': 'thing', 'to': 'place', 'cardinality': 'many_to_one', 'from_column': 'team', 'to_column': 'name'})
+        if self.MANY:
+            self.relate(ann, bob, THING_CELL)
         for name, expression in FORMULAS.items():
             payload = {'type': 'thing', 'english_name': name, 'name': name, 'kind': 'function', 'expression': expression}
             status, body = ann.post('/api/workspace/types/derived', payload)
@@ -802,6 +810,110 @@ class FormulaStatements(QueryWorld):
                             self.assertLessEqual(sql.count(f), 6, (user and user['username'], sql[:300]))
                             if user is not None:
                                 self.assertLessEqual(sql.count(f), sql.count('(CASE WHEN /*reader:'), sql[:300])
+            finally:
+                conn.close()
+
+
+
+class ManyQuestions(Questions):
+    """Questions across thing_cell, a many-to-many relation on a shared key (thing.num = cell.w, matched as keys are): from thing or from cell, a group on the
+    other end's field (one end object in several groups, several end objects in one group, none), with conditions, a share, a measure, a top, an order; or a
+    count of the objects reached. Some with a second group, which the Python engine works out (counted)."""
+
+    def query(self) -> dict:
+        r = self.rnd
+        t = r.choice(['thing', 'cell'])
+        q = {'start': t, 'where': [self.condition(t) for _ in range(r.choice([0, 0, 1, 2]))], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+        if r.random() < 0.15:
+            q['via'] = ['thing_cell']
+        else:
+            q['group_by'] = [{'via': ['thing_cell'], 'field': r.choice(fields_of(walked_type(t, ['thing_cell'])))}]
+            if r.random() < 0.1:
+                q['group_by'].append({'via': [], 'field': r.choice(fields_of(t))})
+            if r.random() < 0.4:
+                q['top'] = r.choice([1, 2, 3])
+            if r.random() < 0.3:
+                q['order'] = r.choice(['largest', 'smallest'])
+            if r.random() < 0.25:
+                c = self.condition(t)
+                if 'equals' in c:
+                    q['share'] = c
+        if numeric_of(t) and not q['share'] and r.random() < 0.45:
+            q['measure'] = {'field': r.choice(numeric_of(t)), 'op': r.choice(['sum', 'average'])}
+        return q
+
+
+class ManyToManyWorld(QueryWorld):
+    """A group or a count across a many-to-many relation on a shared key, worked out in SQLite as the Python engine works it out (ontology review of G6: each
+    start object once per group in every clause: the counts, the shares, the sums in row order, the objects without a value, the overlap and the merged
+    groups), for every asker, on the edge values; the pairs past the cap are refused as the Python engine refuses them."""
+    MANY = True
+    test_query_and_qa_answer_as_the_python_engine_does = None
+
+    def test_a_walk_across_a_shared_key_many_to_many_answers_as_the_python_engine_does(self):
+        query_sql.FALLBACKS.clear()
+        query_sql.IN_SQL.clear()
+        stats = {'asked': 0, 'answered': 0}
+        with self.service() as (base, out):
+            ids = self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                self.ask_all(conn, ids, ManyQuestions(conn, 20261216), how_many('MANY', 40, 12), stats)
+                self.made_values(conn, 1213, odd_bytes='and text')
+                self.ask_all(conn, ids, ManyQuestions(conn, 20261217), how_many('MANY_ODD', 10, 4), stats)
+            finally:
+                conn.close()
+        counts = query_sql.counts()
+        if os.environ.get('ONTOPOC_DIFF_VERBOSE'):
+            print(json.dumps({'stats': stats, **counts}, ensure_ascii=False, indent=1))
+        self.assertEqual([k for k in counts['fallbacks'] if 'SQLite error' in k], [])
+        walked = counts['fallbacks'].get('run_query: a many-to-many walk', 0)
+        self.assertGreater(counts['in_sql'].get('run_query', 0), 2 * walked, counts)   # the walks of one group or a count are worked out in SQLite
+        self.assertGreater(stats['answered'], 20)
+
+    def test_more_pairs_than_a_question_may_read_are_refused_as_the_python_engine_refuses_them(self):
+        with self.service() as (base, out):
+            self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                asked = json.dumps({'query': {'start': 'cell', 'where': [], 'via': [], 'group_by': [{'via': ['thing_cell'], 'field': 'team'}], 'share': None, 'measure': None},
+                                    'definitions_used': []})
+                why = 'run_query: more pairs than a question may read'
+                before = query_sql.counts()['fallbacks'].get(why, 0)
+                with mock.patch.object(wq, 'MAX_SHARED_PAIRS', 3):
+                    got = outcome(lambda: wq.ask(conn, ScriptedModel(), None, asked, keep=False))
+                    query_sql.ON = False
+                    try:
+                        python = outcome(lambda: wq.ask(conn, ScriptedModel(), None, asked, keep=False))
+                    finally:
+                        query_sql.ON = True
+                self.assertEqual(got, python)
+                self.assertIn('3', got[1])
+                self.assertEqual(query_sql.counts()['fallbacks'].get(why, 0), before + 1)
+            finally:
+                conn.close()
+
+    def test_a_formula_reached_across_the_walk_is_written_a_few_times_per_statement(self):
+        with self.service() as (base, out):
+            ids = self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                seen = []
+                q = {'start': 'cell', 'where': [], 'via': [], 'group_by': [{'via': ['thing_cell'], 'field': 'doubled'}], 'share': None, 'measure': {'field': 'size', 'op': 'sum'}}
+                before = query_sql.counts()['in_sql'].get('run_query', 0)
+                conn.set_trace_callback(seen.append)
+                try:
+                    with mock.patch.object(wq, 'ADD_BESIDE', False):
+                        wq.ask(conn, ScriptedModel(), accounts.get_user(conn, ids['rita']), json.dumps({'query': q, 'definitions_used': []}), keep=False)
+                finally:
+                    conn.set_trace_callback(None)
+                self.assertEqual(query_sql.counts()['in_sql'].get('run_query', 0), before + 1)
+                self.assertTrue(any('* 2.0)' in sql for sql in seen))   # doubled (num * 2) is read in SQLite
+                for sql in seen:
+                    self.assertLessEqual(sql.count('* 2.0)'), 6, sql[:300])
             finally:
                 conn.close()
 
