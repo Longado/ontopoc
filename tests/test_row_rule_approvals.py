@@ -192,6 +192,55 @@ class ApprovalTests(LeakCase):
             self.orders(team, ORDERS + [{**NORTH, 'order_id': 'O7'}])
             self.assertEqual(self.decide(ann, record, **EN), (200, {'state': 'needs_look', 'why': 'The data changed after the submission: Order O7 exists now, since the submission: create does not overwrite it'}))
 
+    # --- a key a hidden row repeats (Leader's ruling: the write-back preview, and a submit, read only the reader's rows) -----------------------------
+
+    def repeated_key(self, held: bool):
+        """Ann saves a write-back on Set amount; lim submits Set amount on O4 (north, lim's), Ann submits it on O4 too. Then admin's refresh adds a south row
+        (hidden from lim) that repeats a key: O4, lim's (`held`), or O5, itself a hidden south order. Either way the key check no longer holds, so the order
+        type waits for another look in both worlds. lim asks for the write-back preview of O4 and the view; lim tries to approve Ann's request; Ann tries to
+        approve lim's and then rejects it with a note. What lim reads, what Ann is told."""
+        import os
+        from unittest import mock
+        from tests.test_writeback import ENV as HOOK_ENV, Receiver
+        said = {}
+        with Receiver() as hook, mock.patch.dict(os.environ, {HOOK_ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+            team = self.world(base)
+            lim, ann, admin = team['lim'], team['ann'], team['admin']
+            self.action(team, SET_AMOUNT)
+            shown = ann.get('/api/workspace/actions/' + quote(SET_AMOUNT['name']))[1]
+            wb = {'method': 'POST', 'url': hook.url + '/hooks/orders', 'headers': [], 'query': [], 'tries': 1, 'backoff_seconds': 0, 'timeout_seconds': 2,
+                  'deadline_seconds': 20, 'body': json.dumps({'order': '${row.order_id}', 'amount': '${row.amount}'})}
+            status, body = ann.post('/api/workspace/writeback', {'action': SET_AMOUNT['name'], 'version': shown['version'], 'writeback': wb})
+            self.assertEqual(status, 200, body)
+            shown = team['bob'].get('/api/workspace/actions/' + quote(SET_AMOUNT['name']))[1]   # a changed write-back is confirmed again by a second person
+            self.assertEqual(team['bob'].post('/api/workspace/actions/confirm', {'id': SET_AMOUNT['name'], 'version': shown['version']})[0], 200)
+            lims = self.submit(lim, SET_AMOUNT, {'order_id': 'O4'}, params={'amount': '222'})
+            anns = self.submit(ann, SET_AMOUNT, {'order_id': 'O4'}, params={'amount': '333'})
+            repeated = next(r for r in ORDERS if r['order_id'] == ('O4' if held else 'O5'))
+            self.orders(team, ORDERS + [{**repeated, 'customer_id': 'C2', 'region': 'south', 'amount': '70'}])
+            port = lambda body: json.loads(json.dumps(body).replace(hook.url, 'HOOK'))
+            status, preview = lim.post('/api/workspace/writeback/preview', {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O4'}}, **EN)
+            said['preview'] = (status, port({k: v for k, v in preview.items() if k != 'digest'}))
+            said['view'] = self.lims_view(team, SET_AMOUNT)
+            said['lim approves'] = self.decide(lim, anns, **EN)
+            said['ann approves'] = self.decide(ann, lims, **EN)
+            said['held'] = self.lims_view(team, SET_AMOUNT)
+            said['reject'] = self.decide(ann, lims, 'reject', note=NOTE, **EN)
+            said['rejected'] = self.lims_view(team, SET_AMOUNT)
+            said['states'] = [self.state(team, SET_AMOUNT, r) for r in (lims, anns)]
+        return said
+
+    def test_a_key_a_hidden_row_repeats_reads_to_a_limited_reader_as_a_key_no_hidden_row_holds_and_an_unlimited_approver_still_rejects(self):
+        held, free = self.repeated_key(True), self.repeated_key(False)
+        for step in ('preview', 'view', 'lim approves', 'held', 'reject', 'rejected', 'states'):
+            self.assertEqual(text(held[step]), text(free[step]), step)
+        self.assertEqual(held['preview'][0], 200, held['preview'])   # lim's row, as lim reads it
+        self.assertIn('"order": "O4", "amount": "200"', held['preview'][1]['body'])
+        self.assertEqual(held['reject'], (200, {'state': 'rejected'}))   # the approver can still say no
+        self.assertNotEqual(held['ann approves'][0], 200, held['ann approves'])   # nothing is written over a key two rows hold
+        self.assertEqual(held['states'], ['rejected', 'pending'])
+        self.assertIn(NOTE, text(held['rejected']))
+
     # --- O1 -------------------------------------------------------------------------------------------------------------------------------------------
 
     def test_no_route_lets_a_row_limited_person_write_a_row_they_cannot_read(self):

@@ -431,19 +431,11 @@ MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 # failure that starts passing once its paths stop differing; 'item' names the open item that owns it. Fixed, and now held shut by test_<variant>_<reader>_no_new_differences: the import
 # line of the type log (counts omitted for a row-limited reader), the numbers kept at a relation's confirmation (counted on the reader's rows), in both row
 # variants, and the receipt's check counts (omitted for a row-limited reader, in row_broken).
-# Found by the write trace and the gap (card row-rule-checkpoint 2.4). Open, each with its owner:
-# - gap: code that takes a row's place in row order for its row number reads the wrong row once a dataset table has a row number gap (GAP_KEY taken out); in
-#   value_alone the hidden order stands in the gap's place, so a row-limited reader is served its derived value, its count and its relation match. The class is
-#   fixed in reader_rows on the scale-step2 branch (ops/inbox/scale-step2-security-stop.md).
-# - O5: an approval of lena's chain reaches an order she did not see (owner_alone); today the record goes to needs another look with the approver's reason,
-#   which lena reads. With O5 the record stays pending, bob is told, and his rejection reads like the one in base*.
-# - ambiguous key (no open item owns it yet): in key_repeat a hidden row repeats the key of one of lena's orders; asked for that key, the write-back preview
-#   (and, by the same object_actions._find, a submit on it) answers 409 "more than one row holds the key", so she learns which of her keys a hidden row holds,
-#   where base* (the same type state) answers with her row.
-AMBIGUOUS_WHY = 'ambiguous key: a key lena reads, repeated by a hidden row, is refused as held twice (object_actions._find counts rows she cannot read)'
-KNOWN_LEAKS = [
-    {'variant': 'key_repeat', 'route': 'trace writeback preview O0081', 'item': 'ambiguous key', 'why': AMBIGUOUS_WHY, 'paths': {'lena': {'status'}}},
-]
+# Found by the write trace and the gap (card row-rule-checkpoint 2.4), all closed on this branch: the gap (reader_rows names rows by number), O5 (an approval
+# reaching rows the submitter did not see is held for the approver), and the ambiguous key (in key_repeat a hidden row repeats the key of one of lena's orders;
+# the write-back preview, and a submit, used to answer 409 "more than one row holds the key"; they now read only her rows, and the conflict surfaces at
+# the approval: test_row_rule_approvals). None is open.
+KNOWN_LEAKS = []
 
 # Allowed on purpose (Leader ruling), with the reason: one path of one route, in the listed variants only, and only while both values are whole numbers. Every other
 # byte of the body is still compared, so a hidden type's name, key or row counts showing anywhere else still fails, and so would a list of names in that field.
