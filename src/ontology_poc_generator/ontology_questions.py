@@ -948,11 +948,12 @@ def _catalog(ontology: dict, bundle: dict, derived: list | None = None) -> dict:
 
 def ask_questions(ontology: dict, bundle: dict, gateway, question: str | None = None, purpose_only: bool = False,
                   derived: list | None = None, card: dict | None = None, answerer=None, definitions: list | None = None, catalog: dict | None = None,
-                  more: tuple[str, str] | None = None, told: dict | None = None, keep: tuple = ()) -> dict:
+                  more: tuple[str, str] | None = None, told: dict | None = None, keep: tuple = (), graph: dict | None = None) -> dict:
     """`answerer(query, question, used)` works out one question's answer in place of answer_query (the caller reads the rows its own
     way; `used` is the model's `definitions_used`). `definitions` is what the person has confirmed, told to the model; `catalog` replaces the one built from the data.
     `more`: (its version, its text), what the caller adds to the prompt, after all of it (the English note too) and under a version of its own.
     `told`: what the caller adds to the request, after all of it; `keep`: the keys of the model's item kept on the item as written (the caller checks them).
+    `graph`: build_graph(ontology, bundle) when the caller already holds it (the workspace's answerer built it), so it is not built a second time.
     One call. With question: that question. With purpose_only: the questions the person wrote as the purpose, which
     an upload answers. With neither: the model's own round, asked for on the questions page."""
     request = {'purpose': bundle['decision'], 'ontology': catalog or _catalog(ontology, bundle, derived)}   # `catalog`: what the caller lets the model see (the workspace hides values)
@@ -983,7 +984,7 @@ def ask_questions(ontology: dict, bundle: dict, gateway, question: str | None = 
         raw = [{**q, 'question': q['question'] if isinstance(q.get('question'), str) else question} if isinstance(q, dict) else q for q in raw]
     if not isinstance(raw, list):
         return {**out, 'error': tr('模型没有返回问题列表', 'The model did not return a list of questions')}
-    graph = build_graph(ontology, bundle)
+    graph = graph if graph is not None else build_graph(ontology, bundle)
     for q in raw[:1] if question else raw:
         if not isinstance(q, dict) or not isinstance(q.get('question'), str):
             continue

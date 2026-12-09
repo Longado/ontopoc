@@ -900,6 +900,7 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
         return definition_check(asked, query, ontology, parts['views'], scoped['meanings'], used, None, values=held, derived=parts['derived'],
                                 picks=picks_objects(query, ontology, scoped, graph), also=parts['also'])
     answer.applied = applied
+    answer.graph = graph   # the one graph of these inputs: whoever else needs it reads this one (ask_questions)
     answer.ran = lambda: ran[0]
     answer.check = check
     return answer
@@ -1229,7 +1230,7 @@ def _answered(conn, gateway, user: dict | None, question: str, sc: dict, actions
         from ontology_poc_generator.agent_profiles import with_block
         asking = {**asking, 'more': with_block(asking.get('more'), profile)}
     asked = ask_questions(ontology, parts['bundle'], gateway, question, answerer=action_drafts.answering(conn, user, sc, question, answer) if actions else answer,
-                          definitions=definitions, catalog=catalog, **asking)
+                          definitions=definitions, catalog=catalog, graph=answer.graph, **asking)
     if asked.get('request_failed'):   # the model could not be reached: nothing was answered
         raise QaRefused(asked['error'], 502)
     if asked['error'] or not asked['items']:   # it replied, but with no query for this question: kept as unanswered, said in the reader's words
