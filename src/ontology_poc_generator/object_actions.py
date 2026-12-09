@@ -996,11 +996,11 @@ class SubmitRefused(Exception):
         self.status, self.check = status, check
 
 
-def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | None, hidden_as_missing: bool = False) -> dict:
+def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | None) -> dict:
     """Every check a submit makes, in its order and its words, writing nothing: SubmitRefused for the first that fails, else {'record', 'log', 'type', 'found'}: the
     pending record a submit inserts and what its log line says. `row` is the action as _action_row read it for this person. The assistant's drafts
-    (action_drafts) call this too, with `hidden_as_missing`: a create on a key this person may not read goes on as on a key nobody has, where a submit says
-    the key is taken."""
+    (action_drafts) and the agents' requests call this too. A create on a key only a row this person may not read holds goes on as one on a key nobody holds
+    (to them that row is not there): it waits for review like any request, and the approval finds the key taken and sends it to needs another look."""
     content, element_id = _content(row), row['element_id']
     kind = kind_of(content)
 
@@ -1034,9 +1034,8 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
     if kind == 'chain':
         return _check_chain_submit(conn, row, content, t, type_row, dataset, found, payload, who, user, reason, refuse)
     if kind == 'create':
-        if found is not None and not (hidden_as_missing and not _may_read(conn, type_row, found, user)):
-            refuse(tr(f'已经有 {_object_text(t, {c: found[c] for c in t["key"]})}：新建不会改写已有的对象，要改它请用改的行为', f'{_object_text(t, {c: found[c] for c in t["key"]})} already exists: create does not overwrite an existing object; use a change action to edit it') if _may_read(conn, type_row, found, user)
-                   else tr('这个主键已经被占用了：新建不会改写已有的对象', 'This key is already taken: create does not overwrite an existing object'), check='key_taken')
+        if found is not None and _may_read(conn, type_row, found, user):   # a key held only where they may not read is free to them: the approval stops it (decide)
+            refuse(tr(f'已经有 {_object_text(t, {c: found[c] for c in t["key"]})}：新建不会改写已有的对象，要改它请用改的行为', f'{_object_text(t, {c: found[c] for c in t["key"]})} already exists: create does not overwrite an existing object; use a change action to edit it'), check='key_taken')
         keyed = {c: str(key[c]).strip() for c in t['key']}
         for c in t['key']:
             if len(keyed[c]) > MAX_VALUE or '\n' in keyed[c] or not _fits(infer_type([keyed[c]]), props[c]['type']):
@@ -1105,7 +1104,10 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
     """Step `i` of a chain on the data as it is now, run by `user` on the object `root` of type `t`: {'step', 'op', 'type', 'type_id', 'relation', 'dataset',
     'version', 'key_columns', 'count', 'objects': [{'key', 'before', 'after'}], 'changes', 'model_written'} and '_rows', the rows to write by key. ChainStop when
     it cannot run: its relation or type not confirmed, its dataset not at `version` (the one the submit read), a value that does not fit, an object `user` may
-    not read or would write out of what they may read, a created key that is taken. `everyone`: a value is checked against every row (the approval)."""
+    not read or would write out of what they may read, a created key that is taken. `everyone`: a value is checked against every row (the approval). At the
+    submit (not `everyone`) a row a rule keeps from `user` is not there for them, as PostgreSQL row-level security reads it: the objects a step reaches are
+    the ones they may read, and a key only such a row holds is free; the approval runs the step again over what the approver reads, and _decide_chain stops
+    it where that is not what the request showed."""
     def stop(message: str, status: int = 409, check: str = 'step') -> ChainStop:
         return ChainStop(tr(f'第 {i} 步：{message}', f'Step {i}: {message}'), status, check, i)
     op = step['op']
@@ -1158,7 +1160,7 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
             taken = _find(conn, other, dataset, key)
         except TypeRefused as exc:
             raise stop(str(exc), exc.status, 'key_taken') from None
-        if taken is not None:
+        if taken is not None and (everyone or _may_read(conn, other_row, taken, user)):
             raise stop(tr(f'{_object_text(other, key)} 已经有了：新建不会改写已有的对象', f'{_object_text(other, key)} already exists: create does not overwrite an existing object')
                        if _may_read(conn, other_row, taken, user) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
         objects, writes, changes = [{'key': key, 'before': {}, 'after': {c: new.get(c) for c in written}}], [new], True
@@ -1169,6 +1171,8 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
             from ontology_poc_generator.explorer import _key as relation_key   # the explorer reads this module's neighbours: imported where it is used
             link = relation_key(root, here)
             rows = [] if link is None else [r for r in dataset_records(conn, dataset) if relation_key(r, there) == link]
+            if not everyone:   # the submit: a row kept from the runner is not there for them (the approval reads them all and stops on one the request did not show)
+                rows = [r for r in rows if keeps(r, limit)]
         if any(not keeps(r, limit) or not keeps({**r, **values}, limit) for r in rows):
             raise stop(_unreadable(), 403, 'step_access')
         if len(rows) > MAX_CHAIN_OBJECTS:
@@ -1180,6 +1184,11 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
     return {'step': i, 'op': op, 'type': english, 'type_id': other_row['element_id'], **({'relation': step['relation']} if op != 'set' else {}), 'dataset': dataset['name'],
             'version': dataset['version'], 'key_columns': other['key'], 'count': len(objects), 'objects': objects, 'changes': changes,
             'model_written': [c for c, source in copy.items() if source in marked], '_rows': writes}
+
+
+def _keys(objects: list[dict]) -> list[str]:
+    """The keys of the objects a step names, in one order, to compare a step's plan at the approval with the request's."""
+    return sorted(json.dumps(o['key'], sort_keys=True, ensure_ascii=False) for o in objects)
 
 
 def _changed(objects: list[dict], written: list[str]) -> bool:
@@ -1312,7 +1321,10 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
             raise ChainStop(tr('提交时的步骤和现在的定义对不上', 'The steps submitted do not match the definition now'), check='definition_changed')
         for i, step in enumerate(content['steps'], 1):
             at = i
-            done.append(_write_step(conn, content, action, rec, plan_step(conn, content, t, root, i, step, params, user, was[i - 1]['version'], everyone=True), who))
+            plan = plan_step(conn, content, t, root, i, step, params, user, was[i - 1]['version'], everyone=True)
+            if _keys(plan['objects']) != _keys(was[i - 1].get('objects') or []):   # rows the request did not show (kept from its submitter): never written on its approval
+                raise ChainStop(tr(f'第 {i} 步：它现在碰到的对象和提交时列出的不一样', f'Step {i}: the objects it reaches now are not the ones the request listed'), check='moved', step=i)
+            done.append(_write_step(conn, content, action, rec, plan, who))
             root = _advanced(root, done[-1])
         root_now = root
         version = current_dataset(conn, rec['dataset'])['version']
@@ -1459,7 +1471,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             moved += _moved(conn, t, before, before, found, tr('提交时', 'when submitted'))
     elif op == 'create':
         if found is not None:
-            moved.append(tr(f'{shown} 提交后已经有了：新建不会改写它', f'{shown} exists now, since the submission: create does not overwrite it'))
+            moved.append(tr(f'{shown} 已经有了：新建不会改写它', f'{shown} exists now: create does not overwrite it'))   # taken since the submission, or held where the submitter may not read
     elif found is None:
         moved.append(tr(f'{shown} 已经不在数据里了', f'{shown} is no longer in the data'))
     else:

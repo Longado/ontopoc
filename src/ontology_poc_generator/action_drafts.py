@@ -296,7 +296,7 @@ def draft(conn, user: dict | None, sc: dict, question: str, query: dict) -> dict
     payload = {'action': content['name'], 'key': key, 'params': values, 'reason': reason}
     who = user['display_name'] if user else None
     try:
-        planned = check_submit(conn, row, payload, who, user, hidden_as_missing=True)
+        planned = check_submit(conn, row, payload, who, user)
     except SubmitRefused as no:
         return {**_check_refused(str(no), no.check, content['name'], understood), 'types': [{'id': content['type'], 'name': t['name']}]}   # reopened, it is withheld as the type's answers are
     return _drafted(conn, user, row, planned, understood, too_long)
