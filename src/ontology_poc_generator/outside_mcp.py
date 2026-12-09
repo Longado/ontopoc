@@ -19,7 +19,7 @@ changed since is not offered until the profile is edited and confirmed again.
 Asking. Through such a profile the question writer (ask_steps) is told the tools it may call, below every rule, their names and descriptions inside an
 outside-text block. In its first reply it may ask for at most CALLS_PER_QUESTION calls; code checks each (the profile's, available, within the token's scope: a
 tool still marked read-only, whoever asks; every input value against the same don't-send rule as model calls: no value of a column marked "don't send
-values", of a column kept from the asker, or of rows and types they cannot read), makes it, screens what comes back (no control characters, no marker words
+values", of a column kept from the asker, or of types they cannot read; a row a rule keeps from them is not there for them, kept_values), makes it, screens what comes back (no control characters, no marker words
 and no runs of five dashes or equals signs: it cannot close its block), and hands it back in an outside-text block for the plan. A failing, slow or oversized
 call fails only itself, with a reason code and never the server's own words. Every call, refused or not, is a line of outside_call (append-only).
 
@@ -886,10 +886,13 @@ def _leaves(value, depth: int = 0):
 
 def kept_values(conn, user: dict | None, sc: dict) -> set:
     """The values a tool input may not carry, normalised: every stored value of the datasets object types read that this asker does not read through this
-    profile (a row a rule keeps from them, a column kept from them, a type they may not see or the profile leaves out), and every value of a column marked
-    "don't send values", whoever asks."""
+    profile (a column kept from them, a type they may not see or the profile leaves out), and every value of a column marked "don't send values", whoever asks.
+    A row a rule keeps from the asker is not there for them (as PostgreSQL row-level security reads it): its values are neither refused nor let through on its
+    account, so a value only such rows hold goes out as one no row holds does. Refusing it would tell the asker that hidden rows hold it; and what the model
+    writes into an input it read from the asker's rows, or from the asker."""
     from ontology_poc_generator import workspace_questions as wq
     from ontology_poc_generator.object_types import TYPE_PREFIX, type_id
+    from ontology_poc_generator.row_rules import keeps, restriction
     from ontology_poc_generator.type_access import hidden_values
     from ontology_poc_generator.workspace_store import current_dataset, dataset_records
     readable, never = set(), set()
@@ -897,17 +900,22 @@ def kept_values(conn, user: dict | None, sc: dict) -> set:
         columns = (set(t['content']['key']) | {p['column'] for p in t['content']['properties']}) - hidden_values(conn, type_id(name))
         for _, r in wq._readable_rows(conn, sc, t['dataset']['name'], t['dataset']):
             readable |= {_norm(r[c]) for c in columns if r.get(c) not in (None, '')}
-    datasets, dont_send = {}, {}
+    datasets, dont_send, limits = {}, {}, {}
     for element_id, content in conn.execute("SELECT element_id, content_json FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
         dataset = json.loads(content).get('dataset')
         if isinstance(dataset, str):
             datasets.setdefault(dataset, current_dataset(conn, dataset))
             dont_send.setdefault(dataset, set()).update(hidden_values(conn, element_id))
+            limit = restriction(conn, element_id, user)
+            if limit is not None:
+                limits.setdefault(dataset, []).append(limit)
     kept = set()
     for name, dataset in datasets.items():
         if dataset is None:
             continue
         for r in dataset_records(conn, dataset):
+            if any(not keeps(r, limit) for limit in limits.get(name, ())):   # a row a rule keeps from the asker: not there for them
+                continue
             for c, v in r.items():
                 if v in (None, ''):
                     continue
