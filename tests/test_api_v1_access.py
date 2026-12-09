@@ -20,6 +20,7 @@ from ontology_poc_generator.api_v1 import PAGE_MOST
 from ontology_poc_generator.object_types import OBJECT_PAGE
 from tests.api_v1_case import ApiCase
 from tests.test_derived_properties import GROSS
+from tests.test_object_types import ORDERS as ORDER_RECORDS
 from tests.test_object_types import VALID
 from tests.test_relations_many import table
 
@@ -195,6 +196,31 @@ class MalformedTests(ApiCase):
                     status, said = self.v1(reader, 'GET', path)
                     self.assertTrue(400 <= status < 500, (path[:80], status, said))
                     self.assertIn('error', said)
+
+
+class SearchTests(ApiCase):
+    def test_a_search_reads_only_confirmed_fields_unless_asked_and_its_standing_names_the_derived_ones_it_read(self):
+        with self.service() as (base, out):
+            team = self.api_world(base)
+            ann, bob = team['ann'], team['bob']
+            self.assertEqual(ann.post('/api/workspace/types/derived', GROSS)[0], 200)   # put forward, not confirmed
+            word = '2847.6'
+            stored = sum(any(word in str(v) for v in r.values()) for r in ORDER_RECORDS)
+            searched = {'object_type': 'order', 'search': word}
+            plain = self.v1(bob, 'POST', '/objects/load', {'object_set': searched}, expect=200)[1]
+            self.assertTrue(plain['standing']['confirmed'], plain['standing'])
+            self.assertEqual(plain['data']['total'], stored)   # the grey property's values are not searched
+            self.assertEqual(self.v1(bob, 'POST', '/objects/aggregate', {'object_set': searched, 'fn': 'count'}, expect=200)[1]['data']['value'], stored)
+            grey = self.v1(bob, 'POST', '/objects/load', {'object_set': searched, 'confirmed_only': False}, expect=200)[1]
+            self.assertGreater(grey['data']['total'], stored)
+            self.assertFalse(grey['standing']['confirmed'])
+            self.assertIn('derived:order:gross', [d['id'] for d in grey['standing']['definitions']])
+            counted = self.v1(bob, 'POST', '/objects/aggregate', {'object_set': searched, 'fn': 'count', 'confirmed_only': False}, expect=200)[1]
+            self.assertEqual((counted['data']['value'], counted['standing']['confirmed']), (grey['data']['total'], False))
+            status, body = self.v1(bob, 'POST', '/objects/aggregate', {'object_set': {'object_type': 'customer', 'linked': {'link': 'order_customer', 'object_set': searched}}, 'fn': 'count',
+                                                                       'confirmed_only': False})
+            self.assertEqual(status, 200, body)
+            self.assertIn('derived:order:gross', [d['id'] for d in body['standing']['definitions']])   # searched in the set a hop starts from
 
 
 class MeaningTests(ApiCase):

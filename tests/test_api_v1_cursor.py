@@ -86,6 +86,24 @@ class CursorTests(ApiCase):
             self.assertIn('message', body['error'])
 
 
+    def test_a_set_filtered_on_a_derived_property_is_pinned_to_every_dataset_the_property_reads(self):
+        with self.service() as (base, out):
+            team = self.api_world(base)
+            bob = team['bob']
+            cancelled = {'object_type': 'customer', 'where': [{'property': 'derived:cancelled_orders', 'op': 'gt', 'value': '0'}]}
+            status, body = self.v1(bob, 'POST', '/objects/load', {'object_set': cancelled, 'page_size': 1}, expect=200)
+            self.assertEqual(sorted(body['datasets']), ['客户', '订单'])   # the customers' own, and the orders the count reads
+            token = body['data']['next_page_token']
+            self.assertIsNotNone(token)
+            self.assertEqual(self.next(bob, token, cancelled, page_size=1)[0], 200)
+            token = self.v1(bob, 'POST', '/objects/load', {'object_set': cancelled, 'page_size': 1}, expect=200)[1]['data']['next_page_token']
+            self.assertEqual(bob.post('/api/workspace/datasets/upload', {'files': [orders_upload(lambda r, i: {**r, '状态码': '2'} if i < 30 else r)]})[0], 200)
+            status, body = self.next(bob, token, cancelled, page_size=1)
+            self.assertEqual((status, body.get('error', {}).get('code')), (409, 'set_moved'), body)
+            aggregate = self.v1(bob, 'POST', '/objects/aggregate', {'object_set': cancelled, 'fn': 'count'}, expect=200)[1]
+            self.assertEqual(sorted(aggregate['datasets']), ['客户', '订单'])
+
+
 class SealingTests(unittest.TestCase):
     def test_a_password_sealed_before_page_tokens_still_unseals_and_a_page_token_needs_its_own_key(self):
         with tempfile.TemporaryDirectory() as d:

@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import socket
 import sys
 import threading
 import unittest
@@ -22,7 +23,7 @@ from tests.test_relations_many import table
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'sdk' / 'python'))
 import ontopoc_client  # noqa: E402
-from ontopoc_client import Client, Refused, RateLimited, SetMoved, Unconfirmed  # noqa: E402
+from ontopoc_client import Client, Refused, RateLimited, SetMoved, Unconfirmed, Unreachable  # noqa: E402
 
 QUICKSTART = ROOT / 'examples' / 'sdk' / 'quickstart.py'
 GOLDEN = ROOT / 'tests' / 'golden' / 'sdk_quickstart.txt'
@@ -122,6 +123,16 @@ class SdkTests(ApiCase):
                 Client(f'http://127.0.0.1:{moving.server_port}', token='secret-token').ontology()
             self.assertEqual(no.exception.status, 302)
             self.assertEqual(seen, [])
+
+    def test_a_service_that_cannot_be_reached_raises_unreachable(self):
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]   # closed when the block ends: nothing listens there
+        with self.assertRaises(Unreachable) as no:
+            Client(f'http://127.0.0.1:{port}', token='secret-token-value', timeout=5).ontology()
+        self.assertIsInstance(no.exception, Refused)
+        self.assertEqual((no.exception.status, no.exception.code), (0, 'unreachable'))
+        self.assertNotIn('secret-token-value', str(no.exception))
 
     def test_a_token_goes_over_plain_http_only_to_this_machine(self):
         for base in ('http://ontopoc.example.com', 'http://10.0.0.5:8767', 'http://127.0.0.1.example.com', 'ftp://127.0.0.1', 'http://localhost.example.com:1',
