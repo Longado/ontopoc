@@ -27,7 +27,7 @@ import traceback
 from ontology_poc_generator.caliber import lines_of, root_reason
 from ontology_poc_generator.dashboards import DashboardRefused, _found, _is_admin, _owns, evaluate
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.object_types import _content, element_row, type_id
+from ontology_poc_generator.object_types import _content, element_row, row_ruled_on, type_id
 from ontology_poc_generator.workspace_store import current_dataset
 
 MAX_NOTE = 120
@@ -73,10 +73,14 @@ def answer_number(result: dict) -> float | None:
     return answer.get('total')
 
 
-def _limited(worked: dict) -> bool:
-    """Whether a reader's rows of what the number reads are limited by a row rule: their number is not the team's."""
+def _limited(conn, user: dict | None, worked: dict) -> bool:
+    """Whether a row rule limits the reader on what the number reads: the card's type, or a type a definition it stands on reads (a statistic of the orders on a
+    card over customers reads the orders). Their number is not the team's, and the team's would tell them of rows they may not read."""
     result = worked.get('result') or {}
-    return bool(result.get('rows_limited') or result.get('limited_by_rule'))
+    if result.get('rows_limited') or result.get('limited_by_rule'):
+        return True
+    used = [l['id'] for l in (result.get('standing') or {}).get('lines') or [] if l.get('kind') != 'note'] + [d['id'] for d in result.get('definitions') or [] if isinstance(d, dict)]
+    return row_ruled_on(conn, user, [t.get('id') for t in result.get('types') or [] if isinstance(t, dict)], used)
 
 
 def _card_number(component: dict, worked: dict) -> tuple[float | None, str | None]:
@@ -222,7 +226,7 @@ def record(conn, user: dict | None, payload: dict) -> dict:
         raise DashboardRefused(tr('这个查询算出的不是一个数（是分组或占比），不能核对', 'This query does not work out one number (it gives groups or a share), so it cannot be checked'))
     if shown is None:
         raise DashboardRefused(tr(f'这个数现在不是按已确认的定义算出的，不能拿来核对：{why}', f'This number is not worked out on confirmed definitions now, so it cannot be checked: {why}'))
-    if _limited(worked):
+    if _limited(conn, user, worked):
         raise DashboardRefused(tr('你只能读到其中一部分行（行规则），核对要在全部行上做', 'A row rule lets you read only some of the rows; a check is made over all of them'))
     trusted = _trusted(payload.get('value'), shown)
     datasets, definitions = _card_reads(conn, component, worked['result'])
@@ -252,7 +256,7 @@ def on_board(conn, user: dict | None, board: dict, components: list[dict], as_sh
     out, statuses = [], []
     for c in components:
         row = live.get(c['id'])
-        if row is None or _limited(c):
+        if row is None or _limited(conn, user, c):
             out.append(c)
             continue
         try:

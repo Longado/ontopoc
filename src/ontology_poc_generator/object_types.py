@@ -1354,6 +1354,17 @@ def limited_on(conn, row: dict, person: dict | None) -> bool:
     return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX, 'function:')) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
 
 
+def row_ruled_on(conn, person: dict | None, types=(), elements=()) -> bool:
+    """Whether a row rule limits this person on one of these object types (English names) or on a type one of these elements reads (_types_read: a derived
+    property, every type its path reaches): a number worked out over them is over the person's rows, not the team's."""
+    ids = [type_id(t) for t in types if isinstance(t, str) and t]
+    for element_id in elements:
+        row = element_row(conn, element_id) if isinstance(element_id, str) else None
+        if row is not None and row['content_json']:
+            ids += _types_read(row)
+    return any(restriction(conn, t, person) is not None for t in dict.fromkeys(ids))
+
+
 def hidden_reason() -> str:
     return tr('原因里有全部数据的统计，你受行规则限制，看不到', 'The reason has statistics over all the data, which a row rule keeps you from seeing')
 
