@@ -547,11 +547,12 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
             update = mode == 'update_by_key' and current_dataset(conn, dataset) is not None   # an update merges in Python: it stays at the old cap
             cap = min(import_limits.pull_max_rows(), source_connect.MAX_PULL_ROWS) if update else import_limits.pull_max_rows()
             folder = import_staging.directory_of(conn)
-            import_staging.ensure_room(folder, import_limits.pull_max_bytes())
             with _open(conn, source) as live:
                 counted = live.count(table, cap)   # a table over the cap is refused before a row of it is read
                 if counted is not None and counted > cap:
                     raise SourceError(too_many_rows(table, cap))
+                # room for what was counted (a source that cannot count: a little); the staging file checks again each time it doubles (Staged.add)
+                import_staging.ensure_room(folder, min(import_limits.pull_max_bytes(), max(import_staging.GROWTH_FLOOR, (counted or 0) * import_staging.ROW_BYTES)))
                 columns, batches = live.stream(table, cap + 1)
                 staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))
                 fetched = getattr(live, 'report', None)   # a REST pull: pages read, the page cap, array fields, cells redacted

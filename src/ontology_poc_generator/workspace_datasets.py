@@ -17,6 +17,7 @@ import json
 import re
 import secrets
 import shutil
+import threading
 import time
 import unicodedata
 from pathlib import Path, PurePath
@@ -536,16 +537,20 @@ def stage_file(conn, stream, length: int, filename: str, user: dict | None) -> d
         raise StageRefused(tr('要在 X-Filename 里写文件名（至多 200 个字）', 'Give the file name in X-Filename (at most 200 characters)'))
     if PurePath(name).suffix.lower() not in TABLE_SUFFIXES:
         raise StageRefused(tr(f'{name}：数据集只支持 {" / ".join(TABLE_SUFFIXES)} 文件', f'{name}: a dataset takes only {" / ".join(TABLE_SUFFIXES)} files'))
-    cap = import_limits.upload_max_bytes()
+    cap = min(import_limits.upload_max_bytes(), import_limits.staged_bytes())
     if length > cap:
         raise StageRefused(tr(f'文件太大，上限 {cap / 1024 / 1024:,.0f} MB。', f'The file is too large; the limit is {cap / 1024 / 1024:,.0f} MB.'), 413)
     folder = import_staging.directory_of(conn)
-    try:
-        import_staging.ensure_room(folder, length)
-    except import_staging.NoRoom as exc:
-        raise StageRefused(str(exc), 507) from None
     staged = secrets.token_hex(16)
-    path = folder / f'{staged}.upload'
+    path, meta = folder / f'{staged}.upload', folder / f'{staged}.json'
+    with _STAGING:   # the sweep, this person's quota and this file's place in it, together
+        import_staging._sweep(folder)
+        _make_room_for(folder, _owner(user), length)
+        try:
+            import_staging.ensure_room(folder, length)
+        except import_staging.NoRoom as exc:
+            raise StageRefused(str(exc), 507) from None
+        meta.write_text(json.dumps({'user': _owner(user), 'filename': name, 'bytes': length, 'at': time.time()}), encoding='utf-8')   # counted from now
     try:
         with open(path, 'xb') as out:
             path.chmod(0o600)
@@ -556,11 +561,33 @@ def stage_file(conn, stream, length: int, filename: str, user: dict | None) -> d
                     raise StageRefused(tr('文件没有收全，请重新上传', 'The file did not arrive whole; upload it again'))
                 out.write(got)
                 left -= len(got)
-        (folder / f'{staged}.json').write_text(json.dumps({'user': _owner(user), 'filename': name, 'bytes': length, 'at': time.time()}), encoding='utf-8')
     except BaseException:
         path.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
         raise
     return {'staged': staged, 'filename': name, 'bytes': length}
+
+
+_STAGING = threading.Lock()
+
+
+def _make_room_for(folder: Path, owner, length: int) -> None:
+    """This person's staged files that are not used yet, oldest first, removed until one more of `length` bytes keeps them within ONTOPOC_STAGED_FILES files
+    and ONTOPOC_STAGED_BYTES bytes. An id removed here is told it is not there, as one past its hour is."""
+    mine = []
+    for meta_path in folder.glob('*.json'):
+        try:
+            meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and meta.get('user') == owner:
+            mine.append((float(meta.get('at') or 0), int(meta.get('bytes') or 0), meta_path.stem))
+    mine.sort()
+    files, total = import_limits.staged_files(), import_limits.staged_bytes()
+    while mine and (len(mine) + 1 > files or sum(b for _, b, _ in mine) + length > total):
+        _, _, oldest = mine.pop(0)
+        for suffix in ('.upload', '.json'):
+            (folder / f'{oldest}{suffix}').unlink(missing_ok=True)
 
 
 def _gone_text() -> str:
@@ -585,28 +612,53 @@ def _by_key_text() -> str:
 class _Parsed:
     """One staged file, read: `sources` as load_table_file(…, places=True)['sources'] gives them (or the SourceFileError it raises), `big` above the old caps."""
 
-    def __init__(self, folder: Path, staged: str, meta: dict):
-        self.folder, self.id, self.meta = folder, staged, meta
+    def __init__(self, folder: Path, staged: str | None, meta: dict, data: bytes | None = None):
+        """A staged file (its id and meta), or a CSV sent as base64 (`data`, no id): the second is written to the staging directory only when it is read a row
+        at a time, and that copy is its own, removed at close."""
+        self.folder, self.id, self.meta, self.data = folder, staged, meta, data
         self.filename, self.size = meta['filename'], int(meta['bytes'])
-        self.path = folder / f'{staged}.upload'
+        self.path = folder / f'{staged}.upload' if staged else None
         self.staged, self.info, self.error, self.read, self.cells = None, {}, None, None, 0
 
     def parse(self, conn, preview: bool) -> None:
-        if preview and self.size > company_sources.MAX_BYTES:
+        """Below the old caps the file is read whole, as before (load_table_file, the cells at the setting when it is lower). A CSV past the old size or the old
+        cell cap, which the setting allows, is read a row at a time into a staging file (import_staging.stage_csv). A file that cannot be read keeps its refusal
+        for sources(); a staged one is removed then, as it never will be read."""
+        if preview and self.id and self.size > company_sources.MAX_BYTES:
             raise ValueError(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
+        csv_file = PurePath(self.filename).suffix.lower() == '.csv'
+        cap = import_limits.upload_max_cells()
         try:
-            if not self.size:
-                raise SourceFileError(tr('文件是空的', 'The file is empty'))
-            if PurePath(self.filename).suffix.lower() != '.csv':   # an Excel file is read whole, as before, up to the old size
-                if self.size > company_sources.MAX_BYTES:
-                    raise SourceFileError(tr(f'文件太大（{self.size // 1024 // 1024} MB），上限 {company_sources.MAX_BYTES // 1024 // 1024} MB',
-                                             f'The file is too large ({self.size // 1024 // 1024} MB); the limit is {company_sources.MAX_BYTES // 1024 // 1024} MB'))
-                self.read = load_table_file(self.filename, self.path.read_bytes(), places=True)['sources']
-                return
-            self.staged, self.info = import_staging.stage_csv(import_staging.directory_of(conn), self.path, import_limits.upload_max_cells())
-            self.cells = self.staged.cells if self.staged is not None else 0
-        except SourceFileError as exc:
-            self.error = str(exc)
+            try:
+                if not self.size:
+                    raise SourceFileError(tr('文件是空的', 'The file is empty'))
+                if self.size <= company_sources.MAX_BYTES or not csv_file or not self.id:   # Excel and base64 are read whole, as before, up to the old size
+                    if self.size > company_sources.MAX_BYTES and self.id:   # base64: load_table_file says it, as before
+                        raise SourceFileError(tr(f'文件太大（{self.size // 1024 // 1024} MB），上限 {company_sources.MAX_BYTES // 1024 // 1024} MB',
+                                                 f'The file is too large ({self.size // 1024 // 1024} MB); the limit is {company_sources.MAX_BYTES // 1024 // 1024} MB'))
+                    try:
+                        self.read = load_table_file(self.filename, self.data if self.data is not None else self.path.read_bytes(), places=True,
+                                                    cells=min(cap, company_sources.MAX_CELLS) if csv_file else None)['sources']
+                        return
+                    except company_sources.TooManyCells:
+                        if not csv_file or cap <= company_sources.MAX_CELLS:
+                            raise
+                folder = import_staging.directory_of(conn)
+                if self.path is None:   # sent as base64: written out to be read a row at a time
+                    import_staging.ensure_room(folder, self.size)
+                    self.path = folder / f'{secrets.token_hex(16)}.upload'
+                    with open(self.path, 'xb') as out:
+                        self.path.chmod(0o600)
+                        out.write(self.data)
+                    self.data = None
+                self.staged, self.info = import_staging.stage_csv(folder, self.path, cap)
+                self.cells = self.staged.cells if self.staged is not None else 0
+            except (SourceFileError, import_staging.NoRoom) as exc:
+                self.error = str(exc)
+                self.used()
+        except BaseException:
+            self.used()
+            raise
         if preview and self.big:
             raise ValueError(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
 
@@ -625,13 +677,16 @@ class _Parsed:
         return {PurePath(self.filename).stem: {'records': records, 'requests': [], **self.info, **({} if self.big else {'row_numbers': self.staged.file_rows()})}}
 
     def used(self) -> None:
-        """The upload that named it was made: the file is gone."""
-        for suffix in ('.upload', '.json'):
-            (self.folder / f'{self.id}{suffix}').unlink(missing_ok=True)
+        """The upload that named it was made, or it cannot be read: the file is gone."""
+        if self.id:
+            for suffix in ('.upload', '.json'):
+                (self.folder / f'{self.id}{suffix}').unlink(missing_ok=True)
 
     def close(self) -> None:
         if self.staged is not None:
             self.staged.close()
+        if self.id is None and self.path is not None:   # a base64 file's own copy
+            self.path.unlink(missing_ok=True)
 
 
 def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list:
@@ -641,8 +696,10 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
     out = []
     try:
         for part in parts:
+            if isinstance(part, dict):
+                part = {k: v for k, v in part.items() if k != '_parsed'}   # what the server reads a file into, never what a client sends
             if not (isinstance(part, dict) and 'staged' in part):
-                out.append(part)
+                out.append(_base64_csv(conn, part, preview))
                 continue
             staged = part.get('staged')
             folder = import_staging.directory_of(conn)
@@ -653,6 +710,10 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
                 meta = None
             if not isinstance(meta, dict) or meta.get('user') != _owner(user) or not (folder / f'{staged}.upload').exists():
                 raise ValueError(_gone_text())
+            if not isinstance(meta.get('at'), (int, float)) or time.time() - meta['at'] > import_staging.KEEP_SECONDS:   # past its hour: gone, as the sweep would make it
+                for suffix in ('.upload', '.json'):
+                    (folder / f'{staged}{suffix}').unlink(missing_ok=True)
+                raise ValueError(_gone_text())
             parsed = _Parsed(folder, staged, meta)
             out.append({**{k: v for k, v in part.items() if k not in ('staged', 'filename', 'content_base64')}, 'filename': parsed.filename, '_parsed': parsed})
             parsed.parse(conn, preview)
@@ -660,6 +721,26 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
     except BaseException:
         release(out)
         raise
+
+
+def _base64_csv(conn, part, preview: bool):
+    """A CSV sent as base64, read now as a staged one is (_Parsed): the cell setting holds for it too. Any other part, or one whose content does not decode, as
+    it came: _part_jobs reads it and says what is wrong in the same words as before."""
+    if not (isinstance(part, dict) and PurePath(str(part.get('filename') or '')).suffix.lower() == '.csv'):
+        return part
+    try:
+        filename, data = _decode(part)
+    except SourceFileError:
+        return part
+    parsed = _Parsed(import_staging.directory_of(conn), None, {'filename': filename, 'bytes': len(data)}, data)
+    rest = {k: v for k, v in part.items() if k != 'content_base64'}
+    out = {**rest, 'filename': filename, '_parsed': parsed}
+    try:
+        parsed.parse(conn, preview)
+    except BaseException:
+        parsed.close()
+        raise
+    return out
 
 
 def release(prepared: list) -> None:
@@ -790,20 +871,22 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None, prepare
                               if current and not plan['unchanged'] else [])
                 staged = incoming if getattr(incoming, 'staged', False) else None   # above the old caps: copied from the staging file
                 with (staged.attached(conn) if staged is not None else contextlib.nullcontext()):
-                    if staged is not None:
-                        staged.precopy(conn)
-                    conn.execute('BEGIN IMMEDIATE')   # the version and the marks it keeps from the one it was uploaded over, together
                     try:
-                        done = apply_upload(conn, plan, signer)
-                        if done['created'] and current:   # over a version with model-written columns: they stay marked, edited by this person (carry_model_marks)
-                            twin = done['changes'].get('same_as')
-                            carry_model_marks(conn, done['dataset'], [current, *_rows(conn, 'SELECT * FROM dataset WHERE name = ? AND version = ?', (plan['name'], twin))], signer)
-                        conn.execute('COMMIT')
-                    except BaseException:
-                        conn.execute('ROLLBACK')
-                        if staged is not None:
-                            staged.close(conn)
-                        raise
+                        if staged is not None and not plan['unchanged']:
+                            staged.precopy(conn)
+                        conn.execute('BEGIN IMMEDIATE')   # the version and the marks it keeps from the one it was uploaded over, together
+                        try:
+                            done = apply_upload(conn, plan, signer)
+                            if done['created'] and current:   # over a version with model-written columns: they stay marked, edited by this person (carry_model_marks)
+                                twin = done['changes'].get('same_as')
+                                carry_model_marks(conn, done['dataset'], [current, *_rows(conn, 'SELECT * FROM dataset WHERE name = ? AND version = ?', (plan['name'], twin))], signer)
+                            conn.execute('COMMIT')
+                        except BaseException:
+                            conn.execute('ROLLBACK')
+                            raise
+                    finally:
+                        if staged is not None:   # a copy in pieces no version took (a failed write, or content a version holds already)
+                            staged.drop_copied(conn)
                 error = recheck_after_write(conn, plan['name'], signer) if done['created'] else None
                 outcomes.append({**_outcome(job, done), 'recheck_error': error, 'overwrites_action_rows': overwrites if done['created'] else []})
         if not preview:

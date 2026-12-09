@@ -44,6 +44,19 @@ class NoRoom(ValueError):
     """The disk has too little room for this import: the message says how much is free and how much is wanted."""
 
 
+class TooWide(ValueError):
+    """More columns than one SQLite table holds, less the two the staging table keeps for itself: the message says how many."""
+
+
+GROWTH_FLOOR = 1024 * 1024   # a staging file is checked against the free disk each time it doubles past this
+ROW_BYTES = 256   # what a counted row is taken to need on disk before it is read, for the first check of a pull
+
+
+def too_wide_text(columns: int, most: int) -> str:
+    return tr(f'这个文件有 {columns:,} 列，超过一张表能存的 {most:,} 列：请只留要用的列',
+              f'This file has {columns:,} columns, more than the {most:,} one table can store: keep only the columns you need')
+
+
 def directory_of(conn) -> Path:
     """Where staging files go: `staged` beside the workspace file (the same file system as the workspace), or a temporary directory for a workspace in memory."""
     found = conn.execute('PRAGMA database_list').fetchone()[2]
@@ -113,14 +126,23 @@ class Staged:
         os.chmod(self.path, 0o600)
         self.db.execute('PRAGMA journal_mode = OFF')   # the file is thrown away on any failure: no journal to keep
         self.db.execute('PRAGMA synchronous = OFF')
+        self.folder, self.checked = folder, GROWTH_FLOOR
+        self.most = self.db.getlimit(sqlite3.SQLITE_LIMIT_COLUMN) - 2   # n and place take two of the table's columns
         self.width, self.rows = 0, 0
-        self.db.execute('CREATE TABLE rows (n INTEGER PRIMARY KEY, place INTEGER)')   # n: the row's order, 1 the first; place: its row in the file (a CSV)
-        self.widen(width)
-        self.columns, self.places, self.names, self.sha256, self.described = [], [], [], None, []
         self.copied = None   # the workspace table a copy in pieces filled (precopy)
+        try:
+            self.db.execute('CREATE TABLE rows (n INTEGER PRIMARY KEY, place INTEGER)')   # n: the row's order, 1 the first; place: its row in the file (a CSV)
+            self.widen(width)
+        except BaseException:
+            self.close()
+            raise
+        self.columns, self.places, self.names, self.sha256, self.described = [], [], [], None, []
         self.cells = 0   # cells read from the file, as the cell cap counts them (a CSV)
 
     def widen(self, width: int) -> None:
+        """TooWide, in words, past the columns a table holds (the version's table could not hold them either)."""
+        if width > self.most:
+            raise TooWide(too_wide_text(width, self.most))
         for at in range(self.width, width):
             self.db.execute(f'ALTER TABLE rows ADD COLUMN c{at} TEXT')
         self.width = max(self.width, width)
@@ -141,6 +163,10 @@ class Staged:
             self.db.execute('ROLLBACK')
             raise
         self.rows += len(batch)
+        size = self.path.stat().st_size
+        if size > self.checked:   # what was read so far is on disk: the copy into the workspace needs as much again
+            ensure_room(self.folder, size)
+            self.checked = 2 * size
 
     def finish(self, columns: list[str], places: list[int], sha256: str | None) -> None:
         """The records are {columns[k]: cell places[k]}; sha256 when it was worked out on the way, else it is worked out from the file."""
@@ -217,10 +243,20 @@ class Staged:
             raise
 
     def drop_copied(self, conn) -> None:
-        """The table a copy in pieces filled dropped, when it did not become a version's table."""
+        """The table a copy in pieces filled dropped, when it did not become a version's table (a failed write, or an upload whose content a version holds
+        already). Its own write when none is open."""
         if self.copied:
             with contextlib.suppress(sqlite3.Error):
-                conn.execute(f'DROP TABLE IF EXISTS main.{_quote(self.copied)}')
+                if conn.in_transaction:
+                    conn.execute(f'DROP TABLE IF EXISTS main.{_quote(self.copied)}')
+                else:
+                    conn.execute('BEGIN IMMEDIATE')
+                    try:
+                        conn.execute(f'DROP TABLE IF EXISTS main.{_quote(self.copied)}')
+                        conn.execute('COMMIT')
+                    except BaseException:
+                        conn.execute('ROLLBACK')
+                        raise
             self.copied = None
 
     def fill(self, conn, table: str) -> None:
@@ -350,7 +386,12 @@ def stage_csv(folder: Path, path: Path, cap: int) -> tuple[Staged | None, dict]:
                 def take(at: int, r: list) -> None:
                     nonlocal width
                     if len(r) > staged.width:
-                        staged.widen(len(r))
+                        end = len(r)
+                        while end > staged.width and not r[end - 1].strip():   # empty cells past the widest row so far are stored as NULL either way
+                            end -= 1
+                        r = r[:end]
+                        if end > staged.width:
+                            staged.widen(end)
                     width = max(width, len(r))
                     row = []
                     n = staged.rows + len(batch) + 1
@@ -385,6 +426,8 @@ def stage_csv(folder: Path, path: Path, cap: int) -> tuple[Staged | None, dict]:
                 flush()
             except csv.Error as exc:   # a cell longer than the reader allows, a stray quote that runs to the end of the file
                 raise SourceFileError(csv_error_text(exc)) from None
+            except TooWide as exc:
+                raise SourceFileError(str(exc)) from None
         total = index + 1
         if not staged.rows:
             staged.close()

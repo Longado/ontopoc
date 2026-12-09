@@ -10,8 +10,11 @@ still moves it:
     ONTOPOC_STATEMENT_SECONDS   how long a database source's statement may run (source_connect.STATEMENT_SECONDS, 60)
     ONTOPOC_IMPORT_COPY_ROWS    rows a staged import copies into the workspace per write transaction (COPY_ROWS here, 0: the whole table in one); a smaller
                                 number lets other writes in between a large copy's pieces
+    ONTOPOC_STAGED_FILES        table files one person may have staged and not yet uploaded (STAGED_FILES here, 10); staging one more removes their oldest
+    ONTOPOC_STAGED_BYTES        the bytes of those files together (STAGED_BYTES here, 2 GiB); the same
 
-A value that is not a whole number at or above the least the setting takes is not used: the default is, and the service's log says so. The public demo sets none.
+A value that is not a whole number between the least and the most the setting takes is not used: the default is, and the service's log says so. The public demo
+sets none.
 An admin reads the values in force, with the name of each setting, on the readiness answer (said)."""
 from __future__ import annotations
 
@@ -22,14 +25,19 @@ import threading
 
 LOG = logging.getLogger(__name__)
 COPY_ROWS = 0   # ONTOPOC_IMPORT_COPY_ROWS unset: a staged import is copied in one write transaction
+STAGED_FILES = 10   # ONTOPOC_STAGED_FILES unset
+STAGED_BYTES = 2 * 1024 ** 3   # ONTOPOC_STAGED_BYTES unset: ten files at the self-hosted upload limit
 
-SETTINGS = {   # name -> (the module that owns the default, its constant, the least value taken)
-    'ONTOPOC_UPLOAD_MAX_BYTES': ('company_sources', 'MAX_BYTES', 1),
-    'ONTOPOC_UPLOAD_MAX_CELLS': ('company_sources', 'MAX_CELLS', 1),
-    'ONTOPOC_PULL_MAX_ROWS': ('source_connect', 'MAX_PULL_ROWS', 1),
-    'ONTOPOC_PULL_MAX_BYTES': ('source_connect', 'MAX_PULL_BYTES', 1),
-    'ONTOPOC_STATEMENT_SECONDS': ('source_connect', 'STATEMENT_SECONDS', 1),
-    'ONTOPOC_IMPORT_COPY_ROWS': ('import_limits', 'COPY_ROWS', 0),
+GIB = 1024 ** 3
+SETTINGS = {   # name -> (the module that owns the default, its constant, the least value taken, the most)
+    'ONTOPOC_UPLOAD_MAX_BYTES': ('company_sources', 'MAX_BYTES', 1, 64 * GIB),
+    'ONTOPOC_UPLOAD_MAX_CELLS': ('company_sources', 'MAX_CELLS', 1, 10 ** 10),
+    'ONTOPOC_PULL_MAX_ROWS': ('source_connect', 'MAX_PULL_ROWS', 1, 10 ** 10),
+    'ONTOPOC_PULL_MAX_BYTES': ('source_connect', 'MAX_PULL_BYTES', 1, 1024 * GIB),
+    'ONTOPOC_STATEMENT_SECONDS': ('source_connect', 'STATEMENT_SECONDS', 1, 7 * 24 * 3600),   # a socket timeout past this overflows on some platforms
+    'ONTOPOC_IMPORT_COPY_ROWS': ('import_limits', 'COPY_ROWS', 0, 10 ** 10),
+    'ONTOPOC_STAGED_FILES': ('import_limits', 'STAGED_FILES', 1, 10 ** 4),
+    'ONTOPOC_STAGED_BYTES': ('import_limits', 'STAGED_BYTES', 1, 1024 * GIB),
 }
 
 _SET: dict[str, int] | None = None   # the settings the environment gives, read at first use (tests call reset)
@@ -39,7 +47,7 @@ _MADE = threading.Lock()
 def from_environment(env) -> dict[str, int]:
     """{name: value} for each setting the environment gives a usable value; the rest are left to their defaults."""
     out = {}
-    for name, (_, _, least) in SETTINGS.items():
+    for name, (_, _, least, most) in SETTINGS.items():
         raw = env.get(name)
         if raw in (None, ''):
             continue
@@ -47,7 +55,7 @@ def from_environment(env) -> dict[str, int]:
             value = int(str(raw).strip().replace('_', ''))
         except ValueError:
             value = None
-        if value is None or value < least:
+        if value is None or not least <= value <= most:
             LOG.warning('%s=%r cannot be used: the default is used', name, raw)
             continue
         out[name] = value
@@ -70,7 +78,7 @@ def reset() -> None:
 
 
 def default(name: str) -> int:
-    module, constant, _ = SETTINGS[name]
+    module, constant, _, _ = SETTINGS[name]
     return getattr(import_module(f'ontology_poc_generator.{module}'), constant)
 
 
@@ -104,11 +112,20 @@ def copy_rows() -> int:
     return value('ONTOPOC_IMPORT_COPY_ROWS')
 
 
+def staged_files() -> int:
+    return value('ONTOPOC_STAGED_FILES')
+
+
+def staged_bytes() -> int:
+    return value('ONTOPOC_STAGED_BYTES')
+
+
 def said(admin: bool) -> dict:
     """The limits in force, for the readiness answer: {key: value} for anyone signed in (the page says the upload limit before a file is sent); an admin also reads
     {key: {'value', 'default', 'setting'}}."""
     keys = {'upload_max_bytes': 'ONTOPOC_UPLOAD_MAX_BYTES', 'upload_max_cells': 'ONTOPOC_UPLOAD_MAX_CELLS', 'pull_max_rows': 'ONTOPOC_PULL_MAX_ROWS',
-            'pull_max_bytes': 'ONTOPOC_PULL_MAX_BYTES', 'statement_seconds': 'ONTOPOC_STATEMENT_SECONDS', 'copy_rows': 'ONTOPOC_IMPORT_COPY_ROWS'}
+            'pull_max_bytes': 'ONTOPOC_PULL_MAX_BYTES', 'statement_seconds': 'ONTOPOC_STATEMENT_SECONDS', 'copy_rows': 'ONTOPOC_IMPORT_COPY_ROWS',
+            'staged_files': 'ONTOPOC_STAGED_FILES', 'staged_bytes': 'ONTOPOC_STAGED_BYTES'}
     if admin:
         return {key: {'value': value(name), 'default': default(name), 'setting': name} for key, name in keys.items()}
     return {key: value(name) for key, name in keys.items()}

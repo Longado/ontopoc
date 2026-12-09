@@ -2962,7 +2962,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def drain(self):
             """After the answer to a request whose body was not read (too large, the wrong type, refused at the gate): read the body and throw it away, up to
-            DRAIN_BYTES, so the connection closes after all of it was received. Closed with bytes unread, the socket is reset, and a client still sending (any
+            DRAIN_BYTES and DRAIN_SECONDS in all, so the connection closes after all of it was received. Closed with bytes unread, the socket is reset, and a client still sending (any
             script: the body first, then the answer) sees a broken pipe and never reads the answer. A body past DRAIN_BYTES is not read: the answer is written
             all the same, and such a client may miss it."""
             if self.body_read:
@@ -2973,9 +2973,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if not 0 < left <= DRAIN_BYTES:
                 return
+            ends = time.monotonic() + DRAIN_SECONDS   # one deadline for the whole body, however slowly it comes
             try:
-                self.connection.settimeout(DRAIN_SECONDS)
                 while left > 0:
+                    wait = ends - time.monotonic()
+                    if wait <= 0:
+                        return
+                    self.connection.settimeout(wait)
                     got = self.rfile.read1(min(left, 64 * 1024))
                     if not got:
                         return
