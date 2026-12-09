@@ -11,7 +11,7 @@ import io
 import sqlite3
 import unittest
 
-from ontology_poc_generator import access, value_types
+from ontology_poc_generator import access, lang, value_types
 from ontology_poc_generator.accounts import get_user
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_owl_export import graph, pyshacl
@@ -101,7 +101,11 @@ class UnitTableTests(unittest.TestCase):
             problem = value_types.formula_unit_problem(formula, units)
             self.assertIsNotNone(problem, formula)
             self.assertIn('ms', problem)
-        self.assertIn('"s"', value_types.formula_unit_problem('duration_ms + wait_s', units))
+        token = lang.use('en')
+        try:
+            self.assertIn('"s"', value_types.formula_unit_problem('duration_ms + wait_s', units))
+        finally:
+            lang._LANG.reset(token)
 
     def test_the_routes_are_in_the_role_table_and_no_token_writes_or_confirms(self):
         for path in ('/api/workspace/shared', '/api/workspace/shared/valuetype:Voltage'):
@@ -304,22 +308,28 @@ class SharedDefinitionTests(SharedCase):
             self.settled(team)
             admin, ann, lena, carl, vera = team['admin'], team['ann'], team['lena'], team['carl'], team['vera']
             ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
-            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'cell', 'rules': [{'column': 'note', 'value': 'ok', 'user_ids': [ids['lena']]}]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'cell', 'rules': [{'column': 'note', 'value': 'ok', 'user_ids': [ids['lena']]},
+                                                                                       {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['bob'], ids['carl']]}]})[0], 200)   # every row for all but lena
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'pack', 'visible_to': [ids['ann'], ids['bob'], ids['lena']]})[0], 200)
             shown = self.shared(ann, 'valuetype:Voltage')
             status, body = ann.post(f'{SHARED}/update', {'id': 'valuetype:Voltage', 'version': shown['version'], 'description': 'Measured at rest'})
             self.assertEqual(status, 200, body)
             version = self.shared(ann, 'valuetype:Voltage')['version']
-            for person in (lena, carl):
-                for path, payload in (('confirm', {'id': 'valuetype:Voltage', 'version': version}), ('reach', {'id': 'valuetype:Voltage', 'version': version, 'unit': 'mV'})):
-                    status, body = person.post(f'{SHARED}/{path}', payload, headers=EN)
-                    self.assertEqual(status, 403, body)
-                    self.assertNotIn('pack', body['error'].lower())
-                    self.assertNotIn('cell', body['error'].lower())
+            confirm, reach = ('confirm', {'id': 'valuetype:Voltage', 'version': version}), ('reach', {'id': 'valuetype:Voltage', 'version': version, 'unit': 'mV'})
+            for person, path, payload in ((lena, *confirm), (lena, *reach), (carl, *confirm)):   # the confirmation asks for every using type; lena is limited on cell
+                status, body = person.post(f'{SHARED}/{path}', payload, headers=EN)
+                self.assertEqual(status, 403, body)
+                self.assertNotIn('pack', body['error'].lower())
+                self.assertNotIn('cell', body['error'].lower())
+            # What carl reads depends only on the types he may see (every_route_twice): his preview names and counts cell alone, the same as if pack did not use it
+            status, body = carl.post(f'{SHARED}/reach', reach[1])
+            self.assertEqual(status, 200, body)
+            self.assertEqual(([u['type'] for u in body['used_by']], body['would_go_back'], [c['type'] for c in body['counts']]), (['cell'], 1, ['cell']))
+            self.assertNotIn('pack', str(body).lower())
             seen = self.shared(carl, 'valuetype:Voltage')   # carl may see cell, not pack
             self.assertEqual([(u['type'], u['via']) for u in seen['used_by']], [('cell', 'sharedprop:CellVoltage')])   # pack uses it directly: not for carl
             self.assertNotIn('pack', str(seen).lower())
-            self.assertNotIn('counts', seen)
+            self.assertEqual([c['type'] for c in seen['counts']], ['cell'])   # counted on what he may see
             self.assertEqual([u['type'] for u in self.shared(carl, 'sharedprop:CellVoltage')['used_by']], ['cell'])
             self.assertNotIn('counts', self.shared(lena, 'sharedprop:CellVoltage'))   # lena reads it, without counts over rows kept from her
             self.shared(vera, 'valuetype:Voltage', 404)   # waits: a viewer reads only confirmed ones
