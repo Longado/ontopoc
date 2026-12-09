@@ -30,6 +30,13 @@ export function filesProblem(files, max = MAX_TOTAL, quota = {}) {
   return quota.bytes && total > quota.bytes ? t("data.upl.tooMuchStaged", { total: sizeText(total), max: sizeText(quota.bytes) }) : "";
 }
 
+/** The upload limits from the readiness answer: a number each for anyone, {value, default, setting} each for an admin. {maxBytes, quota: {files, bytes}}. */
+export function uploadLimits(readiness) {
+  const limits = readiness?.limits ?? {};
+  const read = (key) => limits[key]?.value ?? limits[key];
+  return { maxBytes: read("upload_max_bytes") ?? MAX_TOTAL, quota: { files: read("staged_files"), bytes: read("staged_bytes") } };
+}
+
 /** The line under the file picker: the limit each file is held to, and Excel's own when the limit was raised above it. */
 export const pickHint = (max = MAX_TOTAL) =>
   max > MAX_TOTAL ? t("data.upl.pickHintExcel", { max: sizeText(max), excel: sizeText(MAX_TOTAL) }) : t("data.upl.pickHint", { max: sizeText(max) });

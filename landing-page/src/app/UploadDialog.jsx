@@ -6,7 +6,7 @@ import { ImpactList } from "./ImpactList.jsx";
 import { impactMatters } from "./impactModel.js";
 import { Select } from "./Select.jsx";
 import { diffRowLines, diffText, formulaLines, headerLines } from "./versionText.js";
-import { ACCEPT, MAX_TOTAL, afterPreviewError, afterUpload, askFootKey, askNotes, pickHint, stageAll, stagedIds, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, stagedPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
+import { ACCEPT, MAX_TOTAL, afterPreviewError, afterUpload, askFootKey, askNotes, pickHint, stageAll, stagedIds, uploadLimits, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, stagedPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
 
 const WHO_KEY = "ontopoc.who";
 
@@ -101,8 +101,9 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     ref.current.showModal();
     getDatasets().then((list) => setNames(list.map((d) => d.name)), (e) => setError(e.message)).finally(() => setLoaded(true));
     getReadiness().then((r) => {
-      setMaxBytes(r.limits?.upload_max_bytes ?? MAX_TOTAL);
-      setQuota({ files: r.limits?.staged_files, bytes: r.limits?.staged_bytes });
+      const limits = uploadLimits(r);   // an admin's answer gives each as {value, default, setting}
+      setMaxBytes(limits.maxBytes);
+      setQuota(limits.quota);
     }, () => {});
   }, []);
 
