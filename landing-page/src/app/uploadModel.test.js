@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { afterPreviewError, askFootKey, askNotes, changesExisting, pickHint, stageAll, stagedIds, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
+import { afterPreviewError, askFootKey, askNotes, changesExisting, pickHint, stageAll, stagedIds, uploadLimits, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -110,6 +110,20 @@ test("files are staged together; when one is refused the others are discarded an
   assert.deepEqual(await stageAll([file("a.csv")], stage, async () => assert.fail("nothing to discard")), ["id-a.csv"]);
   assert.deepEqual(stagedIds({ files: [{ staged: "x" }, { filename: "b.csv", content_base64: "" }] }), ["x"]);
   assert.deepEqual(stagedIds(null), []);
+});
+
+test("the limits read the same from the answer anyone gets and from an admin's, where each is {value, default, setting}", () => {
+  const plain = { limits: { upload_max_bytes: 200 * 1024 * 1024, staged_files: 3, staged_bytes: 600 * 1024 * 1024 } };
+  const admin = { limits: Object.fromEntries(Object.entries(plain.limits).map(([k, v]) => [k, { value: v, default: 1, setting: `ONTOPOC_${k.toUpperCase()}` }])) };
+  for (const readiness of [plain, admin]) {
+    const { maxBytes, quota } = uploadLimits(readiness);
+    assert.deepEqual([maxBytes, quota], [200 * 1024 * 1024, { files: 3, bytes: 600 * 1024 * 1024 }]);
+    assert.match(pickHint(maxBytes), /200\.0 MB/);
+    assert.match(filesProblem([file("a.csv"), file("b.csv"), file("c.csv"), file("d.csv")], maxBytes, quota), /最多 3 个文件/);
+    assert.match(filesProblem([file("a.csv", 250 * 1024 * 1024)], maxBytes, quota), /上限 200\.0 MB/);
+  }
+  assert.deepEqual(uploadLimits({}), { maxBytes: 10 * 1024 * 1024, quota: { files: undefined, bytes: undefined } });
+  assert.deepEqual(uploadLimits(null).maxBytes, 10 * 1024 * 1024);
 });
 
 test("two files writing the same dataset are refused", () => {
