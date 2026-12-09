@@ -607,7 +607,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
                 raise wq.QaRefused(model_failure_text(judgement.message), 502)
             model, reply = judgement.model, judgement.reply
             if calls == 1 and tooled and judgement.failure is None and isinstance(reply, dict) and reply.get('tools'):   # calls first: code makes them, the next reply plans
-                outside = box['outside'] = outside_mcp.run(conn, user, profile, sc, tools, unmarked, reply['tools'])
+                outside = box['outside'] = outside_mcp.run(conn, user, profile, sc, tools, unmarked, reply['tools'], question)
                 most, problem, reply = 3, None, None
                 continue
             plan, problem = _plan(conn, user, sc, reply, known) if judgement.failure is None else ([], tr('回答不是 JSON', 'The reply is not JSON'))

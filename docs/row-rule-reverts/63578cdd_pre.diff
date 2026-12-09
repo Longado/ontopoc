@@ -1,0 +1,15 @@
+diff --git a/src/ontology_poc_generator/object_actions.py b/src/ontology_poc_generator/object_actions.py
+index 4bb5d342..ffe9ad96 100644
+--- a/src/ontology_poc_generator/object_actions.py
++++ b/src/ontology_poc_generator/object_actions.py
+@@ -1543,9 +1543,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
+             moved += _moved(conn, t, before, before, found, tr('提交时', 'when submitted'))
+     elif op == 'create':
+         if found is not None:
+-            if _kept_from_submitter(conn, rec, type_row, found):   # O5: told to the approver only; the request waits for their rejection
+-                _held(conn, rec, who, user, tr(f'{shown} 的主键被一行提交人看不到的数据占着', f'{shown}: its key is held by a row the submitter cannot read'))
+-            moved.append(tr(f'{shown} 提交后已经有了：新建不会改写它', f'{shown} exists now, since the submission: create does not overwrite it'))
++            moved.append(tr(f'{shown} 已经有了：新建不会改写它', f'{shown} exists now: create does not overwrite it'))   # taken since the submission, or held where the submitter may not read
+     elif found is None:
+         moved.append(tr(f'{shown} 已经不在数据里了', f'{shown} is no longer in the data'))
+     else:

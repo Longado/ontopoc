@@ -4,8 +4,9 @@ the key O3 as the key O9 no order holds. Admin (or Ann, who reads every order) s
 
 1. A checked number on a shared board: a card over customers that reads a statistic of the orders is a card over rows a rule limits for lim, so lim's card
    carries no check (the trusted value is a whole-data number), and lim cannot record one.
-2. Outside MCP: a value only hidden rows hold is not refused (kept_value) for lim while a value no row holds goes out; both go out. A value of a column marked
-   "don't send values" in rows lim reads is still refused, whoever asks.
+2. Outside MCP: a value only hidden rows hold was refused (kept_value) for lim while a value no row holds went out; now both are refused alike (O4: an input
+   goes out only when the asker reads it or wrote it in the question). A value of a column marked "don't send values" in rows lim reads is still refused,
+   whoever asks.
 3. Rule items: the vocabulary a term is checked against, and its near matches, are the terms lim's rows hold.
 4. Writes: a create on a hidden key goes to review as one on a free key does; a chain from C2 plans over lim's rows as one from C1 does (and its approval stops
    when it would reach rows the request did not show); an upload preview lists what moves for lim only from what lim reads.
@@ -100,10 +101,10 @@ class OutsideToolTests(LeakCase):
                 said[who, value] = body
         call = lambda who, value: {k: v for k, v in said[who, value]['outside']['calls'][0].items() if k not in ('call', 'ms', 'bytes', 'text')}
         self.assertEqual(json.dumps(call('lim', 'O3')), json.dumps(call('lim', 'O9')))
-        self.assertEqual(call('lim', 'O9')['code'], None)
+        self.assertEqual(call('lim', 'O9')['code'], 'not_sendable')   # neither is in lim's rows or words (O4: a row rule limits lim, the strict rule)
         timeless = lambda body: re.sub(r'"ms": \d+', '"ms": 0', re.sub(r'\d{4}-\d\d-\d\dT[\d:]+\+00:00', 'T', json.dumps(without(body, 'id', 'asked_at', 'outside'))))   # two services: their uploads' times differ, and how long a step took
         self.assertEqual(timeless(said['lim', 'O3']), timeless(said['lim', 'O9']))
-        self.assertEqual((call('lim', 'Customer C2')['code'], call('admin', 'Customer C2')['code']), ('kept_value', 'kept_value'))
+        self.assertEqual((call('lim', 'Customer C2')['code'], call('admin', 'Customer C2')['code']), ('not_sendable', 'kept_value'))   # lim: the strict rule; admin: as on main
 
 
 VOCABULARY = list(csv.DictReader(io.StringIO((FIXTURE / 'vocabulary.csv').read_text(encoding='utf-8'))))
@@ -187,9 +188,10 @@ class WriteTests(LeakCase):
             # a key lim reads is taken, as before; one admin reads is taken for admin
             self.assertEqual(lim.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O1'}, 'params': params})[0], 409)
             self.assertEqual(admin.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O3'}, 'params': params})[0], 409)
-            # the review: the free key is written, the taken one is not (it goes to needs another look)
+            # the review: the free key is written; the taken one is not, and it waits, told to the reviewer only (O5)
             decided = {k: team['ann'].post('/api/workspace/actions/decide', {'id': said[k][1]['record'], 'decision': 'approve'}) for k in ('O3', 'O9')}
-            self.assertEqual((decided['O3'][1].get('state'), decided['O9'][1].get('state')), ('needs_look', 'approved'), decided)
+            self.assertEqual((decided['O3'][0], decided['O9'][1].get('state')), (409, 'approved'), decided)
+            self.assertIn('提交人看不到', decided['O3'][1]['error'])
 
     def test_lims_own_requests_on_a_hidden_key_and_a_free_key_read_the_same_in_the_record_view_the_queue_and_withdraw(self):
         params = {'customer_id': 'C4', 'region': 'north', 'amount': '10', 'status': '0', 'placed': '2026-02-01'}
@@ -210,13 +212,13 @@ class WriteTests(LeakCase):
             withdrawn = [lim.post('/api/workspace/actions/withdraw', {'id': i}) for i in ids]
             self.assertEqual(withdrawn[0], withdrawn[1])
             self.assertEqual(withdrawn[0][0], 200, withdrawn)
-            # the reviewer who reads every order sees the collision: approving lim's O3 request sends it to needs another look
+            # the reviewer who reads every order sees the collision: approving lim's O3 request tells them, and it waits for their rejection (O5)
             again = lim.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O3'}, 'params': params})[1]['record']
             seen = {r['id']: r for r in team['ann'].get('/api/workspace/actions/' + quote(NEW_ORDER['name']))[1]['records']}
             self.assertIn(again, seen)
             decided = team['ann'].post('/api/workspace/actions/decide', {'id': again, 'decision': 'approve'})
-            self.assertEqual(decided[1].get('state'), 'needs_look', decided)
-            self.assertIn('O3', decided[1]['why'])
+            self.assertEqual(decided[0], 409, decided)
+            self.assertIn('O3', decided[1]['error'])
 
     def test_an_approval_that_finds_a_create_key_taken_keeps_its_words_unless_the_row_is_kept_from_the_submitter(self):
         params = {'customer_id': 'C4', 'region': 'north', 'amount': '10', 'status': '0', 'placed': '2026-02-01'}
@@ -230,9 +232,9 @@ class WriteTests(LeakCase):
             self.assertEqual(admin.post('/api/workspace/actions/decide', {'id': first, 'decision': 'approve'})[1].get('state'), 'approved')
             decided = ann.post('/api/workspace/actions/decide', {'id': second, 'decision': 'approve'})[1]
             self.assertEqual(decided, {'state': 'needs_look', 'why': '数据在提交后变了：Order X1 提交后已经有了：新建不会改写它'})
-            # the row holding the key is kept from lim: words that do not say it came after the submission
-            decided = ann.post('/api/workspace/actions/decide', {'id': submit(lim, 'O3'), 'decision': 'approve'})[1]
-            self.assertEqual(decided, {'state': 'needs_look', 'why': '数据在提交后变了：Order O3 已经有了：新建不会改写它'})
+            # the row holding the key is kept from lim: the approver is told, and the request waits for their rejection (O5)
+            decided = ann.post('/api/workspace/actions/decide', {'id': submit(lim, 'O3'), 'decision': 'approve'})
+            self.assertEqual(decided, (409, {'error': 'Order O3 的主键被一行提交人看不到的数据占着：没有写入，这条提交仍在等待。请驳回它，提交人读到的只有你写的说明'}))
 
     def test_a_chain_from_an_owner_whose_related_rows_are_all_hidden_plans_as_one_with_none(self):
         params = {'1:name': 'Closed', '2:status': '2'}
@@ -246,9 +248,9 @@ class WriteTests(LeakCase):
             # admin reads every order: C2's chain reaches its two orders
             status, own = admin.post('/api/workspace/actions/submit', {'action': CLOSE['name'], 'key': {'customer_id': 'C2'}, 'params': params, 'reason': 'closing'})
             self.assertEqual(status, 200, own)
-            # approving lim's request does not write orders lim's request never showed: it goes to needs another look
+            # approving lim's request does not write orders lim's request never showed: the approver is told, and it waits for their rejection (O5)
             decided = team['ann'].post('/api/workspace/actions/decide', {'id': said['C2'][1]['record'], 'decision': 'approve'})
-            self.assertEqual(decided[1].get('state'), 'needs_look', decided)
+            self.assertEqual(decided[0], 409, decided)
             self.assertEqual(team['ann'].post('/api/workspace/actions/decide', {'id': said['C1'][1]['record'], 'decision': 'approve'})[1].get('state'), 'approved')
 
     def test_an_upload_preview_lists_for_lim_what_moves_only_from_rows_lim_reads(self):

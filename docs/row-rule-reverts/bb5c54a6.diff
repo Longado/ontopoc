@@ -1,0 +1,64 @@
+diff --git a/src/ontology_poc_generator/outside_mcp.py b/src/ontology_poc_generator/outside_mcp.py
+index 1196994c..48c2fd46 100644
+--- a/src/ontology_poc_generator/outside_mcp.py
++++ b/src/ontology_poc_generator/outside_mcp.py
+@@ -923,6 +923,50 @@ def sendable(conn, user: dict | None, sc: dict) -> set:
+     return readable - never
+ 
+ 
++def kept_values(conn, user: dict | None, sc: dict) -> set:
++    """The values a tool input may not carry, normalised: every stored value of the datasets object types read that this asker does not read through this
++    profile (a row a rule keeps from them, a column kept from them, a type they may not see or the profile leaves out), and every value of a column marked
++    "don't send values", whoever asks."""
++    from ontology_poc_generator import workspace_questions as wq
++    from ontology_poc_generator.object_types import TYPE_PREFIX, type_id
++    from ontology_poc_generator.type_access import hidden_values
++    from ontology_poc_generator.workspace_store import current_dataset, dataset_records
++    readable, never = set(), set()
++    with wq._heavy(user):   # in one slot of heavy_work, as today's sendable reads them
++        for name, t in sc['types'].items():
++            columns = (set(t['content']['key']) | {p['column'] for p in t['content']['properties']}) - hidden_values(conn, type_id(name))
++            for _, r in wq._readable_rows(conn, sc, t['dataset']['name'], t['dataset']):
++                readable |= {_norm(r[c]) for c in columns if r.get(c) not in (None, '')}
++    datasets, dont_send = {}, {}
++    for element_id, content in conn.execute("SELECT element_id, content_json FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
++        dataset = json.loads(content).get('dataset')
++        if isinstance(dataset, str):
++            datasets.setdefault(dataset, current_dataset(conn, dataset))
++            dont_send.setdefault(dataset, set()).update(hidden_values(conn, element_id))
++    kept = set()
++    for name, dataset in datasets.items():
++        if dataset is None:
++            continue
++        for r in dataset_records(conn, dataset):
++            for c, v in r.items():
++                if v in (None, ''):
++                    continue
++                n = _norm(v)
++                if c in dont_send.get(name, ()):
++                    never.add(n)
++                elif n not in readable:
++                    kept.add(n)
++    return kept | never
++
++
++def _carries_kept(arguments, kept: set) -> bool:
++    for leaf in _leaves(arguments):
++        n = _norm(leaf)
++        if n in kept or any(len(k) >= 4 and k in n for k in kept):
++            return True
++    return False
++
++
+ def _carries(arguments, allowed: set, said: str, names: set) -> bool:
+     """Whether an input holds what may not go out (O4, D40 Q2): a leaf goes out only when it appears in the asker's own words of this question (`said`,
+     normalised: sent even when it is a don't-send value, since they wrote it) or is a value of a cell they read and may send (`allowed`, sendable); an
+@@ -979,7 +1023,7 @@ def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], unm
+             if tool is None:   # not offered: its argument names are still the ones its server lists for it, if any (refused below either way)
+                 listed = _listed(conn) if listed is None else listed
+             schema = tool['input_schema'] if tool is not None else listed[ref][1]['input_schema'] if ref in listed else None
+-            if _carries(arguments, allowed, said, _names(schema)):
++            if _carries_kept(arguments, kept_values(conn, user, sc)):   # pre-bb5c54a6: every value of a row a rule keeps from the asker is refused
+                 code, inputs = 'kept_value', {'withheld': 'kept_value'}   # the values it carried are not written down either
+         if code is None:
+             code = 'too_many_calls' if i >= CALLS_PER_QUESTION else 'not_read_only' if ref in unmarked else 'not_offered' if tool is None else None

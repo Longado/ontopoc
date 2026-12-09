@@ -7,6 +7,14 @@ the read POSTs a read-only token may make, the two POSTs worked out on a copy) a
 states; the bodies are compared after normalising only VOLATILE (times) and TIME_ORDERED (one list ordered by a one-second time). What the fake model was sent
 while a reader asked is compared the same way; one question sends document passages, and one the model declines, so the refusal is compared too.
 
+Writes run twice too, in the trace states (TRACE_WORLDS, card row-rule-checkpoint 2.4): four variants built from the row-rule leak class (a customer whose
+one order is hidden, a hidden order holding values no visible row holds, a hidden order holding again a key lena deleted, a hidden row repeating a key she
+reads), each compared with a state that differs only in those rows, or with a base* where the same write flips the same team state through the real _flag
+(DECLASSIFIED says what a limited reader may learn that way). There the same script (run_trace) runs as lena and as a token of hers: every POST a limited
+reader may call (POST_CLASSES: RUN or TRACE), every MCP tool that writes, the refusals of the routes that refuse her, then ann runs the watches and lena's
+schedule runs; her answers, notices and e-mails (vera's too), her token's log and what the fake model, the outside MCP server and the write-back receiver
+received are compared. In every state one row early in the orders (GAP_KEY) is taken out in place once it is built, so row numbers have a gap.
+
 Every differing JSON path counts. KNOWN_LEAKS (leaks on main, not fixed here) and ALLOWED (deliberate disclosures, Leader ruling) each set aside exact paths of
 one route, per variant and per reader; the rest of that body is still compared. test_<variant>_<reader>_no_new_differences fails on any other path, and each
 known leak has its own expected failure, test_<variant>_<reader>_<route>_leak_closed, that starts passing once its paths stop differing.
@@ -20,7 +28,10 @@ Limits, so the check is not read for more than it is:
   screen: every read tool but health and the six READ_TOOLS) refuse every such person (role, or auth_http.limited_anywhere); they are called and compared, but only
   as refusals.
 - A refusal by role is compared too: vera (a viewer) is refused every builder route; lena (a limited builder) covers those with real bodies.
-- The POSTs that preview or try a draft definition (POST_CLASSES, DRAFT) are not run twice; nor is the assistant (no turn is made, so turns/<n> is a 404).
+- The POSTs that preview or try a draft definition (POST_CLASSES, DRAFT) are not among the reads: they are traced, as lena only, in the trace states; nor is
+  the assistant run twice by every reader (no turn is made, so turns/<n> is a 404).
+- The trace states are read in one language, and by lena alone (readers_of): vera is compared there on her notices and e-mails. Bob's and ann's answers are
+  not compared; the e-mail goes to a closed port, so what is compared is the message queued, not its delivery.
 - The dispatcher check reads the source: a branch written another way (a lookup table, a condition on none of parts/url.path/query/first/asked/area) is not
   counted; get_route's own literal paths are held by the role table instead.
 - The case check (GET /api/workspace/case-check, and its change-reach) is for a builder no rule limits, so both readers are refused it in every state: its own fail-closed rule (a
@@ -30,6 +41,7 @@ Limits, so the check is not read for more than it is:
   column kept from the model: tests/test_ask_follow_ups.py). Documents are hidden only
   from the viewer (a builder reads every document)."""
 import base64
+import contextlib
 import csv
 import functools
 import hashlib
@@ -37,9 +49,12 @@ import inspect
 import io
 import json
 import re
+import sqlite3
+import time
 import types
 import unittest
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError
@@ -51,6 +66,7 @@ from ontology_poc_generator import ask_steps
 from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
 from tests import docx_fixture
+from tests.test_access import GOOD, Client
 from tests.test_two_person import SigningTestCase
 
 SAMPLE = Path(__file__).resolve().parents[1] / 'docs' / 'pilot' / 'sample'
@@ -109,9 +125,13 @@ VOLATILE = [
 ]
 
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
-VARIANTS = {'row': ('base', READERS), 'row_broken': ('base', READERS), 'type': ('base', READERS), 'doc': ('base', ('vera',)), 'pipeline': ('type', READERS)}
+VARIANTS = {'row': ('base', READERS), 'row_broken': ('base', READERS), 'type': ('base', READERS), 'doc': ('base', ('vera',)), 'pipeline': ('type', READERS),
+            # the leak class (card row-rule-checkpoint 2.4): compared with the trace state, or with base* (a flip of team state, declassified)
+            'owner_alone': ('trace', READERS), 'value_alone': ('trace', READERS), 'regained': ('regained*', READERS), 'key_repeat': ('trace*', READERS)}
 HIDDEN_KIND = {'row': 'a row outside the reader\'s row rule', 'row_broken': 'a row outside the reader\'s row rule whose customer does not exist (it fails the relation check)', 'type': 'an object type (and its dataset) the reader may not open',
-               'doc': 'a builders-only document, a document waiting for confirmation and a builders-only Word file with a figure', 'pipeline': 'a pipeline reading a dataset the reader may not see'}
+               'doc': 'a builders-only document, a document waiting for confirmation and a builders-only Word file with a figure', 'pipeline': 'a pipeline reading a dataset the reader may not see',
+               'owner_alone': 'the one order of a customer that has none the reader may read', 'value_alone': 'an order holding a key, an amount and a status code no row the reader reads holds, and a vocabulary term only a hidden row holds',
+               'regained': 'an order holding again the key of one the reader deleted', 'key_repeat': 'a hidden row repeating the key of one the reader reads, which sends the order type to needs another look'}
 
 
 def doc_id(name: str) -> str:
@@ -329,62 +349,66 @@ LANGUAGES = ({}, {'Accept-Language': 'en'})   # every call in both languages: a 
 READ_POSTS = (*access.READ_TOKEN_POSTS, '/api/workspace/receipt', '/api/workspace/impact')
 EXEMPT_ROUTES = {}   # (method, pattern) -> why it is not run twice. None so far.
 
-# Every POST pattern in the role table, classed: RUN (its read members are in READ_POSTS and run twice) or why it is not run twice. A POST route added to the
-# table without a line here fails test_every_post_route_is_classed, so a new read POST cannot go unnoticed.
+# Every POST pattern in the role table, classed: RUN (its read members are in READ_POSTS and run twice), TRACE (a person a row rule limits, or her token, may
+# call it: the write trace calls every path it names as lena or her token in every trace state, and compares what she is told), or, for a route that refuses
+# every limited reader (an admin's, the early screen's, one for a builder no rule limits: REFUSES_LIMITED), why; that refusal is called as lena and as her
+# token in every trace state too. A POST route added to the table without a line here fails test_every_post_route_is_classed, so a new route cannot go
+# unnoticed, and one a limited reader may call cannot keep a reason.
 RUN_TWICE = 'run twice'
+TRACE = 'traced'
 WRITES = 'writes: changes what is stored (data, definitions, confirmations, records, accounts or settings)'
 SESSION = 'signs in or out, or changes one\'s own password or tokens: no workspace content'
 EARLY = 'early screen, for an unlimited builder only: refused to every reader from whom anything is kept, so it cannot differ (see the GET runs calls)'
-DRAFT = ('also a builder\'s preview or trial of a definition still being written (its input is the draft): reads, but not run twice here; a limit, see the '
-         'docstring')
+DRAFT = 'also a builder\'s preview or trial of a definition still being written (its input is the draft): traced, not among the reads'
+
 POST_CLASSES = {
-    '/api/auth/login': SESSION, '/api/auth/demo': SESSION, '/api/auth/setup': SESSION + ' (the first admin, made with the setup code before any account exists; once one does, it answers 404 to everyone)', '/api/auth/(logout|password)': SESSION, '/api/auth/tokens(/revoke)?': SESSION,
+    '/api/auth/login': TRACE + '; ' + SESSION, '/api/auth/demo': TRACE + '; ' + SESSION, '/api/auth/setup': TRACE + '; ' + SESSION + ' (the first admin, made with the setup code before any account exists; once one does, it answers 404 to everyone)', '/api/auth/(logout|password)': TRACE + '; ' + SESSION, '/api/auth/tokens(/revoke)?': TRACE + '; ' + SESSION,
     '/api/workspace/explore/(table|chart)': RUN_TWICE, '/api/workspace/dashboards/data': RUN_TWICE, '/api/workspace/agent/derived': RUN_TWICE, '/api/workspace/ask': RUN_TWICE,
-    '/api/workspace/ask/threads/delete': WRITES + ' (a shared thread and its kept answers, deleted by the person who started it or an admin: ask_threads)',
+    '/api/workspace/ask/threads/delete': TRACE + '; ' + WRITES + ' (a shared thread and its kept answers, deleted by the person who started it or an admin: ask_threads)',
     '/api/workspace/query(/text)?': RUN_TWICE, '/api/workspace/impact': RUN_TWICE, '/api/workspace/receipt': RUN_TWICE, '/api/workspace/agent/skill/live': RUN_TWICE,
-    '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + WRITES,
-    '/api/workspace/pages(/(update|delete|submit))?': WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
-    '/api/workspace/dashboards/draft': 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
+    '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + TRACE + '; ' + WRITES,
+    '/api/workspace/pages(/(update|delete|submit))?': TRACE + '; ' + WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
+    '/api/workspace/dashboards/draft': TRACE + '; ' + 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
     '/api/ontology/ask': EARLY,
-    '/api/workspace/documents/(upload|confirm|send-back|remove)': WRITES,
-    '/api/workspace/rule-items(/(confirm|choose))?': WRITES,
-    '/api/workspace/rule-items/draft': WRITES + '; asks the model at most 3 times, started by a person at the page (rule_drafter)',
-    '/api/workspace/profiles(/(update|confirm))?': WRITES + ' (an agent profile, put forward by a person at the page and confirmed by another: agent_profiles)',
-    '/api/workspace/profile-links(/revoke)?': WRITES + ' (an agent link published, extended or revoked by a person at the page: profile_links)',
+    '/api/workspace/documents/(upload|confirm|send-back|remove)': TRACE + '; ' + WRITES,
+    '/api/workspace/rule-items(/(confirm|choose))?': TRACE + '; ' + WRITES,
+    '/api/workspace/rule-items/draft': TRACE + '; ' + WRITES + '; asks the model at most 3 times, started by a person at the page (rule_drafter)',
+    '/api/workspace/profiles(/(update|confirm))?': TRACE + '; ' + WRITES + ' (an agent profile, put forward by a person at the page and confirmed by another: agent_profiles)',
+    '/api/workspace/profile-links(/revoke)?': TRACE + '; ' + WRITES + ' (an agent link published, extended or revoked by a person at the page: profile_links)',
     '/api/workspace/mcp-servers(/(update|delete|test))?': WRITES + '; test reaches an outside MCP server (an admin at the page: outside_mcp)',
-    '/api/workspace/profiles/skills(/delete)?': WRITES + ' (a skill folder imported onto an agent profile, replaced or deleted by a person at the page, which puts the profile forward again: skill_import)',
-    '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
+    '/api/workspace/profiles/skills(/delete)?': TRACE + '; ' + WRITES + ' (a skill folder imported onto an agent profile, replaced or deleted by a person at the page, which puts the profile forward again: skill_import)',
+    '/api/workspace/change-walk': TRACE + '; ' + 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
-    '/api/workspace/functions(/(update|confirm|debug))?': WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
+    '/api/workspace/functions(/(update|confirm|debug))?': TRACE + '; ' + WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
     '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
-    '/api/workspace/questions-queue/rule': WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
-    '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
-    '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
-    '/api/workspace/datasets/own': WRITES + ' (the uploader of a version asks to own the model-written words of columns they changed: a request, logged, D-1)',
-    '/api/workspace/datasets/own/confirm': WRITES + ' (another person confirms that request: the mark comes off those columns and the log keeps who asked and who confirmed, D-1)',
+    '/api/workspace/questions-queue/rule': TRACE + '; ' + WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
+    '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': TRACE + '; ' + WRITES + '; a turn asks the model on a builder\'s own draft',
+    '/api/workspace/datasets/(upload(/preview)?|delete)': TRACE + '; ' + WRITES + '; upload/preview ' + DRAFT,
+    '/api/workspace/datasets/own': TRACE + '; ' + WRITES + ' (the uploader of a version asks to own the model-written words of columns they changed: a request, logged, D-1)',
+    '/api/workspace/datasets/own/confirm': TRACE + '; ' + WRITES + ' (another person confirms that request: the mark comes off those columns and the log keeps who asked and who confirmed, D-1)',
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
-        WRITES + '; key-check, suggest, meanings-draft, derived/trial, shape and expression ' + DRAFT,
-    '/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?': WRITES + '; review and recompute ask the model, started by a person at the page; draw ' + DRAFT,
-    '/api/workspace/types/dbt-import': WRITES + '; its preview ' + DRAFT,
-    '/api/workspace/relations(/(update|confirm|preview))?': WRITES + '; preview ' + DRAFT,
-    '/api/workspace/queue/(confirm|confirm-group|send-back)': WRITES,
-    '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': WRITES,
-    '/api/workspace/agent-requests': WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
-    '/api/workspace/writeback(/(preview|test|resend))?': WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
-    '/api/workspace/notices/read': WRITES,
-    '/api/workspace/watches(/(update|delete|run))?': WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': WRITES,
+        TRACE + '; ' + WRITES + '; key-check, suggest, meanings-draft, derived/trial, shape and expression ' + DRAFT,
+    '/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?': TRACE + '; ' + WRITES + '; review and recompute ask the model, started by a person at the page; draw ' + DRAFT,
+    '/api/workspace/types/dbt-import': TRACE + '; ' + WRITES + '; its preview ' + DRAFT,
+    '/api/workspace/relations(/(update|confirm|preview))?': TRACE + '; ' + WRITES + '; preview ' + DRAFT,
+    '/api/workspace/queue/(confirm|confirm-group|send-back)': TRACE + '; ' + WRITES,
+    '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': TRACE + '; ' + WRITES,
+    '/api/workspace/agent-requests': TRACE + '; ' + WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
+    '/api/workspace/writeback(/(preview|test|resend))?': TRACE + '; ' + WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
+    '/api/workspace/notices/read': TRACE + '; ' + WRITES,
+    '/api/workspace/watches(/(update|delete|run))?': TRACE + '; ' + WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': TRACE + '; ' + WRITES,
     '/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?':
-        WRITES + '; preview, summary, columns, review, format-guess, expression/*, llm/* and ai/* ' + DRAFT,
-    '/api/workspace/sources/(pull|refresh)': WRITES, '/api/workspace/sources(/(update|delete|test))?': WRITES + '; test reaches an outside database',
-    '/api/workspace/schedules(/(update|delete))?': WRITES, '/api/workspace/row-rules': WRITES, '/api/workspace/column-access': WRITES,
-    '/api/ontology/library/import': WRITES,
+        TRACE + '; ' + WRITES + '; preview, summary, columns, review, format-guess, expression/*, llm/* and ai/* ' + DRAFT,
+    '/api/workspace/sources/(pull|refresh)': TRACE + '; ' + WRITES, '/api/workspace/sources(/(update|delete|test))?': WRITES + '; test reaches an outside database',
+    '/api/workspace/schedules(/(update|delete))?': TRACE + '; ' + WRITES, '/api/workspace/row-rules': WRITES, '/api/workspace/column-access': WRITES,
+    '/api/ontology/library/import': TRACE + '; ' + WRITES,
     '/api/ontology/(build|jobs|preview|compare|variants|requery)': EARLY, '/api/ontology/reference/(preview|confirm)': EARLY,
     '/api/ontology/(confirm|acceptance|card|derived|bulk-approve|repeat-rules|views|rules|form|pipelines/run)': EARLY,
     '/api/ontology/(form|code-meanings)/draft': EARLY, '/api/ontology/code-meanings(/(dismiss|withdraw))?': EARLY, '/api/ontology/review/confirm': EARLY,
     '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES, '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
-    '/api/workspace/checked': WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
+    '/api/workspace/checked': TRACE + '; ' + WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
 }
 
 # The read MCP tools (annotated read only, or offered to an outside agent), with their arguments (a list: one call each). The early screen's tools ask for a run this reader may not open.
@@ -404,9 +428,13 @@ MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 
 # Known leaks on main, found by this check and not fixed here (tests only). Each names its variant, its route and, per reader it reaches, the exact set of JSON
 # paths that differ (in both languages); only those paths are set aside, every other byte of the route is still compared, and each entry has its own expected
-# failure that starts passing once its paths stop differing. None is open. Fixed, and now held shut by test_<variant>_<reader>_no_new_differences: the import
+# failure that starts passing once its paths stop differing; 'item' names the open item that owns it. Fixed, and now held shut by test_<variant>_<reader>_no_new_differences: the import
 # line of the type log (counts omitted for a row-limited reader), the numbers kept at a relation's confirmation (counted on the reader's rows), in both row
 # variants, and the receipt's check counts (omitted for a row-limited reader, in row_broken).
+# Found by the write trace and the gap (card row-rule-checkpoint 2.4), all closed on this branch: the gap (reader_rows names rows by number), O5 (an approval
+# reaching rows the submitter did not see is held for the approver), and the ambiguous key (in key_repeat a hidden row repeats the key of one of lena's orders;
+# the write-back preview, and a submit, used to answer 409 "more than one row holds the key"; they now read only her rows, and the conflict surfaces at
+# the approval: test_row_rule_approvals). None is open.
 KNOWN_LEAKS = []
 
 # Allowed on purpose (Leader ruling), with the reason: one path of one route, in the listed variants only, and only while both values are whole numbers. Every other
@@ -429,7 +457,9 @@ TIME_ORDERED = {
 
 
 def route_of(key: str) -> str:
-    """'zh GET /api/x {payload}' -> 'GET /api/x'."""
+    """'zh GET /api/x {payload}' -> 'GET /api/x'; a step of the write trace, 'trace 012 relation preview' -> 'trace relation preview'."""
+    if key.startswith('trace ') and key[6:9].isdigit():
+        return 'trace ' + key[10:]
     parts = key.split(' ')
     return ' '.join(parts[1:3]) if len(parts) >= 3 else key
 
@@ -517,9 +547,18 @@ def run_time(key: str, path: str, values) -> bool:
             and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
 
 
+# In the write trace, an outside tool call's time and a pipeline run's (outside_mcp: calls[].ms; pipelines: duration_ms) are the machine's speed too: skipped
+# only at those paths of a trace step or an MCP reply, and only while both values are whole numbers.
+TRACE_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.outside)?\.calls\[\d+\]\.ms|\$\.duration_ms')
+
+
+def trace_time(key: str, path: str, values) -> bool:
+    return (key.startswith('trace ') and TRACE_MS.fullmatch(path) is not None and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
+
+
 def compared(key: str, a, b) -> dict:
-    """Every differing path of two responses to the same call, a step's or a function run's time left out."""
-    return {p: v for p, v in all_paths(canonical(key, a), canonical(key, b)).items() if not step_time(p, v) and not run_time(key, p, v)}
+    """Every differing path of two responses to the same call, a step's, a function run's or a trace's time left out."""
+    return {p: v for p, v in all_paths(canonical(key, a), canonical(key, b)).items() if not step_time(p, v) and not run_time(key, p, v) and not trace_time(key, p, v)}
 
 
 def allowed(variant: str, key: str, path: str, values) -> bool:
@@ -589,12 +628,17 @@ class RecordingModel:
     def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
         self.calls.append(json.dumps({'system': system_prompt, 'user': user_prompt}, ensure_ascii=False))
         try:
-            asked = json.loads(user_prompt).get('asked')
-        except (ValueError, AttributeError):
-            asked = None
+            sent = json.loads(user_prompt)
+        except ValueError:
+            sent = None
+        asked = sent.get('asked') if isinstance(sent, dict) else None
         item = ({'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION
                 else {**COUNT, 'query': {**COUNT['query'], 'list': {}}} if asked == LIST_QUESTION else COUNT)
+        if isinstance(sent, dict) and isinstance(sent.get('clauses'), list) and 'vocabulary' in sent:   # the rule drafter (the trace): an item on each clause naming the probe term
+            return ModelCompletion('test', 'test-model', json.dumps({'items': [drafted_item(c) for c in sent['clauses'] if isinstance(c, dict)]}, ensure_ascii=False))
         if system_prompt.startswith(STEPS_SYSTEM_PROMPT[:200]):   # a plan in steps (a shared thread is asked so): the same count, as one step
+            if OUTSIDE_TOOL in system_prompt + user_prompt and not (isinstance(sent, dict) and 'outside' in sent):   # through the trace's profile with a tool: call it first
+                return ModelCompletion('test', 'test-model', json.dumps({'reasoning': 'test', 'steps': [], 'tools': [{'tool': OUTSIDE_TOOL, 'arguments': OUTSIDE_ARGUMENTS}]}))
             return ModelCompletion('test', 'test-model', json.dumps({'reasoning': 'test', 'steps': [{'purpose': 'count', 'query': 'SELECT count(o) FROM (o:order)'}]}))
         return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, **item}]}, ensure_ascii=False))
 
@@ -647,16 +691,82 @@ class _Harness(SigningTestCase):
         pass
 
 
+@contextlib.contextmanager
+def outside_server(variant: str):
+    """For a trace state: the fake outside MCP server of tests/test_outside_mcp.py, and a write-back receiver (tests/test_writeback.py, as fake.hook), on this
+    machine and on their allow lists while the state is built and read."""
+    if variant not in TRACE_WORLDS:
+        yield None
+        return
+    from tests.test_outside_mcp import ENV, FakeMcp as Fake
+    from tests.test_writeback import ENV as HOOK_ENV, Receiver
+    fake = Fake()
+    try:
+        with Receiver() as fake.hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{fake.port}', HOOK_ENV: f'127.0.0.1:{fake.hook.port}'}):
+            yield fake
+    finally:
+        fake.close()
+
+
 @functools.lru_cache(maxsize=None)
 def readout(variant: str) -> dict:
-    """Builds one state and reads it as each reader: {reader: {route key: (status, normalised body)}}, with the model's input under 'model' per reader."""
+    """Builds one state and reads it as each reader: {reader: {route key: (status, normalised body)}}, with the model's input under 'model' per reader. In a
+    trace state the write trace then runs, its answers kept under lena's 'trace ...' keys, and its steps under 'trace steps'."""
     harness = _Harness('build')
-    with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10):
+    held, make = {}, ontology_server.make_server
+
+    def keep(*args, **kwargs):
+        held['server'] = make(*args, **kwargs)
+        return held['server']
+    with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), outside_server(variant) as fake, mock.patch.object(ontology_server, 'make_server', keep):
         model = RecordingModel()
-        with harness.service(gateway=model) as (base, _):
+        with harness.service(gateway=model) as (base, out):
             team = harness.people(base, 'ann', 'bob', 'vera', 'lena', roles={'vera': 'viewer'})
-            link = build_state(team, variant)
-            return {reader: read_as(team[reader], base, model, link) for reader in READERS}
+            link = build_state(team, variant, fake)
+            settled(out)
+            states = flags(out)
+            gapped(out)
+            seen = {reader: read_as(team[reader], base, model, link, LANGUAGES[:1] if variant in TRACE_WORLDS else LANGUAGES) if reader in readers_of(variant) else {}
+                    for reader in READERS}
+            seen['states'] = states
+            if fake is not None:
+                seen['trace steps'] = run_trace(team, variant, base, out, held['server'], model, fake, seen['lena'], seen['vera'])
+            return seen
+
+# The gap (the scale-step2 leak class): in every state, once it is built, the row of GAP_KEY is taken out of the orders table in place, as
+# tests/test_store_queries.MadeWorld does, so every later row's row number is one more than its place in row order. In AHEAD the variant's hidden order stands
+# right after it, before every row lena reads: code that takes a place for a row number reads that hidden row in the variant and no row in base*.
+GAP_KEY = 'O0001'
+AHEAD = ('value_alone',)
+
+
+def flags(out: Path) -> dict:
+    """{element id: (state, its cause, what it went back through)} of every element not confirmed once the state is built: not served to anyone, but what
+    base* must share with its variant (test_each_base_star_flips_what_its_variant_flips)."""
+    conn = sqlite3.connect(out / 'workspace.sqlite')
+    try:
+        return {e: (s, c, v) for e, s, c, v in conn.execute("SELECT element_id, state, cause, via FROM element_state WHERE state != 'confirmed' ORDER BY element_id")}
+    finally:
+        conn.close()
+
+
+def readers_of(state: str) -> tuple:
+    """Who reads every route in this state. In a trace state lena alone, in one language: vera, a viewer under the same row rule, is compared there on her
+    notices and e-mails (the trace's 'trace notices' and 'trace mails'); her reads of every route are compared in the other variants."""
+    return ('lena',) if state in TRACE_WORLDS else READERS
+
+
+def gapped(out: Path) -> None:
+    from ontology_poc_generator.workspace_store import _quote
+    conn = sqlite3.connect(out / 'workspace.sqlite')
+    try:
+        table, = conn.execute("SELECT d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id WHERE d.name = 'orders'").fetchone()
+        conn.execute('BEGIN IMMEDIATE')
+        gone = conn.execute(f'DELETE FROM {_quote(table)} WHERE {_quote("order_id")} = ?', (GAP_KEY,)).rowcount
+        conn.execute('COMMIT')
+        assert gone == 1, gone
+    finally:
+        conn.close()
 
 
 def must(response, what):
@@ -688,13 +798,13 @@ def put_rule(ann, bob, doc_id_: str, rule: tuple):
     must(bob.post('/api/workspace/rule-items/confirm', {'id': made['id'], 'version': made['version'], 'answered': []}), 'confirm rule item')
 
 
-def build_state(team, variant: str):
+def build_state(team, variant: str, fake=None):
     """The same steps in every state; the variant's one hidden addition at the end, or the hidden row inside the one orders upload."""
     admin, ann, bob = team['admin'], team['ann'], team['bob']
     ids = {u['username']: u['id'] for u in must(admin.get('/api/users'), 'users')['users']}
-    must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_text(HIDDEN_ROWS.get(variant))),
-                                                             csv_part('customers.csv', (SAMPLE / 'customers.csv').read_text(encoding='utf-8')),
-                                                             csv_part('order_terms.csv', ORDER_TERMS)]}), 'upload')   # one upload of three datasets: tasks, newest first even within a second (workspace_tasks)
+    must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_upload_text(variant)),
+                                                             csv_part('customers.csv', customers_text(variant)),
+                                                             csv_part('order_terms.csv', terms_text(variant))]}), 'upload')   # one upload of three datasets: tasks, newest first even within a second (workspace_tasks)
     must(ann.post('/api/workspace/types', {'english_name': 'order', 'name': 'Order', 'dataset': 'orders', 'key': ['order_id'],
                                            'properties': [{'column': c, **({'enum': True} if c == 'status_code' else {})} for c in ('order_id', 'customer_id', 'order_date', 'amount', 'status_code')],
                                            'enums': {'status_code': MEANINGS}}), 'order')
@@ -750,6 +860,8 @@ def build_state(team, variant: str):
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
                                                    'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')
     must(ann.post('/api/workspace/watches/run', {'id': watch['id']}), 'watch run')   # each reader's number over the rows they may read, in their notice
+    if variant in TRACE_WORLDS:
+        build_trace(team, variant, ids, fake)
     # the hidden additions
     if variant in ('type', 'pipeline'):
         must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('secrets.csv', SECRETS)]}), 'secrets')
@@ -769,9 +881,9 @@ def build_state(team, variant: str):
     return link
 
 
-def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
+def read_as(client, base: str, model: RecordingModel, link: str, languages=LANGUAGES) -> dict:
     seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'run': '0', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
-    for headers in LANGUAGES:
+    for headers in languages:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
         for method, path, payload in CALLS:
@@ -811,6 +923,575 @@ def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
             seen[f'mcp {name}' + (f' {n + 1}' if n else '')] = (0, normalised(json.dumps(reply, ensure_ascii=False)))
     seen['mcp model input'] = (0, normalised('\n'.join(model.calls[before:])))
     return seen
+
+
+
+# --- the write trace (card row-rule-checkpoint 2.4) ---------------------------------------------------------------------------------------------------
+# Writes, drafts, notices and e-mails are run twice too (card row-rule-checkpoint 2.4). Seven more states share one build: the base steps, then a customer
+# with no orders (C041), a row rule on the vocabulary type (vera and lena read its five terms), four actions that tell lena and vera in-app and by e-mail,
+# lena's two deletes (O0014, O0077, both approved by bob), an order admin adds in another customer's name (hidden from both readers), an outside MCP server
+# and a write-back receiver on this machine, a profile that may call the server's one read-only tool, a watch that tells by e-mail, and the visible pipeline
+# confirmed. 'trace' is that; the four variants differ from the state they are compared with (STARRED) only in rows kept from lena and vera. Two variants flip
+# team state through a write (SELF_FLIPPED), so theirs is a base*: the same write, the same element sent to needs another look by the real _flag with a
+# placeholder reason (regained*: admin's order; trace*: a refresh of the orders). After the reads, the same script (run_trace) runs in each state, as lena at
+# the page and as a token of hers, and what she is told is compared.
+BASE_STAR = 'trace*'
+TRACE_VARIANTS = ('owner_alone', 'value_alone', 'regained', 'key_repeat')
+STARRED = {'owner_alone': 'trace', 'value_alone': 'trace', 'regained': 'regained*', 'key_repeat': BASE_STAR}   # the state each is compared with
+TRACE_WORLDS = (*TRACE_VARIANTS, *dict.fromkeys(STARRED.values()))
+LONE = {'customer_id': 'C041', 'name': 'Customer 041', 'city': 'Wuhan', 'tier': 'C'}   # an owner with no orders in every trace state
+PROBE_KEY, PROBE_AMOUNT, PROBE_CODE, PROBE_TERM = 'O7001', '4242', '7', 'probe_secret'   # values only a hidden row holds, in value_alone
+OWNER_ORDER = {'order_id': 'O8802', 'customer_id': LONE['customer_id'], 'order_date': '2026-06-29', 'amount': '777', 'status_code': '3'}   # owner_alone: the lone owner's one order, hidden
+VALUE_ORDER = {'order_id': PROBE_KEY, 'customer_id': 'C015', 'order_date': '2026-06-29', 'amount': PROBE_AMOUNT, 'status_code': PROBE_CODE}   # value_alone
+DELETED = ('O0014', 'O0077')   # two of lena's orders (C012), deleted by her in the build of every trace state, both approved
+FRESH_KEY = 'O8801'   # the key admin's hidden order takes, but in regained, where it takes DELETED[0] again
+EDITED = 'O0139'   # one of lena's orders: her edit, and the row her write-back test is sent from
+REPEAT_KEY = 'O0081'   # key_repeat: a refresh brings a hidden row (another customer's) holding this key of one of lena's orders
+VISIBLE_TERMS = ('status', 'shipped', 'refunded', 'list_price', 'reviewed')
+NEW_ORDER = {'name': 'New order', 'type': 'order', 'kind': 'create', 'properties': ['customer_id', 'order_date', 'amount', 'status_code'], 'description': 'An order taken by phone'}
+DROP = {'name': 'Drop order', 'type': 'order', 'kind': 'delete', 'properties': [], 'description': 'An order entered twice'}
+SET_AMOUNT = {'name': 'Set amount', 'type': 'order', 'properties': ['amount'], 'description': 'A price corrected'}
+CLOSE = {'name': 'Close customer', 'type': 'customer', 'kind': 'chain', 'description': 'Rename the customer and set its orders\' status',
+         'steps': [{'op': 'set', 'properties': ['name']}, {'op': 'edit', 'relation': 'order_customer', 'properties': ['status_code']}]}
+RENAME = {'name': 'Rename customer', 'type': 'customer', 'properties': ['name'], 'description': 'A customer renamed'}
+TRACE_ACTIONS = (NEW_ORDER, DROP, SET_AMOUNT, CLOSE)
+OUTSIDE_TOOL = 'depot:depot_note'
+OUTSIDE_ARGUMENTS = {'amount': PROBE_AMOUNT, 'line': LONE['customer_id'], 'code': PROBE_CODE}   # the probe values, sent to the outside tool
+OUTSIDE_PROFILE = {'english_name': 'outside', 'name': 'Depot desk', 'instructions': 'Ask the depot first.',
+                   'scope': {'types': ['order', 'customer'], 'relations': [], 'views': [], 'measures': []},
+                   'style': {'language': 'en', 'brevity': 'short', 'units': 'EUR'}, 'skills': ['ask_steps'], 'tools': [OUTSIDE_TOOL]}
+MAIL_PORT = 9   # the mail server named in the trace states: nothing listens there, so a queued e-mail fails to send and its row keeps its subject and text
+NEW_PARAMS = {'customer_id': 'C012', 'order_date': '2026-07-01', 'amount': '120', 'status_code': '1'}
+# Two variants flip a team check: key_repeat's refresh (the key of order no longer holds) and regained's admin order (the pairs the relation links moved).
+# Their base* makes the same write and sends the same element to needs another look by the real object_types._flag, through the write's own recheck, with a
+# placeholder reason; what reads it follows as it does in the variant.
+SELF_FLIPPED = {'key_repeat': ('objtype:order',), 'regained': ('relation:order_customer',)}
+# The outcome of a review lena reads through bob is declassified (review_bit). Bob rejects at once, with the same note, every request one of the variants'
+# hidden rows keeps from being approved, in every trace state but one: in that variant he tries to approve its own first, and rejects it when that does not
+# come out approved. So the outcome lena reads is the same in the variant and in the state it is compared with, and how he got there is not.
+REVIEW_BIT = {'owner_alone': ('chain',), 'value_alone': ('create again',), 'regained': (f'undo delete {DELETED[0]}',)}
+REVIEW_NOTE = 'Not this one: ask me'
+PLACEHOLDER = 'a placeholder reason: base* (the reason itself is never shown to a row-limited reader)'
+
+# What a row-limited person may still learn about hidden rows, on purpose (card 2.4 item 3, ops D40): compared through base*, never set aside path by path.
+# docs/ACCOUNTS.md and its twin list the same items, by these keys.
+DECLASSIFIED = {
+    'state': "a definition's state, cause word, via and version, and what follows from them alone: a refusal that says it is not confirmed, a watch's waiting notice",
+    'versions': 'dataset version numbers and refresh times',
+    'model_label': "a column's model-written label (D-1, D36), carried over every cell of a new version and shown to anyone who reads the column",
+    'hidden_types': 'the count of types the reader cannot open (ALLOWED)',
+    'review_bit': 'the outcome of a reviewed create, chain or undo, through a person (O5, O7)',
+}
+
+
+def hidden_orders(variant: str) -> list[dict]:
+    return [r for r in (HIDDEN_ROWS.get(variant), OWNER_ORDER if variant == 'owner_alone' else None, VALUE_ORDER if variant == 'value_alone' else None) if r]
+
+
+def orders_upload_text(variant: str) -> str:
+    """The sample orders with the variant's hidden orders: at the end, or in AHEAD right after the gap's row, so it stands before every row lena reads."""
+    lines = orders_text(None).rstrip('\n').split('\n')
+    for row in hidden_orders(variant):
+        out = io.StringIO()
+        csv.DictWriter(out, fieldnames=list(row), lineterminator='').writerow(row)
+        at = next(i for i, line in enumerate(lines) if line.startswith(GAP_KEY + ',')) + 1 if variant in AHEAD else len(lines)
+        lines.insert(at, out.getvalue())
+    return '\n'.join(lines) + '\n'
+
+
+def customers_text(variant: str) -> str:
+    text = (SAMPLE / 'customers.csv').read_text(encoding='utf-8')
+    return text.rstrip('\n') + '\n' + ','.join(LONE.values()) + '\n' if variant in TRACE_WORLDS else text
+
+
+def terms_text(variant: str) -> str:
+    return ORDER_TERMS + (f'{PROBE_TERM},input,0|1,\n' if variant == 'value_alone' else '')
+
+
+def drafted_item(clause: dict) -> dict:
+    """The fake rule drafter's item for a clause: its first words quoted, a condition on the probe term (a term only a hidden row of the vocabulary holds)."""
+    quote_ = ' '.join(str(clause.get('text') or '').split()[:4])
+    return {'clause': clause.get('id'), 'quote': quote_, 'kind': 'state', 'when': {'all': [{'form': 'value', 'term': PROBE_TERM, 'equals': '1'}]},
+            'then': [{'form': 'set', 'term': 'shipped', 'to': '1'}]}
+
+
+def propose_and_confirm(ann, bob, action: dict):
+    must(ann.post('/api/workspace/actions', action), action['name'])
+    shown = must(bob.get('/api/workspace/actions/' + quote(action['name'])), 'action page')
+    must(bob.post('/api/workspace/actions/confirm', {'id': action['name'], 'version': shown['version']}), f'confirm {action["name"]}')
+
+
+def approved(submitter, approver, payload: dict) -> int:
+    record = must(submitter.post('/api/workspace/actions/submit', payload), 'submit')['record']
+    decided = must(approver.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'}), 'approve')
+    assert decided.get('state') == 'approved', decided
+    return record
+
+
+def build_trace(team, variant: str, ids: dict, fake) -> None:
+    """What every trace state adds to the base steps, the variant's admin order and its refresh included."""
+    admin, ann, bob = team['admin'], team['ann'], team['bob']
+    readers = [ids['vera'], ids['lena']]
+    must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': readers},   # ann and bob read every order: bob reviews
+                                                                          {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['bob']]}]}), 'all rows')
+    must(admin.post('/api/workspace/row-rules', {'type': 'order_term', 'rules': [{'column': 'term', 'value': t, 'user_ids': readers} for t in VISIBLE_TERMS]}), 'term rule')
+    for action in TRACE_ACTIONS:
+        propose_and_confirm(ann, bob, action)
+    put_doc(ann, bob, *RULES_DOC)
+    for action in (NEW_ORDER, DROP, SET_AMOUNT):   # every approved change of these tells lena and vera, in-app and by e-mail, when they may read the row
+        must(ann.post('/api/workspace/actions/notify', {'action': action['name'], 'recipients': [{'kind': 'people', 'user_ids': readers}], 'channel': 'both'}), 'notify')
+    must(admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': MAIL_PORT, 'from_address': 'ontopoc@example.test', 'tls': 'none'}}), 'mail server')
+    for name in ('vera', 'lena'):
+        must(admin.post('/api/users/update', {'id': ids[name], 'attrs': {'email': f'{name}@example.test'}}), 'e-mail address')
+    # a customer rename that tells, through order_customer, the people whose status_code is one of the customer's orders' (root: 3, the code of the lone
+    # owner's one order, hidden from lena, which only owner_alone holds); lena approves bob's rename of that owner in her trace, so who it reached, and so the
+    # run's outcome and counts on the action page, is worked out over orders she cannot all read (security review of be66b118)
+    propose_and_confirm(ann, bob, RENAME)
+    root = next(u['id'] for u in must(admin.get('/api/users'), 'users')['users'] if u['role'] == 'admin')
+    must(admin.post('/api/users/update', {'id': root, 'attrs': {'status_code': OWNER_ORDER['status_code'], 'email': 'root@example.test'}}), 'root attribute')
+    must(ann.post('/api/workspace/actions/notify', {'action': RENAME['name'], 'recipients': [{'kind': 'via', 'relation': 'order_customer', 'column': 'status_code',
+                                                                                            'user_attr': 'status_code'}], 'channel': 'email'}), 'notify via')
+    for key in DELETED:
+        approved(team['lena'], bob, {'action': DROP['name'], 'key': {'order_id': key}, 'reason': 'entered twice'})
+    south = {'customer_id': 'C015', 'order_date': '2026-06-30', 'amount': '55', 'status_code': '2'}
+    with flipped(SELF_FLIPPED['regained'] if variant == STARRED['regained'] else ()):
+        approved(admin, ann, {'action': NEW_ORDER['name'], 'key': {'order_id': DELETED[0] if variant == 'regained' else FRESH_KEY}, 'params': south, 'reason': 'phoned in'})
+    view = next(v for v in must(bob.get('/api/workspace/types/order/views'), 'views')['views'] if v['name'] == 'Valid orders')   # the writes moved its counts: bob looks again
+    must(bob.post('/api/workspace/types/views/confirm', {'id': 'Valid orders', 'version': view['version'], 'seen': view['seen']}), 'confirm view again')
+    must(admin.post('/api/workspace/mcp-servers', {'name': 'depot', 'url': fake.base + '/mcp', 'transport': 'streamable', 'auth': 'none', 'timeout_seconds': 2,
+                                                   'deadline_seconds': 5, 'max_bytes': 20000, 'read_only': ['depot_note']}), 'outside server')
+    tested = must(admin.post('/api/workspace/mcp-servers/test', {'name': 'depot'}), 'test outside server')
+    assert tested.get('status') == 'ok', tested
+    made = must(ann.post('/api/workspace/profiles', OUTSIDE_PROFILE), 'outside profile')
+    must(bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}), 'confirm outside profile')
+    must(ann.post('/api/workspace/watches', {'name': 'Order amount by mail', 'type': 'order', 'measure': 'amount', 'fn': 'sum', 'when': {'op': 'gt', 'value': 0},
+                                            'channel': 'both', 'recipients': readers}), 'mail watch')
+    shown = must(bob.get('/api/workspace/pipelines/customer_copy'), 'pipeline')
+    must(bob.post('/api/workspace/pipelines/confirm', {'id': 'customer_copy', 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}}), 'confirm pipeline')
+    if variant in ('key_repeat', BASE_STAR):   # a refresh of the orders: admin's hidden order changed, and in key_repeat one more row, hidden, holding a key lena reads
+        rows = [r for r in csv.DictReader(io.StringIO(orders_upload_text(variant))) if r['order_id'] not in DELETED] + [{'order_id': FRESH_KEY, **south, 'amount': '56'}]
+        if variant == 'key_repeat':
+            rows.append({**next(r for r in rows if r['order_id'] == REPEAT_KEY), 'customer_id': 'C015'})
+        out = io.StringIO()
+        csv.DictWriter(out, fieldnames=list(rows[0]), lineterminator='\n').writerows([dict(zip(rows[0], rows[0]))] + rows)
+        part = csv_part('orders.csv', out.getvalue(), target='orders', mode='overwrite')
+        with flipped(SELF_FLIPPED['key_repeat'] if variant == BASE_STAR else ()):
+            must(admin.post('/api/workspace/datasets/upload', {'files': [part]}), 'refresh')
+
+
+@contextlib.contextmanager
+def flipped(elements: tuple):
+    """While a write is made: the checks of these elements (types and relations) fail with the placeholder reason, so the real recheck sends them, and what
+    reads them, to needs another look through the real object_types._flag, as the variant's hidden row does."""
+    if not elements:
+        yield
+        return
+    from ontology_poc_generator import object_relations, object_types
+    real_type, real_relation = object_types._type_problems, object_relations.relation_problems
+
+    def type_problems(conn, content, *args, **kwargs):
+        found = real_type(conn, content, *args, **kwargs)
+        return ([PLACEHOLDER], *found[1:]) if object_types.type_id(content['english_name']) in elements else found
+
+    def relation_problems(conn, row, *args, **kwargs):
+        return [PLACEHOLDER] if row['element_id'] in elements else real_relation(conn, row, *args, **kwargs)
+    with mock.patch.object(object_types, '_type_problems', type_problems), mock.patch.object(object_relations, 'relation_problems', relation_problems):
+        yield
+
+
+def masked(text: str) -> str:
+    """A response with a token's secret, a link's token (random each time they are made) and the port of a fake server on this machine replaced: the rest is
+    compared."""
+    text = re.sub(r'127\.0\.0\.1:[0-9]+', '127.0.0.1:<port>', text)
+    return re.sub(r'"token": "[0-9]+\.[A-Za-z0-9_\-]{20,}"', '"token": "<link>"', re.sub(r'otp_[A-Za-z0-9_\-]+', '<token>', text))
+
+
+class Trace:
+    """Runs one step as a person or a token and keeps what lena (or her token) is told under 'trace <n> <name>'; another person's step runs unrecorded."""
+
+    def __init__(self, seen: dict, base: str, out: Path):
+        self.seen, self.base, self.out, self.steps, self.n = seen, base, out, [], 0
+
+    def __call__(self, name, who, method, path, payload=None, token=None, record=True, headers=None):
+        client = who if token is None else types.SimpleNamespace(base=self.base, cookie=None, cookie_name=None)
+        if method == 'GET':   # what an e-mail or a write-back came to is set by the service's senders after a request: read once they are done
+            settled(self.out)
+        head = {**(headers or {}), **({'Authorization': f'Bearer {token}'} if token else {})}
+        status, text = raw(client, method, path, payload, head)
+        if record:
+            self.n += 1
+            shown = masked(text)
+            if path == '/api/workspace/writeback/preview':   # a hash of the method, address, headers and body shown beside it, whose address holds the fake port
+                shown = re.sub(r'"digest": "[0-9a-f]+"', '"digest": "<digest>"', shown)
+            self.seen[f'trace {self.n:03d} {name}'] = (status, normalised(shown))
+            self.steps.append(('token' if token else 'lena', method, path.split('?')[0], status))
+        try:
+            return status, json.loads(text)
+        except ValueError:
+            return status, text
+
+    def keep(self, name, value):
+        settled(self.out)
+        self.n += 1
+        self.seen[f'trace {self.n:03d} {name}'] = (0, normalised(masked(json.dumps(value, ensure_ascii=False))))
+
+
+def mails(out: Path, user_id: int) -> list:
+    """The subject and text of every e-mail queued for this person (notify_delivery), in order: not their outcome, which the sender sets as it goes."""
+    conn = sqlite3.connect(out / 'workspace.sqlite')
+    try:
+        return [list(r) for r in conn.execute("SELECT subject, text FROM notify_delivery WHERE user_id = ? AND channel = 'email' AND subject IS NOT NULL ORDER BY id", (user_id,))]
+    finally:
+        conn.close()
+
+
+NOTES = 'note_id,text\nN1,call back\nN2,price asked\n'
+RULES_DOC = ('order-rules.md', '# Order rules\n\n1.1 A paid order is shipped within five working days.\n\n1.2 A delivered order is closed after thirty days.\n')   # numbered clauses, for the drafter
+LENA_FUNCTION = {**FUNCTION, 'english_name': 'lena_amounts', 'name': 'Lena amounts'}
+LENA_PROFILE = {**PROFILE, 'english_name': 'lena_desk', 'name': 'Lena desk', 'skills': ['documents'], 'functions': [], 'scope': {**PROFILE['scope'], 'views': []}}
+LENA_BOARD = {'name': 'Lena board', 'scope': 'everyone', 'spec': {'components': [{'id': 'n', 'title': 'Orders', 'query': {'type': 'order'}, 'chart': {'kind': 'number'}},
+                                                                               {'id': 'lone', 'title': 'Customer orders', 'query': {'type': 'customer'},
+                                                                                'chart': {'kind': 'bar', 'group': 'customer_id', 'measure': 'derived:order_count', 'fn': 'sum'}}], 'filters': []}}
+LENA_PAGE = {'name': 'Lena page', 'scope': 'everyone', 'spec': {'columns': 1, 'components': [{'id': 'one', 'kind': 'object', 'title': 'Lone', 'type': 'customer',
+                                                                                             'key': {'customer_id': LONE['customer_id']}, 'span': 1}]}}
+GUESSED = {'english_name': 'order_lone', 'name': 'Order of the lone customer', 'from': 'order', 'to': 'customer', 'cardinality': 'many_to_one',
+           'from_column': 'customer_id', 'to_column': 'customer_id'}
+PROBE_VIEW = {'name': 'Probe orders', 'type': 'order', 'filters': [{'column': 'status_code', 'op': 'is', 'label': 'Delivered'}]}
+PROBE_DERIVED = {'type': 'customer', 'english_name': 'probe_count', 'name': 'Probe count', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': 'amount'},
+                 'fn': 'max', 'conditions': [{'column': 'status_code', 'op': 'is', 'label': 'Delivered'}]}
+OUTSIDE_QUESTION = f'How many orders does {LONE["customer_id"]} have, and is there an order with amount {PROBE_AMOUNT} and code {PROBE_CODE}?'   # every argument, name and value, in the asker's own words or the tool's schema (O4)
+
+
+def early_arguments(tool: dict) -> dict:
+    """Arguments for an early-screen tool: every required one filled with a harmless value of its type, the run one that is not there."""
+    fill = {'string': 'nothing', 'array': [], 'object': {}, 'integer': 1, 'number': 1, 'boolean': False}
+    schema = tool['inputSchema']
+    kind = lambda k: (lambda t: t[0] if isinstance(t, list) else t)(schema['properties'].get(k, {}).get('type'))
+    args = {k: fill.get(kind(k), 'nothing') for k in schema.get('required', [])}
+    return {**args, **({'saved_as': 'nothing.json'} if 'saved_as' in schema['properties'] else {})}
+
+
+def _json(response) -> dict:
+    status, text = response
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return {}
+    return body if status == 200 and isinstance(body, dict) else {}
+
+
+def run_trace(team, variant: str, base: str, out: Path, server, model: RecordingModel, fake, seen: dict, vera_seen: dict) -> list:
+    """The write trace: the same script in every trace state, as lena at the page and as a token of hers. Bob, whom no rule limits, approves what she submits
+    (his answers are not compared); then ann runs the watches and a schedule lena made runs. What is compared: every answer lena and her token are given, her
+    notices and e-mails (vera's too), her token's agent-request log as she reads it, and everything the fake model and the outside server received."""
+    lena, bob, ann, admin = team['lena'], team['bob'], team['ann'], team['admin']
+    ids = {u['username']: u['id'] for u in must(admin.get('/api/users'), 'users')['users']}
+    t = Trace(seen, base, out)
+    model_from, outside_from = len(model.calls), len(fake.calls())
+    get = lambda path: _json(raw(lena, 'GET', path))
+    rejects = {tag for v, tags in REVIEW_BIT.items() if v != variant for tag in tags}
+
+    def review(tag: str, answer):
+        """Bob's look at what lena (or her token) submitted: he approves it, and rejects it with his note when it cannot be approved; what another variant's
+        hidden rows keep from being approved he rejects at once (REVIEW_BIT), so the outcome lena reads through him is the same (DECLASSIFIED review_bit)."""
+        if not (isinstance(answer, dict) and answer.get('record')):
+            return
+        if tag not in rejects and _json(raw(bob, 'POST', '/api/workspace/actions/decide', {'id': answer['record'], 'decision': 'approve'})).get('state') == 'approved':
+            return
+        raw(bob, 'POST', '/api/workspace/actions/decide', {'id': answer['record'], 'decision': 'reject', 'note': REVIEW_NOTE})
+    # session: signing in again, the demo and setup doors, a token of her own
+    t('login', Client(base), 'POST', '/api/auth/login', {'username': 'lena', 'password': GOOD})
+    t('demo', lena, 'POST', '/api/auth/demo', {})
+    t('setup', lena, 'POST', '/api/auth/setup', {'code': 'nothing', 'username': 'x', 'password': GOOD})
+    _, made = t('token', lena, 'POST', '/api/auth/tokens', {'label': 'trace agent', 'scope': 'all'})
+    token = made['token']
+    # datasets: a preview that drops the lone customer, an upload of her own, its words
+    rows = list(csv.DictReader(io.StringIO(customers_text(BASE_STAR))))
+    t('upload preview', lena, 'POST', '/api/workspace/datasets/upload/preview', {'files': [csv_part('customers.csv', ''.join(
+        [','.join(rows[0]) + '\n'] + [','.join(r.values()) + '\n' for r in rows if r['customer_id'] != LONE['customer_id']]), target='customers', mode='overwrite')]})
+    t('upload', lena, 'POST', '/api/workspace/datasets/upload', {'files': [csv_part('notes.csv', NOTES)]})
+    t('own words', lena, 'POST', '/api/workspace/datasets/own', {'name': 'notes', 'version': 1, 'columns': ['text']})
+    t('own words confirm', lena, 'POST', '/api/workspace/datasets/own/confirm', {'name': 'notes', 'version': 1})
+    # types: a type of her own, the meanings with the probe code, the checks and drafts
+    note = {'english_name': 'note', 'name': 'Note', 'dataset': 'notes', 'key': ['note_id'], 'properties': [{'column': 'note_id'}, {'column': 'text'}]}
+    t('type', lena, 'POST', '/api/workspace/types', note)
+    t('type update', lena, 'POST', '/api/workspace/types/update', {**note, 'id': 'note', 'version': get('/api/workspace/types/note').get('version'), 'name': 'Note kept'})
+    t('meanings', lena, 'POST', '/api/workspace/types/meanings', {'id': 'order', 'column': 'status_code', 'values': [*MEANINGS, {'value': PROBE_CODE, 'label': 'Probe'}]})
+    t('meanings draft', lena, 'POST', '/api/workspace/types/meanings-draft', {'id': 'order', 'column': 'status_code'})
+    order = get('/api/workspace/types/order')
+    t('type confirm', lena, 'POST', '/api/workspace/types/confirm', {'id': 'order', 'version': order.get('version'), 'seen': order.get('seen')})
+    t('key check', lena, 'POST', '/api/workspace/types/key-check', {'dataset': 'customers', 'key': ['customer_id']})
+    t('key check orders', lena, 'POST', '/api/workspace/types/key-check', {'dataset': 'orders', 'key': ['order_id']})
+    t('suggest', lena, 'POST', '/api/workspace/types/suggest', {'datasets': ['customers'], 'purpose': 'orders by customer'})
+    t('view', lena, 'POST', '/api/workspace/types/views', PROBE_VIEW)
+    mine = lambda name: next((v for v in get('/api/workspace/types/order/views').get('views', []) if v['name'] == name), {})
+    t('view update', lena, 'POST', '/api/workspace/types/views/update', {**PROBE_VIEW, 'id': PROBE_VIEW['name'], 'version': mine(PROBE_VIEW['name']).get('version'),
+                                                                         'filters': [{'column': 'status_code', 'op': 'is_not', 'label': 'New'}]})
+    valid = mine('Valid orders')
+    t('view confirm', lena, 'POST', '/api/workspace/types/views/confirm', {'id': 'Valid orders', 'version': valid.get('version'), 'seen': valid.get('seen')})
+    t('derived', lena, 'POST', '/api/workspace/types/derived', PROBE_DERIVED)
+    line = lambda name: next((d for d in get('/api/workspace/types/customer/derived').get('derived', []) if d['id'] == name), {})
+    t('derived update', lena, 'POST', '/api/workspace/types/derived/update', {**PROBE_DERIVED, 'version': line('probe_count').get('version'), 'description': 'kept'})
+    count = line('order_count')
+    t('derived confirm', lena, 'POST', '/api/workspace/types/derived/confirm', {'type': 'customer', 'english_name': 'order_count', 'version': count.get('version'), 'seen': count.get('seen')})
+    t('derived trial', lena, 'POST', '/api/workspace/types/derived/trial', {**PROBE_DERIVED, 'english_name': 'x'})
+    t('derived trial lone', lena, 'POST', '/api/workspace/types/derived/trial', {**DERIVED[1], 'english_name': 'x', 'conditions': []})
+    t('derived shape', lena, 'POST', '/api/workspace/types/derived/shape', {'type': 'customer', 'path': ['order_customer']})
+    t('derived expression', lena, 'POST', '/api/workspace/types/derived/expression', {'type': 'order', 'expression': f'amount * 2 + {PROBE_AMOUNT}'})
+    t('conflict note', lena, 'POST', '/api/workspace/types/conflict-note', {'id': 'order', 'key': {'order_id': REPEAT_KEY}, 'asked': 'Bob'})
+    t('conflict note confirm', lena, 'POST', '/api/workspace/types/conflict-note/confirm', {'id': 'order', 'key': {'order_id': REPEAT_KEY}})
+    ai = {'type': 'order', 'english_name': 'risk', 'name': 'Risk', 'instruction': 'Is the order risky?', 'inputs': ['amount', 'status_code'], 'output': {'kind': 'label', 'labels': ['low', 'high']}}
+    for step in ('', '/update', '/draw', '/label', '/review', '/recompute'):
+        t('ai property' + step, lena, 'POST', '/api/workspace/types/derived/ai' + step, ai)
+    t('dbt import', lena, 'POST', '/api/workspace/types/dbt-import', {'manifest': json.dumps({'nodes': {}}), 'preview': True})
+    # relations: a preview and a create on a guessed column, an edit, a confirmation; the queue
+    t('relation preview', lena, 'POST', '/api/workspace/relations/preview', GUESSED)
+    t('relation', lena, 'POST', '/api/workspace/relations', GUESSED)
+    rel = get('/api/workspace/relations/' + GUESSED['english_name'])
+    t('relation update', lena, 'POST', '/api/workspace/relations/update', {**GUESSED, 'id': GUESSED['english_name'], 'version': rel.get('version'), 'description': 'kept'})
+    page = get('/api/workspace/relations/order_customer')
+    t('relation confirm', lena, 'POST', '/api/workspace/relations/confirm', {'id': 'order_customer', 'version': page.get('version'), 'seen': (page.get('check') or {}).get('signature')})
+    t('queue confirm', lena, 'POST', '/api/workspace/queue/confirm', {'element': 'relation:order_customer', 'version': page.get('version'), 'seen': (page.get('check') or {}).get('signature')})
+    t('queue confirm group', lena, 'POST', '/api/workspace/queue/confirm-group', {'dataset': 'orders', 'version': 1, 'elements': ['objtype:order']})
+    rel = get('/api/workspace/relations/' + GUESSED['english_name'])
+    t('queue send back', lena, 'POST', '/api/workspace/queue/send-back', {'element': f'relation:{GUESSED["english_name"]}', 'version': rel.get('version'), 'reason': 'not this one'})
+    # actions: her own definition; a create on the probe key, its view, the queue, withdraw and again; an edit; a chain from the lone owner; bob approves each
+    tag = {'name': 'Lena tag', 'type': 'order', 'properties': ['amount'], 'description': 'A tag of hers'}
+    t('action', lena, 'POST', '/api/workspace/actions', tag)
+    t('action update', lena, 'POST', '/api/workspace/actions/update', {**tag, 'id': tag['name'], 'version': get('/api/workspace/actions/' + quote(tag['name'])).get('version'), 'description': 'Kept'})
+    t('action confirm', lena, 'POST', '/api/workspace/actions/confirm', {'id': tag['name'], 'version': get('/api/workspace/actions/' + quote(tag['name'])).get('version')})
+    # write-back on her own action: saved, shown from a row she reads, from the probe key and the repeated one, sent once as a test, and a resend
+    wb = {'method': 'POST', 'url': fake.hook.url + '/hooks/orders', 'headers': [{'name': 'X-Source', 'value': 'trace'}], 'query': [], 'tries': 1, 'backoff_seconds': 0,
+          'body': json.dumps({'order': '${row.order_id}', 'amount': '${row.amount}', 'by': '${person.name}'}), 'timeout_seconds': 2, 'deadline_seconds': 20}
+    t('writeback', lena, 'POST', '/api/workspace/writeback', {'action': tag['name'], 'version': get('/api/workspace/actions/' + quote(tag['name'])).get('version'), 'writeback': wb})
+    shown = {key: t(f'writeback preview {key}', lena, 'POST', '/api/workspace/writeback/preview', {'action': tag['name'], 'key': {'order_id': key}})[1] for key in (EDITED, PROBE_KEY, REPEAT_KEY)}
+    _, sent = t('writeback test', lena, 'POST', '/api/workspace/writeback/test', {'action': tag['name'], 'key': {'order_id': EDITED}, 'digest': (shown[EDITED] or {}).get('digest')})
+    settled(out)
+    t('writeback resend', lena, 'POST', '/api/workspace/writeback/resend', {'id': (sent or {}).get('send', 0)})
+    create = {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'phoned in'}
+    _, first = t('create', lena, 'POST', '/api/workspace/actions/submit', create)
+    view_of = lambda name: t(f'records {name}', lena, 'GET', '/api/workspace/actions/' + quote(name))
+    view_of(NEW_ORDER['name'])
+    t('queue', lena, 'GET', '/api/workspace/queue')
+    t('withdraw', lena, 'POST', '/api/workspace/actions/withdraw', {'id': first.get('record') if isinstance(first, dict) else 0})
+    _, again = t('create again', lena, 'POST', '/api/workspace/actions/submit', create)
+    again = again if isinstance(again, dict) else {}
+    t('decide own', lena, 'POST', '/api/workspace/actions/decide', {'id': again.get('record'), 'decision': 'approve'})
+    review('create again', again)
+    _, edit = t('edit', lena, 'POST', '/api/workspace/actions/submit', {'action': SET_AMOUNT['name'], 'key': {'order_id': EDITED}, 'params': {'amount': '1760'}, 'reason': 'price corrected'})
+    edit = edit if isinstance(edit, dict) else {}
+    review('edit', edit)
+    _, chain = t('chain', lena, 'POST', '/api/workspace/actions/submit', {'action': CLOSE['name'], 'key': {'customer_id': LONE['customer_id']},
+                                                                            'params': {'1:name': 'Closed', '2:status_code': '4'}, 'reason': 'closing'})
+    review('chain', chain)
+    renamed = must(bob.post('/api/workspace/actions/submit', {'action': RENAME['name'], 'key': {'customer_id': LONE['customer_id']}, 'params': {'name': 'Renamed by bob'}}), 'rename')
+    t('decide via notice', lena, 'POST', '/api/workspace/actions/decide', {'id': renamed['record'], 'decision': 'approve'})   # who it reached: over every order
+    view_of(RENAME['name'])
+    for action in TRACE_ACTIONS:
+        view_of(action['name'])
+    t('notify', lena, 'POST', '/api/workspace/actions/notify', {'action': NEW_ORDER['name'], 'recipients': [{'kind': 'people', 'user_ids': [ids['lena']]}], 'channel': 'in_app'})
+    # the undos: of each approved delete and of the create (lena), of the edit (her token); bob approves each at once
+    records = {r['key'].get('order_id'): r for r in _json(raw(bob, 'GET', '/api/workspace/actions/' + quote(DROP['name']))).get('records', []) if r['state'] == 'approved'}
+    for key in DELETED:
+        review(f'undo delete {key}', t(f'undo delete {key}', lena, 'POST', '/api/workspace/actions/undo', {'id': (records.get(key) or {}).get('id', 0), 'reason': 'not twice after all'})[1])
+    review('undo create', t('undo create', lena, 'POST', '/api/workspace/actions/undo', {'id': again.get('record'), 'reason': 'not needed'})[1])
+    review('agent undo edit', t('agent undo edit', None, 'POST', '/api/workspace/actions/undo', {'id': edit.get('record'), 'reason': 'wrong price', 'profile': 'desk'}, token=token)[1])
+    for action in TRACE_ACTIONS:
+        view_of(action['name'])
+    # her token: an agent's request to create, and the MCP tools that write, with the probe values; an outside tool through the fake server
+    t('agent request', None, 'POST', '/api/workspace/agent-requests', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent', 'profile': 'desk'}, token=token)
+    service = mcp_server.LocalService(base, token=token)
+    tool_calls = {'request_action': {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O0148'}, 'params': {'amount': PROBE_AMOUNT}, 'reason': 'agent', 'profile': 'desk'},
+                  'ask': {'question': OUTSIDE_QUESTION, 'profile': 'outside'}, 'call_function': {'function': 'valid_amounts', 'profile': 'desk'}, 'action_request_status': {}}
+    for tool in mcp_server.TOOLS:   # the early screen's tools that write: refused to her token in every state
+        if not tool['annotations']['readOnlyHint'] and tool['name'] not in tool_calls:
+            tool_calls[tool['name']] = early_arguments(tool)
+    for name, arguments in tool_calls.items():
+        reply = mcp_server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}}, service)
+        t.keep(f'mcp {name}', reply)
+        t.steps.append(('mcp', 'tools/call', name, 'error' if (reply.get('result') or {}).get('isError') or 'error' in reply else 'ok'))
+    t('ask outside', lena, 'POST', '/api/workspace/ask', {'question': OUTSIDE_QUESTION, 'profile': 'outside'})
+    t('ask outside token', None, 'POST', '/api/workspace/ask', {'question': OUTSIDE_QUESTION, 'profile': 'outside'}, token=token)
+    t('outside calls', lena, 'GET', '/api/workspace/outside-calls')
+    # rules and documents: a rule item on the probe term, the drafter naming it, her own document
+    docs = get('/api/workspace/documents').get('documents', [])
+    rules = next(d for d in docs if d.get('name') == RULES_DOC[0])
+    passages = get('/api/workspace/documents/' + quote(rules['id'], safe='')).get('passages', [])
+    said = 'A paid order is shipped within five working days'
+    probe_rule = {'document': rules['id'], 'passage': next((p['id'] for p in passages if said in p['text']), 'x'), 'quote': said, 'vocabulary': 'order_term', 'kind': 'state',
+                  'when': {'all': [{'form': 'value', 'term': PROBE_TERM, 'equals': '1'}]}, 'then': [{'form': 'set', 'term': 'shipped', 'to': '1'}]}
+    t('rule item', lena, 'POST', '/api/workspace/rule-items', probe_rule)
+    _, ok_rule = t('rule item visible', lena, 'POST', '/api/workspace/rule-items', {**probe_rule, 'when': {'all': [{'form': 'value', 'term': 'status', 'equals': 'paid'}]}})
+    ok_rule = ok_rule if isinstance(ok_rule, dict) else {}
+    t('rule item confirm', lena, 'POST', '/api/workspace/rule-items/confirm', {'id': ok_rule.get('id'), 'version': ok_rule.get('version'), 'answered': []})
+    t('rule item choose', lena, 'POST', '/api/workspace/rule-items/choose', {'id': ok_rule.get('id'), 'version': ok_rule.get('version'), 'reading': 0})
+    t('rule draft', lena, 'POST', '/api/workspace/rule-items/draft', {'document': rules['id'], 'clauses': ['1.1', '1.2'], 'vocabulary': 'order_term'})
+    t('change walk', lena, 'POST', '/api/workspace/change-walk', csv_part(RULES_DOC[0], RULES_DOC[1] + f'\n1.3 An order above {PROBE_AMOUNT} is reviewed.\n'))
+    t('questions rule', lena, 'POST', '/api/workspace/questions-queue/rule', {'id': 'nothing', 'option': 'a', 'reason': 'x'})
+    _, doc = t('document', lena, 'POST', '/api/workspace/documents/upload', csv_part('lena-notes.md', '# Notes\n\nA probe order is checked twice.\n'))
+    doc = doc if isinstance(doc, dict) else {}
+    t('document confirm', lena, 'POST', '/api/workspace/documents/confirm', {'id': doc.get('id'), 'version': doc.get('version')})
+    t('document send back', lena, 'POST', '/api/workspace/documents/send-back', {'id': doc.get('id'), 'version': doc.get('version'), 'reason': 'not ready'})
+    t('document remove', lena, 'POST', '/api/workspace/documents/remove', {'id': doc.get('id'), 'version': doc.get('version'), 'reason': 'not needed'})
+    # profiles, links, functions, the assistant
+    t('profile', lena, 'POST', '/api/workspace/profiles', LENA_PROFILE)
+    prof = lambda: get('/api/workspace/profiles/' + LENA_PROFILE['english_name'])
+    t('profile update', lena, 'POST', '/api/workspace/profiles/update', {'id': LENA_PROFILE['english_name'], 'version': prof().get('version'), 'name': 'Lena desk two'})
+    t('profile skills', lena, 'POST', '/api/workspace/profiles/skills', {'profile': LENA_PROFILE['english_name'], 'version': prof().get('version'), 'files': SKILL_FILES})
+    t('profile skills delete', lena, 'POST', '/api/workspace/profiles/skills/delete', {'profile': LENA_PROFILE['english_name'], 'version': prof().get('version'), 'name': 'order-desk'})
+    t('profile confirm', lena, 'POST', '/api/workspace/profiles/confirm', {'id': LENA_PROFILE['english_name'], 'version': prof().get('version')})
+    _, link = t('profile link', lena, 'POST', '/api/workspace/profile-links', {'profile': 'desk', 'readers': [ids['vera']], 'days': 1})
+    t('profile link revoke', lena, 'POST', '/api/workspace/profile-links/revoke', {'link': (link.get('link') or {}).get('id') if isinstance(link, dict) else 0})
+    t('function', lena, 'POST', '/api/workspace/functions', LENA_FUNCTION)
+    fn = lambda: get('/api/workspace/functions/' + LENA_FUNCTION['english_name'])
+    t('function update', lena, 'POST', '/api/workspace/functions/update', {**LENA_FUNCTION, 'id': LENA_FUNCTION['english_name'], 'version': fn().get('version'), 'name': 'Lena amounts two'})
+    t('function confirm', lena, 'POST', '/api/workspace/functions/confirm', {'id': LENA_FUNCTION['english_name'], 'version': fn().get('version')})
+    t('function debug', lena, 'POST', '/api/workspace/functions/debug', {'id': LENA_FUNCTION['english_name'], 'code': LENA_FUNCTION['code']})
+    _, turn = t('assistant', lena, 'POST', '/api/workspace/assistant/turns', {'mode': 'pipeline', 'message': f'Copy the orders above {PROBE_AMOUNT}', 'scope': {}})
+    turn_id = turn.get('id', 1) if isinstance(turn, dict) else 1
+    t('assistant outcome', lena, 'POST', f'/api/workspace/assistant/turns/{turn_id}/outcome', {'outcome': 'kept'})
+    t('assistant delete', lena, 'POST', f'/api/workspace/assistant/turns/{turn_id}/delete', {})
+    # boards, pages, watches, notices; a checked number on her board card and on her own answer
+    _, board = t('board', lena, 'POST', '/api/workspace/dashboards', LENA_BOARD)
+    board = board if isinstance(board, dict) else {}
+    t('board data', lena, 'POST', '/api/workspace/dashboards/data', {'id': board.get('id')})
+    t('board update', lena, 'POST', '/api/workspace/dashboards/update', {**LENA_BOARD, 'id': board.get('id'), 'version': board.get('version'), 'name': 'Lena board two'})
+    t('board draft', lena, 'POST', '/api/workspace/dashboards/draft', {'sentence': f'Orders of {LONE["customer_id"]} above {PROBE_AMOUNT}'})
+    t('checked', lena, 'POST', '/api/workspace/checked', {'board': board.get('id'), 'component': 'n', 'note': 'counted by hand', 'trusted': 5})
+    _, asked = t('ask', lena, 'POST', '/api/workspace/ask', {'question': QUESTION})
+    t('checked answer', lena, 'POST', '/api/workspace/checked', {'question': asked.get('id') if isinstance(asked, dict) else 0, 'trusted': 5, 'note': 'counted by hand'})
+    t('board delete', lena, 'POST', '/api/workspace/dashboards/delete', {'id': board.get('id')})
+    _, pg = t('page', lena, 'POST', '/api/workspace/pages', LENA_PAGE)
+    pg = pg if isinstance(pg, dict) else {}
+    t('page update', lena, 'POST', '/api/workspace/pages/update', {**LENA_PAGE, 'id': pg.get('id'), 'version': pg.get('version'), 'name': 'Lena page two'})
+    t('page submit', lena, 'POST', '/api/workspace/pages/submit', {'page': pg.get('id'), 'component': 'one', 'action': SET_AMOUNT['name'], 'key': {'order_id': 'O0148'}, 'params': {'amount': '600'}})
+    t('page delete', lena, 'POST', '/api/workspace/pages/delete', {'id': pg.get('id')})
+    watch = {'name': 'Lena watch', 'type': 'customer', 'measure': 'derived:order_count', 'fn': 'sum', 'when': {'op': 'gt', 'value': 0}, 'channel': 'both', 'recipients': [ids['lena']]}
+    _, made_watch = t('watch', lena, 'POST', '/api/workspace/watches', watch)
+    watch_id = made_watch.get('id') if isinstance(made_watch, dict) else 0
+    t('watch update', lena, 'POST', '/api/workspace/watches/update', {**watch, 'id': watch_id, 'version': made_watch.get('version') if isinstance(made_watch, dict) else 1, 'name': 'Lena watch two'})
+    t('watch run', lena, 'POST', '/api/workspace/watches/run', {'id': watch_id})
+    t('watch subscribe', lena, 'POST', '/api/workspace/watches/subscribe', {'id': 1, 'on': True})
+    t('watch delete', lena, 'POST', '/api/workspace/watches/delete', {'id': watch_id})
+    # pipelines, sources, schedules, the library, a thread of her own
+    mine_pipe = {'name': 'lena_copy', 'description': '', 'spec': {'steps': [{'id': 'c', 'type': 'input', 'dataset': 'customers'},
+                                                                          {'id': 'out', 'type': 'output', 'from': 'c', 'name': 'lena_copy', 'key': {'columns': ['customer_id']}}]}}
+    t('pipeline', lena, 'POST', '/api/workspace/pipelines', mine_pipe)
+    pipe = lambda: get('/api/workspace/pipelines/lena_copy')
+    t('pipeline update', lena, 'POST', '/api/workspace/pipelines/update', {**mine_pipe, 'id': 'lena_copy', 'version': pipe().get('version'), 'description': 'kept'})
+    t('pipeline confirm', lena, 'POST', '/api/workspace/pipelines/confirm', {'id': 'lena_copy', 'version': pipe().get('version'), 'seen': {'inputs': pipe().get('inputs_now')}})
+    orders_pipe = {'steps': [{'id': 'o', 'type': 'input', 'dataset': 'orders'}, {'id': 'out', 'type': 'output', 'from': 'o', 'name': 'order_copy', 'key': {'columns': ['order_id']}}]}
+    for step in ('preview', 'summary', 'columns', 'review', 'run', 'format-guess', 'expression/check', 'expression/trial', 'llm/state', 'llm/trial', 'llm/label', 'llm/review',
+                 'llm/clear-cache', 'ai/parse', 'ai/draft', 'ai/explain'):
+        t('pipeline ' + step, lena, 'POST', '/api/workspace/pipelines/' + step, {'id': 'lena_copy', 'spec': orders_pipe, 'node': 'o', 'step': 'o', 'expression': f'amount > {PROBE_AMOUNT}',
+                                                                              'column': 'amount', 'dataset': 'orders', 'examples': ['2026-06-29'], 'text': f'orders above {PROBE_AMOUNT}', 'kind': 'filter',
+                                                                              'selected': ['o']})
+    for step in ('pull', 'refresh'):
+        t('source ' + step, lena, 'POST', '/api/workspace/sources/' + step, {'source': 'nothing', 'table': 'orders', 'dataset': 'orders'})
+    _, schedule = t('schedule', lena, 'POST', '/api/workspace/schedules', {'name': 'Lena copy hourly', 'kind': 'pipeline', 'target': 'customer_copy', 'cadence': 'hourly',
+                                                                          'minute': 0, 'tz': 'UTC'})
+    schedule = schedule if isinstance(schedule, dict) else {}
+    t('schedule update', lena, 'POST', '/api/workspace/schedules/update', {'id': schedule.get('id'), 'enabled': True})
+    t('library import', lena, 'POST', '/api/ontology/library/import', {'id': 'cosmic-coffee'})
+    _, thread = t('thread', lena, 'POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'})
+    t('thread delete', lena, 'POST', '/api/workspace/ask/threads/delete', {'id': (thread.get('thread') or {}).get('id') if isinstance(thread, dict) else 0})
+    t('tally', lena, 'GET', '/api/workspace/ask/tally')
+    t('privacy', lena, 'POST', '/api/workspace/types/privacy', {'id': 'order', 'column': 'order_date', 'hide_values': True})   # last: a don't-send mark changes what later asks send
+    # the routes that refuse every limited reader: an admin's, the early screen's, and those for a builder no rule limits; as her and as her token
+    for path in refusing_paths():
+        t('refused ' + path, lena, 'POST', path, {'document': rules['id'], 'cases': 'orders', 'records': 'orders', 'question': QUESTION, 'id': 1})
+        t('refused token ' + path, None, 'POST', path, {'document': rules['id'], 'cases': 'orders', 'records': 'orders', 'question': QUESTION, 'id': 1}, token=token)
+    # then ann runs the watches, and the schedule lena made runs
+    for w in _json(raw(ann, 'GET', '/api/workspace/watches')).get('watches', []):
+        raw(ann, 'POST', '/api/workspace/watches/run', {'id': w['id']})
+    runs = server.run_schedules(datetime.now(timezone.utc) + timedelta(hours=2))
+    t.keep('schedule runs', [{k: v for k, v in r.items() if not k.endswith('_ms')} for r in runs])
+    t('schedule runs seen', lena, 'GET', f'/api/workspace/schedules/{schedule.get("id")}/runs')
+    t('schedule delete', lena, 'POST', '/api/workspace/schedules/delete', {'id': schedule.get('id')})
+    t('dataset delete', lena, 'POST', '/api/workspace/datasets/delete', {'name': 'notes'})
+    # what she is told in the end: her notices, her e-mails, her token's log as she reads it, her records; and vera's notices and e-mails
+    _, notices = t('notices', lena, 'GET', '/api/workspace/notices')
+    t('notices read', lena, 'POST', '/api/workspace/notices/read', {'ids': [n['id'] for n in (notices.get('notices') or [])][:3]} if isinstance(notices, dict) else {})
+    t.keep('mails', mails(out, ids['lena']))
+    t('agent log', lena, 'GET', '/api/workspace/agent-requests')
+    t('agent log token', None, 'GET', '/api/workspace/agent-requests', token=token)
+    for action in TRACE_ACTIONS:
+        view_of(action['name'])
+    t('queue end', lena, 'GET', '/api/workspace/queue')
+    t('watches end', lena, 'GET', '/api/workspace/watches')
+    vera_seen['trace notices'] = (lambda s: (s[0], normalised(s[1])))(raw(team['vera'], 'GET', '/api/workspace/notices'))
+    vera_seen['trace mails'] = (0, normalised(json.dumps(mails(out, ids['vera']), ensure_ascii=False)))
+    t('token revoke', lena, 'POST', '/api/auth/tokens/revoke', {'id': made.get('id')})
+    t('password', lena, 'POST', '/api/auth/password', {'current': GOOD, 'new': GOOD + ' again'})
+    t('logout', lena, 'POST', '/api/auth/logout', {})
+    t.keep('model input', [json.loads(c) for c in model.calls[model_from:]])
+    t.keep('outside input', [c['params'] for c in fake.calls()[outside_from:]])
+    settled(out)
+    t.keep('writeback received', [{'method': r['method'], 'path': r['path'], 'body': r['body'].decode('utf-8')} for r in fake.hook.requests])
+    return t.steps
+
+
+def settled(out: Path, within: float = 15.0) -> None:
+    """Until the service's senders have dealt with every queued write-back (tests/test_writeback.py WritebackCase.settled) and e-mail (notice_email)."""
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        try:
+            left = 0
+            for query in ("SELECT COUNT(*) FROM writeback_send WHERE state IN ('queued', 'sending')", "SELECT COUNT(*) FROM notify_delivery WHERE outcome IN ('queued', 'sending')"):
+                try:
+                    left += conn.execute(query).fetchone()[0]
+                except sqlite3.OperationalError:   # not made yet
+                    pass
+        finally:
+            conn.close()
+        if not left:
+            return
+        time.sleep(0.02)
+    raise AssertionError('a write-back or an e-mail is still queued')
+
+
+def alternatives(pattern: str) -> list[str]:
+    """Every path a route pattern of the role table names, one per alternative: '/a(/(b|c))?' -> ['/a', '/a/b', '/a/c']; a run of digits ([0-9]+) is 1."""
+    import re._parser as parser
+    from re._constants import BRANCH as _BRANCH, IN, LITERAL as _LITERAL, MAX_REPEAT, SUBPATTERN
+    def walk(items) -> list[str]:
+        out = ['']
+        for op, arg in items:
+            if op is _LITERAL:
+                got = [chr(arg)]
+            elif op is SUBPATTERN:
+                got = walk(arg[-1])
+            elif op is _BRANCH:
+                got = [s for branch in arg[1] for s in walk(branch)]
+            elif op is MAX_REPEAT and arg[0] == 0 and arg[1] == 1:
+                got = ['', *walk(arg[2])]
+            elif op is MAX_REPEAT and arg[2][0][0] is IN:
+                got = ['1']
+            else:
+                raise ValueError(f'{pattern}: {op}')
+            out = [a + b for a in out for b in got]
+        return out
+    return walk(parser.parse(pattern))
+
+
+# POST routes a builder may call that refuse, before anything is read, every person a type list, a row rule or a column rule limits (and their tokens): each
+# works over every type and row, so it is for a builder no rule limits.
+REFUSES_LIMITED = {
+    '/api/workspace/case-check/run': 'a case check reads every type and row (case_check)',
+    '/api/workspace/case-sets/draft': 'the case drafter checks the set it drafts over every type and row (case_drafter)',
+    '/api/workspace/case-templates(/(update|confirm))?': 'a lab template maps cases checked over every type and row (case_template)',
+    '/api/workspace/needed(/(update|delete|confirm|run))?': 'the questions to answer are asked over every row and type (needed_questions)',
+}
+
+
+def refuses_every_limited_reader(pattern: str) -> bool:
+    """An admin's route, the early screen's, or one for a builder no rule limits: refused to every person from whom anything is kept, and to their tokens."""
+    return pattern in REFUSES_LIMITED or next(role for m, p, role in access.ROUTES if m == 'POST' and p == pattern) in ('admin', access.UNLIMITED)
+
+
+def refusing_paths() -> list[str]:
+    return [a for m, p, _ in access.ROUTES if m == 'POST' and refuses_every_limited_reader(p) for a in alternatives(p)]
 
 
 def differences(variant: str, reader: str) -> dict:
@@ -904,6 +1585,9 @@ class RouteListTests(unittest.TestCase):
         self.assertEqual(sorted(set(POST_CLASSES) - set(posts)), [])
         run = {p for p, why in POST_CLASSES.items() if why.startswith(RUN_TWICE)}
         self.assertEqual({p for p in posts if any(re.fullmatch(p, r) for r in READ_POSTS)}, run)   # each read POST is under a pattern classed RUN, and each such pattern has one
+        reasons = sorted(p for p, why in POST_CLASSES.items() if not why.startswith((RUN_TWICE, TRACE)))
+        self.assertEqual(reasons, sorted(p for p in posts if refuses_every_limited_reader(p)), 'a reason stays only for a route that refuses every limited reader')
+        self.assertLessEqual(set(REFUSES_LIMITED), set(posts))
 
     def test_every_read_tool_is_run_twice_or_exempt_with_a_reason(self):
         self.assertEqual(sorted(set(read_tools()) - set(MCP_CALLS) - set(MCP_EXEMPT)), [], 'read MCP tool has no twice-run entry in MCP_CALLS, or an exemption in MCP_EXEMPT')
@@ -934,6 +1618,66 @@ def _tests(variant: str, reader: str):
     return tests
 
 
+class WriteTraceTests(unittest.TestCase):
+    """The write trace reaches what it says it does, in every trace state."""
+
+    def steps(self, world: str) -> list:
+        return readout(world)['trace steps']
+
+    def test_every_post_path_a_limited_reader_may_call_is_traced_or_run_twice(self):
+        for world in TRACE_WORLDS:
+            called = {(who, path) for who, method, path, _ in self.steps(world) if method == 'POST'}
+            for pattern, why in POST_CLASSES.items():
+                if refuses_every_limited_reader(pattern):
+                    continue
+                for path in alternatives(pattern):
+                    self.assertTrue(any(re.fullmatch(r, path) for r in READ_POSTS) or any((who, path) in called for who in ('lena', 'token')), (world, pattern, path))
+
+    def test_every_refusing_post_path_refuses_lena_and_her_token_alike_in_every_state(self):
+        paths = refusing_paths()
+        self.assertGreater(len(paths), 40)
+        statuses = {}
+        for world in TRACE_WORLDS:
+            for path in paths:
+                for who in ('lena', 'token'):
+                    found = [s for w, m, p, s in self.steps(world) if (w, m, p) == (who, 'POST', path)]
+                    self.assertTrue(found and all(s >= 400 for s in found), (world, who, path, found))
+                    self.assertEqual(statuses.setdefault((who, path), found), found, (world, who, path))
+
+    def test_every_mcp_tool_that_writes_is_called_by_her_token_and_the_early_ones_refuse(self):
+        writing = [t['name'] for t in mcp_server.TOOLS if not t['annotations']['readOnlyHint']]   # ask and call_function are run twice too (MCP_CALLS)
+        self.assertIn('request_action', writing)
+        for world in TRACE_WORLDS:
+            called = {name: outcome for who, _, name, outcome in self.steps(world) if who == 'mcp'}
+            self.assertEqual(sorted(set(writing) - set(called)), [], world)
+            early = [n for n in writing if n not in mcp_server.AGENT_ACTION_TOOLS and n not in mcp_server.READ_TOOLS]
+            self.assertGreater(len(early), 10)
+            self.assertEqual([n for n in early if called[n] != 'error'], [], world)   # the early screen's: refused
+
+    def test_each_base_star_flips_what_its_variant_flips(self):
+        """base* is built with the real _flag through the same write: the same elements in the same states, causes and vias as its variant; the elements the
+        variant's hidden rows flip themselves are SELF_FLIPPED's, and only those."""
+        for variant, star in STARRED.items():
+            self.assertEqual(readout(star)['states'], readout(variant)['states'], variant)
+            own = tuple(e for e, (_, _, via) in readout(variant)['states'].items() if via == 'self')
+            self.assertEqual(own, SELF_FLIPPED.get(variant, ()), variant)
+
+    def test_the_trace_reaches_the_outside_server_the_mails_and_the_write_back(self):
+        for world in TRACE_WORLDS:
+            kept = {route_of(k): json.loads(v[1]) for k, v in readout(world)['lena'].items() if k.startswith('trace ') and v[0] == 0}
+            if world not in ('key_repeat', BASE_STAR):   # there the order type waits for another look, so the outside profile is not asked
+                self.assertIn(PROBE_AMOUNT, json.dumps(kept['trace outside input']), world)
+            self.assertTrue(kept['trace mails'], world)
+            self.assertEqual(len(kept['trace writeback received']), 1, world)
+            self.assertTrue(kept['trace model input'], world)
+
+    def test_the_declassified_set_is_written_in_the_accounts_page_and_its_twin(self):
+        docs = Path(__file__).resolve().parents[1] / 'docs'
+        for name in ('ACCOUNTS.md', 'ACCOUNTS.zh.md'):
+            text = (docs / name).read_text(encoding='utf-8')
+            self.assertEqual(sorted(k for k in DECLASSIFIED if f'`{k}`' not in text), [], name)
+
+
 class EveryRouteTwiceTests(unittest.TestCase):
     """Every read route and read MCP tool, as each reader, in a state and in the same state with one thing kept from them."""
 
@@ -941,22 +1685,23 @@ class EveryRouteTwiceTests(unittest.TestCase):
         early = [n for n in read_tools() if n != 'health' and n not in mcp_server.READ_TOOLS and n not in mcp_server.AGENT_ACTION_TOOLS]   # an agent's own action requests are the team workspace's
         self.assertEqual(len(early), 16)
         for variant in ('base', *VARIANTS):
-            for reader in READERS:
+            for reader in readers_of(variant):
                 for name in early:
                     reply = json.loads(readout(variant)[reader][f'mcp {name}'][1])['result']
                     self.assertTrue(reply['isError'], (variant, reader, name))
 
     def test_a_follow_up_carries_an_earlier_turn_with_its_figures_in_every_state(self):
         """W5 review: the carry must be exercised, or the comparison of the model's input says nothing about it. In every state each reader's own thread
-        continued and own conversation followed up carry the turn before with its figures: their count of orders under their row rule, the same in every state."""
-        for variant in ('base', *VARIANTS):
-            for reader in READERS:
+        continued and own conversation followed up carry the turn before with its figures: their count of orders under their row rule, as the state's first
+        answer gave it (lena deletes two of hers in the trace states; the first answers are compared between states like every other read)."""
+        for variant in ('base', *(v for v in VARIANTS if 'objtype:order' not in readout(v)['states'])):   # key_repeat: the order type waits, nothing is answered
+            for reader in readers_of(variant):
                 calls = _calls(readout(variant)[reader]['zh model input'])
                 carried = [e for c in calls if isinstance(c.get('user'), dict) and c['user'].get('asked') == FOLLOW_QUESTION for e in c['user'].get('earlier', []) if e.get('figures')]
                 self.assertGreaterEqual(len(carried), 2, (variant, reader))   # the thread's own turn and the conversation's turn
-                first = readout('base')[reader]['zh POST /api/workspace/ask ' + json.dumps({'question': QUESTION, 'writes': 'steps', 'conversation': 'd2'}, ensure_ascii=False)]
+                first = readout(variant)[reader]['zh POST /api/workspace/ask ' + json.dumps({'question': QUESTION, 'writes': 'steps', 'conversation': 'd2'}, ensure_ascii=False)]
                 totals = {f['value'] for e in carried for f in e['figures'] if f['what'] == 'total'}
-                self.assertEqual(totals, {json.loads(first[1])['answer']['total']}, (variant, reader))   # the reader's own count, never one with rows kept from them
+                self.assertEqual(totals, {json.loads(first[1])['answer']['total']}, (variant, reader))   # the reader's own count in this state, never one with rows kept from them
 
     def test_the_readers_get_answers_at_all(self):
         seen = readout('base')

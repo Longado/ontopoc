@@ -1,0 +1,15 @@
+diff --git a/src/ontology_poc_generator/object_actions.py b/src/ontology_poc_generator/object_actions.py
+index 4bb5d342..44685fec 100644
+--- a/src/ontology_poc_generator/object_actions.py
++++ b/src/ontology_poc_generator/object_actions.py
+@@ -859,9 +859,7 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
+     dataset = current_dataset(conn, rec['dataset'])
+     key, before, after = json.loads(rec['key_json']), json.loads(rec['before_json']), json.loads(rec['after_json'])
+     current = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset else None
+-    if op == 'create' and rec['state'] != 'approved':   # a create not written yet is about the row it would add: a row its key already names may be one kept from the reader
+-        current = None
+-    elif current is not None and not _may_read(conn, type_row, current, user):   # a row kept from the reader is not there for them: the record reads as one whose row is gone
++    if not (op == 'create' and rec['state'] != 'approved') and current is not None and not _may_read(conn, type_row, current, user):   # a row kept from the reader is not there for them: the record reads as one whose row is gone
+         current = None
+     if not _may_read(conn, type_row, _subject(op, current, key, before, after), user):
+         return None

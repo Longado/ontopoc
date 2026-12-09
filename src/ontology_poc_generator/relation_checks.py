@@ -22,6 +22,7 @@ from __future__ import annotations
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.pipelines import _as_number
 from ontology_poc_generator.public_ontology import normalize_proposal
+from ontology_poc_generator.reader_rows import unmarked
 from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, describes_rows, record_result
 
 CARDINALITIES = ('one_to_one', 'one_to_many', 'many_to_one', 'many_to_many')
@@ -81,7 +82,7 @@ def _side_numbers(conn, s_table: str, d_table: str, mine: list[str], d_cols: lis
             conn.execute('CREATE INDEX temp.rc_dn_k ON rc_dn(nk)')
             near = conn.execute(f'SELECT COALESCE(SUM(n), 0) FROM ({missing}) m WHERE EXISTS (SELECT 1 FROM rc_dn WHERE rc_dn.nk = {norm("m")})').fetchone()[0]
         hit_rows, extra = conn.execute(f'SELECT COALESCE(SUM(rc_s.n), 0), COALESCE(SUM(rc_s.n * (rc_d.n - 1)), 0) FROM rc_s JOIN rc_d ON {on} WHERE rc_d.n > 1').fetchone()
-        return {'missing_sql': ';\n'.join([*setup, missing]), 'repeated_sql': ';\n'.join([setup[1], repeated]), 'unmatched': unmatched, 'unmatched_keys': distinct,
+        return {'missing_sql': unmarked(';\n'.join([*setup, missing])), 'repeated_sql': unmarked(';\n'.join([setup[1], repeated])), 'unmatched': unmatched, 'unmatched_keys': distinct,
                 'empty': rows - conn.execute('SELECT COALESCE(SUM(n), 0) FROM rc_s').fetchone()[0], 'near': near,
                 'samples': [{'key': _key_text(mine, row), 'rows': row[-1]} for row in conn.execute(f'{missing} LIMIT {SAMPLE_LIMIT}')],
                 'fan_keys': conn.execute('SELECT COUNT(*) FROM rc_d WHERE n > 1').fetchone()[0], 'source_rows': hit_rows, 'extra_rows': extra,

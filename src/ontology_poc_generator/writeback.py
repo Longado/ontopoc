@@ -514,7 +514,7 @@ def _chosen_row(conn, content: dict, payload: dict, user: dict | None) -> tuple[
     key = payload.get('key')
     if dataset is None or not isinstance(key, dict) or set(key) != set(t['key']) or any(not isinstance(v, (str, int, float)) or isinstance(v, bool) for v in key.values()):
         raise TypeRefused(tr(f'要用主键“{" + ".join(t["key"])}”指定拿哪一行来试', f'Name the row to try with the key "{" + ".join(t["key"])}"'), 400)
-    found = _find(conn, t, dataset, key)
+    found = _find(conn, t, dataset, key, reader=user)   # the rows they read: a key a row they may not read repeats is their row's key to them
     if found is None or not _may_read(conn, type_row, found, user):
         raise TypeRefused(tr('没有这个对象，或者你看不到它', 'There is no such object, or you cannot see it'), 404)
     return t, found, dataset
@@ -579,7 +579,7 @@ def _readable(conn, send: dict, user: dict | None) -> bool:
     t = _content(t_row)
     dataset = current_dataset(conn, t['dataset'])
     key = json.loads(send['row_key_json'] or 'null')
-    found = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset and isinstance(key, dict) else None
+    found = _find(conn, t, dataset, key, ambiguous_as_missing=True, reader=user) if dataset and isinstance(key, dict) else None
     return _may_read(conn, t_row, found, user)
 
 

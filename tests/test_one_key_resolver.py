@@ -540,6 +540,8 @@ RESOLVER_SITES: dict[str, str] = {
     'object_actions._moved': VALUES, 'object_actions._changed': VALUES + " (whether a chain step's new values differ from the objects' current ones)",
     'object_actions.chain_readable': 'NOT COVERED: finds the objects a kept chain record names again, by the keys kept on its steps (rows_with_key, as an action '
                                      'submit resolves), to decide who may read the record, its log lines and its notice; needs written records',
+    'object_actions._seen_by_submitter': 'NOT COVERED: finds again the objects a chain approval reaches, by the keys on its plan (rows_with_key, as an action '
+                                         'submit resolves), to tell which of them the submitter may read (O5); needs written records',
     'object_views.kept_positions': VALUES + ' (the rows a named view keeps)',
     'answer_checks.column_values': VALUES, 'answer_checks._left_in': VALUES, 'answer_checks.choose_rows': VALUES,
     # filter_conditions and upstream_problems read a filter's values through it, an identity field's key among them

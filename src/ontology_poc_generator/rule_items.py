@@ -36,12 +36,11 @@ import math
 import re
 import unicodedata
 
-from ontology_poc_generator import document_answers, rule_levels
+from ontology_poc_generator import document_answers, reader_rows, rule_levels
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import (
     TypeRefused, _confirmers, _content, _flag, _flag_readers, _visible, element_row, enum_id, held_note, limited_on, one_telling, type_id, write_confirmation)
-from ontology_poc_generator.row_rules import keeps, restriction
-from ontology_poc_generator.workspace_store import CLAUSE_NUMBER, SelfConfirmation, StaleElement, current_dataset, dataset_records, element_state_writes
+from ontology_poc_generator.workspace_store import CLAUSE_NUMBER, SelfConfirmation, StaleElement, _quote, current_dataset, element_state_writes
 
 RULE_PREFIX = 'reqrule:'
 CONDITION_FORMS = ('value', 'value_set', 'edge', 'duration', 'scope', 'threshold', 'relation', 'derived', 'not', 'refers_to', 'timer', 'released')
@@ -725,16 +724,20 @@ def _type_row(conn, english, user: dict | None, what: tuple[str, str]) -> dict:
     return row
 
 
-def _vocabulary_of(conn, english, user: dict | None) -> tuple[dict, dict | None, dict]:
+def _vocabulary_of(conn, english, user: dict | None, whole: bool = False) -> tuple[dict, dict | None, dict]:
     """(the vocabulary type's row, its current dataset, the vocabulary read from it): the terms of the rows `user` may read (every row for None). A term only
     rows a rule keeps from them hold is not in their vocabulary, so it is refused, and never named as a near match, as a term no row holds."""
     row = _type_row(conn, english, user, ('词表', 'vocabulary'))
     dataset = current_dataset(conn, _content(row)['dataset'])
-    records = dataset_records(conn, dataset) if dataset else []
-    if dataset is None or (records and 'term' not in records[0]):
+    if dataset is None:
+        records = []
+    elif whole:   # an item's standing on the team's data (_basis): every row, whoever's request it is in
+        records = [r for _, r in reader_rows.everything(conn, dataset, 'integrity')]
+    else:   # the rows `user` reads (reader_rows)
+        records = [r for _, r in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))]
+    if dataset is None or (dataset['rows_stored'] and 'term' not in [c[1] for c in conn.execute(f'PRAGMA main.table_info({_quote(dataset["table_name"])})')]):
         _refuse(f'词表“{english}”的数据要有 term 这一列', f'The data of the vocabulary "{english}" needs a term column')
-    limit = restriction(conn, row['element_id'], user)
-    return row, dataset, read_vocabulary(r for r in records if keeps(r, limit))
+    return row, dataset, read_vocabulary(records)
 
 
 def _states_of(conn, ref, vocabulary: dict, user: dict | None) -> tuple[dict | None, dict | None]:
@@ -888,7 +891,7 @@ def _basis(conn, content: dict, cache: dict) -> tuple[dict | None, dict | None, 
     key = (content['vocabulary'], json.dumps(content.get('states'), sort_keys=True))
     if key not in cache:
         try:
-            _, dataset, vocabulary = _vocabulary_of(conn, content['vocabulary'], None)
+            _, dataset, vocabulary = _vocabulary_of(conn, content['vocabulary'], None, whole=True)
             _, states = _states_of(conn, content.get('states'), vocabulary, None)
         except RuleItemRefused:
             dataset = vocabulary = states = None

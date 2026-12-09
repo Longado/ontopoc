@@ -6,6 +6,7 @@ The eight rules of the round, one test each: an unreviewed AI property is not co
 a column marked "don't send" cannot be chosen and never reaches a request; an answer off the list is refused and counted, never coerced; a new data version marks
 the values stale; Q&A over an unconfirmed one is refused, labelled AI-generated, with who can confirm; a token neither creates nor confirms one."""
 import json
+import re
 import sqlite3
 import unittest
 
@@ -289,6 +290,34 @@ class AiPropertyTests(AiPropertyCase):
 
 SUMMARY = {**AI, 'english_name': 'issue_summary', 'name': '问题一句话', 'prompt': '用一句话说这张工单的问题：$问题描述', 'output': {'kind': 'text', 'max_chars': 60}}
 SAID = '设备运行一段时间以后外壳明显发热需要尽快上门检查'   # a sentence the model writes: marked at the door (check D-1)
+
+
+class CardReadTests(AiPropertyCase):
+    def test_the_card_reads_the_type_data_once_and_only_the_prompts_columns(self):
+        """Correctness review of 4cb52df7: the card (values_line) said how many calls a recompute would make by reading every column of every row, twice.
+        Bound: one read of the type's data, of the row number and the columns the prompt uses (问题描述), nothing else."""
+        from ontology_poc_generator import ai_properties
+        from ontology_poc_generator.derived_properties import derived_id
+        from ontology_poc_generator.object_types import _content, element_row
+        from ontology_poc_generator.workspace_store import current_dataset, open_workspace
+        with self.service(gateway=RowModel()) as (base, out):
+            team = self.team(base)
+            self.create(team['ann'])
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                content = _content(element_row(conn, derived_id('ticket', 'issue_class')))
+                table = current_dataset(conn, '售后工单')['table_name']
+                said = []
+                conn.set_trace_callback(said.append)
+                line = ai_properties.values_line(conn, content, None)
+                conn.set_trace_callback(None)
+            finally:
+                conn.close()
+        self.assertIsNotNone(line['to_ask'])
+        reads = [q for q in said if re.search(rf'\b{table}\b', q) and not q.lstrip().upper().startswith('PRAGMA')]   # PRAGMA: the row number's name (sql_names)
+        self.assertEqual(len(reads), 1, reads)
+        chosen = reads[0].split('SELECT', 1)[1].split('FROM', 1)[0]
+        self.assertEqual([c.strip().strip('"') for c in chosen.split(',')][1:], ['问题描述'], reads[0])
 
 
 class ModelTextDoorTests(AiPropertyCase):

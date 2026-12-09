@@ -807,7 +807,7 @@ class Hostile(Sample):
             self.query(team['vera'], 'SELECT count(o) FROM (o:订单)')   # whatever is counted once (the value rules) is counted before
             real = workspace_store.dataset_records
             calls = []
-            with mock.patch.object(workspace_questions, 'dataset_records', lambda *a: calls.append(a) or real(*a)):
+            with mock.patch.object(workspace_store, 'dataset_records', lambda *a, **k: calls.append(a) or real(*a, **k)):   # every whole read (reader_rows reads through it)
                 for who in ('admin', 'vera'):
                     status, body = self.query(team[who], "SELECT ONE o FROM (o:订单) WHERE o.订单号 = 'DD20260004'")
                     self.assertEqual((status, body['answer']['total'], calls), (200, 1, []), body)   # a lookup reads no dataset whole

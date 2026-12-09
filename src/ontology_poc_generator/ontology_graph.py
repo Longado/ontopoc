@@ -22,11 +22,12 @@ from ontology_poc_generator.object_relations import _relation_visible, cardinali
 from ontology_poc_generator.object_types import (
     ACTION_PREFIX, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, TypeRefused, _content, _label, _type_row, _types_read, _visible, element_row, hidden_type_count, type_id)
 from ontology_poc_generator.object_views import view_visible
-from ontology_poc_generator.row_rules import positions, restriction
+from ontology_poc_generator import reader_rows
+from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, reads_hidden
 from ontology_poc_generator.workspace_pipelines import pipeline_id, pipeline_visible
 from ontology_poc_generator.workspace_questions import _mine, reopen
-from ontology_poc_generator.workspace_store import current_dataset, dataset_records
+from ontology_poc_generator.workspace_store import current_dataset
 
 CAUSE_LABEL = TrMap({'data': ('数据变了', 'Data changed'), 'definition': ('定义改了', 'Definition changed'), 'upstream': ('上一步过时', 'Upstream'), 'far_upstream': ('更上游过时', 'Far upstream')})
 ANSWER_NODES = 15   # the latest saved answers of the person, drawn in the lineage
@@ -152,7 +153,7 @@ def _type_nodes(conn, user: dict | None) -> list[dict]:
         nodes.append({
             'id': element_id, 'kind': 'type', 'key': content['english_name'], 'name': content['name'], 'description': content['description'], 'state': row['state'],
             'model_draft': row['state'] == 'proposed' and row['proposed_by'] is None,
-            'objects': None if dataset is None else dataset['rows_stored'] if limit is None else len(positions(dataset_records(conn, dataset), limit)), 'rows_limited': limit is not None,
+            'objects': None if dataset is None else dataset['rows_stored'] if limit is None else len(reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))), 'rows_limited': limit is not None,
             'dataset': {'name': content['dataset'], 'version': dataset['version'] if dataset else None},
             'key_columns': content['key'], 'properties': [{'name': p['name'], 'column': p['column'], 'type': p['type'], 'key': p['column'] in content['key']} for p in content['properties']
                                                           if p['column'] not in kept],

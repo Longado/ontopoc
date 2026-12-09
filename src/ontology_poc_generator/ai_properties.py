@@ -25,17 +25,19 @@ import json
 
 from ontology_poc_generator import pipeline_llm
 from ontology_poc_generator.agent_harness import AGENTS
-from ontology_poc_generator import heavy_work
+from ontology_poc_generator import heavy_work, reader_rows
+from ontology_poc_generator.pipeline_llm import _text
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, type_id
 from ontology_poc_generator.pipeline_funcs import number_text
 from ontology_poc_generator.pipeline_llm import (
-    LlmError, LlmService, PROMPT_VERSION, _blank, cache_clear, cache_get, cache_put, call_many, compile_prompt, contract_of, effective, read_rows, refuse_over,
+    LlmError, LlmService, PROMPT_VERSION, _blank, cache_clear, cache_get, cache_put, call_many, compile_prompt, contract_of, effective, refuse_over,
     request_of, row_hash)
 from ontology_poc_generator.pipeline_llm_review import SAMPLE_ROWS, draw, labels_of, remove_label, review_rows, review_state, run_review, save_labels
-from ontology_poc_generator.row_rules import keeps, positions, restriction
+from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import hidden_columns, hidden_values
-from ontology_poc_generator.workspace_store import current_dataset, dataset_records, log_line, note_contributor, now_text
+from ontology_poc_generator.workspace_store import current_dataset, log_line, note_contributor, now_text
 
 AGENT = 'row_judge'   # the agent card the calls go out under (docs/AGENTS.md): the pipelines' row judge, one judgement per row
 STEP = 'ai'
@@ -184,7 +186,7 @@ def values_line(conn, content: dict, user: dict | None = None) -> dict:
         return {'computed': False, 'stale': False, 'computed_on': None, 'now': None, 'counts': {}}
     found = stored(conn, content, dataset)
     limit = restriction(conn, type_id(content['type']), user)
-    readable = None if limit is None else positions(dataset_records(conn, dataset), limit)
+    readable = None if limit is None else {i for i, _ in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))}
     counts = {}
     for row_id, (status, _, _) in found['rows'].items():
         if readable is None or row_id in readable:
@@ -198,7 +200,8 @@ def _calls_ahead(conn, content: dict) -> dict:
     """{'to_ask', 'to_retry'}: the model calls a recompute would make now, and the more a retry of the failed rows would; said before the press. None when it
     could not run (the data or a column it reads is gone, or one is marked "don't send")."""
     try:
-        plain, retried = _plan(conn, content, False), _plan(conn, content, True)
+        plain = _plan(conn, content, False)
+        retried = _plan(conn, content, True, plain['rows'])   # the rows read once
     except TypeRefused:
         return {'to_ask': None, 'to_retry': None}
     return {'to_ask': len(plain['todo']), 'to_retry': len(retried['todo']) - len(plain['todo'])}
@@ -238,8 +241,14 @@ def _ready(conn, content: dict, service: LlmService | None, calls: bool) -> tupl
 
 
 def _rows(conn, dataset: dict, fields: list[str]) -> list[tuple[int, dict]]:
+    """Every row, by row number: the team's recompute, its review and its sample (refused to a row-limited person: _action), and the calls a recompute would
+    make, said on the card before the press (reader_rows 'write': the cost of the team's write, a count of calls and no cell)."""
     heavy_work.need()   # every row: during a request, in a slot of heavy_work
-    return read_rows(conn, _q(dataset['table_name']), fields)
+    table = _q(dataset['table_name'])
+    row = table_row(conn, table)   # rowid, or its other name when a column is called rowid (sql_names)
+    chosen = ', '.join([_q(f) for f in fields] or ['NULL'])   # only the prompt's columns: the rest is never read
+    return [(r[0], {f: _text(v) for f, v in zip(fields, r[1:])})
+            for r in conn.execute(f'SELECT {row}, {chosen} FROM {table} {reader_rows.whole_marker(dataset, "write")} ORDER BY {row}')]
 
 
 def draw_rows(conn, content: dict, payload: dict) -> dict:
@@ -320,14 +329,14 @@ def review(conn, content: dict, service: LlmService | None, who: str | None, use
     return {**result, 'review': review_state(conn, element, step, content['model'])}
 
 
-def _plan(conn, content: dict, retry: bool) -> dict:
+def _plan(conn, content: dict, retry: bool, rows: list | None = None) -> dict:
     """What a recompute would do on the current data version: the rows it reaches (those with no value under this definition, and with `retry` the failed ones not yet
     asked MAX_TRIES times), the requests it would send for their different contents (none for content with a kept answer, or too long to send), and the rest."""
     dataset, _, fields = _ready(conn, content, None, calls=False)
     element, key = element_of(content), contract(content)
     eff = effective(step_of(content))
     parts, _ = compile_prompt(eff['prompt'], fields)
-    rows = _rows(conn, dataset, fields)
+    rows = _rows(conn, dataset, fields) if rows is None else rows   # `rows`: an earlier plan's, on the same version in the same read
     have = {r: (s, t) for r, s, t in conn.execute('SELECT row_id, status, tries FROM ai_value WHERE element_id = ? AND dataset_id = ? AND contract = ?',
                                                    (element, dataset['id'], key))} if has_values_table(conn) else {}
     reached = [(rid, values) for rid, values in rows if rid not in have or (retry and have[rid][0] == 'failed' and have[rid][1] < MAX_TRIES)]
@@ -418,8 +427,11 @@ def _readable_rows(conn, content: dict, user: dict | None) -> set[str] | None:
     from ontology_poc_generator.object_types import dataset_columns
     cols = dataset_columns(conn, dataset['id'])
     fields = [i['column'] for i in content['inputs'] if i['column'] in cols]
-    ruled = [c for clause in limit for c, _ in clause if c in cols]
-    return {row_hash(v, fields) for _, v in _rows(conn, dataset, list(dict.fromkeys([*fields, *ruled]))) if keeps(v, limit)}
+    rule, params = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), list(cols), _q)   # the rows this person reads, picked in SQL
+    heavy_work.need()   # every row they read: during a request, in a slot of heavy_work
+    table = _q(dataset['table_name'])
+    return {row_hash({f: _text(v) for f, v in zip(fields, r)}, fields)
+            for r in conn.execute(f'SELECT {", ".join([_q(f) for f in fields] or ["NULL"])} FROM {table} WHERE {rule} ORDER BY {table_row(conn, table)}', params)}
 
 
 def _shown(conn, content: dict, user: dict | None) -> tuple[list[dict], list[dict], int]:

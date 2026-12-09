@@ -32,14 +32,14 @@ from __future__ import annotations
 
 import json
 
-from ontology_poc_generator import model_text, notice_email
+from ontology_poc_generator import model_text, notice_email, reader_rows
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
 from ontology_poc_generator.accounts import MAX_ATTR_NAME, list_users
 from ontology_poc_generator.object_types import (ACTION_PREFIX, CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, PIPELINE_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX,
                                                  TypeRefused, _content, _label, _state_view, _visible, confirmer_people, element_row, limited_on, type_id, whole_type_row)
 from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns, reads_hidden
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, log_line, now_text
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, each_record, log_line, now_text
 
 MAX_RECIPIENTS = 5
 MAX_NOTICE_CONDITIONS = 5
@@ -291,6 +291,13 @@ def aggregate_of(conn, english: str, aggregate: dict, row: dict) -> tuple[object
     return value, problem
 
 
+def _every_row(conn, dataset: dict) -> list[tuple[int, dict]]:
+    """Every row of a dataset with its row number, as a notice's run reads the team's data (whose work it runs in, an approver a rule limits included): who a
+    relation reaches (deliver) and an aggregate condition (_aggregate). What came of it goes only to who reads every row it read (counts_readable,
+    _aggregates_readable)."""
+    return reader_rows.everything(conn, dataset, 'integrity')
+
+
 def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, str | None, dict | None]:
     """(the aggregate over the relation for this object of `english`, why it could not be worked out, the doubled-sum flag of the statistic or None). Worked out
     by the derived statistics' walk (derived_properties.evaluate, over every row: a notice condition is about the data, and who may hear of it is decided per
@@ -319,7 +326,7 @@ def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, 
     owner = _content(element_row(conn, type_id(english)))
     mine = current_dataset(conn, owner['dataset'])
     wanted = _key_of(row, owner['key'])
-    at = [i for i, r in enumerate(dataset_records(conn, mine), 1) if _key_of(r, owner['key']) == wanted] if mine else []
+    at = [n for n, r in _every_row(conn, mine) if _key_of(r, owner['key']) == wanted] if mine else []   # by row number, as `result` is keyed
     if len(at) != 1:
         return None, tr('在现在的数据里找不到这个对象', 'This object cannot be found in the data now'), None
     return result['values'].get(at[0]), None, doubled_over(result.get('doubled_rows'), [at[0]])
@@ -418,7 +425,8 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
                 if dataset is None:
                     continue
                 link = _canonical(row.get(ends[0]))
-                for there in (rec for rec in dataset_records(conn, dataset) if link not in (None, '') and _canonical(rec.get(ends[2])) == link):   # every object it points to
+                every = [rec for _, rec in _every_row(conn, dataset)]   # who it reaches is found over every row, each judged by their own rule below; the count goes only to who reads them all (counts_readable)
+                for there in (rec for rec in every if link not in (None, '') and _canonical(rec.get(ends[2])) == link):   # every object it points to
                     for p in _matching(people, r['user_attr'], there.get(r['column'])):
                         limit = restriction(conn, other['element_id'], p)   # found through the other type: only by a row and a column of it they may read
                         if _visible(conn, other, p) and r['column'] not in hidden_columns(conn, other['element_id'], p) and (limit is None or keeps(there, limit)):
@@ -503,6 +511,9 @@ def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: in
     return reached
 
 
+REACHED = ('sent', 'nobody')   # a run's outcomes that say whether anyone was reached (close_run); the others say whether a condition held
+
+
 def run_counts(conn, run_id: int) -> dict:
     counts = {'in_app_sent': 0, 'email_sent': 0, 'email_failed': 0, 'email_queued': 0, **{f'skipped_{r}': 0 for r in SKIP_REASONS}}
     for channel, outcome, reason, n in conn.execute('SELECT channel, outcome, reason, COUNT(*) FROM notify_delivery WHERE run_id = ? GROUP BY channel, outcome, reason', (run_id,)):
@@ -530,12 +541,15 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
     if not has_schema(conn):
         return out
     english = _content(action_row)['type']
+    told = counts_readable(conn, english, spec_of(conn, action_row['element_id']), user)   # how many it reached: only to who reads every row they were found over
     for run_id, at, record_id, outcome, reason, detail in conn.execute(
             "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? ORDER BY id DESC LIMIT ?", (action_row['element_id'], RUNS_SHOWN)).fetchall():
         if _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
             doubled = (json.loads(detail) if detail else {}).get('doubled') or []
             seen = [f for f in doubled if user is None or _aggregates_readable(conn, english, [{'aggregate': {'relation': f['relation'], 'column': f['column']}}], user)]   # what it says of the far rows: to whoever may read them all
-            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': outcome, 'reason': reason, 'counts': run_counts(conn, run_id), **({'doubled': seen} if seen else {})})
+            shown = outcome if told or outcome not in REACHED else None   # sent or nobody says whether anyone was reached: as the counts, only to who reads what they were found over
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id)} if told else {}),
+                        **({'doubled': seen} if seen else {})})
     return out
 
 
@@ -569,6 +583,30 @@ def condition_readable(conn, english: str, condition: dict, user: dict | None) -
 
 def conditions_readable(conn, english: str, conditions: list[dict], user: dict | None) -> bool:
     return all(condition_readable(conn, english, c, user) for c in conditions)
+
+
+def _via_readable(conn, english: str, recipients: list[dict], person: dict | None) -> bool:
+    """Whether this person may read everything a recipient found through a relation was found over: the relation, every row of the other end and the column
+    matched. How many a run reached says something of those rows (security review of be66b118)."""
+    from ontology_poc_generator.object_relations import _relation_visible
+    for r in recipients:
+        if r.get('kind') != 'via':
+            continue
+        relation = _relation(conn, r.get('relation'))
+        ends = _other_end(relation, english) if relation else None
+        if ends is None:   # a relation edited or gone: nobody is found through it
+            continue
+        rel, other = element_row(conn, f'relation:{relation["english_name"]}'), element_row(conn, type_id(ends[1]))
+        if (rel is None or other is None or not _relation_visible(conn, rel, person) or not _visible(conn, other, person) or restriction(conn, other['element_id'], person) is not None
+                or r.get('column') in hidden_columns(conn, other['element_id'], person)):
+            return False
+    return True
+
+
+def counts_readable(conn, english: str, spec: dict, person: dict | None) -> bool:
+    """Whether this person may be told how many a notice reached: they read what its conditions read (conditions_readable) and everything a recipient found
+    through a relation was found over (_via_readable)."""
+    return conditions_readable(conn, english, spec['conditions'], person) and _via_readable(conn, english, spec['recipients'], person)
 
 
 def email_queued(conn, record_id: int) -> int:
@@ -616,7 +654,8 @@ def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None 
         limit = restriction(conn, type_row['element_id'], user)
         dataset = current_dataset(conn, rec[2]) if limit is not None else None
         key = _content(type_row)['key']
-        kept = {tuple(_canonical(r.get(c)) for c in key) for r in dataset_records(conn, dataset) if keeps(r, limit)} if dataset else set()
+        reading = reader_rows.reader_of(conn, user).limit(conn, dataset['name']) if dataset else None   # the rows this person reads (reader_rows), key columns included
+        kept = {tuple(_canonical(r.get(c)) for c in key) for r in each_record(conn, dataset, reader_rows.reader_marker(dataset, reading)) if keeps(r, reading.clauses)} if dataset else set()
         cache[type_row['element_id']] = (limit, key, kept)
     limit, key, kept = cache[type_row['element_id']]
     if limit is None:

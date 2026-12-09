@@ -1,0 +1,59 @@
+diff --git a/src/ontology_poc_generator/action_drafts.py b/src/ontology_poc_generator/action_drafts.py
+index 155dd0c3..2279b7fc 100644
+--- a/src/ontology_poc_generator/action_drafts.py
++++ b/src/ontology_poc_generator/action_drafts.py
+@@ -296,7 +296,7 @@ def draft(conn, user: dict | None, sc: dict, question: str, query: dict) -> dict
+     payload = {'action': content['name'], 'key': key, 'params': values, 'reason': reason}
+     who = user['display_name'] if user else None
+     try:
+-        planned = check_submit(conn, row, payload, who, user)
++        planned = check_submit(conn, row, payload, who, user, hidden_as_missing=True)
+     except SubmitRefused as no:
+         return {**_check_refused(str(no), no.check, content['name'], understood), 'types': [{'id': content['type'], 'name': t['name']}]}   # reopened, it is withheld as the type's answers are
+     return _drafted(conn, user, row, planned, understood, too_long)
+diff --git a/src/ontology_poc_generator/object_actions.py b/src/ontology_poc_generator/object_actions.py
+index 4bb5d342..67a59871 100644
+--- a/src/ontology_poc_generator/object_actions.py
++++ b/src/ontology_poc_generator/object_actions.py
+@@ -1001,7 +1001,7 @@ class SubmitRefused(Exception):
+         self.status, self.check = status, check
+ 
+ 
+-def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | None) -> dict:
++def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | None, hidden_as_missing: bool = False) -> dict:
+     """Every check a submit makes, in its order and its words, writing nothing: SubmitRefused for the first that fails, else {'record', 'log', 'type', 'found'}: the
+     pending record a submit inserts and what its log line says. `row` is the action as _action_row read it for this person. The assistant's drafts
+     (action_drafts) and the agents' requests call this too. A create on a key only a row this person may not read holds goes on as one on a key nobody holds
+@@ -1039,8 +1039,9 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
+     if kind == 'chain':
+         return _check_chain_submit(conn, row, content, t, type_row, dataset, found, payload, who, user, reason, refuse)
+     if kind == 'create':
+-        if found is not None and _may_read(conn, type_row, found, user):   # a key held only where they may not read is free to them: the approval stops it (decide)
+-            refuse(tr(f'已经有 {_object_text(t, {c: found[c] for c in t["key"]})}：新建不会改写已有的对象，要改它请用改的行为', f'{_object_text(t, {c: found[c] for c in t["key"]})} already exists: create does not overwrite an existing object; use a change action to edit it'), check='key_taken')
++        if found is not None and not (hidden_as_missing and not _may_read(conn, type_row, found, user)):
++            refuse(tr(f'已经有 {_object_text(t, {c: found[c] for c in t["key"]})}：新建不会改写已有的对象，要改它请用改的行为', f'{_object_text(t, {c: found[c] for c in t["key"]})} already exists: create does not overwrite an existing object; use a change action to edit it') if _may_read(conn, type_row, found, user)
++                   else tr('这个主键已经被占用了：新建不会改写已有的对象', 'This key is already taken: create does not overwrite an existing object'), check='key_taken')
+         keyed = {c: str(key[c]).strip() for c in t['key']}
+         for c in t['key']:
+             if len(keyed[c]) > MAX_VALUE or '\n' in keyed[c] or not _fits(infer_type([keyed[c]]), props[c]['type']):
+@@ -1166,7 +1167,7 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
+             taken = _find(conn, other, dataset, key)
+         except TypeRefused as exc:
+             raise stop(str(exc), exc.status, 'key_taken') from None
+-        if taken is not None and (everyone or _may_read(conn, other_row, taken, user)):
++        if taken is not None:
+             no = stop(tr(f'{_object_text(other, key)} 已经有了：新建不会改写已有的对象', f'{_object_text(other, key)} already exists: create does not overwrite an existing object')
+                       if _may_read(conn, other_row, taken, user) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
+             no.taken = (other_row, taken, _object_text(other, key))   # the approval asks whether that row is kept from the submitter (_decide_chain)
+@@ -1178,10 +1179,7 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
+         else:   # the objects the relation reaches, matched as the explorer's related objects are (explorer._key: each column trimmed, a number in its plain form)
+             from ontology_poc_generator.explorer import _key as relation_key   # the explorer reads this module's neighbours: imported where it is used
+             link = relation_key(root, here)
+-            mark = reader_rows.whole_marker(dataset, 'write') if everyone else reader_rows.reader_marker(dataset, reader_rows.reader_of(conn, user).limit(conn, dataset['name']))   # the approval writes over every row; the submit reads the runner's
+-            rows = [] if link is None else [r for r in dataset_records(conn, dataset, mark) if relation_key(r, there) == link]
+-            if not everyone:   # the submit: a row kept from the runner is not there for them (the approval reads them all and stops on one the request did not show)
+-                rows = [r for r in rows if keeps(r, limit)]
++            rows = [] if link is None else [r for r in dataset_records(conn, dataset) if relation_key(r, there) == link]
+         if any(not keeps(r, limit) or not keeps({**r, **values}, limit) for r in rows):
+             raise stop(_unreadable(), 403, 'step_access')
+         if len(rows) > MAX_CHAIN_OBJECTS:
