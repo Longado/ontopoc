@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from ontology_poc_generator import accounts
 from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.actor import set_actor
+from ontology_poc_generator.reader_rows import act_as
 from ontology_poc_generator.access import PUBLIC, UNLIMITED, allows, read_token_allows, required_role, token_allows
 from ontology_poc_generator.workspace_store import open_workspace
 
@@ -273,11 +274,13 @@ class Gate:
         """Sets h.user (None for a stranger on a public route) and h.session_token; replies and returns False when the request is refused."""
         h.user, h.session_token = None, None
         set_actor(None)   # this thread served another request before: nothing of that one stays
+        act_as(None)   # a request nobody signed in to yet: a stranger reads no row (reader_rows)
         if self.no_auth:
             if any(h.headers.get(name) is not None for name in PROXY_HEADERS):   # a request that came through a proxy is not from this machine, whatever its Host says
                 h.reply(403, {'error': tr('没开登录的服务不接受经过代理的请求。', 'A service without sign-in does not accept requests that came through a proxy.')})
                 return False
             h.user = LOCAL_USER
+            act_as(LOCAL_USER)
             return h.local_request()
         path = urlsplit(h.path).path
         host = urlsplit('http://' + h.headers.get('Host', '')).hostname
@@ -296,6 +299,7 @@ class Gate:
             conn.close()
         h.user, h.session_token = user, None if bearer else cookie
         set_actor(user)
+        act_as(user)   # what this request reads, and what runs after its response on this thread, is this person's work (reader_rows.acting)
         if empty and path != '/api/ontology/health' and not (method == 'POST' and path == SETUP_PATH):   # nothing to sign in to: the first admin is made with the setup code, or on the machine
             h.reply(503, {'error': tr('还没有账号。在页面上输入设置码创建第一个管理员：设置码写在服务日志和数据目录里的 first-admin-code 文件里（只有服务的账号能读）。也可以在服务所在的机器上运行：python -m ontology_poc_generator.accounts create-admin',
                                       'There are no accounts yet. Make the first admin on this page with the setup code: it is in the service log and in the file first-admin-code in its data folder (readable by the service account only). Or, on the machine that runs the service, run: python -m ontology_poc_generator.accounts create-admin'), 'setup': True})

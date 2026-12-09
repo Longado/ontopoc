@@ -31,7 +31,8 @@ from ontology_poc_generator.code_meanings import code_spelling, shown
 from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, normalize_proposal, normalize_value
-from ontology_poc_generator.row_sql import MARGIN, _odd, canonical_sql, register as register_row_sql, row_text, rule_sql
+from ontology_poc_generator import reader_rows
+from ontology_poc_generator.row_sql import MARGIN, _odd, canonical_sql, register as register_row_sql, row_text
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.workspace_store import _quote
 
@@ -45,8 +46,9 @@ ORDERED = sqlite3.sqlite_version_info >= (3, 44, 0)   # SQLite takes ORDER BY in
 WARN_EVERY = 100   # a fallback is logged as a warning the first time for its reason, then every WARN_EVERY-th time (each is counted: counts())
 FALLBACKS: dict[tuple[str, str], int] = {}   # (what was asked, why it went back to Python) -> how many times, since the process started
 IN_SQL: dict[str, int] = {}   # what was asked -> how many times it was worked out here
-KEY_CHECKS: dict[tuple, tuple[bool, bool]] = {}   # (workspace file, dataset version, table, its last row, key, rule, readable key columns) -> (each key on one
-# row, every row keyed). A dataset version's table is never changed once imported (an import makes a new version), so the answer holds while the version does
+KEY_CHECKS: dict[tuple, tuple[bool, bool]] = {}   # (workspace file, dataset version, table, its last row, key, the limit's key, readable key columns) -> (each key
+# on one row, every row keyed). A dataset version's table is never changed once imported (an import makes a new version), so the answer holds while the version
+# does. Keyed on the limit (reader_rows.Limit.key), not the person: shared by everyone under one rule, never between two limits
 _COUNTS = threading.Lock()
 
 
@@ -174,12 +176,14 @@ def _int_if_whole(v):
 class Rows:
     """The rows of the workspace's datasets as one person may read them (row rules applied, hidden columns absent), read in SQLite. Made by
     workspace_questions._inputs and kept in the engine's bundle (ontology_questions.ROWS_IN_SQL); every method answers as the Python engine would on the same
-    rows, or raises _NotHere (caught by the caller, which counts it)."""
+    rows, or raises _NotHere (caught by the caller, which counts it). The rows are the reader's (sc['reader'], reader_rows.where): every statement on a
+    dataset's table carries the reader's marker and limit."""
 
     def __init__(self, conn, sc: dict, alias: dict, derived_fields=()):
         self.conn = conn
         self.derived = set(derived_fields)   # "table.column" values worked out in Python (derived properties): not in the stored table
-        self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params)}
+        self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params), 'limit_key'}
+        reader = sc['reader'] if 'reader' in sc else reader_rows.reader_of(conn, sc['user'])
         self._unique = {}
         self.where = next((f for _, n, f in conn.execute('PRAGMA database_list') if n == 'main'), '') or ''   # the workspace file ('' in memory: never kept)
         by_name = {}
@@ -192,11 +196,11 @@ class Rows:
             found = conn.execute(f'PRAGMA main.table_info({table})').fetchall()
             stored = [c[1] for c in found]
             hidden = set().union(*(t['hidden'] for t in held))
-            rules = [rule_sql(t['limit'], set(stored), _quote) for t in held if t['limit'] is not None]
             made = conn.execute('SELECT id, file_sha256, imported_at FROM dataset WHERE table_name = ?', (held[0]['dataset']['table_name'],)).fetchone()
             self.tables[alias[name]] = {'name': table, 'made': (self.where, *(made or ())), 'rid': table_row(conn, table), 'stored': stored, 'columns': {c for c in stored if c not in hidden},
                                         'text': bool(stored) and all((c[2] or '').upper() == 'TEXT' for c in found),
-                                        'rule': (' AND '.join(f'({s})' for s, _ in rules) or '1', [p for _, ps in rules for p in ps])}
+                                        'rule': reader_rows.where(conn, held[0]['dataset'], reader, stored, _quote),
+                                        'limit_key': reader.limit(conn, name).key}
         register(conn)
 
     @contextmanager
@@ -261,13 +265,14 @@ class Rows:
         if not table['text']:
             raise _NotHere('a table with a column not stored as text')
         if 'blobs' not in table:
-            last = self.conn.execute(f'SELECT MAX({table["rid"]}) FROM {table["name"]}').fetchone()[0]
-            cache = ('blobs', *table['made'], table['name'], last)
+            rule, params = table['rule']
+            last = self.conn.execute(f'SELECT MAX({table["rid"]}) FROM {table["name"]} WHERE ({rule})', params).fetchone()[0]
+            cache = ('blobs', *table['made'], table['name'], last, table['limit_key'])
             with _COUNTS:
                 known = KEY_CHECKS.get(cache) if self.where else None
-            if known is None:
+            if known is None:   # over the reader's rows: whether a hidden row holds a BLOB says nothing to them, nor which engine answers
                 held = ' OR '.join(f"typeof({_quote(c)}) = 'blob'" for c in table['stored'])
-                known = bool(self.conn.execute(f'SELECT EXISTS (SELECT 1 FROM {table["name"]} WHERE {held})').fetchone()[0])
+                known = bool(self.conn.execute(f'SELECT EXISTS (SELECT 1 FROM {table["name"]} WHERE ({rule}) AND ({held}))', params).fetchone()[0])
                 with _COUNTS:
                     KEY_CHECKS[cache] = known
             table['blobs'] = known
@@ -297,8 +302,8 @@ class Rows:
         row, the key, the row rule and the key columns this person may read (KEY_CHECKS)."""
         if info['key'] not in self._unique:
             table, (rule, params) = info['table'], info['table']['rule']
-            last = self.conn.execute(f'SELECT MAX({table["rid"]}) FROM {table["name"]}').fetchone()[0]
-            cache = (*table['made'], table['name'], last, tuple(info['keys']), rule, json.dumps(params), tuple(c in table['columns'] for _, c in info['keys']))
+            last = self.conn.execute(f'SELECT MAX({table["rid"]}) FROM {table["name"]} WHERE ({rule})', params).fetchone()[0]
+            cache = (*table['made'], table['name'], last, tuple(info['keys']), table['limit_key'], tuple(c in table['columns'] for _, c in info['keys']))
             with _COUNTS:
                 known = KEY_CHECKS.get(cache) if self.where else None
             if known is None:

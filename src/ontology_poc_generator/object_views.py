@@ -34,9 +34,10 @@ from ontology_poc_generator.object_types import (
     dataset_columns, element_row, enum_id, log_entries, refuse_if_limited, type_id, waiting_for_viewer, was_confirmed, whole_type_row, write_confirmation, write_elements)
 from ontology_poc_generator.code_meanings import code_spelling
 from ontology_poc_generator.public_ontology import workspace_key
-from ontology_poc_generator.row_rules import positions as row_positions, restriction
+from ontology_poc_generator import reader_rows
+from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import reads_hidden
-from ontology_poc_generator.workspace_store import current_dataset, dataset_records
+from ontology_poc_generator.workspace_store import current_dataset
 
 OPS = TrMap({'is': ('是', 'is'), 'is_not': ('不是', 'is not')})
 FORMULA_OPS = {'equals': '=', 'more_than': '>', 'at_least': '>=', 'less_than': '<', 'at_most': '<='}   # a per-row formula compared with a number
@@ -159,19 +160,23 @@ def _formula_values(conn, content: dict) -> tuple[dict[str, dict], list[str]]:
 
 def view_summary(conn, content: dict) -> dict:
     """The definition on the current data: {'problems': [...]} when it cannot be read, else {'problems': [], 'rows': kept, 'of': all, 'dataset', 'version',
-    'positions'}."""
+    'positions'}. 'positions' are the row numbers of the rows it keeps (a row's own number, never its place: they differ once the table has a gap). Every row
+    is read: the definition's check on the team's data (reader_rows.everything, integrity); a reader's counts are the intersection with their rows."""
     problems, dataset, cols = _read_problems(conn, content)
     formulas, more = _formula_values(conn, content) if content.get('derived') else ({}, [])
     if problems or more:
         return {'problems': problems + more}
-    records = dataset_records(conn, dataset)
-    if formulas:   # each row with the formulas' values beside its own, under names no column has
-        records = [{**r, **{f'\x00{name}': values.get(i) for name, values in formulas.items()}} for i, r in enumerate(records, 1)]
+    numbered = reader_rows.everything(conn, dataset, 'integrity')
+    numbers = [n for n, _ in numbered]
+    records = [r for _, r in numbered]
+    if formulas:   # each row with the formulas' values beside its own, under names no column has (the values are by row number)
+        records = [{**r, **{f'\x00{name}': values.get(n) for name, values in formulas.items()}} for n, r in numbered]
     labels = {f['column']: meaning_labels(conn, content['type'], f['column']) for f in content['filters']}
-    positions = kept_positions(records, {n: c['type'] for n, c in cols.items()}, labels, content, {name: f'\x00{name}' for name in formulas})
+    places = kept_positions(records, {n: c['type'] for n, c in cols.items()}, labels, content, {name: f'\x00{name}' for name in formulas})   # places in `records`
+    positions = [numbers[p - 1] for p in places]
     return {'problems': [], 'rows': len(positions), 'of': len(records), 'dataset': dataset['name'], 'version': dataset['version'], 'positions': positions,
             'codes': {c: cols[c]['counts'] or {} for c in dict.fromkeys(f['column'] for f in content['filters'])},
-            'signature': _signature(records, positions, content, _content(element_row(conn, type_id(content['type'])))['key'])}
+            'signature': _signature(records, places, content, _content(element_row(conn, type_id(content['type'])))['key'])}
 
 
 def _signature(records: list[dict], positions: list[int], content: dict, type_key: list[str]) -> str:
@@ -606,7 +611,7 @@ def list_views(conn, english_name: str, user: dict | None) -> list[dict]:
             limit = restriction(conn, type_row['element_id'], user)
             line['new_values'] = [] if limit is not None else open_new_values(conn, row, summary)   # a person a row rule limits cannot confirm, and the counts are of the whole data
             if limit is not None and not summary['problems']:   # a row rule limits the type: the counts are of the rows this person may read
-                readable = row_positions(dataset_records(conn, current_dataset(conn, summary['dataset'])), limit)
+                readable = {i for i, _ in reader_rows.rows(conn, current_dataset(conn, summary['dataset']), reader_rows.reader_of(conn, user))}
                 line['rows'], line['of'] = len(readable & set(summary['positions'])), len(readable)
             out.append(line)
     return out

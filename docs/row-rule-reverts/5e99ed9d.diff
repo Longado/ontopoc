@@ -1,0 +1,24 @@
+diff --git a/src/ontology_poc_generator/rule_items.py b/src/ontology_poc_generator/rule_items.py
+index 39d376e6..05bc4310 100644
+--- a/src/ontology_poc_generator/rule_items.py
++++ b/src/ontology_poc_generator/rule_items.py
+@@ -40,7 +40,7 @@ from ontology_poc_generator import document_answers, reader_rows, rule_levels
+ from ontology_poc_generator.lang import tr
+ from ontology_poc_generator.object_types import (
+     TypeRefused, _confirmers, _content, _flag, _flag_readers, _visible, element_row, enum_id, held_note, limited_on, one_telling, type_id, write_confirmation)
+-from ontology_poc_generator.workspace_store import CLAUSE_NUMBER, SelfConfirmation, StaleElement, _quote, current_dataset, element_state_writes
++from ontology_poc_generator.workspace_store import dataset_records, CLAUSE_NUMBER, SelfConfirmation, StaleElement, _quote, current_dataset, element_state_writes
+ 
+ RULE_PREFIX = 'reqrule:'
+ CONDITION_FORMS = ('value', 'value_set', 'edge', 'duration', 'scope', 'threshold', 'relation', 'derived', 'not', 'refers_to', 'timer', 'released')
+@@ -733,8 +733,8 @@ def _vocabulary_of(conn, english, user: dict | None, whole: bool = False) -> tup
+         records = []
+     elif whole:   # an item's standing on the team's data (_basis): every row, whoever's request it is in
+         records = [r for _, r in reader_rows.everything(conn, dataset, 'integrity')]
+-    else:   # the rows `user` reads (reader_rows)
+-        records = [r for _, r in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))]
++    else:   # pre-5e99ed9d: every row, whoever reads
++        records = list(dataset_records(conn, dataset))
+     if dataset is None or (dataset['rows_stored'] and 'term' not in [c[1] for c in conn.execute(f'PRAGMA main.table_info({_quote(dataset["table_name"])})')]):
+         _refuse(f'词表“{english}”的数据要有 term 这一列', f'The data of the vocabulary "{english}" needs a term column')
+     return row, dataset, read_vocabulary(records)

@@ -1,0 +1,36 @@
+diff --git a/src/ontology_poc_generator/ai_properties.py b/src/ontology_poc_generator/ai_properties.py
+index cc44e893..35a6bca2 100644
+--- a/src/ontology_poc_generator/ai_properties.py
++++ b/src/ontology_poc_generator/ai_properties.py
+@@ -185,15 +185,12 @@ def values_line(conn, content: dict, user: dict | None = None) -> dict:
+     if dataset is None:
+         return {'computed': False, 'stale': False, 'computed_on': None, 'now': None, 'counts': {}}
+     found = stored(conn, content, dataset)
+-    limit = restriction(conn, type_id(content['type']), user)
+-    readable = None if limit is None else {i for i, _ in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))}
+     counts = {}
+-    for row_id, (status, _, _) in found['rows'].items():
+-        if readable is None or row_id in readable:
+-            counts[status] = counts.get(status, 0) + 1
++    for status, _, _ in found['rows'].values():
++        counts[status] = counts.get(status, 0) + 1
+     return {'computed': found['computed'], 'stale': found['stale'], 'computed_on': {dataset['name']: found['computed_on']} if found['computed_on'] is not None else None,
+             'now': {dataset['name']: dataset['version']}, 'counts': counts, 'at': found['at'], 'model': found['model'], 'prompt_version': found['prompt_version'],
+-            'agent': found['agent'], **(_calls_ahead(conn, content) if limit is None else {'to_ask': None, 'to_retry': None})}
++            'agent': found['agent'], **_calls_ahead(conn, content)}
+ 
+ 
+ def _calls_ahead(conn, content: dict) -> dict:
+diff --git a/src/ontology_poc_generator/object_types.py b/src/ontology_poc_generator/object_types.py
+index 1df03b79..67b0c685 100644
+--- a/src/ontology_poc_generator/object_types.py
++++ b/src/ontology_poc_generator/object_types.py
+@@ -608,8 +608,6 @@ def propose_meanings(conn, payload: dict, who: str | None, user: dict | None = N
+     takes a value's meaning back). The meanings become the person's proposal: checked, and another builder confirms them. Meanings that were confirmed and
+     are changed move the type that reads them, and the relations on it, to needs_look (in the same write). Returns {'changed': bool}."""
+     row = whole_type_row(conn, payload.get('id'), user)
+-    if restriction(conn, row['element_id'], user) is not None:   # which values the column holds is a fact of every row: a value only hidden rows hold would be told apart from one no row holds
+-        raise TypeRefused(tr('你受行规则限制，看不到这一列的全部取值：含义要由能看全部行的建设者来写', 'A row rule keeps you from seeing every value of this column: a builder who reads every row writes its meanings'), 403)
+     content, column = _content(row), payload.get('column')
+     if not any(p['column'] == column and p['enum'] for p in content['properties']):
+         raise TypeRefused(tr(f'“{column}”不是这个类型里的代码列', f'"{column}" is not a code column of this type'))

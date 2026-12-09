@@ -45,7 +45,7 @@ import itertools
 import json
 import re
 
-from ontology_poc_generator import ai_properties, heavy_work, other_names
+from ontology_poc_generator import ai_properties, heavy_work, other_names, reader_rows
 from ontology_poc_generator.name_checks import STAT_WORDS, claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT, orderable
 from ontology_poc_generator.object_relations import _relation_visible, as_list, name_from, relation_id
@@ -60,9 +60,9 @@ from ontology_poc_generator.pipeline_funcs import prepare_patterns, register
 from ontology_poc_generator.pipeline_regex import pattern_scope
 from ontology_poc_generator.pipelines import PipelineRunError, deadline
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, NUMBER_TYPES, _aggregate_sql, _q, aggregation_options
-from ontology_poc_generator.row_rules import positions, restriction, types_on_dataset_of
+from ontology_poc_generator.row_rules import restriction, types_on_dataset_of
 from ontology_poc_generator.type_access import reads_hidden
-from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, dataset_records, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
+from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.sql_names import free_name, table_row
 
@@ -263,19 +263,22 @@ def _tables(conn, chain: dict, user: dict | None):
     table the link's near columns), that _joins goes through, and ('far row', i): the name that far end's row number is read by (rowid, or _rowid_ or oid when a
     column has taken it). The copies are dropped when the block ends."""
     made, tables = [], {}
+    reader = reader_rows.reader_of(conn, user)   # every table of the chain as this person reads it (reader_rows): never every row for someone a rule limits
     try:
         for english, t in chain['types'].items():
-            limit = restriction(conn, type_id(english), user)
-            if limit is None:
-                tables[english] = (_q(t['dataset']['table_name']), table_row(conn, _q(t['dataset']['table_name'])))   # rowid, or its other name (sql_names)
+            source = _q(t['dataset']['table_name'])
+            stored = [r[1] for r in conn.execute(f'PRAGMA table_info({source})')]
+            limit = reader.limit(conn, t['dataset']['name'])
+            if limit.clauses is None:   # every row: the table itself, under the reader's marker; with no reader (user None), the definition's own check on the team's data
+                mark = reader_rows.whole_marker(t['dataset'], 'integrity') if user is None else reader_rows.reader_marker(t['dataset'], limit)
+                tables[english] = (f'{source} {mark}', table_row(conn, source))   # rowid, or its other name (sql_names)
                 continue
             name = f'dp_{len(made)}'
-            keep = sorted(positions(dataset_records(conn, t['dataset']), limit))
             conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
-            source = _q(t['dataset']['table_name'])
-            row = free_name('_src', [r[1] for r in conn.execute(f'PRAGMA table_info({source})')])   # never a column of the table: that one would be read as the row
+            rule, params = reader_rows.where(conn, t['dataset'], reader, stored, _q)
+            row = free_name('_src', stored)   # never a column of the table: that one would be read as the row
             at = table_row(conn, source)
-            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {at} AS {row}, * FROM {source} WHERE {at} IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY {at}')
+            conn.execute(f'CREATE TEMP TABLE {name} AS SELECT {at} AS {row}, * FROM {source} WHERE {rule} ORDER BY {at}', params)
             made.append(name)
             tables[english] = (name, row)
         form = key_form(conn)
@@ -1238,12 +1241,9 @@ def derived_form(conn, english_type: str, user: dict | None, model: str | None =
     owner = _content(whole_type_row(conn, english_type, user))
     dataset = current_dataset(conn, owner['dataset'])
     cols = dataset_columns(conn, dataset['id']) if dataset else {}
-    limit = restriction(conn, type_id(english_type), user)
     sample = {}
     if dataset is not None:
-        for record in dataset_records(conn, dataset):
-            if limit is not None and not positions([record], limit):
-                continue
+        for _, record in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user)):   # a sample from the rows this person reads
             for c in cols:
                 if c not in sample and record.get(c) not in (None, ''):
                     sample[c] = record[c]

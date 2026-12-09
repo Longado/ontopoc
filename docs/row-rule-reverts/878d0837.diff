@@ -1,0 +1,172 @@
+diff --git a/src/ontology_poc_generator/agent_access.py b/src/ontology_poc_generator/agent_access.py
+index a2b9d384..4e66d5f0 100644
+--- a/src/ontology_poc_generator/agent_access.py
++++ b/src/ontology_poc_generator/agent_access.py
+@@ -272,7 +272,8 @@ def read_derived(conn, user: dict | None, type_name, name, key=None, page=1) ->
+     if row is None or not derived_visible(conn, row, user):
+         raise TypeRefused(tr('没有这个派生属性', 'There is no such derived property'), 404)
+     if row['state'] != 'confirmed':
+-        line = line_of(conn, row['element_id'], user)   # a reason that quotes whole-data counts: the words in its place, to a person a row rule limits
++        line = {**line_of(conn, row['element_id'])}
++        line['reason'] = reason_for(conn, row, user)[1] or line['reason']   # a reason that quotes whole-data counts: the words in its place, to a person a row rule limits
+         raise TypeRefused(tr(f'派生属性「{line["name"]}」现在不是已确认的状态（{line["reason"]}），不给出它的值', f'The derived property "{line["name"]}" is not confirmed now ({line["reason"]}), so its value is not given'), 409)
+     sc = scope(conn, user)   # the one list of what may be told to a model: a property that reads a column kept from models is not in it
+     if row['element_id'] not in sc['derived']:
+diff --git a/src/ontology_poc_generator/caliber.py b/src/ontology_poc_generator/caliber.py
+index abbc7509..04b9db4f 100644
+--- a/src/ontology_poc_generator/caliber.py
++++ b/src/ontology_poc_generator/caliber.py
+@@ -12,8 +12,7 @@ import json
+ 
+ from ontology_poc_generator.derived_properties import describe as describe_derived
+ from ontology_poc_generator.object_relations import join_text
+-from ontology_poc_generator.object_types import (
+-    DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _content, _settled_since, element_row, hidden_reason, limited_on, presented_row, stale_word)
++from ontology_poc_generator.object_types import DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _content, _settled_since, element_row, presented_row, stale_word
+ from ontology_poc_generator.lang import tr
+ from ontology_poc_generator.object_views import FORMULA_OPS, in_out_text
+ 
+@@ -88,11 +87,9 @@ def self_confirmed(conn, element_id: str) -> bool:
+     return bool(last and last[0])
+ 
+ 
+-def line_of(conn, element_id: str, user: dict | None = None) -> dict:
++def line_of(conn, element_id: str) -> dict:
+     """One definition as a line: {'id', 'kind', 'name', 'state', 'confirmed', 'text' (the definition), 'by' and 'on' (who confirmed it, on which dataset versions), 'line'
+-    (the sentence a reader sees; it ends with self_tag() when the proposer confirmed it, and then 'self_confirmed': True is there too), 'reason' (why it needs a look, or what state it is in)}. A definition that is gone says so and is not confirmed.
+-    The reason a changed dataset sends it back for quotes counts of the whole data: to `user`, when a row rule limits them on what it reads, the words in its place
+-    (object_types.reason_for)."""
++    (the sentence a reader sees; it ends with self_tag() when the proposer confirmed it, and then 'self_confirmed': True is there too), 'reason' (why it needs a look, or what state it is in)}. A definition that is gone says so and is not confirmed."""
+     row = presented_row(conn, element_row(conn, element_id))   # a type whose value rules are not known to hold is not confirmed to a reader
+     if row is None or not row['content_json']:
+         return {'id': element_id, 'kind': _kind(element_id), 'name': element_id.split(':', 1)[1], 'state': None, 'confirmed': False, 'text': '', 'by': None, 'on': None,
+@@ -104,8 +101,6 @@ def line_of(conn, element_id: str, user: dict | None = None) -> dict:
+     confirmed = row['state'] == 'confirmed'
+     stored = _settled_since(conn, row) if row['state'] == 'needs_look' and row['reason'] and not row.get('untrusted') else row['reason']   # as the pages read it: a parent confirmed again says so
+     reason = None if confirmed else (stored if row['state'] in ('needs_look', 'rejected') and stored else _state_word(row['state']))
+-    if row['state'] == 'needs_look' and row['reason'] and user is not None and limited_on(conn, row, user):
+-        reason = hidden_reason()
+     own = confirmed and bool(last and last[2])   # its proposer confirmed it: said on the line, and as a field only then (a second person's line is as it was)
+     sentence = (tr(f'{text}，', f'{text}, ') + confirmed_words(by, on, own) if confirmed and by and on else text if confirmed
+                 else tr(f'{text}（{reason}）', f'{text} ({reason})'))
+@@ -114,9 +109,9 @@ def line_of(conn, element_id: str, user: dict | None = None) -> dict:
+             **({'self_confirmed': True} if own else {})}
+ 
+ 
+-def lines_of(conn, element_ids: list[str], user: dict | None = None) -> list[dict]:
+-    """The lines of these definitions, each once, in the order given, as `user` may read them."""
+-    return [line_of(conn, e, user) for e in dict.fromkeys(element_ids)]
++def lines_of(conn, element_ids: list[str]) -> list[dict]:
++    """The lines of these definitions, each once, in the order given."""
++    return [line_of(conn, e) for e in dict.fromkeys(element_ids)]
+ 
+ 
+ def grey_reasons(lines: list[dict]) -> list[str]:
+@@ -132,11 +127,11 @@ def _roots(conn, element_id: str, seen: frozenset = frozenset()) -> list[str]:
+     return [r for d in under for r in _roots(conn, d, seen | {element_id})] or [element_id]
+ 
+ 
+-def root_reason(conn, lines: list[dict], user: dict | None = None) -> str | None:
++def root_reason(conn, lines: list[dict]) -> str | None:
+     """The reason at the bottom of the chain, as one sentence: a definition that is not confirmed because of what is under it says "原因见……", and what a reader needs is
+     the reason of the definition under it that is not confirmed for a reason of its own. None when everything is confirmed."""
+     grey = next((l for l in lines if not l['confirmed']), None)
+     if grey is None:
+         return None
+-    root = line_of(conn, _roots(conn, grey['id'])[0], user)
++    root = line_of(conn, _roots(conn, grey['id'])[0])
+     return tr(f'{_kind_word(root["kind"])}「{root["name"]}」：{root["reason"]}', f'{_kind_word(root["kind"])} "{root["name"]}": {root["reason"]}')
+diff --git a/src/ontology_poc_generator/checked_numbers.py b/src/ontology_poc_generator/checked_numbers.py
+index e52b51c7..1c5c35c9 100644
+--- a/src/ontology_poc_generator/checked_numbers.py
++++ b/src/ontology_poc_generator/checked_numbers.py
+@@ -292,9 +292,9 @@ def _rerun(conn, asker: dict | None, question_id: int, stored: dict, question: s
+         return {'status': 'refused', 'reason': str(exc)}
+     if 'withheld' in shown:
+         return {'status': 'refused', 'reason': shown['reason']}
+-    lines = lines_of(conn, [d['id'] for d in stored.get('definitions') or []], asker)
++    lines = lines_of(conn, [d['id'] for d in stored.get('definitions') or []])
+     if any(not l['confirmed'] for l in lines):
+-        return {'status': 'refused', 'reason': root_reason(conn, lines, asker)}
++        return {'status': 'refused', 'reason': root_reason(conn, lines)}
+     sc = scope(conn, asker)
+     query = stored.get('query')
+     if not isinstance(query, dict) or query.get('start') not in sc['types']:
+diff --git a/src/ontology_poc_generator/dashboards.py b/src/ontology_poc_generator/dashboards.py
+index b9c17d7e..8c4580f3 100644
+--- a/src/ontology_poc_generator/dashboards.py
++++ b/src/ontology_poc_generator/dashboards.py
+@@ -460,7 +460,7 @@ def _work_out_text(conn, user: dict | None, component: dict, values: dict, autho
+     if got['status'] not in ('answered', 'no_data'):
+         return {**base, 'status': 'unavailable', 'message': (got.get('reason') or tr('没有算出来', 'It could not be computed')) if author else unsettled_text()}
+     result = {k: got[k] for k in ('status', 'answer', 'reason', 'text', 'definitions', 'limited_by_rule', 'types', 'datasets') if k in got}
+-    return {**base, 'status': 'ok', 'result': {**result, 'standing': _standing(conn, [d['id'] for d in got.get('definitions', [])], (), user)}}
++    return {**base, 'status': 'ok', 'result': {**result, 'standing': _standing(conn, [d['id'] for d in got.get('definitions', [])])}}
+ 
+ 
+ def _runs(conn, user: dict | None, component: dict, values: dict) -> bool:
+diff --git a/src/ontology_poc_generator/explorer.py b/src/ontology_poc_generator/explorer.py
+index 5b043a5e..93da7983 100644
+--- a/src/ontology_poc_generator/explorer.py
++++ b/src/ontology_poc_generator/explorer.py
+@@ -560,13 +560,13 @@ def _pivot_counts(conn, got: dict) -> dict:
+ 
+ # --- standing ------------------------------------------------------------------------------------------------------------------------------------------------
+ 
+-def _standing(conn, used: list[str], notes: list[str] = (), user: dict | None = None) -> dict:
++def _standing(conn, used: list[str], notes: list[str] = ()) -> dict:
+     """{'confirmed', 'reasons', 'lines'}: the caliber of what was selected. The type itself is a line only when it is not confirmed (a confirmed type is no
+     definition worth reciting on every card). `notes` are sentences about the columns it read that the definitions do not carry (含重复计算), added as lines that are
+     in colour: they are a caution, not a reason to grey."""
+-    lines = lines_of(conn, used, user)   # a reason quoting whole-data counts: not to a person a row rule limits
++    lines = lines_of(conn, used)
+     shown = [l for l in lines if l['kind'] != 'type' or not l['confirmed']]
+-    return {'confirmed': all(l['confirmed'] for l in lines), 'reasons': grey_reasons(lines), 'why': root_reason(conn, lines, user),
++    return {'confirmed': all(l['confirmed'] for l in lines), 'reasons': grey_reasons(lines), 'why': root_reason(conn, lines),
+             'lines': [*shown, *({'id': f'note:{n}', 'kind': 'note', 'name': n, 'confirmed': True, 'line': n} for n in notes)]}
+ 
+ 
+@@ -578,7 +578,7 @@ def _doubled_groups(rows: list[dict], group: dict, measure: dict) -> dict:
+     return {k: d for k, owners in members.items() if (d := doubled_over(measure['doubled_rows'], owners))}
+ 
+ 
+-def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict | None, doubled: dict | None, by_group: dict | None, drawn: list[dict] | None, user: dict | None = None) -> dict:
++def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict | None, doubled: dict | None, by_group: dict | None, drawn: list[dict] | None) -> dict:
+     """The chart with its standing and the doubled-sum flag over the rows it charts: one value's over all of them; each drawn group's (bar, slice or table row)
+     over its own, and the chart's as a whole (the groups' together) only when a drawn group carries one."""
+     if by_group is not None and drawn is not None:
+@@ -588,7 +588,7 @@ def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict
+         if flagged:
+             doubled = {'relations': flagged[0]['doubled']['relations'], 'shared': sum(i['doubled']['shared'] for i in flagged), 'repeated': sum(i['doubled']['repeated'] for i in flagged)}
+     notes = [*notes, *([_doubled_note(measure['name'], doubled)] if doubled else [])]
+-    return {**body, 'standing': _standing(conn, used, notes, user), **({'doubled': doubled} if doubled else {})}
++    return {**body, 'standing': _standing(conn, used, notes), **({'doubled': doubled} if doubled else {})}
+ 
+ 
+ def _doubled_note(name: str, doubled: dict) -> str:
+@@ -699,7 +699,7 @@ def explore_table(conn, user: dict | None, raw_query, page=1) -> dict:
+     shown = _fetch(conn, sel, (page - 1) * OBJECT_PAGE, OBJECT_PAGE)
+     return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'total': total, 'page': page, 'pages': pages,
+             'limit': OBJECT_PAGE, 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows_limited': table['limit'] is not None,
+-            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields']), user), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
++            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields'])), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
+ 
+ 
+ # --- charts --------------------------------------------------------------------------------------------------------------------------------------------------
+@@ -929,8 +929,8 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
+             texts = [m for _, m in _pairs(rows, None, measure)]
+         else:
+             texts = [m for _, m in conn.execute(*_stored(sel, None, measure))]
+-        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure]), user), **_histogram(texts, chart['bins'])}
+-    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn, user)
++        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), **_histogram(texts, chart['bins'])}
++    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn)
+     other = None   # the rows a group through a relation does not place
+     if rows is not None:
+         db, source = _memory(_pairs(rows, group, measure)), ('SELECT g, m FROM t', [])
+@@ -1057,4 +1057,4 @@ def explore_object(conn, user: dict | None, english: str, n) -> dict:
+         related.append({**rel, 'count': count, 'objects': [{'n': r['n'], 'text': _object_key(other, r)[1], 'name': _name_of(other, r)} for r in first], 'query': query,
+                         'rows_limited': other['limit'] is not None})
+     return {'type': _type_line(conn, user, table['row']), 'n': n, 'key': key, 'text': text, 'columns': _columns(table), 'row': _display(table, found), 'enums': _enums(table),
+-            'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'related': related, 'standing': _standing(conn, [table['row']['element_id']], (), user)}
++            'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'related': related, 'standing': _standing(conn, [table['row']['element_id']])}

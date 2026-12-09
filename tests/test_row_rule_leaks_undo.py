@@ -8,6 +8,9 @@ could be tested against rows lim may not read, with no reviewer involved. For li
 Each is compared, byte for byte, with a world where the hidden row is a different one (O9) or the row is gone: the reply, the record view, the queue and
 withdraw, by lim at the page and by lim's token (an agent's request, and its log line). Admin, whom no rule limits, sees what is there, as before.
 
+The review of an undo that creates is a create's (test_row_rule_approvals): a reviewer who finds the key held by a row lim cannot read is told, and the
+request waits for their rejection, which lim reads as any other (O5); lim, whom a rule limits on the orders, may not approve one, their own included (O6).
+
 The record view read the same row: lim's approved delete of O1 dropped out of lim's list once a hidden row held O1. And the agent's log (GET
 /api/workspace/agent-requests, which MCP action_request_status reads) hid the inputs of lim's own create on a key only a hidden row holds and showed them on a
 free key; both now read a hidden row as absent."""
@@ -115,7 +118,7 @@ class UndoTests(LeakCase):
                 self.assertEqual(admin.post('/api/workspace/actions/withdraw', {'id': said['admin'][1]['record']})[0], 200)
             # the review: lim's undo again, and the reviewer, who reads every order, approves it
             again = lim.post('/api/workspace/actions/undo', {'id': deleted['O1']})
-            said['review'] = again[0], again[0] == 200 and team['ann'].post('/api/workspace/actions/decide', {'id': again[1]['record'], 'decision': 'approve'}, **EN)[1]
+            said['review'] = again[0], again[0] == 200 and team['ann'].post('/api/workspace/actions/decide', {'id': again[1]['record'], 'decision': 'approve'}, **EN)
         return said
 
     def test_lims_undo_of_a_delete_whose_key_a_hidden_row_holds_again_answers_as_one_on_a_free_key_and_goes_to_review(self):
@@ -130,9 +133,9 @@ class UndoTests(LeakCase):
         self.assertEqual(base['admin'][0], 200, base['admin'])
         self.assertEqual(regained['admin'][0], 409, regained['admin'])
         self.assertIn('O1 exists again since it was deleted', regained['admin'][1]['error'])
-        # the reviewer finds the key taken: it goes to needs another look, in the words of a key kept from the submitter; the free one is put back
-        self.assertEqual((base['review'][0], base['review'][1]['state']), (200, 'approved'), base['review'])
-        self.assertEqual(regained['review'], (200, {'state': 'needs_look', 'why': 'The data changed after the submission: Order O1 exists now: create does not overwrite it'}))
+        # the reviewer finds the key held by a row lim cannot read: they are told, and it waits for their rejection (O5); the free one is put back
+        self.assertEqual((base['review'][0], base['review'][1][1]['state']), (200, 'approved'), base['review'])
+        self.assertEqual(regained['review'], (200, (409, {'error': 'Order O1: its key is held by a row the submitter cannot read: nothing was written and the request still waits. Reject it; your note is all the submitter reads'})))
 
     def changed_then(self, hidden: bool):
         """lim creates O7 and sets O4's amount (both approved, both north); admin then moves the two to the south (hidden) or drops them (gone). What lim and
@@ -205,3 +208,77 @@ class UndoTests(LeakCase):
             withdrawn = [agent.post('/api/workspace/actions/withdraw', {'id': ids[k][0]}, **bearer(team['token'])) for k in ('O3', 'O9')]
             self.assertEqual(withdrawn[0], withdrawn[1])
             self.assertEqual(withdrawn[0][0], 200, withdrawn)
+
+    def undo_reviewed(self, regained: bool):
+        """lim deletes O1 and O2 (both approved); admin then puts back O1 (regained) or O9 in the south, hidden from lim; lim undoes the delete of O1. Bob, given
+        every order here, approves it where O1 is held (he is told, and it waits), and then rejects it with a note; where it is free he only rejects it. What
+        lim reads at each point, and who reads the admin-only line."""
+        said = {}
+        with self.service() as (base, out):
+            team = self.ready(base)
+            lim, bob, admin = team['lim'], team['bob'], team['admin']
+            rules = [{'column': 'region', 'value': 'north', 'user_ids': [self.ids['lim']]}, {'column': '', 'value': '', 'user_ids': [self.ids['ann'], self.ids['bob']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rules})[0], 200)
+            deleted = {k: self.approved(team, 'lim', {'action': DROP['name'], 'key': {'order_id': k}, 'reason': 'entered twice'}) for k in ('O1', 'O2')}
+            south = {**ORDERS[2], 'customer_id': 'C4'}
+            self.approved(team, 'admin', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O1' if regained else 'O9'}, 'params': {c: south[c] for c in NEW_ORDER['properties']}})
+            status, made = lim.post('/api/workspace/actions/undo', {'id': deleted['O1']})
+            self.assertEqual(status, 200, made)
+            said['submitted'] = self.lims_view(team, DROP['name'])
+            if regained:
+                said['approve'] = bob.post('/api/workspace/actions/decide', {'id': made['record'], 'decision': 'approve'}, **EN)
+                said['approve zh'] = bob.post('/api/workspace/actions/decide', {'id': made['record'], 'decision': 'approve'})
+            said['held'] = self.lims_view(team, DROP['name'])
+            said['state'] = next(r['state'] for r in admin.get('/api/workspace/actions/' + quote(DROP['name']))[1]['records'] if r['id'] == made['record'])
+            said['lines'] = {who: [e for e in team[who].get('/api/workspace/types/order/log')[1]['log'] if e['change'] == 'action_held'] for who in ('admin', 'bob', 'lim')}
+            said['reject'] = bob.post('/api/workspace/actions/decide', {'id': made['record'], 'decision': 'reject', 'note': 'Not this one'}, **EN)
+            said['rejected'] = self.lims_view(team, DROP['name'])
+        return said
+
+    def test_bob_approving_an_undo_that_creates_on_a_hidden_key_is_told_and_rejects_and_lim_reads_a_plain_rejection(self):
+        regained, base = self.undo_reviewed(True), self.undo_reviewed(False)
+        self.assertEqual(regained['approve'][0], 409, regained['approve'])
+        self.assertIn('Order O1', regained['approve'][1]['error'])
+        self.assertIn('the submitter cannot read', regained['approve'][1]['error'])
+        self.assertIn('提交人看不到', regained['approve zh'][1]['error'])
+        self.assertEqual(regained['state'], 'pending')
+        self.assertEqual((len(regained['lines']['admin']), regained['lines']['bob'], regained['lines']['lim'], base['lines']['admin']), (2, [], [], []))
+        self.assertEqual(regained['reject'], (200, {'state': 'rejected'}))
+        for step in ('submitted', 'held', 'state', 'reject', 'rejected'):
+            self.assertEqual(text(regained[step]), text(base[step]), step)
+        self.assertEqual(text(regained['held']), text(regained['submitted']))
+        self.assertIn('Not this one', text(regained['rejected']))
+
+    def own_undo_approved(self, regained: bool):
+        """With two-person confirmation off: lim deletes O1 and O2 and edits O4 (each approved by Ann); admin puts back O1 (regained) or O9 in the south and
+        deletes O5 (approved by Ann). lim undoes the delete of O1 and the edit, admin the delete of O5; lim tries to approve each undo."""
+        said = {}
+        with self.service() as (base, out):
+            team = self.ready(base)
+            lim, admin = team['lim'], team['admin']
+            deleted = {k: self.approved(team, 'lim', {'action': DROP['name'], 'key': {'order_id': k}, 'reason': 'entered twice'}) for k in ('O1', 'O2')}
+            edited = self.approved(team, 'lim', {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O4'}, 'params': {'amount': '222'}})
+            south = {**ORDERS[2], 'customer_id': 'C4'}
+            self.approved(team, 'admin', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O1' if regained else 'O9'}, 'params': {c: south[c] for c in NEW_ORDER['properties']}})
+            admins = self.approved(team, 'admin', {'action': DROP['name'], 'key': {'order_id': 'O5'}, 'reason': 'entered twice'})
+            self.assertEqual(admin.post('/api/settings', {'two_person': False})[0], 200)
+            undos = {'own': lim.post('/api/workspace/actions/undo', {'id': deleted['O1']})[1]['record'],
+                     'admin': admin.post('/api/workspace/actions/undo', {'id': admins})[1]['record'],
+                     'edit': lim.post('/api/workspace/actions/undo', {'id': edited})[1]['record']}
+            for what in ('own', 'admin'):
+                said[what] = lim.post('/api/workspace/actions/decide', {'id': undos[what], 'decision': 'approve'}, **EN)
+                said[what + ' zh'] = lim.post('/api/workspace/actions/decide', {'id': undos[what], 'decision': 'approve'})
+            said['view'] = self.lims_view(team, DROP['name'])
+            said['edit'] = lim.post('/api/workspace/actions/decide', {'id': undos['edit'], 'decision': 'approve'}, **EN)   # an undo of an edit stands on a row lim reads
+        return said
+
+    def test_lim_may_not_approve_an_undo_that_creates_on_a_type_limited_for_lim_even_their_own(self):
+        regained, base = self.own_undo_approved(True), self.own_undo_approved(False)
+        for step in ('own', 'own zh', 'admin', 'admin zh', 'view', 'edit'):
+            self.assertEqual(text(regained[step]), text(base[step]), step)
+        for what in ('own', 'admin'):
+            self.assertEqual(regained[what][0], 403, (what, regained[what]))
+            self.assertIn('row rule', regained[what][1]['error'])
+            self.assertIn('行规则', regained[what + ' zh'][1]['error'])
+        self.assertEqual(regained['own'], regained['admin'])
+        self.assertEqual((regained['edit'][0], regained['edit'][1].get('state')), (200, 'approved'), regained['edit'])

@@ -109,8 +109,9 @@ _probe_run = unittest.TestCase.run
 
 def _probe_class(self, test, result):
     if test.__class__ is not getattr(result, '_previousTestClass', None):
-        from tests import heavy_probe
+        from tests import heavy_probe, reader_probe
         heavy_probe.class_started(test.__class__, result)
+        reader_probe.class_started(test.__class__, result)   # the reader probe (tests/reader_probe.py), on the heavy probe's connections when both are on
     return _probe_class_setup(self, test, result)
 
 
@@ -119,19 +120,23 @@ def _probe_end_class(self, test, result):
     try:
         return _probe_teardown(self, test, result)
     finally:
+        if changed and getattr(result, '_reader_probe', None) is not None:
+            from tests import reader_probe
+            reader_probe.class_ended(result)
         if changed and getattr(result, '_heavy_probe', None) is not None:
             from tests import heavy_probe
             heavy_probe.class_ended(result)
 
 
 def _probe_test(self, result=None):
-    if result is None or getattr(result, '_heavy_probe', None) is None:
+    if result is None or (getattr(result, '_heavy_probe', None) is None and getattr(result, '_reader_probe', None) is None):
         return _probe_run(self, result)
-    from tests import heavy_probe
+    from tests import heavy_probe, reader_probe
     heavy_probe.before_test(result)
     try:
         return _probe_run(self, result)
     finally:
+        reader_probe.after_test(self, result)
         heavy_probe.after_test(self, result)
 
 

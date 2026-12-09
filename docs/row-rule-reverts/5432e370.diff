@@ -1,0 +1,26 @@
+diff --git a/src/ontology_poc_generator/checked_numbers.py b/src/ontology_poc_generator/checked_numbers.py
+index e52b51c7..c58156fc 100644
+--- a/src/ontology_poc_generator/checked_numbers.py
++++ b/src/ontology_poc_generator/checked_numbers.py
+@@ -367,8 +367,6 @@ def answers_tally(conn, reader: dict | None = None) -> dict:
+         if found is None:
+             continue
+         stored = json.loads(found[2])
+-        if _answer_limited(conn, reader, stored):
+-            continue
+         asker = get_user(conn, found[0]) if found[0] is not None else None
+         now, _ = _answer_now(_rerun(conn, asker, row['question_id'], stored, found[1])) if asker is not None or found[0] is None else (None, None)
+         statuses.append(_status(row['trusted'], row['computed'], now))
+diff --git a/src/ontology_poc_generator/workspace_questions.py b/src/ontology_poc_generator/workspace_questions.py
+index 918755fb..71bd4e97 100644
+--- a/src/ontology_poc_generator/workspace_questions.py
++++ b/src/ontology_poc_generator/workspace_questions.py
+@@ -2024,7 +2024,7 @@ def tally(conn, user: dict | None, now: str | None = None) -> dict:
+         held.append({'id': element_id, 'kind': kind, 'name': name, 'questions': questions[element_id]})
+         if len(held) == HELD_BACK_LIMIT:
+             break
+-    return {**periods, 'days': TALLY_DAYS, 'held_back': held, 'checked': answers_tally(conn, user),   # how many saved answers still match the number the team checked them against
++    return {**periods, 'days': TALLY_DAYS, 'held_back': held, 'checked': answers_tally(conn),   # how many saved answers still match the number the team checked them against
+             **({'limited_note': limited_note()} if left_out else {})}
+ 
+ 

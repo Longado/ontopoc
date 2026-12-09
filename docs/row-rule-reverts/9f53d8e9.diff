@@ -1,0 +1,57 @@
+diff --git a/src/ontology_poc_generator/change_preview.py b/src/ontology_poc_generator/change_preview.py
+index 592406e2..2315e8eb 100644
+--- a/src/ontology_poc_generator/change_preview.py
++++ b/src/ontology_poc_generator/change_preview.py
+@@ -28,7 +28,7 @@ import threading
+ 
+ from ontology_poc_generator import dashboards
+ from ontology_poc_generator.lang import tr
+-from ontology_poc_generator.object_types import TypeRefused, element_row, row_ruled_on, type_id
++from ontology_poc_generator.object_types import TypeRefused, element_row, type_id
+ from ontology_poc_generator.object_views import view_id
+ from ontology_poc_generator.workspace_store import SelfConfirmation, open_workspace
+ 
+@@ -370,29 +370,12 @@ def impact(conn, user: dict | None, payload: dict) -> dict:
+     return {'refused': None, 'cards': compare(picked, now, after, touched), 'answers': answers(conn, user, touched), 'checked': checked, 'data_moved': data_moved}
+ 
+ 
+-def _unmoved(copy, user: dict | None, confirmed: set[str]) -> None:
+-    """On the copy, after the upload: the definitions that went back and read a type a row rule limits for this person are put back to confirmed, so what the
+-    preview tells them (what moves, which cards turn grey) is worked out from the rows they read. Whether such a definition goes back depends on rows kept from
+-    them: dropping a customer whose orders are all hidden from them moves the relation, dropping one with none does not. The copy is thrown away."""
+-    back = [e for (e,) in copy.execute("SELECT element_id FROM element_state WHERE state != 'confirmed'") if e in confirmed and row_ruled_on(copy, user, (), [e])]
+-    if not back:
+-        return
+-    copy.execute('BEGIN IMMEDIATE')
+-    try:
+-        copy.executemany("UPDATE element_state SET state = 'confirmed', reason = NULL, cause = NULL, via = NULL WHERE element_id = ?", [(e,) for e in back])
+-        copy.execute('COMMIT')
+-    except BaseException:
+-        copy.execute('ROLLBACK')
+-        raise
+-
+-
+ def upload_impact(copy, user: dict | None, upload) -> tuple[object, dict]:
+     """On a copy: (what `upload()` returns, the board cards it moves as impact() words them). "Now" is the copy before the upload: nothing waits yet."""
+     picked, checked = cards(copy, user)
+     now = work_out(copy, user, picked)
+     confirmed = {e for (e,) in copy.execute("SELECT element_id FROM element_state WHERE state = 'confirmed'")}
+     written = upload()
+-    _unmoved(copy, user, confirmed)
+     after = work_out(copy, user, picked)
+     touched = {e for (e,) in copy.execute("SELECT element_id FROM element_state WHERE state != 'confirmed'")} & confirmed
+     return written, {'refused': None, 'cards': compare(picked, now, after, touched, moved_too=True), 'answers': answers(copy, user, touched), 'checked': checked, 'data_moved': []}
+diff --git a/src/ontology_poc_generator/upload_preview.py b/src/ontology_poc_generator/upload_preview.py
+index f801c79e..583a9788 100644
+--- a/src/ontology_poc_generator/upload_preview.py
++++ b/src/ontology_poc_generator/upload_preview.py
+@@ -21,8 +21,7 @@ from ontology_poc_generator.workspace_store import open_workspace
+ def moved_by_upload(db_path, parts: list, who: str | None, user: dict | None) -> dict:
+     """{'moved': [{'element', 'kind', 'title', 'reason'}], 'datasets': [names the upload writes], 'boards': the board cards it moves (change_preview.impact's
+     answer, "now" being before the upload), 'read_changes': {dataset: what reading the file changed of what it wrote (company_sources.read_changes)}}: the definitions this person may see that the upload sends back. Raises what the upload itself raises when it would be
+-    refused (UploadRefused, ValueError). To a person a row rule limits, a definition that reads a type limited for them is not forecast to go back: whether it
+-    does depends on rows they may not read (change_preview._unmoved)."""
++    refused (UploadRefused, ValueError)."""
+     with copy_slot(db_path), tempfile.TemporaryDirectory() as tmp:   # one copy of the workspace at a time
+         copy = Path(tmp) / 'workspace.sqlite'
+         source, target = sqlite3.connect(str(db_path)), sqlite3.connect(str(copy))

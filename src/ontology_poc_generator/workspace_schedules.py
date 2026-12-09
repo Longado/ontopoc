@@ -27,6 +27,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ontology_poc_generator.reader_rows import acting_as
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.accounts import get_user, user_count
 from ontology_poc_generator.object_types import PIPELINE_PREFIX, element_row, one_telling
@@ -389,7 +390,7 @@ def run_schedule(conn, s: dict, reason: str, lock, engine=None, llm=None) -> lis
     user, why = maker_of(conn, s)
     if user is None:
         return [_skip(conn, s, reason, why)]
-    with one_telling(conn):   # every table a source schedule refreshes: one notice per person for the whole run
+    with acting_as(user), one_telling(conn):   # the maker's work (reader_rows); every table a source schedule refreshes: one notice per person for the whole run
         return _run_source(conn, s, reason, lock, user) if s['kind'] == 'source' else _run_pipeline(conn, s, reason, lock, engine, llm, user)
 
 

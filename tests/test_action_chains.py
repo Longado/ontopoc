@@ -205,10 +205,11 @@ class ChainTests(DerivedTestCase):
             said = json.dumps(next(r for r in ann.get(URL)[1]['records'] if r['id'] == body['record']), ensure_ascii=False)
             for hidden in ('SH0025', '售后工程师-丙', '处理中', '2 个'):
                 self.assertNotIn(hidden, said)
-            # the approval, by someone who reads every ticket, does not write a row the request did not show: it goes to needs another look, and says no row
+            # the approval, by someone who reads every ticket, does not write a row the request did not show: the approver is told, and the request waits
+            # for their rejection, which Ann reads as any other (O5); the words name no row, value or count
             status, decided = admin.post('/api/workspace/actions/decide', {'id': body['record'], 'decision': 'approve'})
-            self.assertEqual((status, decided['state']), (200, 'needs_look'), decided)
-            self.assertEqual(decided['why'], '第 2 步：它现在碰到的对象和提交时列出的不一样；整条链都没有写入')   # the same words whichever row: no key, value or count
+            self.assertEqual((status, decided), (409, {'error': '第 2 步碰到提交人看不到的行，提交时没有列出它们：没有写入，这条提交仍在等待。请驳回它，提交人读到的只有你写的说明'}))
+            self.assertEqual(next(r for r in ann.get(URL)[1]['records'] if r['id'] == body['record'])['state'], 'pending')
             self.assertEqual(self.state(out)['订单'][0], 1)
             status, body = self.run_chain(ann, order=QUIET_ORDER, **{'3:承诺版本': '1'})   # every ticket of this order is one she may read
             self.assertEqual(status, 200, body)

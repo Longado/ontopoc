@@ -29,7 +29,7 @@ from ontology_poc_generator.named_views import name_views, query_types
 from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _confirmers, _content, _visible, _waiting_line, dataset_columns, element_row, enum_id, reason_for,
-    _latest_counts, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
+    _latest_counts, limited_note, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
 from ontology_poc_generator.ontopoc_query import MAX_LIST, TODAY, QueryError, canonical as canonical_query, compile_query, is_graph, parse as parse_query, reads_today, to_text
 from ontology_poc_generator.object_views import describe, kept_positions, view_id, view_visible, view_waiting_for_viewer
 from ontology_poc_generator.agent_harness import ask_model
@@ -37,9 +37,11 @@ from ontology_poc_generator.ontology_questions import RANGES, ROWS_IN_SQL, _cata
 from ontology_poc_generator.public_ontology import build_graph, normalize_proposal
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
-from ontology_poc_generator.row_rules import describe as describe_limit, keeps, limit_as_list, positions as row_positions, restriction
+from ontology_poc_generator import reader_rows
+from ontology_poc_generator.reader_rows import reader_of
+from ontology_poc_generator.row_rules import describe as describe_limit, limit_as_list, restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, hidden_values, reads_hidden, visible_type_ids
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, key_form, model_written_columns, not_measured, shown_pipeline
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, fan_pipelines, key_form, model_written_columns, not_measured, shown_pipeline
 from ontology_poc_generator.lang import english, tr
 
 MAX_QUESTION = 300
@@ -158,7 +160,8 @@ def scope(conn, user: dict | None) -> dict:
                 and not columns & hidden_values(conn, type_id(content['type'])) \
                 and all(derived_id(content['type'], d['property']) in derived for d in content.get('derived') or []):   # a per-row formula it uses: confirmed, and this person's
             views[content['name']] = {'row': row, 'content': content}
-    return {'types': types, 'meanings': meanings, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back, 'user': user, 'untrusted': untrusted}
+    return {'types': types, 'meanings': meanings, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back, 'user': user, 'untrusted': untrusted,
+            'reader': reader_of(conn, user)}   # the rows every read of this scope gives the person (reader_rows): their limit, read once per scope
 
 
 def _unsettled(conn, user: dict | None) -> list[dict]:
@@ -751,16 +754,10 @@ def _waiting_views(conn, sc: dict, content: dict) -> list[str]:
 
 
 def _readable_rows(conn, sc: dict, name: str, dataset: dict) -> list[tuple[int, dict]]:
-    """[(position from 1, row)] of the rows of a dataset this person may read: all of them, or only those that every row-ruled type in scope reading it lets through
-    (the rows are limited here, before anything is counted, grouped or joined; two types on one dataset keep the rows both allow)."""
-    records = dataset_records(conn, dataset)
-    kept = None
-    for t in sc['types'].values():
-        if t['dataset']['name'] == name and t['limit'] is not None:
-            allowed = row_positions(records, t['limit'])
-            kept = allowed if kept is None else kept & allowed
-    hidden = set().union(*(t['hidden'] for t in sc['types'].values() if t['dataset']['name'] == name))   # columns kept from this person leave the rows here, before anything reads them
-    return [(i, {c: v for c, v in r.items() if c not in hidden} if hidden else r) for i, r in enumerate(records, 1) if kept is None or i in kept]
+    """[(position from 1, row)] of the rows of a dataset this person may read (reader_rows.rows of the scope's reader): every row-ruled type reading it keeps
+    them (the rows are limited here, before anything is counted, grouped or joined; two types on one dataset keep the rows both allow), and the columns kept
+    from the person leave them here, before anything reads them."""
+    return reader_rows.rows(conn, dataset, sc['reader'] if 'reader' in sc else reader_of(conn, sc['user']))
 
 
 def _engine_views(conn, sc: dict, alias: dict, sources: dict, derived_attrs: dict | None = None) -> list[dict]:
@@ -1249,16 +1246,16 @@ def _lookup(conn, sc: dict, parts: dict, query: dict, used, page, views: list | 
     q = lambda n: '"' + n.replace('"', '""') + '"'
     form = key_form(conn)   # the key as every surface resolves it (workspace_store.rows_with_key): 1.5 finds 1.50, 7.0 finds 7
     row = table_row(conn, q(t['dataset']['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
-    cursor = conn.execute(f'SELECT {row}, * FROM {q(t["dataset"]["table_name"])} WHERE {" AND ".join(f"{form}({q(c)}) IS ?" for c in key)} ORDER BY {row}',
-                          [_canonical(given[c]) for c in key])
+    table = q(t['dataset']['table_name'])
+    rule, params = reader_rows.where(conn, t['dataset'], sc['reader'] if 'reader' in sc else reader_of(conn, sc['user']), [c[1] for c in conn.execute(f'PRAGMA main.table_info({table})')], q)
+    cursor = conn.execute(f'SELECT {row}, * FROM {table} WHERE {rule} AND {" AND ".join(f"{form}({q(c)}) IS ?" for c in key)} ORDER BY {row}',
+                          [*params, *(_canonical(given[c]) for c in key)])   # the rows this person reads (reader_rows) that hold the key
     names = [d[0] for d in cursor.description]
     found = [(r[0], dict(zip(names[1:], r[1:]))) for r in cursor.fetchall()]
-    found = [(i, r) for i, r in found if keeps(r, t['limit'])]
-    if views and found:   # only the rows every view keeps, of the rows this person may read (the positions the views give are of those rows)
-        readable = [i for i, _ in _readable_rows(conn, sc, t['dataset']['name'], t['dataset'])]
+    if views and found:   # only the rows every view keeps, of the rows this person may read (the positions the views give are of those rows, in their order)
+        readable = [i for i, _ in _readable_rows(conn, sc, t['dataset']['name'], t['dataset'])]   # row numbers
         kept = set.intersection(*({readable[p - 1] for p in v['positions']} for v in views))
-        rowids = [r for (r,) in conn.execute(f'SELECT {row} FROM {q(t["dataset"]["table_name"])} ORDER BY {row}')]   # a position in the dataset is its place in rowid order
-        found = [(i, r) for i, r in found if rowids.index(i) + 1 in kept]
+        found = [(i, r) for i, r in found if i in kept]
     said = tr('，'.join(f'{c} = {given[c]}' for c in key), ', '.join(f'{c} = {given[c]}' for c in key))
     within = tr('、', ', ').join(v['name'] for v in views)
     path = tr(f'按主键找{name}：{said}' + (f'（只在视图「{within}」里找）' if views else ''), f'{name} by its key: {said}' + (f' (only in the view "{within}")' if views else ''))
@@ -1984,14 +1981,34 @@ def tally(conn, user: dict | None, now: str | None = None) -> dict:
     number, or "no data matches"), 'refused' (HELD_BACK: a check stopped it), 'unanswered' (the rest: nothing confirmed answers it, or the query could not be
     written or run)}, and 'held_back': the definitions that refusals of the last 7 days said were not confirmed and that still are not, as they are named
     today, most questions first, at most HELD_BACK_LIMIT, only those this reader may see. Counts and definition names: no question and nobody's name, since
-    a person's questions are theirs alone (history). 403 for a viewer."""
+    a person's questions are theirs alone (history). 403 for a viewer.
+    To a reader a row rule limits, a question whose saved answer reads a type limited for them (checked_numbers._answer_limited) is in no count and in no
+    held_back: how it ended is a statistic over rows they may not read (as the checked answers are left out, answers_tally). `limited_note` then says so."""
+    from ontology_poc_generator.checked_numbers import _answer_limited, answers_tally
     if user is not None and user['role'] == 'viewer':
         raise QaRefused(tr('提问统计只给建设者和管理员看', 'The question tally is for builders and admins'), 403)
     at = datetime.fromisoformat(now or _now())
     edges = [(at - timedelta(days=TALLY_DAYS * n)).isoformat(timespec='seconds') for n in (1, 2)]
     periods = {key: {'asked': 0, 'answered': 0, 'refused': 0, 'unanswered': 0} for key in ('last_7_days', 'previous_7_days')}
     questions: dict[str, int] = {}
+    ruled = user is not None and user['role'] != 'admin'   # an admin, or the service itself: no row rule limits them, nothing is left out
+    limited: dict[str, bool] = {}   # what a saved answer read -> whether a rule limits this reader on it (many answers read the same types)
+    left_out = False
     for status, asked_at, answer in conn.execute('SELECT status, asked_at, answer_json FROM qa_question WHERE asked_at > ? ORDER BY id', (edges[1],)):
+        if ruled:
+            try:
+                stored = json.loads(answer)
+            except ValueError:
+                stored = None
+            stored = stored if isinstance(stored, dict) else {}
+            query = stored.get('query') if isinstance(stored.get('query'), dict) else {}
+            read = json.dumps([query.get('start'), [t.get('id') for t in stored.get('types') or [] if isinstance(t, dict)],
+                               [d.get('id') for d in stored.get('definitions') or [] if isinstance(d, dict)]], default=str)
+            if read not in limited:
+                limited[read] = _answer_limited(conn, user, stored)
+            if limited[read]:
+                left_out = True
+                continue
         period = periods['last_7_days' if asked_at > edges[0] else 'previous_7_days']
         period['asked'] += 1
         period['answered' if status in ANSWERED else 'refused' if status in HELD_BACK else 'unanswered'] += 1
@@ -2007,8 +2024,8 @@ def tally(conn, user: dict | None, now: str | None = None) -> dict:
         held.append({'id': element_id, 'kind': kind, 'name': name, 'questions': questions[element_id]})
         if len(held) == HELD_BACK_LIMIT:
             break
-    from ontology_poc_generator.checked_numbers import answers_tally
-    return {**periods, 'days': TALLY_DAYS, 'held_back': held, 'checked': answers_tally(conn, user)}   # how many saved answers still match the number the team checked them against
+    return {**periods, 'days': TALLY_DAYS, 'held_back': held, 'checked': answers_tally(conn, user),   # how many saved answers still match the number the team checked them against
+            **({'limited_note': limited_note()} if left_out else {})}
 
 
 def _may_see(conn, user: dict | None, element_id: str) -> bool:
