@@ -141,6 +141,8 @@ With `ONTOPOC_TOOLSET=read` the agent gets eleven read tools, limited to what th
 
 Anything that rests on an unconfirmed definition is refused, and the refusal is passed on with its reason. Keep `ONTOPOC_TOOLSET=read` set: without it, a token with the scope "all" also exposes the older screen's write tools. Claude Desktop, Cursor and other clients: the AI tool access page gives a JSON block. Full list: [docs/MCP.md](docs/MCP.md).
 
+Your own code reads the same confirmed ontology through `/api/v1` (OpenAPI 3.1, a small Python client in `sdk/python`): [docs/API.md](docs/API.md).
+
 ## What it does
 
 - Accounts with three roles: admin, builder, viewer.
