@@ -87,6 +87,8 @@ export default {
   "tool.definition_standing": "每条定义现在是不是已确认、谁确认的、在哪个数据版本上；没确认的写明原因",
   "tool.list_threads": "这个令牌开过的团队对话",
   "tool.read_thread": "一个团队对话，每个答案按令牌主人现在能看的给出",
+  "tool.list_functions": "令牌主人能调用的已发布函数",
+  "tool.call_function": "经写明了它的智能体配置运行一个已发布函数，不调用模型，返回运行记录",
   "tool.use_live_skill": "核对实时技能包依据的定义还是不是当时那一版；变了就拒绝，说清哪条变了、谁能确认",
   "tool.request_action": "请求一次行为：进待确认队列，等另一位在页面上批准才写入；令牌和它的主人都不能批准",
   "tool.action_request_status": "自己的行为请求和它们现在的状态：等批准、已批准（谁批的）、被驳回，或被拒绝及原因代码",

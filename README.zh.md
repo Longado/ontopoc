@@ -122,7 +122,7 @@ cd landing-page && npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
 claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read PYTHONPATH=$PWD/src python3 -m ontology_poc_generator.mcp_server
 ```
 
-设了 `ONTOPOC_TOOLSET=read`，智能体只拿到 9 个只读工具，能看到的范围和这个人一样：
+设了 `ONTOPOC_TOOLSET=read`，智能体只拿到 11 个读的工具，能看到的范围和这个人一样（`ask` 和 `call_function` 还会留下调用记录）：
 
 | 工具 | 做什么 |
 |---|---|
@@ -135,6 +135,8 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 | `read_derived_property` | 读一个已确认的派生属性 |
 | `definition_standing` | 每条定义现在是否已确认、谁确认的、在哪一版数据上 |
 | `use_live_skill` | 用实时技能包回答前先核对；依据的定义变了就拒答 |
+| `list_functions` | 列出这个人能调用的已发布函数 |
+| `call_function` | 经写明了它的智能体配置，运行一个已发布函数（搭建者写的 Python，在沙箱里跑，不调用模型），返回运行记录 |
 
 凡是用到没确认的定义的，一律拒答，拒答原样连同原因转给智能体。请一直设着 `ONTOPOC_TOOLSET=read`：不设时，范围是“全部”的令牌还会带出早期界面的写入类工具。Claude Desktop、Cursor 等客户端：“AI 工具接入”页给出一段 JSON。完整清单见 [docs/MCP.zh.md](docs/MCP.zh.md)。
 
