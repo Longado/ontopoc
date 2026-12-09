@@ -50,13 +50,25 @@ test("a type's group, and the note that a group grants nothing", () => {
   assert.match(groupsNote(null), /grants no access/);   // said even before the listing arrives
 });
 
-test("two groups of one name are two sections and two options, each told apart by its id", () => {
+test("two groups of one name are two sections and two options, each told apart by its place among them", () => {
   const listing = { groups: [{ id: 3, name: "Vault", types: ["part"], count: 1 }, { id: 7, name: "Vault", types: ["secret"], count: 1 }, { id: 8, name: "Sales", types: ["order"], count: 1 }], ungrouped: [] };
   const sections = groupSections([{ id: "part" }, { id: "secret" }, { id: "order" }], listing);
-  assert.deepEqual(sections.map((s) => [s.id, s.label, s.items.map((x) => x.id)]), [[3, "Vault #3", ["part"]], [7, "Vault #7", ["secret"]], [8, "Sales", ["order"]]]);
-  assert.deepEqual(groupFilterOptions(listing).slice(1).map((o) => [o.value, o.label]), [["3", "Vault #3 (1)"], ["7", "Vault #7 (1)"], ["8", "Sales (1)"]]);
+  assert.deepEqual(sections.map((s) => [s.id, s.label, s.items.map((x) => x.id)]), [[3, "Vault (1)", ["part"]], [7, "Vault (2)", ["secret"]], [8, "Sales", ["order"]]]);
+  assert.deepEqual(groupFilterOptions(listing).slice(1).map((o) => [o.value, o.label]), [["3", "Vault (1) (1)"], ["7", "Vault (2) (1)"], ["8", "Sales (1)"]]);
   assert.equal(groupLabel(listing, listing.groups[2]), "Sales");   // a name no other group has is shown as it is
   setLocale("zh");
-  assert.equal(groupLabel(listing, listing.groups[0]), "Vault #3");   // the same in Chinese
+  assert.equal(groupLabel(listing, listing.groups[1]), "Vault（2）");
   setLocale("en");
+});
+
+test("the labels a reader sees do not show the ids: a hidden group of the same name, made in between, changes none of them", () => {
+  // the same two groups this reader sees; in the second state another Vault they may not see was made between them, so the second one's id is higher
+  const without = { groups: [{ id: 3, name: "Vault", types: ["part"], count: 1 }, { id: 4, name: "Vault", types: ["bolt"], count: 1 }], ungrouped: [] };
+  const withHidden = { groups: [{ id: 3, name: "Vault", types: ["part"], count: 1 }, { id: 5, name: "Vault", types: ["bolt"], count: 1 }], ungrouped: [] };
+  const labels = (listing) => [...listing.groups.map((g) => groupLabel(listing, g)), ...groupFilterOptions(listing).map((o) => o.label),
+    ...groupSections([{ id: "part" }, { id: "bolt" }], listing).map((s) => s.label)];
+  assert.deepEqual(labels(withHidden), labels(without));
+  assert.ok(labels(without).every((l) => !/#|3|4|5/.test(l)), labels(without));   // no id shown
+  const reversed = { ...without, groups: [...without.groups].reverse() };   // the place is by id, not by the order sent
+  assert.deepEqual(reversed.groups.map((g) => groupLabel(reversed, g)), ["Vault (2)", "Vault (1)"]);
 });
