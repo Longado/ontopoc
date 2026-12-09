@@ -483,7 +483,8 @@ def load_tests(loader, standard, pattern):
 
 
 # --- every function that matches keys is accounted for -----------------------------------------------------------------------------------------------------
-PRIMITIVES = {'_canonical', '_key_of', 'merge_by_key', 'rows_with_key', 'key_form', 'key_matcher', 'workspace_key', 'normalize_value', 'matches_name', 'name_key'}
+PRIMITIVES = {'_canonical', '_key_of', 'merge_by_key', 'rows_with_key', 'key_form', 'key_matcher', 'workspace_key', 'normalize_value', 'matches_name', 'name_key',
+              'canonical_sql', '_key_sql'}   # row_sql.canonical_sql: _canonical as SQL; explorer._key_sql: the key columns in it
 # 'surface: <names of the table>' for a function a surface of the table runs through; anything else says why the function resolves no supplied object key, or
 # that it does and is not run through the table (those start with 'NOT COVERED').
 QUERY = 'surface: query LIST, query COUNT, query GRAPH edge'
@@ -491,7 +492,12 @@ RUN_BUNDLE = "a run's bundle (the public graph), not confirmed workspace objects
 VALUES = 'compares the values of a property (a condition, a filter, a choice), not a supplied object key'
 RESOLVER_SITES: dict[str, str] = {
     'agent_access.read_derived': 'surface: agent derived read',
-    'explorer._matches': 'surface: explorer = filter',
+    'explorer._matches': 'surface: explorer = filter',   # a filter on a derived property, read in Python on the rows SQL picked
+    'explorer._filter_sql': 'surface: explorer = filter',   # a filter on a stored column: the wanted value in its plain form, matched in SQL (row_sql.canonical_sql)
+    'explorer._key_sql': 'surface: explorer related objects',   # a relation's key columns in row_sql.canonical_sql, for _pivot and _stored
+    'explorer._pivot': 'surface: explorer related objects',   # the target rows whose key, in row_sql.canonical_sql, is one the source rows reach
+    'explorer._stored': 'NOT COVERED: a chart grouped through a relation places each row by its key in row_sql.canonical_sql, against the keys explorer._key read on '
+                        'the other end; the table asks the relation walk through the pivot, and tests.test_store_queries holds the chart to its Python reading',
     'explorer._key': 'surface: explorer related objects, chain step walk',   # a row's key on a relation's columns, every pair: _pivot reads it (and _reach, a chart grouped through a relation, which the table asks only through the pivot); a chain's edit step walks its relation through it too (object_actions.plan_step)
     'object_actions._find': 'surface: action submit',
     'workspace_questions._lookup': 'surface: query ONE',
@@ -520,7 +526,9 @@ RESOLVER_SITES: dict[str, str] = {
     'ontology_questions.condition_normalizer': QUERY,   # the key reading a query's WHERE matches with (moved out of _matcher, which calls it); a plan step's value anchors read it too
     'ontology_questions.run_query': QUERY,
     'public_ontology._kept': QUERY,
+    'public_ontology._identity_reader': QUERY,   # _identities with the population's work done once, as _build_graph reads every row
     'row_rules.keeps': 'the row rule every surface applies (the outside_row_rule case): matches a rule value to a column, not a supplied key',
+    'row_sql.rule_sql': 'row_rules.keeps as SQL (the outside_row_rule case), on the explorer\'s pages: a rule value matched to a column, not a supplied key',
     'object_actions.decide': 'NOT COVERED: finds the object of a kept action record again at approval; needs written records',
     'object_actions.overwritten_by_upload': 'NOT COVERED: finds the object of a kept action record again after an upload; needs written records',
     'object_types._action_line_readable': 'NOT COVERED: finds the object of a kept action record again to decide who may read its log line',
@@ -540,7 +548,13 @@ RESOLVER_SITES: dict[str, str] = {
     'answer_checks._key_of': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
     'answer_checks.upstream_problems': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
     'ontology_questions._found_elsewhere': VALUES, 'ontology_questions.flag_unasked_filters': VALUES,
+    # G6.2b: a query worked out in SQLite reads keys as the Python engine does: workspace_key in row_sql.canonical_sql (Python's _canonical on a value
+    # with a NUL or not text); a WHERE value through condition_normalizer (key_form or normalize_value), the same function the graph's _matcher calls
+    'query_sql.Rows': 'surface: query COUNT',
+    'query_sql._key': 'surface: query COUNT',   # workspace_key on a stored key part, in row_sql.canonical_sql
+    'query_sql._carries': VALUES + ' (ontology_questions._found_elsewhere, for a value no start object has, in SQL)',
     'entity_names.matches_name': 'matches a name (the "name is" filter), not a key',
+    'row_sql.register': 'registers entity_names.matches_name for the explorer\'s "name is" filter in SQL: matches a name, not a key',
     'name_checks._read': RUN_BUNDLE, 'name_checks._groups': RUN_BUNDLE, 'name_checks._compare': RUN_BUNDLE, 'ontology_card._unique': RUN_BUNDLE,
     'ontology_eval._identity_conflicts': RUN_BUNDLE, 'ontology_eval._identity_spellings': RUN_BUNDLE, 'ontology_eval._relations': RUN_BUNDLE,
     'open_items._same_name': RUN_BUNDLE, 'public_ontology._unique_keys': RUN_BUNDLE, 'public_ontology.field_catalog': RUN_BUNDLE,
@@ -556,6 +570,15 @@ SQL_SITES: dict[str, str] = {
     'object_relations._pairing': 'NOT COVERED: the pairs a relation joins, for the recheck after a new version (review of f1f0266d), in key_form',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY key_form)',
+    'query_sql.Rows._run': 'surface: query COUNT',   # a walk: the start rows joined to the rows of the next type on the key parts, each in query_sql._key
+    'query_sql.Rows._condition': 'surface: query COUNT',   # WHERE on a key field: query_sql._key = the wanted value as condition_normalizer reads it
+    'query_sql.Rows._check_unique': 'surface: query COUNT',   # each object one row: COUNT(DISTINCT query_sql._key) of the rows this person may read
+    'query_sql.Rows._elsewhere': VALUES + ' (the keys of other kinds of object that carry a value no start object has: _found_elsewhere)',
+    'explorer._filter_sql': 'surface: explorer = filter',   # row_sql.canonical_sql(column) = the wanted value's plain form
+    'explorer._pivot': 'surface: explorer related objects',   # the target rows whose key, in row_sql.canonical_sql, is one the source rows reach
+    'explorer._pivot_counts': 'surface: explorer related objects',   # the target rows counted per key, in row_sql.canonical_sql
+    'explorer._stored': 'NOT COVERED: a chart grouped through a relation places each row by its key in row_sql.canonical_sql, against the keys explorer._key read on '
+                        'the other end; the table asks the relation walk through the pivot, and tests.test_store_queries holds the chart to its Python reading',
 }
 KEY_TOOLS: dict[str, str] = {
     'read_derived_property': 'surface: agent derived read',
@@ -597,7 +620,7 @@ class ResolverSites(unittest.TestCase):
 
     def test_sites_that_compare_keys_in_sql_are_still_there(self):
         for site in SQL_SITES:
-            module, function = site.split('.')
+            module, function = site.split('.')[0], site.split('.')[-1]
             tree = ast.parse((SRC / f'{module}.py').read_text(encoding='utf-8'))
             self.assertIn(function, {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}, site)
 

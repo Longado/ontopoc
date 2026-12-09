@@ -25,6 +25,7 @@ QUESTION_COUNT = 6          # ponytail: one screen of questions; make it a reque
 MAX_GROUPS = 200   # ponytail: a result must fit the browser's local storage (~5 MB) and stay readable; the count of all groups is kept
 MAX_MERGED = 20             # groups named in `evidence`: a pointer to where to look, not the full list
 QUERY_KEYS = {'start', 'where', 'via', 'group_by', 'share', 'measure', 'top', 'order'}
+ROWS_IN_SQL = 'rows_in_sql'   # a bundle key: the workspace's reader of its rows in SQLite (query_sql.Rows), which run_query, categorical_values and the answer checks ask first
 ORDERS = ('largest', 'smallest')
 RANGES = {'more_than': '>', 'at_least': '>=', 'less_than': '<', 'at_most': '<='}   # a where condition on a number or a date (OntoPoc Query: >, >=, <, <=, BETWEEN)
 def _bucket_word(by):
@@ -217,17 +218,30 @@ def _resolve_field(t: dict, field) -> str | None:
     return next((f for f in _fields(t) if f.partition('.')[2] == path), None)
 
 
-def categorical_values(ontology: dict, bundle: dict) -> dict:
+def categorical_values(ontology: dict, bundle: dict, unlisted=frozenset()) -> dict:
     """Fields with few distinct values, listed so the model can filter on real values: a code column with confirmed meanings, or a column whose values repeat
-    (fewer distinct values than filled rows). A column of unique values (names, ids, prices of a short master table) would hand the model the table, so it is not listed."""
+    (fewer distinct values than filled rows). A column of unique values (names, ids, prices of a short master table) would hand the model the table, so it is not listed.
+    `unlisted`: fields whose values the caller never shows (the workspace's derived properties, hidden and key columns): not read."""
+    in_sql = bundle.get(ROWS_IN_SQL)   # the workspace's rows, counted where they are stored (query_sql): the same values, or None to read them here
+    got = in_sql.categories(ontology, bundle, unlisted) if in_sql is not None else None
+    if got is not None:
+        return got
     out = {}
     coded = {f for f, m in (bundle.get('meanings') or {}).items() if m.get('labels')}
     for t in normalize_proposal(ontology)['object_types']:
         for field in _fields(t):
+            if field in unlisted:
+                continue
             source, _, path = field.partition('.')
-            found = [str(v) for r in bundle['sources'].get(source, {}).get('records', []) for v in resolve(r, path) if v not in (None, '')]
-            values = set(found)
-            if 0 < len(values) <= CATEGORY_LIMIT and (field in coded or len(values) < len(found)):
+            values, filled = set(), 0
+            for r in bundle['sources'].get(source, {}).get('records', []):
+                for v in resolve(r, path):
+                    if v not in (None, ''):
+                        values.add(str(v))
+                        filled += 1
+                if len(values) > CATEGORY_LIMIT:   # too many to list: the rest of the rows cannot change that
+                    break
+            if 0 < len(values) <= CATEGORY_LIMIT and (field in coded or len(values) < filled):
                 out[field] = sorted(values)
     return out
 
@@ -556,6 +570,41 @@ def _found_elsewhere(types: dict, graph: dict, start: str, wanted: list) -> list
     return out
 
 
+def _path_text(query: dict, start: str, where: list, meanings, dims: list, top: tuple, measure, share, label) -> tuple:
+    """(path, shown share, top n, lowest first): how run_query says what it worked out, from the query alone (no row is read). The answer worked out on
+    the graph and the one worked out in SQLite (query_sql) say it in these words."""
+    name = lambda field: field.partition('.')[2]
+    kept = tr('、', ' and ').join(range_text(name(w['field']), w['range']) if 'range' in w else tr(f'“{name(w["field"])}”为“{shown_codes(meanings, w["field"], w.get("codes", [w["equals"]]))}”',
+                                                                                                    f'"{name(w["field"])}" is "{shown_codes(meanings, w["field"], w.get("codes", [w["equals"]]))}"')
+                                   for w in where if not w.get('not'))
+    head = tr(f'只看{kept}的{label(start)}', f'{label(start)} where {kept}') if kept else label(start)
+    left_out = tr('；', '; ').join(exclusion_text(meanings, w['field'], w.get('codes', [w['equals']])) for w in where if w.get('not'))
+    if left_out:
+        head = tr(f'{head}，{left_out}', f'{head}, {left_out}') if kept else tr(f'{head}里 {left_out}', f'{head}: {left_out}')
+    if len(dims) > 1:
+        path = tr(f'{head}：按', f'{head}: grouped by ') + tr('和', ' and ').join(tr(f'“{name(d["field"])}”', f'"{name(d["field"])}"') + (tr(f'（{_bucket_word(d["by"])}）', f' ({_bucket_word(d["by"])})') if d.get('by') else '') + (tr(f'（经 {" → ".join(label(k) for k in [start, *d["steps"]])}）', f' (via {" → ".join(label(k) for k in [start, *d["steps"]])})') if d['steps'] else '')
+                                                                                   for d in dims) + tr('分组', '')
+    else:
+        path = ' → '.join([head, *(label(k) for k in (dims[0]['steps'] if dims else top[1]))]) + (tr(f'，按“{name(dims[0]["field"])}”{BUCKETS[dims[0]["by"]] if dims[0].get("by") else ""}分组', f', grouped by "{name(dims[0]["field"])}"{" " + _bucket_word(dims[0]["by"]) if dims[0].get("by") else ""}') if dims else '')
+    shown_share = share and {'field': name(share['field']), 'equals': share['equals']}
+    if measure:
+        what, field = (tr('合计', 'total'), name(measure['field'])) if measure['op'] == 'sum' else (tr('平均', 'average'), name(measure['field']))
+        path += tr(f'，算每组“{field}”的{what}', f', working out the {what} of "{field}" for each group') if dims else (tr(f'，把“{field}”加起来', f', adding up "{field}"') if measure['op'] == 'sum' else tr(f'，算“{field}”的平均', f', averaging "{field}"'))
+    elif share:
+        path += tr(f'，算“{shown_share["field"]}”为“{shown_share["equals"]}”的{label(start)}占比', f', working out the share of {label(start)} where "{shown_share["field"]}" is "{shown_share["equals"]}"')
+    elif dims:
+        path += tr(f'数{label(start)}', f', counting {label(start)}')
+    best = query.get('top')   # keep the first N groups of the ranking
+    lowest = query.get('order') == 'smallest'   # the ranking starts from the lowest instead
+    if best:
+        path += tr(f'，取最{"低" if lowest else "高"}的 {best} 个', f', keeping the {best} {"lowest" if lowest else "highest"}')
+    elif lowest and dims:
+        path += tr('，从低到高排', ', ordered low to high')
+    if lowest and dims:
+        path += tr(f'（只排有{label(start)}的组）', f' (only groups that have {label(start)})')   # a group with no start object is not there to rank: the lowest is the lowest of those that have one
+    return path, shown_share, best, lowest
+
+
 def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = None, derived: list | None = None, card: dict | None = None,
               objects: list | None = None) -> dict:
     """`card` is the answers kept on the data-meaning card ({cell id: answer}): a column marked there as not addable stops
@@ -631,6 +680,16 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
     if refused:
         return refused
     cumulative = is_period_to_date(card, measure)
+    in_sql = bundle.get(ROWS_IN_SQL)   # the workspace's rows, read where they are stored (query_sql): the same answer, or None for a shape it does not run there
+    if in_sql is not None and objects is None:
+        done = in_sql.run_query({'ontology': ontology, 'query': query, 'types': types, 'relations': relations, 'label': label, 'start': start, 'where': where,
+                                 'measure': measure, 'share': share, 'top': top, 'dims': dims, 'paths': paths, 'meanings': meanings, 'card': card, 'cumulative': cumulative,
+                                 'derived': derived, 'bundle': bundle})
+        if done is not None:
+            return done
+    elif in_sql is not None:
+        from ontology_poc_generator.query_sql import fell_back   # query_sql reads this module
+        fell_back('run_query', 'a list of the objects')
     graph = graph or build_graph(ontology, bundle)
     neighbours = {}
     for key in {k for d in dims for k in d['via']} | set(query.get('via') or []):
@@ -661,34 +720,7 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
     if refused:
         return {'status': 'query_limit', 'reason': refused}
     name = lambda field: field.partition('.')[2]
-    kept = tr('、', ' and ').join(range_text(name(w['field']), w['range']) if 'range' in w else tr(f'“{name(w["field"])}”为“{shown_codes(meanings, w["field"], w.get("codes", [w["equals"]]))}”',
-                                                                                                    f'"{name(w["field"])}" is "{shown_codes(meanings, w["field"], w.get("codes", [w["equals"]]))}"')
-                                   for w in where if not w.get('not'))
-    head = tr(f'只看{kept}的{label(start)}', f'{label(start)} where {kept}') if kept else label(start)
-    left_out = tr('；', '; ').join(exclusion_text(meanings, w['field'], w.get('codes', [w['equals']])) for w in where if w.get('not'))
-    if left_out:
-        head = tr(f'{head}，{left_out}', f'{head}, {left_out}') if kept else tr(f'{head}里 {left_out}', f'{head}: {left_out}')
-    if len(dims) > 1:
-        path = tr(f'{head}：按', f'{head}: grouped by ') + tr('和', ' and ').join(tr(f'“{name(d["field"])}”', f'"{name(d["field"])}"') + (tr(f'（{_bucket_word(d["by"])}）', f' ({_bucket_word(d["by"])})') if d.get('by') else '') + (tr(f'（经 {" → ".join(label(k) for k in [start, *d["steps"]])}）', f' (via {" → ".join(label(k) for k in [start, *d["steps"]])})') if d['steps'] else '')
-                                                                                   for d in dims) + tr('分组', '')
-    else:
-        path = ' → '.join([head, *(label(k) for k in (dims[0]['steps'] if dims else top[1]))]) + (tr(f'，按“{name(dims[0]["field"])}”{BUCKETS[dims[0]["by"]] if dims[0].get("by") else ""}分组', f', grouped by "{name(dims[0]["field"])}"{" " + _bucket_word(dims[0]["by"]) if dims[0].get("by") else ""}') if dims else '')
-    shown_share = share and {'field': name(share['field']), 'equals': share['equals']}
-    if measure:
-        what, field = (tr('合计', 'total'), name(measure['field'])) if measure['op'] == 'sum' else (tr('平均', 'average'), name(measure['field']))
-        path += tr(f'，算每组“{field}”的{what}', f', working out the {what} of "{field}" for each group') if dims else (tr(f'，把“{field}”加起来', f', adding up "{field}"') if measure['op'] == 'sum' else tr(f'，算“{field}”的平均', f', averaging "{field}"'))
-    elif share:
-        path += tr(f'，算“{shown_share["field"]}”为“{shown_share["equals"]}”的{label(start)}占比', f', working out the share of {label(start)} where "{shown_share["field"]}" is "{shown_share["equals"]}"')
-    elif dims:
-        path += tr(f'数{label(start)}', f', counting {label(start)}')
-    best = query.get('top')   # keep the first N groups of the ranking
-    lowest = query.get('order') == 'smallest'   # the ranking starts from the lowest instead
-    if best:
-        path += tr(f'，取最{"低" if lowest else "高"}的 {best} 个', f', keeping the {best} {"lowest" if lowest else "highest"}')
-    elif lowest and dims:
-        path += tr('，从低到高排', ', ordered low to high')
-    if lowest and dims:
-        path += tr(f'（只排有{label(start)}的组）', f' (only groups that have {label(start)})')   # a group with no start object is not there to rank: the lowest is the lowest of those that have one
+    path, shown_share, best, lowest = _path_text(query, start, where, meanings, dims, top, measure, share, label)
     computed = compute_derived(ontology, bundle, measure['derived'], graph)['values'] if measure and measure.get('derived') else None
 
     def numbers(inst):
@@ -931,9 +963,10 @@ def answer_query(ontology: dict, bundle: dict, query: dict, question: str, graph
     return _in_names(ontology, flag_unasked_filters(run_query(ontology, bundle, query, graph, derived, card, objects), question, also))
 
 
-def _catalog(ontology: dict, bundle: dict, derived: list | None = None) -> dict:
+def _catalog(ontology: dict, bundle: dict, derived: list | None = None, unlisted=frozenset()) -> dict:
+    """`unlisted`: fields whose values the caller drops (categorical_values)."""
     p = normalize_proposal(ontology)
-    values = categorical_values(ontology, bundle)
+    values = categorical_values(ontology, bundle, unlisted)
     confirmed_codes = {f: c['labels'] for f, c in (bundle.get('meanings') or {}).items()}   # what a person said each code means
     confirmed = lambda key: [{'name': d['label'], 'formula': formula_text(d)} for d in derived or [] if d['type'] == key]
     return {
@@ -948,11 +981,12 @@ def _catalog(ontology: dict, bundle: dict, derived: list | None = None) -> dict:
 
 def ask_questions(ontology: dict, bundle: dict, gateway, question: str | None = None, purpose_only: bool = False,
                   derived: list | None = None, card: dict | None = None, answerer=None, definitions: list | None = None, catalog: dict | None = None,
-                  more: tuple[str, str] | None = None, told: dict | None = None, keep: tuple = ()) -> dict:
+                  more: tuple[str, str] | None = None, told: dict | None = None, keep: tuple = (), graph: dict | None = None) -> dict:
     """`answerer(query, question, used)` works out one question's answer in place of answer_query (the caller reads the rows its own
     way; `used` is the model's `definitions_used`). `definitions` is what the person has confirmed, told to the model; `catalog` replaces the one built from the data.
     `more`: (its version, its text), what the caller adds to the prompt, after all of it (the English note too) and under a version of its own.
     `told`: what the caller adds to the request, after all of it; `keep`: the keys of the model's item kept on the item as written (the caller checks them).
+    `graph`: build_graph(ontology, bundle) when the caller already holds it (the workspace's answerer built it), so it is not built a second time.
     One call. With question: that question. With purpose_only: the questions the person wrote as the purpose, which
     an upload answers. With neither: the model's own round, asked for on the questions page."""
     request = {'purpose': bundle['decision'], 'ontology': catalog or _catalog(ontology, bundle, derived)}   # `catalog`: what the caller lets the model see (the workspace hides values)
@@ -983,7 +1017,7 @@ def ask_questions(ontology: dict, bundle: dict, gateway, question: str | None = 
         raw = [{**q, 'question': q['question'] if isinstance(q.get('question'), str) else question} if isinstance(q, dict) else q for q in raw]
     if not isinstance(raw, list):
         return {**out, 'error': tr('模型没有返回问题列表', 'The model did not return a list of questions')}
-    graph = build_graph(ontology, bundle)
+    graph = graph if graph is not None else build_graph(ontology, bundle)
     for q in raw[:1] if question else raw:
         if not isinstance(q, dict) or not isinstance(q.get('question'), str):
             continue

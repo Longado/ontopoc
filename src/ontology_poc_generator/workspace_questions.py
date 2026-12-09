@@ -12,17 +12,19 @@ them) and the dataset versions it read; reopened later it says whether a dataset
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 import json
 import re
+import threading
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
-from ontology_poc_generator import action_drafts, document_answers, other_names
+from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
-from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
+from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, standing as derived_standing, text_of
 from ontology_poc_generator.named_views import name_views, query_types
 from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
@@ -31,7 +33,7 @@ from ontology_poc_generator.object_types import (
 from ontology_poc_generator.ontopoc_query import MAX_LIST, TODAY, QueryError, canonical as canonical_query, compile_query, is_graph, parse as parse_query, reads_today, to_text
 from ontology_poc_generator.object_views import describe, kept_positions, view_id, view_visible, view_waiting_for_viewer
 from ontology_poc_generator.agent_harness import ask_model
-from ontology_poc_generator.ontology_questions import RANGES, _catalog, _resolve_field, answer_query, ask_questions, clean_used, graph_objects
+from ontology_poc_generator.ontology_questions import RANGES, ROWS_IN_SQL, _catalog, _resolve_field, answer_query, ask_questions, clean_used, graph_objects
 from ontology_poc_generator.public_ontology import build_graph, normalize_proposal
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
@@ -62,6 +64,33 @@ class QaRefused(ValueError):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+
+
+class Busy(QaRefused):
+    """Too many answers are being worked out at once (heavy_work): 503, and `wait`, the seconds after which to ask again (Retry-After). `mine`: this person
+    (or token) has their own count of answers running or waiting already."""
+
+    def __init__(self, wait: int, mine: bool = False):
+        super().__init__(heavy_work.busy_text(wait, mine), 503)
+        self.wait, self.mine = wait, mine
+
+
+_HEAVY = heavy_work.HERE   # the slot this thread holds (heavy_work)
+_who, _was_read, _give_back = heavy_work.who_of, heavy_work.was_read, heavy_work.give_back
+
+
+def _heavy(user: dict | None = None):
+    """A slot of heavy_work for whatever reads rows for an answer (the inputs, the catalog a model reads, an answer, a board's card), held by this thread; one
+    inside another keeps the slot it has, and so does one inside a request that took a slot already (heavy_work.need). Busy when none comes within the wait, or
+    when `user` already has their count running or waiting. When the slot is given back, the rows, views, derived values and graphs read into Python while it
+    was held are let go (_Later.forget): nothing read stays while the model is asked or while the request waits for another slot."""
+    return heavy_work.slot(_who(user), lambda exc: Busy(exc.retry, exc.mine))
+
+
+def _kept_slot():
+    """Inside it, the first slot taken (by the first answer, after the model was asked) is kept until it ends, so the answers and the numbers beside them
+    read the rows once."""
+    return heavy_work.kept()
 
 
 def _now() -> str:
@@ -443,24 +472,123 @@ def _unwalkable(sc: dict) -> list[dict]:
             for r in sc['relations'].values() if (why := _walk_problem(sc, r['content']))]
 
 
+class _Later(Sequence):
+    """A list read the first time something reads it: the rows of a dataset are read into Python only when an answer is worked out there (query_sql works
+    out the others in SQLite). Let go when the slot it was read in is given back (forget), and read again if it is read again."""
+
+    def __init__(self, read):
+        self._read, self._got, self._lock = read, None, threading.Lock()
+
+    def _rows(self) -> list:
+        with self._lock:
+            if self._got is None:
+                self._got = self._read()
+                _was_read(self)
+            return self._got
+
+    def forget(self) -> None:
+        with self._lock:
+            self._got = None
+
+    def __getitem__(self, i):
+        return self._rows()[i]
+
+    def __len__(self) -> int:
+        return len(self._rows())
+
+    def __iter__(self):
+        return iter(self._rows())
+
+
+class _GraphLater(Mapping):
+    """build_graph(ontology, bundle) made the first time something reads it."""
+
+    def __init__(self, ontology: dict, bundle: dict):
+        self._args, self._got, self._lock = (ontology, bundle), None, threading.Lock()
+
+    def _graph(self) -> dict:
+        with self._lock:
+            if self._got is None:
+                self._got = build_graph(*self._args)
+                _was_read(self)
+            return self._got
+
+    def forget(self) -> None:
+        with self._lock:
+            self._got = None
+
+    def __getitem__(self, key):
+        return self._graph()[key]
+
+    def __len__(self) -> int:
+        return len(self._graph())
+
+    def __iter__(self):
+        return iter(self._graph())
+
+
+class _ValuesLater:
+    """answer_checks.column_values worked out the first time the definition check reads it (only a filter that leaves codes out does)."""
+
+    def __init__(self, work):
+        self._work, self._got, self._lock = work, None, threading.Lock()
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get(self, field, default=None):
+        with self._lock:
+            if self._got is None:
+                self._got = self._work()
+                _was_read(self)
+            return self._got.get(field, default)
+
+    def forget(self) -> None:
+        with self._lock:
+            self._got = None
+
+
 def _inputs(conn, sc: dict, asked: str = '') -> dict:
     """The ontology, the rows and the meanings in the shape the engine reads: a dataset is a source (its name without dots, which the engine reads as the end of
     a table name), a type is read from its dataset by its key, a property is an attribute, a confirmed relation binds its one side by the key and the many
     side's column. A relation the engine cannot bind (a one side that is not keyed on the joined column, or a relation between one type) stays out of the
-    ontology and is listed in `unusable`."""
+    ontology and is listed in `unusable`. Read in a slot of heavy_work. Nothing of the rows is read here: the rows, a derived property's values (worked out
+    over every row), a view's rows and the pairs of a many-to-many relation on a shared key are read the first time an answer worked out in Python reads
+    them (_Later), in that answer's slot, and let go with it."""
+    with _heavy(sc['user']):
+        return _inputs_read(conn, sc, asked)
+
+
+def _with_derived(conn, sc: dict, rows, content: dict) -> list:
+    """The rows with a derived property's value as one more column, worked out over the rows this person may read."""
+    result = evaluate_derived(conn, content, sc['user'])
+    values, output = result.get('values') or {}, result.get('output_type') or content['output_type']
+    return [(i, {**r, content['name']: text_of(values.get(i), output)}) for i, r in rows]
+
+
+def _pairs_read(sc: dict, c: dict, rows: dict, alias: dict) -> list:
+    """The pairs of a many-to-many relation on a shared key as rows from 1 (_shared_pairs), refused when there are now more than a question may read (the
+    confirmed relation's check said there were not: _walk_problem)."""
+    pairs = _shared_pairs(sc, c, rows, alias)
+    if isinstance(pairs, str):
+        raise QaRefused(pairs, 409)
+    return list(enumerate(pairs, 1))
+
+
+def _inputs_read(conn, sc: dict, asked: str) -> dict:
     alias = {}
     for t in sc['types'].values():
         name = t['dataset']['name']
         alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')
-    rows = {alias[name]: _readable_rows(conn, sc, name, d) for name, d in {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}.items()}
+    rows = {alias[name]: _Later(lambda name=name, d=d: _readable_rows(conn, sc, name, d)) for name, d in {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}.items()}   # read the first time something reads them in Python
     derived_attrs, extra = {}, {}
     for element_id, d in sc['derived'].items():   # a confirmed derived property is one more column of its type's rows, worked out over the rows this person may read
         content, owner = d['content'], sc['types'][d['content']['type']]
-        result = evaluate_derived(conn, content, sc['user'])
+        result = derived_standing(conn, content, sc['user'])   # what evaluate_derived would refuse it for: its values are worked out when the rows are read
         if result['problems']:
             continue
         source = alias[owner['dataset']['name']]
-        rows = {**rows, source: [(i, {**r, content['name']: text_of(result['values'].get(i), result['output_type'])}) for i, r in rows[source]]}
+        rows[source] = _Later(lambda base=rows[source], content=content: _with_derived(conn, sc, base, content))
         extra[content['type']] = [*extra.get(content['type'], []), {'source': source, 'path': content['name']}]
         derived_attrs[f'{source}.{content["name"]}'] = {'element': element_id, 'type': result['output_type'], 'says': describe_derived(conn, content), 'name': content['name'],
                                                         'source': alias[sc['types'][content['types'][-1]]['dataset']['name']], 'conditions': content['conditions'],
@@ -478,22 +606,18 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
         if c['cardinality'] == 'many_to_many' and r.get('link'):   # each row of the link table names one object at each end
             name = r['link']['name']
             alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')
-            rows.setdefault(alias[name], _readable_rows(conn, sc, name, r['link']))
+            rows.setdefault(alias[name], _Later(lambda name=name, link=r['link']: _readable_rows(conn, sc, name, link)))
             relations.append({**said, 'source': alias[name], 'cardinality': 'many_to_many',
                               **{f'{e}_identity': dict(zip(key_columns(c, e), link_columns(c, e))) for e in ('from', 'to')}})
-        elif c['cardinality'] == 'many_to_many':   # on a shared key: the pairs it relates, as a table of their own
-            pairs = _shared_pairs(sc, c, rows, alias)
-            if isinstance(pairs, str):
-                unusable.append(k)
-                continue
+        elif c['cardinality'] == 'many_to_many':   # on a shared key: the pairs it relates, as a table of their own (no more than a question may read: _walk_problem)
             source = f'pairs__{k}'
-            rows[source] = list(enumerate(pairs, 1))
+            rows[source] = _Later(lambda c=c: _pairs_read(sc, c, rows, alias))
             relations.append({**said, 'source': source, 'cardinality': 'many_to_many',
                               **{f'{e}_identity': {col: f'{e}:{col}' for col in sc['types'][c[e]]['content']['key']} for e in ('from', 'to')}})
         else:
             many, one = _ends(c)
             relations.append({**said, 'source': alias[sc['types'][c[many]]['dataset']['name']], f'{one}_identity': dict(zip(key_columns(c, one), key_columns(c, many)))})
-    sources = {source: {'records': [r for _, r in kept], 'requests': []} for source, kept in rows.items()}
+    sources = {source: {'records': _Later(lambda kept=kept: [r for _, r in kept]), 'requests': []} for source, kept in rows.items()}
     # 'exact_codes': a confirmed code is matched as a key is (public_ontology.workspace_key: A and a are two codes), not folded as a run's draft is.
     # by_type: each type's own meanings, as two types reading one table may confirm different dictionaries for one column
     by_type = {k: {f'{alias[t["dataset"]["name"]]}.{c}': {'labels': m['labels'], 'exact_codes': True}
@@ -503,7 +627,7 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
     model = sorted({f'{alias[t["dataset"]["name"]]}.{c}' for t in sc['types'].values() for c in t['model_written']}
                    | {field for field, d in derived_attrs.items() if sc['derived'][d['element']]['content'].get('kind') == 'ai'})   # fields whose values a model wrote: a group by one says so
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
                        **({'model_written': model} if model else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}
@@ -642,8 +766,9 @@ def _readable_rows(conn, sc: dict, name: str, dataset: dict) -> list[tuple[int, 
 def _engine_views(conn, sc: dict, alias: dict, sources: dict, derived_attrs: dict | None = None) -> list[dict]:
     """The confirmed views in the shape answer_checks reads (see named_views.compile_views): `source` is the dataset's alias, `definition` says a single
     condition in the words the check looks for ("a view that leaves a meaning out"), anything else is 'combined' and is only ever read by name; `positions` are
-    the rows (from 1) it keeps of the dataset as read now. A view that uses a per-row formula reads its values from the rows (_inputs put them there); one whose
-    formula could not be worked out here is left out, never read without that condition."""
+    the rows (from 1) it keeps of the dataset as read now, picked the first time an answer reads them (_Later; their number is len(positions)). A view that
+    uses a per-row formula reads its values from the rows (_inputs put them there); one whose formula could not be worked out here is left out, never read
+    without that condition."""
     out = []
     for name, v in sc['views'].items():
         content, t = v['content'], sc['types'][v['content']['type']]
@@ -653,23 +778,29 @@ def _engine_views(conn, sc: dict, alias: dict, sources: dict, derived_attrs: dic
             continue
         kinds = {n: c['type'] for n, c in dataset_columns(conn, t['dataset']['id']).items()}
         labels = {f['column']: sc['meanings'][content['type']][f['column']]['labels'] for f in content['filters']}
-        positions = kept_positions(sources[source]['records'], kinds, labels, content, formulas)
+        positions = _Later(lambda records=sources[source]['records'], kinds=kinds, labels=labels, content=content, formulas=formulas: kept_positions(records, kinds, labels, content, formulas))
         single = len(content['filters']) == 1 and not content['latest'] and not content.get('derived')
         who, at = _confirmation(conn, v['row']['element_id'])
         out.append({'name': name, 'sql_name': None, 'kind': 'filter' if not content['latest'] else 'latest' if not content['filters'] else 'combined', 'source': source, 'state': 'confirmed',
                     'why': None, 'from': describe(content, t['content']['name']), 'confirmed_by': who, 'confirmed_at': at,
-                    'definition': {'kind': 'filter', **content['filters'][0]} if single else {'kind': 'combined'}, 'rows': len(positions), 'positions': positions,
+                    'definition': {'kind': 'filter', **content['filters'][0]} if single else {'kind': 'combined'}, 'positions': positions,
                     'element': v['row']['element_id'], 'filters': content['filters'], 'latest': content['latest'], **({'derived': content['derived']} if content.get('derived') else {})})
     return out
 
 
 def _catalog_for_model(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
     """(the catalog the model reads, the definitions it is told). Names, typed properties, meaning labels, relation keys and the values of columns with few
-    values; the key columns' values (they identify objects) and every value and meaning of a column marked "don't send values" are left out."""
+    values; the key columns' values (they identify objects) and every value and meaning of a column marked "don't send values" are left out. Read in a slot
+    of heavy_work, given back before the model is asked."""
+    with _heavy(sc['user']):
+        return _catalog_read(conn, sc, parts)
+
+
+def _catalog_read(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
     ontology, bundle, alias = parts['ontology'], parts['bundle'], parts['alias']
     hidden = {f'{alias[t["dataset"]["name"]]}.{c}' for k, t in sc['types'].items() for c in hidden_values(conn, type_id(k))}
     sent = {f: m for f, m in bundle['meanings'].items() if f not in hidden}
-    catalog = _catalog(ontology, {**bundle, 'meanings': sent})
+    catalog = _catalog(ontology, {**bundle, 'meanings': sent}, unlisted={*hidden, *parts['derived']})   # their values are taken out below, for every type: not read
     shared = set()   # the same source field is described differently by the types that expose it
     for entry in catalog['object_types']:
         t = sc['types'][entry['key']]
@@ -712,7 +843,12 @@ def _catalog_for_model(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
 
 def _checked_relations(conn, sc: dict, parts: dict) -> list[dict]:
     """The relation checks (connected rows, the keys that miss) in the shape relation_checks reads, for every confirmed relation in scope: the engine's
-    "which orders name a customer the table lacks" is answered from these."""
+    "which orders name a customer the table lacks" is answered from these. Read in a slot of heavy_work (they read the keys of both ends)."""
+    with _heavy(sc['user']):
+        return _relations_read(conn, sc, parts)
+
+
+def _relations_read(conn, sc: dict, parts: dict) -> list[dict]:
     out = []
     for k, r in sc['relations'].items():
         c = r['content']
@@ -819,14 +955,26 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
     With ROW_ANSWERS a query may also ask for objects: 'list' is the objects a count of the same query counts, checked and chosen exactly as that count (page
     `page` of them); 'lookup' is one object by its key (_lookup, read from `conn`); and a range bound may be today (_with_today)."""
     ontology, bundle = parts['ontology'], parts['bundle']
-    graph = build_graph(ontology, bundle)
+    graph = _GraphLater(ontology, bundle)   # built only when an answer is worked out on it (query_sql works out the others in SQLite)
     applied = []   # the views the last answer was worked out from, kept for the definitions it stood on
     ran = [None]   # the query the last answer ran, as a query text says it (answer.ran())
-    held = column_values(bundle, bundle['meanings'], ontology, graph)   # what a filter that leaves codes out lets through
+    held = _ValuesLater(lambda: column_values(bundle, bundle['meanings'], ontology, graph))   # what a filter that leaves codes out lets through
 
     def answer(query, asked, used=None, check=True, told=None, instead=None, page=1, today_word=True, within=None, capture=None):
         """`within` (a step of a plan in steps, ask_steps.held_graph): the nodes its list conditions hold, each with the earlier step's objects;
-        `capture` (a dict): given the start objects the answer counts ('objects') and the graph they were read on ('graph')."""
+        `capture` (a dict): given the start objects the answer counts ('objects') and the graph they were read on ('graph'). Everything one answer reads, in
+        SQLite (query_sql) or as rows read into Python, is read in one read transaction."""
+        with _heavy(sc['user']):   # a slot before the read: an answer waiting its turn holds no transaction
+            own = conn is not None and not conn.in_transaction
+            if own:
+                conn.execute('BEGIN')
+            try:
+                return answered(query, asked, used, check, told, instead, page, today_word, within, capture)
+            finally:
+                if own and conn.in_transaction:
+                    conn.execute('COMMIT')
+
+    def answered(query, asked, used, check, told, instead, page, today_word, within, capture):
         listing, today = None, None
         if instead is None:
             ran[0] = query
@@ -870,12 +1018,18 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
             return {**refusal(checked['unmet']), 'understood': checked['understood']}
         read_views = checked['apply'] if instead is None else instead   # `instead`: other views than the ones checked, for a number beside the answer
         reading, reading_graph = scoped, graph
+        if read_views or within:   # other rows than every row this person may read: worked out on the graph of those rows, not in SQLite
+            reading = {k: v for k, v in scoped.items() if k != ROWS_IN_SQL}
+            if not read_views:
+                query_sql.fell_back('run_query', 'a step of a plan in steps')
+            else:
+                query_sql.fell_back('run_query', 'a view')
         if read_views:   # the rows the views keep, in every table they are about (a row all of them keep)
             kept = {}
             for v in read_views:
                 kept[v['source']] = set(v['positions']) if v['source'] not in kept else kept[v['source']] & set(v['positions'])
             chosen = choose_rows(ontology, bundle, kept)
-            reading = {**scoped, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
+            reading = {**reading, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
             reading_graph = build_graph(ontology, reading)
         if within:   # a step of a plan in steps: the nodes its list conditions hold, held to an earlier step's objects
             from ontology_poc_generator.ask_steps import held_graph   # ask_steps reads this module
@@ -900,6 +1054,7 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
         return definition_check(asked, query, ontology, parts['views'], scoped['meanings'], used, None, values=held, derived=parts['derived'],
                                 picks=picks_objects(query, ontology, scoped, graph), also=parts['also'])
     answer.applied = applied
+    answer.graph = graph   # the one graph of these inputs: whoever else needs it reads this one (ask_questions)
     answer.ran = lambda: ran[0]
     answer.check = check
     return answer
@@ -1216,12 +1371,13 @@ def _answered(conn, gateway, user: dict | None, question: str, sc: dict, actions
     """`actions`: the confirmed actions this person may submit, as the model is told them (action_drafts.told); none, and the question is asked as it was.
     `profile` (agent_profiles.for_asking): its block goes after everything the prompt has, under a version of its own; none, and the prompt is as it was."""
     docs = document_answers.found(conn, user, question)   # None when there is nothing of documents for this person: then everything below is as it was
-    parts = _inputs(conn, sc, question)
-    ontology = parts['ontology']
-    catalog, definitions = _catalog_for_model(conn, sc, parts)
-    if actions:
-        catalog = {**catalog, 'actions': action_drafts.for_model(actions, catalog)}
-    relations = _checked_relations(conn, sc, parts)
+    with _heavy(user):   # the inputs, the catalog and the relation checks in one slot, given back before the model is asked
+        parts = _inputs(conn, sc, question)
+        ontology = parts['ontology']
+        catalog, definitions = _catalog_for_model(conn, sc, parts)
+        if actions:
+            catalog = {**catalog, 'actions': action_drafts.for_model(actions, catalog)}
+        relations = _checked_relations(conn, sc, parts)
     answer = _engine(sc, parts, relations, conn)
     spoken = {}   # what the model said the question asks of a relation, kept for the definitions an answer from the relation check stands on
 
@@ -1234,20 +1390,21 @@ def _answered(conn, gateway, user: dict | None, question: str, sc: dict, actions
     if profile is not None:
         from ontology_poc_generator.agent_profiles import with_block
         asking = {**asking, 'more': with_block(asking.get('more'), profile)}
-    asked = ask_questions(ontology, parts['bundle'], gateway, question, answerer=action_drafts.answering(conn, user, sc, question, answer) if actions else answer,
-                          definitions=definitions, catalog=catalog, **asking)
-    if asked.get('request_failed'):   # the model could not be reached: nothing was answered
-        raise QaRefused(asked['error'], 502)
-    if asked['error'] or not asked['items']:   # it replied, but with no query for this question: kept as unanswered, said in the reader's words
-        item = {'question': question, 'reasoning': '', 'query': None, 'status': 'no_query', 'reason': _no_query_reason(sc)}
-        return document_answers.settled(conn, user, docs, item, {**_finish(conn, user, sc, parts, item, []), 'model': asked['model']})
-    if asked['items'][0].get(action_drafts.MARK):   # a draft of an action, or why there is none: before a data query and a document answer (a quote beside it is ignored)
-        result = action_drafts.finish(asked['items'][0])
-        if document_answers.sent(docs) and result.get('status') != 'draft':   # it read passages: nothing the model wrote, only the service's sentences (a draft code checked is shown as it is)
-            result = document_answers.beside_a_draft(action_drafts.sealed(conn, user, sc, result))
-        return {**result, 'model': asked['model']}
-    return document_answers.settled(conn, user, docs, asked['items'][0], {**_quoting_lookup(_finish(conn, user, sc, parts, asked['items'][0], answer.applied, spoken.get('spec'), beside=(answer, question))), 'model': asked['model'],
-                                                                          **({'ran': answer.ran()} if ROW_ANSWERS else {})})
+    with _kept_slot():   # the model is asked first; the first answer's slot then stays for the numbers beside it
+        asked = ask_questions(ontology, parts['bundle'], gateway, question, answerer=action_drafts.answering(conn, user, sc, question, answer) if actions else answer,
+                              definitions=definitions, catalog=catalog, graph=answer.graph, **asking)
+        if asked.get('request_failed'):   # the model could not be reached: nothing was answered
+            raise QaRefused(asked['error'], 502)
+        if asked['error'] or not asked['items']:   # it replied, but with no query for this question: kept as unanswered, said in the reader's words
+            item = {'question': question, 'reasoning': '', 'query': None, 'status': 'no_query', 'reason': _no_query_reason(sc)}
+            return document_answers.settled(conn, user, docs, item, {**_finish(conn, user, sc, parts, item, []), 'model': asked['model']})
+        if asked['items'][0].get(action_drafts.MARK):   # a draft of an action, or why there is none: before a data query and a document answer (a quote beside it is ignored)
+            result = action_drafts.finish(asked['items'][0])
+            if document_answers.sent(docs) and result.get('status') != 'draft':   # it read passages: nothing the model wrote, only the service's sentences (a draft code checked is shown as it is)
+                result = document_answers.beside_a_draft(action_drafts.sealed(conn, user, sc, result))
+            return {**result, 'model': asked['model']}
+        return document_answers.settled(conn, user, docs, asked['items'][0], {**_quoting_lookup(_finish(conn, user, sc, parts, asked['items'][0], answer.applied, spoken.get('spec'), beside=(answer, question))), 'model': asked['model'],
+                                                                              **({'ran': answer.ran()} if ROW_ANSWERS else {})})
 
 
 def _quoting_lookup(result: dict) -> dict:
@@ -1391,16 +1548,17 @@ def _run_compiled(conn, user: dict | None, sc: dict, query: dict, asked: str = '
         if item['status'] == 'query_limit':
             return {'status': 'query_limit', 'reason': item['reason'], 'query': query, 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('结果', 'Result'), 'text': item['reason'], 'failed': True}]}
         return _finish(conn, user, sc, parts, item, [])
-    parts = _inputs(conn, sc, asked)
-    said = tr('模型说问题要这个视图', 'The model said the question needs this view') if asked else tr('查询里写明的视图', 'A view the query names')   # a written query has no question
-    used = [*_query_used(parts, query), *({'id': v, 'direction': 'include', 'basis': said} for v in views)]
-    if query.get('graph') is not None:
-        return _finish(conn, user, sc, parts, {**_graph_answer(parts, query, asked, used), 'query': query, 'definitions_used': used}, [])
-    answer = _engine(sc, parts, _checked_relations(conn, sc, parts), conn)
-    item = {**(answer(query, asked, used, page=page, today_word=today) if ROW_ANSWERS else answer(query, asked, used)), 'query': query, 'definitions_used': used}
-    if item['status'] == 'query_limit':
-        return {'status': 'query_limit', 'reason': item['reason'], 'query': query, 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('结果', 'Result'), 'text': item['reason'], 'failed': True}]}
-    return _finish(conn, user, sc, parts, item, answer.applied, beside=(answer, asked) if beside else None)
+    with _heavy(user):   # everything below reads rows for this answer: one slot, the rows read once
+        parts = _inputs(conn, sc, asked)
+        said = tr('模型说问题要这个视图', 'The model said the question needs this view') if asked else tr('查询里写明的视图', 'A view the query names')   # a written query has no question
+        used = [*_query_used(parts, query), *({'id': v, 'direction': 'include', 'basis': said} for v in views)]
+        if query.get('graph') is not None:
+            return _finish(conn, user, sc, parts, {**_graph_answer(parts, query, asked, used), 'query': query, 'definitions_used': used}, [])
+        answer = _engine(sc, parts, _checked_relations(conn, sc, parts), conn)
+        item = {**(answer(query, asked, used, page=page, today_word=today) if ROW_ANSWERS else answer(query, asked, used)), 'query': query, 'definitions_used': used}
+        if item['status'] == 'query_limit':
+            return {'status': 'query_limit', 'reason': item['reason'], 'query': query, 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('结果', 'Result'), 'text': item['reason'], 'failed': True}]}
+        return _finish(conn, user, sc, parts, item, answer.applied, beside=(answer, asked) if beside else None)
 
 
 def _graph_answer(parts: dict, query: dict, asked: str, used: list) -> dict:
@@ -1493,8 +1651,9 @@ Lists, one object and today (added for this workspace):
 def _answered_in_text(conn, gateway, user: dict | None, question: str, sc: dict) -> dict:
     """The question answered with OntoPoc Query the model writes: the same catalog and definitions as the JSON form (no row), one call, then the text run as
     POST /api/workspace/query runs it for this person. Text that does not compile is a miss that says why, with what the model wrote kept as `written`."""
-    parts = _inputs(conn, sc, question)
-    catalog, definitions = _catalog_for_model(conn, sc, parts)
+    with _heavy(user):   # given back before the model is asked
+        parts = _inputs(conn, sc, question)
+        catalog, definitions = _catalog_for_model(conn, sc, parts)
     request = {'asked': question, 'ontology': catalog, **({'definitions': definitions} if definitions else {})}
     system = TEXT_SYSTEM_PROMPT + ENGLISH_NOTE if english() else TEXT_SYSTEM_PROMPT
     version, system = (f'{TEXT_PROMPT_VERSION}+{ROWS_PROMPT_VERSION}', system + TEXT_ROWS_PROMPT) if ROW_ANSWERS else (TEXT_PROMPT_VERSION, system)   # after it, every word of it as it was
@@ -1779,10 +1938,11 @@ def _again(conn, user: dict | None, record: dict, question: str, page) -> dict:
         parts = _skeleton(sc)
         item = {**_lookup(conn, sc, parts, query, used, page), 'query': query, 'definitions_used': used}
         return _finish(conn, user, sc, parts, item, [])
-    parts = _inputs(conn, sc, question)
-    answer = _engine(sc, parts, _checked_relations(conn, sc, parts), conn)
-    item = {**answer(query, question, used, page=page), 'query': query, 'definitions_used': used}
-    return _finish(conn, user, sc, parts, item, answer.applied)
+    with _heavy(user):
+        parts = _inputs(conn, sc, question)
+        answer = _engine(sc, parts, _checked_relations(conn, sc, parts), conn)
+        item = {**answer(query, question, used, page=page), 'query': query, 'definitions_used': used}
+        return _finish(conn, user, sc, parts, item, answer.applied)
 
 
 AGAIN_KEYS = ('status', 'answer', 'path', 'reason', 'evidence', 'understood', 'unmet', 'refusal', 'limited_by_rule', 'today', 'steps', 'definitions', 'types', 'datasets', 'data_as_of')

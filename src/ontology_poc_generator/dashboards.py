@@ -68,6 +68,13 @@ class DashboardRefused(ValueError):
         self.status = status
 
 
+def busy(exc) -> DashboardRefused:
+    """A query card found no slot to be worked out in (workspace_questions.Busy): the board is refused with its words, 503 and when to come back."""
+    refused = DashboardRefused(str(exc), 503)
+    refused.wait = exc.wait
+    return refused
+
+
 def has_schema(conn) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dashboard_last'").fetchone() is not None
 
@@ -440,10 +447,12 @@ def _work_out_text(conn, user: dict | None, component: dict, values: dict, autho
     """A query card worked out for this person: the answer as a question's (status, answer, text with the values in it, definitions, limited_by_rule) and its standing.
     A refusal says why to the board's author. Anyone else is told only which kind of trouble it is (closed to them, not confirmed now, or a value they typed that
     the card cannot use, when the same card works with the defaults): a reason can name a column or type kept from them."""
-    from ontology_poc_generator.workspace_questions import QaRefused, run_text
+    from ontology_poc_generator.workspace_questions import Busy, QaRefused, run_text
     base = {'id': component['id'], 'title': component['title'], 'chart': component['chart']}
     try:
         got = run_text(conn, user, component['text'], values)
+    except Busy as exc:   # no slot to work it out now: said as that, to anyone, with when to come back (never as a card closed to them)
+        raise busy(exc) from None
     except QaRefused as exc:
         if author:
             return {**base, 'status': 'unavailable', 'message': str(exc)}
@@ -456,10 +465,12 @@ def _work_out_text(conn, user: dict | None, component: dict, values: dict, autho
 
 def _runs(conn, user: dict | None, component: dict, values: dict) -> bool:
     """Whether a query card is worked out with these values for this person without being refused as written."""
-    from ontology_poc_generator.workspace_questions import QaRefused, run_text
+    from ontology_poc_generator.workspace_questions import Busy, QaRefused, run_text
     try:
         run_text(conn, user, component['text'], values)
         return True
+    except Busy as exc:
+        raise busy(exc) from None
     except QaRefused:
         return False
 

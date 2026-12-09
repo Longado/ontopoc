@@ -36,7 +36,7 @@ from ontology_poc_generator.object_types import _confirmers, _content, element_r
 from ontology_poc_generator.object_views import view_id, view_visible
 from ontology_poc_generator.ontopoc_query import QueryError, _ident, compile_query, is_graph, param_names, to_text
 from ontology_poc_generator.recognition import model_failure_text
-from ontology_poc_generator.workspace_questions import _catalog_for_model, _inputs, query_catalog, scope
+from ontology_poc_generator.workspace_questions import _catalog_for_model, _heavy, _inputs, query_catalog, scope
 
 AGENT = 'board_drafter'
 PROMPT_VERSION = 'board_drafter.v1'
@@ -412,9 +412,10 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
     sc = scope(conn, user)
     if not sc['types']:
         raise BoardDraftRefused(tr('还没有你能看到的已确认对象类型，看板没有可以读的东西', 'There are no confirmed object types you can see yet, so a board has nothing to read'), 409)
-    parts = _inputs(conn, sc, sentence)
-    sent, definitions = _catalog_for_model(conn, sc, parts)
-    catalog, derived = _drafting_catalog(conn, user, sc)
+    with _heavy(user):   # given back before the model is asked
+        parts = _inputs(conn, sc, sentence)
+        sent, definitions = _catalog_for_model(conn, sc, parts)
+        catalog, derived = _drafting_catalog(conn, user, sc)   # the derived properties' standing reads their values
     request = {'asked': sentence, 'ontology': sent, **({'definitions': definitions} if definitions else {})}
     system = SYSTEM_PROMPT + ('\n\nThe person works in English: write the title and captions in English.' if english() else '')
     calls, model, refused = Calls(), None, None
@@ -451,18 +452,19 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
                     todo.append(i)
                     slots[i] = {'given': c, 'previous': slots[i]}
         fixed = 0
-        for i in todo:
-            try:
-                checked = _component(conn, user, sc, catalog, derived, slots[i]['given'], f'c{i}')
-                slots[i]['kept'], slots[i]['spec'] = _dry_run(conn, user, checked), checked['spec']
-                slots[i].pop('previous', None)
-                fixed += 1
-            except _Drop as exc:
-                if 'previous' in slots[i]:   # the revision is no better: the first one and its reason stand
-                    slots[i] = slots[i]['previous']
-                else:
-                    slots[i]['dropped'] = str(exc)
-                    slots[i]['final'] = exc.final   # waits for a person: the model is not asked to fix it
+        with _heavy(user):   # the components tried on the rows, in a slot given back before the model is asked again
+            for i in todo:
+                try:
+                    checked = _component(conn, user, sc, catalog, derived, slots[i]['given'], f'c{i}')
+                    slots[i]['kept'], slots[i]['spec'] = _dry_run(conn, user, checked), checked['spec']
+                    slots[i].pop('previous', None)
+                    fixed += 1
+                except _Drop as exc:
+                    if 'previous' in slots[i]:   # the revision is no better: the first one and its reason stand
+                        slots[i] = slots[i]['previous']
+                    else:
+                        slots[i]['dropped'] = str(exc)
+                        slots[i]['final'] = exc.final   # waits for a person: the model is not asked to fix it
         if calls.made > 1 and not fixed:
             break
         fix = [{'index': i, **{k: _cut(v) if isinstance(v, str) else v for k, v in ((k, s['given'].get(k)) for k in ('kind', 'query', 'view', 'caption'))}, 'problem': s['dropped']}

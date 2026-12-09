@@ -68,6 +68,22 @@ jobs:
           PY
       - run: python -m unittest -v tests.test_pipeline_python tests.test_readiness tests.test_published_functions
 
+  differential:
+    # The explorer and OntoPoc Query asked every question of their differential worlds against the Python engine they replaced (ONTOPOC_DIFF_FULL=1);
+    # the unittest job asks a sample of each world. Locally the full worlds took 309 s on 2026-12-09 (the stratified sample 68 s).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ONTOPOC_DIFF_FULL: "1"
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[check]"
+      - run: python -m unittest -v tests.test_store_queries tests.test_query_sql
+
   page:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -20,6 +20,7 @@ import hashlib
 import json
 import time
 
+from ontology_poc_generator import heavy_work
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.pipeline_funcs import number_text
 from ontology_poc_generator.pipeline_ops import _new_name, visible
@@ -409,6 +410,7 @@ def call_many(gateway, eff: dict, todo: dict, on_batch=None) -> dict:
     for is kept even when a later one fails; when a whole batch could not reach the model, the rest are not tried (a stopped account or a broken network does not mend by
     asking the next row)."""
     results, keys = {}, list(todo)
+    heavy_work.before_model()   # the rows were read in a slot: it is given back here, by the thread holding it, not held while the model answers
     for start in range(0, len(keys), WORKERS):
         batch = keys[start:start + WORKERS]
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:

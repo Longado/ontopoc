@@ -895,35 +895,35 @@ def kept_values(conn, user: dict | None, sc: dict) -> set:
     from ontology_poc_generator.row_rules import keeps, restriction
     from ontology_poc_generator.type_access import hidden_values
     from ontology_poc_generator.workspace_store import current_dataset, dataset_records
-    readable, never = set(), set()
-    for name, t in sc['types'].items():
-        columns = (set(t['content']['key']) | {p['column'] for p in t['content']['properties']}) - hidden_values(conn, type_id(name))
-        for _, r in wq._readable_rows(conn, sc, t['dataset']['name'], t['dataset']):
-            readable |= {_norm(r[c]) for c in columns if r.get(c) not in (None, '')}
-    datasets, dont_send, limits = {}, {}, {}
-    for element_id, content in conn.execute("SELECT element_id, content_json FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
-        dataset = json.loads(content).get('dataset')
-        if isinstance(dataset, str):
-            datasets.setdefault(dataset, current_dataset(conn, dataset))
-            dont_send.setdefault(dataset, set()).update(hidden_values(conn, element_id))
-            limit = restriction(conn, element_id, user)
-            if limit is not None:
-                limits.setdefault(dataset, []).append(limit)
-    kept = set()
-    for name, dataset in datasets.items():
-        if dataset is None:
-            continue
-        for r in dataset_records(conn, dataset):
-            if any(not keeps(r, limit) for limit in limits.get(name, ())):   # a row a rule keeps from the asker: not there for them
+    readable, never, kept = set(), set(), set()
+    with wq._heavy(user):   # every row of every dataset a type reads: read in one slot of heavy_work, as an answer's rows are
+        for name, t in sc['types'].items():
+            columns = (set(t['content']['key']) | {p['column'] for p in t['content']['properties']}) - hidden_values(conn, type_id(name))
+            for _, r in wq._readable_rows(conn, sc, t['dataset']['name'], t['dataset']):
+                readable |= {_norm(r[c]) for c in columns if r.get(c) not in (None, '')}
+        datasets, dont_send, limits = {}, {}, {}
+        for element_id, content in conn.execute("SELECT element_id, content_json FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
+            dataset = json.loads(content).get('dataset')
+            if isinstance(dataset, str):
+                datasets.setdefault(dataset, current_dataset(conn, dataset))
+                dont_send.setdefault(dataset, set()).update(hidden_values(conn, element_id))
+                limit = restriction(conn, element_id, user)
+                if limit is not None:
+                    limits.setdefault(dataset, []).append(limit)
+        for name, dataset in datasets.items():
+            if dataset is None:
                 continue
-            for c, v in r.items():
-                if v in (None, ''):
+            for r in dataset_records(conn, dataset):
+                if any(not keeps(r, limit) for limit in limits.get(name, ())):   # a row a rule keeps from the asker: not there for them
                     continue
-                n = _norm(v)
-                if c in dont_send.get(name, ()):
-                    never.add(n)
-                elif n not in readable:
-                    kept.add(n)
+                for c, v in r.items():
+                    if v in (None, ''):
+                        continue
+                    n = _norm(v)
+                    if c in dont_send.get(name, ()):
+                        never.add(n)
+                    elif n not in readable:
+                        kept.add(n)
     return kept | never
 
 

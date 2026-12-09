@@ -25,6 +25,7 @@ import json
 
 from ontology_poc_generator import pipeline_llm
 from ontology_poc_generator.agent_harness import AGENTS
+from ontology_poc_generator import heavy_work
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, type_id
 from ontology_poc_generator.pipeline_funcs import number_text
@@ -237,6 +238,7 @@ def _ready(conn, content: dict, service: LlmService | None, calls: bool) -> tupl
 
 
 def _rows(conn, dataset: dict, fields: list[str]) -> list[tuple[int, dict]]:
+    heavy_work.need()   # every row: during a request, in a slot of heavy_work
     return read_rows(conn, _q(dataset['table_name']), fields)
 
 

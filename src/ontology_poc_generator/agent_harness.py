@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ontology_poc_generator import model_text
+from ontology_poc_generator import heavy_work, model_text
 from ontology_poc_generator.recognition import RecognitionError
 
 AGENTS = {
@@ -58,6 +58,15 @@ def reads_images(gateway) -> bool:
     return getattr(gateway, 'reads_images', False) is True
 
 
+_ASKED = threading.local()   # n: the model calls this thread has sent
+
+
+def calls_here() -> int:
+    """How many model calls this thread has sent: a route compares it before and after its work to tell whether the model was asked (a refused ask is
+    counted against the person's allowance only then)."""
+    return getattr(_ASKED, 'n', 0)
+
+
 def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None,
               max_tokens: int | None = None, reasoning: dict | None = None, images: list[dict] | None = None) -> Judgement:
     """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's; `max_tokens`: this call's own
@@ -71,6 +80,8 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
     asked = {k: v for k, v in (('max_tokens', max_tokens), ('reasoning', reasoning), ('images', len(images or ()))) if v}
     limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **{k: v for k, v in asked.items() if k != 'images'},
               **({'images': images} if images else {})}
+    _ASKED.n = calls_here() + 1
+    heavy_work.before_model()   # a slot a read of this request took is not held while the model answers
     try:
         completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
     except RecognitionError as exc:

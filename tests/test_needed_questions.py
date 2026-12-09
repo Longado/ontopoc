@@ -391,6 +391,10 @@ class BudgetTests(NeededCase):
             self.assertIn('正在跑', self.run_list(team['bob'], status=409)['error'])
             self.assertFalse(self.listing(team['bob'])['can_run']['ok'])
             hold.set()
+            for _ in range(500):   # the first run ends in the service after its last answer: wait for it, not for how fast that is
+                if self.listing(team['bob'])['running'] is None:
+                    break
+                time.sleep(0.02)
             done = self.run_list(team['bob'])   # once the first is done, the next one starts
             self.assertEqual(done['last_run']['by'], 'Bob')
 

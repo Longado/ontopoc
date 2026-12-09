@@ -99,3 +99,42 @@ if model_text.ENABLED:
     _check_tools()
     unittest.TestCase.run = _checked_run
     unittest.suite.TestSuite._handleClassSetUp = _fresh_class
+
+
+# The heavy-work probe (tests/heavy_probe.py): on around every class of a route module as it runs, so those tests are watched without a second run of them.
+_probe_class_setup = unittest.suite.TestSuite._handleClassSetUp
+_probe_teardown = unittest.suite.TestSuite._tearDownPreviousClass
+_probe_run = unittest.TestCase.run
+
+
+def _probe_class(self, test, result):
+    if test.__class__ is not getattr(result, '_previousTestClass', None):
+        from tests import heavy_probe
+        heavy_probe.class_started(test.__class__, result)
+    return _probe_class_setup(self, test, result)
+
+
+def _probe_end_class(self, test, result):
+    changed = getattr(result, '_previousTestClass', None) is not None and (test is None or test.__class__ is not result._previousTestClass)
+    try:
+        return _probe_teardown(self, test, result)
+    finally:
+        if changed and getattr(result, '_heavy_probe', None) is not None:
+            from tests import heavy_probe
+            heavy_probe.class_ended(result)
+
+
+def _probe_test(self, result=None):
+    if result is None or getattr(result, '_heavy_probe', None) is None:
+        return _probe_run(self, result)
+    from tests import heavy_probe
+    heavy_probe.before_test(result)
+    try:
+        return _probe_run(self, result)
+    finally:
+        heavy_probe.after_test(self, result)
+
+
+unittest.suite.TestSuite._handleClassSetUp = _probe_class
+unittest.suite.TestSuite._tearDownPreviousClass = _probe_end_class
+unittest.TestCase.run = _probe_test

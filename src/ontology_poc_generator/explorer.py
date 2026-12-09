@@ -1,8 +1,8 @@
 """The object explorer: for one object type, its instances with filters, a chart (group × measure × aggregation × chart type), one object on a page with the
 objects related to it, and "转到关联的 X" (the linked set of another type).
 
-Nothing here computes a statistic of its own. Aggregations are the pipelines' (pipeline_ops.AGGREGATIONS and _aggregate_sql, run on the rows in a throwaway
-in-memory table), derived properties are the stage-4 ones (derived_properties.confirmed_columns), views are object_views, relations are object_relations. What this
+Nothing here computes a statistic of its own. Aggregations are the pipelines' (pipeline_ops.AGGREGATIONS and _aggregate_sql, run in SQLite on the dataset's own
+table, or on the rows in a throwaway in-memory table when a derived property is read), derived properties are the stage-4 ones (derived_properties.confirmed_columns), views are object_views, relations are object_relations. What this
 module adds is the selection (which rows), and the standing of a result:
 
   - Only confirmed things draw in colour. A result says which definitions it stands on (caliber.lines_of); when any of them is not confirmed it carries
@@ -14,7 +14,10 @@ module adds is the selection (which rows), and the standing of a result:
 """
 from __future__ import annotations
 
+from ontology_poc_generator import heavy_work
 from ontology_poc_generator.lang import TrMap, tr
+import functools
+import json
 import math
 import sqlite3
 
@@ -29,13 +32,16 @@ from ontology_poc_generator.object_views import list_views, meaning_labels, view
 from ontology_poc_generator.pipeline_expr import NUMBER_TYPES
 from ontology_poc_generator.pipeline_funcs import register
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, _aggregate_sql, aggregation_options
-from ontology_poc_generator.row_rules import keeps, restriction
+from ontology_poc_generator.row_rules import restriction
+from ontology_poc_generator.row_sql import NAME_IS, canonical_sql, contains, number_cmp, register as register_readings, row_text, rule_sql
 from ontology_poc_generator.type_access import hidden_columns
-from ontology_poc_generator.workspace_store import REPEAT_SAFE, fan_note, _canonical, current_dataset, dataset_records, fan_marks, fan_pipelines, fan_refusal, model_written_columns, not_measured, not_measured_refusal, shown_pipeline
+from ontology_poc_generator.sql_names import table_row
+from ontology_poc_generator.workspace_store import REPEAT_SAFE, fan_note, _canonical, _quote, current_dataset, fan_marks, fan_pipelines, fan_refusal, model_written_columns, not_measured, not_measured_refusal, shown_pipeline
 
 FILTER_OPS = TrMap({'eq': ('等于', 'equals'), 'ne': ('不等于', 'does not equal'), 'contains': ('包含', 'contains'), 'name_is': ('名称或别名等于', 'matches a name or alias'), 'gt': ('大于', 'is greater than'), 'ge': ('不小于', 'is at least'), 'lt': ('小于', 'is less than'), 'le': ('不大于', 'is at most'), 'empty': ('为空', 'is empty'), 'filled': ('有值', 'has a value')})
 NO_VALUE = ('empty', 'filled')
 ORDER_OPS = ('gt', 'ge', 'lt', 'le')
+SIGNS = {'gt': '>', 'ge': '>=', 'lt': '<', 'le': '<='}
 CHARTS = TrMap({'number': ('单个数字', 'Single number'), 'bar': ('柱状图', 'Bar chart'), 'pie': ('饼图', 'Pie chart'), 'histogram': ('直方图', 'Histogram'), 'table': ('统计表', 'Statistics table')})
 STAT_COLUMNS = TrMap({'count': ('有值', 'Filled'), 'sum': ('求和', 'Sum'), 'avg': ('平均', 'Average'), 'min': ('最小', 'Min'), 'p25': ('P25', 'P25'), 'median': ('中位数', 'Median'), 'p75': ('P75', 'P75'), 'max': ('最大', 'Max')})
 ADDITIVE = ('count', 'sum')   # what a pie may show: shares of a whole
@@ -48,16 +54,38 @@ def empty_group() -> str:
 
 
 # --- the rows of a type as this person may read them ---------------------------------------------------------------------------------------------------
+#
+# The rows stay in SQLite. A selection is a condition on the type's dataset table (the row rule, then the view, the pivot, the row numbers, the filters and the
+# search, each as row_sql writes it); a page, a count, a group or a key list is asked of it, and only the rows a page shows come into Python. Each row is read
+# as the explorer always read it: 'pos' is its place among all the rows of the dataset (from 1), 'n' its place among the rows this person may read, 'rec' its
+# columns but the hidden ones. What SQL cannot read as Python does (a derived property's value, worked out in Python by derived_properties) is read in
+# Python on the rows SQL picked: a selection then carries 'post' tests, and its rows are all fetched before they are counted or paged.
+
+def _one_read(fn):
+    """The request reads in one read transaction, so every statement of it sees the same version of the file (a commit landing between two of them is
+    not half seen); a caller already in a transaction keeps its own."""
+    @functools.wraps(fn)
+    def read(conn, *args, **kwargs):
+        if conn.in_transaction:
+            return fn(conn, *args, **kwargs)
+        conn.execute('BEGIN')
+        try:
+            return fn(conn, *args, **kwargs)
+        finally:
+            if conn.in_transaction:
+                conn.execute('COMMIT')
+    return read
+
 
 def _row_text(value) -> str | None:
     text = None if value is None else str(value).strip()
     return text or None
 
 
-def _load(conn, user: dict | None, english: str) -> dict:
-    """The type as a table: {'row', 'content', 'dataset', 'limit', 'fields', 'by_key', 'rows': [{'n' (the row's number among the rows this person may read, from 1: a
-    limited person is not told where their rows lie in the whole data), 'pos' (its place in the dataset), 'rec' (the stored row), 'derived' ({field key: value})}]} over
-    the rows this person may read, and the fields in the order a page lists them: derived properties first, then the type's own."""
+def _frame(conn, user: dict | None, english: str) -> dict:
+    """The type as a table: {'row', 'content', 'dataset', 'limit', 'fields', 'by_key', 'derived', 'sql'}, the fields in the order a page lists them: derived
+    properties first, then the type's own. 'sql' is how its rows are read: the quoted table, the name its row number is read by, the columns this person may
+    read, the row rule's condition, and whether the row numbers are 1..rows (then a row's number is its place)."""
     row = _type_row(conn, english, user)
     content = _content(row)
     hidden = hidden_columns(conn, row['element_id'], user)   # kept from this person: not a field, and not in the stored rows they are given
@@ -70,9 +98,13 @@ def _load(conn, user: dict | None, english: str) -> dict:
     if gone:
         raise TypeRefused(tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}'), 409)
     limit = restriction(conn, row['element_id'], user)
-    kept = [(i, {c: v for c, v in r.items() if c not in hidden} if hidden else r) for i, r in enumerate(dataset_records(conn, dataset), 1) if keeps(r, limit)]
+    register_readings(conn)   # the few values SQL reads in Python (row_sql)
+    name = _quote(dataset['table_name'])
+    stored = [d[0] for d in conn.execute(f'SELECT * FROM {name} LIMIT 0').description]
+    rid = table_row(conn, name)   # rowid, or its other name (sql_names)
+    rule = rule_sql(limit, set(stored), _quote)
+    total, low, high = conn.execute(f'SELECT COUNT(*), MIN({rid}), MAX({rid}) FROM {name}').fetchone()
     derived = confirmed_columns(conn, english, user)
-    rows = [{'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived}} for n, (pos, rec) in enumerate(kept, 1)]
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
                'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True, 'model_written': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
                **({'doubled_rows': d['doubled_rows']} if d.get('doubled_rows') else {})} for d in derived]
@@ -82,7 +114,90 @@ def _load(conn, user: dict | None, english: str) -> dict:
         fields.append({'key': p['column'], 'column': p['column'], 'name': p['name'], 'type': p['type'], 'code': p['enum'], 'derived': False, 'is_key': p['column'] in content['key'],
                        'confirmed': True, 'says': None, 'element': None, 'labels': meaning_labels(conn, english, p['column']) if p['enum'] else {},
                        'meaning': {'state': held['state'] if held else None, 'element': held['element_id']} if p['enum'] else None, **({'model_written': True} if p['column'] in model else {})})
-    return {'row': row, 'content': content, 'dataset': dataset, 'limit': limit, 'fields': fields, 'by_key': {f['key']: f for f in fields}, 'rows': rows}
+    return {'row': row, 'content': content, 'dataset': dataset, 'limit': limit, 'fields': fields, 'by_key': {f['key']: f for f in fields}, 'derived': derived,
+            'sql': {'name': name, 'rid': rid, 'columns': [c for c in stored if c not in hidden], 'rule': rule, 'in_place': not total or (low == 1 and high == total)}}
+
+
+@_one_read
+def _load(conn, user: dict | None, english: str) -> dict:
+    """The type with every row this person may read: _frame with 'rows' (see _row), for a caller that reads them all."""
+    frame = _frame(conn, user, english)
+    return {**frame, 'rows': _fetch(conn, _picking(frame))}
+
+
+def _row(frame: dict, pos: int, n: int, rec: dict) -> dict:
+    derived = frame['derived']
+    return {'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived}}
+
+
+def _picking(frame: dict) -> dict:
+    """A selection of every row this person may read: {'frame', 'where': [(condition, parameters)], 'post': [a test on a row]}."""
+    return {'frame': frame, 'where': [frame['sql']['rule']], 'post': []}
+
+
+def _condition(sel: dict) -> tuple[str, list]:
+    return ' AND '.join(f'({c})' for c, _ in sel['where']), [p for _, ps in sel['where'] for p in ps]
+
+
+def _numbering(frame: dict, which: str) -> str:
+    """SQL of (r: a row's number, k: its 'pos' or its 'n'), for a table whose row numbers are not its places or a person a row rule limits."""
+    s = frame['sql']
+    where = f' WHERE {s["rule"][0]}' if which == 'n' else ''
+    return f'SELECT {s["rid"]} AS r, ROW_NUMBER() OVER (ORDER BY {s["rid"]}) AS k FROM {s["name"]}{where}'
+
+
+def _same(frame: dict, which: str) -> bool:
+    """Whether a row's 'pos' (or 'n') is its row number."""
+    return frame['sql']['in_place'] and (which == 'pos' or frame['limit'] is None)
+
+
+def _numbers_of(conn, frame: dict, which: str, rids: list[int]) -> dict[int, int]:
+    if _same(frame, which) or not rids:
+        return {r: r for r in rids}
+    s = frame['sql']
+    params = frame['sql']['rule'][1] if which == 'n' else []
+    sql = f'SELECT r, k FROM ({_numbering(frame, which)}{" AND" if which == "n" else " WHERE"} {s["rid"]} <= ?) WHERE r IN (SELECT value FROM json_each(?))'
+    return dict(conn.execute(sql, [*params, max(rids), json.dumps(rids)]).fetchall())
+
+
+def _rows_at(conn, frame: dict, which: str, numbers) -> list[int]:
+    """The row numbers of the rows at these places (which: 'pos' or 'n')."""
+    numbers = sorted(set(numbers))
+    if _same(frame, which) or not numbers:
+        return numbers
+    params = frame['sql']['rule'][1] if which == 'n' else []
+    return [r for (r,) in conn.execute(f'SELECT r FROM ({_numbering(frame, which)}) WHERE k IN (SELECT value FROM json_each(?))', [*params, json.dumps(numbers)])]
+
+
+def _keep_rows(sel: dict, rids: list[int]) -> None:
+    sel['where'].append((f'{sel["frame"]["sql"]["rid"]} IN (SELECT value FROM json_each(?))', [json.dumps(rids)]))
+
+
+def _fetch(conn, sel: dict, offset: int | None = None, limit: int | None = None, columns: list[str] | None = None) -> list[dict]:
+    """The rows a selection picks, in their order, as _row gives them; a page of them (offset, limit) when asked. `columns`: only these in 'rec' (a caller that
+    reads no other, and a selection with no test in Python). Every row it picks, not a page: during a request, a slot of heavy_work first (need)."""
+    frame, s = sel['frame'], sel['frame']['sql']
+    columns = s['columns'] if columns is None or sel['post'] else [c for c in s['columns'] if c in columns]
+    where, params = _condition(sel)
+    page = f' LIMIT {int(limit)} OFFSET {int(offset)}' if limit is not None and not sel['post'] else ''
+    if not page:
+        heavy_work.need()
+    got = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in columns)} FROM {s["name"]} WHERE {where} ORDER BY {s["rid"]}{page}', params).fetchall()
+    rids = [g[0] for g in got]
+    pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
+    rows = [_row(frame, pos[g[0]], num[g[0]], dict(zip(columns, g[1:]))) for g in got]
+    if sel['post']:
+        rows = [r for r in rows if all(test(r) for test in sel['post'])]
+        if limit is not None:
+            rows = rows[offset:offset + limit]
+    return rows
+
+
+def _count(conn, sel: dict) -> int:
+    if sel['post']:
+        return len(_fetch(conn, sel))
+    where, params = _condition(sel)
+    return conn.execute(f'SELECT COUNT(*) FROM {sel["frame"]["sql"]["name"]} WHERE {where}', params).fetchone()[0]
 
 
 def _value(row: dict, field: dict):
@@ -97,20 +212,22 @@ def _by_size(text: str) -> tuple:
     return (number is None, number if number is not None else 0, text)
 
 
-def _options(table: dict, field: dict) -> list[dict] | None:
+def _options(conn, frame: dict, field: dict) -> list[dict] | None:
     """The values a filter on this field can be picked from, read from the rows this person may read (so a limited person is not told what the whole data holds):
-    None when there are more than OPTION_LIMIT of them."""
-    seen: dict[str, None] = {}
-    for r in table['rows']:
-        v = _row_text(_value(r, field))
-        if v is not None:
-            seen.setdefault(v)
-            if len(seen) > OPTION_LIMIT:
-                return None
+    None when there are more than OPTION_LIMIT of them. They are sorted from the order they first come in, which decides where a value read as NaN goes."""
+    if field['derived']:   # worked out in Python: read on the rows this person may read
+        seen = list(dict.fromkeys(v for r in _fetch(conn, _picking(frame), columns=[]) if (v := _row_text(_value(r, field))) is not None))
+    else:
+        s, text = frame['sql'], row_text(_quote(field['column']))
+        seen = [v for (v,) in conn.execute(f'SELECT DISTINCT {text} FROM {s["name"]} WHERE ({s["rule"][0]}) AND {text} IS NOT NULL LIMIT {OPTION_LIMIT + 1}', s['rule'][1])]
+        if len(seen) <= OPTION_LIMIT and any(math.isnan(n) for v in seen if (n := _number(v)) is not None):
+            seen = [v for v, _ in conn.execute(f'SELECT {text}, MIN({s["rid"]}) FROM {s["name"]} WHERE ({s["rule"][0]}) AND {text} IS NOT NULL GROUP BY 1 ORDER BY 2', s['rule'][1])]
+    if len(seen) > OPTION_LIMIT:
+        return None
     return [{'value': v, 'label': field['labels'].get(v)} for v in sorted(seen, key=_by_size)]
 
 
-def _field_view(table: dict, f: dict, with_options: bool = True) -> dict:
+def _field_view(conn, table: dict, f: dict, with_options: bool = True) -> dict:
     out = {k: f[k] for k in ('key', 'name', 'type', 'code', 'derived', 'is_key', 'confirmed', 'says')}
     if f.get('ai_generated'):   # a value the model wrote for each row: labelled wherever it is shown
         out['ai_generated'] = True
@@ -123,7 +240,7 @@ def _field_view(table: dict, f: dict, with_options: bool = True) -> dict:
     out['meaning_state'] = f['meaning']['state'] if f['meaning'] else None
     out['labels'] = f['labels']
     if with_options:
-        out['options'] = None if f.get('ai_text') else _options(table, f)
+        out['options'] = None if f.get('ai_text') else _options(conn, table, f)
     return out
 
 
@@ -238,11 +355,59 @@ def _check_filters(table: dict, filters: list[dict]) -> list[dict]:
     return fields
 
 
-def select(conn, user: dict | None, query: dict) -> dict:
-    """The rows a normalised query picks, over what this person may read: {'table', 'rows', 'used' (the definitions it stands on: element ids), 'fields' (the fields its
-    filters read)}. A view keeps its rows, a pivot takes the rows of the other type that the source rows link to, a filter keeps what it says, rows names row numbers."""
-    table = _load(conn, user, query['type'])
-    rows, used = table['rows'], [table['row']['element_id']]
+def _filter_sql(field: dict, flt: dict) -> tuple[str, list] | None:
+    """_matches on a stored column, as a condition on the table (row_sql); None for a field SQL cannot read (a derived property: _matches reads it in Python)."""
+    if field['derived'] or field.get('via'):
+        return None
+    column = _quote(field['column'])
+    text, op = row_text(column), flt['op']
+    if op == 'empty':
+        return f'{text} IS NULL', []
+    if op == 'filled':
+        return f'{text} IS NOT NULL', []
+    wanted = flt['value'].strip()
+    if op == 'eq':   # a value spelt as a key is matched as every surface resolves a key (D-4): the canonical form of a filled value is never empty
+        return f'{canonical_sql(column)} = ?', [_canonical(wanted)]
+    if op == 'ne':
+        return f'{canonical_sql(column)} IS NOT ?', [_canonical(wanted)]
+    if op == 'name_is':
+        return f'{NAME_IS}({text}, ?)', [wanted]
+    if op == 'contains':
+        found, params = contains(text, wanted)
+        labelled = [v for v, label in field['labels'].items() if wanted.casefold() in (label or '').casefold()]
+        return f'({text} IS NOT NULL AND ({found} OR {text} IN (SELECT value FROM json_each(?))))', [*params, json.dumps(labelled)]
+    if field['type'] in NUMBER_TYPES:
+        bound = _number(wanted)
+        if bound is None:
+            return '0', []
+        found, params = number_cmp(text, op, bound)
+        return f'({text} IS NOT NULL AND {found})', params
+    return f'{text} {SIGNS[op]} ?', [wanted]
+
+
+def _search_sql(fields: list[dict], word: str) -> tuple[str, list] | None:
+    """_holds_word as a condition; None when a field it reads is derived."""
+    wanted = word.casefold()
+    parts, params = [], []
+    for f in fields:
+        if f.get('ai_text'):   # words the model wrote are not searched either
+            continue
+        if f['derived']:
+            return None
+        text = row_text(_quote(f['column']))
+        found, more = contains(text, word)
+        labelled = [v for v, label in f['labels'].items() if wanted in (label or '').casefold()]
+        parts.append(f'({text} IS NOT NULL AND ({found} OR {text} IN (SELECT value FROM json_each(?))))')
+        params += [*more, json.dumps(labelled)]
+    return ' OR '.join(parts) or '0', params
+
+
+def _select(conn, user: dict | None, query: dict) -> dict:
+    """What a normalised query picks, over what this person may read: {'frame', 'sel' (see _picking), 'used' (the definitions it stands on: element ids), 'fields'
+    (the fields its filters read), 'walk' (a pivot's, for _pivot_counts)}. A view keeps its rows, a pivot takes the rows of the other type that the source rows
+    link to, a filter keeps what it says, rows names row numbers."""
+    frame = _frame(conn, user, query['type'])
+    sel, used = _picking(frame), [frame['row']['element_id']]
     if query['view']:
         vrow = element_row(conn, view_id(query['view']))
         if vrow is None or not view_visible(conn, vrow, user) or _content(vrow)['type'] != query['type']:
@@ -250,30 +415,60 @@ def select(conn, user: dict | None, query: dict) -> dict:
         summary = view_summary(conn, _content(vrow))
         if summary['problems']:
             raise TypeRefused(tr(f'视图“{query["view"]}”现在读不了：{summary["problems"][0]}', f'The view "{query["view"]}" cannot be read now: {summary["problems"][0]}'), 409)
-        keep = set(summary['positions'])
-        rows = [r for r in rows if r['pos'] in keep]
+        _keep_rows(sel, _rows_at(conn, frame, 'pos', summary['positions']))
         used.append(vrow['element_id'])
     walk = None
     if query['pivot']:
-        rows, more, walk = _pivot(conn, user, query, table, rows)
+        more, walk = _pivot(conn, user, query, sel)
         used += more
     if query['rows'] is not None:
-        wanted = set(query['rows'])
-        rows = [r for r in rows if r['n'] in wanted]
-    fields = _check_filters(table, query['filters'])
+        _keep_rows(sel, _rows_at(conn, frame, 'n', query['rows']))
+    fields = _check_filters(frame, query['filters'])
     for flt, field in zip(query['filters'], fields):
-        rows = [r for r in rows if _matches(r, field, flt)]
+        found = _filter_sql(field, flt)
+        if found is None:
+            sel['post'].append(lambda r, field=field, flt=flt: _matches(r, field, flt))
+        else:
+            sel['where'].append(found)
     if query.get('search'):
-        rows = [r for r in rows if _holds_word(r, table['fields'], query['search'])]
+        found = _search_sql(frame['fields'], query['search'])
+        if found is None:
+            sel['post'].append(lambda r: _holds_word(r, frame['fields'], query['search']))
+        else:
+            sel['where'].append(found)
     used += [f['element'] for f in fields if f['derived']]
-    return {'table': table, 'rows': rows, 'used': used, 'fields': fields, **({'pivot': _pivot_counts(walk, rows)} if walk else {})}
+    return {'frame': frame, 'sel': sel, 'used': used, 'fields': fields, 'walk': walk}
 
 
-def _pivot(conn, user: dict | None, query: dict, table: dict, rows: list[dict]) -> tuple[list[dict], list[str], dict]:
-    """(the rows of the other type the source rows link to, the definitions the pivot stands on, what _pivot_counts needs). A many-to-many relation is walked
-    through its link table (each link row names one object at each end) or on the key both types share; a relation on several column pairs matches a row when
-    every pair holds; a key is matched as every surface reads one (_canonical), each column of it, and a key with an empty column finds nothing."""
-    p = query['pivot']
+@_one_read
+def select(conn, user: dict | None, query: dict) -> dict:
+    """The rows a normalised query picks, over what this person may read, all of them: {'table', 'rows', 'used', 'fields'}, and 'pivot' for a pivot."""
+    got = _select(conn, user, query)
+    rows = _fetch(conn, got['sel'])
+    return {'table': got['frame'], 'rows': rows, 'used': got['used'], 'fields': got['fields'], **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
+
+
+def _key_sql(columns: list[str], readable: list[str]) -> list[str] | None:
+    """The canonical form of each key column, as SQL; None when one of them is hidden from this person or gone (its value reads as None: no key)."""
+    if any(c not in readable for c in columns):
+        return None
+    return [canonical_sql(_quote(c)) for c in columns]
+
+
+def _in_keys(forms: list[str], keys) -> tuple[str, list]:
+    """A row whose key (forms, each canonical) is one of these tuples."""
+    keys = sorted(keys)
+    if len(forms) == 1:
+        return f'{forms[0]} IN (SELECT value FROM json_each(?))', [json.dumps([k[0] for k in keys])]
+    picks = ', '.join(f"json_extract(value, '$[{i}]')" for i in range(len(forms)))
+    return f'({", ".join(forms)}) IN (SELECT {picks} FROM json_each(?))', [json.dumps([list(k) for k in keys])]
+
+
+def _pivot(conn, user: dict | None, query: dict, sel: dict) -> tuple[list[str], dict]:
+    """(the definitions the pivot stands on, what _pivot_counts needs); `sel` is held to the rows of its type the source rows link to. A many-to-many relation
+    is walked through its link table (each link row names one object at each end) or on the key both types share; a relation on several column pairs matches
+    a row when every pair holds; a key is matched as every surface reads one (_canonical), each column of it, and a key with an empty column finds nothing."""
+    p, frame = query['pivot'], sel['frame']
     relation = element_row(conn, relation_id(p['relation']))
     if relation is None or not _relation_visible(conn, relation, user):
         raise TypeRefused(tr('没有这个关系', 'There is no such relation'), 404)
@@ -281,7 +476,7 @@ def _pivot(conn, user: dict | None, query: dict, table: dict, rows: list[dict]) 
     other = 'to' if p['side'] == 'from' else 'from'
     if rc[p['side']] != p['source']['type'] or rc[other] != query['type']:
         raise TypeRefused(tr(f'关系“{rc["name"]}”不是从“{p["source"]["type"]}”连到“{query["type"]}”的', f'The relation "{rc["name"]}" does not connect "{p["source"]["type"]}" to "{query["type"]}"'))
-    source = select(conn, user, p['source'])
+    source = _select(conn, user, p['source'])
     src_cols, dst_cols = as_list(rc[f'{p["side"]}_column']), as_list(rc[f'{other}_column'])
     through: dict | None = None   # through a link table: {a source key: the target keys its link rows name}
     link = rc.get('link')
@@ -291,25 +486,27 @@ def _pivot(conn, user: dict | None, query: dict, table: dict, rows: list[dict]) 
             raise TypeRefused(tr(f'数据集“{link["dataset"]}”已经不在了', f'The dataset "{link["dataset"]}" is gone'), 409)
         here, there = as_list(link[f'{p["side"]}_column']), as_list(link[f'{other}_column'])
         through = {}
-        for rec in dataset_records(conn, dataset):
+        heavy_work.need()   # every row of the link table, during a request in a slot
+        name = _quote(dataset['table_name'])
+        stored = [d[0] for d in conn.execute(f'SELECT * FROM {name} LIMIT 0').description]
+        wanted = [c for c in dict.fromkeys([*here, *there]) if c in stored]
+        for values in conn.execute(f'SELECT {", ".join(_quote(c) for c in wanted) or "NULL"} FROM {name} ORDER BY {table_row(conn, name)}'):
+            rec = dict(zip(wanted, values))
             a, b = _key(rec, here), _key(rec, there)
             if a is not None and b is not None:
                 through.setdefault(a, set()).add(b)
     reached = []   # for each source row: the target keys it reaches
-    for r in source['rows']:
+    for r in _fetch(conn, source['sel'], columns=src_cols):
         k = _key(r['rec'], src_cols)
         reached.append(set() if k is None else through.get(k, set()) if through is not None else {k})
     linked = set().union(*reached)
-    kept = {}
-    for r in rows:
-        k = _key(r['rec'], dst_cols)
-        if k is not None and k in linked:
-            kept[r['n']] = k
+    forms = _key_sql(dst_cols, frame['sql']['columns'])
+    sel['where'].append(_in_keys(forms, linked) if forms is not None and linked else ('0', []))
     side_name = name_from(rc, p['side'])
-    walk = {'relation': relation, 'content': rc, 'name': side_name, 'reached': reached, 'keys': kept,
-            'source': {'type': p['source']['type'], 'name': source['table']['content']['name']}, 'target': {'type': query['type'], 'name': table['content']['name']},
+    walk = {'relation': relation, 'content': rc, 'name': side_name, 'reached': reached, 'forms': forms, 'columns': dst_cols,
+            'source': {'type': p['source']['type'], 'name': source['frame']['content']['name']}, 'target': {'type': query['type'], 'name': frame['content']['name']},
             'who_can_confirm': [] if relation['state'] == 'confirmed' else _confirmers(conn, relation, user)[1]}
-    return [r for r in rows if r['n'] in kept], [relation['element_id'], *source['used']], walk
+    return [relation['element_id'], *source['used']], walk
 
 
 def _key(rec: dict, columns: list[str]) -> tuple | None:
@@ -322,16 +519,23 @@ def _key(rec: dict, columns: list[str]) -> tuple | None:
     return tuple(parts)
 
 
-def _pivot_counts(walk: dict, rows: list[dict]) -> dict:
+def _pivot_counts(conn, got: dict) -> dict:
     """What a pivot says beside its rows (after the target's own filters): the relation and whether it is confirmed (who can confirm it when not), the objects on
     each side (the source objects picked, how many of them reach one, the target objects reached) and, across a many-to-many relation, the overlap as the relation
     reports it for a grouped answer: source objects that reach more than one target, and target objects reached from more than one source (adding up per source
     counts those twice)."""
+    walk, sel = got['walk'], got['sel']
     row, rc = walk['relation'], walk['content']
     per_key: dict = {}
-    for r in rows:
-        k = walk['keys'][r['n']]
-        per_key[k] = per_key.get(k, 0) + 1
+    if walk['forms'] is not None:
+        if sel['post']:
+            for r in _fetch(conn, sel, columns=walk['columns']):
+                k = _key(r['rec'], walk['columns'])
+                per_key[k] = per_key.get(k, 0) + 1
+        else:
+            where, params = _condition(sel)
+            for *k, n in conn.execute(f'SELECT {", ".join(walk["forms"])}, COUNT(*) FROM {sel["frame"]["sql"]["name"]} WHERE {where} GROUP BY {", ".join(str(i + 1) for i in range(len(walk["forms"])))}', params):
+                per_key[tuple(k)] = n
     reach = [sum(per_key.get(k, 0) for k in keys) for keys in walk['reached']]
     sources_of: dict = {}
     for keys in walk['reached']:
@@ -339,7 +543,7 @@ def _pivot_counts(walk: dict, rows: list[dict]) -> dict:
             sources_of[k] = sources_of.get(k, 0) + 1
     out = {'relation': rc['english_name'], 'name': walk['name'], 'cardinality': rc['cardinality'], 'state': row['state'], 'confirmed': row['state'] == 'confirmed',
            'who_can_confirm': walk['who_can_confirm'],
-           'sides': {'source': {**walk['source'], 'objects': len(walk['reached']), 'linked': sum(1 for n in reach if n)}, 'target': {**walk['target'], 'objects': len(rows)}},
+           'sides': {'source': {**walk['source'], 'objects': len(walk['reached']), 'linked': sum(1 for n in reach if n)}, 'target': {**walk['target'], 'objects': sum(per_key.values())}},
            'overlap': None}
     if rc['cardinality'] == 'many_to_many':
         several = sum(1 for n in reach if n > 1)
@@ -433,12 +637,13 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
     return relations
 
 
+@_one_read
 def explore_meta(conn, user: dict | None, english: str) -> dict:
     """What the explorer offers on a type: its fields (with the values a filter can be picked from), the views, and the relations a pivot can go through."""
-    table = _load(conn, user, english)
+    table = _frame(conn, user, english)
     row = table['row']
-    return {'type': _type_line(conn, user, row), 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows': len(table['rows']),
-            'rows_limited': table['limit'] is not None, 'fields': [_field_view(table, f) for f in table['fields']],
+    return {'type': _type_line(conn, user, row), 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows': _count(conn, _picking(table)),
+            'rows_limited': table['limit'] is not None, 'fields': [_field_view(conn, table, f) for f in table['fields']],
             'views': [{k: v[k] for k in ('id', 'name', 'says', 'state', 'reason', 'confirmed_by', 'confirmed_on')} for v in list_views(conn, english, user) if not v['problems']],
             'relations': _relations_of(conn, user, english), 'reach': reach_options(conn, user, english), 'charts': CHARTS, 'aggregations': AGGREGATIONS, 'filter_ops': FILTER_OPS}
 
@@ -476,17 +681,19 @@ def _enums(table: dict) -> dict:
     return {f['key']: {'state': f['meaning']['state'], 'labels': f['labels']} for f in table['fields'] if f['code']}
 
 
+@_one_read
 def explore_table(conn, user: dict | None, raw_query, page=1) -> dict:
     """One page of the instances a query selects, in the shape the objects tab reads (columns, rows, enums), with the row number of each (for its own page) and the standing."""
     query = normalize_query(raw_query)
-    got = select(conn, user, query)
-    table, rows = got['table'], got['rows']
-    pages = max(1, -(-len(rows) // OBJECT_PAGE))
+    got = _select(conn, user, query)
+    table, sel = got['frame'], got['sel']
+    total = _count(conn, sel)
+    pages = max(1, -(-total // OBJECT_PAGE))
     page = min(max(whole_page(page), 1), pages)
-    shown = rows[(page - 1) * OBJECT_PAGE:page * OBJECT_PAGE]
-    return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'total': len(rows), 'page': page, 'pages': pages,
+    shown = _fetch(conn, sel, (page - 1) * OBJECT_PAGE, OBJECT_PAGE)
+    return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'total': total, 'page': page, 'pages': pages,
             'limit': OBJECT_PAGE, 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows_limited': table['limit'] is not None,
-            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields']), user), **({'pivot': got['pivot']} if 'pivot' in got else {})}
+            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields']), user), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
 
 
 # --- charts --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -541,13 +748,43 @@ def _chart_fields(table: dict, chart: dict) -> tuple[dict | None, dict | None]:
     return group, measure
 
 
-def _memory(rows: list[dict], group: dict | None, measure: dict | None) -> sqlite3.Connection:
-    """The rows as a throwaway table g, m, so the pipelines' aggregation SQL can run on them."""
+def _memory(pairs) -> sqlite3.Connection:
+    """(group, measure) texts as a throwaway table t (g, m), for the rows a chart reads in Python."""
     mem = sqlite3.connect(':memory:')
     register(mem)
     mem.execute('CREATE TABLE t (g, m)')
-    mem.executemany('INSERT INTO t VALUES (?, ?)', [(_row_text(_value(r, group)) if group else None, _row_text(_value(r, measure)) if measure else None) for r in rows])
+    mem.executemany('INSERT INTO t VALUES (?, ?)', pairs)
     return mem
+
+
+def _pairs(rows: list[dict], group: dict | None, measure: dict | None) -> list[tuple]:
+    return [(_row_text(_value(r, group)) if group else None, _row_text(_value(r, measure)) if measure else None) for r in rows]
+
+
+def _stored(sel: dict, group: dict | None, measure: dict | None, reached: dict | None = None, placed: bool = True) -> tuple[str, list]:
+    """SQL of the rows a chart reads, as (g, m) texts in the rows' order, over the table itself: the same rows _memory would hold. With `reached` (a group through
+    a relation), the rows it places (placed) or the ones it does not, grouped by the key they carry."""
+    s = sel['frame']['sql']
+    where, params = _condition(sel)
+    m = row_text(_quote(measure['column'])) if measure else 'NULL'
+    if reached is None:
+        g = row_text(_quote(group['column'])) if group else 'NULL'
+        return f'SELECT {g} AS g, {m} AS m FROM {s["name"]} WHERE {where} ORDER BY {s["rid"]}', params
+    forms = _key_sql(reached['here'], s['columns'])
+    keys = [f'k{i}' for i in range(len(reached['here']))]
+    if reached['link']['column'] is not None:
+        shown = row_text(_quote(reached['link']['column'])) if reached['link']['column'] in s['columns'] else 'NULL'
+    else:
+        shown = row_text(" || ' + ' || ".join(f"COALESCE({_quote(c)}, '')" if c in s['columns'] else "''" for c in reached['here']))
+    inner = (f'SELECT {s["rid"]} AS r_, {", ".join(f"{f} AS {k}" for f, k in zip(forms or ["NULL"] * len(keys), keys))}, {m} AS m_, {shown} AS l_ '
+             f'FROM {s["name"]} WHERE {where}')
+    found = json.dumps([[*k, _row_text(v)] for k, v in reached["found"].items()])   # read as the group is (a cell held as bytes too); row_text below leaves it as it is
+    picked = ', '.join(f"json_extract(value, '$[{i}]') AS {k}" for i, k in enumerate(keys))
+    other = f"SELECT {picked}, json_extract(value, '$[{len(keys)}]') AS v, 1 AS hit FROM json_each(?)"
+    on = ' AND '.join(f'o.{k} = s.{k}' for k in keys)
+    if placed:
+        return f'SELECT {row_text("o.v")} AS g, s.m_ AS m FROM ({inner}) AS s JOIN ({other}) AS o ON {on} ORDER BY s.r_', [*params, found]
+    return f'SELECT s.l_ AS g, s.m_ AS m FROM ({inner}) AS s LEFT JOIN ({other}) AS o ON {on} WHERE o.hit IS NULL ORDER BY s.r_', [*params, found]
 
 
 def _group_label(group: dict, value, confirmed_meaning: bool) -> str:
@@ -566,11 +803,11 @@ def _group_order(group: dict, items: list[dict]) -> list[dict]:
     return sorted(items, key=lambda i: (-(i['value'] if isinstance(i['value'], (int, float)) else 0), i['key'] is None, str(i['key'])))
 
 
-def _grouped(mem, group, measure, fn: str, confirmed_meaning: bool) -> list[dict]:
+def _grouped(db, source: tuple[str, list], group, measure, fn: str, confirmed_meaning: bool) -> list[dict]:
     """Every group with its aggregation and rows, labelled, in no particular order."""
     col = {'name': 'm', 'type': measure['type']} if measure else None
     sql, params, _ = _aggregate_sql(fn, col)
-    found = [{'key': k, 'value': v, 'rows': n} for k, v, n in mem.execute(f'SELECT g, {sql}, COUNT(*) FROM t GROUP BY g', params)]
+    found = [{'key': k, 'value': v, 'rows': n} for k, v, n in db.execute(f'SELECT g, {sql}, COUNT(*) FROM ({source[0]}) GROUP BY g', [*params, *source[1]])]
     for item in found:
         item['label'] = _group_label(group, item['key'], confirmed_meaning)
     return found
@@ -603,10 +840,10 @@ def _named(items: list[dict], with_value: bool) -> list[dict]:
     return [{'label': i['label'], 'rows': i['rows'], 'value': i['value'] if with_value else None} for i in items[:NAMED_LEFT_OUT]]
 
 
-def _histogram(rows: list[dict], measure: dict, bins: int) -> dict:
+def _histogram(texts: list, bins: int) -> dict:
     numbers, missing = [], 0
-    for r in rows:
-        v = _number(_row_text(_value(r, measure)) or '')
+    for text in texts:
+        v = _number(text or '')
         if v is None or math.isnan(v) or math.isinf(v):
             missing += 1
         else:
@@ -623,19 +860,23 @@ def _histogram(rows: list[dict], measure: dict, bins: int) -> dict:
     return {'bins': [{'from': round(low + i * width, 6), 'to': round(low + (i + 1) * width, 6), 'count': c} for i, c in enumerate(counts)], 'missing': missing, 'values': len(numbers)}
 
 
+@_one_read
 def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     """A chart of what a query selects. kind: number (one value: the aggregation of the measure over the rows), bar and pie (the aggregation of the measure for each
     group), histogram (a number column in equal-width bins), table (the statistics of a number column, for each group or for all). The result carries what it was
     worked out on (rows), the standing (grey and why) and, for a group, what it counted but did not draw: the groups past the cap or the top N, named with their rows
-    and value, and the rows a group through a relation could not place (their key has no match on the other end), named the same way."""
+    and value, and the rows a group through a relation could not place (their key has no match on the other end), named the same way.
+    The rows are grouped and aggregated in SQLite, on the table itself; a chart that reads a derived property or a filter only Python can read gets the rows it
+    reads in Python and aggregates them in a throwaway table, with the same SQL."""
     query, chart = normalize_query(raw_query), normalize_chart(raw_chart)
-    got = select(conn, user, query)
-    table, rows = got['table'], got['rows']
+    heavy_work.need()   # every row the query selects is grouped, and as many groups as there are come back: during a request, in a slot
+    got = _select(conn, user, query)
+    table, sel = got['frame'], got['sel']
     used = list(got['used'])
     reached = None
     if chart['group'] is not None and chart['group'].startswith(VIA):
-        reached = _reach(conn, user, table, query, chart['group'], rows)
-        table, rows = {**table, 'by_key': {**table['by_key'], chart['group']: reached['field']}}, reached['placed']
+        reached = _reach(conn, user, table, query, chart['group'])
+        table = {**table, 'by_key': {**table['by_key'], chart['group']: reached['field']}}
         used += reached['used']
     group, measure = _chart_fields(table, chart)
     for f in (group, measure):
@@ -657,29 +898,56 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     if fanned:
         raise TypeRefused(fan_refusal(measure['name'], pipeline, chart['fn'] if kind in ('number', 'bar', 'pie') else 'table'))
     adds = measure is not None and measure.get('doubled_rows') and (kind == 'table' or (kind in ('number', 'bar', 'pie') and chart['fn'] in DOUBLED_FNS))   # adding up values that may share objects
+    rows = None   # the rows themselves, when the chart reads what only Python can
+    if sel['post'] or any(f is not None and f['derived'] for f in (group, measure)):
+        rows = _fetch(conn, sel)
+    total = len(rows) if rows is not None else _count(conn, sel)
+    placed = unplaced = None
+    if reached is not None and rows is not None:
+        placed, unplaced = [], []
+        for r in rows:
+            link = _key(r['rec'], reached['here'])
+            if link is not None and link in reached['found']:
+                placed.append({**r, 'via': {chart['group']: reached['found'][link]}})
+            else:
+                unplaced.append({**r, 'via': {reached['link']['key']: ' + '.join('' if r['rec'].get(c) is None else str(r['rec'].get(c)) for c in reached['here'])}} if reached['link']['via'] else r)
+        rows = placed
     by_group = _doubled_groups(rows, group, measure) if adds and group is not None else None   # each bar over its own rows
     doubled = doubled_over(measure['doubled_rows'], [r['pos'] for r in rows]) if adds and group is None else None   # one value over the rows charted
-    out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': None, 'group': group and group['name'], 'measure': measure and measure['name'],   # the standing: once the flag is counted (_flagged)
-           'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': got['pivot']} if 'pivot' in got else {}),
+    out = {'query': query, 'chart': chart, 'rows': total, 'standing': None, 'group': group and group['name'], 'measure': measure and measure['name'],   # the standing: once the flag is counted (_flagged)
+           'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {}),
            **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {}),   # a category or number the model gave each row
            **({'groups_model_written': True} if group is not None and (group.get('model_written') or group.get('ai_generated')) else {})}   # each group's key is a value the model wrote (model_text.LABELS); what code counts over them is not
     if kind == 'histogram':
-        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure]), user), **_histogram(rows, measure, chart['bins'])}
+        if rows is not None:
+            texts = [m for _, m in _pairs(rows, None, measure)]
+        else:
+            texts = [m for _, m in conn.execute(*_stored(sel, None, measure))]
+        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure]), user), **_histogram(texts, chart['bins'])}
     finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn, user)
-    if reached is not None:
-        out = {**out, **_unplaced(reached, measure, chart)}
-    mem = _memory(rows, group, measure)
+    other = None   # the rows a group through a relation does not place
+    if rows is not None:
+        db, source = _memory(_pairs(rows, group, measure)), ('SELECT g, m FROM t', [])
+        if unplaced is not None:
+            other, left_out = _memory(_pairs(unplaced, reached['link'], measure)), ('SELECT g, m FROM t', [])
+    else:
+        register(conn)
+        db, source = conn, _stored(sel, group, measure, reached)
+        if reached is not None:
+            other, left_out = conn, _stored(sel, None, measure, reached, placed=False)
     try:
+        if reached is not None:
+            out = {**out, **_unplaced(other, left_out, reached, measure, chart)}
         if kind == 'number':
             sql, params, _ = _aggregate_sql(chart['fn'], {'name': 'm', 'type': measure['type']} if measure else None)
-            value = mem.execute(f'SELECT {sql} FROM t', params).fetchone()[0]
+            value = db.execute(f'SELECT {sql} FROM ({source[0]})', [*params, *source[1]]).fetchone()[0]
             return finish({'value': value})
         if kind == 'table':
             col = {'name': 'm', 'type': measure['type']}
             aggs = [_aggregate_sql(fn, col) for fn in STAT_COLUMNS]
             parts = ', '.join(a[0] for a in aggs)
             params = [p for a in aggs for p in a[1]]
-            found = [{'key': r[0], 'rows': r[1], 'values': list(r[2:]), 'value': r[1]} for r in mem.execute(f'SELECT g, COUNT(*), {parts} FROM t GROUP BY g', params)]
+            found = [{'key': r[0], 'rows': r[1], 'values': list(r[2:]), 'value': r[1]} for r in db.execute(f'SELECT g, COUNT(*), {parts} FROM ({source[0]}) GROUP BY g', [*params, *source[1]])]
             for item in found:
                 item['label'] = _group_label(group, item['key'], meaning) if group else tr('全部', 'All')
             shown, left = _arranged(group, found, chart) if group else (found, [])
@@ -687,12 +955,13 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
                 item.pop('value', None)
             return finish({'columns': [{'fn': fn, 'name': name} for fn, name in STAT_COLUMNS.items()], 'table': shown, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left),
                            'hidden_groups': _named(left, False)}, shown)
-        items, left = _arranged(group, _grouped(mem, group, measure, chart['fn'], meaning), chart)
+        items, left = _arranged(group, _grouped(db, source, group, measure, chart['fn'], meaning), chart)
         if kind == 'pie' and any(isinstance(i['value'], (int, float)) and i['value'] < 0 for i in items):
             raise TypeRefused(tr('这一列有负数，不能画成饼图（份额不能是负的）', 'This column has negative numbers and cannot be drawn as a pie chart (a share cannot be negative)'))
         return finish({'groups': items, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left), 'hidden_groups': _named(left, measure is not None)}, items)
     finally:
-        mem.close()
+        for made in {db, other} - {conn, None}:
+            made.close()
 
 
 # --- a group reached through a relation --------------------------------------------------------------------------------------------------------------------
@@ -717,63 +986,54 @@ def reach_options(conn, user: dict | None, english: str) -> list[dict]:
     return out
 
 
-def _reach(conn, user: dict | None, table: dict, query: dict, key: str, rows: list[dict]) -> dict:
-    """The rows given a group through a relation: {'field', 'placed' (the rows whose key finds a row on the other end, each with its value), 'unplaced' (the rows
-    whose key finds none), 'link' (a field that reads the key), 'used'}."""
+def _reach(conn, user: dict | None, table: dict, query: dict, key: str) -> dict:
+    """A group through a relation: {'field', 'found' ({the key of a row on the other end, as it is matched: the value of the column the group reads}, read over
+    the rows of the other type this person may read, the first row of a key), 'here' (the columns of this type that carry the key), 'link' (a field that reads
+    the key, for the rows it does not place), 'other_name', 'used'}."""
     _, relation, column = key.split(':', 2) if key.count(':') >= 2 else (None, None, None)
     rel = next((r for r in _relations_of(conn, user, query['type']) if r['id'] == relation and _many_end(r)), None)
     if rel is None:
         raise TypeRefused(tr(f'这个关系不是从“{table["content"]["name"]}”连到一个对象的（多对一）：{relation}', f'This relation does not connect "{table["content"]["name"]}" to a single object (many to one): {relation}'))
     rc = _content(element_row(conn, relation_id(relation)))
     other_side = 'to' if rel['side'] == 'from' else 'from'
-    other = _load(conn, user, rel['other'])
+    other = _frame(conn, user, rel['other'])
     base = other['by_key'].get(column)
     if base is None or base['derived']:
         raise TypeRefused(tr(f'“{rel["other_name"]}”里没有“{column}”这个字段', f'"{rel["other_name"]}" has no field "{column}"'))
     here, there = as_list(rc[f'{rel["side"]}_column']), as_list(rc[f'{other_side}_column'])
     found: dict = {}
-    for r in other['rows']:
+    for r in _fetch(conn, _picking(other), columns=[*there, base['column']]):
         link = _key(r['rec'], there)
         if link is not None:
             found.setdefault(link, _value(r, base))   # a key that repeats on the one end keeps its first row: a confirmed relation has none
     field = {**base, 'key': key, 'name': tr(f'{rel["other_name"]}的{base["name"]}', f'{rel["other_name"]}: {base["name"]}'), 'via': True, 'is_key': False}
-    placed, unplaced = [], []
-    for r in rows:
-        link = _key(r['rec'], here)
-        if link is not None and link in found:
-            placed.append({**r, 'via': {key: found[link]}})
-        else:
-            unplaced.append(r)
     if len(here) == 1:   # the rows it could not place are named by the key they carry: one column as itself
         shown = {'key': here[0], 'column': here[0], 'derived': False, 'via': False}
     else:   # several: the columns together (site + slot), as the relation reads them
         shown = {'key': ' + '.join(here), 'column': None, 'derived': False, 'via': True}
-        unplaced = [{**r, 'via': {**r.get('via', {}), shown['key']: ' + '.join('' if r['rec'].get(c) is None else str(r['rec'].get(c)) for c in here)}} for r in unplaced]
-    return {'field': field, 'placed': placed, 'unplaced': unplaced, 'link': shown, 'other_name': rel['other_name'],
-            'used': [relation_id(relation), other['row']['element_id']]}
+    return {'field': field, 'found': found, 'here': here, 'link': shown, 'other_name': rel['other_name'], 'used': [relation_id(relation), other['row']['element_id']]}
 
 
-def _unplaced(reached: dict, measure: dict | None, chart: dict) -> dict:
+def _unplaced(db, source: tuple[str, list], reached: dict, measure: dict | None, chart: dict) -> dict:
     """The rows a group through a relation could not place, by the key they carry: {'unplaced': [{'label', 'rows', 'value'}], 'unplaced_groups', 'unplaced_rows'}."""
-    rows = reached['unplaced']
+    rows = db.execute(f'SELECT COUNT(*) FROM ({source[0]})', source[1]).fetchone()[0]
     if not rows:
         return {'unplaced': [], 'unplaced_groups': 0, 'unplaced_rows': 0}
-    mem = _memory(rows, reached['link'], measure)
-    try:
-        items = sorted(_grouped(mem, {'labels': {}, 'code': False}, measure, chart['fn'] if chart['kind'] in ('bar', 'pie') else 'count', True), key=lambda i: (-i['rows'], str(i['label'])))
-    finally:
-        mem.close()
+    items = sorted(_grouped(db, source, {'labels': {}, 'code': False}, measure, chart['fn'] if chart['kind'] in ('bar', 'pie') else 'count', True), key=lambda i: (-i['rows'], str(i['label'])))
     with_value = measure is not None and chart['kind'] in ('bar', 'pie')
-    return {'unplaced': _named(items, with_value), 'unplaced_groups': len(items), 'unplaced_rows': len(rows), 'unplaced_through': reached['other_name']}
+    return {'unplaced': _named(items, with_value), 'unplaced_groups': len(items), 'unplaced_rows': rows, 'unplaced_through': reached['other_name']}
 
 
 # --- one object ------------------------------------------------------------------------------------------------------------------------------------------
 
+@_one_read
 def explore_object(conn, user: dict | None, english: str, n) -> dict:
     """One object: its fields (as the objects tab shows a row), and for each relation of its type the objects related to it (how many, the first few) with the query
     that opens the whole set in the explorer. A type or a relation this person may not see is not listed; the counts are of the rows they may read."""
-    table = _load(conn, user, english)
-    found = next((r for r in table['rows'] if r['n'] == n), None)
+    table = _frame(conn, user, english)
+    sel = _picking(table)
+    _keep_rows(sel, _rows_at(conn, table, 'n', [int(n)]) if isinstance(n, int) and n > 0 else [])
+    found = next(iter(_fetch(conn, sel)), None)
     if found is None:
         raise TypeRefused(tr('没有这个对象', 'There is no such object'), 404)
     key, text = _object_key(table, found)
@@ -782,11 +1042,13 @@ def explore_object(conn, user: dict | None, english: str, n) -> dict:
         try:
             query = {'type': rel['other'], 'view': None, 'filters': [], 'rows': None,
                      'pivot': {'relation': rel['id'], 'side': rel['side'], 'source': {'type': english, 'view': None, 'filters': [], 'rows': [n], 'pivot': None}}}
-            got = select(conn, user, query)
+            got = _select(conn, user, query)
+            count = _count(conn, got['sel'])
+            first = _fetch(conn, got['sel'], 0, RELATED_SHOWN)
         except TypeRefused:   # the other type's data is gone or unreadable now: the page does not list a count it cannot stand behind
             continue
-        other = got['table']
-        related.append({**rel, 'count': len(got['rows']), 'objects': [{'n': r['n'], 'text': _object_key(other, r)[1], 'name': _name_of(other, r)} for r in got['rows'][:RELATED_SHOWN]], 'query': query,
+        other = got['frame']
+        related.append({**rel, 'count': count, 'objects': [{'n': r['n'], 'text': _object_key(other, r)[1], 'name': _name_of(other, r)} for r in first], 'query': query,
                         'rows_limited': other['limit'] is not None})
     return {'type': _type_line(conn, user, table['row']), 'n': n, 'key': key, 'text': text, 'columns': _columns(table), 'row': _display(table, found), 'enums': _enums(table),
             'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'related': related, 'standing': _standing(conn, [table['row']['element_id']], (), user)}

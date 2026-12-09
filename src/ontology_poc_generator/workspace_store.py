@@ -7,6 +7,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 """
 from __future__ import annotations
 
+from ontology_poc_generator import heavy_work
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
@@ -182,6 +183,8 @@ def open_workspace(path) -> sqlite3.Connection:
     if str(path) != ':memory:' and not os.path.exists(path):
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))   # made private from the start, not after a moment at the umask's mode
     conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
+    if str(path) != ':memory:':
+        _write_ahead(conn)
     conn.executescript(SCHEMA + ACCOUNTS_SCHEMA)
     if str(path) != ':memory:':
         os.chmod(path, 0o600)   # the file holds password hashes and sessions: this account only
@@ -203,6 +206,21 @@ def open_workspace(path) -> sqlite3.Connection:
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
     return conn
+
+
+def _write_ahead(conn) -> None:
+    """The file in write-ahead-log mode (kept in the file once set): a reader works on the version committed when it began and never holds up a commit, and a
+    commit never holds up a reader; writers still go one at a time (BEGIN IMMEDIATE). synchronous stays FULL, SQLite's default: every commit is on disk before
+    it is answered, as it was in rollback mode, because a commit here is a person's confirmation, signature or sent action that the log must keep through a
+    power cut; commits are few, so the one sync each costs is not what a page waits on. The file is then three: workspace.sqlite with -wal and -shm beside it
+    while it is open (made with its 0600 mode), folded back into the one file when the last connection closes. A copy is made with SQLite's backup (as
+    upload_preview and change_preview do), never by copying workspace.sqlite alone. When another connection holds the file and the switch cannot be made now,
+    the next open makes it."""
+    try:
+        conn.execute('PRAGMA journal_mode = WAL')
+    except sqlite3.OperationalError:   # busy past the timeout while the file is switched: it opens as it is
+        pass
+    conn.execute('PRAGMA synchronous = FULL')
 
 
 def _never_reuse_ids(conn) -> None:
@@ -1189,6 +1207,7 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
     how many of them the reader left out and why ({'blank': 2, 'title': 1}); without them the records are all there was.
     mode ('new', 'update_by_key', 'overwrite') and changes ({'changed', 'added', 'unchanged', ...}) are kept on the version beside who.
     Raises RowCountMismatch, writing nothing, when the rows do not add up or what was stored is not what was received."""
+    heavy_work.need()   # the stored rows are read back column by column: during a request, in a slot (under the upload lock: one at a time already)
     dropped = {k: n for k, n in (dropped or {}).items() if n}
     expected = len(records)
     rows_in = expected + sum(dropped.values()) if rows_in is None else rows_in
@@ -1248,13 +1267,57 @@ def _set_current(conn, who: str, dataset: dict) -> None:
              before={'dataset_id': before[0] if before else None}, after={'dataset_id': dataset['id']})
 
 
+READ_CHUNK = 5000   # rows handed to Python as one value by dataset_records
+
+
 def dataset_records(conn, dataset: dict) -> list[dict]:
-    """Every row of one stored dataset version, in the order it was stored, as {column: text or None}."""
-    return list(each_record(conn, dataset))
+    """Every row of one stored dataset version, in the order it was stored, as {column: text or None}.
+
+    The rows come READ_CHUNK at a time as one JSON value each, not one SQLite step per row: the sqlite3 module lets go of the GIL at every step and takes it
+    back, and with many requests reading at once those hand-overs, not the reading, took the time (G6.2: 10 threads reading 100,000 rows each, 29 s one
+    step per row against 2.4 s). JSON carries text (a NUL in it too) and NULL as they are. A table with a column not declared TEXT, or a cell JSON cannot hold
+    (a BLOB, which a TEXT column keeps as it is), is read a step per row, as before. Everything is read in one read transaction. During a request, a slot of
+    heavy_work first (need)."""
+    heavy_work.need()
+    table = _quote(dataset['table_name'])
+    began = not conn.in_transaction
+    if began:
+        conn.execute('BEGIN')
+    try:
+        row = table_row(conn, table)   # rowid, or its other name (sql_names)
+        found = conn.execute(f'PRAGMA temp.table_info({table})').fetchall() or conn.execute(f'PRAGMA main.table_info({table})').fetchall()
+        names = [c[1] for c in found]
+        if names and all((c[2] or '').upper() == 'TEXT' for c in found):
+            try:
+                return _records_in_chunks(conn, table, row, names)
+            except sqlite3.OperationalError as exc:
+                if 'BLOB' not in str(exc):
+                    raise
+        cursor = conn.execute(f'SELECT * FROM {table} ORDER BY {row}')
+        names = [c[0] for c in cursor.description]
+        return [dict(zip(names, r)) for r in cursor]
+    finally:
+        if began:
+            conn.execute('COMMIT')
+
+
+def _records_in_chunks(conn, table: str, row: str, names: list[str]) -> list[dict]:
+    listed = ', '.join(_quote(c) for c in names)
+    chunk = f'SELECT json_group_array(json(j)) FROM (SELECT json_array({row}, {listed}) AS j FROM {table} {{after}} ORDER BY {row} LIMIT {READ_CHUNK})'
+    out = []
+    got = json.loads(conn.execute(chunk.format(after='')).fetchone()[0])
+    while got:
+        out.extend(dict(zip(names, r[1:])) for r in got)
+        if len(got) < READ_CHUNK:
+            break
+        got = json.loads(conn.execute(chunk.format(after=f'WHERE {row} > ?'), (got[-1][0],)).fetchone()[0])
+    return out
 
 
 def each_record(conn, dataset: dict):
-    """dataset_records one row at a time, for a reader that keeps only some or writes each out (a download: object_types.type_objects)."""
+    """dataset_records one row at a time, for a reader that keeps only some or writes each out (a download: object_types.type_objects). During a request, a
+    slot of heavy_work first (need), taken now and not at the first row."""
+    heavy_work.need()
     cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY {table_row(conn, _quote(dataset["table_name"]))}')   # rowid, or its other name (sql_names)
     names = [c[0] for c in cursor.description]
     return (dict(zip(names, row)) for row in cursor)
