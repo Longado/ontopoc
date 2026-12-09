@@ -25,16 +25,17 @@ import unittest
 from ontology_poc_generator import accounts, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
 from ontology_poc_generator.workspace_store import _quote, open_workspace
+from tests.test_store_queries import BLOBS, ODD   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
 
 KEYS = ['t01', 't02', 'T03', ' t04', 't05 ', '7', '8', '9.000', '6.0\x00', '5\x00', '4\x00x', '010', 'x　', 'Kelvin K', '１２', 'a\x00b', 'straße', 'İd', '日本', 'ǅ1', '-0', '1e3', '2000', 'x|7|north', 'q|T01']
 EDGE = [None, '', ' ', '7', '007', '7.0', ' 7 ', '7\x00', '7.0\x00', 'a\x00b', '\x01ctl', '\r', 'x\r\n', '１２', '١٢', 'İstanbul', 'straße', 'STRASSE', 'Kelvin K',
         '日本語', 'ǅ', '1e3', 'inf', 'nan', '-0', '1_000', '2000', '2000.0', '1999.9999999999', '0.1', '1' + '0' * 20, '99999999999999999', 'west', 'WEST', ' west',
-        'west ', 'east', 'a  b', '\t7', '12', '3.14159', '-2000', '.5', '5.', '+5', '1,000', '١٢.5']
+        'west ', 'east', 'a  b', '\t7', '12', '3.14159', '-2000', '.5', '5.', '+5', '1,000', '١٢.5', *ODD]
 NUMBERS = ['12', '7', '0.1', '0.2', '0.3', '1999.9999999999', '2000', '2000.0', '-0', '1e3', '3.14159', '.5', '1' + '0' * 20, '99999999999999999', '1,000', '１２', '7\x00',
-           None, '', 'x', ' 12 ', '-2000', '5.', '1.0000000000000002', '0.1']
-TEAMS = ['west', 'West', ' west', 'east', 'EAST', 'north', '', None, '7', '7.0', 'a\x00b', 'straße', 'STRASSE', 'İstanbul', 'x\r']
+           None, '', 'x', ' 12 ', '-2000', '5.', '1.0000000000000002', '0.1', *ODD[:16]]
+TEAMS = ['west', 'West', ' west', 'east', 'EAST', 'north', '', None, '7', '7.0', 'a\x00b', 'straße', 'STRASSE', 'İstanbul', 'x\r', 'west\x00', '\x00west', '7\r\n', '\uff17']
 PLACES = [{'name': n, 'size': s} for n, s in [('west', '10'), ('east', '20.5'), ('north', '1e3'), ('7', '7'), ('straße', ''), ('İstanbul', 'x'), ('south', '-0')]]
 THINGS = [{'id': f't{i:02d}', 'team': 'west', 'num': str(i), 'txt': f'w{i}', 'k': str(i % 3), 'day': '2024-01-05'} for i in range(60)]
 LINKS = [{'id': f'l{i:03d}', 'thing': f't{i % 60:02d}', 'w': str(i), 'tag': 'a'} for i in range(150)]
@@ -218,8 +219,8 @@ class QueryWorld(SigningTestCase):
                          (rnd.choice(spellings), rnd.choice(NUMBERS), rnd.choice(['a', 'a', 'b', 'A', ' a', None]), i + 1))
         if odd_bytes:   # BLOBs, and with 'and text' text that is not UTF-8 (a lone surrogate's bytes), in a key, a group, a measure and a filtered column
             for table, column, rowid in (('things', 'txt', 3), ('things', 'team', 4), ('links', 'w', 6), ('links', 'tag', 7), ('links', 'thing', 8), ('things', 'id', 9)):
-                conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (b'\xff7', rowid))
-                conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (b'7', rowid + 10))
+                conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (BLOBS[rowid % len(BLOBS)], rowid))
+                conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (BLOBS[(rowid + 1) % len(BLOBS)], rowid + 10))
                 if odd_bytes == 'and text':
                     conn.execute(f"UPDATE {_quote(tables[table])} SET {_quote(column)} = CAST(x'eda080' AS TEXT) WHERE rowid = ?", (rowid + 20,))
         conn.execute(f'DELETE FROM {_quote(tables["things"])} WHERE rowid = 5')
