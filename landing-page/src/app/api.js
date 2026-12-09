@@ -47,6 +47,14 @@ export const createUser = (fields) => send("/api/users", fields);
 export const updateUser = (id, fields) => send("/api/users/update", { id, ...fields });
 export const setUserDisabled = (id, disabled) => send("/api/users/disable", { id, disabled });
 export const resetUserPassword = (id, password) => send("/api/users/reset-password", { id, password });
+// custom roles (rights.py): an admin's; a person holds one with updateUser(id, {custom_role: id or null})
+export const getRoles = () => request("/api/users/roles");   // {roles, caps: {viewer, builder}}
+export const createRole = (fields) => send("/api/users/roles", fields).then((b) => b.role);
+export const updateRole = (fields) => send("/api/users/roles/update", fields).then((b) => b.role);
+export const deleteRole = (role) => send("/api/users/roles/delete", { id: role.id, version: role.version });
+// who may edit an asset (kind: type, profile, function, board): its owner, its edit list, admins
+export const getEditors = (kind, id) => request(`/api/workspace/editors?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`);
+export const setEditors = (body) => send("/api/workspace/editors", body);   // rightsModel.editorsPayload
 export const getTwoPerson = () => request("/api/settings").then((b) => b.two_person);
 export const setTwoPerson = (enabled) => send("/api/settings", { two_person: enabled }).then((b) => b.two_person);
 /** The whole settings object ({two_person, smtp}): the Settings page reads both at once. */
