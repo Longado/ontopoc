@@ -214,29 +214,31 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     from ontology_poc_generator import outside_mcp   # it reads this module
     skills = _skills(given.get('skills'))
     tools = outside_mcp.profile_tools(conn, given.get('tools'), skills, (old or {}).get('tools'))
-    access = _access(conn, given.get('access'))
+    access = _access(conn, given.get('access'), (old or {}).get('access'))
     from ontology_poc_generator import published_functions   # it reads this module
     functions = published_functions.profile_functions(conn, user, given.get('functions'))
-    editors = _editors(conn, given.get('editors'))
+    editors = _editors(conn, given.get('editors'), (old or {}).get('editors'))
     return {'english_name': english, 'name': _line(given.get('name'), '名称', 'The name', MAX_NAME, True), 'instructions': _instructions(given.get('instructions', '')),
             'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {}),
             **({'access': access} if access is not None else {}), **({'functions': functions} if functions else {}), **({'editors': editors} if editors is not None else {})}
 
 
-def _editors(conn, value) -> dict | None:
-    """The edit list as written (rights): None, or {'people': user ids, 'roles': built-in names and role:<id>}."""
+def _editors(conn, value, old=None) -> dict | None:
+    """The edit list as written (rights): None, or {'people': user ids, 'roles': built-in names and role:<id>}. Only names that `old` (the list before this
+    edit) did not hold are checked: a disabled person or a deleted role already on it never blocks a save."""
     if value is None:
         return None
     if not isinstance(value, dict) or set(value) - {'people', 'roles'}:
         _refuse('editors 写成 {people: [用户编号], roles: [角色]}，或 null 表示每位建设者', 'editors is {people: [user ids], roles: [roles]}, or null for every builder')
     from ontology_poc_generator import rights
     try:
-        return {'people': rights._people(conn, value.get('people', [])), 'roles': rights._roles(conn, value.get('roles', []))}
+        kept = old if isinstance(old, dict) else {}
+        return {'people': rights._people(conn, value.get('people', []), kept.get('people') or ()), 'roles': rights._roles(conn, value.get('roles', []), kept.get('roles') or ())}
     except rights.RightsRefused as exc:
         raise ProfileRefused(str(exc), exc.status) from None
 
 
-def _access(conn, value) -> dict | None:
+def _access(conn, value, old=None) -> dict | None:
     """The access list as written: None (no list: everyone eligible), or {'people': ids of accounts that are there and not disabled, sorted, 'roles': names of
     ROLES in their order}. Both may be empty: then only the owner and admins. 400 for anything else."""
     if value is None:
@@ -256,7 +258,7 @@ def _access(conn, value) -> dict | None:
     if any(r not in ROLES and not rights.ROLE_KEY.fullmatch(r) for r in roles):
         _refuse(f'access 的角色只能是 {"、".join(ROLES)}', f'access roles are {", ".join(ROLES)}')
     try:
-        roles = rights.check_roles(conn, roles)   # a custom role (role:<id>) that exists, after the built-in ones in their order
+        roles = rights.check_roles(conn, roles, ((old or {}).get('roles') or ()) if isinstance(old, dict) else ())   # a custom role (role:<id>) that exists or was already named
     except rights.RightsRefused as exc:
         raise ProfileRefused(str(exc), exc.status) from None
     return {'people': sorted(set(people)), 'roles': roles}

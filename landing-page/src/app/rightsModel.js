@@ -21,7 +21,7 @@ export function editorsSummary(view) {
   if (!view) return { owner: "", line: "" };
   const owner = view.owner?.name ? t("rights.panel.owner", { name: view.owner.name }) : "";
   if (!view.listed) return { owner, line: t("rights.panel.default", { who: view.default }) };
-  const names = joined([...(view.people ?? []).map((p) => p.name), ...(view.roles ?? []).map((r) => r.name)]);
+  const names = joined([...(view.people ?? []), ...(view.roles ?? [])].map(entryLabel));
   return { owner, line: names ? t("rights.panel.listed", { names }) : t("rights.panel.onlyOwner") };
 }
 
@@ -40,7 +40,14 @@ export function pickedCaps(capsByBase, base, ticked) {
 /** A role's capabilities as one line. */
 export const capsLine = (caps) => joined((caps ?? []).map(capLabel));
 
-/** POST /api/workspace/editors body: people and roles, or both null for the default; a profile also sends the version it was read at. */
+/** POST /api/workspace/editors body: people and roles, or both null for the default, and the version of the list as it was read (a profile's own version
+ * for a profile): the service answers 409 when someone changed it since. */
 export function editorsPayload(kind, id, { people, roles, useDefault }, version) {
-  return { kind, id, ...(useDefault ? { people: null, roles: null } : { people, roles }), ...(kind === "profile" ? { version } : {}) };
+  return { kind, id, ...(useDefault ? { people: null, roles: null } : { people, roles }), version };
 }
+
+/** A list entry as shown: a disabled person marked, a deleted person or role in the service's words. */
+export const entryLabel = (entry) => (entry?.disabled ? t("rights.panel.disabled", { name: entry.name }) : entry?.name ?? "");
+
+/** The entries of a list that are not among the choices (a disabled or deleted person, a deleted role): shown in the dialog so they can be taken off. */
+export const staleEntries = (listed, choices) => (listed ?? []).filter((e) => !(choices ?? []).some((c) => c.id === e.id));

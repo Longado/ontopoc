@@ -27,6 +27,7 @@ export default {
   "panel.roles": "Roles",
   "panel.useDefault": "Back to the default",
   "panel.save": "Save",
+  "panel.disabled": "{name} (disabled)",
   "roles.title": "Roles",
   "roles.new": "New role",
   "roles.edit": "Edit",
@@ -42,7 +43,7 @@ export default {
   "roles.dialogNew": "New role",
   "roles.dialogEdit": "Edit {name}",
   "roles.deleteTitle": "Delete {name}",
-  "roles.deleteText": "Nobody holds it any more. Lists that name it stop matching anyone.",
+  "roles.deleteText": "Nobody holds it any more. A list that still names it keeps it from being deleted, and the answer says which.",
   "roles.pickAria": "{name}: custom role",
   "roles.noCustom": "No custom role",
 };

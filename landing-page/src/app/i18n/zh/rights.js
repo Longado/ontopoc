@@ -27,6 +27,7 @@ export default {
   "panel.roles": "角色",
   "panel.useDefault": "恢复默认",
   "panel.save": "保存",
+  "panel.disabled": "{name}（已停用）",
   "roles.title": "角色",
   "roles.new": "新建角色",
   "roles.edit": "改",
@@ -42,7 +43,7 @@ export default {
   "roles.dialogNew": "新建角色",
   "roles.dialogEdit": "改{name}",
   "roles.deleteTitle": "删除{name}",
-  "roles.deleteText": "已经没人用它了。写着它的名单从此不再对应任何人。",
+  "roles.deleteText": "已经没人用它了。还有名单写着它时删不了，回答里会说是哪些名单。",
   "roles.pickAria": "{name}：自定义角色",
   "roles.noCustom": "不用自定义角色",
 };

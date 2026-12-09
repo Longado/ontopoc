@@ -374,14 +374,31 @@ def may_change(conn, user: dict | None, kind: str, asset_id) -> bool:
     return user.get('id') is not None and user.get('id') == owner_id(conn, kind, asset_id) and not withdrawn(user, KIND_CAP[kind])
 
 
+def list_version(conn, kind: str, asset_id) -> int:
+    """What a change of the list names as the version it read: a profile's own version (its list is part of it), else the list's (0 before it has one)."""
+    if kind == 'profile':
+        row = _profile_row(conn, asset_id)
+        return row['version'] if row else 0
+    found = _stored(conn, kind, asset_id)
+    return found[3] if found else 0
+
+
+def _person_entry(p: int, names: dict, disabled: set) -> dict:
+    if p not in names:
+        return {'id': p, 'name': tr('已删除的用户', 'Deleted user'), 'gone': True}
+    return {'id': p, 'name': names[p], **({'disabled': True} if p in disabled else {})}
+
+
 def view(conn, user: dict | None, kind: str, asset_id) -> dict:
     names, roles = _names(conn), _role_names(conn)
+    disabled = {i for (i,) in conn.execute('SELECT id FROM user WHERE disabled = 1')}
     listed = edit_list(conn, kind, asset_id)
     owner = owner_id(conn, kind, asset_id)
     verdict = may(conn, user, KIND_CAP[kind], (kind, asset_id))
     out = {'kind': kind, 'id': asset_id, 'owner': {'id': owner, 'name': names[owner]} if owner in names else None, 'listed': listed is not None,
-           'people': [{'id': p, 'name': names[p]} for p in (listed or {}).get('people', []) if p in names],
-           'roles': [{'id': r, 'name': roles[r]} for r in (listed or {}).get('roles', []) if r in roles],
+           'people': [_person_entry(p, names, disabled) for p in (listed or {}).get('people', [])],   # a disabled or deleted person too, marked: the owner takes them off
+           'roles': [{'id': r, 'name': roles[r]} if r in roles else {'id': r, 'name': tr('已删除的角色', 'Deleted role'), 'gone': True} for r in (listed or {}).get('roles', [])],
+           'version': list_version(conn, kind, asset_id),
            'default': tr('主人和管理员', 'The owner and admins') if kind == 'board' else tr('每位建设者', 'Every builder'),
            'may_change': may_change(conn, user, kind, asset_id), 'can_edit': verdict.ok, 'ask': ask_names(conn, kind, asset_id)}
     if not verdict.ok:
@@ -400,27 +417,32 @@ def read(conn, user: dict | None, query: dict) -> dict:
         conn.execute('COMMIT')
 
 
-def _people(conn, value) -> list[int]:
+def _people(conn, value, kept=()) -> list[int]:
+    """The people of a list as written. Someone newly named must be there and active; someone the list already named (`kept`) stays, disabled or gone,
+    so a list is never stuck on a person who left: the page shows them marked, to be taken off."""
     if not isinstance(value, list) or len(value) > MAX_PEOPLE or any(isinstance(p, bool) or not isinstance(p, int) for p in value):
         _refuse(f'people 要写成用户编号的列表，最多 {MAX_PEOPLE} 人', f'people must be a list of user ids, at most {MAX_PEOPLE}')
     there = {i for (i,) in conn.execute('SELECT id FROM user WHERE disabled = 0')}
-    if any(p not in there for p in value):
+    if any(p not in there and p not in kept for p in value):
         _refuse('名单里有不在的用户', 'The list names a user who is not there')
     return sorted(set(value))
 
 
-def _roles(conn, value) -> list[str]:
+def _roles(conn, value, kept=()) -> list[str]:
+    """The roles of a list as written. A role newly named must exist; one the list already named (`kept`) stays even when it is gone (a role deleted before
+    deleting was refused while a list named it), so a save that keeps it is not refused."""
     if not isinstance(value, list) or any(not isinstance(r, str) for r in value):
         _refuse('roles 要写成角色的列表（builder、viewer 或 role:编号）', 'roles must be a list of roles (builder, viewer or role:<id>)')
-    there = {f'role:{i}' for (i,) in conn.execute('SELECT id FROM role_def')}
+    there = {f'role:{i}' for (i,) in conn.execute('SELECT id FROM role_def')} | {r for r in kept if isinstance(r, str) and ROLE_KEY.fullmatch(r)}
     if any(r not in ('viewer', 'builder', 'admin') and r not in there for r in value):
         _refuse('名单里有不存在的角色', 'The list names a role that does not exist')
     return [r for r in ('viewer', 'builder', 'admin') if r in value] + sorted({r for r in value if r in there}, key=lambda r: int(r[5:]))
 
 
-def check_roles(conn, value) -> list[str]:
-    """A list of roles as a use list may name them (agent_profiles.access, a board's named audience): built-in names and role:<id> of roles that exist."""
-    return _roles(conn, value)
+def check_roles(conn, value, kept=()) -> list[str]:
+    """A list of roles as a use list may name them (agent_profiles.access, a board's named audience): built-in names and role:<id> of roles that exist, or
+    that the list already named (`kept`)."""
+    return _roles(conn, value, kept)
 
 
 def _warnings(conn, people: list[int]) -> list[str]:
@@ -440,7 +462,8 @@ def _named(conn, listed: dict | None) -> dict | None:
 
 def set_editors(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     """POST /api/workspace/editors {kind, id, people, roles} (both null: back to today's rule) by the owner or an admin; {kind, id, owner} by an admin, handing
-    the asset to another person. A profile's list ({..., version}) is an edit of the profile: it waits for another person to confirm it. Logged."""
+    the asset to another person. `version`: the list's as read (list_version), 409 when it changed since; a profile's list is an edit of the profile, at the
+    profile's version: it waits for another person to confirm it. Only names newly put on the list are checked (_people, _roles). Logged."""
     from ontology_poc_generator.workspace_store import log_line
     if user is not None and user.get('token_id') is not None:
         _refuse('要由本人登录页面来改', 'This is done by a person signed in to the page', 403, 'token')
@@ -457,9 +480,15 @@ def set_editors(conn, user: dict | None, payload: dict, who: str | None) -> dict
                 raise RightsRefused(role_text(user, KIND_CAP[kind]), 403, 'role')
             if not may_change(conn, user, kind, asset_id):
                 _refuse('只有主人和管理员能改谁可以编辑', 'Only the owner and admins change who may edit', 403)
-            clear = payload.get('people') is None and payload.get('roles') is None
-            new = None if clear else {'people': _people(conn, payload.get('people', [])), 'roles': _roles(conn, payload.get('roles', []))}
+            version = payload.get('version')
+            if isinstance(version, bool) or not isinstance(version, int):
+                _refuse('要写你看到的版本（version）', 'Give the version you read (version)')
+            if kind != 'profile' and version != list_version(conn, kind, asset_id):   # a profile's own version is checked by its edit (agent_profiles.update)
+                _refuse('谁可以编辑在你看过之后被改了，请刷新后再改。', 'Who can edit it was changed after you looked. Refresh and change it again.', 409)
             before = edit_list(conn, kind, asset_id)
+            clear = payload.get('people') is None and payload.get('roles') is None
+            new = None if clear else {'people': _people(conn, payload.get('people', []), (before or {}).get('people', ())),
+                                      'roles': _roles(conn, payload.get('roles', []), (before or {}).get('roles', ()))}
             if new != before:
                 if kind == 'profile':
                     _profile_editors(conn, user, asset_id, payload.get('version'), new, who)
@@ -611,13 +640,45 @@ def change_role(conn, actor: dict, payload: dict) -> dict:
     return _role_row(conn, row['id'])
 
 
+def where_named(conn, key: str) -> list[str]:
+    """Every list that names the role `key` (role:<id>), in words: an edit list (asset_editors, a profile's), a board's named audience, a profile's use list."""
+    out = []
+    boards = {i: n for i, n in conn.execute('SELECT id, name FROM dashboard')} if _board_table(conn) else {}
+    for kind, asset_id, roles_json in conn.execute('SELECT kind, asset_id, roles_json FROM asset_editors WHERE roles_json IS NOT NULL ORDER BY kind, asset_id'):
+        try:
+            named = key in json.loads(roles_json)
+        except ValueError:
+            named = False
+        if named:
+            shown = boards.get(int(asset_id), asset_id) if kind == 'board' and asset_id.isdigit() else asset_id
+            out.append(tr(f'谁可以编辑{_kind_words(kind)} {shown}', f'who can edit the {_kind_words(kind)} {shown}'))
+    if boards:
+        for name, visible_json in conn.execute("SELECT name, visible_to_json FROM dashboard WHERE scope = 'named' ORDER BY id"):
+            if key in json.loads(visible_json or '[]'):
+                out.append(tr(f'谁可以看看板 {name}', f'who can see the board {name}'))
+    from ontology_poc_generator.object_types import PROFILE_PREFIX
+    for element_id, content_json in conn.execute('SELECT element_id, content_json FROM element_state WHERE substr(element_id, 1, ?) = ? AND content_json IS NOT NULL '
+                                                 'ORDER BY element_id', (len(PROFILE_PREFIX), PROFILE_PREFIX)):
+        content = json.loads(content_json)
+        english = element_id[len(PROFILE_PREFIX):]
+        if key in ((content.get('editors') or {}).get('roles') or []):
+            out.append(tr(f'谁可以编辑智能体配置 {english}', f'who can edit the agent profile {english}'))
+        if key in ((content.get('access') or {}).get('roles') or []):
+            out.append(tr(f'谁可以用智能体配置 {english}', f'who can use the agent profile {english}'))
+    return out
+
+
 def delete_role(conn, actor: dict, payload: dict) -> dict:
-    """POST /api/users/roles/delete {id, version}: refused while anyone holds it, saying how many."""
+    """POST /api/users/roles/delete {id, version}: refused while anyone holds it, saying how many, and while any list names it, saying which (where_named)."""
     from ontology_poc_generator.accounts import _log
     row = _current(conn, payload)
     holders = _holders(conn, row['id'])
     if holders:
         _refuse(f'还有 {len(holders)} 人用着这个角色，先给他们换个角色再删', f'{len(holders)} {"person holds" if len(holders) == 1 else "people hold"} this role: give them another before deleting it', 409)
+    named = where_named(conn, f'role:{row["id"]}')
+    if named:
+        said = tr('；', '; ').join(named)
+        _refuse(f'还有名单用着这个角色：{said}。先把它从这些名单上拿掉。', f'Lists still name this role: {said}. Take it off them first.', 409)
     conn.execute('DELETE FROM role_def WHERE id = ?', (row['id'],))
     _log(conn, actor['username'], f'role:{row["id"]}', 'role_deleted', {'name': row['name'], 'base': row['base'], 'caps': row['caps']})
     return {'deleted': row['id']}

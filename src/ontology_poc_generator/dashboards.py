@@ -311,14 +311,14 @@ def _values(spec: dict, given) -> dict:
     return {p['name']: typed.get(p['name']) or p['default'] for p in spec.get('params', [])}
 
 
-def _publish(conn, payload: dict) -> dict:
+def _publish(conn, payload: dict, kept=()) -> dict:
     scope = payload.get('scope', 'private')
     if not isinstance(scope, str) or scope not in SCOPES:
         raise DashboardRefused(tr(f'发布范围要是 {tr("、", ", ").join(SCOPES)} 之一', f'The audience must be one of: {", ".join(SCOPES)}'))
     visible = payload.get('visible_to') or []
     if scope == 'named':
         active = {i for (i,) in conn.execute('SELECT id FROM user WHERE disabled = 0')}
-        roles = {f'role:{i}' for (i,) in conn.execute('SELECT id FROM role_def')}   # a custom role (rights) names everyone who holds it
+        roles = {f'role:{i}' for (i,) in conn.execute('SELECT id FROM role_def')} | {r for r in kept if isinstance(r, str)}   # a custom role (rights) names everyone who holds it; one the audience already named stays
         if not isinstance(visible, list) or not visible or not all((isinstance(i, int) and not isinstance(i, bool) and i in active) or (isinstance(i, str) and i in roles) for i in visible):
             raise DashboardRefused(tr('指定的人要写成在用账号的编号列表，至少一个', 'Named people must be a list of active account ids, at least one'))
         visible = sorted({i for i in visible if isinstance(i, int)}) + sorted({i for i in visible if isinstance(i, str)}, key=lambda r: int(r[5:]))
@@ -340,13 +340,13 @@ def _publish(conn, payload: dict) -> dict:
     return {'scope': scope, 'visible_to': visible, 'expires_at': expires, 'refresh_seconds': refresh}
 
 
-def _checked(conn, user: dict | None, payload: dict) -> tuple[str, dict, dict]:
+def _checked(conn, user: dict | None, payload: dict, kept=()) -> tuple[str, dict, dict]:
     name = _clean_name(payload.get('name'), tr('看板的名字', 'The board name'), MAX_NAME)
     spec = normalize_spec(payload.get('spec'))
     problem = next((c for c in evaluate(conn, user, spec, {}, _defaults(spec)) if c['status'] != 'ok'), None)   # a component that cannot be worked out is refused here, not found out by the readers
     if problem:
         raise DashboardRefused(tr(f'“{problem["title"]}”：{problem["message"]}', f'"{problem["title"]}": {problem["message"]}'))
-    return name, spec, _publish(conn, payload)
+    return name, spec, _publish(conn, payload, kept)
 
 
 def create_dashboard(conn, user: dict | None, payload: dict) -> dict:
@@ -371,7 +371,7 @@ def update_dashboard(conn, user: dict | None, payload: dict) -> dict:
         raise refused
     if payload.get('version') != record['version']:
         raise DashboardRefused(tr('这个看板在你打开之后被改过，请刷新后再改', 'This board was changed after you opened it. Refresh and edit again'), 409)
-    name, spec, published = _checked(conn, user, payload)
+    name, spec, published = _checked(conn, user, payload, record['visible_to'])
     conn.execute('UPDATE dashboard SET name = ?, spec_json = ?, scope = ?, visible_to_json = ?, expires_at = ?, refresh_seconds = ?, version = version + 1, updated_at = ? WHERE id = ?',
                  (name, json.dumps(spec, ensure_ascii=False), published['scope'], json.dumps(published['visible_to']), published['expires_at'], published['refresh_seconds'], _now(), record['id']))
     conn.execute('DELETE FROM dashboard_last WHERE dashboard_id = ?', (record['id'],))   # what was stored was worked out for the components as they were
