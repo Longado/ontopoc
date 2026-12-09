@@ -24,7 +24,7 @@ Ontology 先约定「有哪些对象、怎么识别、对象之间可以有什�
 
 ## 什么是 ontology MCP？可以怎么用？
 
-这里的 ontology MCP 指智能体通过 MCP 工具读一个团队已确认的本体。设了 `ONTOPOC_TOOLSET=read` 或用只读令牌时，OntoPoc 的 MCP 服务给智能体 9 个只读工具（读定义、提问、列出和读这个令牌开过的团队对话、用 OntoPoc Query 直接算、列出未确认项、读派生属性、看每条定义现在是否已确认、核对实时技能包），按个人令牌的权限算，供 Claude Code、Claude Desktop、Cursor 等客户端通过本机 stdio 调用。接法见 README 的 [MCP / Claude](../README.zh.md#mcp--claude) 一节，清单见 [docs/MCP.zh.md](MCP.zh.md)。
+这里的 ontology MCP 指智能体通过 MCP 工具读一个团队已确认的本体。设了 `ONTOPOC_TOOLSET=read` 或用只读令牌时，OntoPoc 的 MCP 服务给智能体 11 个读的工具（读定义、提问、列出和读这个令牌开过的团队对话、用 OntoPoc Query 直接算、列出未确认项、读派生属性、看每条定义现在是否已确认、核对实时技能包、列出和调用智能体配置允许的已发布函数），按个人令牌的权限算，供 Claude Code、Claude Desktop、Cursor 等客户端通过本机 stdio 调用。接法见 README 的 [MCP / Claude](../README.zh.md#mcp--claude) 一节，清单见 [docs/MCP.zh.md](MCP.zh.md)。
 
 ## OntoPoc 现在适合谁用？
 

@@ -87,6 +87,8 @@ export default {
   "tool.definition_standing": "Whether each definition is confirmed now, by whom, on which data version; why not, when it is not",
   "tool.list_threads": "The team threads this token started",
   "tool.read_thread": "One team thread, each answer as the token's owner may see it now",
+  "tool.list_functions": "The published functions the token's owner may call",
+  "tool.call_function": "Runs a published function through an agent profile that grants it, with no model, and returns its run record",
   "tool.use_live_skill": "Check that the definitions a live skill pack rests on are still the ones exported; if one moved, refuse, naming it and who can confirm it",
   "tool.request_action": "Request an action: it waits in the review queue until another person approves it at the page; never the token or its owner",
   "tool.action_request_status": "Its own action requests and their state: waiting, approved (by whom), rejected, or refused with a reason code",
