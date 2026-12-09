@@ -71,11 +71,9 @@ def _listing(conn, user: dict | None) -> dict:
 
 def listing(conn, user: dict | None) -> dict:
     """GET /api/workspace/type-groups: {groups: [{name, types, count}] by name, ungrouped: [types], note}, only what this person may see; one read."""
-    conn.execute('BEGIN')
-    try:
+    from ontology_poc_generator.needed_questions import _one_moment   # a read transaction, or the caller's
+    with _one_moment(conn):
         return _listing(conn, user)
-    finally:
-        conn.execute('COMMIT')
 
 
 def members(conn, user: dict | None, name: str) -> list[str]:

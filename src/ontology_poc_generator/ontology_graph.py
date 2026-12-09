@@ -203,6 +203,14 @@ def _edge(conn, row: dict, user: dict | None) -> dict:
 # --- the relation graph --------------------------------------------------------------------------------------------------------------------------
 
 def relation_graph(conn, user: dict | None, group: str | None = None) -> dict:
+    """The map (see _relation_graph), read as one moment of the file: one read transaction, so the types, the relations and a group's members cannot move
+    between its reads. Inside a caller's transaction (the lineage), that one."""
+    from ontology_poc_generator.needed_questions import _one_moment   # needed_questions reads the questions' module, which this one reads
+    with _one_moment(conn):
+        return _relation_graph(conn, user, group)
+
+
+def _relation_graph(conn, user: dict | None, group: str | None = None) -> dict:
     """{nodes: the types this person may see, edges: the relations between them (a relation whose type they may not see is not there)}. An edge says how many
     rows of the many side find the one side ('连上 N / M 行'), and whether the declared cardinality holds on the data now.
 

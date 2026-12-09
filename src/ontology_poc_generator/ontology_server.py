@@ -1444,7 +1444,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
                 if not parts:
-                    body = {'types': list_types(conn, self.user), 'hidden': hidden_type_count(conn, self.user)}
+                    with needed_questions._one_moment(conn):   # one read: a type is never listed and counted as hidden at once
+                        body = {'types': list_types(conn, self.user), 'hidden': hidden_type_count(conn, self.user)}
                 elif len(parts) == 1:
                     body = type_page(conn, parts[0], self.user)
                 elif len(parts) == 2 and parts[1] == 'objects':
