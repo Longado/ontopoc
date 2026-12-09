@@ -22,6 +22,7 @@ import re
 import sqlite3
 
 from ontology_poc_generator.accounts import SCHEMA as ACCOUNTS_SCHEMA, two_person
+from ontology_poc_generator.rights import SCHEMA as RIGHTS_SCHEMA
 from ontology_poc_generator.actor import actor_id_for, current_actor, token_mark
 from ontology_poc_generator.public_ontology import normalize_proposal
 
@@ -185,7 +186,7 @@ def open_workspace(path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
     if str(path) != ':memory:':
         _write_ahead(conn)
-    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA)
+    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA + RIGHTS_SCHEMA)
     if str(path) != ':memory:':
         os.chmod(path, 0o600)   # the file holds password hashes and sessions: this account only
     for table, column in (('dataset', 'dropped_json'), ('dataset', 'who'), ('dataset', 'mode'), ('dataset', 'changes_json'), ('check_result', 'dataset_id'), ('check_result', 'null_key_rows'),
@@ -197,6 +198,8 @@ def open_workspace(path) -> sqlite3.Connection:
                           ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
+    if 'custom_role_id' not in {r[1] for r in conn.execute('PRAGMA table_info(user)')}:   # a custom role (rights) narrowing the person's role, which user.role keeps
+        conn.execute('ALTER TABLE user ADD COLUMN custom_role_id INTEGER')
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)

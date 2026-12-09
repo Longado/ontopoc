@@ -115,7 +115,8 @@ def _expired(record: dict) -> bool:
 
 
 def _published_to(user: dict | None, record: dict) -> bool:
-    return record['scope'] == 'everyone' or (record['scope'] == 'named' and user['id'] in record['visible_to'])
+    from ontology_poc_generator.rights import custom_key
+    return record['scope'] == 'everyone' or (record['scope'] == 'named' and (user['id'] in record['visible_to'] or (custom_key(user) or '') in record['visible_to']))
 
 
 def _may_open(user: dict | None, record: dict) -> bool:
@@ -145,40 +146,57 @@ def _reads_nothing(conn, user: dict | None, record: dict) -> bool:
 def _found(conn, user: dict | None, dashboard_id) -> dict:
     row = conn.execute(f'SELECT {COLUMNS} FROM dashboard WHERE id = ?', (dashboard_id,)).fetchone() if isinstance(dashboard_id, int) and not isinstance(dashboard_id, bool) else None
     record = _record(row) if row else None
-    if record is None or not _may_open(user, record) or _reads_nothing(conn, user, record):
+    if record is None or not (_may_open(user, record) or _editor(conn, user, record)) or _reads_nothing(conn, user, record):
         if record is not None and _expired(record) and _published_to(user, record):   # only someone it was published to is told that it has ended: to anyone else it is not there
             raise DashboardRefused(tr('这个看板已经过期，不再开放了', 'This board has expired and is no longer open'), 410)
         raise DashboardRefused(tr('没有这个看板', 'There is no such board'), 404)
     return record
 
 
-def _summary(record: dict, user: dict | None) -> dict:
+def _editor(conn, user: dict | None, record: dict) -> bool:
+    """Someone a board's edit list names (rights), whose role lets them edit boards: they open it and read what it is made of, as its owner does."""
+    from ontology_poc_generator import rights
+    return rights.listed_editor(conn, user, 'board', record['id'])
+
+
+def _summary(record: dict, user: dict | None, editor: bool = False) -> dict:
     return {'id': record['id'], 'name': record['name'], 'owner': record['owner'], 'scope': record['scope'], 'expires_at': record['expires_at'], 'expired': _expired(record),
             'refresh_seconds': record['refresh_seconds'], 'updated_at': record['updated_at'], 'components': len(record['spec']['components']),
-            'mine': _owns(user, record), 'may_change': _owns(user, record) or _is_admin(user)}
+            'mine': _owns(user, record), 'may_change': _owns(user, record) or _is_admin(user) or editor}
 
 
 def list_dashboards(conn, user: dict | None) -> list[dict]:
     ensure_schema(conn)
     records = [_record(r) for r in conn.execute(f'SELECT {COLUMNS} FROM dashboard ORDER BY id DESC')]
-    return [_summary(r, user) for r in records if _may_open(user, r) and not _reads_nothing(conn, user, r)]
+    out = []
+    for r in records:
+        editor = _editor(conn, user, r)
+        if (_may_open(user, r) or editor) and not _reads_nothing(conn, user, r):
+            out.append(_summary(r, user, editor))
+    return out
 
 
 def people(conn, user: dict | None) -> list[dict]:
-    """The accounts a board can be published to by name: for those who may publish (builders and admins), not for a viewer."""
+    """The accounts a board can be published to by name: for those who may publish (builders and admins), not for a viewer. The custom roles (rights) after
+    them, by role:<id>, when there are any."""
     if user is not None and user['role'] == 'viewer':
         return []
-    return [{'id': i, 'name': name} for i, name in conn.execute('SELECT id, display_name FROM user WHERE disabled = 0 ORDER BY display_name')]
+    return [{'id': i, 'name': name} for i, name in conn.execute('SELECT id, display_name FROM user WHERE disabled = 0 ORDER BY display_name')] + \
+        [{'id': f'role:{i}', 'name': name, 'role': True} for i, name in conn.execute('SELECT id, name FROM role_def ORDER BY name')]
 
 
 def dashboard_detail(conn, user: dict | None, dashboard_id: int) -> dict:
     ensure_schema(conn)
     record = _found(conn, user, dashboard_id)
-    if not (_owns(user, record) or _is_admin(user)):   # a reader gets the board worked out (dashboard_data), not what it is made of or who else it went to
+    editor = _editor(conn, user, record)
+    if not (_owns(user, record) or _is_admin(user) or editor):   # a reader gets the board worked out (dashboard_data), not what it is made of or who else it went to
+        from ontology_poc_generator import rights
+        blocked = rights.blocked(conn, user, 'board', record['id'])   # an edit list that leaves this builder out: who to ask
         return {**{k: record[k] for k in ('id', 'name', 'owner', 'scope', 'expires_at', 'refresh_seconds', 'version', 'updated_at')}, **_summary(record, user),
-                'owner_id': None, 'sign_in_note': sign_in_note()}
+                'owner_id': None, 'sign_in_note': sign_in_note(), **({'edit_blocked': blocked} if blocked else {})}
     names = {i: n for i, n in conn.execute('SELECT id, display_name FROM user')}
-    return {**record, **_summary(record, user), 'visible_names': [names.get(i, tr('（已删除）', '(deleted)')) for i in record['visible_to']], 'sign_in_note': sign_in_note(), 'owner_id': record['owner_id']}
+    names.update({f'role:{i}': n for i, n in conn.execute('SELECT id, name FROM role_def')})
+    return {**record, **_summary(record, user, editor), 'visible_names': [names.get(i, tr('（已删除）', '(deleted)')) for i in record['visible_to']], 'sign_in_note': sign_in_note(), 'owner_id': record['owner_id']}
 
 
 # --- what a board is made of ---------------------------------------------------------------------------------------------------------------------------
@@ -300,9 +318,10 @@ def _publish(conn, payload: dict) -> dict:
     visible = payload.get('visible_to') or []
     if scope == 'named':
         active = {i for (i,) in conn.execute('SELECT id FROM user WHERE disabled = 0')}
-        if not isinstance(visible, list) or not visible or not all(isinstance(i, int) and not isinstance(i, bool) and i in active for i in visible):
+        roles = {f'role:{i}' for (i,) in conn.execute('SELECT id FROM role_def')}   # a custom role (rights) names everyone who holds it
+        if not isinstance(visible, list) or not visible or not all((isinstance(i, int) and not isinstance(i, bool) and i in active) or (isinstance(i, str) and i in roles) for i in visible):
             raise DashboardRefused(tr('指定的人要写成在用账号的编号列表，至少一个', 'Named people must be a list of active account ids, at least one'))
-        visible = sorted(set(visible))
+        visible = sorted({i for i in visible if isinstance(i, int)}) + sorted({i for i in visible if isinstance(i, str)}, key=lambda r: int(r[5:]))
     else:
         visible = []
     expires = payload.get('expires_at') or None
@@ -343,8 +362,13 @@ def create_dashboard(conn, user: dict | None, payload: dict) -> dict:
 def update_dashboard(conn, user: dict | None, payload: dict) -> dict:
     ensure_schema(conn)
     record = _found(conn, user, payload.get('id'))
-    if not (_owns(user, record) or _is_admin(user)):
-        raise DashboardRefused(tr('只有看板的主人或管理员能改它', 'Only the board owner or an admin can change it'), 403)
+    from ontology_poc_generator import rights
+    verdict = rights.may(conn, user, 'edit_boards', ('board', record['id']))   # the owner and admins, or its edit list (rights); a custom role without boards
+    if not verdict.ok:
+        refused = DashboardRefused(verdict.text, 403)
+        if rights.edit_list(conn, 'board', record['id']) is not None or verdict.code == 'role':   # with no list the words are today's, and nothing more
+            refused.answer = {'code': verdict.code}
+        raise refused
     if payload.get('version') != record['version']:
         raise DashboardRefused(tr('这个看板在你打开之后被改过，请刷新后再改', 'This board was changed after you opened it. Refresh and edit again'), 409)
     name, spec, published = _checked(conn, user, payload)
