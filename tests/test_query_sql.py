@@ -755,7 +755,7 @@ class StatementDeadline(QueryWorld):
                     with self.assertRaises(wq.QaRefused) as said:
                         wq.ask(conn, ScriptedModel(), None, asked, keep=False)
                 self.assertEqual(said.exception.status, 409)
-                self.assertIn(str(query_sql.STATEMENT_SECONDS), str(said.exception))
+                self.assertIn('-1', str(said.exception))   # the deadline it ran under, in its words
                 self.assertGreater(query_sql.counts()['fallbacks'].get(why, 0), before)
                 self.assertEqual(_answers(wq.ask(conn, ScriptedModel(), None, asked, keep=False)), _answers(python))   # no handler left on the connection
             finally:

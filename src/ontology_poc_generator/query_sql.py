@@ -261,7 +261,11 @@ class Rows:
                 if outer is not None:   # the deadline of the work this answer is part of (pipelines.deadline): it says so in its own words
                     raise
                 fell_back(what, 'a statement past its time limit')
-                return None
+                # refused, not handed to the Python engine: it has no deadline of its own and would take longer still
+                from ontology_poc_generator.workspace_questions import QaRefused   # workspace_questions reads this module
+                raise QaRefused(tr(f'这道题在数据库里算了超过 {STATEMENT_SECONDS} 秒，已经停下。加个过滤条件、用一个视图或行规则缩小范围，或者问得简单一些',
+                                   f'This question ran for more than {STATEMENT_SECONDS} seconds in the database and was stopped. Narrow it with a filter, a view or '
+                                   f'a row rule, or ask a simpler question'), 409) from None
             if isinstance(exc, sqlite3.OperationalError) and 'decode to UTF-8' in str(exc):
                 fell_back(what, 'a stored value that is not UTF-8 text')   # read into Python, it is refused there as it always was
                 return None
