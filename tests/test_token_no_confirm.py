@@ -27,7 +27,8 @@ COVERED = ('/api/workspace/types/confirm', '/api/workspace/types/views/confirm',
            '/api/workspace/questions-queue/rule', '/api/workspace/rule-items/draft',
            '/api/workspace/case-sets/draft', '/api/workspace/profiles/confirm', '/api/workspace/datasets/own',
            '/api/workspace/datasets/own/confirm',
-           '/api/workspace/case-templates/confirm')   # a lab template's column mapping (case_template), confirmed by a person
+           '/api/workspace/case-templates/confirm',   # a lab template's column mapping (case_template), confirmed by a person
+           '/api/workspace/functions/confirm')   # a function published (published_functions), confirmed by a person who did not write it
 # A person-only act that vouches for nothing: removing a document deletes passages that cannot come back (the Leader's ruling, 2026-11-26, doc-answers round 2;
 # sending a document back takes trust away and stays open to a token, as other send-backs). It reaches no confirmation writer, so the test that ties the list to
 # the writers leaves it out.

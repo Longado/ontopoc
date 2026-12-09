@@ -8,12 +8,14 @@ from ontology_poc_generator.access import PERSON_ONLY_POSTS
 from ontology_poc_generator.mcp_server import READ_TOOLS, TOOLS, handle
 
 HINTS = ('readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint')
-# what only reads: the team's read tools but `ask`, which keeps the question in the history and counts against the ask budget, and the early screen's readers
+# what only reads: the team's read tools but `ask`, which keeps the question in the history and counts against the ask budget, and `call_function`, which keeps
+# a run record of each call (published_functions), and the early screen's readers
 READ_ONLY = {'describe_definitions', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill',
              'health', 'list_runs', 'preview_upload', 'run_overview', 'list_objects', 'object_fields', 'object_rows', 'list_relations', 'suggest_relations',
              'find_instances', 'instance_neighbourhood', 'list_rules', 'data_layout', 'data_check', 'list_questions', 'get_card', 'list_proposed_views',
              'action_request_status',   # an agent's own action requests and their state (agent_requests)
-             'list_threads', 'read_thread'}   # the team threads a token started, each turn as its person may see it (ask_threads)
+             'list_threads', 'read_thread',   # the team threads a token started, each turn as its person may see it (ask_threads)
+             'list_functions'}   # the published functions a token may call (published_functions)
 
 # the tools whose call has the service send the person's data to a language model, outside this machine (with the service's own model key)
 MODEL_TOOLS = {'ask', 'build_ontology', 'ask_question', 'draft_form', 'find_name_variants'}
@@ -41,7 +43,7 @@ class AnnotationTests(unittest.TestCase):
         tools = listed()
         read = {name for name, t in tools.items() if t['annotations']['readOnlyHint']}
         self.assertEqual(read, READ_ONLY)
-        self.assertEqual(set(READ_TOOLS) - read, {'ask'})
+        self.assertEqual(set(READ_TOOLS) - read, {'ask', 'call_function'})
         ask = tools['ask']['annotations']
         self.assertEqual((ask['readOnlyHint'], ask['destructiveHint'], ask['idempotentHint']), (False, False, False))   # it adds a question to the history, removes nothing
         for name in read:
