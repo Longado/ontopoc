@@ -140,8 +140,9 @@ class TypeGroupTests(SigningTestCase):
             must(ann.post(GROUPS, {'name': 'Vault', 'types': ['secret']}), 'vault')   # a group of only what they may not see: absent to them
             for reader in ('vera', 'lena'):
                 self.assertEqual(must(team[reader].get(GROUPS), reader), before[reader], reader)
-                self.assertEqual(team[reader].get(GROUPS.replace('type-groups', 'graph/relations') + '?group=Vault'),
-                                 team[reader].get(GROUPS.replace('type-groups', 'graph/relations') + '?group=Nowhere'), reader)
+                vault = must(team[reader].get('/api/workspace/graph/relations?group=Vault'), reader)
+                nowhere = must(team[reader].get('/api/workspace/graph/relations?group=Nowhere'), reader)
+                self.assertEqual({**vault, 'group': {**vault['group'], 'name': None}}, {**nowhere, 'group': {**nowhere['group'], 'name': None}}, reader)   # drawn as no group
 
     def test_a_limited_builder_cannot_name_or_move_a_type_kept_from_them(self):
         with self.service() as (base, _):
@@ -191,7 +192,7 @@ class TypeGroupTests(SigningTestCase):
             filtered = must(vera.get('/api/workspace/graph/relations?group=People'), 'filtered')
             same = next(n for n in whole['nodes'] if n['key'] == 'customer')
             self.assertEqual({k: v for k, v in next(n for n in filtered['nodes'] if n['key'] == 'customer').items() if k != 'in_group'}, same)   # a node is drawn as on the whole map
-            self.assertEqual(filtered['hidden_types'], whole['hidden_types'])
+            self.assertNotIn('hidden_types', filtered)   # the whole map's count of types kept from the reader is not a group's: the group's map leaves it out
             empty = must(vera.get('/api/workspace/graph/relations?group=Nowhere'), 'unknown')
             self.assertEqual((empty['nodes'], empty['edges'], empty['group']), ([], [], {'name': 'Nowhere', 'types': 0, 'neighbours': 0}))
 
