@@ -314,7 +314,10 @@ CALLS = [
     ('GET', '/api/workspace/assistant/turns/1', None),
     ('GET', '/api/workspace/permissions', None),
     ('GET', '/api/users', None),
+    ('GET', '/api/users/roles', None),   # custom roles: an admin's, so refused to both readers
     ('GET', '/api/users/tokens', None),
+    ('GET', '/api/workspace/editors?kind=type&id=order', None),   # who may edit a type: a hidden one answers as one that is not there
+    ('GET', '/api/workspace/editors?kind=board&id=1', None),
     ('GET', '/api/settings', None),
     ('GET', '/api/auth/tokens', None),
     ('GET', '/api/ontology/runs', None),
@@ -383,7 +386,9 @@ POST_CLASSES = {
     '/api/ontology/(build|jobs|preview|compare|variants|requery)': EARLY, '/api/ontology/reference/(preview|confirm)': EARLY,
     '/api/ontology/(confirm|acceptance|card|derived|bulk-approve|repeat-rules|views|rules|form|pipelines/run)': EARLY,
     '/api/ontology/(form|code-meanings)/draft': EARLY, '/api/ontology/code-meanings(/(dismiss|withdraw))?': EARLY, '/api/ontology/review/confirm': EARLY,
-    '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES, '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
+    '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES,
+    '/api/users/roles(/(update|delete))?': WRITES + ' (a custom role made, changed or deleted by an admin at the page: rights)',
+    '/api/workspace/editors': WRITES + ' (an asset\'s edit list or its owner, set by its owner or an admin at the page: rights)', '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
     '/api/workspace/checked': WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
 }
 

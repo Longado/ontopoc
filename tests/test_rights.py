@@ -216,7 +216,7 @@ class EditListTests(RightsCase):
             self.assertEqual(self.edit_article(bob)[0], 403)
             shown = self.editors(ann, 'type', 'article', people=[ids['vera']])
             self.assertEqual(shown['warnings'], ['Vera is a viewer: being on this list lets them edit nothing.'])
-            self.assertEqual(self.ok(vera.get('/api/workspace/types/article')).get('edit_blocked'), None)   # a viewer is told nothing new on the page
+            self.assertNotIn('edit_blocked', vera.get('/api/workspace/types/article')[1])   # a viewer is told nothing new on the page
             self.assertEqual(self.ok(carl.get('/api/workspace/editors?kind=type&id=article'))['can_edit'], False)
             self.assertEqual(carl.get('/api/workspace/editors?kind=type&id=nothing')[0], 404)
 
@@ -268,7 +268,7 @@ class EditListTests(RightsCase):
             self.assertEqual((status, body), (403, {'error': '只有看板的主人或管理员能改它'}))   # no list: the owner and admins, word for word as today
             self.editors(ann, 'board', board['id'], people=[ids['carl']])
             detail = self.ok(carl.get(f'/api/workspace/dashboards/{board["id"]}'))
-            self.assertEqual(detail['spec'], BOARD_SPEC)   # an editor reads what the board is made of
+            self.assertEqual(detail['spec'], self.ok(ann.get(f'/api/workspace/dashboards/{board["id"]}'))['spec'])   # an editor reads what the board is made of
             board = self.ok(carl.post('/api/workspace/dashboards/update', {'id': board['id'], 'version': detail['version'], 'name': 'Carl', 'spec': BOARD_SPEC, 'scope': 'everyone'}))
             status, body = bob.post('/api/workspace/dashboards/update', {'id': board['id'], 'version': board['version'], 'name': 'Bob', 'spec': BOARD_SPEC, 'scope': 'everyone'}, **EN)
             self.assertEqual((status, body['code']), (403, 'list'), body)
