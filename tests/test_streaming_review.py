@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
-from ontology_poc_generator import company_sources, import_limits, import_staging, ontology_server, workspace_datasets
+from ontology_poc_generator import company_sources, import_limits, import_staging, ontology_server, workspace_datasets, workspace_store
 from ontology_poc_generator.lang import use
 from tests.test_access import GateTestCase
 from tests.test_import_limits import environment
@@ -47,13 +47,20 @@ class WideTests(Workspaces, Big):
     def staged_left(self, conn):
         return sorted(p.name for p in import_staging.directory_of(conn).glob('*') if p.suffix in ('.upload', '.json'))
 
+    def plain(self, conn, parts):
+        """(the reply, every stored table's cells): stored() selects two values a column, past SQLite's result limit at this width."""
+        said = json.dumps(workspace_datasets.upload(conn, parts, 'ann', None), ensure_ascii=False)
+        tables = [conn.execute(f'SELECT * FROM {workspace_store._quote(t)} ORDER BY 1').fetchall() for (t,) in conn.execute('SELECT table_name FROM dataset ORDER BY id')]
+        columns = conn.execute('SELECT name, position, inferred_type, distinct_count, missing_count FROM "column" ORDER BY dataset_id, position').fetchall()
+        return said, tables, columns
+
     def test_a_wide_or_sparse_csv_below_the_old_caps_is_stored_as_base64_stores_it(self):
         for label, data in (('1,999 columns', wide(1999)), ('2,500 trailing commas', SPARSE)):
             with self.subTest(label):
                 conn, oracle = self.workspace(f'staged-{len(data)}'), self.workspace(f'oracle-{len(data)}')
-                staged = self.outcome(conn, [{'staged': self.stage(conn, 't.csv', data)}])
-                self.assertEqual(staged, self.outcome(oracle, [b64('t.csv', data)]))
-                self.assertNotEqual(staged[0][0], 'refused')
+                staged = self.plain(conn, [{'staged': self.stage(conn, 't.csv', data)}])
+                self.assertEqual(staged, self.plain(oracle, [b64('t.csv', data)]))
+                self.assertTrue(staged[1][0])
                 self.assertEqual(self.staged_left(conn), [])
 
     def test_above_the_old_caps_trailing_empty_cells_are_stored_and_too_many_columns_are_refused_in_words(self):
@@ -120,7 +127,7 @@ class StagedFileTests(Workspaces):
 
     def test_each_person_keeps_at_most_the_files_and_bytes_set_and_their_oldest_go_first(self):
         conn = self.workspace('quota')
-        ann, bob = {'id': 1}, {'id': 2}
+        ann, bob = {'id': 1, 'role': 'builder', 'username': 'ann'}, {'id': 2, 'role': 'builder', 'username': 'bob'}
         with environment(ONTOPOC_STAGED_FILES='3', ONTOPOC_STAGED_BYTES='1000'):
             ids = [self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 50, ann) for _ in range(4)]
             theirs = self.stage(conn, 'b.csv', b'a\n1\n', bob)
