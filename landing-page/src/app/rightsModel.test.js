@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { blockedLine, capsLine, editorsPayload, editorsSummary, pickedCaps, roleCapsChoices } from "./rightsModel.js";
+import { blockedLine, capsLine, editorsPayload, editorsSummary, entryLabel, pickedCaps, roleCapsChoices, staleEntries } from "./rightsModel.js";
 import { setLocale } from "./i18n/index.js";
 
 const ASK = ["Ann", "Root"];
@@ -47,8 +47,18 @@ test("a custom role ticks only what its base holds", () => {
   assert.equal(capsLine(["confirm", "ask"]), "确认、提问");
 });
 
-test("the edit list is sent as people and roles, both null for the default, with a profile's version", () => {
-  assert.deepEqual(editorsPayload("type", "article", { people: [3], roles: ["role:1"] }), { kind: "type", id: "article", people: [3], roles: ["role:1"] });
-  assert.deepEqual(editorsPayload("board", 4, { useDefault: true }), { kind: "board", id: 4, people: null, roles: null });
+test("the edit list is sent as people and roles, both null for the default, with the version of the list as it was read", () => {
+  assert.deepEqual(editorsPayload("type", "article", { people: [3], roles: ["role:1"] }, 2), { kind: "type", id: "article", people: [3], roles: ["role:1"], version: 2 });
+  assert.deepEqual(editorsPayload("board", 4, { useDefault: true }, 0), { kind: "board", id: 4, people: null, roles: null, version: 0 });
   assert.deepEqual(editorsPayload("profile", "desk", { people: [], roles: [] }, 7), { kind: "profile", id: "desk", people: [], roles: [], version: 7 });
+});
+
+test("a disabled person or a deleted role on a list is named as such, so it can be taken off", () => {
+  setLocale("en");
+  assert.equal(entryLabel({ id: 4, name: "Carl", disabled: true }), "Carl (disabled)");
+  assert.equal(entryLabel({ id: "role:2", name: "Deleted role", gone: true }), "Deleted role");
+  assert.equal(entryLabel({ id: 5, name: "Bob" }), "Bob");
+  assert.deepEqual(staleEntries([{ id: 4, name: "Carl", disabled: true }, { id: 5, name: "Bob" }], [{ id: 5 }]), [{ id: 4, name: "Carl", disabled: true }]);
+  setLocale("zh");
+  assert.equal(entryLabel({ id: 4, name: "Carl", disabled: true }), "Carl（已停用）");
 });

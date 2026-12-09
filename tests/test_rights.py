@@ -475,5 +475,72 @@ class NoConfirmAnywhereTests(RightsCase):
             self.assertEqual(self.ok(ann.get('/api/workspace/editors?kind=type&id=article'))['may_change'], False)
 
 
+class ListUpkeepTests(RightsCase):
+    """What keeps an edit list working as people and roles come and go, and two people changing it at once."""
+
+    def test_a_role_a_list_names_is_not_deleted_and_a_list_naming_a_gone_role_still_saves(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, carl = team['admin'], team['ann'], team['carl']
+            desk = self.role(admin, 'Catalog desk')
+            key = f'role:{desk["id"]}'
+            self.editors(ann, 'type', 'article', roles=[key])
+            board = self.ok(ann.post('/api/workspace/dashboards', {'name': 'Catalog', 'spec': BOARD_SPEC, 'scope': 'named', 'visible_to': [key]}))
+            made = self.ok(ann.post('/api/workspace/profiles', {**PROFILE, 'access': {'people': [], 'roles': [key]}}))
+            status, body = admin.post('/api/users/roles/delete', {'id': desk['id'], 'version': desk['version']}, **EN)
+            self.assertEqual(status, 409, body)
+            self.assertEqual(body['error'], 'Lists still name this role: who can edit the type article; who can see the board Catalog; who can use the agent profile '
+                                            'catalog_desk. Take it off them first.')
+            self.editors(ann, 'type', 'article', people=[], roles=[])
+            status, body = admin.post('/api/users/roles/delete', {'id': desk['id'], 'version': desk['version']}, **EN)
+            self.assertNotIn('type article', body['error'])
+            conn = sqlite3.connect(out / 'workspace.sqlite')   # a role deleted before this check existed: lists that still name it
+            with conn:
+                conn.execute("UPDATE asset_editors SET roles_json = ? WHERE kind = 'type' AND asset_id = 'article'", (json.dumps([key]),))
+                conn.execute('DELETE FROM role_def WHERE id = ?', (desk['id'],))
+            conn.close()
+            shown = self.ok(ann.get('/api/workspace/editors?kind=type&id=article', **EN))
+            self.assertEqual(shown['roles'], [{'id': key, 'name': 'Deleted role', 'gone': True}])
+            shown = self.editors(ann, 'type', 'article', people=[ids['carl']], roles=[key])   # kept as it was, a new name beside it
+            self.assertEqual([p['name'] for p in shown['people']], ['Carl'])
+            self.editors(ann, 'type', 'article', 400, people=[], roles=[key, 'role:999'])   # a role newly named must exist
+            self.ok(ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'version': board['version'], 'name': 'Catalog 2', 'spec': BOARD_SPEC, 'scope': 'named',
+                                                                  'visible_to': [key]}))
+            self.ok(ann.post('/api/workspace/profiles/update', {'id': made['id'], 'version': made['version'], 'instructions': 'Still saves.'}))
+
+    def test_a_disabled_person_on_a_list_blocks_no_save(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann = team['admin'], team['ann']
+            made = self.ok(ann.post('/api/workspace/profiles', PROFILE))
+            made = self.ok(team['bob'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
+            self.editors(ann, 'profile', 'catalog_desk', version=made['version'], people=[ids['carl']])
+            self.editors(ann, 'type', 'article', people=[ids['carl']])
+            self.ok(admin.post('/api/users/disable', {'id': ids['carl'], 'disabled': True}))
+            shown = self.ok(ann.get('/api/workspace/editors?kind=type&id=article', **EN))
+            self.assertEqual(shown['people'], [{'id': ids['carl'], 'name': 'Carl', 'disabled': True}])
+            shown = self.editors(ann, 'type', 'article', people=[ids['carl'], ids['bob']])   # Carl was there: kept; Bob is new and active
+            self.assertEqual([p['name'] for p in shown['people']], ['Bob', 'Carl'])
+            self.editors(ann, 'type', 'article', 400, people=[ids['bob'], ids['carl'], 999])   # someone newly named must be there and active
+            profile = self.ok(ann.get('/api/workspace/profiles/catalog_desk'))
+            self.ok(admin.post('/api/workspace/profiles/update', {'id': 'catalog_desk', 'version': profile['version'], 'instructions': 'By root.'}))
+            self.ok(admin.post('/api/users/disable', {'id': ids['vera'], 'disabled': True}))
+            self.editors(ann, 'type', 'article', 400, people=[ids['bob'], ids['carl'], ids['vera']])
+
+    def test_a_list_changed_since_it_was_read_is_not_overwritten(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann = team['admin'], team['ann']
+            read = self.ok(ann.get('/api/workspace/editors?kind=type&id=article'))
+            self.assertEqual(read['version'], 0)   # no list yet
+            self.editors(admin, 'type', 'article', version=read['version'], people=[ids['bob']])
+            status, body = ann.post('/api/workspace/editors', {'kind': 'type', 'id': 'article', 'version': read['version'], 'people': [ids['carl']]}, **EN)
+            self.assertEqual(status, 409, body)
+            self.assertEqual(body['error'], 'Who can edit it was changed after you looked. Refresh and change it again.')
+            self.assertEqual(ann.post('/api/workspace/editors', {'kind': 'type', 'id': 'article', 'people': [ids['carl']]})[0], 400)   # no version: refused
+            shown = self.editors(ann, 'type', 'article', people=[ids['carl']])
+            self.assertEqual(([p['name'] for p in shown['people']], shown['version']), (['Carl'], 2))
+
+
 if __name__ == '__main__':
     unittest.main()

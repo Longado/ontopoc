@@ -13,7 +13,7 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from ontology_poc_generator import accounts, auth_http, ontology_server
+from ontology_poc_generator import access, accounts, auth_http, ontology_server
 from ontology_poc_generator.access import PUBLIC, SESSION, required_role, route_role, UNLIMITED
 from ontology_poc_generator.auth_http import Gate
 from ontology_poc_generator.workspace_store import open_workspace
@@ -532,6 +532,59 @@ class BuiltinRolesTests(unittest.TestCase):
         self.assertEqual(differ, [])
         self.assertEqual(decided, len(concrete) * 2 * 3)
         self.assertGreater(len(concrete), 200)
+
+
+# Every route added after the frozen table (FROZEN_ROUTES): which built-in roles it lets in. Extend it with each new route: the test below fails until it is.
+NEW_ROUTES = {
+    ('GET', r'/api/users/roles'): ('admin',),
+    ('POST', r'/api/users/roles(/(update|delete))?'): ('admin',),
+    ('GET', r'/api/workspace/editors'): ('builder', 'admin'),
+    ('POST', r'/api/workspace/editors'): ('builder', 'admin'),
+}
+
+
+class LiveRouteTableTests(unittest.TestCase):
+    """The frozen table proves the routes it holds decide as before; a route added since is stated here, and the gate is held to it."""
+
+    def test_every_route_added_since_the_frozen_table_is_stated_and_decided_as_stated(self):
+        frozen = {(m, p) for m, p, _ in json.loads(FROZEN_ROUTES.read_text(encoding='utf-8'))}
+        live = {(m, p) for m, p, _, _ in access.TABLE}
+        self.assertEqual(sorted(frozen - live), [], 'a frozen route left the table')
+        self.assertEqual(sorted(live - frozen), sorted(NEW_ROUTES), 'a route was added: state which built-in roles it lets in (NEW_ROUTES)')
+        for method, pattern, _, cap in access.TABLE:
+            if method == 'POST':
+                self.assertTrue(cap is not None or pattern in access.NO_CAP, pattern)   # a capability, or the reason it has none
+        from tests.test_token_no_confirm import paths
+        with tempfile.TemporaryDirectory() as out:
+            conn = open_workspace(Path(out) / 'workspace.sqlite')
+            cookies = {role: accounts.start_session(conn, accounts.create_user(conn, f'{role}1', f'{role.title()} One', role, GOOD, 'test', must_change=False)['id'])
+                       for role in ('viewer', 'builder', 'admin')}
+            gate = Gate(str(Path(out) / 'workspace.sqlite'), 8000)
+            shared, differ, decided = _SharedConnection(conn), [], 0
+            with mock.patch.object(gate, 'connect', lambda: shared):
+                for (method, pattern), let_in in NEW_ROUTES.items():
+                    for path in paths(pattern):
+                        for role, cookie in cookies.items():
+                            replies = []
+
+                            class Handler:
+                                client_address = ('127.0.0.1', 5)
+
+                                def __init__(self):
+                                    self.path, self.headers = path, HTTPMessage()
+                                    self.headers['Host'] = '127.0.0.1:8000'
+                                    self.headers['Origin'] = 'http://127.0.0.1:8000'
+                                    self.headers['Cookie'] = f'{auth_http.COOKIE}={cookie}'
+
+                                def reply(self, status, body, headers=None):
+                                    replies.append(status)
+
+                            decided += 1
+                            if gate.admit(Handler(), method) != (role in let_in):
+                                differ.append((role, method, path))
+            conn.close()
+        self.assertEqual(differ, [])
+        self.assertGreaterEqual(decided, len(NEW_ROUTES) * 3)
 
 
 class ImpactRouteTests(unittest.TestCase):
