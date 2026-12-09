@@ -89,6 +89,55 @@ def rule_sql(limit, columns, quote) -> tuple[str, list]:
     return ' AND '.join(parts) or '1', params
 
 
+def literal(conn, value) -> str | None:
+    """A parameter of our own SQL (a number or a text a formula was written with) as SQL text that SQLite reads as exactly that bound value, for a statement
+    whose other parameters are bound in an order this text cannot join: None when there is no such text (the caller works the answer out in Python). A
+    text is written as the hex of its UTF-8 bytes, so no character of it is read as SQL, behind a unary + so that, as a bound value, it has no affinity; a
+    whole number as itself; a float as Python's repr when SQLite reads that back as the same float, sign of zero included; NULL as NULL."""
+    if value is None:
+        return 'NULL'
+    if isinstance(value, bool):
+        value = int(value)
+    if isinstance(value, int):
+        return str(value) if -2 ** 63 <= value < 2 ** 63 else None
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        text = repr(value)
+        got = conn.execute(f'SELECT {text}').fetchone()[0]
+        return text if isinstance(got, float) and got == value and math.copysign(1, got) == math.copysign(1, value) else None
+    if isinstance(value, str):
+        try:
+            return f"+CAST(X'{value.encode('utf-8').hex()}' AS TEXT)"
+        except UnicodeEncodeError:
+            return None
+    return None
+
+
+def inline(conn, sql: str, params: list) -> str | None:
+    """`sql` with each `?` outside a quoted name or text replaced by literal() of its parameter, in order; None when a parameter has no such text."""
+    out, at, quote = [], 0, None
+    for c in sql:
+        if quote is not None:
+            if c == quote:
+                quote = None   # a doubled quote closes and opens again: the same
+        elif c in ('"', "'", '`'):
+            quote = c
+        elif c == '[':
+            quote = ']'
+        elif c == '?':
+            if at >= len(params):
+                return None
+            written = literal(conn, params[at])
+            if written is None:
+                return None
+            out.append(written)
+            at += 1
+            continue
+        out.append(c)
+    return ''.join(out) if at == len(params) else None
+
+
 def number_of(text):
     """explorer._number on a trimmed text: float(), or None."""
     try:

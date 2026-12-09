@@ -24,7 +24,7 @@ from ontology_poc_generator import model_text
 from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
-from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, standing as derived_standing, text_of
+from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, sql_of, standing as derived_standing, text_of
 from ontology_poc_generator.named_views import name_views, query_types
 from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
@@ -584,7 +584,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
         name = t['dataset']['name']
         alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')
     rows = {alias[name]: _Later(lambda name=name, d=d: _readable_rows(conn, sc, name, d)) for name, d in {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}.items()}   # read the first time something reads them in Python
-    derived_attrs, extra = {}, {}
+    derived_attrs, extra, formulas = {}, {}, {}
     for element_id, d in sc['derived'].items():   # a confirmed derived property is one more column of its type's rows, worked out over the rows this person may read
         content, owner = d['content'], sc['types'][d['content']['type']]
         result = derived_standing(conn, content, sc['user'])   # what evaluate_derived would refuse it for: its values are worked out when the rows are read
@@ -597,6 +597,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
                                                         'source': alias[sc['types'][content['types'][-1]]['dataset']['name']], 'conditions': content['conditions'],
                                                         **({'ai_text': True} if content.get('kind') == 'ai' and content['output']['kind'] == 'text' else {})}   # the table its rows are counted from, and by which conditions (answer_checks)
         derived_attrs[f'{source}.{content["name"]}'].update(**_each_row_once(conn, sc, content), waiting=_waiting_views(conn, sc, content), fn=content['fn'])   # whether it can stand for a view's rows (answer_checks)
+        formulas[f'{source}.{content["name"]}'] = sql_of(conn, content, sc['user'])   # its SQL, for query_sql: or why it is worked out here
     object_types = [{'key': k, 'label': t['content']['name'], 'populated_from': [{'source': alias[t['dataset']['name']], 'identity': {c: c for c in t['content']['key']}}],
                      'attributes': [*({'source': alias[t['dataset']['name']], 'path': p['column']} for p in t['content']['properties']), *extra.get(k, [])]} for k, t in sc['types'].items()]
     relations, unusable = [], []
@@ -630,7 +631,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
     model = sorted({f'{alias[t["dataset"]["name"]]}.{c}' for t in sc['types'].values() for c in t['model_written']}
                    | {field for field, d in derived_attrs.items() if sc['derived'][d['element']]['content'].get('kind') == 'ai'})   # fields whose values a model wrote: a group by one says so
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs, formulas), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
                        **({'model_written': model} if model else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}

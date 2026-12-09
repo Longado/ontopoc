@@ -333,6 +333,61 @@ def text_of(value, output: str) -> str | None:
     return str(value)
 
 
+DERIVED_TEXT = 'onto_derived_text'
+WHOLE = 2 ** 53   # a whole number float() holds exactly: past it, _plain's round(float(v)) is another number
+
+
+def register_text(conn) -> None:
+    """text_of(_plain(v)) as a function of SQLite (text_sql's reading of a value its SQL does not write), and the formulas' own functions (pipeline_funcs)."""
+    register(conn)
+    conn.create_function(DERIVED_TEXT, 2, lambda value, output: text_of(_plain(value, output), output), deterministic=True)
+
+
+def sql_of(conn, content: dict, user: dict | None = None) -> dict | str:
+    """A per-row formula as SQL over its owner's own row, for a reader that works its value out where the rows are stored (query_sql): {'sql': the value as
+    evaluate gets it, every parameter written in (row_sql.inline), 'fields': the columns it reads, 'output': its output type, 'callbacks': whether it calls
+    Python already}, read as text_sql reads it. Else the reason it is worked out in Python (evaluate): a statistic or an AI-generated property, a
+    regexp_extract (its patterns are prepared per table, under a time budget), a number SQLite would read otherwise, or a definition that cannot be read now.
+    evaluate's error test (the result is NULL although every field is filled) is not needed: such a row's value is NULL either way."""
+    from ontology_poc_generator.row_sql import inline   # row_sql reads nothing of this module; imported here, where it is used
+    if content.get('kind') != 'function':
+        return 'a derived statistic or an AI-generated property'
+    chain = _chain(conn, content, user)
+    if chain['problems']:
+        return 'a derived property that cannot be worked out now'
+    compiled = chain['compiled']
+    if compiled.get('patterns'):
+        return 'regexp_extract in a derived function'
+    sql = inline(conn, compiled['sql'], compiled['params'])
+    if sql is None:
+        return 'a number in a formula SQLite would read otherwise'
+    return {'sql': sql, 'fields': list(compiled['fields']), 'output': chain['output_type'], 'callbacks': 'pl_' in compiled['sql']}
+
+
+def text_sql(d: dict) -> str:
+    """The SQL of text_of(_plain(v, output), output) for the value v of sql_of's `sql`: what evaluate gives the row and the readers show. SQLite writes the
+    values whose text it gives exactly as Python's str() does (a whole number within WHOLE, a text, yes/no from a whole number or a text); any other value
+    (a float with a fraction, a number past WHOLE, bytes) goes to the Python reading itself (DERIVED_TEXT), as does every value of a formula that calls
+    Python already (its value is then worked out once). register_text first."""
+    from ontology_poc_generator.row_sql import literal   # as above
+    v, out = f'({d["sql"]})', d['output']
+    slow = f'{DERIVED_TEXT}({v}, {literal(None, out)})'
+    if d['callbacks']:
+        return slow
+    whole = f'{v} BETWEEN -{WHOLE} AND {WHOLE}'
+    cases = []
+    if out in ('decimal', 'integer'):
+        cases += [(f"typeof({v}) = 'integer' AND {whole}", f'CAST({v} AS TEXT)'),
+                  (f"typeof({v}) = 'real' AND {whole} AND {v} = CAST({v} AS INTEGER)", f'CAST(CAST({v} AS INTEGER) AS TEXT)')]
+    elif out == 'boolean':
+        yes, no = literal(None, text_of(1, 'boolean')), literal(None, text_of(0, 'boolean'))
+        cases += [(f"typeof({v}) = 'integer'", f'(CASE WHEN {v} = 1 THEN {yes} ELSE {no} END)'),
+                  (f"typeof({v}) = 'text'", f"(CASE WHEN {v} IN ('1', 'true') THEN {yes} ELSE {no} END)")]
+    else:   # text, date, datetime: str() of the value
+        cases += [(f"typeof({v}) = 'text'", v), (f"typeof({v}) = 'integer'", f'CAST({v} AS TEXT)')]
+    return f'(CASE WHEN {v} IS NULL THEN NULL {" ".join(f"WHEN {c} THEN {r}" for c, r in cases)} ELSE {slow} END)'
+
+
 def _conditions_sql(conn, content: dict, measured: str, alias: str) -> tuple[str, list]:
     parts, params = [], []
     for f in content['conditions']:

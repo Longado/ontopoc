@@ -154,8 +154,11 @@ def _numbers(texts) -> tuple[list[float], int]:
 
 
 def register(conn) -> None:
-    """The Python readings the SQL above falls back on, on this connection (again is harmless)."""
+    """The Python readings the SQL above falls back on, and those a per-row formula calls (derived_properties.register_text), on this connection (again is
+    harmless)."""
+    from ontology_poc_generator.derived_properties import register_text   # derived_properties reads the workspace's modules this one is read by
     register_row_sql(conn)
+    register_text(conn)
     conn.create_function(TO_NUMBER, 1, lambda v: None if v is None else to_number(v), deterministic=True)
     conn.create_function(NORMAL, 1, normalize_value, deterministic=True)
     conn.create_function(SPELLING, 1, code_spelling, deterministic=True)
@@ -179,9 +182,10 @@ class Rows:
     rows, or raises _NotHere (caught by the caller, which counts it). The rows are the reader's (sc['reader'], reader_rows.where): every statement on a
     dataset's table carries the reader's marker and limit."""
 
-    def __init__(self, conn, sc: dict, alias: dict, derived_fields=()):
+    def __init__(self, conn, sc: dict, alias: dict, derived_fields=(), formulas: dict | None = None):
         self.conn = conn
-        self.derived = set(derived_fields)   # "table.column" values worked out in Python (derived properties): not in the stored table
+        self.derived = set(derived_fields)   # "table.column" of the derived properties: not in the stored table
+        self.formulas = formulas or {}   # "table.column" -> derived_properties.sql_of of it: its SQL, or why it is worked out in Python
         self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params), 'limit_key'}
         reader = sc['reader'] if 'reader' in sc else reader_rows.reader_of(conn, sc['user'])
         self._unique = {}
@@ -346,14 +350,25 @@ class Rows:
         logical = info['identity'].get(field)
         if logical is not None:
             return _key(self._col(info, dict(info['keys'])[logical]))
-        if field in self.derived:
-            raise _NotHere('a derived property')
         source, _, path = field.partition('.')
+        if field in self.derived:
+            return 'NULL' if source != info['source'] else self._formula(info['table'], field)
         if '[].' in path:
             raise _NotHere('a value in a list')
         if source != info['source']:
             return 'NULL'
         return f"NULLIF({self._col(info, path)}, '')"
+
+    def _formula(self, table: dict, field: str) -> str:
+        """A per-row formula's value on a row of `table`, as the Python engine reads the column _inputs adds for it (the text evaluate gives, NULL for none
+        or ''). Its SQL names the table's own columns, unqualified: it is read where the table is the one table of the FROM."""
+        from ontology_poc_generator.derived_properties import text_sql   # see register
+        d = self.formulas.get(field)
+        if not isinstance(d, dict):
+            raise _NotHere(d if isinstance(d, str) else 'a derived property')
+        if any(c not in table['columns'] for c in d['fields']):   # never in scope (scope: derived_visible); refused all the same
+            raise _NotHere('a derived property reading a column this person cannot read')
+        return f"NULLIF({text_sql(d)}, '')"
 
     def _condition(self, info: dict, w: dict, normalizer) -> tuple[str, list]:
         """has(object, w) of ontology_questions._matcher, without `not`, as 1 or 0."""
@@ -661,19 +676,21 @@ class Rows:
                 if field in unlisted:
                     continue
                 source, _, path = field.partition('.')
-                if field in self.derived:
-                    raise _NotHere('a derived property')
                 table = self.tables.get(source)
                 if table is None:
                     if source in (bundle.get('sources') or {}):
                         raise _NotHere('a table this reader does not hold')
                     continue
                 self._all_text(table)
-                if '[].' in path:
-                    raise _NotHere('a value in a list')
-                if path not in table['columns']:
-                    continue
-                col, (rule, params) = _quote(path), table['rule']
+                if field in self.derived:
+                    col = self._formula(table, field)   # NULLIF(…, ''): never '' below
+                else:
+                    if '[].' in path:
+                        raise _NotHere('a value in a list')
+                    if path not in table['columns']:
+                        continue
+                    col = _quote(path)
+                rule, params = table['rule']
                 values = [v for (v,) in self.conn.execute(f"SELECT DISTINCT {col} FROM {table['name']} WHERE ({rule}) AND {col} IS NOT NULL AND {col} <> '' LIMIT {CATEGORY_LIMIT + 1}", params)]
                 if not 0 < len(values) <= CATEGORY_LIMIT:
                     continue
