@@ -242,8 +242,7 @@ CALLS = [
     ('GET', '/api/workspace/ask/threads/1', None),   # vera's thread: her turn (asked before the row rule) re-checked for her and worked out again for lena, never the stored count
     ('GET', '/api/workspace/ask/threads/{t}', None),
     ('GET', '/api/workspace/checked/question/{q}', None),
-    ('GET', '/api/workspace/ask/{q}/download?format=csv', None),   # the last answer is a count: it has no table to download (V3)
-    ('POST', '/api/workspace/ask', {'question': LIST_QUESTION}),   # a list of the orders the reader may read, kept with its id
+    ('POST', '/api/workspace/ask', {'question': LIST_QUESTION}),   # a list of the orders the reader may read, kept with its id (V3)
     ('GET', '/api/workspace/ask/{q}/download?format=csv', None),   # its table, every row: a GET that writes nothing (downloads)
     ('GET', '/api/workspace/ask/{q}/download?format=xlsx', None),   # ...and as .xlsx with its provenance sheet
     ('POST', '/api/workspace/query', {'text': 'SELECT count(o) FROM (o:order)'}),

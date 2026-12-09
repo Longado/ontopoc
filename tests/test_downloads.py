@@ -30,7 +30,8 @@ LIST = item({'start': 'order', 'where': [], 'list': {}})
 GROUPED = item({'start': 'order', 'where': [], 'via': [], 'group_by': ['客户编号'], 'share': None, 'measure': None})
 XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 VERA_ROWS = [r for r in ORDERS if r['客户编号'] == 'KH001']
-RISKY = ['=1+2', '+3+4', '-A1', '@SUM(1)', '\t=1', '\r=2', '-5', '+3']   # the last two are plain numbers: left alone, as the dataset CSV leaves them
+RISKY = ['=1+2', '+3+4', '-A1', '@SUM(1)', '-5', '+3']   # the last two are plain numbers: left alone, as the dataset CSV leaves them (an upload trims a
+# leading tab or CR, so those two are checked on the writer itself)
 
 
 def part(name: str, rows: list[dict]) -> dict:
@@ -279,14 +280,16 @@ class SafetyTests(Downloads):
     def test_text_a_spreadsheet_would_run_is_written_as_text(self):
         orders = [{**r, '客户编号': RISKY[i % len(RISKY)]} for i, r in enumerate(ORDERS[:40])]
         model = Scripted(LIST)
-        with self.service(gateway=model) as (base, out):
+        with self.service(gateway=model) as (base, out), mock.patch('tests.test_which_ones.csv_part', part):   # quoted, so a tab or a CR stays in its cell
             team = self.setup(base, view=False, orders=orders, order_type=NAMED)
             ann = team['ann']
             asked = self.asked(ann, model, LIST)
             status, _, data = fetch(ann, f'/api/workspace/ask/{asked["id"]}/download?format=csv')
             self.assertEqual(status, 200, data)
             cells = {row[1] for row in csv_rows(data)[1:]}
-            self.assertEqual(cells, {"'=1+2", "'+3+4", "'-A1", "'@SUM(1)", "'\t=1", "'\r=2", '-5', '+3'})
+            self.assertEqual(cells, {"'=1+2", "'+3+4", "'-A1", "'@SUM(1)", '-5', '+3'})
+            table = {'columns': [{'name': '=head', 'kind': 'text', 'model_written': False}], 'rows': [['\t=1'], ['\r=2']]}
+            self.assertEqual(csv_rows(downloads._csv(table)), [["'=head"], ["'\t=1"], ["'\r=2"]])
             for path in (f'/api/workspace/ask/{asked["id"]}/download?format=xlsx', '/api/workspace/types/order/download'):
                 with self.subTest(path=path):
                     status, _, data = fetch(ann, path)
