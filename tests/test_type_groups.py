@@ -113,14 +113,16 @@ class TypeGroupTests(SigningTestCase):
             must(ann.post(GROUPS, {'name': 'Sales', 'new_name': 'Orders'}), 'rename')
             must(ann.post(GROUPS, {'name': 'Orders', 'types': []}), 'ungroup')
             lines = [e for e in must(ann.get('/api/workspace/types/order/log', headers={'Accept-Language': 'en'}), 'log')['log'] if e['change'] == 'group_changed']
-            self.assertEqual([(e['who'], e['text']) for e in lines], [('Ann', 'Group: Orders → (none)'), ('Ann', 'Group: Sales → Orders'), ('Ann', 'Group: (none) → Sales')])
+            self.assertEqual([(e['who'], e['text']) for e in lines], [('Ann', 'Group: Orders → (none)'), ('Ann', 'Group: (none) → Sales')])   # a rename is the group's line
             conn = sqlite3.connect(out / 'workspace.sqlite')
             try:
                 stored = conn.execute("SELECT before_json, after_json FROM log WHERE element_id = 'objtype:order' AND change = 'group_changed'").fetchall()
+                renamed = conn.execute("SELECT who, element_id, before_json, after_json FROM log WHERE change = 'group_renamed'").fetchall()
             finally:
                 conn.close()
             self.assertIn(({'group': None}, {'group': 'Sales'}), [(json.loads(b), json.loads(a)) for b, a in stored])   # before and after, as other edits keep them
-            self.assertEqual(len(stored), 3)
+            self.assertEqual(len(stored), 2)
+            self.assertEqual([(w, e, json.loads(b), json.loads(a)) for w, e, b, a in renamed], [('Ann', 'typegroup:Orders', {'name': 'Sales'}, {'name': 'Orders'})])
             # putting a type in the group it is already in changes nothing and writes nothing
             must(ann.post(GROUPS, {'name': 'Sales', 'types': ['customer']}), 'again')
             must(ann.post(GROUPS, {'name': 'Sales', 'types': ['customer']}), 'again')
@@ -281,3 +283,59 @@ class OneMomentTests(SigningTestCase):
             self.assertEqual((graph['nodes'], graph['edges'], graph['group']), ([], [], {'name': 'People', 'types': 0, 'neighbours': 0}))   # the moment before
             after = must(team['vera'].get('/api/workspace/graph/relations?group=People'), 'after')
             self.assertEqual(([n['key'] for n in after['nodes']], after['edges']), (['customer'], []))   # the moment after
+
+
+class ReviewNotesTests(SigningTestCase):
+    """The review of a024fdc0: text that cannot be sent, a rename touching hidden logs, look-alike names, and one definition of what a reader sees."""
+
+    workspace = TypeGroupTests.workspace
+
+    def test_a_name_that_cannot_be_encoded_is_refused_not_a_dropped_connection(self):
+        with self.service() as (base, _):
+            ann = self.workspace(base)['ann']
+            for payload in ({'name': 'S', 'types': ['\ud800']}, {'name': '\ud800', 'types': ['order']}, {'name': 'S', 'new_name': 'a\udfff'}):
+                status, body = ann.post(GROUPS, payload)
+                self.assertEqual(status, 400, (payload, body))
+            status, body = ann.post('/api/workspace/query', {'text': 'SELECT count(o) FROM (o:\ud800)'})   # the shared reply: a refusal, whatever it quotes
+            self.assertEqual(status // 100, 4, body)
+
+    def test_a_rename_by_a_limited_builder_writes_nothing_in_a_hidden_types_log(self):
+        with self.service() as (base, out):
+            team = self.workspace(base)
+            must(team['ann'].post(GROUPS, {'name': 'Sales', 'types': ['order', 'secret']}), 'sales')
+            must(team['lena'].post(GROUPS, {'name': 'Sales', 'new_name': 'Orders'}), 'lena renames')
+            self.assertEqual(must(team['ann'].get(GROUPS), 'ann')['groups'], [{'name': 'Orders', 'types': ['order', 'secret'], 'count': 2}])
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            try:
+                lena = conn.execute("SELECT element_id, change FROM log WHERE who = 'Lena'").fetchall()
+            finally:
+                conn.close()
+            self.assertEqual(lena, [('typegroup:Orders', 'group_renamed')])
+
+    def test_invisible_and_direction_characters_are_refused_and_one_name_is_one_group(self):
+        with self.service() as (base, _):
+            ann = self.workspace(base)['ann']
+            must(ann.post(GROUPS, {'name': 'Caf\u00e9', 'types': ['order']}), 'cafe')
+            for name in ('Caf\u00e9\u200b', 'Caf\u200d\u00e9', '\u202eSales', 'Sales\u2066', '\ufeffSales', 'Sa\u00adles'):
+                status, body = ann.post(GROUPS, {'name': name, 'types': ['customer']})
+                self.assertEqual(status, 400, (name, body))
+            body = must(ann.post(GROUPS, {'name': 'Cafe\u0301', 'types': ['order', 'customer']}), 'decomposed')   # the same name, written decomposed: the same group
+            self.assertEqual(body['groups'], [{'name': 'Caf\u00e9', 'types': ['customer', 'order'], 'count': 2}])
+            body = must(ann.post(GROUPS, {'name': 'Big \u00a0  lab', 'types': ['part']}), 'spaces')   # runs of spaces are one space
+            self.assertIn('Big lab', [g['name'] for g in body['groups']])
+            status, body = ann.post(GROUPS, {'name': 'Big lab', 'new_name': 'Cafe\u0301'})   # renaming onto another group the writer sees: refused
+            self.assertEqual(status, 409, body)
+
+    def test_the_list_and_the_map_count_a_viewers_waiting_type_alike(self):
+        with self.service() as (base, _):
+            team = self.workspace(base)
+            ann, vera = team['ann'], team['vera']
+            must(ann.post(GROUPS, {'name': 'Mixed', 'types': ['customer', 'part']}), 'mixed')
+            must(ann.post('/api/workspace/datasets/upload', {'files': [{**part('parts.csv', PARTS + 'P1,washer\n'), 'target': 'parts', 'mode': 'overwrite'}]}), 'a repeated key: part waits for another look')
+            listed = {t['id']: t for t in must(vera.get('/api/workspace/types'), 'types')['types']}
+            self.assertTrue(listed['part'].get('waiting'), listed['part'])
+            groups = must(vera.get(GROUPS), 'groups')['groups']
+            graph = must(vera.get('/api/workspace/graph/relations?group=Mixed'), 'map')
+            self.assertEqual(groups, [{'name': 'Mixed', 'types': ['customer', 'part'], 'count': 2}])
+            self.assertEqual(graph['group']['types'], 2)   # counted as the list counts it
+            self.assertEqual({n['key'] for n in graph['nodes'] if n['in_group']}, {'customer'})   # drawn as the whole map draws it: a waiting type is not drawn to a viewer
