@@ -201,9 +201,9 @@ class ChainTests(DerivedTestCase):
             self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
             status, body = self.run_chain(ann)   # SH0025 (engineer 丙) is kept from Ann
             self.assertEqual(status, 403, body)
-            for hidden in ('SH0025', '售后工程师-丙', '处理中', '2 个', ' 2 '):
+            for hidden in ('SH0025', '售后工程师-丙', '处理中', '1 个', '2 个'):
                 self.assertNotIn(hidden, body['error'])
-            self.assertIn('第 2 步', body['error'])
+            self.assertEqual(body['error'], '第 2 步：它会碰到你不能读或不能写的对象，整条链没有写入')   # the same words whichever row: no key, value or count
             self.assertEqual(self.state(out)['订单'][0], 1)
             status, body = self.run_chain(ann, order=QUIET_ORDER, **{'3:承诺版本': '1'})   # every ticket of this order is one she may read
             self.assertEqual(status, 200, body)
