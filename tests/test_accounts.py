@@ -392,8 +392,7 @@ class TokenTests(AccountTestCase):
 
     def test_a_person_holds_at_most_max_tokens_working_ones_and_a_revoked_or_ended_one_frees_its_place(self):
         other = self.make('xiaoli')
-        made = [accounts.create_token(self.conn, other, f'script {i}', T0)[0] for i in range(accounts.MAX_TOKENS - 1)]
-        accounts.create_token(self.conn, other, 'last', T0, days=1)
+        made = [accounts.create_token(self.conn, other, f'script {i}', T0)[0] for i in range(accounts.MAX_TOKENS)]
         with self.assertRaises(AccountError) as no:
             accounts.create_token(self.conn, other, 'one more', T0)
         self.assertEqual(no.exception.status, 409)
@@ -402,6 +401,10 @@ class TokenTests(AccountTestCase):
         accounts.create_token(self.conn, self.admin, 'the admin has places of their own', T0)
         accounts.revoke_token(self.conn, other, made[0]['id'])
         accounts.create_token(self.conn, other, 'in the revoked one\'s place', T0)
+        accounts.revoke_token(self.conn, other, made[1]['id'])
+        accounts.create_token(self.conn, other, 'for a day', T0, days=1)
+        with self.assertRaises(AccountError):
+            accounts.create_token(self.conn, other, 'full again', T0)
         later = T0 + timedelta(days=2)   # the one-day token has ended
         accounts.create_token(self.conn, other, 'in the ended one\'s place', later)
         with self.assertRaises(AccountError):
