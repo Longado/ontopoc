@@ -303,6 +303,24 @@ class ApprovalTests(LeakCase):
         self.assertEqual(len(set(map(json.dumps, lims_runs))), 1, lims_runs)
         self.assertEqual(sorted(c['email_queued'] for c in anns_runs), [0, 0, 1, 1])   # the truth, to Ann
 
+    def test_an_aggregate_notice_condition_is_worked_out_on_the_teams_data_when_a_limited_approver_approves(self):
+        """The 25th listed site (reader_probe.WHOLE_DATA_SITES: notices._aggregate): Set amount tells Ann when the order's customer count is above 0. lim, whom a
+        rule limits on the orders, approves an amount change alone; the condition is worked out over every order, by row number, and the reader probe allows
+        that read only because the site is listed. Ann is told."""
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, ann, admin = team['lim'], team['ann'], team['admin']
+            self.assertEqual(admin.post('/api/settings', {'two_person': False})[0], 200)
+            self.action(team, SET_AMOUNT)
+            condition = {'aggregate': {'relation': 'order_customer', 'fn': 'count', 'column': None}, 'op': 'gt', 'value': 0}
+            status, body = ann.post('/api/workspace/actions/notify', {'action': SET_AMOUNT['name'], 'recipients': [{'kind': 'people', 'user_ids': [self.ids['ann']]}],
+                                                                    'conditions': [condition]})
+            self.assertEqual(status, 200, body)
+            record = self.submit(lim, SET_AMOUNT, {'order_id': 'O4'}, params={'amount': '222'})
+            status, body = self.decide(lim, record, **EN)
+            self.assertEqual((status, body.get('state')), (200, 'approved'), body)
+            self.assertEqual(ann.get('/api/workspace/notices')[1]['unread'], 1)
+
     # --- O1 -------------------------------------------------------------------------------------------------------------------------------------------
 
     def test_no_route_lets_a_row_limited_person_write_a_row_they_cannot_read(self):
