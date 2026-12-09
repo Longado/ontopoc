@@ -54,7 +54,7 @@ from ontology_poc_generator.lang import TrMap, tr
 from datetime import datetime, timedelta, timezone
 import json
 
-from ontology_poc_generator.accounts import list_users, two_person
+from ontology_poc_generator.accounts import get_user, list_users, two_person
 from ontology_poc_generator.agent_requests import agent_of
 from ontology_poc_generator.object_types import (
     edit_sends_back,
@@ -1473,7 +1473,11 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             moved += _moved(conn, t, before, before, found, tr('提交时', 'when submitted'))
     elif op == 'create':
         if found is not None:
-            moved.append(tr(f'{shown} 已经有了：新建不会改写它', f'{shown} exists now: create does not overwrite it'))   # taken since the submission, or held where the submitter may not read
+            submitter = get_user(conn, rec['submitted_by_user_id']) if rec['submitted_by_user_id'] is not None else None
+            if rec['submitted_by_user_id'] is None or (submitter is not None and _may_read(conn, type_row, found, submitter)):
+                moved.append(tr(f'{shown} 提交后已经有了：新建不会改写它', f'{shown} exists now, since the submission: create does not overwrite it'))
+            else:   # the row holding the key is kept from the submitter: it may have been there before, and the words do not say when
+                moved.append(tr(f'{shown} 已经有了：新建不会改写它', f'{shown} exists now: create does not overwrite it'))
     elif found is None:
         moved.append(tr(f'{shown} 已经不在数据里了', f'{shown} is no longer in the data'))
     else:
