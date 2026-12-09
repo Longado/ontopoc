@@ -9,12 +9,16 @@ one of PURPOSES, at a site tests/reader_probe.WHOLE_DATA_SITES lists with its re
         already joins every row-ruled type reading the dataset) and the columns kept from them (type_access.hidden_columns). With an agent profile it is
         narrowed by the profile's scope, never widened: a dataset no type of the scope reads has no rows, and a "don't send values" column is removed too.
         reader.limit(conn, dataset_name) -> Limit(clauses, removed, key)
-    rows(conn, dataset, reader) -> [(position from 1, record)]
-        The rows the reader may read, the removed columns dropped: row_rules.keeps over the stored rows, in one read transaction.
+    rows(conn, dataset, reader) -> [(row number, record)]
+        The rows the reader may read, the removed columns dropped, in one read transaction. The rule is applied in SQL (where; row_sql.rule_sql keeps as
+        row_rules.keeps does), so no cell of a row kept from the reader is read, not even to fail on (a stored value that is not UTF-8). A row is named by its own
+        row number (sql_names: rowid or its other name), never by its place among the rows: once a table has a gap (a row taken out, a VACUUM) the place of
+        a row is the number of another one, perhaps one the reader may not read. Derived values, a view's kept rows and every copy are keyed by number.
     where(conn, dataset, reader, columns, quote) -> (sql, params)
         The same limit as an SQL condition (row_sql.rule_sql on the table's stored `columns`), headed by the marker /*reader:<key[:16]>:ds_N*/. A statement
-        that reads ds_N for a reader puts it in its WHERE; columns in reader.limit(...).removed stay out of what it selects.
-    everything(conn, dataset, purpose) -> [record]
+        that reads ds_N for a reader puts it in its WHERE; columns in reader.limit(...).removed stay out of what it selects. reader_marker(dataset, limit)
+        is the marker alone, for a table a reader reads in full (limit.clauses is None) under its own name.
+    everything(conn, dataset, purpose) -> [(row number, record)]
         Every row, for a write, an integrity check whose verdict sets a team state, or an admins-only route; the statement carries /*whole:<purpose>:ds_N*/.
         whole_marker(dataset, purpose) is that marker for a statement written in SQL.
     whole_rows(conn, person, types=(), elements=()) / whole_data(conn, row, person) -> bool
@@ -160,14 +164,16 @@ def _reading(conn):
 
 
 def rows(conn, dataset: dict, reader: Reader) -> list[tuple[int, dict]]:
-    from ontology_poc_generator.row_rules import keeps
-    from ontology_poc_generator.workspace_store import dataset_records
+    from ontology_poc_generator.workspace_store import _quote, dataset_records
     with _reading(conn):   # the limit and the rows from one snapshot
         limit = reader.limit(conn, dataset['name'])
-        records = dataset_records(conn, dataset, mark=reader_marker(dataset, limit))
-    clauses, removed = limit.clauses, limit.removed
-    return [(i, {c: v for c, v in r.items() if c not in removed} if removed else r) for i, r in enumerate(records, 1)
-            if clauses is None or keeps(r, clauses)]
+        if limit.clauses is None:
+            records = dataset_records(conn, dataset, mark=reader_marker(dataset, limit), numbered=True)
+        else:   # the rule in SQL (row_sql.rule_sql, which keeps as row_rules.keeps does): a row kept from the reader is not read, not even to fail on
+            stored = [c[1] for c in conn.execute(f'PRAGMA table_info({_quote(dataset["table_name"])})')]
+            records = dataset_records(conn, dataset, numbered=True, where=where(conn, dataset, reader, stored, _quote))
+    removed = limit.removed
+    return [(n, {c: v for c, v in r.items() if c not in removed} if removed else r) for n, r in records]
 
 
 def where(conn, dataset: dict, reader: Reader, columns, quote) -> tuple[str, list]:
@@ -178,9 +184,9 @@ def where(conn, dataset: dict, reader: Reader, columns, quote) -> tuple[str, lis
     return f'{reader_marker(dataset, limit)} ({sql})', params
 
 
-def everything(conn, dataset: dict, purpose: str) -> list[dict]:
+def everything(conn, dataset: dict, purpose: str) -> list[tuple[int, dict]]:
     from ontology_poc_generator.workspace_store import dataset_records
-    return dataset_records(conn, dataset, mark=whole_marker(dataset, purpose))
+    return dataset_records(conn, dataset, mark=whole_marker(dataset, purpose), numbered=True)
 
 
 def whole_rows(conn, person: dict | None, types=(), elements=()) -> bool:

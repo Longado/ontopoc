@@ -1237,12 +1237,14 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
         conn.execute(f'CREATE TABLE {_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in names)})')
         conn.executemany(f'INSERT INTO {_quote(table)} VALUES ({", ".join("?" * len(names))})',
                          ([r.get(n) for n in originals] for r in records))
-        rows_stored = conn.execute(f'SELECT COUNT(*) FROM {_quote(table)}').fetchone()[0]
+        from ontology_poc_generator.reader_rows import whole_marker   # reader_rows reads through this module
+        written = f'{_quote(table)} {whole_marker({"table_name": table}, "write")}'   # the version this write makes, every row of it: its count and its columns' numbers
+        rows_stored = conn.execute(f'SELECT COUNT(*) FROM {written}').fetchone()[0]
         if rows_stored != expected:
             raise RowCountMismatch(tr(f'{name}：读到 {expected} 行，只存入 {rows_stored} 行，已取消导入', f'{name}: {expected} rows were read but only {rows_stored} stored, so the import was cancelled'))
         conn.execute('UPDATE dataset SET rows_stored = ?, table_name = ? WHERE id = ?', (rows_stored, table, dataset_id))
         for position, column in enumerate(names):
-            d = _describe([row[0] for row in conn.execute(f'SELECT {_quote(column)} FROM {_quote(table)}')])
+            d = _describe([row[0] for row in conn.execute(f'SELECT {_quote(column)} FROM {written}')])
             conn.execute('INSERT INTO "column" VALUES (?, ?, ?, ?, ?, ?, ?)',
                          (dataset_id, column, position, d['inferred_type'], d['distinct_count'], d['missing_count'], d['value_counts_json']))
         if not (keeps_current and conn.execute('SELECT 1 FROM current_dataset WHERE name = ?', (name,)).fetchone()):
@@ -1270,14 +1272,16 @@ def _set_current(conn, who: str, dataset: dict) -> None:
 READ_CHUNK = 5000   # rows handed to Python as one value by dataset_records
 
 
-def dataset_records(conn, dataset: dict, mark: str = '') -> list[dict]:
+def dataset_records(conn, dataset: dict, mark: str = '', numbered: bool = False, where: tuple[str, list] | None = None) -> list:
     """Every row of one stored dataset version, in the order it was stored, as {column: text or None}.
 
     The rows come READ_CHUNK at a time as one JSON value each, not one SQLite step per row: the sqlite3 module lets go of the GIL at every step and takes it
     back, and with many requests reading at once those hand-overs, not the reading, took the time (G6.2: 10 threads reading 100,000 rows each, 29 s one
     step per row against 2.4 s). JSON carries text (a NUL in it too) and NULL as they are. A table with a column not declared TEXT, or a cell JSON cannot hold
     (a BLOB, which a TEXT column keeps as it is), is read a step per row, as before. Everything is read in one read transaction. During a request, a slot of
-    heavy_work first (need)."""
+    heavy_work first (need). `numbered`: [(the row's own number, the row)] instead, the number its derived values and every copy know it by (a row's place
+    in this list is not its number once the table has a gap). `where`: (an SQL condition, its parameters) a row must meet to be read at all (reader_rows.rows:
+    a reader's rule, so no cell of a row kept from them is read, not even to fail on)."""
     heavy_work.need()
     table = _quote(dataset['table_name'])
     read = f'{mark}{table}'   # mark: the comment reader_rows heads a read with (reader_rows.rows, everything), so the probe sees whose read it is
@@ -1290,28 +1294,29 @@ def dataset_records(conn, dataset: dict, mark: str = '') -> list[dict]:
         names = [c[1] for c in found]
         if names and all((c[2] or '').upper() == 'TEXT' for c in found):
             try:
-                return _records_in_chunks(conn, read, row, names)
+                return _records_in_chunks(conn, read, row, names, numbered, where)
             except sqlite3.OperationalError as exc:
                 if 'BLOB' not in str(exc):
                     raise
-        cursor = conn.execute(f'SELECT * FROM {read} ORDER BY {row}')
-        names = [c[0] for c in cursor.description]
-        return [dict(zip(names, r)) for r in cursor]
+        cursor = conn.execute(f'SELECT {row}, * FROM {read}{f" WHERE {where[0]}" if where else ""} ORDER BY {row}', where[1] if where else [])
+        names = [c[0] for c in cursor.description][1:]
+        return [(r[0], dict(zip(names, r[1:]))) if numbered else dict(zip(names, r[1:])) for r in cursor]
     finally:
         if began:
             conn.execute('COMMIT')
 
 
-def _records_in_chunks(conn, table: str, row: str, names: list[str]) -> list[dict]:
+def _records_in_chunks(conn, table: str, row: str, names: list[str], numbered: bool = False, where: tuple[str, list] | None = None) -> list:
     listed = ', '.join(_quote(c) for c in names)
-    chunk = f'SELECT json_group_array(json(j)) FROM (SELECT json_array({row}, {listed}) AS j FROM {table} {{after}} ORDER BY {row} LIMIT {READ_CHUNK})'
+    rule, params = (f'({where[0]})', list(where[1])) if where else ('1', [])
+    chunk = f'SELECT json_group_array(json(j)) FROM (SELECT json_array({row}, {listed}) AS j FROM {table} WHERE {rule} {{after}} ORDER BY {row} LIMIT {READ_CHUNK})'
     out = []
-    got = json.loads(conn.execute(chunk.format(after='')).fetchone()[0])
+    got = json.loads(conn.execute(chunk.format(after=''), params).fetchone()[0])
     while got:
-        out.extend(dict(zip(names, r[1:])) for r in got)
+        out.extend(((r[0], dict(zip(names, r[1:]))) if numbered else dict(zip(names, r[1:]))) for r in got)
         if len(got) < READ_CHUNK:
             break
-        got = json.loads(conn.execute(chunk.format(after=f'WHERE {row} > ?'), (got[-1][0],)).fetchone()[0])
+        got = json.loads(conn.execute(chunk.format(after=f'AND {row} > ?'), [*params, got[-1][0]]).fetchone()[0])
     return out
 
 
@@ -1567,7 +1572,7 @@ def apply_upload(conn, plan: dict, who: str, origin: str = 'upload') -> dict:
         return {'created': False, 'dataset': current, 'mode': plan['mode'], 'changes': plan['changes'], 'reused': False}
     changes = {**plan['changes'], **({'same_as': twin['version']} if twin else {})}
     dataset = import_records(conn, name, records, origin, sha, who, plan['rows_in'], plan['dropped'], mode=plan['mode'], changes=changes, reuse=False)
-    key_check = check_key(conn, dataset['id'], plan['key_columns']) if plan.get('key_columns') else None
+    key_check = check_key(conn, dataset['id'], plan['key_columns'], purpose='write') if plan.get('key_columns') else None
     return {'created': True, 'dataset': dataset, 'mode': plan['mode'], 'changes': changes, 'reused': False, 'key_check': key_check}
 
 
@@ -1608,7 +1613,7 @@ def key_form(conn) -> str:
     return KEY_FORM
 
 
-def _repeated_keys(conn, query: str, table: str, columns: list[str], limit: int | None = None) -> list[dict]:
+def _repeated_keys(conn, query: str, table: str, columns: list[str], limit: int | None = None, named: str | None = None) -> list[dict]:
     """The rows of a key check's query: {'key': [the key in the form it is compared in], 'rows': n} and, when the rows spell it differently (3 and 3.00),
     'spellings': [each spelling, as stored, in the order of the rows]."""
     out = []
@@ -1616,26 +1621,31 @@ def _repeated_keys(conn, query: str, table: str, columns: list[str], limit: int 
     for row in conn.execute(query + (f' LIMIT {int(limit)}' if limit else '')):
         key = [None if v is None else str(v) for v in row[:-1]]
         spelled = list(dict.fromkeys(' + '.join('' if v is None else str(v) for v in r) for r in conn.execute(
-            f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {where} ORDER BY {table_row(conn, table)}', key)))
+            f'SELECT {", ".join(_quote(c) for c in columns)} FROM {table} WHERE {where} ORDER BY {table_row(conn, named or table)}', key)))   # named: the table without a marker
         out.append({'key': key, 'rows': row[-1], **({'spellings': spelled} if len(spelled) > 1 else {})})
     return out
 
 
-def check_key(conn, dataset_id: int, columns: list[str], record: bool = True) -> dict:
+def check_key(conn, dataset_id: int, columns: list[str], record: bool = True, purpose: str | None = None) -> dict:
     """Is this column set unique and filled across every stored row? Keys are compared as they are resolved (KEY_FORM, _canonical): 3 and 3.00 are one key, so
     a column holding both fails, as an action asked for one of them could land on the other. Records the query, the rows looked at, the extra rows beyond the
     first per key, up to five duplicated keys (with their spellings when the rows differ), and the rows with an empty key column. Either failure fails, and so
     does a version with no rows: a check that looked at nothing has not passed. 'repeated': the first 20 repeated keys ({'key', 'rows', 'spellings'?}), and
     'repeated_values' how many keys repeat. `record=False`: the same check read only (a page asking whether a type can be confirmed now), kept nowhere, with
-    no id."""
+    no id. `purpose`: the reader_rows purpose of reading every row ('integrity': a type's standing; 'write': the version a write makes), marked on the read."""
     dataset, cols, filled, table = _key_context(conn, dataset_id, columns)
+    read = table   # the table as the statements read it: with reader_rows' marker when every row is read for a purpose (the query kept is without it)
+    if purpose is not None:
+        from ontology_poc_generator.reader_rows import whole_marker   # reader_rows reads through this module
+        read = f'{table} {whole_marker(dataset, purpose)}'
     forms = ', '.join(f'{key_form(conn)}({_quote(c)})' for c in columns)
     query = (f'SELECT {forms}, COUNT(*) AS n FROM {table} WHERE {filled} GROUP BY {forms} HAVING COUNT(*) > 1 '
              'ORDER BY n DESC, ' + forms)
-    rows_checked = conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
-    null_key_rows = conn.execute(f'SELECT COUNT(*) FROM {table} WHERE NOT ({filled})').fetchone()[0]
-    violations, repeated_values = conn.execute(f'SELECT COALESCE(SUM(n - 1), 0), COUNT(*) FROM ({query})').fetchone()
-    repeated = _repeated_keys(conn, query, table, columns, 20) if violations else []
+    marked = f'SELECT {forms}, COUNT(*) AS n FROM {read} WHERE {filled} GROUP BY {forms} HAVING COUNT(*) > 1 ORDER BY n DESC, ' + forms
+    rows_checked = conn.execute(f'SELECT COUNT(*) FROM {read}').fetchone()[0]
+    null_key_rows = conn.execute(f'SELECT COUNT(*) FROM {read} WHERE NOT ({filled})').fetchone()[0]
+    violations, repeated_values = conn.execute(f'SELECT COALESCE(SUM(n - 1), 0), COUNT(*) FROM ({marked})').fetchone()
+    repeated = _repeated_keys(conn, marked, read, columns, 20, table) if violations else []
     samples = [{'key': dict(zip(columns, g['key'])), 'count': g['rows'], **({'spellings': g['spellings']} if 'spellings' in g else {})} for g in repeated[:SAMPLE_LIMIT]]
     status = 'failed' if violations or null_key_rows or not rows_checked else 'passed'
     found = {'repeated': repeated, 'repeated_values': repeated_values}
