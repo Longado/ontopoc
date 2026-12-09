@@ -407,25 +407,58 @@ def _refused_unsettled(blockers: list[dict]) -> dict:
             'refusal': {'kind': 'unsettled', 'definitions': lines}}
 
 
+def _derived_inputs(conn, element_id: str, seen: set) -> list[tuple[str, str]]:
+    """(type, column) of every column a derived property reads: a formula's or an AI property's inputs on its type, a statistic's measured, condition and order
+    columns on the type it measures; through a column that is itself a derived property of that type, that one's too."""
+    if element_id in seen:
+        return []
+    seen.add(element_id)
+    row = element_row(conn, element_id)
+    if row is None or not row['content_json']:
+        return []
+    c = _content(row)
+    if c.get('kind') in ('function', 'ai'):
+        pairs = [(c['type'], i['column']) for i in c.get('inputs') or []]
+    else:
+        latest = c.get('latest') or {}
+        pairs = [(c['types'][-1], col) for col in ((c.get('measure') or {}).get('column'), *(f['column'] for f in c.get('conditions') or []), latest.get('order'), latest.get('tie')) if col]
+    out = []
+    for owner, column in pairs:
+        out.append((owner, column))
+        out += _derived_inputs(conn, derived_id(owner, column), seen)
+    return out
+
+
 def _shared_waiting(conn, user: dict | None, sc: dict, parts: dict, read: list[str], fields: set) -> list[dict]:
-    """The value types and shared properties a column the answer read uses, directly or under a shared property, that are not confirmed now: [{id, kind, name, state,
-    who_can_confirm}] (who may confirm it: for a builder). Nothing for a workspace where no column uses one."""
+    """The value types and shared properties a column the answer read uses, directly, under a shared property or under a derived property the answer read (through
+    its inputs, and theirs), that are not confirmed now: [{id, kind, name, state, who_can_confirm}] (who may confirm it: for a builder). Nothing for a workspace
+    where no column uses one."""
     from ontology_poc_generator import shared_definitions   # it reads object_types, as this module does
-    out = {}
+    if not conn.execute("SELECT 1 FROM element_state WHERE substr(element_id, 1, 10) = 'valuetype:' LIMIT 1").fetchone():
+        return []   # no value type, so no column uses a shared definition
+    pairs = []
     for k in read:
         t = sc['types'].get(k)
-        if t is None or not value_types.uses_of(t['content']):
+        if t is not None:
+            alias = parts['alias'].get(t['dataset']['name'])
+            pairs += [(k, p['column']) for p in t['content']['properties'] if f'{alias}.{p["column"]}' in fields]
+    seen: set = set()
+    for f in sorted(fields):
+        if f in parts['derived']:
+            pairs += _derived_inputs(conn, parts['derived'][f]['element'], seen)
+    out = {}
+    for owner, column in dict.fromkeys(pairs):
+        t = sc['types'][owner]['content'] if owner in sc['types'] else (_content(r) if (r := element_row(conn, type_id(owner))) and r['content_json'] else None)
+        prop = next((p for p in (t or {}).get('properties', []) if p['column'] == column), None)
+        if prop is None or not value_types.use_of(prop):
             continue
-        alias = parts['alias'].get(t['dataset']['name'])
-        for p in t['content']['properties']:
-            if value_types.use_of(p) and f'{alias}.{p["column"]}' in fields:
-                for element_id in value_types.waiting_uses(conn, {'properties': [p]}):
-                    if element_id in out:
-                        continue
-                    row = element_row(conn, element_id)
-                    others = shared_definitions.confirmer_names(conn, row, user) if row is not None and (user is None or user['role'] != 'viewer') else []   # as far as the types this reader may see go
-                    out[element_id] = {'id': element_id, 'kind': 'value_type' if element_id.startswith(value_types.VALUE_TYPE_PREFIX) else 'shared_property',
-                                       'name': element_id.partition(':')[2], 'state': row['state'] if row is not None else 'gone', 'who_can_confirm': others}
+        for element_id in value_types.waiting_uses(conn, {'properties': [prop]}):
+            if element_id in out:
+                continue
+            row = element_row(conn, element_id)
+            others = shared_definitions.confirmer_names(conn, row, user) if row is not None and (user is None or user['role'] != 'viewer') else []   # as far as the types this reader may see go
+            out[element_id] = {'id': element_id, 'kind': 'value_type' if element_id.startswith(value_types.VALUE_TYPE_PREFIX) else 'shared_property',
+                               'name': element_id.partition(':')[2], 'state': row['state'] if row is not None else 'gone', 'who_can_confirm': others}
     return list(out.values())
 
 

@@ -22,7 +22,11 @@ names) puts only the definition forward again, and a question that reads a using
 
 Who sees one: a builder; a viewer only a confirmed one that a column they may see uses. To anyone else it is not there (404, the words of a missing one). The
 types listed as using it are those the reader may open with the using column not kept from them; a type kept from them is not named or counted, except as a
-number in the refusal to delete (its users must all be gone first). No count over rows is shown to a reader who may not confirm it."""
+number in the refusal to delete (its users must all be gone first). No count over rows is shown to a reader who may not confirm it.
+
+One bit is given on purpose (the Leader's ruling on the review of 9d075e63): whether this builder could confirm it, which asks about every using type, those kept
+from them included. A builder who could not reads can_confirm false with one neutral reason, the same words whatever keeps them out (a type kept from them, or a
+row rule or column limit on one they see): cannot_confirm_text. The refusal to delete already gives as much (its count of the others)."""
 from __future__ import annotations
 
 from ontology_poc_generator import other_names, value_types
@@ -275,9 +279,14 @@ def confirmer_names(conn, row: dict, user: dict | None, uses: list[dict] | None 
             if _clear_on(conn, {'id': person, 'role': role}, types) and may_confirm(conn, row, person)]
 
 
+def cannot_confirm_text() -> str:
+    """The one reason a builder reads for not being able to confirm (or preview) it, the same whatever keeps them out: a type kept from them, or a row rule or
+    column limit on one they may see."""
+    return tr('要由能打开每一个用到它的类型的人来确认。', 'Needs someone who can open every type that uses it.')
+
+
 def _not_yours() -> TypeRefused:
-    return TypeRefused(tr('它用在你看不到全部数据的地方：要由能打开每一个用到它的类型、看得到全部数据的建设者来做',
-                          'It is used where you cannot see all the data: a builder who may open every type that uses it, and see all of its data, does this'), 403)
+    return TypeRefused(cannot_confirm_text(), 403)
 
 
 # --- what a person reads ---------------------------------------------------------------------------------------------------------------------------------
@@ -326,7 +335,9 @@ def view(conn, user: dict | None, row: dict, counted: bool = False) -> dict:
         body['reason'] = row['reason']
     if row['state'] != 'confirmed' and _builder(user):
         waits = value_types.waiting_uses(conn, {'properties': [{'value_type': content['value_type']}]}) if prefix == SHARED_PREFIX else []
-        body.update(can_confirm=bool(judge and (user is None or may_confirm(conn, row, user.get('id'))) and not waits), waiting_for=waits)
+        full = may_judge(conn, row, user)   # every using type, those kept from this reader included: the one bit the module docstring says is given
+        body.update(can_confirm=bool(full and (user is None or may_confirm(conn, row, user.get('id'))) and not waits), waiting_for=waits,
+                    **({} if full else {'cannot_confirm': cannot_confirm_text()}))
         if judge:   # who else could, as far as the types this reader may see go
             others = confirmer_names(conn, row, user, uses)
             body.update(who_can_confirm=others, held=held_note(conn, row, others))
@@ -431,7 +442,8 @@ def delete(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         if readers:
             props = [r[len(SHARED_PREFIX):] for r in readers if r.startswith(SHARED_PREFIX)]
             types = [r for r in readers if r.startswith('objtype:')]
-            shown = [_content(t)['name'] for t in (element_row(conn, r) for r in types) if t is not None and _visible(conn, t, user)]
+            direct = [u for u in _shown_uses(conn, user, _uses(conn, element_id)) if u['via'] is None]   # a type named only where its using column is not kept from them
+            shown = list(dict.fromkeys(_content(u['row'])['name'] for u in direct))
             rest = len(types) - len(shown)
             named = [*props, *shown]
             more = tr(f'，还有另外 {rest} 个', f', and {rest} other{"s" if rest > 1 else ""}') if rest else ''

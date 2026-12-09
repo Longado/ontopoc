@@ -796,7 +796,7 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
         content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': [], 'expression': None}
     elif kind == 'function':
         body = _function_body(payload, owner, cols)
-        mixed = value_types.formula_unit_problem(body['expression'], {p['column']: value_types.unit_of(conn, p) for p in owner['properties']})   # units are compared, never converted
+        mixed = _mixed_units(conn, owner, body['expression'])
         if mixed:
             raise TypeRefused(tr(f'算式不对：{mixed}', f'The formula is wrong: {mixed}'))
         content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': []}
@@ -808,6 +808,11 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
         raise TypeRefused('；'.join(chain['problems']), 409)
     _refusals(conn, content, chain)
     return content
+
+
+def _mixed_units(conn, owner: dict, expression: str) -> str | None:
+    """Why a formula over this type's columns mixes units, with the units its columns have now (value_types: compared, never converted); None when it does not."""
+    return value_types.formula_unit_problem(expression, {p['column']: value_types.unit_of(conn, p) for p in owner['properties']})
 
 
 def _function_body(payload: dict, owner: dict, cols: dict) -> dict:
@@ -1039,6 +1044,10 @@ def confirm_derived(conn, payload: dict, who: str | None, user: dict | None) -> 
     waiting = waiting_on(conn, content)
     if waiting:
         raise TypeRefused(tr(f'它用到的{"、".join("“" + w["name"] + "”" for w in waiting)}还没有确认，要先确认它们', f'It uses {", ".join(chr(34) + w["name"] + chr(34) for w in waiting)}, which {"is" if len(waiting) == 1 else "are"} not confirmed yet. Confirm {"it" if len(waiting) == 1 else "them"} first'), 409)
+    owner_row = element_row(conn, type_id(content['type'])) if content['kind'] == 'function' else None
+    mixed = _mixed_units(conn, _content(owner_row), content['expression']) if owner_row is not None and owner_row['content_json'] else None
+    if mixed:   # the units its columns have now: one adopted or changed since it was written is checked here (the edit sent it back through its type)
+        raise TypeRefused(tr(f'算式的单位对不上，不能确认：{mixed}', f'The formula\'s units do not match, so it cannot be confirmed: {mixed}'), 409)
     chain = _chain(conn, content, user)
     if chain['problems']:
         raise TypeRefused(tr(f'按现在的数据算不出来，不能确认：{"；".join(chain["problems"])}', f'It cannot be worked out from the data as it is now, so it cannot be confirmed: {"; ".join(chain["problems"])}'), 409)

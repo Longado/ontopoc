@@ -1508,6 +1508,10 @@ def _state_view(conn, row: dict, user: dict | None, ahead: dict | None = None, s
     producers = unconfirmed_producers(conn, _content(row)['dataset']) if row['element_id'].startswith(TYPE_PREFIX) and waiting else []   # and for the pipeline that writes its data
     adopted = row['element_id'].startswith(TYPE_PREFIX) and bool(uses_of(_content(row)))
     shared = waiting_uses(conn, _content(row)) if adopted and waiting else []   # and for the shared definitions it uses
+    if adopted:   # what is named: the uses of the columns this person may see (a column kept from them is not there for them, nor what it uses)
+        kept = hidden_columns(conn, row['element_id'], user)
+        seen = {**_content(row), 'properties': [p for p in _content(row)['properties'] if p['column'] not in kept]}
+        adopted, named = bool(uses_of(seen)), [u for u in (waiting_uses(conn, seen) if waiting else []) if u in shared]
     blocked = meanings or producers or shared or (row['state'] == 'needs_look' and conn.execute(
         "SELECT 1 FROM element_dep d JOIN element_state s ON s.element_id = d.depends_on WHERE d.element_id = ? AND s.state = 'needs_look'", (row['element_id'],)).fetchone())
     last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, evidence_ref, self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1',
@@ -1523,7 +1527,7 @@ def _state_view(conn, row: dict, user: dict | None, ahead: dict | None = None, s
             'cause': row['cause'] if row['state'] == 'needs_look' else None, 'via': row['via'] if row['state'] == 'needs_look' else None,
             'stale_word': stale_word(row['cause'], row['via']) if row['state'] == 'needs_look' else None,
             'cause_word': CAUSE_WORDS.get(row['cause']) if row['state'] == 'needs_look' else None, 'pipelines_blocking': producers,
-            'confirmers': others if waiting and not blocked else [], **({'shared_blocking': shared} if adopted else {}),   # said only by a type that uses one
+            'confirmers': others if waiting and not blocked else [], **({'shared_blocking': named} if adopted else {}),   # said only by a type that uses one
             'meanings_blocking': [c for c in meanings if c not in kept] if meanings and (kept := hidden_columns(conn, row['element_id'], user)) else meanings,   # a column kept from them is not named
             'confirmed_by': last[0] if last else None, 'confirmed_at': last[1] if last else None,
             'confirmed_on': json.loads(last[2]) if last else None, 'evidence': last[3] if last else None, 'written_at': row['confirmed_at'], **({'rules_unchecked': True} if unchecked else {}),
