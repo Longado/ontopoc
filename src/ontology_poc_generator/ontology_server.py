@@ -2115,12 +2115,12 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             """GET /api/workspace/audit (a page of the lines this person may read, newest first: {lines, more}), /audit/export (the same lines, every page, as
             CSV; 413 past downloads.MAX_ROWS), /audit/verify (an admin's chain check). See audit_log.py. Each reads in one transaction and writes nothing."""
             url = urlsplit(self.path)
-            query = parse_qs(url.query)
+            query, parts = parse_qs(url.query), url.path[len(AUDIT):].strip('/')
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
-                if url.path == AUDIT:
+                if not parts:
                     body = audit_log.listing(conn, self.user, query)
-                elif url.path == AUDIT + '/export':
+                elif parts == 'export':
                     data, filename, headers = audit_log.export(conn, self.user, query)
                     self.reply_file(data, 'text/csv; charset=utf-8', filename, headers or None)
                     return
