@@ -11,7 +11,7 @@ import { Drawer } from "./ui/Drawer.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { sentBackLine } from "./relationModel.js";
-import { AGG_FNS, AGG_OPS, KIND_WORD, OP_WORD, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
+import { AGG_FNS, AGG_OPS, KIND_SHOWN, KIND_WORD, OP_WORD, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
 import { CHANNELS, channelText } from "./noticeModel.js";
 import { useAuth } from "./Auth.jsx";
 import { isAdmin } from "./authModel.js";
@@ -289,7 +289,7 @@ function ActionDrawer({ action, detail, type, options, mayBuild, onChanged, onRu
           {mayBuild && action.can_confirm && <button className="primary" onClick={confirm} disabled={busy}>{t("actions.drawer.confirm")}</button>}
         </>
       )}>
-      <div className="drawer-lead"><State item={action} /> <span className="muted small">{KIND_WORD[action.kind]}</span></div>
+      <div className="drawer-lead"><State item={action} /> <span className="muted small">{KIND_SHOWN[action.kind]}</span></div>
       <p>{action.says}</p>
       {action.description && <p className="muted">{action.description}</p>}
       {line && <p className="muted small">{line}</p>}

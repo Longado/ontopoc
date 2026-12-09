@@ -20,6 +20,7 @@ export default {
   "kind.edit": "改对象",
   "kind.create": "新建对象",
   "kind.delete": "删除对象",
+  "kind.chain": "按步骤运行的链",
   "short.edit": "改",
   "short.create": "新建",
   "short.delete": "删除",

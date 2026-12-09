@@ -109,11 +109,16 @@ def _actions_writing(conn, type_element_id: str) -> dict[str, list[str]]:
     """{column: [action names]} of the definitions on this type or any other type reading its dataset (any state but sent back) that write it."""
     english = {e.partition(':')[2] for e in types_on_dataset_of(conn, type_element_id)}
     out: dict[str, list[str]] = {}
-    for content, in conn.execute("SELECT content_json FROM element_state WHERE element_id LIKE 'objaction:%' AND state != 'rejected'"):
+    for content, in conn.execute("SELECT content_json FROM element_state WHERE element_id LIKE 'objaction:%' AND state != 'rejected'").fetchall():
         c = json.loads(content)
         if c['type'] in english and (c.get('kind') or 'edit') == 'edit':   # a create adds a row its submitter may read, a delete removes one: neither moves a row across a rule
             for column in c['properties']:
                 out.setdefault(column, []).append(c['name'])
+        elif c.get('kind') == 'chain':   # a chain's set and edit steps rewrite rows of the types they reach, this one among them
+            from ontology_poc_generator.object_actions import chain_writes   # object_actions reads this module
+            for written_type, column in chain_writes(conn, c):
+                if written_type in english:
+                    out.setdefault(column, []).append(c['name'])
     return out
 
 

@@ -24,6 +24,8 @@ export const emptyCondition = () => ({ column: "", op: "eq", value: "" });
 /** The words of each operator and kind, as the form shows them. */
 export const OP_WORD = worded(["eq", "ne", "gt", "ge", "lt", "le", "in", "empty", "not_empty"], "actions.op");
 export const KIND_WORD = worded(["edit", "create", "delete"], "actions.kind");
+/** Every kind as a page names it: a chain (V2) is defined through the API, so the form above does not offer it, but its page says what it is. */
+export const KIND_SHOWN = worded(["edit", "create", "delete", "chain"], "actions.kind");
 const NO_VALUE = ["empty", "not_empty"];
 const ORDERED = ["gt", "ge", "lt", "le"];
 
@@ -127,7 +129,7 @@ export function runProblem(action, values, reason) {
 }
 
 /** A record's change in one line: a create or a delete says what it does, an edit reads before → after. */
-export const recordChangeText = (r) => (r.kind === "create" || r.kind === "delete" ? r.change_text : `${r.before_text} → ${r.after_text}`);
+export const recordChangeText = (r) => (r.kind === "create" || r.kind === "delete" || r.kind === "chain" ? r.change_text : `${r.before_text} → ${r.after_text}`);
 
 /** One recipient of "批准后通知" from the form, or null while it is not complete: {kind: "attr", column, user_attr} or {kind: "via", relation, column, user_attr}. */
 export function notifyRecipient({ kind, column, relation, attr }) {
