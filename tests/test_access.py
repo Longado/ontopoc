@@ -58,7 +58,7 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/queue/group', 'builder'), ('POST', '/api/workspace/queue/confirm-group', 'builder'),
                 ('GET', '/api/workspace/relation-form', 'builder'), ('POST', '/api/workspace/relations/confirm', 'builder'), ('POST', '/api/workspace/queue/send-back', 'builder'),
                 ('GET', '/api/workspace/permissions', 'admin'), ('POST', '/api/workspace/permissions', 'admin'),
-                ('POST', '/api/workspace/datasets/upload', 'builder'), ('POST', '/api/workspace/datasets/stage', 'builder'), ('POST', '/api/workspace/datasets/delete', 'builder'), ('POST', '/api/workspace/datasets/own', 'builder'), ('POST', '/api/workspace/datasets/own/confirm', 'builder'), ('POST', '/api/ontology/build', UNLIMITED),
+                ('POST', '/api/workspace/datasets/upload', 'builder'), ('POST', '/api/workspace/datasets/stage', 'builder'), ('POST', '/api/workspace/datasets/stage/discard', 'builder'), ('POST', '/api/workspace/datasets/delete', 'builder'), ('POST', '/api/workspace/datasets/own', 'builder'), ('POST', '/api/workspace/datasets/own/confirm', 'builder'), ('POST', '/api/ontology/build', UNLIMITED),
                 ('POST', '/api/ontology/confirm', UNLIMITED), ('POST', '/api/ontology/code-meanings/withdraw', UNLIMITED), ('POST', '/api/ontology/pipelines/run', UNLIMITED),
                 ('POST', '/api/ontology/review/confirm', UNLIMITED), ('POST', '/api/ontology/requery', UNLIMITED), ('POST', '/api/ontology/library/import', 'builder'),
                 ('GET', '/api/workspace/pipelines', 'builder'), ('GET', '/api/workspace/pipelines/options', 'builder'), ('GET', '/api/workspace/pipelines/x/runs/2', 'builder'),

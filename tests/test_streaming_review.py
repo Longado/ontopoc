@@ -125,21 +125,57 @@ class StagedFileTests(Workspaces):
                 workspace_datasets.upload(conn, [{'staged': staged}], 'ann', None)
             self.assertIn(words, str(caught.exception))
 
-    def test_each_person_keeps_at_most_the_files_and_bytes_set_and_their_oldest_go_first(self):
+    def test_past_a_person_s_quota_a_new_stage_is_refused_in_words_and_nothing_staged_is_removed(self):
         conn = self.workspace('quota')
         ann, bob = {'id': 1, 'role': 'builder', 'username': 'ann'}, {'id': 2, 'role': 'builder', 'username': 'bob'}
         with environment(ONTOPOC_STAGED_FILES='3', ONTOPOC_STAGED_BYTES='1000'):
-            ids = [self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 50, ann) for _ in range(4)]
-            theirs = self.stage(conn, 'b.csv', b'a\n1\n', bob)
-            self.assertEqual(self.files(conn), sorted(f'{i}.upload' for i in [*ids[1:], theirs]))
-            big = [self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 200, ann) for _ in range(3)]   # 402 bytes each: two fit in 1,000
-            self.assertEqual(self.files(conn), sorted(f'{i}.upload' for i in [*big[1:], theirs]))
+            ids = [self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 50, ann) for _ in range(3)]
+            for language, words in (('zh', '3 个'), ('en', '3 files')):
+                use(language)
+                with self.assertRaises(workspace_datasets.StageRefused) as caught:
+                    self.stage(conn, 'a.csv', b'a\n1\n', ann)
+                self.assertEqual(caught.exception.status, 429)
+                self.assertIn(words, str(caught.exception))
+                self.assertIn('hour' if language == 'en' else '一小时', str(caught.exception))
+            self.assertEqual(self.files(conn), sorted(f'{i}.upload' for i in ids))   # never removed to make room
+            self.stage(conn, 'b.csv', b'a\n1\n', bob)   # one person's quota is theirs
+            self.assertEqual(workspace_datasets.upload(conn, [{'staged': ids[0]}], 'ann', ann)[0]['rows'], 50)   # used: removed, room again
+            more = self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 200, ann)   # 402 bytes: 102 + 102 + 402 fit in 1,000
             with self.assertRaises(workspace_datasets.StageRefused) as caught:
-                self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 600, ann)
+                self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 200, ann)
+            self.assertEqual(caught.exception.status, 429)
+            with self.assertRaises(workspace_datasets.StageRefused) as caught:
+                self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 600, ann)   # past the bytes on its own
             self.assertEqual(caught.exception.status, 413)
-            with self.assertRaises(ValueError):
-                workspace_datasets.upload(conn, [{'staged': ids[0]}], 'ann', ann)
-            self.assertEqual(workspace_datasets.upload(conn, [{'staged': big[2]}], 'ann', ann)[0]['rows'], 200)
+            self.assertIn(f'{more}.upload', self.files(conn))
+
+    def test_at_the_defaults_eleven_files_are_staged_and_uploaded_together(self):
+        conn = self.workspace('eleven')
+        with environment():
+            self.assertEqual(import_limits.staged_files(), 100)
+            self.assertEqual(import_limits.staged_bytes(), 100 * import_limits.upload_max_bytes())
+            ids = [self.stage(conn, f'f{i}.csv', f'a\n{i}\n'.encode()) for i in range(11)]
+            done = workspace_datasets.upload(conn, [{'staged': i} for i in ids], 'ann', None)
+        self.assertEqual(len(done), 11)
+        self.assertEqual(self.files(conn), [])
+
+    def test_an_upload_of_more_files_than_the_quota_is_refused_in_words(self):
+        conn = self.workspace('many')
+        with environment(ONTOPOC_STAGED_FILES='2'):
+            for language, words in (('zh', '2 个'), ('en', '2 files')):
+                use(language)
+                said, _ = self.outcome(conn, [b64(f'f{i}.csv', b'a\n1\n') for i in range(3)])
+                self.assertEqual(said[0], 'refused', said)
+                self.assertIn(words, said[1])
+
+    def test_a_person_discards_their_own_staged_files_and_nobody_else_s(self):
+        conn = self.workspace('discard')
+        ann, bob = {'id': 1, 'role': 'builder'}, {'id': 2, 'role': 'builder'}
+        mine, theirs = self.stage(conn, 'a.csv', b'a\n1\n', ann), self.stage(conn, 'b.csv', b'a\n1\n', bob)
+        self.assertEqual(workspace_datasets.discard_staged(conn, [mine, theirs, '../workspace', 7], bob), 1)
+        self.assertEqual(self.files(conn), [f'{mine}.upload'])
+        self.assertEqual(workspace_datasets.discard_staged(conn, [mine], ann), 1)
+        self.assertEqual(self.files(conn), [])
 
 
 class ClientPartTests(Workspaces):
@@ -250,3 +286,49 @@ class BigPreviewRouteTests(GateTestCase, Big):
                 self.assertEqual(status, 400, body)
                 self.assertNotIn('preview_unavailable', body)
                 self.assertIn(key_words, body['error'])
+
+
+class DiscardRouteTests(GateTestCase):
+    def test_the_page_discards_what_it_staged_and_only_the_person_who_staged_it_can(self):
+        from urllib.parse import quote
+        from tests.test_streaming_upload import STAGE, post_raw
+        with self.service() as (base, out):
+            team = self.team(base)
+            builder = team['builder']
+            cookie = {'Cookie': f'{builder.cookie_name}={builder.cookie}'}
+            status, body = post_raw(base, STAGE, b'a\n1\n', {**cookie, 'Content-Type': 'application/octet-stream', 'X-Filename': quote('t.csv')})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(team['admin'].post('/api/workspace/datasets/stage/discard', {'staged': [body['staged']]}), (200, {'discarded': 0}))
+            self.assertTrue((out / 'staged' / f'{body["staged"]}.upload').exists())
+            self.assertEqual(team['viewer'].post('/api/workspace/datasets/stage/discard', {'staged': [body['staged']]})[0], 403)
+            self.assertEqual(builder.post('/api/workspace/datasets/stage/discard', {'staged': 'x'})[0], 400)
+            self.assertEqual(builder.post('/api/workspace/datasets/stage/discard', {'staged': [body['staged']]}), (200, {'discarded': 1}))
+            self.assertFalse((out / 'staged' / f'{body["staged"]}.upload').exists())
+
+
+class PullReasonTests(Fixture):
+    """A pull refused for the disk or for its width says why, to an admin and to anyone else, not that the source could not be reached."""
+
+    def test_no_room_and_too_many_columns_are_said_to_each_reader(self):
+        from ontology_poc_generator import workspace_sources
+        admin, builder = {'id': 1, 'role': 'admin', 'username': 'root'}, {'id': 2, 'role': 'builder', 'username': 'bob'}
+        with mock.patch.object(import_staging, 'free_bytes', return_value=1024 * 1024):
+            room = self.pull(Rows(MIXED, list(mixed(10))))
+        wide_run = self.pull(Rows([f'c{i}' for i in range(2100)], [tuple(str(i) for i in range(2100))]))
+        for run, words in ((room, '磁盘空间不够'), (wide_run, '2,100')):
+            self.assertEqual(run['status'], 'failed', run)
+            for user in (admin, builder):
+                said = workspace_sources.visible_run(self.conn, run, user)
+                self.assertIn(words, said['error'], (user['role'], said['error']))
+
+
+class ExcelPreviewTests(Workspaces, Big):
+    def test_an_excel_file_past_its_cap_is_refused_on_preview_not_offered_a_way_on(self):
+        self.enter([mock.patch.object(company_sources, 'MAX_BYTES', 1000), environment(ONTOPOC_UPLOAD_MAX_BYTES=str(10 ** 6))])
+        conn = self.workspace('xlsx')
+        staged = self.stage(conn, 'b.xlsx', b'x' * 2000)
+        from ontology_poc_generator.upload_preview import moved_by_upload
+        with self.assertRaises(ValueError) as caught:
+            moved_by_upload(self.tmp / 'xlsx' / 'workspace.sqlite', [{'staged': staged}], 'ann', None)
+        self.assertNotIsInstance(caught.exception, workspace_datasets.PreviewTooLarge)
+        self.assertIn('太大', str(caught.exception))

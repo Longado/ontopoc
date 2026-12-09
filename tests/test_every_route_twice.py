@@ -363,6 +363,7 @@ POST_CLASSES = {
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': WRITES + '; upload/preview ' + DRAFT,
     '/api/workspace/datasets/stage': WRITES + ' (a file kept on disk for the person who sent it, until their upload names it or an hour passes: workspace_datasets.stage_file)',
+    '/api/workspace/datasets/stage/discard': WRITES + ' (removes the asker\'s own staged files the page no longer needs: workspace_datasets.discard_staged)',
     '/api/workspace/datasets/own': WRITES + ' (the uploader of a version asks to own the model-written words of columns they changed: a request, logged, D-1)',
     '/api/workspace/datasets/own/confirm': WRITES + ' (another person confirms that request: the mark comes off those columns and the log keeps who asked and who confirmed, D-1)',
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
