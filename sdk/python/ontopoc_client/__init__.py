@@ -8,9 +8,11 @@
 
 Every answer says which definitions it stood on (`standing`) and which dataset versions it read (`datasets`). A refusal raises Refused, or one of its kinds:
 Unconfirmed (the set reads a definition not confirmed), SetMoved (the data or a definition moved under a set being paged: start again), RateLimited. A busy or
-rate-limited answer is retried at most three times, after its Retry-After. No redirect is followed: the token goes only to the address given."""
+rate-limited answer is retried at most three times, after its Retry-After. No redirect is followed: the token goes only to the address given, and over plain
+http only to this machine."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import time
 import urllib.error
@@ -169,8 +171,29 @@ class _Actions:
         return self._client._send('GET', f'/actions/requests/{int(request)}')['data']
 
 
+def _this_machine(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_base(base: str, token: str | None) -> None:
+    """A token goes over https, or over plain http only to this machine (a loopback address or localhost), where nothing between can read it."""
+    url = urllib.parse.urlsplit(base)
+    if url.scheme not in ('http', 'https') or not url.hostname:
+        raise ValueError(f'the address must start with https:// (or http:// on this machine): {base!r}')
+    if token and url.scheme == 'http' and not _this_machine(url.hostname):
+        raise ValueError(f'a token is sent over https only, or over plain http to this machine (127.0.0.1, ::1, localhost): {url.hostname!r} is neither')
+
+
 class Client:
     def __init__(self, base: str, token: str | None = None, language: str | None = None, timeout: float = 60.0, sleep=time.sleep):
+        _check_base(base, token)
         self.base = base.rstrip('/')
         self._token, self.language, self.timeout, self._sleep = token, language, timeout, sleep
         self._opener = urllib.request.build_opener(_NoRedirect)
