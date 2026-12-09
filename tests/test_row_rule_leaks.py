@@ -271,6 +271,27 @@ class StatisticTests(LeakCase):
             self.assertNotIn('确认时', said['lim'])
             self.assertIn('行规则', said['lim'])
 
+    def test_the_standing_of_an_explorer_read_or_a_board_card_does_not_quote_whole_data_counts_to_a_row_limited_reader(self):
+        query = {'type': 'customer', 'filters': [{'field': 'derived:latest_amount', 'op': 'eq', 'value': '100'}]}
+        chart = {'kind': 'number', 'measure': 'derived:latest_amount', 'fn': 'max'}
+        with self.service() as (base, out):
+            team = self.world(base)
+            admin = team['admin']
+            blank = [{**o, 'amount': ''} if o['order_id'] == 'O6' else o for o in ORDERS]   # C2's latest order, a south one, loses its amount
+            self.assertEqual(admin.post('/api/workspace/datasets/upload', {'files': [table_csv('orders.csv', blank, target='orders', mode='overwrite')]})[0], 200)
+            for who in ('lim', 'ann'):
+                reads = [team[who].post('/api/workspace/explore/table', {'query': query}), team[who].post('/api/workspace/explore/chart', {'query': {'type': 'customer'}, 'chart': chart}),
+                         team[who].post('/api/workspace/dashboards/preview', {'spec': {'components': [{'id': 'n', 'title': 'Latest', 'query': {'type': 'customer'}, 'chart': chart}], 'filters': []}})]
+                self.assertEqual([s for s, _ in reads], [200, 200, 200], reads)
+                standings = [reads[0][1]['standing'], reads[1][1]['standing'], reads[2][1]['components'][0]['result']['standing']]
+                said = json.dumps(standings, ensure_ascii=False)
+                self.assertTrue(all(not s['confirmed'] for s in standings), said)   # still drawn grey, with a reason
+                if who == 'ann':
+                    self.assertIn('确认时 0 个，现在 1 个', said)
+                else:
+                    self.assertNotIn('确认时', said)
+                    self.assertIn('行规则', said)
+
     def test_a_qa_plan_reads_an_owner_whose_related_rows_are_all_hidden_as_one_with_none(self):
         model = AskModel({})
         with self.service(gateway=model) as (base, out):
