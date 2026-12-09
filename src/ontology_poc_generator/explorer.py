@@ -15,6 +15,7 @@ module adds is the selection (which rows), and the standing of a result:
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+import functools
 import json
 import math
 import sqlite3
@@ -31,7 +32,7 @@ from ontology_poc_generator.pipeline_expr import NUMBER_TYPES
 from ontology_poc_generator.pipeline_funcs import register
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, _aggregate_sql, aggregation_options
 from ontology_poc_generator.row_rules import restriction
-from ontology_poc_generator.row_sql import NAME_IS, canonical, contains, number_cmp, register as register_readings, row_text, rule_sql
+from ontology_poc_generator.row_sql import NAME_IS, canonical_sql, contains, number_cmp, register as register_readings, row_text, rule_sql
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.workspace_store import REPEAT_SAFE, fan_note, _canonical, _quote, current_dataset, fan_marks, fan_pipelines, fan_refusal, model_written_columns, not_measured, not_measured_refusal, shown_pipeline
@@ -58,6 +59,22 @@ def empty_group() -> str:
 # as the explorer always read it: 'pos' is its place among all the rows of the dataset (from 1), 'n' its place among the rows this person may read, 'rec' its
 # columns but the hidden ones. What SQL cannot read as Python does (a derived property's value, worked out in Python by derived_properties) is read in
 # Python on the rows SQL picked: a selection then carries 'post' tests, and its rows are all fetched before they are counted or paged.
+
+def _one_read(fn):
+    """The request reads in one read transaction, so every statement of it sees the same version of the file (a commit landing between two of them is
+    not half seen); a caller already in a transaction keeps its own."""
+    @functools.wraps(fn)
+    def read(conn, *args, **kwargs):
+        if conn.in_transaction:
+            return fn(conn, *args, **kwargs)
+        conn.execute('BEGIN')
+        try:
+            return fn(conn, *args, **kwargs)
+        finally:
+            if conn.in_transaction:
+                conn.execute('COMMIT')
+    return read
+
 
 def _row_text(value) -> str | None:
     text = None if value is None else str(value).strip()
@@ -100,6 +117,7 @@ def _frame(conn, user: dict | None, english: str) -> dict:
             'sql': {'name': name, 'rid': rid, 'columns': [c for c in stored if c not in hidden], 'rule': rule, 'in_place': not total or (low == 1 and high == total)}}
 
 
+@_one_read
 def _load(conn, user: dict | None, english: str) -> dict:
     """The type with every row this person may read: _frame with 'rows' (see _row), for a caller that reads them all."""
     frame = _frame(conn, user, english)
@@ -347,9 +365,9 @@ def _filter_sql(field: dict, flt: dict) -> tuple[str, list] | None:
         return f'{text} IS NOT NULL', []
     wanted = flt['value'].strip()
     if op == 'eq':   # a value spelt as a key is matched as every surface resolves a key (D-4): the canonical form of a filled value is never empty
-        return f'{canonical(column)} = ?', [_canonical(wanted)]
+        return f'{canonical_sql(column)} = ?', [_canonical(wanted)]
     if op == 'ne':
-        return f'{canonical(column)} IS NOT ?', [_canonical(wanted)]
+        return f'{canonical_sql(column)} IS NOT ?', [_canonical(wanted)]
     if op == 'name_is':
         return f'{NAME_IS}({text}, ?)', [wanted]
     if op == 'contains':
@@ -420,6 +438,7 @@ def _select(conn, user: dict | None, query: dict) -> dict:
     return {'frame': frame, 'sel': sel, 'used': used, 'fields': fields, 'walk': walk}
 
 
+@_one_read
 def select(conn, user: dict | None, query: dict) -> dict:
     """The rows a normalised query picks, over what this person may read, all of them: {'table', 'rows', 'used', 'fields'}, and 'pivot' for a pivot."""
     got = _select(conn, user, query)
@@ -431,7 +450,7 @@ def _key_sql(columns: list[str], readable: list[str]) -> list[str] | None:
     """The canonical form of each key column, as SQL; None when one of them is hidden from this person or gone (its value reads as None: no key)."""
     if any(c not in readable for c in columns):
         return None
-    return [canonical(_quote(c)) for c in columns]
+    return [canonical_sql(_quote(c)) for c in columns]
 
 
 def _in_keys(forms: list[str], keys) -> tuple[str, list]:
@@ -439,7 +458,7 @@ def _in_keys(forms: list[str], keys) -> tuple[str, list]:
     keys = sorted(keys)
     if len(forms) == 1:
         return f'{forms[0]} IN (SELECT value FROM json_each(?))', [json.dumps([k[0] for k in keys])]
-    picks = ', '.join(f'value ->> {i}' for i in range(len(forms)))
+    picks = ', '.join(f"json_extract(value, '$[{i}]')" for i in range(len(forms)))
     return f'({", ".join(forms)}) IN (SELECT {picks} FROM json_each(?))', [json.dumps([list(k) for k in keys])]
 
 
@@ -615,6 +634,7 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
     return relations
 
 
+@_one_read
 def explore_meta(conn, user: dict | None, english: str) -> dict:
     """What the explorer offers on a type: its fields (with the values a filter can be picked from), the views, and the relations a pivot can go through."""
     table = _frame(conn, user, english)
@@ -663,6 +683,7 @@ def _enums(table: dict) -> dict:
     return {f['key']: {'state': f['meaning']['state'], 'labels': f['labels']} for f in table['fields'] if f['code']}
 
 
+@_one_read
 def explore_table(conn, user: dict | None, raw_query, page=1) -> dict:
     """One page of the instances a query selects, in the shape the objects tab reads (columns, rows, enums), with the row number of each (for its own page) and the standing."""
     query = normalize_query(raw_query)
@@ -759,8 +780,9 @@ def _stored(sel: dict, group: dict | None, measure: dict | None, reached: dict |
         shown = row_text(" || ' + ' || ".join(f"COALESCE({_quote(c)}, '')" if c in s['columns'] else "''" for c in reached['here']))
     inner = (f'SELECT {s["rid"]} AS r_, {", ".join(f"{f} AS {k}" for f, k in zip(forms or ["NULL"] * len(keys), keys))}, {m} AS m_, {shown} AS l_ '
              f'FROM {s["name"]} WHERE {where}')
-    found = json.dumps([[*k, v] for k, v in reached['found'].items()])
-    other = f'SELECT {", ".join(f"value ->> {i} AS {k}" for i, k in enumerate(keys))}, value ->> {len(keys)} AS v, 1 AS hit FROM json_each(?)'
+    found = json.dumps([[*k, _row_text(v)] for k, v in reached["found"].items()])   # read as the group is (a cell held as bytes too); row_text below leaves it as it is
+    picked = ', '.join(f"json_extract(value, '$[{i}]') AS {k}" for i, k in enumerate(keys))
+    other = f"SELECT {picked}, json_extract(value, '$[{len(keys)}]') AS v, 1 AS hit FROM json_each(?)"
     on = ' AND '.join(f'o.{k} = s.{k}' for k in keys)
     if placed:
         return f'SELECT {row_text("o.v")} AS g, s.m_ AS m FROM ({inner}) AS s JOIN ({other}) AS o ON {on} ORDER BY s.r_', [*params, found]
@@ -840,6 +862,7 @@ def _histogram(texts: list, bins: int) -> dict:
     return {'bins': [{'from': round(low + i * width, 6), 'to': round(low + (i + 1) * width, 6), 'count': c} for i, c in enumerate(counts)], 'missing': missing, 'values': len(numbers)}
 
 
+@_one_read
 def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     """A chart of what a query selects. kind: number (one value: the aggregation of the measure over the rows), bar and pie (the aggregation of the measure for each
     group), histogram (a number column in equal-width bins), table (the statistics of a number column, for each group or for all). The result carries what it was
@@ -1004,6 +1027,7 @@ def _unplaced(db, source: tuple[str, list], reached: dict, measure: dict | None,
 
 # --- one object ------------------------------------------------------------------------------------------------------------------------------------------
 
+@_one_read
 def explore_object(conn, user: dict | None, english: str, n) -> dict:
     """One object: its fields (as the objects tab shows a row), and for each relation of its type the objects related to it (how many, the first few) with the query
     that opens the whole set in the explorer. A type or a relation this person may not see is not listed; the counts are of the rows they may read."""

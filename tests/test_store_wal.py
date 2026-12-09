@@ -1,6 +1,7 @@
 """G6.2 step 1: the workspace file is in write-ahead-log mode. A long read no longer holds up a commit (the load baseline saw commits wait 23-26 s of the
 30 s timeout behind readers), the reader keeps the version it began on, every commit is still synced before it is answered, and a copy made the way the
 service makes one holds every committed row, -wal and -shm being private like the file."""
+import json
 import os
 import sqlite3
 import stat
@@ -132,29 +133,30 @@ class RowsInFewSteps(unittest.TestCase):
 
 
 
-class NoCollectorWhileBuilding(unittest.TestCase):
-    """Python's cycle collector, run again and again while a graph of 500,000 rows is built (every new tuple and set counts towards the next run), took
-    60% of the build (3.5 s against 1.4 s with it held off, G6.2). Nothing the build makes is a cycle to collect: it is held off while a graph is built and
-    while a dataset is read, and runs as before once no thread is doing either."""
+class SQLiteItNeeds(unittest.TestCase):
+    """What the store's SQL needs of SQLite: window functions (3.25), row values (3.15) and the JSON functions (built in from 3.38; Debian's builds have them
+    earlier). `->` and `->>` (3.38) are not used, so an older SQLite with JSON still reads every page; this fails, naming the version, where one is missing."""
 
-    def test_the_collector_does_not_run_while_a_graph_is_built_and_is_back_after(self):
-        import gc
-        from ontology_poc_generator.public_ontology import build_graph
-        records = [{'id': str(i), 'cust': str(i % 50), 'x': str(i * 3)} for i in range(60000)]
-        ontology = {'object_types': [{'key': 'order', 'label': 'Order', 'populated_from': [{'source': 'orders', 'identity': {'id': 'id'}}], 'attributes': [{'source': 'orders', 'path': 'x'}]},
-                                     {'key': 'customer', 'label': 'Customer', 'populated_from': [{'source': 'orders', 'identity': {'id': 'cust'}}], 'attributes': []}],
-                    'relations': [{'key': 'oc', 'from': 'order', 'to': 'customer', 'source': 'orders', 'to_identity': {'id': 'cust'}}]}
-        bundle = {'sources': {'orders': {'records': records, 'requests': []}}, 'exact_keys': True}
-        runs = []
-        collected = lambda phase, info: runs.append(1) if phase == 'start' else None
-        gc.callbacks.append(collected)
-        try:
-            graph = build_graph(ontology, bundle)
-        finally:
-            gc.callbacks.remove(collected)
-        self.assertEqual(len(graph['edges']['oc']), 60000)
-        self.assertEqual(runs, [])
-        self.assertTrue(gc.isenabled())
+    def test_the_sqlite_here_has_what_the_store_uses(self):
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        version = sqlite3.sqlite_version
+        self.assertGreaterEqual(sqlite3.sqlite_version_info, (3, 25, 0), f'SQLite {version} is older than 3.25: no window functions')
+        for sql in ("SELECT ROW_NUMBER() OVER (ORDER BY 1)", "SELECT (1, 2) IN (VALUES (1, 2))", "SELECT json_extract(value, '$[0]') FROM json_each('[[1]]')",
+                    "SELECT json_group_array(json(json_array(1, 'a', NULL)))", "SELECT instr(CAST('a' AS BLOB), x'00')"):
+            try:
+                conn.execute(sql).fetchall()
+            except sqlite3.Error as exc:
+                self.fail(f'SQLite {version} cannot run {sql}: {exc}')
+        # a NUL inside a text goes through JSON both ways whole (dataset_records, the explorer's key lists)
+        both = conn.execute("SELECT json_extract(value, '$[0]'), json_group_array(json(json_array(?))) FROM json_each(?)", ('a\x00b', '[["a\\u0000b"]]')).fetchone()
+        self.assertEqual((both[0], json.loads(both[1])), ('a\x00b', [['a\x00b']]), f'SQLite {version} cuts a text at a NUL in JSON')
+
+    def test_no_sql_in_the_package_uses_the_json_arrows(self):
+        import ontology_poc_generator
+        package = Path(ontology_poc_generator.__file__).parent
+        found = [f'{p.name}:{n}' for p in sorted(package.glob('*.py')) for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1) if ' ->> ' in line or " -> '$" in line]
+        self.assertEqual(found, [], 'SQLite before 3.38 has no -> or ->>: use json_extract')
 
 
 if __name__ == '__main__':

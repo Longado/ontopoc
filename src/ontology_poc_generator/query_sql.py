@@ -31,7 +31,7 @@ from ontology_poc_generator.code_meanings import code_spelling, shown
 from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, normalize_proposal, normalize_value
-from ontology_poc_generator.row_sql import MARGIN, _plain_decimal, canonical, row_text, rule_sql
+from ontology_poc_generator.row_sql import MARGIN, _plain_decimal, canonical_sql, register as register_row_sql, row_text, rule_sql
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.workspace_store import KEY_FORM, _quote, key_form
 
@@ -81,7 +81,7 @@ def _nul(e: str) -> str:
 
 def _key(e: str) -> str:
     """public_ontology.workspace_key on a stored value: its canonical form (NULL or '' is no key)."""
-    return f'(CASE WHEN {_nul(e)} THEN {KEY_FORM}({e}) ELSE {canonical(e)} END)'
+    return f'(CASE WHEN {_nul(e)} THEN {KEY_FORM}({e}) ELSE {canonical_sql(e)} END)'
 
 
 def _spelling(e: str) -> str:
@@ -138,6 +138,7 @@ def _numbers(texts) -> tuple[list[float], int]:
 def register(conn) -> None:
     """The Python readings the SQL above falls back on, on this connection (again is harmless)."""
     key_form(conn)
+    register_row_sql(conn)   # canonical_sql reads a value with a NUL, or one that is not text, by Python's _canonical
     conn.create_function(TO_NUMBER, 1, lambda v: None if v is None else to_number(v), deterministic=True)
     conn.create_function(NORMAL, 1, normalize_value, deterministic=True)
     conn.create_function(SPELLING, 1, code_spelling, deterministic=True)
