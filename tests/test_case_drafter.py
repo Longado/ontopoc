@@ -207,7 +207,9 @@ class CitationTests(Case):
         drafted = by_purpose(made, r22['purpose'])
         self.assertEqual((drafted['errors'], drafted['verdict']), ([], 'needs_runs'))
         self.assertEqual(made['citation_failures'], 0)
-        self.assertTrue(drafted['notes'])   # what names alone could not confirm is shown, as notes
+        # W4: each cited clause names a term of the steps that cite it, once names are normalised ("the flow rate", "dose modes") and a short
+        # vocabulary description counts as a name ("the pump run command"): R2.2, R1.1 and R1.2 each support their steps, so no note is left
+        self.assertEqual(drafted['notes'], [])
 
     def test_a_clause_that_was_not_sent_to_the_model_is_an_error(self):
         """R5.1 is in the document, but neither asked about nor named by R1.1: the model never saw it, so citing it is certainly not reading it."""
@@ -217,19 +219,17 @@ class CitationTests(Case):
         made = self.draft(['R1.1'], headers=EN)['set']
         self.assertEqual([e['says'] for e in by_purpose(made, unseen['purpose'])['errors']], ['cited source R5.1 was not sent to the AI'])
 
-    def test_a_clause_that_names_no_term_cannot_be_checked_by_name_so_citing_it_is_a_note(self):
-        """R2.1 says "dose modes" and "the pump run command", never a term of the vocabulary by its name: whether it supports the case cannot be checked by
-        name (D25), and a flag must not be wrong (D26), so it is a note, never an error."""
+    def test_a_clause_that_names_its_terms_in_words_supports_the_case(self):
+        """R2.1 says "dose modes" and "the pump run command", never a term by its exact name. W4 reads names after normalising ("_" as a space, a plural)
+        and takes the vocabulary's short description ("Pump run command") as a name, so R2.1 supports both steps: no note. (Before W4 this was the note
+        "can't check this citation by name"; a clause that names nothing of the vocabulary still gets it: tests/test_doc_figures.py.)"""
         r21 = case('Dose mode 5 stops the pump', ['R2.1'], 'equivalence_class', [step('dose_mode', '5', ['R2.1', 'dose_mode'])],
                    [expect('pump_run_cmd', '0', 'clause', ['R2.1'])])
         self.begin({'R2.1': [r21]})
         made = self.draft(['R2.1'], headers=EN)['set']
         drafted = by_purpose(made, r21['purpose'])
-        self.assertEqual(drafted['errors'], [])
-        self.assertEqual([n['says'] for n in drafted['notes']], ["can't check this citation by name: R2.1 names no term of the vocabulary"])
-        self.assertEqual((made['citation_failures'], made['citation_notes']), (0, 1))
-        zh = self.latest_set()['set']
-        self.assertEqual(len(by_purpose(zh, r21['purpose'])['notes']), 1)
+        self.assertEqual((drafted['errors'], drafted['notes']), ([], []))
+        self.assertEqual((made['citation_failures'], made['citation_notes']), (0, 0))
 
 
 class DefaultTests(Case):

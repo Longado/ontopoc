@@ -29,7 +29,7 @@ import re
 from contextlib import nullcontext
 
 from ontology_poc_generator import change_walk, document_answers, rule_items
-from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, text_depth
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, limited_on, type_id, whole_type_row
@@ -52,6 +52,12 @@ MAX_TERMS = 500   # vocabulary terms sent in one call
 ITEM_FIELDS = ('clause', 'quote', 'kind', 'start', 'when', 'then', 'links', 'no_form')
 IGNORED_FIELDS = ('basis',)   # a model's note on why: not kept, not shown
 _FORM_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,39}', re.ASCII)
+MAX_FIGURES_PER_CALL = 8   # figures sent with one call, in the order of its clauses; more are named as not read
+_FIGURE_MARK = re.compile(r'\[fig-\d+\]')   # where a figure stands in its clause's text (company_documents._Figures)
+FIGURE_PROMPT_VERSION = 'figures.v1'   # added to the prompt version of a call that sends figures; a call without figures goes out exactly as before
+FIGURE_PROMPT = '''
+
+Figures: `figures` lists the figures in the clauses ({"id", "clause"}); each image follows the request, labelled with its id. A figure is part of its clause: read it with the clause's text. A quote is still copied word for word from the clause's text, never from a figure; a condition only a figure shows is a question (no_form), not a form.'''
 
 SYSTEM_PROMPT = """You draft requirement rule items from clauses of a confirmed specification. You only read what each sentence says; code checks every field you write, and a person confirms.
 
@@ -228,6 +234,26 @@ def _clauses(conn, document: str, given) -> list[dict]:
     if missing:
         _refuse(f'文档里没有这些条款：{"、".join(missing[:10])}', f'The document has no clause {", ".join(missing[:10])}')
     return [found[c] for c in wanted]
+
+
+def _figure_only(clause: dict) -> bool:
+    """A clause that holds a figure and too few words of its own to quote (fewer than rule_items.MIN_QUOTE letters or digits, its number and figures left
+    out). A rule item, and a no_form question too, anchors on a quote of its clause's words, so nothing a model writes for such a clause can be kept: asked
+    (W4, 2026-12-08), the model read the figure right, wrote items quoting "4.3 [fig-1]" and said after its JSON that they would fail the quote check."""
+    text = clause['text']
+    if not _FIGURE_MARK.search(text):
+        return False
+    words = _FIGURE_MARK.sub(' ', text).strip()
+    if words.startswith(clause['label']):
+        words = words[len(clause['label']):]
+    return sum(ch.isalnum() for ch in words) < rule_items.MIN_QUOTE
+
+
+def _figure_only_reason(labels: list[str]) -> str:
+    return tr(f'条款 {"、".join(labels)} 只有图，没有可以逐字引用的文字：规则条目要引用条款原文（至少 {rule_items.MIN_QUOTE} 个字母或数字），所以没有发给模型。'
+              f'这条规则请手写，或者用“用 AI 起草用例”，用例可以引用图',
+              f'Clause {", ".join(labels)} holds only a figure, no words to quote: a rule item quotes its clause (at least {rule_items.MIN_QUOTE} letters or '
+              f'digits), so it was not sent to the model. Write its rule by hand, or draft its cases with AI, which may cite the figure')
 
 
 # --- one item of a reply ---------------------------------------------------------------------------------------------------------------------------------
@@ -478,6 +504,10 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         _refuse('写 clause（一个条款）或 clauses（一组），只写一个', 'Give clause (one) or clauses (a list), not both')
     doc = _document(conn, user, payload.get('document'))
     clauses = _clauses(conn, doc['element_id'], payload.get('clause', payload.get('clauses')))
+    wordless = [c['label'] for c in clauses if _figure_only(c)]   # never sent: no answer to them could be kept
+    if wordless and len(wordless) == len(clauses):
+        raise DraftRefused(_figure_only_reason(wordless), 409)
+    clauses = [c for c in clauses if c['label'] not in wordless]
     batches = _spread(clauses)
     if len(batches) > MAX_CALLS:
         _refuse(f'一次最多 {MAX_CALLS * CLAUSES_PER_CALL} 个条款（最多调用模型 {MAX_CALLS} 次，每次 {CLAUSES_PER_CALL} 个）：分几次起草',
@@ -502,13 +532,24 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     dataset = current_dataset(conn, _content(vocab_row)['dataset'])
     base = {'catalogue': catalogue(), 'vocabulary': vocabulary_sent(dataset_records(conn, dataset) if dataset else [], unsent), 'states': states_sent(_content(states_row)['values'] if states_row else None)}
     calls, replies, failed, model, settings, limits = Calls(), [], [], None, None, limits_for(gateway)
+    figures = document_answers.figures_of(conn, doc['element_id'], data=True)   # read with the document, which this person may read
+    images, seen, sent = reads_images(gateway), [], []
     for n, batch in enumerate(batches):
         if failed and failed[-1].get('stop'):
             failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('没有问：模型账户余额不足', 'Not asked: the model account is empty')})
             continue
         calls.spend()
-        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, SYSTEM_PROMPT, {**base, 'clauses': [{'id': c['label'], 'text': c['text']} for c in batch]},
-                              MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'))
+        request = {**base, 'clauses': [{'id': c['label'], 'text': c['text']} for c in batch]}
+        shown = [f for c in batch for f in figures if f['clause'] == c['label']]
+        going = shown[:MAX_FIGURES_PER_CALL] if images else []
+        seen += [f['id'] for f in shown]
+        sent += [f['id'] for f in going]
+        system, prompt_version = SYSTEM_PROMPT, PROMPT_VERSION
+        if going:   # only then: a call without figures goes out exactly as before
+            request['figures'] = [{'id': f['id'], 'clause': f['clause']} for f in going]
+            system, prompt_version = SYSTEM_PROMPT + FIGURE_PROMPT, f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}'
+        judgement = ask_model(gateway, AGENT, prompt_version, system, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'),
+                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None)
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
@@ -531,10 +572,14 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             replies.append((batch, reply['items'], judgement.model, False, judgement.settings))
     if not replies:
         raise DraftRefused(failed[0]['reason'] if failed else tr('没有起草任何条款', 'No clause was drafted'), 502)
+    if wordless:
+        failed.append({'clauses': wordless, 'reason': _figure_only_reason(wordless)})
+    drafted_version = f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}' if sent else PROMPT_VERSION   # with figures sent in any call, the addition's version is named
     with lock or nullcontext():
         conn.execute('BEGIN IMMEDIATE')   # the action's writes are kept or taken back together: a failure part-way leaves no half to make twins of on a re-press
         try:
             action = _Action(conn, user, who, element_row(conn, doc['element_id']), vocabulary_name, states_ref, model)
+            action.mark['prompt_version'] = drafted_version
             empty, not_returned = [], []
             for batch, items, served, was_cut, went_with in replies:
                 action.mark['model'] = served or model
@@ -556,7 +601,21 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             conn.execute('ROLLBACK')
             raise
     out = action.out
-    return {'document': doc['element_id'], 'vocabulary': vocabulary_name, 'model': model, 'prompt_version': PROMPT_VERSION, 'calls': calls.made, 'max_calls': MAX_CALLS,
+    return {'document': doc['element_id'], 'vocabulary': vocabulary_name, 'model': model, 'prompt_version': drafted_version, 'calls': calls.made, 'max_calls': MAX_CALLS,
             'drafted': [{k: v for k, v in d.items() if k != 'clause_asked'} for d in out['drafted']], 'covered': out['covered'], 'dropped': out['dropped'],
             'refused': out['refused'], 'questions': out['questions'], 'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'empty': empty,
-            'not_returned': not_returned, 'settings': settings}
+            'not_returned': not_returned, 'settings': settings, **({'figures': _figures_said(seen, sent, images)} if seen else {})}
+
+
+def _figures_said(seen: list[str], sent: list[str], images: bool) -> dict:
+    """What the draft says of the figures in the clauses asked: {'in_clauses', 'sent', 'read', 'says'}; without a model that reads images, that they were not
+    read and the items rest on the clauses' text."""
+    missing = [f for f in seen if f not in sent]
+    if not images:
+        says = tr(f'这里配置的模型不读图：{"、".join(seen)} 没有读，规则条目只依据条款的文字',
+                  f'The model set up here does not read images: {", ".join(seen)} not read; the items rest on the clauses\' text only')
+    elif missing:
+        says = tr(f'{"、".join(missing)} 没有读：一次调用最多 {MAX_FIGURES_PER_CALL} 张', f'{", ".join(missing)} not read: at most {MAX_FIGURES_PER_CALL} a call')
+    else:
+        says = tr(f'{"、".join(sent)} 随条款发给了模型', f'{", ".join(sent)} went to the model with their clauses')
+    return {'in_clauses': seen, 'sent': sent, 'read': images and not missing, 'says': says}

@@ -545,13 +545,16 @@ def _expected_source(case: dict, checked: bool, runs: bool) -> tuple[str, str]:
 
 def _clauses(case: dict) -> tuple[str, str, str]:
     """The clauses cell: only those code accepted as cited, the ones coverage counts (case_drafter.cited_clauses); a clause the case lists but cites in no
-    step or expected value is left out of it and named in the detail, claimed, not cited, with the citation errors."""
+    step or expected value is left out of it and named in the detail, claimed, not cited, with the citation errors, and each figure the case cites with its
+    clause (case_drafter: a case citing a figure names it)."""
     from ontology_poc_generator import case_drafter   # it reads this module's neighbours; not at the top
     cited = case_drafter.cited_clauses(case)
     claimed = [c for c in case['clauses'] if c not in cited]
     errors = len(case.get('errors') or [])
     detail = [tr(f'{errors} 处引用错误', f'{errors} citation errors') if errors else '',
-              tr(f'{_said("claimed")}：{"、".join(claimed)}', f'{_said("claimed")}: {", ".join(claimed)}') if claimed else '']
+              tr(f'{_said("claimed")}：{"、".join(claimed)}', f'{_said("claimed")}: {", ".join(claimed)}') if claimed else '',
+              *((tr(f'引用了图 {f["id"]}（在 {f["clause"]}）', f'cites figure {f["id"]} (in {f["clause"]})') if f.get('clause')
+                 else tr(f'引用了图 {f["id"]}', f'cites figure {f["id"]}')) for f in case.get('figures') or [])]
     return ', '.join(cited), 'clause', '; '.join(d for d in detail if d)
 
 
