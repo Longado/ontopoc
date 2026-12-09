@@ -307,7 +307,7 @@ def _button(conn, user: dict | None, part: dict) -> dict:
     key = {c: part['fixed'][c] for c in t['key'] if c in part['fixed']}
     if kind_of(content) != 'create' and len(key) == len(t['key']):   # a button on one object: only for those who may read it
         dataset = current_dataset(conn, t['dataset'])
-        found = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset else None
+        found = _find(conn, t, dataset, key, ambiguous_as_missing=True, reader=user) if dataset else None
         if not _may_read(conn, type_row, found, user):
             return _closed(part, no_button_text())
     state = action_state(conn, row, user)

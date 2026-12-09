@@ -756,12 +756,18 @@ def _record(conn, record_id, user: dict | None) -> dict:
     return rec
 
 
-def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missing: bool = False) -> dict | None:
+def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missing: bool = False, reader=False, every: bool = False):
     """The row of the dataset with this key (matched in its plain form: workspace_store.rows_with_key), or None. When more than one row holds the key (3 and
     3.00, in a version written after the key check passed) no row is chosen: TypeRefused (409), so an action never lands on a row other than the one named.
     The refusal names neither the rows nor how many: it can come before the check of whether this person may read them (the type's own key check says
-    which keys repeat, to whoever may see it). `ambiguous_as_missing`: None instead, for a page that only shows a record."""
-    found = rows_with_key([r for _, r in reader_rows.everything(conn, dataset, 'integrity')], type_content['key'], key)   # every row: a key taken is the team's fact; who may be told is decided after
+    which keys repeat, to whoever may see it). `ambiguous_as_missing`: None instead, for a page that only shows a record. `reader`: the person whose rows
+    are searched when a row rule limits them on the dataset (a preview, a submit, a page: a row they may not read is not there for them, so neither is a
+    repeat it makes; the approval reads every row and stops it, decide); False, every row. `every`: the list of every row holding the key."""
+    limited = reader is not False and reader_rows.reader_of(conn, reader).limit(conn, dataset['name']).clauses is not None
+    records = reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, reader)) if limited else reader_rows.everything(conn, dataset, 'integrity')   # every row: a key taken is the team's fact; who may be told is decided after
+    found = rows_with_key([r for _, r in records], type_content['key'], key)
+    if every:
+        return found
     if len(found) > 1:
         if ambiguous_as_missing:
             return None
@@ -858,7 +864,7 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
     op = _op(rec)
     dataset = current_dataset(conn, rec['dataset'])
     key, before, after = json.loads(rec['key_json']), json.loads(rec['before_json']), json.loads(rec['after_json'])
-    current = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset else None
+    current = _find(conn, t, dataset, key, ambiguous_as_missing=True, reader=user) if dataset else None
     if op == 'create' and rec['state'] != 'approved':   # a create not written yet is about the row it would add: a row its key already names may be one kept from the reader
         current = None
     elif current is not None and not _may_read(conn, type_row, current, user):   # a row kept from the reader is not there for them: the record reads as one whose row is gone
@@ -1034,7 +1040,7 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
         refuse(tr('删除要写理由：删掉的对象之后要能说清为什么删', 'A delete needs a reason, so it can later be explained why the object was deleted'), 400, 'reason')
     props = {p['column']: p for p in t['properties']}
     names = {c: p['name'] for c, p in props.items()}
-    found = _find(conn, t, dataset, key)
+    found = _find(conn, t, dataset, key, reader=user)   # their rows: a key a row they may not read repeats is the key of their row to them (the approval stops it)
     english = content['type']
     if kind == 'chain':
         return _check_chain_submit(conn, row, content, t, type_row, dataset, found, payload, who, user, reason, refuse)
@@ -1508,7 +1514,14 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     dataset = current_dataset(conn, rec['dataset'])
     key = json.loads(rec['key_json'])
     before, after = json.loads(rec['before_json']), json.loads(rec['after_json'])
-    found = _find(conn, t, dataset, key) if dataset else None
+    found, repeated = _find(conn, t, dataset, key, every=True) if dataset else [], None
+    if len(found) > 1:   # more than one row holds the key now
+        unseen = [r for r in found if not _may_read(conn, type_row, r, user) or _kept_from_submitter(conn, rec, type_row, r)]
+        if not unseen:   # every one of them read by both: refused as before (_find)
+            _find(conn, t, dataset, key)
+        repeated, found = found, next((r for r in found if _may_read(conn, type_row, r, user)), None)   # one a row someone here may not read: stopped below, after the checks every approval makes
+    else:
+        found = found[0] if found else None
     if not _may_read(conn, type_row, _subject(op, found, key, before, after), user):
         refuse(tr('没有这个对象，或者你看不到它', 'There is no such object, or you cannot see it'), 404)
     shown = _object_text(t, key)
@@ -1528,6 +1541,11 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         why = tr('行为定义在提交后变了：现在的定义不是提交时的那一版，没有写入，请按现在的定义重新提交', 'The action definition changed after the submission: the current definition is not the version it was submitted on, so nothing was written. Submit again on the current definition')
         _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
         return {'state': 'needs_look', 'why': why}
+    if repeated is not None:   # the key is held by more than one row, one of them a row the approver or the submitter may not read (Leader's ruling: the conflict surfaces here)
+        if any(not _may_read(conn, type_row, r, user) for r in repeated):   # O6: an approver a rule limits cannot approve it
+            refuse(tr('行规则只让你看到这里的一部分行，这条提交要由不受行规则限制的建设者或管理员批准；你可以驳回',
+                      'A row rule lets you read only some of the rows here, so a builder or an admin no row rule limits must approve this. You may reject it'), 403)
+        _held(conn, rec, who, user, tr(f'{shown} 的主键现在不止一行有，其中有提交人看不到的行', f'{shown}: more than one row holds its key now, one of them a row the submitter cannot read'))   # O5
     if op == 'chain':
         return _decide_chain(conn, rec, action, content, type_row, t, key, who, user, note, refuse)
     english = t['english_name']
@@ -1651,7 +1669,7 @@ def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | Non
     dataset = current_dataset(conn, rec['dataset'])
     key = json.loads(rec['key_json'])
     was, wrote = json.loads(rec['before_json']), json.loads(rec['after_json'])
-    found = _find(conn, t, dataset, key) if dataset else None
+    found = _find(conn, t, dataset, key, reader=user) if dataset else None
     if found is not None and not _may_read(conn, type_row, found, user):   # a row they may not read is not there for them, as at the submit (check_submit)
         found = None
     if not _may_read(conn, type_row, _subject(op, found, key, was, wrote), user):   # first: nothing about the request is said to someone who may not read its object
