@@ -220,3 +220,33 @@ class DrainDeadlineTests(GateTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BigPreviewRouteTests(GateTestCase, Big):
+    """The page asks for a preview before an overwrite. Above the old caps the answer says, in a field the page reads, that a preview is not available at this
+    size, so the page can say so and still let the person go on; an update by key is refused in words there, as the upload would refuse it."""
+
+    def test_a_big_overwrite_preview_is_marked_unavailable_and_an_update_by_key_is_refused_in_words(self):
+        from urllib.parse import quote
+        from tests.test_streaming_upload import STAGE, post_raw
+        self.enter(self.big())
+        data = ('k,a\n' + ''.join(f'K{i},{i}\n' for i in range(300))).encode()
+        with self.service() as (base, _):
+            builder = self.team(base)['builder']
+            cookie = {'Cookie': f'{builder.cookie_name}={builder.cookie}'}
+
+            def staged():
+                status, body = post_raw(base, STAGE, data, {**cookie, 'Content-Type': 'application/octet-stream', 'X-Filename': quote('t.csv')})
+                self.assertEqual(status, 200, body)
+                return body['staged']
+            self.assertEqual(builder.post('/api/workspace/datasets/upload', {'files': [{'staged': staged()}]})[0], 200)
+            for language, words, key_words in (('en', 'Preview is not available', 'update by key'), ('zh-CN', '不能预览', '按主键更新')):
+                headers = {'Accept-Language': language}
+                status, body = builder.post('/api/workspace/datasets/upload/preview', {'files': [{'staged': staged(), 'target': 't', 'mode': 'overwrite'}]}, headers=headers)
+                self.assertEqual((status, body.get('preview_unavailable')), (400, True), body)
+                self.assertIn(words, body['error'])
+                status, body = builder.post('/api/workspace/datasets/upload/preview',
+                                            {'files': [{'staged': staged(), 'target': 't', 'mode': 'update_by_key', 'key_columns': ['k']}]}, headers=headers)
+                self.assertEqual(status, 400, body)
+                self.assertNotIn('preview_unavailable', body)
+                self.assertIn(key_words, body['error'])
