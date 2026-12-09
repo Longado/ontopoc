@@ -226,7 +226,7 @@ class CellSettingTests(Workspaces, Big):
     def test_a_base64_upload_is_refused_past_a_lowered_cell_setting(self):
         conn = self.workspace('low')
         with environment(ONTOPOC_UPLOAD_MAX_CELLS='5'):
-            said, _ = self.outcome(conn, [b64('t.csv', b'a,b\n1,2\n3,4\n')])
+            said, _ = self.outcome(conn, [b64('t.csv', b'a,b\n1,2\n3,4\n5,6\n')])   # six data cells: the header is not counted
         self.assertEqual(said[0], 'refused')
         self.assertIn('5', said[1])
 

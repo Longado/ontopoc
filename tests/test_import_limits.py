@@ -59,7 +59,7 @@ class DefaultsTests(unittest.TestCase):
             self.assertEqual(import_limits.pull_max_rows(), source_connect.MAX_PULL_ROWS)
             self.assertEqual(import_limits.pull_max_bytes(), source_connect.MAX_PULL_BYTES)
             self.assertEqual(import_limits.statement_seconds(), source_connect.STATEMENT_SECONDS)
-            self.assertEqual(import_limits.copy_rows(), 0)
+            self.assertEqual(import_limits.copy_rows(), 100_000)   # measured: a concurrent write waits less behind a large copy in pieces (g6-import RESULT)
         self.assertEqual((company_sources.MAX_BYTES, company_sources.MAX_CELLS, source_connect.MAX_PULL_ROWS, source_connect.MAX_PULL_BYTES, source_connect.STATEMENT_SECONDS),
                          (10 * 1024 * 1024, 1_000_000, 500_000, 200 * 1024 * 1024, 60))   # today's caps (D39 undecided: the defaults stay)
 
@@ -75,7 +75,7 @@ class DefaultsTests(unittest.TestCase):
             with self.assertLogs('ontology_poc_generator.import_limits', 'WARNING'):
                 self.assertEqual(import_limits.pull_max_rows(), source_connect.MAX_PULL_ROWS)
             self.assertEqual((import_limits.upload_max_bytes(), import_limits.statement_seconds(), import_limits.copy_rows()),
-                             (company_sources.MAX_BYTES, source_connect.STATEMENT_SECONDS, 0))
+                             (company_sources.MAX_BYTES, source_connect.STATEMENT_SECONDS, 100_000))
 
 
 class ReadinessTests(unittest.TestCase):

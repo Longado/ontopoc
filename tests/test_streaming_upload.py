@@ -136,7 +136,7 @@ class SameAnswersTests(Workspaces):
     def test_the_cell_setting_is_what_a_staged_csv_is_refused_past(self):
         conn = self.workspace('cells')
         with environment(ONTOPOC_UPLOAD_MAX_CELLS='20'):
-            said, _ = self.outcome(conn, [{'staged': self.stage(conn, 'o.csv', ('a,b\n' * 11).encode())}])
+            said, _ = self.outcome(conn, [{'staged': self.stage(conn, 'o.csv', ('a,b\n' * 12).encode())}])   # 22 data cells below the header
         self.assertEqual(said[0], 'refused')
         self.assertIn('20', said[1])
 
