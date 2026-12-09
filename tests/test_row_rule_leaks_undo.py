@@ -8,6 +8,9 @@ could be tested against rows lim may not read, with no reviewer involved. For li
 Each is compared, byte for byte, with a world where the hidden row is a different one (O9) or the row is gone: the reply, the record view, the queue and
 withdraw, by lim at the page and by lim's token (an agent's request, and its log line). Admin, whom no rule limits, sees what is there, as before.
 
+The review of an undo that creates is a create's (test_row_rule_approvals): a reviewer who finds the key held by a row lim cannot read is told, and the
+request waits for their rejection, which lim reads as any other (O5); lim, whom a rule limits on the orders, may not approve one, their own included (O6).
+
 The record view read the same row: lim's approved delete of O1 dropped out of lim's list once a hidden row held O1. And the agent's log (GET
 /api/workspace/agent-requests, which MCP action_request_status reads) hid the inputs of lim's own create on a key only a hidden row holds and showed them on a
 free key; both now read a hidden row as absent."""
@@ -115,7 +118,7 @@ class UndoTests(LeakCase):
                 self.assertEqual(admin.post('/api/workspace/actions/withdraw', {'id': said['admin'][1]['record']})[0], 200)
             # the review: lim's undo again, and the reviewer, who reads every order, approves it
             again = lim.post('/api/workspace/actions/undo', {'id': deleted['O1']})
-            said['review'] = again[0], again[0] == 200 and team['ann'].post('/api/workspace/actions/decide', {'id': again[1]['record'], 'decision': 'approve'}, **EN)[1]
+            said['review'] = again[0], again[0] == 200 and team['ann'].post('/api/workspace/actions/decide', {'id': again[1]['record'], 'decision': 'approve'}, **EN)
         return said
 
     def test_lims_undo_of_a_delete_whose_key_a_hidden_row_holds_again_answers_as_one_on_a_free_key_and_goes_to_review(self):
@@ -130,9 +133,9 @@ class UndoTests(LeakCase):
         self.assertEqual(base['admin'][0], 200, base['admin'])
         self.assertEqual(regained['admin'][0], 409, regained['admin'])
         self.assertIn('O1 exists again since it was deleted', regained['admin'][1]['error'])
-        # the reviewer finds the key taken: it goes to needs another look, in the words of a key kept from the submitter; the free one is put back
-        self.assertEqual((base['review'][0], base['review'][1]['state']), (200, 'approved'), base['review'])
-        self.assertEqual(regained['review'], (200, {'state': 'needs_look', 'why': 'The data changed after the submission: Order O1 exists now: create does not overwrite it'}))
+        # the reviewer finds the key held by a row lim cannot read: they are told, and it waits for their rejection (O5); the free one is put back
+        self.assertEqual((base['review'][0], base['review'][1][1]['state']), (200, 'approved'), base['review'])
+        self.assertEqual(regained['review'], (200, (409, {'error': 'Order O1: its key is held by a row the submitter cannot read: nothing was written and the request still waits. Reject it; your note is all the submitter reads'})))
 
     def changed_then(self, hidden: bool):
         """lim creates O7 and sets O4's amount (both approved, both north); admin then moves the two to the south (hidden) or drops them (gone). What lim and
