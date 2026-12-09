@@ -405,11 +405,11 @@ class AskTests(OutsideCase):
             self.assertEqual(self.mcp.calls(), [])
             self.assertNotIn('open_ticket', model.prompts[0])
 
-    def test_inputs_never_carry_a_dont_send_value_a_kept_column_or_a_row_the_asker_cannot_read(self):
+    def test_inputs_never_carry_a_dont_send_value_or_a_kept_column(self):
+        """A row a rule keeps from the asker is not there for them: a value only such rows hold goes out as one no row holds (test_row_rule_leaks_2)."""
         hidden_name = '苏州汽车零部件客户04'
         cases = [
             ('dont_send', 'ann', calling(('depot:depot_note', {'line': hidden_name}))),
-            ('row_rule', 'vera', calling(('depot:depot_note', {'line': f'about {hidden_name} please'}))),
             ('kept_column', 'ann', calling(('depot:depot_note', {'line': 'DD20260001 2520 total'}))),
         ]
         for kind, who, reply in cases:
@@ -421,9 +421,6 @@ class AskTests(OutsideCase):
                     made = self.tooled(team, scope={'types': ['order', 'customer', 'product'], 'relations': ['order_customer', 'order_product'], 'views': [], 'measures': []})
                     if kind == 'dont_send':
                         self.assertEqual(admin.post('/api/workspace/types/privacy', {'id': 'customer', 'column': '客户名称', 'hide_values': True})[0], 200)
-                    elif kind == 'row_rule':
-                        rule = {'type': 'customer', 'rules': [{'column': '城市', 'value': '宁波', 'user_ids': [self.user_id(admin, 'vera')]}]}
-                        self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
                     else:
                         self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
                     status, body = self.ask_through(team[who], made['id'], '有多少产品？')

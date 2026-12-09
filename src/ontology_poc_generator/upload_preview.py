@@ -21,7 +21,8 @@ from ontology_poc_generator.workspace_store import open_workspace
 def moved_by_upload(db_path, parts: list, who: str | None, user: dict | None) -> dict:
     """{'moved': [{'element', 'kind', 'title', 'reason'}], 'datasets': [names the upload writes], 'boards': the board cards it moves (change_preview.impact's
     answer, "now" being before the upload), 'read_changes': {dataset: what reading the file changed of what it wrote (company_sources.read_changes)}}: the definitions this person may see that the upload sends back. Raises what the upload itself raises when it would be
-    refused (UploadRefused, ValueError)."""
+    refused (UploadRefused, ValueError). To a person a row rule limits, a definition that reads a type limited for them is not forecast to go back: whether it
+    does depends on rows they may not read (change_preview._unmoved)."""
     with copy_slot(db_path), tempfile.TemporaryDirectory() as tmp:   # one copy of the workspace at a time
         copy = Path(tmp) / 'workspace.sqlite'
         source, target = sqlite3.connect(str(db_path)), sqlite3.connect(str(copy))

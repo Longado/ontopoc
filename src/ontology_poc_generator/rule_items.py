@@ -40,6 +40,7 @@ from ontology_poc_generator import document_answers, rule_levels
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import (
     TypeRefused, _confirmers, _content, _flag, _flag_readers, _visible, element_row, enum_id, held_note, limited_on, one_telling, type_id, write_confirmation)
+from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.workspace_store import CLAUSE_NUMBER, SelfConfirmation, StaleElement, current_dataset, dataset_records, element_state_writes
 
 RULE_PREFIX = 'reqrule:'
@@ -725,13 +726,15 @@ def _type_row(conn, english, user: dict | None, what: tuple[str, str]) -> dict:
 
 
 def _vocabulary_of(conn, english, user: dict | None) -> tuple[dict, dict | None, dict]:
-    """(the vocabulary type's row, its current dataset, the vocabulary read from it)."""
+    """(the vocabulary type's row, its current dataset, the vocabulary read from it): the terms of the rows `user` may read (every row for None). A term only
+    rows a rule keeps from them hold is not in their vocabulary, so it is refused, and never named as a near match, as a term no row holds."""
     row = _type_row(conn, english, user, ('词表', 'vocabulary'))
     dataset = current_dataset(conn, _content(row)['dataset'])
     records = dataset_records(conn, dataset) if dataset else []
     if dataset is None or (records and 'term' not in records[0]):
         _refuse(f'词表“{english}”的数据要有 term 这一列', f'The data of the vocabulary "{english}" needs a term column')
-    return row, dataset, read_vocabulary(records)
+    limit = restriction(conn, row['element_id'], user)
+    return row, dataset, read_vocabulary(r for r in records if keeps(r, limit))
 
 
 def _states_of(conn, ref, vocabulary: dict, user: dict | None) -> tuple[dict | None, dict | None]:
