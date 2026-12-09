@@ -29,7 +29,7 @@ from ontology_poc_generator.named_views import name_views, query_types
 from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _confirmers, _content, _visible, _waiting_line, dataset_columns, element_row, enum_id, reason_for,
-    _latest_counts, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
+    _latest_counts, limited_note, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
 from ontology_poc_generator.ontopoc_query import MAX_LIST, TODAY, QueryError, canonical as canonical_query, compile_query, is_graph, parse as parse_query, reads_today, to_text
 from ontology_poc_generator.object_views import describe, kept_positions, view_id, view_visible, view_waiting_for_viewer
 from ontology_poc_generator.agent_harness import ask_model
@@ -1981,14 +1981,34 @@ def tally(conn, user: dict | None, now: str | None = None) -> dict:
     number, or "no data matches"), 'refused' (HELD_BACK: a check stopped it), 'unanswered' (the rest: nothing confirmed answers it, or the query could not be
     written or run)}, and 'held_back': the definitions that refusals of the last 7 days said were not confirmed and that still are not, as they are named
     today, most questions first, at most HELD_BACK_LIMIT, only those this reader may see. Counts and definition names: no question and nobody's name, since
-    a person's questions are theirs alone (history). 403 for a viewer."""
+    a person's questions are theirs alone (history). 403 for a viewer.
+    To a reader a row rule limits, a question whose saved answer reads a type limited for them (checked_numbers._answer_limited) is in no count and in no
+    held_back: how it ended is a statistic over rows they may not read (as the checked answers are left out, answers_tally). `limited_note` then says so."""
+    from ontology_poc_generator.checked_numbers import _answer_limited, answers_tally
     if user is not None and user['role'] == 'viewer':
         raise QaRefused(tr('提问统计只给建设者和管理员看', 'The question tally is for builders and admins'), 403)
     at = datetime.fromisoformat(now or _now())
     edges = [(at - timedelta(days=TALLY_DAYS * n)).isoformat(timespec='seconds') for n in (1, 2)]
     periods = {key: {'asked': 0, 'answered': 0, 'refused': 0, 'unanswered': 0} for key in ('last_7_days', 'previous_7_days')}
     questions: dict[str, int] = {}
+    ruled = user is not None and user['role'] != 'admin'   # an admin, or the service itself: no row rule limits them, nothing is left out
+    limited: dict[str, bool] = {}   # what a saved answer read -> whether a rule limits this reader on it (many answers read the same types)
+    left_out = False
     for status, asked_at, answer in conn.execute('SELECT status, asked_at, answer_json FROM qa_question WHERE asked_at > ? ORDER BY id', (edges[1],)):
+        if ruled:
+            try:
+                stored = json.loads(answer)
+            except ValueError:
+                stored = None
+            stored = stored if isinstance(stored, dict) else {}
+            query = stored.get('query') if isinstance(stored.get('query'), dict) else {}
+            read = json.dumps([query.get('start'), [t.get('id') for t in stored.get('types') or [] if isinstance(t, dict)],
+                               [d.get('id') for d in stored.get('definitions') or [] if isinstance(d, dict)]], default=str)
+            if read not in limited:
+                limited[read] = _answer_limited(conn, user, stored)
+            if limited[read]:
+                left_out = True
+                continue
         period = periods['last_7_days' if asked_at > edges[0] else 'previous_7_days']
         period['asked'] += 1
         period['answered' if status in ANSWERED else 'refused' if status in HELD_BACK else 'unanswered'] += 1
@@ -2004,8 +2024,8 @@ def tally(conn, user: dict | None, now: str | None = None) -> dict:
         held.append({'id': element_id, 'kind': kind, 'name': name, 'questions': questions[element_id]})
         if len(held) == HELD_BACK_LIMIT:
             break
-    from ontology_poc_generator.checked_numbers import answers_tally
-    return {**periods, 'days': TALLY_DAYS, 'held_back': held, 'checked': answers_tally(conn, user)}   # how many saved answers still match the number the team checked them against
+    return {**periods, 'days': TALLY_DAYS, 'held_back': held, 'checked': answers_tally(conn, user),   # how many saved answers still match the number the team checked them against
+            **({'limited_note': limited_note()} if left_out else {})}
 
 
 def _may_see(conn, user: dict | None, element_id: str) -> bool:
