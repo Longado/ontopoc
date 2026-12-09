@@ -447,6 +447,76 @@ class NoAuthTests(GateTestCase):
             self.assertEqual(guest.get('/api/workspace/datasets', headers={'Host': 'evil.example'})[0], 403)
 
 
+FROZEN_ROUTES = Path(__file__).parent / 'golden' / 'route_roles_0ada7294.json'   # the role table as it was at 0ada7294, before custom roles (method, pattern, role)
+FROZEN_RANK = {'viewer': 1, 'builder': 2, 'admin': 3}
+
+
+def frozen_allows(role: str, needed: str) -> bool:
+    """access.allows as it was at 0ada7294."""
+    return needed in (PUBLIC, SESSION) or FROZEN_RANK[role] >= FROZEN_RANK['builder' if needed == UNLIMITED else needed]
+
+
+class _SharedConnection:
+    """The gate's own connections, served from one: closing it is a no-op, so a sweep of every route does not open the file thousands of times."""
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+    def close(self):
+        pass
+
+
+class BuiltinRolesTests(unittest.TestCase):
+    """Custom roles (rights.py) narrow a built-in role; the three built-in roles themselves must decide every route exactly as the role table did before."""
+
+    def test_builtin_roles_decide_every_route_as_before(self):
+        frozen = [(m, re.compile(p), r) for m, p, r in json.loads(FROZEN_ROUTES.read_text(encoding='utf-8'))]
+
+        def frozen_role(method, path):
+            return next((r for m, p, r in frozen if m == method and p.fullmatch(path)), 'admin')
+
+        from tests.test_token_no_confirm import paths
+        concrete = sorted({c for _, p, _ in frozen for c in paths(p.pattern)})
+        with tempfile.TemporaryDirectory() as out:
+            conn = open_workspace(Path(out) / 'workspace.sqlite')
+            cookies = {}
+            for role in ('viewer', 'builder', 'admin'):
+                made = accounts.create_user(conn, f'{role}1', f'{role.title()} One', role, GOOD, 'test', must_change=False)
+                cookies[role] = accounts.start_session(conn, made['id'])
+            gate = Gate(str(Path(out) / 'workspace.sqlite'), 8000)
+            shared = _SharedConnection(conn)
+            decided, differ = 0, []
+            with mock.patch.object(gate, 'connect', lambda: shared):
+                for path in concrete:
+                    for method in ('GET', 'POST'):
+                        for role, cookie in cookies.items():
+                            replies = []
+
+                            class Handler:
+                                client_address = ('127.0.0.1', 5)
+
+                                def __init__(self):
+                                    self.path, self.headers = path, HTTPMessage()
+                                    self.headers['Host'] = '127.0.0.1:8000'
+                                    self.headers['Origin'] = 'http://127.0.0.1:8000'
+                                    self.headers['Cookie'] = f'{auth_http.COOKIE}={cookie}'
+
+                                def reply(self, status, body, headers=None):
+                                    replies.append(status)
+
+                            let_in = gate.admit(Handler(), method)
+                            expected = frozen_allows(role, frozen_role(method, path))
+                            decided += 1
+                            if (let_in, replies) != (expected, [] if expected else [403]):
+                                differ.append((role, method, path, let_in, replies))
+            conn.close()
+        self.assertEqual(differ, [])
+        self.assertEqual(decided, len(concrete) * 2 * 3)
+        self.assertGreater(len(concrete), 200)
+
+
 class ImpactRouteTests(unittest.TestCase):
     def test_the_impact_of_a_change_and_the_receipts_are_for_builders(self):
         for method, path in (('POST', '/api/workspace/impact'), ('GET', '/api/workspace/receipt'), ('POST', '/api/workspace/receipt')):
