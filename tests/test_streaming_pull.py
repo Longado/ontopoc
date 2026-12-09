@@ -229,6 +229,15 @@ class RefusalTests(Fixture):
         self.assertIsNone(workspace_store.current_dataset(self.conn, 't'))
 
 
+class CountStatementTests(unittest.TestCase):
+    def test_each_database_counts_no_further_than_the_cap_and_sql_server_s_count_passes_its_gate(self):
+        sql = source_connect.SqlServer(None, '')._counted('[dbo].[t]', 11)
+        self.assertEqual(source_connect.one_select(sql), sql)
+        self.assertIn('TOP (11)', sql)
+        self.assertIn('LIMIT 11', source_connect.Postgres(None, '')._counted('"s"."t"', 11))
+        self.assertIn('LIMIT 11', source_connect.MySql(None, '')._counted('`t`', 11))
+
+
 class IntactTests(Fixture):
     def test_an_error_mid_pull_or_a_refusal_leaves_the_version_the_schema_and_the_staging_as_they_were(self):
         self.assertEqual(self.pull(Rows(MIXED, list(mixed(10))))['status'], 'success')
