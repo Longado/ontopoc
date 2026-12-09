@@ -418,7 +418,8 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
                 if dataset is None:
                     continue
                 link = _canonical(row.get(ends[0]))
-                for there in (rec for rec in dataset_records(conn, dataset) if link not in (None, '') and _canonical(rec.get(ends[2])) == link):   # every object it points to
+                every = dataset_records(conn, dataset, reader_rows.whole_marker(dataset, 'integrity'))   # who it reaches is found over every row, each judged by their own rule below; the count goes only to who reads them all (counts_readable)
+                for there in (rec for rec in every if link not in (None, '') and _canonical(rec.get(ends[2])) == link):   # every object it points to
                     for p in _matching(people, r['user_attr'], there.get(r['column'])):
                         limit = restriction(conn, other['element_id'], p)   # found through the other type: only by a row and a column of it they may read
                         if _visible(conn, other, p) and r['column'] not in hidden_columns(conn, other['element_id'], p) and (limit is None or keeps(there, limit)):
@@ -530,12 +531,14 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
     if not has_schema(conn):
         return out
     english = _content(action_row)['type']
+    told = counts_readable(conn, english, spec_of(conn, action_row['element_id']), user)   # how many it reached: only to who reads every row they were found over
     for run_id, at, record_id, outcome, reason, detail in conn.execute(
             "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? ORDER BY id DESC LIMIT ?", (action_row['element_id'], RUNS_SHOWN)).fetchall():
         if _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
             doubled = (json.loads(detail) if detail else {}).get('doubled') or []
             seen = [f for f in doubled if user is None or _aggregates_readable(conn, english, [{'aggregate': {'relation': f['relation'], 'column': f['column']}}], user)]   # what it says of the far rows: to whoever may read them all
-            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': outcome, 'reason': reason, 'counts': run_counts(conn, run_id), **({'doubled': seen} if seen else {})})
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': outcome, 'reason': reason, **({'counts': run_counts(conn, run_id)} if told else {}),
+                        **({'doubled': seen} if seen else {})})
     return out
 
 
@@ -569,6 +572,30 @@ def condition_readable(conn, english: str, condition: dict, user: dict | None) -
 
 def conditions_readable(conn, english: str, conditions: list[dict], user: dict | None) -> bool:
     return all(condition_readable(conn, english, c, user) for c in conditions)
+
+
+def _via_readable(conn, english: str, recipients: list[dict], person: dict | None) -> bool:
+    """Whether this person may read everything a recipient found through a relation was found over: the relation, every row of the other end and the column
+    matched. How many a run reached says something of those rows (security review of be66b118)."""
+    from ontology_poc_generator.object_relations import _relation_visible
+    for r in recipients:
+        if r.get('kind') != 'via':
+            continue
+        relation = _relation(conn, r.get('relation'))
+        ends = _other_end(relation, english) if relation else None
+        if ends is None:   # a relation edited or gone: nobody is found through it
+            continue
+        rel, other = element_row(conn, f'relation:{relation["english_name"]}'), element_row(conn, type_id(ends[1]))
+        if (rel is None or other is None or not _relation_visible(conn, rel, person) or not _visible(conn, other, person) or restriction(conn, other['element_id'], person) is not None
+                or r.get('column') in hidden_columns(conn, other['element_id'], person)):
+            return False
+    return True
+
+
+def counts_readable(conn, english: str, spec: dict, person: dict | None) -> bool:
+    """Whether this person may be told how many a notice reached: they read what its conditions read (conditions_readable) and everything a recipient found
+    through a relation was found over (_via_readable)."""
+    return conditions_readable(conn, english, spec['conditions'], person) and _via_readable(conn, english, spec['recipients'], person)
 
 
 def email_queued(conn, record_id: int) -> int:

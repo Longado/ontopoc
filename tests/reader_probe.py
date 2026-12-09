@@ -65,6 +65,7 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     ('object_actions.decide', 'write'): 'an approved delete writes the version without the row: every other row is written back',
     ('object_actions.chain_readable', 'integrity'): 'whether a person may read every object a chain reaches: each found by its key over every row, then judged by their own rule',
     ('object_actions._seen_by_submitter', 'integrity'): 'which objects an approval\'s step reaches that the submitter may read (O5): each found by its key over every row, then judged by their rule',
+    ('notices.deliver', 'integrity'): 'who a notice reaches through a relation, found over every row there and each person judged by their own rule; the approver is told how many only when they read every row there (counts_readable)',
     ('object_views.view_summary', 'integrity'): 'a view\'s definition checked on the team\'s data (the rows it keeps, by row number); a reader is told only its rows among theirs (list_views, explorer._select)',
 }
 STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)

@@ -1351,11 +1351,11 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         what = tr('；', '; ').join(_plan_text(conn, p) for p in done)
         _write_state(conn, rec, 'approved', who, user, note, None, 'action_approved',
                      tr(f'{who} 批准了 #{rec["id"]}（{rec["submitted_by"]} 提交）：{shown}，{what}', f'{who} approved #{rec["id"]} ({rec["submitted_by"]} submitted it): {shown}, {what}'), version)
-        from ontology_poc_generator.notices import conditions_readable, deliver, email_queued, spec_of   # notices reads this module's records
+        from ontology_poc_generator.notices import counts_readable, deliver, email_queued, spec_of   # notices reads this module's records
         deliver(conn, action, rec['id'], root_now, lambda: tr(f'“{content["name"]}”：{shown}，{tr("；", "; ").join(_plan_text(conn, p) for p in done)}（{rec["submitted_by"]} 提交，{who} 批准）',
                                                               f'"{content["name"]}": {shown}, {"; ".join(_plan_text(conn, p) for p in done)} (submitted by {rec["submitted_by"]}, approved by {who})'), user,
                 columns=_named_columns(content, t, root_now), readable=lambda person: chain_readable(conn, done, person))   # it quotes every step: only to who may read them all
-        queued = email_queued(conn, rec['id']) if conditions_readable(conn, t['english_name'], spec_of(conn, action['element_id'])['conditions'], user) else None
+        queued = email_queued(conn, rec['id']) if counts_readable(conn, t['english_name'], spec_of(conn, action['element_id']), user) else None
         conn.execute('COMMIT')
     except ChainStop as stop:
         conn.execute('ROLLBACK')
@@ -1610,11 +1610,11 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         queue_writeback(conn, action, rec, row_now, version, who, user)
         _write_state(conn, rec, 'approved', who, user, note, None, 'action_approved',
                      tr(f'{who} 批准了 #{rec["id"]}（{rec["submitted_by"]} 提交）：{what}；{dataset["name"]} 有了第 {version} 版', f'{who} approved #{rec["id"]} (submitted by {rec["submitted_by"]}): {what}; {dataset["name"]} now has version {version}'), version)
-        from ontology_poc_generator.notices import conditions_readable, deliver, email_queued, spec_of   # notices reads this module's records
+        from ontology_poc_generator.notices import counts_readable, deliver, email_queued, spec_of   # notices reads this module's records
         deliver(conn, action, rec['id'], row_now, lambda: tr(f'“{content["name"]}”：{what_text()}（{rec["submitted_by"]} 提交，{who} 批准）', f'"{content["name"]}": {what_text()} (submitted by {rec["submitted_by"]}, approved by {who})'), user,
                 columns=_named_columns(content, t, row_now if op != 'delete' else found))
         # how many e-mails went to the sender, told to an approver who may read the notice's conditions (the number says whether they held)
-        queued = email_queued(conn, rec['id']) if conditions_readable(conn, english, spec_of(conn, action['element_id'])['conditions'], user) else None
+        queued = email_queued(conn, rec['id']) if counts_readable(conn, english, spec_of(conn, action['element_id']), user) else None
         conn.execute('COMMIT')
     except TypeRefused:   # the record was decided by someone else in between
         conn.execute('ROLLBACK')
