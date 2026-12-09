@@ -68,6 +68,7 @@ from ontology_poc_generator.ontology_reference import compare_definition, local_
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
+from ontology_poc_generator import api_v1
 from ontology_poc_generator import published_functions, rights, type_groups
 from ontology_poc_generator import shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
@@ -269,6 +270,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other. A thread holding it reads
     # whole tables without a slot of heavy_work: one at a time already, and never waiting for a slot while holding it (heavy_work.Serial)
     runs_lock = heavy_work.Serial()
+    api = {'folder': output_dir, 'workspace': output_dir / 'workspace.sqlite', 'lock': runs_lock, 'limits': api_v1.RateLimit.from_environment(os.environ), 'body': USE_BODY}   # /api/v1 (api_v1)
     jobs_dir = output_dir / 'jobs'
     graphs, graphs_lock = OrderedDict(), threading.Lock()   # the most recently used kept runs: rows, graph without a choice, and the graph for the repeated-key rules now chosen
 
@@ -1193,6 +1195,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def reply(self, status, payload, headers=None):
             status, payload = rights.refusal_in(status, payload)   # a confirmation a custom role withheld, refused at its writer (rights.withheld)
+            if api_v1.owns(urlsplit(self.path).path):
+                status, payload = api_v1.wrapped(status, payload)   # a refusal from the gate or the body reader, in v1's error envelope
             if status < 300 and self.command == 'POST' and self.path in LOGGED_WRITES:
                 self.note_write()   # before the answer goes out: whoever sees it saved can find its line
             if model_text.ENABLED:   # tests only: model text out only where allowed (model_text.py)
@@ -2759,6 +2763,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if not gate.admit(self, 'GET') or gate.handle(self, 'GET'):
                 return
+            if api_v1.owns(urlsplit(self.path).path):
+                api_v1.handle(self, 'GET', api)
+                return
             if use_layer.owns(self.path):
                 self.use_route('GET')
                 return
@@ -3067,6 +3074,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def post_route(self):
             if not gate.admit(self, 'POST') or gate.handle(self, 'POST'):
+                return
+            if api_v1.owns(urlsplit(self.path).path):
+                api_v1.handle(self, 'POST', api)
                 return
             if self.path == '/api/workspace/dashboards/draft':   # under the use layer's prefix, but it asks the model
                 self.board_draft_post()
