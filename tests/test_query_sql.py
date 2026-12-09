@@ -690,3 +690,22 @@ class UnreadableBytes(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ViewsOutOfScope(unittest.TestCase):
+    """A view whose filter names a meaning this person cannot read (none in their scope), or whose formula is not in their scope, is refused by
+    Rows.within, so every answer read through it is the Python engine's, counted; it never raises."""
+
+    def test_a_view_on_a_meaning_or_a_formula_out_of_scope_is_refused_not_raised(self):
+        sc = {'views': {'v': {'content': {'type': 'thing', 'filters': [{'column': 'secret', 'op': 'is', 'label': 'L'}],
+                                          'derived': [{'property': 'p', 'op': 'more_than', 'value': 1}], 'latest': None}}},
+              'types': {'thing': {'dataset': {'name': 'things'}}}, 'meanings': {'thing': {}}, 'derived': {}}
+        specs = wq._view_specs(sc, {'things': 'things'})
+        self.assertIsNone(specs['v']['labels']['secret'])
+        self.assertIsNone(specs['v']['formulas']['p'])
+        rows = object.__new__(query_sql.Rows)
+        rows.views, rows.derived, rows.refused, rows._unique, rows.chosen = specs, set(), None, {}, {}
+        rows.tables = {'things': {'name': 'ds_1', 'columns': {'secret'}, 'rule': ('1', []), 'limit_key': 'k'}}
+        self.assertEqual(rows.within([{'name': 'v', 'source': 'things'}]).refused, 'a view on a meaning this person cannot read')
+        specs['v']['labels']['secret'], specs['v']['filters'] = {'a': 'L'}, []
+        self.assertEqual(rows.within([{'name': 'v', 'source': 'things'}]).refused, 'a view whose formula is worked out in Python')
