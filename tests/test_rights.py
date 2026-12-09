@@ -66,7 +66,8 @@ class RightsCase(SigningTestCase):
 
 class BundleTests(unittest.TestCase):
     def test_builtin_bundles_are_derived_from_the_route_table(self):
-        viewer = {cap for _, _, role, cap in access.TABLE if role == 'viewer' for cap in access.caps_named(cap)}
+        viewer = {cap for _, pattern, role, cap in access.TABLE if role == 'viewer' and pattern not in access.BELOW_RANK for cap in access.caps_named(cap)}
+        self.assertNotIn('edit_actions', rights.BUILTIN['viewer'])   # a viewer reaches the agent-request route; its handler refuses them (BELOW_RANK)
         self.assertEqual(rights.BUILTIN['viewer'], frozenset(viewer))
         self.assertEqual(rights.BUILTIN['admin'], frozenset(rights.CAPS))
         self.assertIn('confirm', rights.BUILTIN['builder'])
