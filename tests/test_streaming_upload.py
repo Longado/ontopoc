@@ -191,11 +191,11 @@ class AboveTheOldCapsTests(Workspaces):
         del data
         tracemalloc.start()
         try:
-            said, _ = self.outcome(conn, [{'staged': staged}])
+            done = workspace_datasets.upload(conn, [{'staged': staged}], 'ann', None)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
-        self.assertEqual(json.loads(said)[0]['rows'], 40_000)
+        self.assertEqual(done[0]['rows'], 40_000)
         self.assertLess(peak, 16 * 1024 * 1024, f'{peak / 1024 / 1024:.1f} MB')   # the rows as Python dicts are about 50 MB
 
     def test_staging_is_removed_after_the_upload(self):
