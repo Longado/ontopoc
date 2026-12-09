@@ -21,6 +21,39 @@ jobs:
       - run: python -m pip install -e ".[check]"
       - run: PYTHONPATH=src python -m unittest discover -s tests -v
 
+  sandbox:
+    # The Python-step tests skip when the pinned sandbox is missing; this job installs it and fails if it is not available, so they can never skip silently.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ONTOPOC_PYTHON_RUNTIME: ${{ github.workspace }}/.python-wasi
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[check]"
+      - run: python -m pip install --require-hashes -r requirements/python-step.txt
+      - name: Read the pinned runtime hash
+        id: pin
+        run: echo "sha=$(python -c "from ontology_poc_generator.pipeline_python import RUNTIME; print(RUNTIME['zip_sha256'])")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .python-wasi
+          key: python-wasi-${{ steps.pin.outputs.sha }}
+      - name: Install the pinned runtime (checked by SHA-256)
+        run: python -m ontology_poc_generator.pipeline_python install
+      - name: Guard, the sandbox must be available
+        run: |
+          python -c "
+          import sys
+          from ontology_poc_generator import pipeline_python as p
+          a = p.availability()
+          print(a)
+          sys.exit(0 if a['available'] else 'sandbox not available: %s' % a['reason'])"
+      - run: python -m unittest -v tests.test_pipeline_python tests.test_readiness tests.test_published_functions
+
   page:
     runs-on: ubuntu-latest
     timeout-minutes: 5
