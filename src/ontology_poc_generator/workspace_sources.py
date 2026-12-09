@@ -27,7 +27,7 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import recheck_after_write
 from ontology_poc_generator.source_connect import (
     DEFAULT_PORTS, generic_failure, KINDS, TLS_MODES, SourceError, check_ca, connect, describe, screen_host)
-from ontology_poc_generator import heavy_work, import_limits, import_staging, source_connect, source_rest, workspace_store
+from ontology_poc_generator import heavy_work, import_limits, import_staging, source_connect, source_rest
 from ontology_poc_generator.source_vault import seal, unseal
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
@@ -572,7 +572,7 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                     plan['changes'] = {**plan['changes'], 'source': {'name': source['name'], 'table': table, 'left_out': left_out}}
                     current = current_dataset(conn, dataset)
                     incoming = plan['records']
-                    overwrites = overwritten_by_upload(conn, dataset, lambda: workspace_store.each_record(conn, current), lambda: iter(incoming)) if current and not plan['unchanged'] else []
+                    overwrites = overwritten_by_upload(conn, dataset, current, lambda: iter(incoming)) if current and not plan['unchanged'] else []
                     before = _confirmed(conn)
                     conn.execute('BEGIN IMMEDIATE')   # apply_upload joins a transaction its caller holds: the version and the binding stand or fall together
                     try:

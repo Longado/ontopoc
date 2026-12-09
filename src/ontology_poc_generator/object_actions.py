@@ -1651,10 +1651,18 @@ def withdraw(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 
 # --- an upload that would write over what an action wrote ------------------------------------------------------------------------------------------------
 
+def existing_rows(conn, dataset: dict):
+    """The rows of the version an upload or a pull writes over, one at a time: the one read of a dataset's existing rows in an import whose result its
+    person is shown (overwritten_by_upload's warning). A row-limited reader's rows would be read here instead."""
+    from ontology_poc_generator import workspace_store
+    return workspace_store.each_record(conn, dataset)
+
+
 def overwritten_by_upload(conn, name: str, current, incoming) -> list[dict]:
     """The rows an action wrote into this dataset that the version `incoming` would change back or drop: [{'key', 'columns', 'action', 'record', 'approved_by'}].
-    A warning for the upload's answer; it does not block. `current` and `incoming` give the rows of the current version and of the one about to be written:
-    lists, or functions that return them one at a time, called only when an approved action wrote this dataset, and read once each."""
+    A warning for the upload's answer; it does not block. `current` is the current version (its rows read by existing_rows) or its rows; `incoming` the
+    rows of the one about to be written, or a function that returns them one at a time. Neither is read unless an approved action wrote this dataset, and
+    each is read once."""
     done = _records(conn, "state = 'approved' AND dataset = ?", (name,))
     if not done:
         return []
@@ -1677,7 +1685,7 @@ def overwritten_by_upload(conn, name: str, current, incoming) -> list[dict]:
                 if key in keys and (columns, key) not in found:
                     found[(columns, key)] = r
         return found
-    was_rows = first_with_keys(current() if callable(current) else current)
+    was_rows = first_with_keys(existing_rows(conn, current) if isinstance(current, dict) else current() if callable(current) else current)
     now_rows = first_with_keys(incoming() if callable(incoming) else incoming)
     out, seen = [], set()
     for rec, t, key, key_columns, wanted_key in keyed:

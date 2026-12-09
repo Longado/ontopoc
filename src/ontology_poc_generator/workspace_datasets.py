@@ -24,7 +24,7 @@ from urllib.parse import quote as url_quote
 import zipfile
 
 from ontology_poc_generator.actor import actor_id_for, token_mark
-from ontology_poc_generator import company_sources, heavy_work, import_limits, import_staging, workspace_store
+from ontology_poc_generator import company_sources, import_limits, import_staging
 from ontology_poc_generator.company_sources import TABLE_SUFFIXES, SourceFileError, _cell, load_table_file
 from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import control_refusal, dataset_readers_of, element_row, has_control, one_telling, recheck_after_write
@@ -786,7 +786,7 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None, prepare
                 plan = job['plan']
                 current = current_dataset(conn, plan['name'])
                 incoming = plan['records']
-                overwrites = (overwritten_by_upload(conn, plan['name'], lambda: workspace_store.each_record(conn, current), lambda: iter(incoming))   # a warning, not a block
+                overwrites = (overwritten_by_upload(conn, plan['name'], current, lambda: iter(incoming))   # a warning, not a block
                               if current and not plan['unchanged'] else [])
                 staged = incoming if getattr(incoming, 'staged', False) else None   # above the old caps: copied from the staging file
                 with (staged.attached(conn) if staged is not None else contextlib.nullcontext()):
