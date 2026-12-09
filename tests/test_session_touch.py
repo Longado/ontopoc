@@ -160,6 +160,52 @@ class SessionTouchTests(TouchTestCase):
                 self.assertEqual(self.seen(conn, token), (_stamp(T0),))
 
 
+    def test_a_tokens_first_use_waits_to_be_recorded(self):
+        """The admin's agent page calls a token with no last use "unused": the first use is a record, not bookkeeping. It waits the
+        connection's own busy wait, as before, and is never let in unrecorded."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                path, conn, admin = self.workspace(mode)
+                _, token = accounts.create_token(conn, admin, 'script', T0)
+                holder = sqlite3.connect(str(path), timeout=0, isolation_level=None, check_same_thread=False)
+                holder.execute('BEGIN IMMEDIATE')
+                release = threading.Timer(0.3, lambda: holder.execute('ROLLBACK'))   # longer than the touch's wait, shorter than the connection's own
+                release.start()
+                try:
+                    self.assertEqual(accounts.token_user(conn, token, T0)['username'], 'root')
+                finally:
+                    release.join()
+                    holder.close()
+                self.assertEqual(conn.execute('SELECT last_used_at FROM api_token').fetchone()[0], _stamp(T0))
+                self.after_touch(conn)
+
+    def test_a_tokens_first_use_that_cannot_be_recorded_is_not_let_in(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                path, conn, admin = self.workspace(mode)
+                _, token = accounts.create_token(conn, admin, 'script', T0)
+                with write_lock(path), self.assertRaises(sqlite3.OperationalError):
+                    accounts.token_user(conn, token, T0)
+                self.assertFalse(conn.in_transaction)
+                self.assertIsNone(conn.execute('SELECT last_used_at FROM api_token').fetchone()[0])
+
+    def test_the_touch_is_kept_on_a_connection_that_opens_its_own_transactions(self):
+        """Python's default isolation level opens a transaction before the write: the touch commits it, and leaves none open."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                path, conn, admin = self.workspace(mode)
+                token = accounts.start_session(conn, admin['id'], T0)
+                _, script = accounts.create_token(conn, admin, 'script', T0)
+                legacy = sqlite3.connect(str(path), timeout=OWN_WAIT_MS / 1000)   # isolation_level ''
+                self.addCleanup(legacy.close)
+                later = T0 + timedelta(minutes=5)
+                self.assertEqual(accounts.session_user(legacy, token, later)['username'], 'root')
+                self.assertEqual(accounts.token_user(legacy, script, later)['username'], 'root')
+                self.after_touch(legacy)
+                self.assertEqual(self.seen(conn, token), (_stamp(later),))
+                self.assertEqual(conn.execute('SELECT last_used_at FROM api_token').fetchone()[0], _stamp(later))
+
+
 class Raw:
     """A request whose dropped connection is an answer (None), not an exception."""
     def __init__(self, port):
