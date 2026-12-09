@@ -10,6 +10,7 @@ import select
 import socket
 import sqlite3
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -406,18 +407,28 @@ class ReserveAboveTheOldCapsTests(Fixture, Big):
 
 
 class ExistingRowsTests(Workspaces):
-    """The overwrite warning tells the person who uploads about the rows of the version they write over that they may read (reader_rows.rows), not every row."""
+    """The overwrite warning tells the person who uploads about the rows of the version they write over that they may read (their row rule in SQL, through
+    reader_rows.where), and reads them a row at a time: never the whole version in Python."""
 
-    def test_the_rows_written_over_are_read_as_the_uploader_reads_them(self):
-        from ontology_poc_generator import object_actions, reader_rows
-        conn = self.workspace('existing')
-        workspace_datasets.upload(conn, [b64('t.csv', b'a\n1\n2\n')], 'ann', None)
-        current = workspace_store.current_dataset(conn, 't')
-        lim = {'id': 9, 'role': 'builder', 'username': 'lim'}
-        with mock.patch.object(reader_rows, 'rows', return_value=[(2, {'a': '2'})]) as rows:
-            self.assertEqual(list(object_actions.existing_rows(conn, current, lim)), [{'a': '2'}])
-        (_, dataset, reader), _ = rows.call_args
-        self.assertEqual((dataset['table_name'], reader.user), (current['table_name'], lim))
+    LIM = {'id': 9, 'role': 'builder', 'username': 'lim', 'display_name': 'lim'}
+
+    def ruled(self, name, records):
+        """A dataset `name` read by a confirmed type, with a row rule that gives lim only the rows whose team is west."""
+        conn = self.workspace(name)
+        workspace_store.import_records(conn, 'things', records, 'test', 'sha')
+        conn.execute("INSERT INTO user(id, username, display_name, role, created_at) VALUES (9, 'lim', 'lim', 'builder', '2026-01-01')")
+        conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES ('objtype:thing', 'confirmed', 1, ?)",
+                     (json.dumps({'english_name': 'thing', 'dataset': 'things', 'key': ['id'], 'properties': []}),))
+        conn.execute("INSERT INTO row_rule(type_id, column_name, value, user_ids_json) VALUES ('objtype:thing', 'team', 'west', '[9]')")
+        return conn, workspace_store.current_dataset(conn, 'things')
+
+    def test_the_rows_written_over_are_the_uploader_s_own(self):
+        from ontology_poc_generator import object_actions
+        records = [{'id': f't{i}', 'team': ('west', 'east')[i % 2], 'v': str(i)} for i in range(10)]
+        conn, current = self.ruled('ruled', records)
+        self.assertEqual(list(object_actions.existing_rows(conn, current, self.LIM)), [r for r in records if r['team'] == 'west'])
+        self.assertEqual(list(object_actions.existing_rows(conn, current, None)), records)   # nobody a rule limits: every row
+        self.assertFalse(conn.in_transaction)
         told = []
         made = workspace_datasets.overwritten_by_upload
 
@@ -425,5 +436,18 @@ class ExistingRowsTests(Workspaces):
             told.append(kwargs.get('user'))
             return made(*args, **kwargs)
         with mock.patch.object(workspace_datasets, 'overwritten_by_upload', overwritten):
-            workspace_datasets.upload(conn, [{**b64('t.csv', b'a\n1\n3\n'), 'target': 't', 'mode': 'overwrite'}], 'lim', lim)
-        self.assertEqual(told, [lim])
+            workspace_datasets.upload(conn, [{**b64('things.csv', b'id,team,v\nt0,west,9\n'), 'target': 'things', 'mode': 'overwrite'}], 'lim', self.LIM)
+        self.assertEqual(told, [self.LIM])
+
+    def test_they_are_read_a_row_at_a_time(self):
+        from ontology_poc_generator import object_actions
+        conn, current = self.ruled('bounded', [{'id': f't{i}', 'team': 'west', **{f'c{j}': f'value {i}-{j}' for j in range(8)}} for i in range(40_000)])
+        for user in (self.LIM, None):
+            tracemalloc.start()
+            try:
+                seen = sum(1 for _ in object_actions.existing_rows(conn, current, user))
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(seen, 40_000)
+            self.assertLess(peak, 4 * 1024 * 1024, f'{peak / 1024 / 1024:.1f} MB')   # the version as Python dicts is about 60 MB
