@@ -1194,7 +1194,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     model_text.check('http', f"{self.command} {urlsplit(self.path).path}", payload)
                 except model_text.ModelTextLeak:   # a refusal with a reason, never a dropped connection; the leak stays listed, so the test still fails
                     status, payload, headers = 500, {'error': tr('回答里有不能这样显示的文字，没有发出', 'The reply held text that may not be shown this way, so it was not sent')}, None
-            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8', 'replace')   # a lone surrogate a request carried, quoted back, is a ?, never a dropped connection
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))

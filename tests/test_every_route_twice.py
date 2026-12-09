@@ -386,7 +386,7 @@ POST_CLASSES = {
     '/api/ontology/(confirm|acceptance|card|derived|bulk-approve|repeat-rules|views|rules|form|pipelines/run)': EARLY,
     '/api/ontology/(form|code-meanings)/draft': EARLY, '/api/ontology/code-meanings(/(dismiss|withdraw))?': EARLY, '/api/ontology/review/confirm': EARLY,
     '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES, '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
-    '/api/workspace/type-groups': WRITES + ' (types put in a group, moved, renamed: a line of each type\'s log; a group grants nothing: type_groups)',
+    '/api/workspace/type-groups': WRITES + ' (types put in a group or moved: a line of each moved type\'s log; renamed: a line of the group\'s; a group grants nothing: type_groups)',
     '/api/workspace/checked': WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
 }
 

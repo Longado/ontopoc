@@ -215,7 +215,8 @@ def _relation_graph(conn, user: dict | None, group: str | None = None) -> dict:
     rows of the many side find the one side ('连上 N / M 行'), and whether the declared cardinality holds on the data now.
 
     With `group` (type_groups), the map of that group: its types this person may see, the types one of their relations reaches (its neighbours), and the
-    relations that touch the group; each node says whether it is in the group (`in_group`), and `group` counts both. A group they see none of is drawn
+    relations that touch the group; each node says whether it is in the group (`in_group`), and `group` counts both (its types as the types list and the
+    group counts do, type_groups.listed: a viewer's type that waits for another look is counted there and, as on the whole map, not drawn). A group they see none of is drawn
     empty, as one that does not exist. Everything else is drawn as on the whole map, but for `hidden_types`, the whole map's count of types kept from the
     reader: it is left out, so that nothing on a group's map moves with a type the reader may not see."""
     nodes = _type_nodes(conn, user)
@@ -227,11 +228,12 @@ def _relation_graph(conn, user: dict | None, group: str | None = None) -> dict:
             edges.append(_edge(conn, row, user))
     if group is None:
         return {'nodes': nodes, 'edges': edges, 'rows_limited': any(n['rows_limited'] for n in nodes), 'hidden_types': hidden_type_count(conn, user)}
-    inside = {type_id(t) for t in type_groups.members(conn, user, group)} & shown
+    listed = {type_id(t) for t in type_groups.members(conn, user, group)}   # what the types list and the group counts show this reader: one definition
+    inside = listed & shown   # drawn as the whole map draws: a viewer's type that waits for another look is counted, not drawn
     edges = [e for e in edges if e['from'] in inside or e['to'] in inside]
     near = {end for e in edges for end in (e['from'], e['to'])} - inside
     nodes = [{**n, 'in_group': n['id'] in inside} for n in nodes if n['id'] in inside or n['id'] in near]
-    return {'nodes': nodes, 'edges': edges, 'rows_limited': any(n['rows_limited'] for n in nodes), 'group': {'name': group, 'types': len(inside), 'neighbours': len(near)}}
+    return {'nodes': nodes, 'edges': edges, 'rows_limited': any(n['rows_limited'] for n in nodes), 'group': {'name': group, 'types': len(listed), 'neighbours': len(near)}}
 
 
 # --- the lineage graph ---------------------------------------------------------------------------------------------------------------------------

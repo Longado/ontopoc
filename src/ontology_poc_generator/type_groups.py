@@ -9,8 +9,10 @@ For a reader, a type they may not see is absent, and so it leaves no trace here:
 not listed, the same as a group nobody made. A write names only types the writer may see (any other is refused as a type that does not exist) and
 leaves the ones kept from them where they are.
 
-A type is in at most one group. A group exists while it holds a type; there is nothing else to it, so it needs no confirmation. Each change is a line of
-the type's log (change `group_changed`, the group before and after), as other definition edits are, and the type's log shows it to whoever may read that.
+A type is in at most one group. A group exists while it holds a type; there is nothing else to it, so it needs no confirmation. Each move is a line of
+the type's log (change `group_changed`, the group before and after), as other definition edits are, and the type's log shows it to whoever may read that;
+a rename is a line of the group's own (`typegroup:<name>`, change `group_renamed`). A name is kept in NFC with its spaces folded, and a character one cannot
+see or that turns the text around is refused, so two groups never look alike.
 The table is made on the first write; a workspace with no groups has none. No model is called."""
 from __future__ import annotations
 
@@ -82,9 +84,16 @@ def members(conn, user: dict | None, name: str) -> list[str]:
     return [t for t in listed(conn, user) if stored.get(t) == name]
 
 
+UNSEEN = ('Cc', 'Cf', 'Cs', 'Co', 'Cn', 'Zl', 'Zp')   # control, format (zero-width, direction marks, soft hyphen), lone surrogates, private use, unassigned, line breaks
+
+
 def _name(value, field: str) -> str:
-    text = value.strip() if isinstance(value, str) else ''
-    if not text or len(text) > MAX_NAME or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text):
+    """A group name as kept: NFC, every run of spaces (of any width) one space, trimmed. A character one cannot see or that turns the text around is refused,
+    so two groups never look alike, and a name written decomposed is the same group as the one written composed."""
+    if not isinstance(value, str) or any(unicodedata.category(c) in UNSEEN for c in value):
+        raise GroupRefused(tr(f'{field} 里有看不见或改变文字方向的字符', f'{field} holds a character that cannot be seen or that changes the text direction'))
+    text = ' '.join(unicodedata.normalize('NFC', value).split())
+    if not text or len(text) > MAX_NAME:
         raise GroupRefused(tr(f'{field} 要写 1 到 {MAX_NAME} 个字，在一行里', f'{field} must be 1 to {MAX_NAME} characters, on one line'))
     return text
 
@@ -92,16 +101,17 @@ def _name(value, field: str) -> str:
 def _types(value) -> list[str] | None:
     if value is None:
         return None
-    if not isinstance(value, list) or len(value) > MAX_TYPES or not all(isinstance(t, str) for t in value):
+    if not isinstance(value, list) or len(value) > MAX_TYPES or not all(isinstance(t, str) and not any(unicodedata.category(c) == 'Cs' for c in t) for t in value):   # a lone surrogate cannot be sent back
         raise GroupRefused(tr(f'types 要写对象类型英文名的列表，最多 {MAX_TYPES} 个', f'types must be a list of object type English names, at most {MAX_TYPES}'))
     return list(dict.fromkeys(value))
 
 
 def set_group(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     """POST /api/workspace/type-groups {name, types?, new_name?}: the group `name` holds exactly `types` of what the writer may see (each moved out of any
-    other group; one of theirs it held and `types` leaves out comes out; an empty list ends it for them), then, with `new_name`, the group is called that
-    (joining one of that name, if there is one). A type kept from the writer stays as it was, unless the group it is in is renamed. Returns the listing
-    as the writer sees it."""
+    other group; one of theirs it held and `types` leaves out comes out; an empty list ends it for them), then, with `new_name`, the group is called that.
+    A type kept from the writer stays as it was, unless the group it is in is renamed. Each move is a line of the type's log; a rename is one line of the
+    group's (`typegroup:<new name>`), so a writer leaves nothing in the log of a type kept from them. Renaming onto another group the writer sees is
+    refused; onto one they see none of (to them, no group), it joins it. Returns the listing as the writer sees it."""
     if not isinstance(payload, dict):
         raise GroupRefused(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
     extra = sorted(set(payload) - FIELDS)
@@ -125,8 +135,9 @@ def set_group(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             for t in [t for t, g in after.items() if g == name and t in shown and t not in types]:
                 del after[t]
             after.update({t: name for t in types})
-        if new_name is not None and any(g == name and t in shown for t, g in after.items()):   # a group the writer sees none of is not there for them to rename
-            after = {t: new_name if g == name else g for t, g in after.items()}
+        renaming = new_name is not None and new_name != name and any(g == name and t in shown for t, g in after.items())   # a group they see none of is not theirs to rename
+        if renaming and any(g == new_name and t in shown for t, g in after.items()):
+            raise GroupRefused(tr(f'已经有叫“{new_name}”的分组；要合在一起，请把对象类型移过去', f'There is already a group named "{new_name}"; to join them, move the object types into it'), 409)
         for t in sorted(set(stored) | set(after)):
             if stored.get(t) == after.get(t):
                 continue
@@ -135,6 +146,9 @@ def set_group(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             else:
                 conn.execute('DELETE FROM type_group WHERE type_id = ?', (t,))
             log_line(conn, who or 'local', type_id(t), 'group_changed', before={'group': stored.get(t)}, after={'group': after.get(t)})
+        if renaming:
+            conn.execute('UPDATE type_group SET name = ? WHERE name = ?', (new_name, name))
+            log_line(conn, who or 'local', f'typegroup:{new_name}', 'group_renamed', before={'name': name}, after={'name': new_name})
         body = _listing(conn, user)
     except BaseException:
         conn.execute('ROLLBACK')
