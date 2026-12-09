@@ -16,6 +16,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import io
+import threading
 import unittest
 from unittest import mock
 
@@ -75,6 +76,15 @@ class EveryRouteReadHoldsASlot(unittest.TestCase):
                 self.assertTrue(heavy_probe.probed(cls), (name, cls))
                 self.assertTrue(heavy_probe.probed(type(cls.__name__, (), {'__module__': name.split('.', 1)[1]})), name)   # as discover -s tests names it
         self.assertFalse(heavy_probe.probed(type(self)))
+
+    def test_a_thread_a_test_started_is_the_tests_own_however_the_module_was_loaded(self):
+        def target():
+            pass
+        for module in ('tests.test_action_chains', 'test_action_chains'):   # loaded by name, and by discover -s tests (as CI runs the suite)
+            target.__module__ = module
+            self.assertTrue(heavy_probe._a_tests_own(threading.Thread(target=target)), module)
+        target.__module__ = 'ontology_poc_generator.object_actions'
+        self.assertFalse(heavy_probe._a_tests_own(threading.Thread(target=target)))
 
     def test_the_probe_sees_every_reader_read_and_a_model_asked(self):
         result, counts, paths = _run(SAMPLE)
