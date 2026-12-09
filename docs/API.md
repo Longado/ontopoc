@@ -47,12 +47,12 @@ A refusal is `{"api_version": "1.0", "error": {"code": "...", "message": "..."}}
 
 An answer that reads a definition not confirmed (a type, a view, a relation, a derived property, a value meaning) is refused with 409 `unconfirmed`, and
 `standing` names it. A builder may send `confirmed_only: false` (or `?confirmed_only=false` on `/types/{type}`) for the grey answer; its `standing` says
-it is not confirmed. A viewer gets the same 404 for a type not confirmed as for one that does not exist.
+it is not confirmed. A search reads only confirmed fields unless `confirmed_only` is false. A viewer gets the same 404 for a type not confirmed as for one that does not exist.
 
 ## Pages
 
 `page_size` is 1 to 1,000 (default 100). `next_page_token` continues exactly where the page ended; it is sealed with the service's key, is only yours and
-only for that set, and is refused with 400 `bad_page_token` otherwise. If anything the set stands on moved between two pages (a new dataset version, a
+only for that set, and is refused with 400 `bad_page_token` otherwise. If anything the set stands on moved between two pages (a new version of any dataset it reads, a derived property's included; a
 definition edited or sent back, a row rule, a hidden column), the next page is refused with 409 `set_moved`: read again from the first page.
 
 ## Limits

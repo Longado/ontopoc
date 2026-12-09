@@ -288,7 +288,7 @@ def aggregate_objects(ctx, h, conn, payload, params, query) -> dict:
              'top': payload.get('top'), 'order': payload.get('order')}
     with explorer.one_read(conn):
         q = _query(conn, h.user, payload.get('object_set'))
-        got = explorer.aggregate(conn, h.user, q, chart, check=_checker(confirmed_only, None))
+        got = explorer.aggregate(conn, h.user, q, chart, check=_checker(confirmed_only, None), confirmed_only=confirmed_only)
     body = got['chart']
     return _envelope({k: body[k] for k in CHART_OUT if k in body}, got, body['rows_limited'])
 
