@@ -276,6 +276,56 @@ class QueryWorld(SigningTestCase):
         conn.execute('COMMIT')
         query_sql.KEY_CHECKS.clear()   # the tables were changed in place, which no import does: what was learnt of their keys is forgotten
 
+    def made_ties(self, conn):
+        """Groups whose names differ only in case ('a', 'A', 'b', 'B', 'kk', 'KK' on links.tag; 'west', 'West', 'east', 'EAST' on things.team), as many
+        objects in each, each holding the same numbers, so counts, sums, averages and shares tie and the name decides the order ('B' before 'a' by code,
+        after it by case). 'a' and 'A' hold them in the same order and tie exactly; 'b' and 'B' in other orders, so a float sum may differ in its last
+        place; 'kk' holds 0.1 and 0.2 where 'KK' holds 0.3 and 0. Two groups of two hold only 0.1 + 0.2 and 0.3 + 0, which differ in the last place unless the
+        sum is taken otherwise than the Python engine takes it, and ten times 0.1 against 1 + 0. The other rows have no group (NULL)."""
+        tables = dict(conn.execute('SELECT d.name, d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id'))
+        numbers = ['0.1', '0.2', '0.3', '1', '1', '2.5', '0.7', '10', '1e3', '-0.4', '3', '0.3', '7', '1', '0.05', '2', '0.9', '1', '4', '0.6', '5', '1', '0.15', '6']
+        conn.execute('BEGIN IMMEDIATE')
+        small = {'links': [('p', ('0.1', '0.2')), ('P', ('0.3', '0')), ('q', ('0.1',) * 10), ('Q', ('1', '0'))], 'things': [('north', ('0.1', '0.2')), ('North', ('0.3', '0'))]}
+        for table, column, measure, names in (('links', 'tag', 'w', ['a', 'A', 'b', 'B', 'kk', 'KK']), ('things', 'team', 'num', ['west', 'West', 'east', 'EAST'])):
+            rows = [r for (r,) in conn.execute(f'SELECT rowid FROM {_quote(tables[table])} ORDER BY rowid')]
+            extra = sum(len(held) for _, held in small[table]) + 1
+            each = min((len(rows) - extra) // len(names), len(numbers))
+            at = len(rows) - extra
+            for name, held in small[table]:   # 0.1 + 0.2 is 0.30000000000000004 and 0.3 + 0 is 0.3; ten times 0.1 is 1.0 added as Python's sum adds, 0.9999999999999999 one by one
+                for value in held:
+                    conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ?, {_quote(measure)} = ? WHERE rowid = ?', (name, value, rows[at]))
+                    at += 1
+            for g, name in enumerate(names):
+                held = list(numbers[:each])
+                if name in ('b', 'B', 'east'):
+                    held = held[g % 5 + 1:] + held[:g % 5 + 1]   # the same numbers in another order
+                if name == 'KK':
+                    held[0], held[1] = '0.3', '0'   # 0.1 + 0.2 against 0.3 + 0
+                for i, value in enumerate(held):
+                    conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ?, {_quote(measure)} = ? WHERE rowid = ?', (name, value, rows[g * each + i]))
+            for rowid in rows[len(names) * each:len(rows) - extra] + rows[-1:]:
+                conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = NULL WHERE rowid = ?', (rowid,))
+        conn.execute('COMMIT')
+        query_sql.KEY_CHECKS.clear()
+
+    @staticmethod
+    def tie_questions() -> list[dict]:
+        """Every ranking over the tied groups: count, sum, average and share, all of them or the top 2, largest or smallest first."""
+        out = []
+        for start, field, measure in (('link', 'tag', 'w'), ('thing', 'team', 'num')):
+            for what in ('count', 'sum', 'average', 'share'):
+                for top in (None, 2):
+                    for order in ('largest', 'smallest'):
+                        q = {'start': start, 'where': [], 'via': [], 'group_by': [{'via': [], 'field': field}], 'share': None, 'measure': None, 'order': order}
+                        if what in ('sum', 'average'):
+                            q['measure'] = {'field': measure, 'op': what}
+                        if what == 'share':
+                            q['share'] = {'field': measure, 'equals': '1'}
+                        if top:
+                            q['top'] = top
+                        out.append(q)
+        return out
+
     def features(self, conn, questions: Questions, q: dict) -> set:
         """The classes a question falls in: its shape (start, conditions and their values' classes, walks, groups over the type or a walk, top, order, share,
         sum or average) and what its answer holds, asked once as the local person with query_sql on: the outcome, groups that tie (and ties whose order the
@@ -345,11 +395,12 @@ class QueryWorld(SigningTestCase):
             print(f'{len(chosen)} of {len(made)} questions asked, {len(covered)} classes')
         return [made[i] for i in sorted(chosen)]
 
-    def ask_all(self, conn, ids, questions: Questions, n: tuple[int, int], stats: dict):
+    def ask_all(self, conn, ids, questions, n: tuple[int, int] | None, stats: dict):
+        """`questions`: a Questions (n of them generated, picked by pick) or a list of structured queries, all asked."""
         askers = [None, *(accounts.get_user(conn, ids[u]) for u in ('root', 'ann', 'rita', 'esme', 'wes', 'alba', 'hank', 'vic'))]
         model = ScriptedModel()
-        for q in self.pick(conn, questions, n):
-            asked = json.dumps(questions.item(q), ensure_ascii=False)
+        for q in (questions if isinstance(questions, list) else self.pick(conn, questions, n)):
+            asked = json.dumps({'query': q, 'definitions_used': []} if isinstance(questions, list) else questions.item(q), ensure_ascii=False)
             for user in askers:
                 for how in ('ask', 'text'):
                     if how == 'ask':
@@ -397,6 +448,10 @@ class QueryWorld(SigningTestCase):
                 arrays = [q for q in seen if 'json_group_array' in q]
                 self.assertTrue(arrays)
                 self.assertEqual([q for q in arrays if re.search(r'json_group_array\((?:[^()]|\([^()]*\))*ORDER BY', q)], [])
+                self.made_ties(conn)   # rankings over groups that tie: every one, in the default suite too, on values SQLite works out (no BLOB, no key repeated)
+                ties_before = query_sql.counts()['in_sql'].get('run_query', 0)
+                self.ask_all(conn, ids, self.tie_questions(), None, stats)
+                self.assertGreater(query_sql.counts()['in_sql'].get('run_query', 0) - ties_before, 300)   # the tie rankings are worked out in SQLite
                 self.made_values(conn, 1210, repeat_keys=True)
                 self.ask_all(conn, ids, Questions(conn, 20261210), how_many('REPEATS', 15, 5), stats)
                 self.made_values(conn, 1212, odd_bytes='blobs')
