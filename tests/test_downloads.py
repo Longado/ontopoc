@@ -415,7 +415,7 @@ class ModelWrittenDownloadTests(DraftedCasesTravelTests):
 
 def load_tests(loader, standard, pattern):   # the classes borrowed from other modules keep their own tests where they are defined
     suite = loader.suiteClass()
-    for case in (AnswerDownloadTests, TypeDownloadTests, ProvenanceTests, SafetyTests, ModelWrittenDownloadTests):
+    for case in (AnswerDownloadTests, TypeDownloadTests, ProvenanceTests, SafetyTests, NameSafetyTests, ModelWrittenDownloadTests):
         suite.addTests(loader.loadTestsFromNames([f'{__name__}.{case.__name__}.{n}' for n in vars(case) if n.startswith('test_')]))
     return suite
 
