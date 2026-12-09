@@ -624,6 +624,7 @@ def set_two_person(conn, enabled, by: str) -> dict:
 TOKEN_PREFIX = 'otp_'
 TOKEN_SCOPES = ('read', 'all')   # read: what the service lets a token do besides reading is decided in access.py (read_token_allows); a token made before scopes (no value) is a full pass, as it was
 EXPIRY_DAYS = (7, 30, 90, 365)   # what an admin may choose for a token made on the agent page; 90 when not said
+MAX_TOKENS = 20   # working tokens (not revoked, not ended) one person may hold, however made: each is a pass, and /api/v1 charges them all to the person's rate
 
 
 def _scope(value) -> str:
@@ -642,6 +643,10 @@ def create_token(conn, user: dict, label, now: datetime | None = None, by: dict 
     label, scope = _name(label, tr('用途说明', 'The purpose note')), _scope(scope)
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     made = now or _now()
+    working = conn.execute('SELECT COUNT(*) FROM api_token WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
+                           (user['id'], _stamp(made))).fetchone()[0]
+    if working >= MAX_TOKENS:
+        raise AccountError(tr(f'这个账号已经有 {MAX_TOKENS} 个在用的令牌：先撤销一个不用的', f'This account already has {MAX_TOKENS} working tokens: revoke one that is not used first'), 409)
     expires = None if days is None else _stamp(made + timedelta(days=days))
     cursor = conn.execute('INSERT INTO api_token(token_hash, user_id, label, created_at, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
                           (_digest(token), user['id'], label, _stamp(made), scope, expires))
