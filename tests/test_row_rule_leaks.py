@@ -14,9 +14,14 @@ import unittest
 
 import openpyxl
 
+from ontology_poc_generator import accounts, published_functions
+from ontology_poc_generator.workspace_store import open_workspace
+from tests.test_ai_property import AI, AiPropertyCase
+from tests.test_board_drafter import Drafter, board, part
 from tests.test_derived_properties import DerivedTestCase
 from tests.test_downloads import fetch, sheet_rows
 from tests.test_object_relations import table_csv
+from tests.test_pipeline_llm import TICKETS, RowModel
 from tests.test_workspace_questions import AskModel
 
 CUSTOMERS = [{'customer_id': f'C{i}', 'name': f'Customer C{i}'} for i in range(1, 6)]
@@ -50,7 +55,7 @@ LIMS = {**TRUE, 'C2': TRUE['C1'], 'C3': ['1', '0', '200', '200', '200']}
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(cls(name) for cls in (RelationCheckTests, StatisticTests) for name in vars(cls) if name.startswith('test_'))
+    return unittest.TestSuite(cls(name) for cls in (RelationCheckTests, StatisticTests, BuilderToolTests, AiValueTests) for name in vars(cls) if name.startswith('test_'))
 
 
 def as_c1(body) -> str:
@@ -314,6 +319,94 @@ class StatisticTests(LeakCase):
             grouped = ask(admin, [], 'Customer.OrderCount')
             self.assertEqual((grouped['answer']['without_value'], sorted(map(tuple, grouped['answer']['groups']))), (0, [('0', 1), ('1', 2), ('2', 2)]), grouped)
             self.assertEqual(ask(admin, [{'field': 'customer_id', 'equals': 'C2'}, {'field': 'TotalAmount', 'at_least': 1000}])['answer']['total'], 1)
+
+class BuilderToolTests(LeakCase):
+    def test_writing_a_meaning_does_not_tell_a_row_limited_builder_whether_a_value_is_in_hidden_rows(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, admin = team['lim'], team['admin']
+            five = [{**o, 'status': '5'} if o['order_id'] == 'O6' else o for o in ORDERS]   # 5: a new code, on a south order only
+            self.assertEqual(admin.post('/api/workspace/datasets/upload', {'files': [table_csv('orders.csv', five, target='orders', mode='overwrite')]})[0], 200)
+            said = {v: lim.post('/api/workspace/types/meanings', {'id': 'order', 'column': 'status', 'values': [{'value': v, 'label': 'returned'}]}) for v in ('5', '7')}
+            self.assertEqual(said['5'][0], said['7'][0], said)
+            self.assertEqual(json.dumps(said['5'][1], ensure_ascii=False), json.dumps(said['7'][1], ensure_ascii=False))
+            # Ann reads every order: 5 is in the data, 7 is not
+            self.assertEqual(team['ann'].post('/api/workspace/types/meanings', {'id': 'order', 'column': 'status', 'values': [{'value': '5', 'label': 'returned'}]})[0], 200)
+            self.assertEqual(team['ann'].post('/api/workspace/types/meanings', {'id': 'order', 'column': 'status', 'values': [{'value': '7', 'label': 'returned'}]})[0], 400)
+
+    def test_a_board_card_shows_an_owner_whose_related_rows_are_all_hidden_as_one_with_none(self):
+        def cards(c):
+            pick = [{'field': 'customer_id', 'op': 'eq', 'value': c}]
+            return [{'id': f'{c}_total', 'title': 'Total', 'query': {'type': 'customer', 'filters': pick}, 'chart': {'kind': 'number', 'measure': 'derived:total_amount', 'fn': 'max'}},
+                    {'id': f'{c}_none', 'title': 'No orders', 'query': {'type': 'customer', 'filters': [*pick, {'field': 'derived:order_count', 'op': 'eq', 'value': '0'}]}, 'chart': {'kind': 'number'}}]
+        spec = {'components': [*cards('C1'), *cards('C2')], 'filters': []}
+        with self.service() as (base, out):
+            team = self.world(base)
+            shown = {}
+            for who in ('lim', 'admin'):
+                status, made = team[who].post('/api/workspace/dashboards', {'name': f'Customers {who}', 'spec': spec})
+                self.assertEqual(status, 200, made)
+                status, data = team[who].post('/api/workspace/dashboards/data', {'id': made['id']})
+                self.assertEqual(status, 200, data)
+                shown[who] = {c['id']: c for c in data['components']}
+            for card in ('total', 'none'):
+                c1, c2 = ({k: v for k, v in shown['lim'][f'{c}_{card}'].items() if k != 'id'} for c in ('C1', 'C2'))
+                self.assertEqual(as_c1(c2), as_c1(c1), card)
+            self.assertEqual([shown['admin'][k]['result']['value'] for k in ('C1_total', 'C2_total', 'C1_none', 'C2_none')], [None, 1100, 1, 0])
+            self.assertEqual([shown['lim'][k]['result']['value'] for k in ('C1_total', 'C2_total', 'C1_none', 'C2_none')], [None, None, 1, 1])
+
+    def test_a_board_draft_shows_an_owner_whose_related_rows_are_all_hidden_as_one_with_none(self):
+        asked = lambda c: part('number', f"SELECT count(c) FROM (c:Customer) WHERE c.customer_id = '{c}' AND c.OrderCount = 0", f'No orders {c}')
+        model = Drafter(board(asked('C1'), asked('C2'), title='Customers'))
+        with self.service(gateway=model) as (base, out):
+            team = self.world(base)
+            drafted = {}
+            for who in ('lim', 'admin'):
+                status, body = team[who].post('/api/workspace/dashboards/draft', {'sentence': 'Customers with no orders'})
+                self.assertEqual(status, 200, body)
+                drafted[who] = [{k: v for k, v in c.items() if k not in ('id', 'title')} for c in body['preview']['components']]
+            self.assertEqual(len(drafted['lim']), 2, drafted)
+            self.assertEqual(as_c1(drafted['lim'][1]), as_c1(drafted['lim'][0]))
+            self.assertEqual([c['result']['value'] for c in drafted['admin']], [1, 0])
+
+    def test_a_published_function_reads_only_the_callers_rows(self):
+        with self.service() as (base, out):
+            self.world(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                for who, expected in (('lim', ['O1', 'O2', 'O4']), ('ann', [o['order_id'] for o in ORDERS])):
+                    rows, said = published_functions.read_input(conn, accounts.get_user(conn, self.ids[who]), {'name': 'orders', 'type': 'order'})
+                    self.assertEqual(([r['order_id'] for r in rows], said['rows']), (expected, len(expected)), who)
+            finally:
+                conn.close()
+
+
+class AiValueTests(AiPropertyCase):
+    def test_the_ai_property_card_counts_values_over_the_readers_rows_only(self):
+        state = TICKETS[0]['处理状态']
+        seen = {r['问题描述'] for r in TICKETS if r['处理状态'] == state}
+        hidden = next(r['问题描述'] for r in TICKETS if r['处理状态'] != state and r['问题描述'] not in seen)   # a ticket lim does not read
+        mine = sum(r['处理状态'] == state for r in TICKETS)
+        shown = {}
+        for fail in ((hidden,), ()):   # the model fails on that hidden ticket, or on none
+            model = RowModel()
+            with self.service(gateway=model) as (base, _):
+                team = self.team(base, 'lim')
+                self.create(team['ann'])
+                self.assertTrue(self.review(team['ann'])['passed'])
+                model.fail = set(fail)
+                self.assertEqual(self.act(team['ann'], 'recompute')[0], 200)
+                admin = team['admin']
+                ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+                self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'ticket', 'rules': [{'column': '处理状态', 'value': state, 'user_ids': [ids['lim']]}]})[0], 200)
+                drop = lambda v: {k: x for k, x in v.items() if k != 'at'}
+                shown[fail] = {who: drop(self.line(team[who])['ai']['values']) for who in ('lim', 'admin')}
+        failed = sum(r['问题描述'] == hidden for r in TICKETS)
+        self.assertEqual(shown[(hidden,)]['admin']['counts'], {'answered': len(TICKETS) - failed, 'failed': failed})
+        self.assertEqual(shown[()]['admin']['counts'], {'answered': len(TICKETS)})
+        self.assertEqual(shown[(hidden,)]['lim'], shown[()]['lim'])
+        self.assertEqual(shown[()]['lim']['counts'], {'answered': mine})
+
 
 if __name__ == '__main__':
     unittest.main()
