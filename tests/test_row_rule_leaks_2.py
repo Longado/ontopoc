@@ -4,8 +4,9 @@ the key O3 as the key O9 no order holds. Admin (or Ann, who reads every order) s
 
 1. A checked number on a shared board: a card over customers that reads a statistic of the orders is a card over rows a rule limits for lim, so lim's card
    carries no check (the trusted value is a whole-data number), and lim cannot record one.
-2. Outside MCP: a value only hidden rows hold is not refused (kept_value) for lim while a value no row holds goes out; both go out. A value of a column marked
-   "don't send values" in rows lim reads is still refused, whoever asks.
+2. Outside MCP: a value only hidden rows hold was refused (kept_value) for lim while a value no row holds went out; now both are refused alike (O4: an input
+   goes out only when the asker reads it or wrote it in the question). A value of a column marked "don't send values" in rows lim reads is still refused,
+   whoever asks.
 3. Rule items: the vocabulary a term is checked against, and its near matches, are the terms lim's rows hold.
 4. Writes: a create on a hidden key goes to review as one on a free key does; a chain from C2 plans over lim's rows as one from C1 does (and its approval stops
    when it would reach rows the request did not show); an upload preview lists what moves for lim only from what lim reads.
@@ -100,7 +101,7 @@ class OutsideToolTests(LeakCase):
                 said[who, value] = body
         call = lambda who, value: {k: v for k, v in said[who, value]['outside']['calls'][0].items() if k not in ('call', 'ms', 'bytes', 'text')}
         self.assertEqual(json.dumps(call('lim', 'O3')), json.dumps(call('lim', 'O9')))
-        self.assertEqual(call('lim', 'O9')['code'], None)
+        self.assertEqual(call('lim', 'O9')['code'], 'kept_value')   # neither is in lim's rows or words (O4)
         timeless = lambda body: re.sub(r'"ms": \d+', '"ms": 0', re.sub(r'\d{4}-\d\d-\d\dT[\d:]+\+00:00', 'T', json.dumps(without(body, 'id', 'asked_at', 'outside'))))   # two services: their uploads' times differ, and how long a step took
         self.assertEqual(timeless(said['lim', 'O3']), timeless(said['lim', 'O9']))
         self.assertEqual((call('lim', 'Customer C2')['code'], call('admin', 'Customer C2')['code']), ('kept_value', 'kept_value'))
