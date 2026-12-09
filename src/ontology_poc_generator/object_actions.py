@@ -1392,7 +1392,8 @@ def _kept_from_submitter(conn, rec: dict, type_row: dict, row: dict) -> bool:
 def _seen_by_submitter(conn, rec: dict, plan: dict) -> list[dict]:
     """The objects a step planned at the approval reaches that the submitter of `rec` may read now: what their request could have listed."""
     type_row = element_row(conn, plan['type_id'])
-    records = dataset_records(conn, current_dataset(conn, plan['dataset']))
+    dataset = current_dataset(conn, plan['dataset'])
+    records = dataset_records(conn, dataset, reader_rows.whole_marker(dataset, 'integrity'))   # each object found by its key over every row, then judged by the submitter's rule
     seen = []
     for o in plan['objects']:
         found = rows_with_key(records, plan['key_columns'], o['key'])

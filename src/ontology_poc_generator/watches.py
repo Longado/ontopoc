@@ -26,6 +26,7 @@ from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, COMPARE_SIGN
 from ontology_poc_generator.object_types import (TypeRefused, _confirmers, _content, _label, _visible, element_row, presented_row, reads_hidden, type_id, waiting_for_viewer,
                                                  was_confirmed)
 from ontology_poc_generator.object_views import view_id, view_visible, view_waiting_for_viewer
+from ontology_poc_generator.reader_rows import acting_as
 from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.workspace_store import log_line, now_text
@@ -351,7 +352,8 @@ def run(conn, w: dict, trigger: str) -> dict:
                     skip(conn, run_id, person['id'], 'no_access')
                     continue
                 try:
-                    got = explore_chart(conn, person, query, chart)   # over the rows this person may read
+                    with acting_as(person):   # this person's number is their work, whoever's write set the run off (reader_rows)
+                        got = explore_chart(conn, person, query, chart)   # over the rows this person may read
                 except TypeRefused:
                     skip(conn, run_id, person['id'], 'no_access')
                     continue

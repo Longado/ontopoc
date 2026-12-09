@@ -1272,6 +1272,11 @@ def _set_current(conn, who: str, dataset: dict) -> None:
 READ_CHUNK = 5000   # rows handed to Python as one value by dataset_records
 
 
+def _whole(dataset: dict, purpose: str) -> str:
+    from ontology_poc_generator.reader_rows import whole_marker   # reader_rows reads through this module
+    return whole_marker(dataset, purpose)
+
+
 def dataset_records(conn, dataset: dict, mark: str = '', numbered: bool = False, where: tuple[str, list] | None = None) -> list:
     """Every row of one stored dataset version, in the order it was stored, as {column: text or None}.
 
@@ -1474,13 +1479,13 @@ def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None
     if mode == 'overwrite':
         changes = {'replaced_rows': current['rows_stored']}
         if diff:
-            changes['diff'] = version_diff(dataset_records(conn, current), records, key_columns or declared_key(conn, name))
+            changes['diff'] = version_diff(dataset_records(conn, current, _whole(current, 'write')), records, key_columns or declared_key(conn, name))
         return {'name': name, 'mode': mode, 'records': records, 'rows_in': rows_in, 'dropped': dropped, 'unchanged': False, 'changes': changes}
     if not isinstance(key_columns, list) or not key_columns or not all(isinstance(c, str) and c for c in key_columns):
         raise ValueError(tr('主键列要写成列名的列表，例如 ["订单号"]', 'The key columns must be a list of column names, for example ["Order ID"]'))
     if len(set(key_columns)) != len(key_columns):
         raise ValueError(tr(f'主键列里有重复的列：{tr("、", ", ").join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}', f'The key columns repeat a column: {", ".join(c for c in dict.fromkeys(key_columns) if key_columns.count(c) > 1)}'))
-    before = dataset_records(conn, current)
+    before = dataset_records(conn, current, _whole(current, 'write'))   # the version this write replaces, every row of it
     stored = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (current['id'],))]
     as_stored = stored_names([k for r in records for k in r], stored)   # the file's headers as its upload stored them: oid as oid_2, a case repeat as name_2
     records = [{as_stored[k]: v for k, v in r.items()} for r in records]
