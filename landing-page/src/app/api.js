@@ -120,6 +120,12 @@ export const getTypeUses = (id) => request(typePath(id, "/uses"));
 /** {nodes, edges, rows_limited}: the types and relations this person may see; the lineage adds datasets, views, actions and their own saved answers. */
 export const getRelationGraph = () => request("/api/workspace/graph/relations");
 export const getLineageGraph = () => request("/api/workspace/graph/lineage");
+/** {nodes (each with in_group), edges, group: {name, types, neighbours}}: one group of types and their neighbours, as this person may see them (type_groups). */
+export const getGroupGraph = (group) => request(`/api/workspace/graph/relations?group=${encodeURIComponent(group)}`);
+/** {groups: [{name, types, count}], ungrouped, note}: the groups on object types, only the types this person may see. A group grants nothing. */
+export const getTypeGroups = () => request("/api/workspace/type-groups");
+/** The group `name` holds exactly `types` (moved out of any other group); with `new_name` it is renamed. Answers the listing. */
+export const setTypeGroup = (name, types, newName = null) => send("/api/workspace/type-groups", { name, ...(types ? { types } : {}), ...(newName ? { new_name: newName } : {}) });
 export const getTypeViews = (id) => request(typePath(id, "/views"));
 export const createView = (payload) => send("/api/workspace/types/views", payload);
 export const confirmView = (id, version, seen, newValues = undefined) => send("/api/workspace/types/views/confirm", { id, version, seen, ...(newValues?.length ? { new_values: newValues } : {}) });

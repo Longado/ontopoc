@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { aiDraft, askQuestion, deleteThread, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
+import { aiDraft, askQuestion, deleteThread, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypeGroups, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { AnswerCheck } from "./CheckedNumber.jsx";
 import { DemoAskNote } from "./DemoAskNote.jsx";
@@ -16,6 +16,7 @@ import { groupByDay, isThinking, newTurn, savedTurn, sendsOn, settle, suggestion
 import { ObjectGraph } from "./ObjectGraph.jsx";
 import { RunAction } from "./TypeActions.jsx";
 import { draftView, isDraft } from "./draftModel.js";
+import { groupSections, groupsNote } from "./groupModel.js";
 import { State } from "./TypesPage.jsx";
 import { formatDate, useT } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
@@ -600,14 +601,21 @@ function TargetChip({ pipelines, datasets, target, setTarget }) {
 /** Meanings mode: the one object type whose code meanings are drafted (a type this person may open; the service refuses one with properties kept from them). */
 function TypeChip({ types, type, setType }) {
   const t = useT();
+  const [listing] = useLoad(getTypeGroups, []);
+  const sections = groupSections(types, listing.data);   // arranged by group: the same types, nothing more or less
   return (
     <ChipPop label={type ? t("ask.assistant.scope.type", { name: type.label }) : t("ask.assistant.scope.type.none")} aria={t("ask.assistant.scope.type.none")}>
       {(close) => (
         <>
           {types.length === 0 && <p>{t("ask.assistant.scope.type.empty")}</p>}
-          <div className="as-pick">
-            {types.map((x) => <button type="button" key={x.id} className={type?.id === x.id ? "on" : ""} onClick={() => { setType({ id: x.id, label: x.name }); close(); }}>{x.name}</button>)}
-          </div>
+          {sections.map((section) => (
+            <React.Fragment key={section.name ?? ""}>
+              {sections.length > 1 && <p className="muted small scope-sub">{section.name ?? t("types.groups.none")}</p>}
+              <div className="as-pick">
+                {section.items.map((x) => <button type="button" key={x.id} className={type?.id === x.id ? "on" : ""} onClick={() => { setType({ id: x.id, label: x.name }); close(); }}>{x.name}</button>)}
+              </div>
+            </React.Fragment>
+          ))}
         </>
       )}
     </ChipPop>
@@ -618,7 +626,9 @@ function TypeChip({ types, type, setType }) {
 function ScopeChip({ scope }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [listing] = useLoad(getTypeGroups, []);
   if (!scope) return null;
+  const sections = groupSections(scope.types, listing.data);   // the scope arranged by group: a group adds nothing to it and takes nothing away
   return (
     <span className="scope-chip-wrap">
       <button type="button" className="scope-chip" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)} onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
@@ -627,7 +637,12 @@ function ScopeChip({ scope }) {
       </button>
       {open && (
         <div className="scope-pop" role="dialog" aria-label={t("ask.chat.scope.aria")}>
-          <p>{scope.types.length ? scope.types.map((type) => type.name).join(t("ask.sep")) : t("ask.scope.empty")}</p>
+          {!scope.types.length && <p>{t("ask.scope.empty")}</p>}
+          {scope.types.length > 0 && sections.length === 1 && <p>{scope.types.map((type) => type.name).join(t("ask.sep"))}</p>}
+          {sections.length > 1 && sections.map((section) => (
+            <p key={section.name ?? ""}><strong>{section.name ?? t("types.groups.none")}</strong>{t("types.colon")} {section.items.map((type) => type.name).join(t("ask.sep"))}</p>
+          ))}
+          {sections.length > 1 && <p className="muted small">{groupsNote()}</p>}
           {scope.views?.length > 0 && <p className="muted">{t("ask.scope.views", { names: scope.views.map((v) => v.name).join(t("ask.sep")) })}</p>}
           {scope.left_out.length > 0 && (
             <>
