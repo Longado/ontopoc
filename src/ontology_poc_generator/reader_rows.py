@@ -18,6 +18,8 @@ one of PURPOSES, at a site tests/reader_probe.WHOLE_DATA_SITES lists with its re
         The same limit as an SQL condition (row_sql.rule_sql on the table's stored `columns`), headed by the marker /*reader:<key[:16]>:ds_N*/. A statement
         that reads ds_N for a reader puts it in its WHERE; columns in reader.limit(...).removed stay out of what it selects. reader_marker(dataset, limit)
         is the marker alone, for a table a reader reads in full (limit.clauses is None) under its own name.
+    unmarked(sql) -> sql
+        The SQL text without the markers, for a query that is kept or shown (a check's recorded query).
     everything(conn, dataset, purpose) -> [(row number, record)]
         Every row, for a write, an integrity check whose verdict sets a team state, or an admins-only route; the statement carries /*whole:<purpose>:ds_N*/.
         whole_marker(dataset, purpose) is that marker for a statement written in SQL.
@@ -43,6 +45,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import json
+import re
 import threading
 
 PURPOSES = ('write', 'integrity', 'admin')
@@ -143,6 +146,14 @@ def _table(dataset: dict) -> str:
 
 def reader_marker(dataset: dict, limit: Limit) -> str:
     return f'/*reader:{limit.key[:16]}:{_table(dataset)}*/'
+
+
+def unmarked(sql: str) -> str:
+    """An SQL text as it is kept or shown (a check's recorded query): without the markers this module puts in it, which are for the probe only."""
+    return _MARKS.sub('', sql)
+
+
+_MARKS = re.compile(r' ?/\*(?:reader|whole):[^*]*\*/')
 
 
 def whole_marker(dataset: dict, purpose: str) -> str:
