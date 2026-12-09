@@ -11,8 +11,8 @@ it adds:
   - definitions not confirmed are refused by default (confirmed_only), 409 unconfirmed with the standing that names them; a builder may ask for the grey answer;
   - pages of up to 1,000 by row number, not by OFFSET, with sealed page tokens (source_vault, its own subkey) pinned to the definitions, the dataset versions,
     the row rule and the columns kept from the reader: a token continues exactly where its page ended, or is refused (409 set_moved, 400 bad_page_token);
-  - a rate per token, or per person without one: ONTOPOC_API_RATE a second (default 10), bursts of ONTOPOC_API_BURST (default 20), in memory, on /api/v1
-    only; past it, 429 rate_limited with Retry-After. Heavy work is the explorer's rule: an aggregate, and a page of more than one explorer page (50 rows),
+  - a rate per person, every call of each of their tokens charged to it as well as to the token's own: ONTOPOC_API_RATE a second (default 10), bursts of
+    ONTOPOC_API_BURST (default 20), in memory, on /api/v1 only; past it, 429 rate_limited with Retry-After. Heavy work is the explorer's rule: an aggregate, and a page of more than one explorer page (50 rows),
     take a slot of heavy_work (503 busy with Retry-After when none comes); a page of at most 50 rows does not.
 
 Tokens and scopes are as on every other route; nothing here confirms or approves (an action request waits for a person)."""
@@ -79,25 +79,29 @@ class RateLimit:
             return value if value > 0 and math.isfinite(value) else default
         return cls(read('ONTOPOC_API_RATE', float, RATE), read('ONTOPOC_API_BURST', int, BURST))
 
-    def take(self, who: str) -> float:
+    def take(self, *who: str) -> float:
+        """One call charged to every bucket named (a token's and its person's): all of them pay, or none does and the longest wait is said."""
         now = _clock()
         with self._lock:
             if len(self._buckets) > self.KEEP:   # a bucket refilled to the brim is the same as none
                 full = self.burst / self.rate
                 self._buckets = {k: v for k, v in self._buckets.items() if now - v[1] < full}
-            tokens, at = self._buckets.get(who, (float(self.burst), now))
-            tokens = min(float(self.burst), tokens + max(now - at, 0.0) * self.rate)
-            if tokens < 1.0:
-                self._buckets[who] = (tokens, now)
-                return (1.0 - tokens) / self.rate
-            self._buckets[who] = (tokens - 1.0, now)
-            return 0.0
+            filled = {}
+            for name in dict.fromkeys(who):
+                tokens, at = self._buckets.get(name, (float(self.burst), now))
+                filled[name] = min(float(self.burst), tokens + max(now - at, 0.0) * self.rate)
+            short = [(1.0 - tokens) / self.rate for tokens in filled.values() if tokens < 1.0]
+            for name, tokens in filled.items():
+                self._buckets[name] = (tokens if short else tokens - 1.0, now)
+            return max(short, default=0.0)
 
 
-def _asker(user: dict | None) -> str:
+def _askers(user: dict | None) -> tuple[str, ...]:
+    """The buckets a call is charged to: the person's always, and the token's when it came with one (more tokens give a person no more than the rate)."""
     if not user or user.get('id') is None:
-        return 'local'
-    return f'token:{user["token_id"]}' if user.get('token_id') is not None else f'user:{user["id"]}'
+        return ('local',)
+    person = f'user:{user["id"]}'
+    return (person, f'token:{user["token_id"]}') if user.get('token_id') is not None else (person,)
 
 
 # --- what was sent ---------------------------------------------------------------------------------------------------------------------------------------
@@ -452,7 +456,7 @@ def handle(h, method: str, ctx: dict) -> None:
     'workspace' (the file), 'lock' (runs_lock), 'limits' (RateLimit), 'body' (the largest body read)}."""
     url = urlsplit(h.path)
     path = url.path
-    wait = ctx['limits'].take(_asker(h.user))
+    wait = ctx['limits'].take(*_askers(h.user))
     if wait:
         retry = max(1, math.ceil(wait))
         h.reply(429, {'api_version': API_VERSION, 'error': {'code': 'rate_limited', 'message': tr(f'请求太快了，请 {retry} 秒后再试', f'Too many requests. Try again in {retry} seconds')}},
