@@ -439,6 +439,26 @@ class ExistingRowsTests(Workspaces):
             workspace_datasets.upload(conn, [{**b64('things.csv', b'id,team,v\nt0,west,9\n'), 'target': 'things', 'mode': 'overwrite'}], 'lim', self.LIM)
         self.assertEqual(told, [self.LIM])
 
+    def test_a_column_kept_from_the_uploader_is_never_read_nor_named(self):
+        """lim may not see `secret`: it is in none of the rows read for the warning, and the warning never names it, though an approved action wrote it and
+        the upload changes it back. Someone it is not kept from is told about both columns."""
+        from ontology_poc_generator import object_actions
+        conn, current = self.ruled('hidden', [{'id': f't{i}', 'team': 'west', 'v': str(i), 'secret': f's{i}'} for i in range(4)])
+        conn.execute("INSERT INTO column_access(type_id, column_name, user_ids_json) VALUES ('objtype:thing', 'secret', '[1]')")
+        conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES ('action:fix', 'confirmed', 1, ?)", (json.dumps({'name': 'fix'}),))
+        conn.execute("INSERT INTO action_record(action_id, action_version, type_id, dataset, dataset_version, key_json, before_json, after_json, state, submitted_at,"
+                     " decided_by) VALUES ('action:fix', 1, 'objtype:thing', 'things', 1, ?, ?, ?, 'approved', '2026-01-01', 'ann')",
+                     (json.dumps({'id': 't0'}), json.dumps({'v': 'old', 'secret': 'old'}), json.dumps({'v': '0', 'secret': 's0'})))
+        rows = list(object_actions.existing_rows(conn, current, self.LIM))
+        self.assertEqual(len(rows), 4)
+        self.assertFalse([r for r in rows if 'secret' in r])
+        self.assertFalse(any('s0' in r.values() for r in rows))
+        incoming = [{'id': 't0', 'team': 'west', 'v': 'back', 'secret': 'back'}]
+        told = object_actions.overwritten_by_upload(conn, 'things', current, incoming, user=self.LIM)
+        self.assertEqual([w['columns'] for w in told], [['v']])
+        self.assertNotIn('secret', json.dumps(told))
+        self.assertEqual([w['columns'] for w in object_actions.overwritten_by_upload(conn, 'things', current, incoming, user=None)], [['v', 'secret']])
+
     def test_they_are_read_a_row_at_a_time(self):
         from ontology_poc_generator import object_actions
         conn, current = self.ruled('bounded', [{'id': f't{i}', 'team': 'west', **{f'c{j}': f'value {i}-{j}' for j in range(8)}} for i in range(40_000)])
