@@ -202,6 +202,33 @@ class OutsideInputTests(LeakCase):
         self.assertEqual(self.ask('lim', 'Customer C4', types=('order',))[1]['code'], 'not_sendable')
         self.assertEqual(self.ask('lim', 'Customer C4')[2], [{'line': 'Customer C4'}])
 
+    def test_the_values_an_input_may_carry_are_read_through_the_askers_reader_with_the_profile(self):
+        """Card I2 (security review of be66b118, point 4): what an outside-tool input may carry is read through reader_rows.reader_of(asker, profile), so the
+        profile's scope holds there by itself: given a scope wider than the profile (customer as well as order), no customer's value comes back, and nothing
+        of a column marked "don't send values" either."""
+        from ontology_poc_generator import outside_mcp, reader_rows, workspace_questions
+        from ontology_poc_generator.accounts import get_user
+        from ontology_poc_generator.workspace_store import open_workspace
+        with self.service() as (base, out):
+            team = self.world(base)
+            admin = team['admin']
+            self.assertEqual(admin.post('/api/workspace/types/privacy', {'id': 'order', 'column': 'placed', 'hide_values': True})[0], 200)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                lim = get_user(conn, self.ids['lim'])
+                wide = workspace_questions.scope(conn, lim)   # order and customer, as lim may ask about them
+                profile = {'scope': {'types': ['order'], 'relations': [], 'views': [], 'measures': []}}
+                made = []
+                real = reader_rows.reader_of
+                with mock.patch.object(reader_rows, 'reader_of', side_effect=lambda c, u, p=None: made.append(p) or real(c, u, p)):
+                    allowed = outside_mcp.sendable(conn, lim, wide, profile)
+            finally:
+                conn.close()
+        self.assertIn(profile, made)
+        self.assertIn(outside_mcp._norm('O1'), allowed)   # lim's own order
+        self.assertFalse({outside_mcp._norm(c['name']) for c in CUSTOMERS} & allowed)   # the profile leaves customers out
+        self.assertNotIn(outside_mcp._norm('2026-01-01'), allowed)   # O1's placed date: a don't-send column
+
     def test_the_strict_rule_applies_only_to_an_asker_something_is_hidden_from(self):
         """Leader's ruling on O4: for an asker nothing is hidden from (no row rule or kept column on any type, a profile that cuts nothing), the input check
         is main's (a don't-send value is refused, kept_value; anything else goes out), which tells them nothing they cannot read. Which rule runs depends only
