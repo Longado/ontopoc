@@ -2,14 +2,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from contextlib import contextmanager
 import copy
 from dataclasses import dataclass
-import gc
 import hashlib
 import json
 import re
-import threading
 
 from ontology_poc_generator.agent_harness import ask_model
 
@@ -502,30 +499,6 @@ def _identity_reader(pop: dict, key_value=normalize_value):
     return read
 
 
-_HOLDING = [0]
-_HOLDING_LOCK = threading.Lock()
-
-
-@contextmanager
-def few_collections():
-    """Python's cycle collector held off while a large structure of rows is made (a graph, a dataset read), on again once no thread is making one. Each new
-    tuple, set and dict counts towards the collector's next run, so building a graph of 500,000 rows ran it again and again over everything already built: 60%
-    of the build (G6.2). Nothing made here is a cycle; the collector catches up when it is back on."""
-    with _HOLDING_LOCK:
-        _HOLDING[0] += 1
-        if _HOLDING[0] == 1:
-            was = gc.isenabled()
-            _HOLDING.append(was)
-            gc.disable()
-    try:
-        yield
-    finally:
-        with _HOLDING_LOCK:
-            _HOLDING[0] -= 1
-            if _HOLDING[0] == 0 and _HOLDING.pop():
-                gc.enable()
-
-
 def build_graph(proposal: dict, bundle: dict, whole: dict | None = None) -> dict:
     """Instances are (type_key, ((logical_key, value), ...)); edges remember the record that shows them.
 
@@ -533,12 +506,6 @@ def build_graph(proposal: dict, bundle: dict, whole: dict | None = None) -> dict
     repeated_keys): with "keep the latest" the older rows of the key do not describe the object, and nothing built from
     the graph (lists, relations, questions, export) reads them. `records_all` then holds the rows as they were. `whole`
     is this data's graph without any choice, when the caller already holds it: only the graph with the choice is built."""
-    with few_collections():   # made of many small tuples and sets, none a cycle
-        return _choose_graph(proposal, bundle, whole)
-
-
-def _choose_graph(proposal: dict, bundle: dict, whole: dict | None = None) -> dict:
-    """build_graph without holding the collector off."""
     if not any(r.get('rule') == 'keep_latest' for r in (bundle.get('repeat_rules') or {}).values()):
         return whole or _build_graph(proposal, bundle, {})
     from ontology_poc_generator.repeated_keys import rows_left_out   # repeated_keys reads the draft with this module
