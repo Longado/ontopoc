@@ -300,6 +300,78 @@ class ChainTests(DerivedTestCase):
             self.assertEqual(sorted(w['id'] for w in shown['waiting_on']), ['relation:commit_order', 'relation:ticket_order'])
             self.assertEqual(bob.post('/api/workspace/actions/confirm', {'id': CHAIN['name'], 'version': shown['version']})[0], 409)
 
+    # --- what is told outside the record: notices and the write-back -----------------------------------------------------------------------------------------
+
+    def test_a_notice_of_a_chain_goes_only_to_people_who_may_read_every_object_its_steps_reach(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob, vera, admin = team['ann'], team['bob'], team['vera'], team['admin']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            status, body = ann.post('/api/workspace/actions/notify', {'action': CHAIN['name'], 'recipients': [{'kind': 'people', 'user_ids': [ids['vera'], ids['ann']]}]})
+            self.assertEqual(status, 200, body)
+            everything = {'user_ids': [ids['ann'], ids['bob']]}   # a type with row rules limits everyone they do not name: Ann and Bob read every row
+            for rule in ({'type': 'ticket', 'rules': [{'column': '负责工程师', 'value': '售后工程师-丁', 'user_ids': [ids['vera']]}, everything]},   # SH0025 kept from Vera
+                         {'type': 'commit', 'rules': [{'column': '承诺版本', 'value': '1', 'user_ids': [ids['vera']]}, everything]}):   # and commitment 4
+                self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
+            submitted = self.run_chain(ann)
+            self.assertEqual(submitted[0], 200, submitted)
+            ann_record = submitted[1]["record"]
+            self.assertEqual(bob.post('/api/workspace/actions/decide', {'id': ann_record, 'decision': 'approve'})[1]['state'], 'approved')
+            told = ann.get('/api/workspace/notices')[1]['notices']
+            self.assertEqual([n['record'] for n in told], [ann_record])
+            self.assertIn('新建 订单承诺', told[0]['text'])
+            status, body = vera.get('/api/workspace/notices')
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['notices'], [])   # no notice at all: one limited to what she reads would still say a chain ran on rows she cannot see
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM notice WHERE user_id = ?', (ids['vera'],)).fetchone()[0], 0)   # nothing kept for her, nothing to e-mail
+                self.assertEqual([r for (r,) in conn.execute("SELECT reason FROM notify_delivery WHERE user_id = ?", (ids['vera'],))], ['no_access'])
+            finally:
+                conn.close()
+            # a row rule added after the notice takes it from the list, as for any action
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'ticket', 'rules': [{'column': '负责工程师', 'value': '售后工程师-丁', 'user_ids': [ids['vera'], ids['ann']]},
+                                                                                                 {'user_ids': [ids['bob']]}]})[0], 200)
+            self.assertEqual(ann.get('/api/workspace/notices')[1]['notices'], [])
+
+    def test_a_chain_write_back_carries_the_root_object_as_written_and_nothing_of_its_steps(self):
+        from tests.test_writeback import ENV, Receiver, config
+        with Receiver() as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob = team['ann'], team['bob']
+            shown = ann.get(URL)[1]
+            status, body = ann.post('/api/workspace/writeback', {'action': CHAIN['name'], 'version': shown['version'], 'writeback': config(hook.url)})
+            self.assertEqual(status, 200, body)
+            shown = bob.get(URL)[1]
+            self.assertEqual(bob.post('/api/workspace/actions/confirm', {'id': CHAIN['name'], 'version': shown['version']})[0], 200)
+            record = self.run_chain(ann)[1]['record']
+            self.assertEqual(bob.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'})[1]['state'], 'approved')
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                (sent,), = conn.execute('SELECT body FROM writeback_send WHERE record_id = ?', (record,)).fetchall()
+            finally:
+                conn.close()
+            sent = json.loads(sent)
+            self.assertEqual((sent['order'], sent['days'], sent['record']), (ORDER_ID, '40', str(record)))
+            for step_value in ('SH0002', 'SH0025', '已关闭', '订单承诺'):
+                self.assertNotIn(step_value, json.dumps(sent, ensure_ascii=False))
+
+    # --- ordered steps read what the steps before them wrote -------------------------------------------------------------------------------------------------
+
+    def test_a_later_step_copies_the_value_an_earlier_step_set(self):
+        copy = {'name': '按新天数承诺', 'type': 'order', 'kind': 'chain', 'description': '改交付天数，再按新天数补一条承诺',
+                'steps': [{'op': 'set', 'properties': ['交付天数']}, {'op': 'create', 'relation': 'commit_order', 'properties': ['承诺版本'], 'copy': {'承诺数量': '交付天数'}}]}
+        with self.service() as (base, out):
+            team = self.ready(base, chain=copy)
+            ann, bob = team['ann'], team['bob']
+            status, body = ann.post('/api/workspace/actions/submit', {'action': copy['name'], 'key': {'订单号': ORDER_ID}, 'params': {'1:交付天数': '40', '2:承诺版本': '4'}, 'reason': '新约定'})
+            self.assertEqual(status, 200, body)
+            record = next(r for r in ann.get('/api/workspace/actions/' + quote(copy['name']))[1]['records'] if r['id'] == body['record'])
+            self.assertEqual(record['steps'][1]['objects'][0]['after'], {'承诺版本': '4', '承诺数量': '40'})
+            self.assertEqual(bob.post('/api/workspace/actions/decide', {'id': body['record'], 'decision': 'approve'})[1]['state'], 'approved')
+            made = [r for r in self.state(out)['订单承诺'][1] if r['订单号'] == ORDER_ID and r['承诺版本'] == '4']
+            self.assertEqual([r['承诺数量'] for r in made], ['40'])   # the value step 1 wrote, not the 36 it replaced
+
     # --- marks of model-written text (D36) ------------------------------------------------------------------------------------------------------------------
 
     def test_a_model_written_column_keeps_its_mark_and_a_step_copying_from_one_is_marked(self):
