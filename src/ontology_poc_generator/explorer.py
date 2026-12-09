@@ -875,6 +875,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     The rows are grouped and aggregated in SQLite, on the table itself; a chart that reads a derived property or a filter only Python can read gets the rows it
     reads in Python and aggregates them in a throwaway table, with the same SQL."""
     query, chart = normalize_query(raw_query), normalize_chart(raw_chart)
+    heavy_work.need()   # every row the query selects is grouped, and as many groups as there are come back: during a request, in a slot
     got = _select(conn, user, query)
     table, sel = got['frame'], got['sel']
     used = list(got['used'])

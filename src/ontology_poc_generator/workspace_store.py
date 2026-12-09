@@ -1207,6 +1207,7 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
     how many of them the reader left out and why ({'blank': 2, 'title': 1}); without them the records are all there was.
     mode ('new', 'update_by_key', 'overwrite') and changes ({'changed', 'added', 'unchanged', ...}) are kept on the version beside who.
     Raises RowCountMismatch, writing nothing, when the rows do not add up or what was stored is not what was received."""
+    heavy_work.need()   # the stored rows are read back column by column: during a request, in a slot (under the upload lock: one at a time already)
     dropped = {k: n for k, n in (dropped or {}).items() if n}
     expected = len(records)
     rows_in = expected + sum(dropped.values()) if rows_in is None else rows_in

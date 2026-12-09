@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import contextmanager
+import contextvars
 import logging
 import math
 import os
@@ -160,7 +161,27 @@ class TooBusy(BaseException):
 
 HERE = threading.local()   # this thread's: held, the gate it has a slot of; who, whom it counts for; read, what was read into Python while it was held;
                            # pinned, taken by need and kept until the request ends; keep, inside kept(); asker, inside request(): who is asking;
-                           # serial, how many Serial locks it holds
+                           # serial, how many Serial locks it holds; request, the Request it serves
+
+
+class Request:
+    """One request's slot as every thread working for it sees it: `thread` is the one serving the request, `held` whether it holds a slot now, `pinned` whether
+    need took it, `done` once the request has its answer. REQUEST carries it into the threads the request starts with its context (lang.carry), such as the
+    model calls of a batch, so a check can tell whether the request a model call works for holds a slot, from whichever thread."""
+
+    __slots__ = ('thread', 'held', 'pinned', 'done')
+
+    def __init__(self):
+        self.thread, self.held, self.pinned, self.done = threading.current_thread(), False, False, False
+
+
+REQUEST: contextvars.ContextVar[Request | None] = contextvars.ContextVar('ontopoc_heavy_request', default=None)
+
+
+def request_holds() -> bool:
+    """The request the current thread works for (its own, or the one whose context it runs in) holds a slot now."""
+    r = REQUEST.get()
+    return r is not None and not r.done and r.held
 
 
 def who_of(user: dict | None) -> tuple:
@@ -184,6 +205,8 @@ def was_read(later) -> None:
 def give_back() -> None:
     held, who, read = HERE.held, HERE.who, HERE.read
     HERE.held, HERE.read, HERE.pinned = None, [], False
+    if getattr(HERE, 'request', None) is not None:
+        HERE.request.held = HERE.request.pinned = False
     try:
         for later in read:
             later.forget()
@@ -195,6 +218,8 @@ def _take(who: tuple, pinned: bool) -> None:
     held = gate()
     held.enter(who)
     HERE.held, HERE.who, HERE.read, HERE.pinned = held, who, [], pinned
+    if getattr(HERE, 'request', None) is not None:
+        HERE.request.held, HERE.request.pinned = True, pinned
 
 
 @contextmanager
@@ -244,7 +269,8 @@ def need() -> None:
 
 def before_model() -> None:
     """A slot need took is given back before a model is asked: the model's answer takes seconds to minutes, and the next read takes a slot again. A slot an
-    answer holds (slot) is not taken away here: answers are worked out with the model asked outside it."""
+    answer holds (slot) is not taken away here: answers are worked out with the model asked outside it. Called by the thread that asks (agent_harness.ask_model)
+    and by the thread that hands a batch of calls to others (pipeline_llm.call_many), before it does: a slot is given back only by the thread holding it."""
     if getattr(HERE, 'held', None) is not None and getattr(HERE, 'pinned', False):
         give_back()
 
@@ -253,7 +279,8 @@ def before_model() -> None:
 def request(asker):
     """Around one request: `asker()` says whom a slot taken during it counts for (who_of of the signed-in person, known once the request is read). A slot
     still held at the end is given back."""
-    HERE.asker = asker
+    HERE.asker, HERE.request = asker, Request()
+    token = REQUEST.set(HERE.request)
     try:
         yield
     finally:
@@ -261,6 +288,9 @@ def request(asker):
         HERE.keep = False
         if getattr(HERE, 'held', None) is not None:
             give_back()
+        HERE.request.done = True
+        HERE.request = None
+        REQUEST.reset(token)
 
 
 class Serial:
