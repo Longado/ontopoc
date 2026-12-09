@@ -8,9 +8,9 @@ month or year group, a derived property, a view, a many-to-many walk, a value no
 in FALLBACKS, never silent. tests.test_query_sql asks both engines the same generated queries over generated data, as every role, and they must give the same
 bytes.
 
-What each Python reading is in SQL, on values that are TEXT or NULL (a table with any other column is not read here):
-    a key part (public_ontology.workspace_key)       row_sql.canonical, non-empty; a value with a NUL is read by Python (_canonical)
-    a code a type confirmed (code_spelling)          row_sql.row_text; a value with a NUL is read by Python
+What each Python reading is in SQL, in tables whose columns are all declared TEXT (a TEXT column may still hold a BLOB: row_sql._odd):
+    a key part (public_ontology.workspace_key)       row_sql.canonical_sql, non-empty (a value with a NUL, or not text, is read by Python)
+    a code a type confirmed (code_spelling)          row_sql.row_text; a value with a NUL, or not text, is read by Python
     any other value a filter compares (normalize_value)  upper(trim(v, ' ')) on printable ASCII with no double space; anything else by Python
     a number (derived_measures.to_number)            SQLite's reading of a plain decimal far from the bound (row_sql.MARGIN); anything else by Python
 Sums and averages are added up in Python, in the order the Python engine adds them, from the values SQLite hands over as one JSON list per group (ordered by
@@ -31,9 +31,9 @@ from ontology_poc_generator.code_meanings import code_spelling, shown
 from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, normalize_proposal, normalize_value
-from ontology_poc_generator.row_sql import MARGIN, _plain_decimal, canonical_sql, register as register_row_sql, row_text, rule_sql
+from ontology_poc_generator.row_sql import MARGIN, _odd, canonical_sql, register as register_row_sql, row_text, rule_sql
 from ontology_poc_generator.sql_names import table_row
-from ontology_poc_generator.workspace_store import KEY_FORM, _quote, key_form
+from ontology_poc_generator.workspace_store import _quote
 
 LOG = logging.getLogger(__name__)
 TO_NUMBER, NORMAL, SPELLING, CARRIES = 'onto_to_number', 'onto_normal', 'onto_spelling', 'onto_carries'
@@ -74,26 +74,22 @@ class _NotHere(Exception):
 
 # --- the readings, as SQL ------------------------------------------------------------------------------------------------------------------------------
 
-def _nul(e: str) -> str:
-    """A value holding a NUL: SQLite's text functions stop there, Python's do not."""
-    return f"instr(CAST({e} AS BLOB), x'00') > 0"
-
-
 def _key(e: str) -> str:
-    """public_ontology.workspace_key on a stored value: its canonical form (NULL or '' is no key)."""
-    return f'(CASE WHEN {_nul(e)} THEN {KEY_FORM}({e}) ELSE {canonical_sql(e)} END)'
+    """public_ontology.workspace_key on a stored value: its canonical form (NULL or '' is no key). row_sql.canonical_sql reads a value holding a NUL, or one
+    that is not text, by Python's _canonical."""
+    return canonical_sql(e)
 
 
 def _spelling(e: str) -> str:
     """code_spelling: the value trimmed, NULL when nothing is left."""
-    return f'(CASE WHEN {_nul(e)} THEN {SPELLING}({e}) ELSE {row_text(e)} END)'
+    return f'(CASE WHEN {_odd(e)} THEN {SPELLING}({e}) ELSE {row_text(e)} END)'
 
 
 def _normal(e: str) -> str:
     """normalize_value: runs of whitespace as one space, trimmed, upper case, NULL when nothing is left. Printable ASCII with no two spaces together is read
     by SQLite (its only whitespace is the space, and upper() is ASCII's); anything else by Python."""
     e = _bare(e)
-    return f"(CASE WHEN {_nul(e)} OR {e} GLOB '*[^ -~]*' OR instr({e}, '  ') > 0 THEN {NORMAL}({e}) ELSE NULLIF(upper(trim({e}, ' ')), '') END)"
+    return f"(CASE WHEN {_odd(e)} OR {e} GLOB '*[^ -~]*' OR instr({e}, '  ') > 0 THEN {NORMAL}({e}) ELSE NULLIF(upper(trim({e}, ' ')), '') END)"
 
 
 def _bare(e: str) -> str:
@@ -102,10 +98,10 @@ def _bare(e: str) -> str:
 
 
 def _plain(e: str) -> str:
-    """A plain decimal of at most 15 characters (-?digits, at most one point, a digit at the end; no NUL: SQLite's length() stops at one), which SQLite and
-    float() read as the same number to far less than row_sql.MARGIN."""
+    """A plain decimal of at most 15 characters stored as text (-?digits, at most one point, a digit at the end; no NUL: SQLite's length() stops at one),
+    which SQLite and float() read as the same number to far less than row_sql.MARGIN."""
     e = _bare(e)
-    return (f"({e} GLOB '[0-9-]*' AND {e} GLOB '*[0-9]' AND NOT {e} GLOB '?*[^0-9.]*' AND NOT {e} GLOB '*.*.*' AND length({e}) <= 15 "
+    return (f"(typeof({e}) = 'text' AND {e} GLOB '[0-9-]*' AND {e} GLOB '*[0-9]' AND NOT {e} GLOB '?*[^0-9.]*' AND NOT {e} GLOB '*.*.*' AND length({e}) <= 15 "
             f"AND length({e}) = length(CAST({e} AS BLOB)))")
 
 
@@ -137,8 +133,7 @@ def _numbers(texts) -> tuple[list[float], int]:
 
 def register(conn) -> None:
     """The Python readings the SQL above falls back on, on this connection (again is harmless)."""
-    key_form(conn)
-    register_row_sql(conn)   # canonical_sql reads a value with a NUL, or one that is not text, by Python's _canonical
+    register_row_sql(conn)
     conn.create_function(TO_NUMBER, 1, lambda v: None if v is None else to_number(v), deterministic=True)
     conn.create_function(NORMAL, 1, normalize_value, deterministic=True)
     conn.create_function(SPELLING, 1, code_spelling, deterministic=True)
@@ -209,6 +204,9 @@ class Rows:
             if isinstance(exc, sqlite3.OperationalError) and 'decode to UTF-8' in str(exc):
                 fell_back(what, 'a stored value that is not UTF-8 text')   # read into Python, it is refused there as it always was
                 return None
+            if isinstance(exc, sqlite3.OperationalError) and 'JSON cannot hold BLOB' in str(exc):
+                fell_back(what, 'a stored value that is not text')   # a measure's values are handed over as JSON; Python reads the bytes as they are
+                return None
             # a statement this module wrote that SQLite refused: the Python engine answers, and the log says so loudly
             LOG.warning('query_sql: %s failed in SQLite, worked out in Python: %s', what, exc)
             fell_back(what, f'SQLite error: {exc}')
@@ -230,13 +228,31 @@ class Rows:
         table = self.tables.get(pop.get('source'))
         if table is None:
             raise _NotHere('a type read from a table this reader does not hold')
-        if not table['text']:
-            raise _NotHere('a table with a column not stored as text')
+        self._all_text(table)
         ident = pop.get('identity') or {}
         if not ident or any('[].' in str(p) for p in ident.values()):
             raise _NotHere('a key in a list')
         keys = [(k, ident[k]) for k in sorted(ident)]
         return {'key': key, 'source': pop['source'], 'table': table, 'keys': keys, 'identity': {f'{pop["source"]}.{p}': k for k, p in ident.items()}}
+
+    def _all_text(self, table: dict) -> None:
+        """Every column declared TEXT and no cell holding a BLOB (a TEXT column keeps one as it is): the readings here are those of text. The Python engine
+        reads a BLOB as bytes, and str() of them where it compares values. Kept per dataset version, as KEY_CHECKS is."""
+        if not table['text']:
+            raise _NotHere('a table with a column not stored as text')
+        if 'blobs' not in table:
+            last = self.conn.execute(f'SELECT MAX({table["rid"]}) FROM {table["name"]}').fetchone()[0]
+            cache = ('blobs', *table['made'], table['name'], last)
+            with _COUNTS:
+                known = KEY_CHECKS.get(cache) if self.where else None
+            if known is None:
+                held = ' OR '.join(f"typeof({_quote(c)}) = 'blob'" for c in table['stored'])
+                known = bool(self.conn.execute(f'SELECT EXISTS (SELECT 1 FROM {table["name"]} WHERE {held})').fetchone()[0])
+                with _COUNTS:
+                    KEY_CHECKS[cache] = known
+            table['blobs'] = known
+        if table['blobs']:
+            raise _NotHere('a table holding a value that is not text')
 
     def _col(self, info: dict, column: str) -> str:
         return _quote(column) if column in info['table']['columns'] else 'NULL'
@@ -625,8 +641,7 @@ class Rows:
                     if source in (bundle.get('sources') or {}):
                         raise _NotHere('a table this reader does not hold')
                     continue
-                if not table['text']:
-                    raise _NotHere('a table with a column not stored as text')
+                self._all_text(table)
                 if '[].' in path:
                     raise _NotHere('a value in a list')
                 if path not in table['columns']:

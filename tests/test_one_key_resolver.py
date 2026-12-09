@@ -552,7 +552,6 @@ RESOLVER_SITES: dict[str, str] = {
     # with a NUL or not text); a WHERE value through condition_normalizer (key_form or normalize_value), the same function the graph's _matcher calls
     'query_sql.Rows': 'surface: query COUNT',
     'query_sql._key': 'surface: query COUNT',   # workspace_key on a stored key part, in row_sql.canonical_sql
-    'query_sql.register': "registers key_form and normalize_value for query_sql's statements: the readings query_sql.Rows matches keys and values with",
     'query_sql._carries': VALUES + ' (ontology_questions._found_elsewhere, for a value no start object has, in SQL)',
     'entity_names.matches_name': 'matches a name (the "name is" filter), not a key',
     'row_sql.register': 'registers entity_names.matches_name for the explorer\'s "name is" filter in SQL: matches a name, not a key',
