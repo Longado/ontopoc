@@ -70,7 +70,7 @@ jobs:
 
   differential:
     # The explorer and OntoPoc Query asked every question of their differential worlds against the Python engine they replaced (ONTOPOC_DIFF_FULL=1);
-    # the unittest job asks a sample of each world. Locally the full worlds took 309 s on 2026-12-09 (the sample 47 s).
+    # the unittest job asks a sample of each world. Locally the full worlds took 309 s on 2026-12-09 (the stratified sample 68 s).
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
