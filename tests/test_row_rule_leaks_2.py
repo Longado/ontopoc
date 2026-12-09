@@ -117,7 +117,7 @@ def vocabulary_csv(rows) -> dict:
 
 class RuleItemTests(LeakCase):
     def dosing(self, base, rows):
-        """Ann's vocabulary of `rows` and state map, confirmed by Bob, the specification Ann uploaded and Bob confirmed; lim reads the input terms only."""
+        """Ann's vocabulary of `rows` and state map, confirmed by Bob, the specification Ann uploaded and Bob confirmed; lim reads the input terms only, Ann every term."""
         team = self.people(base, 'ann', 'bob', 'lim')
         ann, bob, admin = team['ann'], team['bob'], team['admin']
         self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [vocabulary_csv(rows), part('pump-states.csv', (FIXTURE / 'pump-states.csv').read_text(encoding='utf-8'))]})[0], 200)
@@ -133,7 +133,8 @@ class RuleItemTests(LeakCase):
         doc = ann.post('/api/workspace/documents/upload', part(SPEC_NAME, SPEC))[1]
         doc = bob.post('/api/workspace/documents/confirm', {'id': doc['id'], 'version': doc['version']})[1]
         ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
-        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'term', 'rules': [{'column': 'kind', 'value': 'input', 'user_ids': [ids['lim']]}]})[0], 200)
+        rules = [{'column': 'kind', 'value': 'input', 'user_ids': [ids['lim']]}, {'column': '', 'value': '', 'user_ids': [ids['ann']]}]   # Ann reads every term
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'term', 'rules': rules})[0], 200)
         return team, doc
 
     def test_a_term_only_hidden_rows_hold_is_refused_as_one_no_row_holds_and_never_named_as_a_near_match(self):
