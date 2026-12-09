@@ -72,6 +72,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/functions(/.+)?', 'viewer'),   # published functions: the published ones a person may read every input of; for a builder also drafts and code; runs/<n>: one's own run record (published_functions)
     ('POST', r'/api/workspace/functions(/(update|confirm|debug))?', 'builder'),   # written, edited and tried by a builder at the page (SIGNED_IN_POSTS), published by another (PERSON_ONLY_POSTS)
     ('POST', r'/api/workspace/functions/(call|rerun)', 'viewer'),   # a published function run over what the caller may read, kept as a run record; a token only through a profile that grants it
+    ('GET', r'/api/workspace/shared(/[^/]+)?', 'viewer'),   # value types and shared properties: every one for a builder, a confirmed one a column they may see uses for a viewer; types kept from the reader not named (shared_definitions)
+    ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?', 'builder'),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS); reach writes nothing
     ('GET', r'/api/workspace/mcp-servers(/[^/]+)?', 'builder'),   # outside MCP servers and their tools, for a builder to pick from; the connection details for an admin only (outside_mcp)
     ('POST', r'/api/workspace/mcp-servers(/(update|delete|test))?', 'admin'),   # register, change, delete and test one: an admin at the page (SIGNED_IN_POSTS); test reaches the outside server
     ('GET', r'/api/workspace/outside-calls', 'viewer'),   # the log of outside tool calls: every line for a builder at the page (inputs of others' only to one no rule limits), a token's own, a viewer's own (outside_mcp)
@@ -198,6 +200,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
     '/api/workspace/case-templates/confirm',  # a lab template's column mapping, a convention, confirmed by a person (case_template)
     '/api/workspace/functions/confirm',       # a function published: confirmed by a person who did not write or change it (published_functions, D19)
+    '/api/workspace/shared/confirm',          # a value type or a shared property, confirmed by a person who did not write or change it (shared_definitions, D19)
     '/api/workspace/datasets/own',            # asking to own model-written words of columns one changed (own_words, D-1)
     '/api/workspace/datasets/own/confirm',    # ...and another person confirming it: the mark comes off in both their names (confirm_own)
 )
@@ -232,7 +235,9 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # a low-code page is composed by a person at the page, and its button pressed by one: the submit it makes waits for another person's approval (app_pages)
                    '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit',
                    # a function's code is written, edited and tried by a builder at the page: an agent never writes or runs code of its own (published_functions)
-                   '/api/workspace/functions', '/api/workspace/functions/update', '/api/workspace/functions/debug') + SOURCE_POSTS + MCP_SERVER_POSTS
+                   '/api/workspace/functions', '/api/workspace/functions/update', '/api/workspace/functions/debug',
+                   # a value type or a shared property is written, edited and deleted by a builder at the page: no token writes one (shared_definitions, D17)
+                   '/api/workspace/shared', '/api/workspace/shared/update', '/api/workspace/shared/delete') + SOURCE_POSTS + MCP_SERVER_POSTS
 
 
 def token_allows(method: str, path: str) -> bool:

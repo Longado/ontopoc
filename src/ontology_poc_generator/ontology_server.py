@@ -69,6 +69,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import published_functions, type_groups
+from ontology_poc_generator import shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -135,6 +136,7 @@ CASE_TEMPLATES = '/api/workspace/case-templates'   # a lab's Excel template for 
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
 TYPE_GROUPS = '/api/workspace/type-groups'   # groups on object types (type_groups): the list as the reader sees it; a group set, moved, renamed
+SHARED = '/api/workspace/shared'   # value types and shared properties (shared_definitions): the list and one; put forward, edit, confirm, delete, the reach of an edit
 FUNCTIONS = '/api/workspace/functions'   # published functions (published_functions): the list, one, a run record; write, edit, try, publish, call, re-run
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
@@ -2296,6 +2298,51 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def shared_route(self, method: str):
+            """GET /api/workspace/shared (the value types and shared properties this person may see, and the unit table), /<id> (one); POST /api/workspace/shared (put
+            one forward), /update {id, version, ...}, /confirm {id, version}, /delete {id, version}, /reach {id, ...} (what an edit would do, nothing written). See
+            shared_definitions.py. No model is asked; the writes hold runs_lock."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(SHARED):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = shared_definitions.listing(conn, self.user)
+                    elif method == 'GET' and len(parts) == 1:
+                        body = shared_definitions.read(conn, self.user, parts[0])
+                    elif method == 'POST' and url.path == SHARED:
+                        with runs_lock:
+                            body = shared_definitions.propose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/update':
+                        with runs_lock:
+                            body = shared_definitions.update(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/confirm':
+                        with runs_lock:
+                            body = shared_definitions.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/delete':
+                        with runs_lock:
+                            body = shared_definitions.delete(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/reach':
+                        body = shared_definitions.reach(conn, self.user, payload)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except TypeRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def questions_route(self, method: str):
             """GET /api/workspace/questions-queue[?document=<id>] (the judgement calls this person may see, open first); POST
             /api/workspace/questions-queue/rule {id, basis, option, reason} or {id, owner} (a ruling, or an owner named). No model is asked."""
@@ -2701,6 +2748,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == TYPE_GROUPS:
                 self.type_groups_route('GET')
                 return
+            if urlsplit(self.path).path == SHARED or self.path.startswith(SHARED + '/'):
+                self.shared_route('GET')
+                return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
                 return
@@ -3009,6 +3059,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (CASE_TEMPLATES, CASE_TEMPLATES + '/update', CASE_TEMPLATES + '/confirm'):
                 self.case_templates_route('POST')
+                return
+            if self.path in (SHARED, SHARED + '/update', SHARED + '/confirm', SHARED + '/delete', SHARED + '/reach'):
+                self.shared_route('POST')
                 return
             if self.path in (FUNCTIONS, FUNCTIONS + '/update', FUNCTIONS + '/confirm', FUNCTIONS + '/debug', FUNCTIONS + '/call', FUNCTIONS + '/rerun'):
                 self.functions_route('POST')

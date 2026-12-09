@@ -83,6 +83,9 @@ HIDDEN_DOCS = (('pricing-memo.md', '# Pricing memo\n\nThe list price of an order
 HIDDEN_FIGURE_DOC = 'figure-memo.docx'
 SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
+# A value type (shared_definitions) that customer.customer_id uses, and in the type variant the hidden secret.customer_id too. On customer, not on order: a reader
+# whom a row rule limits has the rule counts of a ruled type worked out in Python over every row (object_types._rules_readout), which the heavy-work probe refuses.
+CUSTOMER_CODE = {'kind': 'value_type', 'english_name': 'CustomerCode', 'name': 'Customer code', 'base': 'text', 'rules': [{'check': 'not_empty'}]}
 QUESTION = 'How many orders are there?'
 FOLLOW_QUESTION = 'And of those, how many are there?'   # a follow-up (W5): asked in the reader's own thread and conversation, so an earlier turn and its figures are carried
 # Its words are in the visible document and in both hidden ones, so passages are sent in every state and a hidden one would be sent on a leak.
@@ -256,6 +259,10 @@ CALLS = [
     ('GET', '/api/workspace/functions/runs/{run}', None),
     ('POST', '/api/workspace/functions/rerun', {'record': '{run}'}),
     ('GET', '/api/workspace/profiles/nothing', None),
+    ('GET', '/api/workspace/shared', None),   # value types and shared properties (shared_definitions): a type kept from the reader is not named, nor its counts
+    ('GET', '/api/workspace/shared/valuetype:CustomerCode', None),
+    ('GET', '/api/workspace/shared/valuetype:Nothing', None),
+    ('POST', '/api/workspace/shared/reach', {'id': 'valuetype:CustomerCode', 'rules': []}),
     ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
     ('GET', '/api/workspace/agent-requests/1', None),
     ('GET', '/api/workspace/agent-requests/999', None),
@@ -348,7 +355,7 @@ CALLS = [
 LANGUAGES = ({}, {'Accept-Language': 'en'})   # every call in both languages: a sentence may name what a number does not
 
 # The POSTs that read: the ones a read-only token may make, and the two worked out on a copy of the workspace that is thrown away.
-READ_POSTS = (*access.READ_TOKEN_POSTS, '/api/workspace/receipt', '/api/workspace/impact')
+READ_POSTS = (*access.READ_TOKEN_POSTS, '/api/workspace/receipt', '/api/workspace/impact', '/api/workspace/shared/reach')
 EXEMPT_ROUTES = {}   # (method, pattern) -> why it is not run twice. None so far.
 
 # Every POST pattern in the role table, classed: RUN (its read members are in READ_POSTS and run twice), TRACE (a person a row rule limits, or her token, may
@@ -383,6 +390,7 @@ POST_CLASSES = {
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
     '/api/workspace/functions(/(update|confirm|debug))?': TRACE + '; ' + WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
+    '/api/workspace/shared(/(update|confirm|delete|reach))?': RUN_TWICE + ' (reach: what an edit would do, nothing written); the others: ' + TRACE + '; ' + WRITES + ' (a value type or a shared property put forward, edited, confirmed by another person or deleted: shared_definitions)',
     '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
     '/api/workspace/questions-queue/rule': TRACE + '; ' + WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
@@ -808,13 +816,15 @@ def build_state(team, variant: str, fake=None):
     must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', orders_upload_text(variant)),
                                                              csv_part('customers.csv', customers_text(variant)),
                                                              csv_part('order_terms.csv', terms_text(variant))]}), 'upload')   # one upload of three datasets: tasks, newest first even within a second (workspace_tasks)
+    code = must(ann.post('/api/workspace/shared', CUSTOMER_CODE), 'value type')
+    must(bob.post('/api/workspace/shared/confirm', {'id': code['id'], 'version': code['version']}), 'confirm value type')
     must(ann.post('/api/workspace/types', {'english_name': 'order', 'name': 'Order', 'dataset': 'orders', 'key': ['order_id'],
                                            'properties': [{'column': c, **({'enum': True} if c == 'status_code' else {})} for c in ('order_id', 'customer_id', 'order_date', 'amount', 'status_code')],
                                            'enums': {'status_code': MEANINGS}}), 'order')
     confirm_type(bob, 'order', 'status_code')
     confirm_type(bob, 'order')
     must(ann.post('/api/workspace/types', {'english_name': 'customer', 'name': 'Customer', 'dataset': 'customers', 'key': ['customer_id'],
-                                           'properties': [{'column': c} for c in ('customer_id', 'name', 'city', 'tier')]}), 'customer')
+                                           'properties': [{'column': c, **({'value_type': 'CustomerCode'} if c == 'customer_id' else {})} for c in ('customer_id', 'name', 'city', 'tier')]}), 'customer')
     confirm_type(bob, 'customer')
     must(ann.post('/api/workspace/type-groups', {'name': 'Sales', 'types': ['order', 'customer']}), 'group')   # a group on the types the readers see (type_groups)
     must(ann.post('/api/workspace/relations', {'english_name': 'order_customer', 'name': 'Order belongs to customer', 'from': 'order', 'to': 'customer',
@@ -870,7 +880,7 @@ def build_state(team, variant: str, fake=None):
     if variant in ('type', 'pipeline'):
         must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('secrets.csv', SECRETS)]}), 'secrets')
         must(ann.post('/api/workspace/types', {'english_name': 'secret', 'name': 'Secret', 'dataset': 'secrets', 'key': ['secret_id'],
-                                               'properties': [{'column': c} for c in ('secret_id', 'customer_id', 'margin')]}), 'secret')
+                                               'properties': [{'column': c, **({'value_type': 'CustomerCode'} if c == 'customer_id' else {})} for c in ('secret_id', 'customer_id', 'margin')]}), 'secret')
         confirm_type(bob, 'secret')
         must(admin.post('/api/workspace/permissions', {'type': 'secret', 'visible_to': [ids['ann'], ids['bob']]}), 'permissions')
         sales = next(g['id'] for g in must(ann.get('/api/workspace/type-groups'), 'groups')['groups'] if g['name'] == 'Sales')
@@ -1343,6 +1353,13 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     _, group = t('type group', lena, 'POST', '/api/workspace/type-groups', {'name': 'Lena desk', 'types': ['order']})
     lena_group = next((g.get('id') for g in (group.get('groups') or []) if g.get('name') == 'Lena desk'), 0) if isinstance(group, dict) else 0
     t('type group rename', lena, 'POST', '/api/workspace/type-groups', {'group': lena_group, 'new_name': 'Lena desk two'})
+    # value types (shared_definitions): she puts one forward, edits it, tries to confirm her own (refused), and deletes it
+    _, code = t('value type', lena, 'POST', '/api/workspace/shared', {**CUSTOMER_CODE, 'english_name': 'LenaCode', 'name': 'Lena code'})
+    code = code if isinstance(code, dict) else {}
+    _, code = t('value type update', lena, 'POST', '/api/workspace/shared/update', {'id': code.get('id'), 'version': code.get('version'), 'name': 'Lena code two'})
+    code = code if isinstance(code, dict) else {}
+    t('value type confirm', lena, 'POST', '/api/workspace/shared/confirm', {'id': code.get('id'), 'version': code.get('version')})
+    t('value type delete', lena, 'POST', '/api/workspace/shared/delete', {'id': code.get('id'), 'version': code.get('version')})
     # profiles, links, functions, the assistant
     t('profile', lena, 'POST', '/api/workspace/profiles', LENA_PROFILE)
     prof = lambda: get('/api/workspace/profiles/' + LENA_PROFILE['english_name'])

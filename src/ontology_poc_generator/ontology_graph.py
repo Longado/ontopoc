@@ -95,7 +95,7 @@ def _short(conn, kind: str, root_row: dict | None) -> str | None:
 def _limited(conn, row: dict | None, user: dict | None) -> bool:
     """Whether a row rule limits this person on any type the element is about. Unlike object_types.limited_on this holds for actions too: an action's own definition
     quotes no counts, but the cause on it is the words of the element at the root of the chain, which do."""
-    return row is not None and any(restriction(conn, t, user) is not None or hidden_columns(conn, t, user) for t in _types_read(row))   # a column kept from them: not all of it either
+    return row is not None and any(restriction(conn, t, user) is not None or hidden_columns(conn, t, user) for t in _types_read(row, conn))   # a column kept from them: not all of it either
 
 
 def stale_cause(conn, row: dict, user: dict | None) -> dict | None:
