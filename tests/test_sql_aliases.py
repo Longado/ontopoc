@@ -4,7 +4,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import derived_properties, sql_names, value_rules
+from ontology_poc_generator import derived_properties, reader_rows, sql_names, value_rules
 from ontology_poc_generator.object_relations import _pair_count
 from ontology_poc_generator.pipeline_ops import new_context
 from ontology_poc_generator.pipelines import _key_counts, run_pipeline
@@ -175,10 +175,8 @@ class RowCopyAliasTests(unittest.TestCase):
                 conn = sqlite3.connect(':memory:')
                 conn.execute(f'CREATE TABLE ds_1 (who, "{name}")')
                 conn.executemany('INSERT INTO ds_1 VALUES (?, ?)', [('a', 'x'), ('b', 'y'), ('c', 'z')])
-                chain = {'types': {'thing': {'dataset': {'table_name': 'ds_1'}}}, 'hops': []}
-                with mock.patch.object(derived_properties, 'restriction', return_value=[[('who', 'a')]]), \
-                        mock.patch.object(derived_properties, 'positions', return_value=[1, 3]), \
-                        mock.patch.object(derived_properties, 'dataset_records', return_value=[]):
+                chain = {'types': {'thing': {'dataset': {'table_name': 'ds_1', 'name': 'things'}}}, 'hops': []}
+                with mock.patch.object(reader_rows, 'own_limit', return_value=([[('who', 'a'), ('who', 'c')]], frozenset())):   # rows 1 and 3
                     with derived_properties._tables(conn, chain, {'id': 1, 'role': 'viewer'}) as tables:
                         table, row = tables['thing']
                         got = conn.execute(f'SELECT t0.{row}, t0."{name}", t0.who FROM {table} t0 ORDER BY 1').fetchall()
@@ -421,9 +419,8 @@ def answers(names: dict) -> dict:
     out['value rules'].pop('query')
     _key_counts(conn, 't', [K, O], 'kc')
     out['key counts'] = conn.execute('SELECT * FROM kc ORDER BY 1, 2').fetchall()
-    chain = {'types': {'thing': {'dataset': {'table_name': 't'}}}, 'hops': []}
-    with mock.patch.object(derived_properties, 'restriction', return_value=[[(K, 'A1')]]), mock.patch.object(derived_properties, 'positions', return_value=[1, 3, 5, 8]), \
-            mock.patch.object(derived_properties, 'dataset_records', return_value=[]):
+    chain = {'types': {'thing': {'dataset': {'table_name': 't', 'name': 'things'}}}, 'hops': []}
+    with mock.patch.object(reader_rows, 'own_limit', return_value=([[(K, 'A1'), (K, 'C3'), (K, 'D4')]], frozenset())):   # rows 1, 2, 5 and 8
         with derived_properties._tables(conn, chain, {'id': 1, 'role': 'viewer'}) as tables:
             table, row = tables['thing']
             out['rows a reader may read'] = conn.execute(f'SELECT t0.{row}, {", ".join(f"t0.{q}" for q in quoted([K, O, V, *fill]).split(", "))} FROM {table} t0 ORDER BY 1').fetchall()
