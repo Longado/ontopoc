@@ -307,7 +307,8 @@ def _whose(user: dict | None) -> tuple[str, tuple]:
 
 
 def _cut(conn, line: dict, user: dict | None) -> tuple[bool, set]:
-    """(every value hidden, the columns whose values are hidden) for this reader."""
+    """(every value hidden, the columns whose values are hidden) for this reader. On their own calls a row a rule keeps from them is not there, as it was not
+    when they made them: a create on a key only such a row holds reads as one on a free key."""
     from ontology_poc_generator.object_actions import _find
     from ontology_poc_generator.object_types import _content, _visible, element_row
     from ontology_poc_generator.row_rules import keeps, restriction
@@ -330,6 +331,8 @@ def _cut(conn, line: dict, user: dict | None) -> tuple[bool, set]:
         t = _content(type_row)
         dataset = current_dataset(conn, t['dataset'])
         found = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset and set(key) == set(t['key']) else None
+        if found is not None and not keeps(found, limit) and line['user_id'] is not None and line['user_id'] == user.get('id'):
+            found = None   # their own call: a row kept from them is not there for them, as when they made it (check_submit, check_undo)
         params = inputs.get('params') if isinstance(inputs.get('params'), dict) else {}
         if not keeps(found if found is not None else {**params, **key}, limit):
             return True, set()
