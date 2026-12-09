@@ -637,4 +637,4 @@ def _formula_options(conn, english_name: str, user: dict | None) -> list[dict]:
 
 
 def view_log(conn, name: str, user: dict | None) -> list[dict]:
-    return log_entries(conn, [_view_row(conn, name, user)['element_id']])
+    return log_entries(conn, [_view_row(conn, name, user)['element_id']], user)

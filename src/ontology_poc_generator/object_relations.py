@@ -695,14 +695,25 @@ def _change(content: dict, result: dict, who: str | None) -> tuple:
 
 
 def create_relation(conn, payload: dict, who: str | None, user: dict | None) -> dict:
-    """Put a relation forward (state checked, the person its proposer): the check runs on the full data now. Returns {'id', 'numbers'}."""
+    """Put a relation forward (state checked, the person its proposer): the check runs on the full data now and is kept. Returns {'id', 'numbers', 'warnings'}
+    as this person may read them (_as_read)."""
     content = check_definition(conn, payload, user)
     if element_row(conn, relation_id(content['english_name'])):
         raise TypeRefused(tr(f'已经有英文名“{content["english_name"]}”的关系', f'There is already a relation with the English name "{content["english_name"]}"'), 409)
     check_names_free(conn, content)
     result = check_relation(conn, content)
     write_elements(conn, [_change(content, result, who)], {relation_id(content['english_name']): _reads(content, result)})
-    return {'id': content['english_name'], 'numbers': result['numbers'], 'warnings': result['warnings']}
+    told = _as_read(conn, content, result, user)
+    return {'id': content['english_name'], 'numbers': told.get('numbers'), 'warnings': told.get('warnings', [])}
+
+
+def _as_read(conn, content: dict, result: dict, user: dict | None) -> dict:
+    """The check as this person may read it. What is kept is counted over every row (what a confirmation stands on); a person a row rule limits on either end
+    is answered the same check over the rows they may read (check_relation with user), never the whole data's counts or whether a key repeats in it: else a
+    value they guess could be tested against rows they may not read."""
+    if any(restriction(conn, type_id(content[e]), user) is not None for e in ('from', 'to')):
+        return check_relation(conn, content, record=False, user=user)
+    return result
 
 
 def update_relation(conn, payload: dict, who: str | None, user: dict | None) -> dict:
@@ -722,7 +733,7 @@ def update_relation(conn, payload: dict, who: str | None, user: dict | None) -> 
         result = check_relation(conn, content)
         after = (lambda c: _flag_readers(c, row['element_id'], tr(f'它用的“{old["name"]}”关系改了{tr("、", ", ").join(reset)}，要重新确认', f'The relation "{old["name"]}" it uses changed ({", ".join(reset)}) and needs confirming again'), [])) if reset and row['state'] == 'confirmed' else None
         write_elements(conn, [_change(content, result, who)], {row['element_id']: _reads(content, result)}, {row['element_id']: row['version']}, after)
-        warnings = result['warnings']
+        warnings = _as_read(conn, content, result, user).get('warnings', [])
     else:
         warnings = []
         if (old['name'], old['description']) != (content['name'], content['description']):
@@ -894,4 +905,4 @@ def relation_log(conn, english_name: str, user: dict | None) -> list[dict]:
     relation_detail_row = element_row(conn, relation_id(english_name))
     if relation_detail_row is None or not _relation_visible(conn, relation_detail_row, user):
         raise TypeRefused(tr('没有这个关系', 'There is no such relation'), 404)
-    return log_entries(conn, [relation_id(english_name)])
+    return log_entries(conn, [relation_id(english_name)], user)   # a reason that quotes whole-data counts is not read to a person a row rule limits
