@@ -230,6 +230,43 @@ class CellSettingTests(Workspaces, Big):
         self.assertEqual(said[0], 'refused')
         self.assertIn('5', said[1])
 
+    def test_the_cell_setting_counts_data_cells_the_header_and_the_lines_above_it_not(self):
+        """1,000,000 rows of 20 columns are 20,000,000 cells under a 20,000,000-cell setting, whatever its header and title lines: here 50 rows of 4 under 200."""
+        self.enter(self.big('200'))
+        body = ''.join(f'K{i},{i % 7},v{i},w\n' for i in range(50))
+        for label, head in (('header', 'k,a,b,c\n'), ('title lines and blank lines above it', '季度报表,,,\n\n导出于 2026-01-01,,,\nk,a,b,c\n')):
+            for way in ('staged', 'base64'):
+                with self.subTest(label, way=way):
+                    conn = self.workspace(f'{label}-{way}')
+                    data = (head + body).encode()
+                    said, _ = self.outcome(conn, [{'staged': self.stage(conn, 't.csv', data)} if way == 'staged' else b64('t.csv', data)])
+                    self.assertIsInstance(said, str, said)
+                    self.assertEqual(json.loads(said)[0]['rows'], 50, said)
+                    said, _ = self.outcome(conn, [{'staged': self.stage(conn, 'u.csv', data + b'x\n')} if way == 'staged' else b64('u.csv', data + b'x\n')])
+                    self.assertEqual(said[0], 'refused', said)   # one data cell more
+                    self.assertIn('200', said[1])
+
+    def test_a_lowered_setting_counts_data_cells_on_the_whole_file_read_too(self):
+        for cells, data in (('4', b'a,b\n1,2\n3,4\n'), ('4', b'title,\n\na,b\n1,2\n3,4\n')):
+            with self.subTest(data=data):
+                conn = self.workspace(f'low-{len(data)}')
+                with environment(ONTOPOC_UPLOAD_MAX_CELLS=cells):
+                    said, _ = self.outcome(conn, [b64('t.csv', data)])
+                    self.assertIsInstance(said, str, said)
+                    self.assertEqual(json.loads(said)[0]['rows'], 2, said)
+                    said, _ = self.outcome(conn, [b64('u.csv', data + b'5\n')])
+                self.assertEqual(said[0], 'refused', said)
+                self.assertIn('4', said[1])
+
+    def test_unset_the_whole_file_read_counts_every_line_as_main_does(self):
+        """The old path keeps main's count at the default (company_sources.MAX_CELLS): every line, the header included, so a file under the old caps is read or
+        refused exactly as before."""
+        with mock.patch.object(company_sources, 'MAX_CELLS', 12), environment():
+            conn = self.workspace('main')
+            said, _ = self.outcome(conn, [b64('t.csv', ('h,h\n' + 'a,b\n' * 6).encode())])   # 12 data cells, 14 lines' cells
+            self.assertEqual(said[0], 'refused', said)
+            self.assertIn('12', said[1])
+
     def test_a_base64_upload_past_the_old_cap_is_stored_when_the_setting_allows_it(self):
         self.enter(self.big())
         data = ('k,a,b\n' + ''.join(f'K{i},{i % 7},v{i}\n' for i in range(300))).encode()
