@@ -543,6 +543,11 @@ RESOLVER_SITES: dict[str, str] = {
     'answer_checks._key_of': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
     'answer_checks.upstream_problems': 'NOT COVERED: the answer checks recount an answer by key with the public graph matching; no key is supplied to them',
     'ontology_questions._found_elsewhere': VALUES, 'ontology_questions.flag_unasked_filters': VALUES,
+    # G6.2b: a query worked out in SQLite reads keys as the Python engine does: workspace_key through KEY_FORM where a value holds NUL, else row_sql's
+    # canonical; a WHERE value through condition_normalizer (key_form or normalize_value), the same function the graph's _matcher calls
+    'query_sql.Rows': 'surface: query COUNT',
+    'query_sql.register': "registers key_form and normalize_value for query_sql's statements: the readings query_sql.Rows matches keys and values with",
+    'query_sql._carries': VALUES + ' (ontology_questions._found_elsewhere, for a value no start object has, in SQL)',
     'entity_names.matches_name': 'matches a name (the "name is" filter), not a key',
     'row_sql.register': 'registers entity_names.matches_name for the explorer\'s "name is" filter in SQL: matches a name, not a key',
     'name_checks._read': RUN_BUNDLE, 'name_checks._groups': RUN_BUNDLE, 'name_checks._compare': RUN_BUNDLE, 'ontology_card._unique': RUN_BUNDLE,
@@ -560,6 +565,10 @@ SQL_SITES: dict[str, str] = {
     'object_relations._pairing': 'NOT COVERED: the pairs a relation joins, for the recheck after a new version (review of f1f0266d), in key_form',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY key_form)',
+    'query_sql.Rows._run': 'surface: query COUNT',   # a walk: the start rows joined to the rows of the next type on the key parts, each in query_sql._key
+    'query_sql.Rows._condition': 'surface: query COUNT',   # WHERE on a key field: query_sql._key = the wanted value as condition_normalizer reads it
+    'query_sql.Rows._check_unique': 'surface: query COUNT',   # each object one row: COUNT(DISTINCT query_sql._key) of the rows this person may read
+    'query_sql.Rows._elsewhere': VALUES + ' (the keys of other kinds of object that carry a value no start object has: _found_elsewhere)',
     'explorer._filter_sql': 'surface: explorer = filter',   # row_sql.canonical(column) = the wanted value's plain form
     'explorer._pivot': 'surface: explorer related objects',   # the target rows whose key, in row_sql.canonical, is one the source rows reach
     'explorer._pivot_counts': 'surface: explorer related objects',   # the target rows counted per key, in row_sql.canonical
@@ -606,7 +615,7 @@ class ResolverSites(unittest.TestCase):
 
     def test_sites_that_compare_keys_in_sql_are_still_there(self):
         for site in SQL_SITES:
-            module, function = site.split('.')
+            module, function = site.split('.')[0], site.split('.')[-1]
             tree = ast.parse((SRC / f'{module}.py').read_text(encoding='utf-8'))
             self.assertIn(function, {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}, site)
 

@@ -1,0 +1,303 @@
+"""G6.2b: OntoPoc Query and the queries of a Q&A plan are worked out in SQLite now (query_sql) wherever that gives the same answer, by the Python engine
+otherwise. This test asks both the same generated questions over generated data and requires the same answer, byte for byte as the service would send it:
+with query_sql.ON False every answer is worked out in Python, as before (the oracle). Any difference is a bug in query_sql, or a construct it must leave to
+the Python engine.
+
+  - The world: places, things (two types on one dataset), links; a relation from link to thing and from thing to place, so a walk is one or two steps long
+    and may also go from the one end to the many; a meaning on a code column; row rules on values, on a person's attribute, on every row and on no row; hidden
+    columns (one a relation's key column, one a measure); a viewer and the local no-sign-in person.
+  - The values: NULL, '', spaces, NUL inside a value, control characters, '\\r', full-width and Arabic-Indic digits, numeric strings in every spelling
+    (7, 007, 7.0, 1e3, -0, 1_000, inf, nan, 20 digits), letters whose case folds oddly, unicode, values that tie, a row taken out of the middle of a table.
+  - The questions: a generated structured query (start, where with equals, not equals, meanings and ranges, via, group_by over the type's fields and over
+    walks, share, sum and average, top and order), asked as a Q&A question (a scripted model writes it) and as OntoPoc Query text (to_text of it), by
+    every person. Then the same again on tables that are empty, and on keys that repeat (each object then reads several rows: Python's work).
+
+Besides each answer, the run counts what query_sql worked out and what it left to Python; no statement may fail in SQLite (ONTOPOC_DIFF_VERBOSE=1 prints
+the counts)."""
+from __future__ import annotations
+
+import json
+import os
+import random
+import sqlite3
+import unittest
+
+from ontology_poc_generator import accounts, query_sql, workspace_questions as wq
+from ontology_poc_generator.recognition import ModelCompletion
+from ontology_poc_generator.workspace_store import _quote, open_workspace
+from tests.test_two_person import SigningTestCase
+from tests.test_which_ones import csv_part
+
+KEYS = ['t01', 't02', 'T03', ' t04', 't05 ', '7', '8', '9.000', '6.0\x00', '5\x00', '4\x00x', '010', 'x　', 'Kelvin K', '１２', 'a\x00b', 'straße', 'İd', '日本', 'ǅ1', '-0', '1e3', '2000', 'x|7|north', 'q|T01']
+EDGE = [None, '', ' ', '7', '007', '7.0', ' 7 ', '7\x00', '7.0\x00', 'a\x00b', '\x01ctl', '\r', 'x\r\n', '１２', '١٢', 'İstanbul', 'straße', 'STRASSE', 'Kelvin K',
+        '日本語', 'ǅ', '1e3', 'inf', 'nan', '-0', '1_000', '2000', '2000.0', '1999.9999999999', '0.1', '1' + '0' * 20, '99999999999999999', 'west', 'WEST', ' west',
+        'west ', 'east', 'a  b', '\t7', '12', '3.14159', '-2000', '.5', '5.', '+5', '1,000', '١٢.5']
+NUMBERS = ['12', '7', '0.1', '0.2', '0.3', '1999.9999999999', '2000', '2000.0', '-0', '1e3', '3.14159', '.5', '1' + '0' * 20, '99999999999999999', '1,000', '１２', '7\x00',
+           None, '', 'x', ' 12 ', '-2000', '5.', '1.0000000000000002', '0.1']
+TEAMS = ['west', 'West', ' west', 'east', 'EAST', 'north', '', None, '7', '7.0', 'a\x00b', 'straße', 'STRASSE', 'İstanbul', 'x\r']
+PLACES = [{'name': n, 'size': s} for n, s in [('west', '10'), ('east', '20.5'), ('north', '1e3'), ('7', '7'), ('straße', ''), ('İstanbul', 'x'), ('south', '-0')]]
+THINGS = [{'id': f't{i:02d}', 'team': 'west', 'num': str(i), 'txt': f'w{i}', 'k': str(i % 3), 'day': '2024-01-05'} for i in range(60)]
+LINKS = [{'id': f'l{i:03d}', 'thing': f't{i % 60:02d}', 'w': str(i), 'tag': 'a'} for i in range(150)]
+BOUNDS = ['2000', '0', '-0', '1e3', '12', '0.5', '7', '1999.9999999999', '-2000', '3.14159', '20.5']
+
+
+class ScriptedModel:
+    """Writes the structured query it was handed for the question being asked (the question is the query's JSON)."""
+
+    def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
+        asked = json.loads(user_prompt)['asked']
+        item = json.loads(asked)
+        return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, 'reasoning': 'r', **item}]}, ensure_ascii=False))
+
+
+def outcome(fn, *args):
+    try:
+        got = fn(*args)
+        if isinstance(got, dict):
+            got = {k: v for k, v in got.items() if k not in ('asked_at', 'id', 'took_ms')}
+        return ('ok', json.dumps(got, ensure_ascii=False, sort_keys=False))
+    except wq.QaRefused as exc:
+        return ('refused', str(exc), getattr(exc, 'status', None))
+    except (ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        return ('error', type(exc).__name__, str(exc))
+
+
+FIELDS = {'place': ['name', 'size'], 'thing': ['id', 'team', 'num', 'txt', 'k', 'day'], 'thing2': ['id', 'team', 'k'], 'link': ['id', 'thing', 'w', 'tag']}
+NUMERIC = {'place': ['size'], 'thing': ['num'], 'thing2': [], 'link': ['w']}
+WALKS = {'link': [['link_thing'], ['link_thing', 'thing_place']], 'thing': [['thing_place'], ['link_thing']], 'place': [['thing_place'], ['thing_place', 'link_thing']], 'thing2': []}
+TO = {'link_thing': {'link': 'thing', 'thing': 'link'}, 'thing_place': {'thing': 'place', 'place': 'thing'}}
+
+
+def walked_type(start: str, via: list[str]) -> str:
+    at = start
+    for rel in via:
+        at = TO[rel][at]
+    return at
+
+
+class Questions:
+    """Generated structured queries over the world, with the values the data holds."""
+
+    def __init__(self, conn, seed: int):
+        self.rnd = random.Random(seed)
+        self.values = {}
+        tables = dict(conn.execute('SELECT d.name, d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id'))
+        for t, ds in (('place', 'places'), ('thing', 'things'), ('thing2', 'things'), ('link', 'links')):
+            for f in FIELDS[t]:
+                stored = [v for (v,) in conn.execute(f'SELECT DISTINCT CAST({_quote(f)} AS BLOB) FROM {_quote(tables[ds])}') if v is not None]
+                self.values[(t, f)] = [v for v in map(self.text, stored) if v is not None]
+
+    @staticmethod
+    def text(stored: bytes):
+        try:
+            return stored.decode('utf-8')
+        except UnicodeDecodeError:
+            return None
+
+    def value(self, t, f):
+        pool, roll = self.values[(t, f)], self.rnd.random()
+        if roll < 0.15:   # another kind of object's key: a question put to the wrong kind (_found_elsewhere)
+            return self.rnd.choice(self.values[self.rnd.choice([('place', 'name'), ('thing', 'id'), ('link', 'id')])] or ['t01'])
+        return self.rnd.choice(pool) if pool and roll < 0.75 else self.rnd.choice([e for e in EDGE if e is not None])
+
+    def condition(self, t):
+        r = self.rnd
+        f = r.choice(FIELDS[t])
+        if f in NUMERIC[t] and r.random() < 0.6:
+            kinds = r.sample(['more_than', 'at_least', 'less_than', 'at_most'], r.choice([1, 1, 2]))
+            bounds = sorted((r.choice(BOUNDS) for _ in kinds), key=float)
+            if len(kinds) == 2:
+                low, high = (k for k in kinds if k in ('more_than', 'at_least')), (k for k in kinds if k in ('less_than', 'at_most'))
+                low, high = next(low, 'more_than'), next(high, 'less_than')
+                return {'field': f, low: bounds[0], high: bounds[1]}
+            return {'field': f, kinds[0]: bounds[0]}
+        if f == 'k' and r.random() < 0.5:
+            label = r.choice(['zero', 'one Kelvin', 'straße', 'nothing'])
+            return {'field': f, ('not_equals' if r.random() < 0.3 else 'equals'): label}
+        return {'field': f, ('not_equals' if r.random() < 0.25 else 'equals'): self.value(t, f)}
+
+    def query(self) -> dict:
+        r = self.rnd
+        t = r.choice(['link', 'link', 'thing', 'thing', 'place', 'thing2'])
+        q = {'start': t, 'where': [self.condition(t) for _ in range(r.choice([0, 0, 1, 1, 2]))], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+        shape = r.random()
+        if shape < 0.45:
+            dims = []
+            for _ in range(r.choice([1, 1, 2])):
+                if WALKS[t] and r.random() < 0.45:
+                    via = r.choice(WALKS[t])
+                    dims.append({'via': via, 'field': r.choice(FIELDS[walked_type(t, via)])})
+                else:
+                    dims.append({'via': [], 'field': r.choice(FIELDS[t])})
+            q['group_by'] = dims
+            if r.random() < 0.4:
+                q['top'] = r.choice([1, 2, 3, 5])
+            if r.random() < 0.3:
+                q['order'] = r.choice(['largest', 'smallest'])
+        elif shape < 0.55 and WALKS[t]:
+            q['via'] = r.choice(WALKS[t])
+        elif shape < 0.65:
+            c = self.condition(t)
+            if 'equals' in c:
+                q['share'] = c
+        if NUMERIC[t] and r.random() < 0.45:
+            q['measure'] = {'field': r.choice(NUMERIC[t]), 'op': r.choice(['sum', 'average'])}
+        return q
+
+    def item(self, q: dict) -> dict:
+        used = [{'id': f'things.k={w[k]}', 'direction': 'exclude' if k == 'not_equals' else 'include', 'basis': 'b'}
+                for w in q['where'] for k in ('equals', 'not_equals') if w['field'] == 'k' and k in w and w[k] in ('zero', 'one Kelvin', 'straße')]
+        return {'query': q, 'definitions_used': used}
+
+
+class QueryWorld(SigningTestCase):
+    def confirm(self, client, name, enums=()):
+        for column in (*enums, None):
+            shown = client.get(f'/api/workspace/types/{name}')[1]
+            shown = next(p for p in shown['properties'] if p['column'] == column)['meanings'] if column else shown
+            status, body = client.post('/api/workspace/types/confirm', {'id': name, 'version': shown['version'], 'seen': shown['seen'], **({'column': column} if column else {})})
+            self.assertEqual(status, 200, body)
+
+    def relate(self, ann, bob, relation):
+        self.assertEqual(ann.post('/api/workspace/relations', relation)[0], 200, relation['english_name'])
+        detail = bob.get(f'/api/workspace/relations/{relation["english_name"]}')[1]
+        status, body = bob.post('/api/workspace/queue/confirm', {'element': f'relation:{relation["english_name"]}', 'version': detail['version'], 'seen': detail['check']['signature']})
+        self.assertEqual(status, 200, body)
+
+    def build(self, base):
+        team = self.people(base, 'ann', 'bob', 'rita', 'esme', 'wes', 'alba', 'hank', 'vic', roles={'vic': 'viewer'})
+        ann, bob, admin = team['ann'], team['bob'], team['admin']
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('places.csv', PLACES), csv_part('things.csv', THINGS), csv_part('links.csv', LINKS)]})[0], 200)
+        thing = {'english_name': 'thing', 'name': '物件', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c, **({'enum': True} if c == 'k' else {})} for c in THINGS[0]],
+                 'enums': {'k': [{'value': '0', 'label': 'zero'}, {'value': '1', 'label': 'one Kelvin'}, {'value': '2', 'label': 'straße'}]}}
+        other = {'english_name': 'thing2', 'name': 'thing again', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c} for c in FIELDS['thing2']]}
+        link = {'english_name': 'link', 'name': 'link', 'dataset': 'links', 'key': ['id'], 'properties': [{'column': c} for c in LINKS[0]]}
+        place = {'english_name': 'place', 'name': 'place', 'dataset': 'places', 'key': ['name'], 'properties': [{'column': c} for c in PLACES[0]]}
+        for t in (thing, other, link, place):
+            self.assertEqual(ann.post('/api/workspace/types', t)[0], 200, t['english_name'])
+        self.confirm(bob, 'thing', ('k',))
+        for name in ('thing2', 'link', 'place'):
+            self.confirm(bob, name)
+        self.relate(ann, bob, {'english_name': 'link_thing', 'name': 'link of thing', 'from': 'link', 'to': 'thing', 'cardinality': 'many_to_one', 'from_column': 'thing', 'to_column': 'id'})
+        self.relate(ann, bob, {'english_name': 'thing_place', 'name': 'thing at place', 'from': 'thing', 'to': 'place', 'cardinality': 'many_to_one', 'from_column': 'team', 'to_column': 'name'})
+        ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]}]
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': rules})[0], 200)
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing2', 'rules': [{'column': 'k', 'value': '1', 'user_ids': [ids['rita'], ids['hank']]}]})[0], 200)
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'link', 'rules': [{'column': 'tag', 'value': 'a', 'user_ids': [ids['hank']]}]})[0], 200)
+        self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'thing', 'column': 'txt', 'visible_to': [ids['ann'], ids['bob']]})[0], 200)
+        self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'thing', 'column': 'num', 'visible_to': [ids['ann'], ids['bob'], ids['rita'], ids['vic']]})[0], 200)
+        self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'link', 'column': 'thing', 'visible_to': [ids['ann'], ids['bob'], ids['rita'], ids['vic']]})[0], 200)
+        return ids
+
+    def made_values(self, conn, seed, repeat_keys=False, empty=False, odd_bytes=False):
+        """The stored rows replaced by values the two engines must agree on, and a row taken out of the middle of each table."""
+        rnd = random.Random(seed)
+        tables = dict(conn.execute('SELECT d.name, d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id'))
+        conn.execute('BEGIN IMMEDIATE')
+        if empty:
+            for name in ('things', 'links'):
+                conn.execute(f'DELETE FROM {_quote(tables[name])}')
+            conn.execute('COMMIT')
+            return
+        keys = KEYS + [f'k{i}' for i in range(len(THINGS))]
+        for i in range(len(THINGS)):
+            key = keys[i] if not repeat_keys or i % 7 else rnd.choice(['t01', ' t01', '7.0', '8'])
+            conn.execute(f'UPDATE {_quote(tables["things"])} SET id = ?, team = ?, num = ?, txt = ?, k = ?, day = ? WHERE rowid = ?',
+                         (key, rnd.choice(TEAMS), rnd.choice(NUMBERS), rnd.choice(EDGE), rnd.choice(['0', '1', '2', '01', '2.0', ' 1', None, '', 'x', '1\x00']),
+                          rnd.choice(['2024-01-05', '2024-1-5', None, 'soon']), i + 1))
+        spellings = [*keys[:30], ' 7', '7.0', '007', 'T01', 't03', '8.0', '9', '10', '12', '6', '6.0', '5', '5\x00', '4', '-0.0', '1000', '2000.0', '', None, 'nothing', 'a\x00b']
+        for i in range(len(LINKS)):
+            conn.execute(f'UPDATE {_quote(tables["links"])} SET thing = ?, w = ?, tag = ? WHERE rowid = ?',
+                         (rnd.choice(spellings), rnd.choice(NUMBERS), rnd.choice(['a', 'a', 'b', 'A', ' a', None]), i + 1))
+        if odd_bytes:   # a BLOB, and text that is not UTF-8 (a lone surrogate's bytes), in a key, a group, a measure and a filtered column
+            for table, column, rowid in (('things', 'txt', 3), ('things', 'team', 4), ('links', 'w', 6), ('links', 'tag', 7), ('links', 'thing', 8), ('things', 'id', 9)):
+                conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (b'\xff7', rowid))
+                conn.execute(f"UPDATE {_quote(tables[table])} SET {_quote(column)} = CAST(x'eda080' AS TEXT) WHERE rowid = ?", (rowid + 20,))
+        conn.execute(f'DELETE FROM {_quote(tables["things"])} WHERE rowid = 5')
+        conn.execute(f'DELETE FROM {_quote(tables["links"])} WHERE rowid = 1')
+        conn.execute('COMMIT')
+        query_sql.KEY_CHECKS.clear()   # the tables were changed in place, which no import does: what was learnt of their keys is forgotten
+
+    def ask_all(self, conn, ids, questions: Questions, n: int, stats: dict):
+        askers = [None, *(accounts.get_user(conn, ids[u]) for u in ('root', 'ann', 'rita', 'esme', 'wes', 'alba', 'hank', 'vic'))]
+        model = ScriptedModel()
+        for _ in range(n):
+            q = questions.query()
+            asked = json.dumps(questions.item(q), ensure_ascii=False)
+            for user in askers:
+                for how in ('ask', 'text'):
+                    if how == 'ask':
+                        fn, args = (lambda u, a: wq.ask(conn, model, u, a, keep=False)), (user, asked)
+                    else:
+                        try:
+                            text = wq.query_as_text(conn, user, q)
+                        except wq.QaRefused:
+                            continue
+                        fn, args = (lambda u, t: wq.run_text(conn, u, t)), (user, text)
+                    query_sql.ON = True
+                    new = outcome(fn, *args)
+                    query_sql.ON = False
+                    try:
+                        old = outcome(fn, *args)
+                    finally:
+                        query_sql.ON = True
+                    stats['asked'] += 1
+                    stats[new[0]] = stats.get(new[0], 0) + 1
+                    if new[0] == 'ok':
+                        stats['answered'] += '"status": "answered"' in new[1]
+                    if new != old:
+                        self.fail(f'{how} as {user and user["username"]}: {args[1]}\nsql:    {new}\npython: {old}')
+
+    def test_query_and_qa_answer_as_the_python_engine_does(self):
+        query_sql.FALLBACKS.clear()
+        query_sql.IN_SQL.clear()
+        stats = {'asked': 0, 'answered': 0}
+        with self.service() as (base, out):
+            ids = self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                accounts.set_attrs(conn, accounts.get_user(conn, ids['root']), ids['esme'], {'region': 'east'})
+                accounts.set_attrs(conn, accounts.get_user(conn, ids['root']), ids['wes'], {'region': ' west '})
+                self.made_values(conn, 1209)
+                self.ask_all(conn, ids, Questions(conn, 20261209), int(os.environ.get('ONTOPOC_DIFF_QUERIES', 90)), stats)
+                in_sql = sum(query_sql.counts()['in_sql'].values())
+                self.made_values(conn, 1210, repeat_keys=True)
+                self.ask_all(conn, ids, Questions(conn, 20261210), 15, stats)
+                self.made_values(conn, 1212, odd_bytes=True)
+                self.ask_all(conn, ids, Questions(conn, 20261212), int(os.environ.get('ONTOPOC_DIFF_ODD', 10)), stats)
+                self.made_values(conn, 1211, empty=True)
+                self.ask_all(conn, ids, Questions(conn, 20261211), 15, stats)
+            finally:
+                conn.close()
+        counts = query_sql.counts()
+        if os.environ.get('ONTOPOC_DIFF_VERBOSE'):
+            print(json.dumps({'stats': stats, **counts}, ensure_ascii=False, indent=1))
+        self.assertEqual([k for k in counts['fallbacks'] if 'SQLite error' in k], [])
+        self.assertGreater(stats['asked'], 1500)
+        self.assertGreater(stats['answered'], 300)
+        self.assertGreater(in_sql, 500)   # most of the first world's answers are worked out in SQLite
+        self.assertTrue(any('repeats' in k for k in counts['fallbacks']), counts['fallbacks'])
+
+
+class UnreadableBytes(unittest.TestCase):
+    """A stored value that is not UTF-8 text (a BLOB, a lone surrogate's bytes) is refused or read as the Python engine reads it."""
+
+    def test_bytes_that_are_not_text_take_the_python_reading(self):
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        query_sql.register(conn)
+        conn.execute('CREATE TABLE t (v TEXT)')
+        conn.executemany('INSERT INTO t VALUES (?)', [(b'\xff7',), (b'7',), ('7',), (b'\xed\xa0\x80',)])
+        conn.execute("INSERT INTO t VALUES (CAST(x'eda080' AS TEXT))")
+        for reading in (query_sql._key('v'), query_sql._spelling('v'), query_sql._normal('v'), query_sql._unreadable('v')):
+            with self.subTest(reading=reading[:40]):
+                try:
+                    got = conn.execute(f'SELECT {reading} FROM t ORDER BY rowid').fetchall()
+                except sqlite3.Error:
+                    continue   # refused: the Python engine answers instead (query_sql._ask)
+                self.assertEqual(len(got), 5)
+
+
+if __name__ == '__main__':
+    unittest.main()

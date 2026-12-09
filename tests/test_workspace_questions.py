@@ -113,7 +113,15 @@ class QuestionTests(SigningTestCase):
             self.confirmed_orders(team)
             status, body = self.ask(team['ann'])
             self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', CANCELLED), body)
-            self.assertEqual(len(built), 1)   # the answerer's graph is the one ask_questions walks
+            self.assertEqual(len(built), 0)   # worked out in SQLite (query_sql): no graph at all
+            from ontology_poc_generator import query_sql
+            query_sql.ON = False
+            try:
+                status, body = self.ask(team['ann'])
+            finally:
+                query_sql.ON = True
+            self.assertEqual((status, body['answer']['total']), (200, CANCELLED), body)
+            self.assertEqual(len(built), 1)   # worked out in Python: the answerer's graph is the one ask_questions walks
 
     def confirm_view(self, client, type_name, name):
         shown = next(v for v in client.get(f'/api/workspace/types/{type_name}/views')[1]['views'] if v['name'] == name)
