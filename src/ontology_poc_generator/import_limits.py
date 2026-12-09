@@ -14,6 +14,8 @@ still moves it:
                                 100); past it a new one is refused in words until some are used, discarded or an hour old
     ONTOPOC_STAGED_BYTES        the bytes of those files together (unset: ONTOPOC_STAGED_FILES files at ONTOPOC_UPLOAD_MAX_BYTES each, so an upload the
                                 other two allow always fits); the same
+    ONTOPOC_DISK_RESERVE_BYTES  free disk no import may write into, whoever imports (DISK_RESERVE_BYTES here, 1 GiB): staging and pulls are refused in words
+                                when what they may write would leave less
 
 A value that is not a whole number between the least and the most the setting takes is not used: the default is, and the service's log says so. The public demo
 sets none.
@@ -29,6 +31,7 @@ LOG = logging.getLogger(__name__)
 COPY_ROWS = 0   # ONTOPOC_IMPORT_COPY_ROWS unset: a staged import is copied in one write transaction
 STAGED_FILES = 100   # ONTOPOC_STAGED_FILES unset
 STAGED_BYTES = 0   # ONTOPOC_STAGED_BYTES unset: worked out from the other two (staged_bytes)
+DISK_RESERVE_BYTES = 1024 ** 3   # ONTOPOC_DISK_RESERVE_BYTES unset
 
 GIB = 1024 ** 3
 SETTINGS = {   # name -> (the module that owns the default, its constant, the least value taken, the most)
@@ -40,6 +43,7 @@ SETTINGS = {   # name -> (the module that owns the default, its constant, the le
     'ONTOPOC_IMPORT_COPY_ROWS': ('import_limits', 'COPY_ROWS', 0, 10 ** 10),
     'ONTOPOC_STAGED_FILES': ('import_limits', 'STAGED_FILES', 1, 10 ** 4),
     'ONTOPOC_STAGED_BYTES': ('import_limits', 'STAGED_BYTES', 1, 1024 * GIB),
+    'ONTOPOC_DISK_RESERVE_BYTES': ('import_limits', 'DISK_RESERVE_BYTES', 0, 64 * 1024 * GIB),
 }
 
 _SET: dict[str, int] | None = None   # the settings the environment gives, read at first use (tests call reset)
@@ -120,6 +124,10 @@ def staged_files() -> int:
 
 def staged_bytes() -> int:
     return value('ONTOPOC_STAGED_BYTES') or staged_files() * upload_max_bytes()
+
+
+def disk_reserve_bytes() -> int:
+    return value('ONTOPOC_DISK_RESERVE_BYTES')
 
 
 def said(admin: bool) -> dict:

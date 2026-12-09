@@ -679,6 +679,10 @@ class _Parsed:
             except (SourceFileError, import_staging.NoRoom) as exc:
                 self.error = str(exc)
                 self.used()
+            except FileNotFoundError:   # discarded (or swept) between the owner check and the read
+                if not self.id:
+                    raise
+                raise ValueError(_gone_text()) from None
         except BaseException:
             self.used()
             raise
@@ -716,9 +720,9 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
     """The parts of an upload with each staged one ({'staged': id, …}) looked up and read, outside the upload lock: {'filename', '_parsed', …} in its place;
     the others as they are. ValueError (nothing read) when an id is not one of this person's staged files; with preview, when a file is above the old caps.
     release() what it returns."""
-    most = import_limits.staged_files()
-    if len(parts) > most:   # a page upload stages each file first: more than one person may stage would never all be there at once
-        raise ValueError(tr(f'一次上传最多 {most:,} 个文件，这次有 {len(parts):,} 个：请分几次上传', f'One upload takes at most {most:,} files; this one has {len(parts):,}: upload them in several goes'))
+    most, named = import_limits.staged_files(), sum(1 for p in parts if isinstance(p, dict) and 'staged' in p)
+    if named > most:   # each staged file counts against its person's quota: more than that are never all there at once (base64 files are not counted, as before)
+        raise ValueError(tr(f'一次上传最多 {most:,} 个暂存的文件，这次有 {named:,} 个：请分几次上传', f'One upload may name at most {most:,} files staged first; this one names {named:,}: upload them in several goes'))
     out = []
     try:
         for part in parts:

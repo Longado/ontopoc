@@ -45,7 +45,11 @@ class NoRoom(ValueError):
 
 
 class TooWide(ValueError):
-    """More columns than one SQLite table holds, less the two the staging table keeps for itself: the message says how many."""
+    """More columns than one SQLite table holds, less the two the staging table keeps for itself: the message says how many (`columns`, `most`)."""
+
+    def __init__(self, columns: int, most: int):
+        super().__init__(too_wide_text(columns, most))
+        self.columns, self.most = columns, most
 
 
 GROWTH_FLOOR = 1024 * 1024   # a staging file is checked against the free disk each time it doubles past this
@@ -55,6 +59,11 @@ ROW_BYTES = 256   # what a counted row is taken to need on disk before it is rea
 def too_wide_text(columns: int, most: int) -> str:
     return tr(f'这个文件有 {columns:,} 列，超过一张表能存的 {most:,} 列：请只留要用的列',
               f'This file has {columns:,} columns, more than the {most:,} one table can store: keep only the columns you need')
+
+
+def too_wide_table_text(table: str, columns: int, most: int) -> str:
+    return tr(f'“{table}”有 {columns:,} 列，超过一张表能存的 {most:,} 列：请在数据源里建一个只留要用的列的视图，再拉取它',
+              f'"{table}" has {columns:,} columns, more than the {most:,} one table can store: make a view in the source with only the columns you need, and pull that')
 
 
 def directory_of(conn) -> Path:
@@ -74,11 +83,14 @@ def _megabytes(n: int) -> str:
 
 
 def ensure_room(folder: Path, expected: int) -> None:
-    """NoRoom, in words, when the disk holding `folder` has less than HEADROOM times `expected` bytes free."""
+    """NoRoom, in words, when the disk holding `folder` has less than HEADROOM times `expected` bytes free, or writing them would leave less than
+    ONTOPOC_DISK_RESERVE_BYTES free (the reserve holds whoever imports)."""
+    from ontology_poc_generator import import_limits
     free = free_bytes(folder)
-    if free < HEADROOM * expected:
-        raise NoRoom(tr(f'磁盘空间不够：这次导入最多要写约 {_megabytes(expected)} MB，需要约 {_megabytes(HEADROOM * expected)} MB 空闲，现在只有 {_megabytes(free)} MB。请管理员腾出空间后再试',
-                        f'Not enough disk space: this import may write about {_megabytes(expected)} MB and needs about {_megabytes(HEADROOM * expected)} MB free; '
+    needed = max(HEADROOM * expected, expected + import_limits.disk_reserve_bytes())
+    if free < needed:
+        raise NoRoom(tr(f'磁盘空间不够：这次导入最多要写约 {_megabytes(expected)} MB，需要约 {_megabytes(needed)} MB 空闲，现在只有 {_megabytes(free)} MB。请管理员腾出空间后再试',
+                        f'Not enough disk space: this import may write about {_megabytes(expected)} MB and needs about {_megabytes(needed)} MB free; '
                         f'only {_megabytes(free)} MB is free. Ask an admin to free some space, then try again'))
 
 
@@ -142,7 +154,7 @@ class Staged:
     def widen(self, width: int) -> None:
         """TooWide, in words, past the columns a table holds (the version's table could not hold them either)."""
         if width > self.most:
-            raise TooWide(too_wide_text(width, self.most))
+            raise TooWide(width, self.most)
         for at in range(self.width, width):
             self.db.execute(f'ALTER TABLE rows ADD COLUMN c{at} TEXT')
         self.width = max(self.width, width)

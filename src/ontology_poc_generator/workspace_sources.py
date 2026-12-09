@@ -554,7 +554,10 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                 # room for what was counted (a source that cannot count: a little); the staging file checks again each time it doubles (Staged.add)
                 import_staging.ensure_room(folder, min(import_limits.pull_max_bytes(), max(import_staging.GROWTH_FLOOR, (counted or 0) * import_staging.ROW_BYTES)))
                 columns, batches = live.stream(table, cap + 1)
-                staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))
+                try:
+                    staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))
+                except import_staging.TooWide as exc:   # said of the table, not of a file
+                    raise SourceError(import_staging.too_wide_table_text(table, exc.columns, exc.most)) from None
                 fetched = getattr(live, 'report', None)   # a REST pull: pages read, the page cap, array fields, cells redacted
             if not len(staged) or not staged.names:
                 raise SourceError(tr(f'“{table}”里没有数据行或没有能读成文字的列', f'"{table}" has no data rows or no column that can be read as text') + (tr(f'（二进制列没读：{tr("、", ", ").join(left_out)}）', f' (binary columns were not read: {", ".join(left_out)})') if left_out else ''))
