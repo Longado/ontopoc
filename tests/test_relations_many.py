@@ -403,3 +403,71 @@ class PairingFingerprintTests(ManyCase):
             self.assertEqual(after['check']['numbers'], before)
             self.assertEqual(after['state'], 'needs_look', after)
             self.assertIn('2', after['reason'])
+
+
+
+class LimitedReaderPairsTests(ManyCase):
+    """Whether a shared key makes more pairs than a question may read (MAX_SHARED_PAIRS) is decided over the rows the asker may read, and the refusal names
+    only the cap, never a count. The fixture makes 6 pairs over every row; rita's row rule on answers leaves her Q2 (1 pair: a4 with l4) or Q1 (5 pairs: two
+    answers by two labels on Q1 + 1, and one by one on Q1 + 2). With the cap at 3, pairs only rows she may not read make must neither refuse her nor be
+    counted to her: a reader whose hidden rows make pairs looks exactly like one whose rows make none (#205)."""
+    COUNT = 'SELECT l.label, count(a) FROM (a:answer)-[:answer_label]->(l:label) GROUP BY l.label'
+
+    def limited(self, base, variable):
+        from tests.test_access import GOOD, Client
+        team = self.team(base, [table('answers', ANSWERS), table('labels', LABELS)], [ANSWER, LABEL])
+        self.propose(team, LABELLED)
+        self.confirm(team, 'answer_label')
+        admin = team['admin']
+        admin.post('/api/users', {'username': 'rita', 'display_name': 'Rita', 'role': 'builder', 'password': 'first password 1'})
+        rita = Client(base)
+        rita.login('rita', 'first password 1')
+        rita.post('/api/auth/password', {'current': 'first password 1', 'new': GOOD})
+        ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        status, body = admin.post('/api/workspace/row-rules', {'type': 'answer', 'rules': [{'column': 'variable', 'value': variable, 'user_ids': [ids['rita']]}]})
+        self.assertEqual(status, 200, body)
+        return {**team, 'rita': rita}
+
+    def scope_line(self, client) -> tuple[list, str]:
+        """(the relations the Q&A page lists, every reason it gives for answer_label left out)."""
+        status, body = client.get('/api/workspace/ask')
+        self.assertEqual(status, 200, body)
+        return [r['id'] for r in body['relations']], ' '.join(str(d.get('reason')) for d in body['left_out'] if d['id'] == 'relation:answer_label')
+
+    def test_pairs_only_rows_she_may_not_read_make_neither_refuse_her_nor_hide_the_relation(self):
+        from unittest import mock
+        from ontology_poc_generator import workspace_questions
+        with self.service(gateway=None) as (base, out):
+            team = self.limited(base, 'Q2')
+            with mock.patch.object(workspace_questions, 'MAX_SHARED_PAIRS', 3):
+                mine = team['rita'].post('/api/workspace/query', {'text': self.COUNT})[1]
+                listed, left = self.scope_line(team['rita'])
+                root = team['admin'].post('/api/workspace/query', {'text': self.COUNT})[1]
+                root_listed, root_left = self.scope_line(team['admin'])
+            self.assertEqual(mine['status'], 'answered', mine)
+            self.assertEqual({g[0]: g[1] for g in mine['answer']['groups']}, {'equals': 1})
+            self.assertIn('answer_label', listed)
+            self.assertEqual(left, '')
+            # root reads every row: 6 pairs, more than 3, refused and left out as before, and told only the cap
+            self.assertEqual(root['status'], 'refused', root)
+            self.assertNotIn('answer_label', root_listed)
+            for text in (root['reason'], root_left):
+                self.assertIn('Answer reads as label', text)
+                self.assertIn('3', text)
+                self.assertNotIn('6', text)
+
+    def test_her_own_pairs_over_the_cap_refuse_her_naming_only_the_cap(self):
+        from unittest import mock
+        from ontology_poc_generator import workspace_questions
+        with self.service(gateway=None) as (base, out):
+            team = self.limited(base, 'Q1')
+            with mock.patch.object(workspace_questions, 'MAX_SHARED_PAIRS', 3):
+                mine = team['rita'].post('/api/workspace/query', {'text': self.COUNT})[1]
+                listed, left = self.scope_line(team['rita'])
+            self.assertEqual(mine['status'], 'refused', mine)
+            self.assertNotIn('answer_label', listed)
+            for text in (mine['reason'], left):
+                self.assertIn('Answer reads as label', text)
+                self.assertIn('3', text)
+                self.assertNotIn('5', text)   # her own count
+                self.assertNotIn('6', text)   # every row's
