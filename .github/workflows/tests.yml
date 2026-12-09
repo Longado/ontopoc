@@ -21,6 +21,53 @@ jobs:
       - run: python -m pip install -e ".[check]"
       - run: PYTHONPATH=src python -m unittest discover -s tests -v
 
+  sandbox:
+    # The Python-step tests skip when the pinned sandbox is missing; this job installs it and fails if it is not available, so they can never skip silently.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ONTOPOC_PYTHON_RUNTIME: ${{ github.workspace }}/.python-wasi
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[check]"
+      - run: python -m pip install --require-hashes -r requirements/python-step.txt
+      - name: Read the pinned runtime hash
+        id: pin
+        run: echo "sha=$(python -c "from ontology_poc_generator.pipeline_python import RUNTIME; print(RUNTIME['zip_sha256'])")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .python-wasi
+          key: python-wasi-${{ steps.pin.outputs.sha }}
+      - name: Install the pinned runtime (checked by SHA-256)
+        run: python -m ontology_poc_generator.pipeline_python install
+      - name: Guard, the sandbox must be available
+        # The default ~/.cache/ontopoc/python-wasi-compiled, made on first use as on a fresh host; on failure, print why.
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          from ontology_poc_generator import pipeline_python as p
+          a = p.availability()
+          print(a)
+          if not a['available']:
+              root = p.compiled_root()
+              print('compiled_root:', root)
+              for parent in [root, *root.parents]:
+                  subprocess.run(['ls', '-ld', str(parent)])
+              try:
+                  p.module_for_run()
+                  print('module_for_run: ok')
+              except p.ModuleProblem as exc:
+                  print('module_for_run ModuleProblem:', exc.code)
+              except Exception as exc:
+                  print('module_for_run', type(exc).__name__, exc)
+              sys.exit('sandbox not available: %s' % a['reason'])
+          PY
+      - run: python -m unittest -v tests.test_pipeline_python tests.test_readiness tests.test_published_functions
+
   page:
     runs-on: ubuntu-latest
     timeout-minutes: 5

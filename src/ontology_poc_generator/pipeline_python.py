@@ -294,6 +294,15 @@ def without_code(steps: list[dict]) -> list[dict]:
 
 # --- the runtime: where it is, installing it, checking it ---------------------------------------------------------------------------------------------
 
+def _missing_folders(path: Path) -> list[Path]:
+    """The folders of `path` that are not there yet, the top one first (/ always is)."""
+    missing = []
+    while not os.path.lexists(path):
+        missing.insert(0, path)
+        path = path.parent
+    return missing
+
+
 def runtime_dir() -> Path:
     base = os.environ.get('ONTOPOC_PYTHON_RUNTIME') or str(Path.home() / '.cache' / 'ontopoc' / 'python-wasi')
     return Path(base) / RUNTIME['name']
@@ -344,7 +353,11 @@ def install(target: Path | None = None, source: str | None = None) -> Path:
         return target
     except RuntimeBroken:
         pass
-    target.parent.mkdir(parents=True, exist_ok=True)
+    for folder in _missing_folders(target.parent):   # 0755 whatever the umask: the compiled modules' folder may sit in these (no group write above it)
+        try:
+            os.mkdir(folder, 0o755)
+        except FileExistsError:
+            pass
     work = Path(tempfile.mkdtemp(prefix='.install-', dir=target.parent))
     try:
         archive = work / 'runtime.zip'
@@ -396,21 +409,39 @@ def compiled_root() -> Path:
 
 
 def _open_to_others(path: Path) -> Path | None:
-    """The first folder above `path` that a group or another user can write into (so could swap what is under it), or None."""
+    """The first folder above `path` that a group or another user can write into (so could swap what is under it), or that is a link or cannot be read,
+    or None. No exception for sticky folders: /tmp is refused. The caller passes a path whose parents all exist."""
     for parent in path.parents:
         try:
-            if os.lstat(parent).st_mode & 0o022:
-                return parent
+            st = os.lstat(parent)
         except OSError:
+            return parent
+        if st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode):
             return parent
     return None
 
 
-def _private_root() -> Path:
-    root = compiled_root()
-    if _open_to_others(root) is not None:
+def _make_private(folder: Path) -> None:
+    """Make one missing folder of the path, 0700, never through a link. Something put there in between is used only when it is a folder of this user's
+    that no one else can write into."""
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(folder)
+    if stat.S_ISLNK(st.st_mode) or st.st_mode & 0o022:
         raise ModuleProblem('shared_place')
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise ModuleProblem('permissions')
+
+
+def _private_root() -> Path:
+    root = Path(os.path.abspath(compiled_root()))
+    missing = _missing_folders(root)
+    if _open_to_others(missing[0] if missing else root) is not None:   # the deepest folder that is there and all above it, as they are now
+        raise ModuleProblem('shared_place')
+    for folder in missing:
+        _make_private(folder)
     st = os.lstat(root)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise ModuleProblem('permissions')
