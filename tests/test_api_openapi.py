@@ -20,26 +20,61 @@ def rendered(doc: dict) -> str:
 
 
 def covers(old, new, at: str, problems: list) -> None:
-    """`new` keeps everything `old` holds: its keys and properties, and no required field `old` did not require."""
+    """`new` keeps every promise `old` makes to a client: every key, property and parameter; no field newly required (in a schema that had a required list
+    or none); no enum value lost and no enum where any value went; every oneOf/anyOf form still accepted; the same $ref; no allOf part added; every
+    other value the same (descriptions and summaries may be reworded). Lists of objects are compared item by item: parameters by (in, name), oneOf and
+    anyOf by a new form that covers each old one, others by position."""
     if isinstance(old, dict) and isinstance(new, dict):
         for key, value in old.items():
-            if key == 'required' and isinstance(value, list):
-                extra = sorted(set(new.get('required', [])) - set(value))
+            if key not in new:
+                problems.append(f'{at}.{key}: gone')
+            elif key == 'required' and isinstance(value, list):
+                extra = sorted(set(new[key]) - set(value)) if isinstance(new[key], list) else [new[key]]
                 if extra:
                     problems.append(f'{at}: newly required {extra}')
-            elif key not in new:
-                problems.append(f'{at}.{key}: gone')
             else:
                 covers(value, new[key], f'{at}.{key}', problems)
-        if 'properties' in new and 'properties' not in old and new.get('required'):
-            problems.append(f'{at}: required fields where there were none')
+        for key in ('required', 'enum', 'const'):
+            if key not in old and new.get(key):
+                problems.append(f'{at}: {key} {new[key]!r} where there was none')
     elif isinstance(old, list) and isinstance(new, list):
+        last = at.rsplit('.', 1)[-1]
         if all(not isinstance(v, (dict, list)) for v in old):
             missing = [v for v in old if v not in new]
-            if missing and not at.endswith('.required'):
+            if missing:
                 problems.append(f'{at}: lost {missing}')
+        elif last == 'parameters':
+            def named(p):
+                return (p.get('in'), p.get('name')) if isinstance(p, dict) else None
+            found = {named(p): p for p in new}
+            for p in old:
+                if named(p) not in found:
+                    problems.append(f'{at}[{named(p)}]: gone')
+                else:
+                    covers(p, found[named(p)], f'{at}[{named(p)}]', problems)
+            for p in new:
+                if named(p) not in {named(q) for q in old} and isinstance(p, dict) and p.get('required'):
+                    problems.append(f'{at}[{named(p)}]: a new required parameter')
+        elif last in ('oneOf', 'anyOf'):
+            for i, form in enumerate(old):
+                if not any(not _found(form, other, f'{at}[{i}]') for other in new):
+                    problems.append(f'{at}[{i}]: no form takes {form!r} any more')
+        else:
+            if last == 'allOf' and len(new) > len(old):
+                problems.append(f'{at}: {len(new) - len(old)} more parts to meet')
+            for i, value in enumerate(old):
+                if i >= len(new):
+                    problems.append(f'{at}[{i}]: gone')
+                else:
+                    covers(value, new[i], f'{at}[{i}]', problems)
     elif old != new and not at.endswith(('.description', '.summary')):
         problems.append(f'{at}: {old!r} became {new!r}')
+
+
+def _found(old, new, at: str) -> list:
+    problems: list = []
+    covers(old, new, at, problems)
+    return problems
 
 
 def breaking_changes() -> dict:
