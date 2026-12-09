@@ -1,0 +1,114 @@
+"""How much one upload or one pull may bring in, and how long a source's statement may run: settings a self-hosted install raises, read once from the environment
+at first use (as heavy_work reads its own). Unset, each is today's constant in the module that owns it, read when it is asked for, so a test that patches the constant
+still moves it:
+
+    ONTOPOC_UPLOAD_MAX_BYTES    one table file staged for a workspace upload, in bytes (company_sources.MAX_BYTES, 10 MiB)
+    ONTOPOC_UPLOAD_MAX_CELLS    cells read from one CSV file staged for a workspace upload (company_sources.MAX_CELLS, 1,000,000); an Excel file stays at
+                                company_sources.MAX_CELLS whatever this says, because openpyxl holds what it reads
+    ONTOPOC_PULL_MAX_ROWS       rows one pull from a database may bring (source_connect.MAX_PULL_ROWS, 500,000)
+    ONTOPOC_PULL_MAX_BYTES      the payload one pull may bring, in bytes (source_connect.MAX_PULL_BYTES, 200 MiB)
+    ONTOPOC_STATEMENT_SECONDS   how long a database source's statement may run (source_connect.STATEMENT_SECONDS, 60)
+    ONTOPOC_IMPORT_COPY_ROWS    rows a staged import copies into the workspace per write transaction (COPY_ROWS here, 0: the whole table in one); a smaller
+                                number lets other writes in between a large copy's pieces
+
+A value that is not a whole number at or above the least the setting takes is not used: the default is, and the service's log says so. The public demo sets none.
+An admin reads the values in force, with the name of each setting, on the readiness answer (said)."""
+from __future__ import annotations
+
+from importlib import import_module   # bound here: a test that patches importlib.import_module for a driver leaves the defaults alone
+import logging
+import os
+import threading
+
+LOG = logging.getLogger(__name__)
+COPY_ROWS = 0   # ONTOPOC_IMPORT_COPY_ROWS unset: a staged import is copied in one write transaction
+
+SETTINGS = {   # name -> (the module that owns the default, its constant, the least value taken)
+    'ONTOPOC_UPLOAD_MAX_BYTES': ('company_sources', 'MAX_BYTES', 1),
+    'ONTOPOC_UPLOAD_MAX_CELLS': ('company_sources', 'MAX_CELLS', 1),
+    'ONTOPOC_PULL_MAX_ROWS': ('source_connect', 'MAX_PULL_ROWS', 1),
+    'ONTOPOC_PULL_MAX_BYTES': ('source_connect', 'MAX_PULL_BYTES', 1),
+    'ONTOPOC_STATEMENT_SECONDS': ('source_connect', 'STATEMENT_SECONDS', 1),
+    'ONTOPOC_IMPORT_COPY_ROWS': ('import_limits', 'COPY_ROWS', 0),
+}
+
+_SET: dict[str, int] | None = None   # the settings the environment gives, read at first use (tests call reset)
+_MADE = threading.Lock()
+
+
+def from_environment(env) -> dict[str, int]:
+    """{name: value} for each setting the environment gives a usable value; the rest are left to their defaults."""
+    out = {}
+    for name, (_, _, least) in SETTINGS.items():
+        raw = env.get(name)
+        if raw in (None, ''):
+            continue
+        try:
+            value = int(str(raw).strip().replace('_', ''))
+        except ValueError:
+            value = None
+        if value is None or value < least:
+            LOG.warning('%s=%r cannot be used: the default is used', name, raw)
+            continue
+        out[name] = value
+    return out
+
+
+def _given() -> dict[str, int]:
+    global _SET
+    with _MADE:
+        if _SET is None:
+            _SET = from_environment(os.environ)
+        return _SET
+
+
+def reset() -> None:
+    """Read the environment again at the next use (tests)."""
+    global _SET
+    with _MADE:
+        _SET = None
+
+
+def default(name: str) -> int:
+    module, constant, _ = SETTINGS[name]
+    return getattr(import_module(f'ontology_poc_generator.{module}'), constant)
+
+
+def value(name: str) -> int:
+    """The value in force: the environment's, else the owning module's constant as it is now."""
+    given = _given()
+    return given[name] if name in given else default(name)
+
+
+def upload_max_bytes() -> int:
+    return value('ONTOPOC_UPLOAD_MAX_BYTES')
+
+
+def upload_max_cells() -> int:
+    return value('ONTOPOC_UPLOAD_MAX_CELLS')
+
+
+def pull_max_rows() -> int:
+    return value('ONTOPOC_PULL_MAX_ROWS')
+
+
+def pull_max_bytes() -> int:
+    return value('ONTOPOC_PULL_MAX_BYTES')
+
+
+def statement_seconds() -> int:
+    return value('ONTOPOC_STATEMENT_SECONDS')
+
+
+def copy_rows() -> int:
+    return value('ONTOPOC_IMPORT_COPY_ROWS')
+
+
+def said(admin: bool) -> dict:
+    """The limits in force, for the readiness answer: {key: value} for anyone signed in (the page says the upload limit before a file is sent); an admin also reads
+    {key: {'value', 'default', 'setting'}}."""
+    keys = {'upload_max_bytes': 'ONTOPOC_UPLOAD_MAX_BYTES', 'upload_max_cells': 'ONTOPOC_UPLOAD_MAX_CELLS', 'pull_max_rows': 'ONTOPOC_PULL_MAX_ROWS',
+            'pull_max_bytes': 'ONTOPOC_PULL_MAX_BYTES', 'statement_seconds': 'ONTOPOC_STATEMENT_SECONDS', 'copy_rows': 'ONTOPOC_IMPORT_COPY_ROWS'}
+    if admin:
+        return {key: {'value': value(name), 'default': default(name), 'setting': name} for key, name in keys.items()}
+    return {key: value(name) for key, name in keys.items()}

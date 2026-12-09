@@ -26,8 +26,8 @@ from pathlib import Path
 from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import recheck_after_write
 from ontology_poc_generator.source_connect import (
-    DEFAULT_PORTS, generic_failure, KINDS, MAX_PULL_ROWS, TLS_MODES, SourceError, check_ca, connect, describe, records_of, screen_host)
-from ontology_poc_generator import source_connect, source_rest
+    DEFAULT_PORTS, generic_failure, KINDS, TLS_MODES, SourceError, check_ca, connect, describe, records_of, screen_host)
+from ontology_poc_generator import import_limits, source_connect, source_rest
 from ontology_poc_generator.source_vault import seal, unseal
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
@@ -520,6 +520,10 @@ def _plan_for(conn, dataset: str, mode: str, key_columns, records: list[dict]) -
     return plan_upload(conn, dataset, records, mode=mode if existing else None, key_columns=key_columns if existing and mode == 'update_by_key' else None, rows_in=len(records))
 
 
+def too_many_rows(table: str, cap: int) -> str:
+    return tr(f'“{table}”超过 {cap:,} 行，一次读不完。在数据库里建一个只含需要的行和列的视图，再读那个视图', f'"{table}" has more than {cap:,} rows and cannot be read in one go. Create a view with only the rows and columns you need in the database, and read that view')
+
+
 def _taken_text(dataset: str) -> str:
     return tr(f'数据集“{dataset}”已经从另一张表读来，不能再写进去；换一个名字', f'The dataset "{dataset}" was read from another table and cannot be written to again. Pick another name')
 
@@ -539,11 +543,12 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
             return finish_run(conn, start_run(conn, 'source', source['name'], table, reason, who, schedule_id), 'skipped', dataset=dataset, error=tr('上一次拉取还没结束，这次跳过', 'The last pull has not finished, so this one was skipped'))
         run_id = start_run(conn, 'source', source['name'], table, reason, who, schedule_id)
         try:
+            cap = import_limits.pull_max_rows()
             with _open(conn, source) as live:
-                columns, rows = live.read(table, MAX_PULL_ROWS + 1)
+                columns, rows = live.read(table, cap + 1)
                 fetched = getattr(live, 'report', None)   # a REST pull: pages read, the page cap, array fields, cells redacted
-            if len(rows) > MAX_PULL_ROWS:
-                raise SourceError(tr(f'“{table}”超过 {MAX_PULL_ROWS:,} 行，一次读不完。在数据库里建一个只含需要的行和列的视图，再读那个视图', f'"{table}" has more than {MAX_PULL_ROWS:,} rows and cannot be read in one go. Create a view with only the rows and columns you need in the database, and read that view'))
+            if len(rows) > cap:
+                raise SourceError(too_many_rows(table, cap))
             records, left_out = records_of(columns, rows)
             if not records or not records[0]:
                 raise SourceError(tr(f'“{table}”里没有数据行或没有能读成文字的列', f'"{table}" has no data rows or no column that can be read as text') + (tr(f'（二进制列没读：{tr("、", ", ").join(left_out)}）', f' (binary columns were not read: {", ".join(left_out)})') if left_out else ''))
