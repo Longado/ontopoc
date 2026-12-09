@@ -19,13 +19,14 @@ import json
 
 import openpyxl
 
-from ontology_poc_generator import query_sql
+from ontology_poc_generator import notices, query_sql
 from ontology_poc_generator.workspace_store import _quote, open_workspace
 from tests import test_row_rule_leaks as leaks
 from tests.test_ai_property import TICKET, AiPropertyCase
 from tests.test_downloads import fetch, sheet_rows
 from tests.test_object_relations import table_csv
 from tests.test_pipeline_llm import TICKETS, RowModel
+from tests.test_relation_depth import PAIRS, TAG_POINTS, DepthCase, number, sql_db
 
 DOUBLED = {'type': 'order', 'english_name': 'doubled', 'name': 'Doubled', 'kind': 'function', 'expression': 'amount * 2'}
 BIG = {'name': 'BigOrders', 'type': 'order', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 1000}]}   # O3 only (900 * 2)
@@ -177,6 +178,51 @@ class AiValuesAcrossARowGap(AiPropertyCase):
                 shown[fail] = drop(self.line(team['lim'])['ai']['values'])
         self.assertEqual(shown[()]['counts'], {'answered': len(mine) - 1})
         self.assertEqual(shown[(hidden,)], shown[()])
+
+
+class DoubledFlagAndNoticeAcrossARowGap(DepthCase):
+    """The doubled-sum flag (the explorer's chart, over all its rows and per group) and a notice condition's aggregate read the statistic Tag points by row
+    number. A1's row is taken out of the articles table and written again at its end, and A1 and A2 (which both reach T1) are given one title: A1 is then
+    row 6 at place 5, A2 row 2 at place 1. Read by place, the chart's sum loses its flag, the group of A1 and A2 does too, and the notice reads A5's value."""
+
+    def gapped(self, base, out):
+        team = self.world(base)
+        self.derive(team, TAG_POINTS)
+        conn = open_workspace(out / 'workspace.sqlite')
+        try:
+            table = _quote(conn.execute("SELECT d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id WHERE d.name = 'articles'").fetchone()[0])
+            conn.execute('BEGIN IMMEDIATE')
+            a1 = conn.execute(f"SELECT id, title, words FROM {table} WHERE id = 'A1'").fetchone()
+            conn.execute(f"DELETE FROM {table} WHERE id = 'A1'")
+            conn.execute(f'INSERT INTO {table} (id, title, words) VALUES (?, ?, ?)', ('A1', 'shared title', a1[2]))
+            conn.execute(f"UPDATE {table} SET title = 'shared title' WHERE id = 'A2'")
+            conn.execute('COMMIT')
+            self.assertEqual(conn.execute(f"SELECT _rowid_ FROM {table} WHERE id IN ('A1', 'A2') ORDER BY id").fetchall(), [(6,), (2,)])
+        finally:
+            conn.close()
+        query_sql.KEY_CHECKS.clear()   # the table was changed in place, which no import does
+        return team
+
+    def test_the_doubled_flag_follows_the_rows_a_chart_adds_up_by_their_row_numbers(self):
+        with self.service(gateway=None) as (base, out):
+            bob = self.gapped(base, out)['bob']
+            summed = self.ok(bob.post('/api/workspace/explore/chart', {'query': {'type': 'article'}, 'chart': {'kind': 'number', 'measure': 'derived:tag_points', 'fn': 'sum'}}))
+            self.assertEqual(summed['doubled'], {'relations': ['Article has tag'], 'shared': 1, 'repeated': 0})   # T1, reached by A1 and A2
+            grouped = self.ok(bob.post('/api/workspace/explore/chart', {'query': {'type': 'article'}, 'chart': {'kind': 'bar', 'group': 'title', 'measure': 'derived:tag_points', 'fn': 'sum'}}))
+            flagged = {json.dumps(g, ensure_ascii=False) for g in grouped['groups'] if g.get('doubled')}
+            self.assertEqual(len(flagged), 1, grouped['groups'])
+            self.assertIn('shared title', flagged.pop())
+
+    def test_a_notice_conditions_aggregate_is_the_objects_own_value(self):
+        with self.service(gateway=None) as (base, out):
+            self.gapped(base, out)
+            total = sql_db().execute(f"SELECT SUM(CAST(t.score AS INTEGER)) FROM ({PAIRS}) p JOIN tags t ON t.tag = p.tag WHERE p.article = 'A1'").fetchone()[0]
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                value, problem, doubled = notices._aggregate(conn, 'article', {'relation': 'article_tag', 'fn': 'sum', 'column': 'score'}, {'id': 'A1'})
+            finally:
+                conn.close()
+            self.assertEqual((number(value), problem, doubled), (total, None, None))
 
 
 if __name__ == '__main__':
