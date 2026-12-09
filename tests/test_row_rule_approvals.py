@@ -1,0 +1,193 @@
+"""Approvals and writes on a row-limited type, on the invented data of test_row_rule_leaks: lim reads only the north-region orders, Ann (an all-rows rule) and
+admin read every order, and Bob, whom the rule does not name, reads none.
+
+O6. An approval reads every row (is the key free, which objects does the chain reach): a builder a rule limits on a type who approves a create, a chain or an
+    undo that creates on it would learn, at once and with no second person, whether a hidden row holds a key. So approving one of those on a type limited for
+    the approver (for a chain: any type it reaches) is refused with 403 before anything is read, with two-person confirmation on or off, their own request
+    included, and alike whether the key is held or free. Approving an edit or a delete, which stands on a row the approver reads, is unchanged.
+O5. An approval that finds the key of a create held by a row the submitter cannot read (or a chain reaching rows the submitter's request did not show) used to
+    move the request to needs another look, with "exists now", which the submitter reads. Now the request does not move: the approver gets a 409 with the truth,
+    an admin-only log line is written, and the request waits until the approver rejects it. The submitter then reads a plain rejection with the note, byte for
+    byte like any other.
+O1. The passivity invariant: no route lets a row-limited person write a row they cannot read.
+Each "alike" is compared, byte for byte, between two worlds that differ only in a row kept from lim."""
+import json
+import unittest
+from urllib.parse import quote
+
+from tests.test_object_relations import table_csv
+from tests.test_row_rule_leaks import ORDERS, LeakCase
+from tests.test_row_rule_leaks_2 import CLOSE
+from tests.test_row_rule_leaks_undo import DROP, EN, NEW_ORDER, REQUESTS, SET_AMOUNT, text, timeless
+
+
+def load_tests(loader, standard, pattern):
+    return unittest.TestSuite(cls(name) for cls in (ApprovalTests,) for name in vars(cls) if name.startswith('test_'))
+
+
+TAKE = {'name': 'Take order', 'type': 'customer', 'kind': 'chain', 'description': 'An order taken for the customer',
+        'steps': [{'op': 'create', 'relation': 'order_customer', 'properties': ['order_id', 'region', 'amount', 'status', 'placed']}]}
+NORTH = {'customer_id': 'C4', 'region': 'north', 'amount': '10', 'status': '0', 'placed': '2026-02-01'}
+NOTE = 'Not this one'
+HELD = 'action_held'   # the admin-only line an approval held for the submitter writes
+
+
+def south(order_id, customer):
+    return {'order_id': order_id, 'customer_id': customer, 'region': 'south', 'amount': '70', 'status': '0', 'placed': '2026-02-02'}
+
+
+class ApprovalTests(LeakCase):
+    def action(self, team, action):
+        status, body = team['ann'].post('/api/workspace/actions', action)
+        self.assertEqual(status, 200, body)
+        shown = team['bob'].get('/api/workspace/actions/' + quote(action['name']))[1]
+        status, body = team['bob'].post('/api/workspace/actions/confirm', {'id': action['name'], 'version': shown['version']})
+        self.assertEqual(status, 200, body)
+
+    def orders(self, team, rows):
+        status, body = team['admin'].post('/api/workspace/datasets/upload', {'files': [table_csv('orders.csv', rows, target='orders', mode='overwrite')]})
+        self.assertEqual(status, 200, body)
+
+    def submit(self, client, action, key, **payload):
+        status, body = client.post('/api/workspace/actions/submit', {'action': action['name'], 'key': key, **payload})
+        self.assertEqual(status, 200, body)
+        return body['record']
+
+    def decide(self, client, record, decision='approve', **more):
+        return client.post('/api/workspace/actions/decide', {'id': record, 'decision': decision, **({'note': more.pop('note')} if 'note' in more else {})}, **more)
+
+    def lims_view(self, team, *actions):
+        """Everything lim reads of these actions' requests: each action's page (its requests and log), the queue, the agent requests' log at the page, the order
+        and customer types' logs, and lim's notices."""
+        lim = team['lim']
+        return {'actions': [timeless(lim.get('/api/workspace/actions/' + quote(a['name']))) for a in actions],
+                'queue': timeless([i for i in lim.get('/api/workspace/queue')[1]['items'] if i['kind'] == 'approval']),
+                'requests': timeless(lim.get(REQUESTS)), 'types': [timeless(lim.get(f'/api/workspace/types/{t}/log')) for t in ('order', 'customer')],
+                'notices': timeless(lim.get('/api/workspace/notices'))}
+
+    def held_lines(self, client):
+        status, body = client.get('/api/workspace/types/order/log')
+        self.assertEqual(status, 200, body)
+        return [e for e in body['log'] if e['change'] == HELD]
+
+    def state(self, team, action, record):
+        return next(r['state'] for r in team['admin'].get('/api/workspace/actions/' + quote(action['name']))[1]['records'] if r['id'] == record)
+
+    # --- O6 -------------------------------------------------------------------------------------------------------------------------------------------
+
+    def limited_approvals(self, held: bool):
+        """With two-person confirmation off, lim submits a create on O7 (held by a hidden row, or free) and a chain from C4 (reaching a hidden order of C4's, or
+        not), and lim tries to approve each, then Ann's create; with it on, lim tries Ann's create again. What lim is told, and the states after."""
+        said = {}
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, ann, admin = team['lim'], team['ann'], team['admin']
+            for action in (NEW_ORDER, CLOSE, SET_AMOUNT, DROP):
+                self.action(team, action)
+            self.orders(team, ORDERS + ([south('O7', 'C2'), south('O8', 'C4')] if held else [south('O10', 'C2'), south('O11', 'C2')]))
+            self.assertEqual(admin.post('/api/settings', {'two_person': False})[0], 200)
+            create = self.submit(lim, NEW_ORDER, {'order_id': 'O7'}, params={c: NORTH[c] for c in NEW_ORDER['properties']})
+            chain = self.submit(lim, CLOSE, {'customer_id': 'C4'}, params={'1:name': 'Closed', '2:status': '2'}, reason='closing')
+            anns = self.submit(ann, NEW_ORDER, {'order_id': 'O12'}, params={c: NORTH[c] for c in NEW_ORDER['properties']})
+            said['own create'] = self.decide(lim, create, **EN)
+            said['own create zh'] = self.decide(lim, create)
+            said['own chain'] = self.decide(lim, chain, **EN)
+            said['anns create'] = self.decide(lim, anns, **EN)
+            self.assertEqual(admin.post('/api/settings', {'two_person': True})[0], 200)
+            said['anns create, two-person on'] = self.decide(lim, anns, **EN)
+            said['states'] = [self.state(team, a, r) for a, r in ((NEW_ORDER, create), (CLOSE, chain), (NEW_ORDER, anns))]
+            said['view'] = self.lims_view(team, NEW_ORDER, CLOSE)
+            # an edit and a delete stand on a row lim reads: lim approves them as before
+            self.assertEqual(admin.post('/api/settings', {'two_person': False})[0], 200)
+            edit = self.submit(lim, SET_AMOUNT, {'order_id': 'O4'}, params={'amount': '222'})
+            drop = self.submit(ann, DROP, {'order_id': 'O2'}, reason='entered twice')
+            said['edit'] = self.decide(lim, edit, **EN)
+            said['delete'] = self.decide(lim, drop, **EN)
+            # Ann reads every order: she approves the create and the chain as before (the held ones are held: O5)
+            said['ann'] = self.decide(ann, anns, **EN)
+        return said
+
+    def test_a_limited_builder_may_not_approve_a_create_or_chain_on_a_type_limited_for_them_even_their_own_with_two_person_off_and_is_refused_alike_for_a_held_and_a_free_key(self):
+        held, free = self.limited_approvals(True), self.limited_approvals(False)
+        for step in ('own create', 'own create zh', 'own chain', 'anns create', 'anns create, two-person on', 'states', 'view'):
+            self.assertEqual(text(held[step]), text(free[step]), step)
+        for step in ('own create', 'own chain', 'anns create', 'anns create, two-person on'):
+            self.assertEqual(held[step][0], 403, (step, held[step]))
+        self.assertIn('row rule', held['own create'][1]['error'])
+        self.assertIn('行规则', held['own create zh'][1]['error'])
+        self.assertEqual(held['own create'], held['own chain'])   # the same words for a create and a chain: nothing about either is read
+        self.assertEqual(held['states'], ['pending', 'pending', 'pending'])
+        for said in (held, free):
+            self.assertEqual((said['edit'][0], said['edit'][1].get('state')), (200, 'approved'), said['edit'])
+            self.assertEqual((said['delete'][0], said['delete'][1].get('state')), (200, 'approved'), said['delete'])
+            self.assertEqual((said['ann'][0], said['ann'][1].get('state')), (200, 'approved'), said['ann'])
+
+    # --- O5 -------------------------------------------------------------------------------------------------------------------------------------------
+
+    def held_then_rejected(self, held: bool, chain: bool):
+        """lim submits a create on O7 (or, `chain`, the chain CLOSE from C4 and the chain TAKE creating O7 for C4). Where a row lim cannot read holds O7 and C4
+        has a hidden order (`held`), Ann approves and is told; where not, she does nothing. Then Ann rejects with a note. What lim reads at each point; what
+        Ann and admin are told."""
+        said = {}
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, ann, admin = team['lim'], team['ann'], team['admin']
+            actions = (CLOSE, TAKE) if chain else (NEW_ORDER,)
+            for action in actions:
+                self.action(team, action)
+            self.orders(team, ORDERS + ([south('O7', 'C2'), south('O8', 'C4')] if held else [south('O10', 'C2'), south('O11', 'C2')]))
+            if chain:
+                records = [self.submit(lim, CLOSE, {'customer_id': 'C4'}, params={'1:name': 'Closed', '2:status': '2'}, reason='closing'),
+                           self.submit(lim, TAKE, {'customer_id': 'C4'}, params={f'1:{c}': v for c, v in {'order_id': 'O7', **NORTH}.items() if c != 'customer_id'})]
+            else:
+                records = [self.submit(lim, NEW_ORDER, {'order_id': 'O7'}, params={c: NORTH[c] for c in NEW_ORDER['properties']})]
+            said['submitted'] = self.lims_view(team, *actions)
+            if held:
+                said['approve'] = [self.decide(ann, r, **EN) for r in records]
+                said['approve zh'] = [self.decide(ann, r) for r in records]
+            said['pending'] = [self.state(team, actions[i], r) for i, r in enumerate(records)]
+            said['held'] = self.lims_view(team, *actions)
+            said['lines'] = {who: self.held_lines(team[who]) for who in ('admin', 'ann', 'lim')}
+            said['reject'] = [self.decide(ann, r, 'reject', note=NOTE, **EN) for r in records]
+            said['rejected'] = self.lims_view(team, *actions)
+            said['states'] = [self.state(team, actions[i], r) for i, r in enumerate(records)]
+        return said
+
+    def check_held(self, chain: bool):
+        held, free = self.held_then_rejected(True, chain), self.held_then_rejected(False, chain)
+        # the approver is told the truth, in both languages; nothing moves
+        for (status, body), (_, zh) in zip(held['approve'], held['approve zh']):
+            self.assertEqual(status, 409, body)
+            self.assertIn('the submitter cannot read', body['error'])
+            self.assertIn('Reject it', body['error'])
+            self.assertIn('提交人看不到', zh['error'])
+        self.assertEqual(held['pending'], ['pending'] * len(held['pending']))
+        # an admin-only line: admin reads it, Ann (who approved) and lim do not
+        self.assertEqual(len(held['lines']['admin']), 2 * len(held['approve']), held['lines'])
+        self.assertEqual((held['lines']['ann'], held['lines']['lim'], free['lines']['admin']), ([], [], []))
+        # lim reads the same before the approval, while it is held, and after the rejection, as in a world where Ann just rejected it
+        for step in ('submitted', 'held', 'reject', 'rejected', 'states'):
+            self.assertEqual(text(held[step]), text(free[step]), step)
+        self.assertEqual(text(held['held']), text(held['submitted']))
+        self.assertEqual(held['states'], ['rejected'] * len(held['states']))
+        self.assertIn(NOTE, text(held['rejected']))
+
+    def test_an_approval_finding_a_create_key_held_by_a_row_the_submitter_cannot_read_stays_pending_tells_only_the_approver_and_the_rejection_reads_like_any_other(self):
+        self.check_held(chain=False)
+
+    def test_an_approval_finding_a_chain_reaching_rows_the_submitter_cannot_read_stays_pending_tells_only_the_approver_and_the_rejection_reads_like_any_other(self):
+        self.check_held(chain=True)
+
+    def test_an_approval_finding_a_create_key_taken_since_the_submission_by_a_row_the_submitter_reads_keeps_its_words(self):
+        """Unchanged by O5: a row the submitter reads took the key after the submission, so needs another look, saying so, is what they are told."""
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, ann = team['lim'], team['ann']
+            self.action(team, NEW_ORDER)
+            record = self.submit(lim, NEW_ORDER, {'order_id': 'O7'}, params={c: NORTH[c] for c in NEW_ORDER['properties']})
+            self.orders(team, ORDERS + [{**NORTH, 'order_id': 'O7'}])
+            self.assertEqual(self.decide(ann, record, **EN), (200, {'state': 'needs_look', 'why': 'The data changed after the submission: Order O7 exists now, since the submission: create does not overwrite it'}))
+
+
+if __name__ == '__main__':
+    unittest.main()
