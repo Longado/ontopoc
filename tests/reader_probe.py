@@ -44,7 +44,6 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     # (the service's function that read, purpose): why every row is read there while a limited person's work runs. 'recipient': a reader's rows of another person.
     ('explorer._frame', 'integrity'): PLACES,
     ('explorer._numbers_of', 'integrity'): PLACES,
-    ('explorer._rows_at', 'integrity'): PLACES,
     ('object_actions._find', 'integrity'): 'the row that holds a key, over every row: whether a key is taken is the team\'s fact; who may be told is decided after (_may_read, O5, O7)',
     ('object_actions._allowed_values', 'integrity'): 'an approval checks a value exists in its source column over every row (everyone=True); the submitter\'s choices are read over their rows',
     ('rule_items._vocabulary_of', 'integrity'): 'a rule item\'s standing on the team\'s vocabulary (_basis, whole=True); a proposer\'s terms are read over their rows',
