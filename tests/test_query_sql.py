@@ -733,9 +733,10 @@ class FormulaSqlSize(unittest.TestCase):
 class StatementDeadline(QueryWorld):
     test_query_and_qa_answer_as_the_python_engine_does = None
 
-    def test_a_statement_past_its_time_is_worked_out_in_python_and_counted(self):
-        """query_sql's statements run under a deadline (STATEMENT_SECONDS, SQLite's progress handler): one past it is stopped, counted as a fallback, and the
-        Python engine answers; the connection is left without the handler."""
+    def test_a_statement_past_its_time_is_refused_in_words_and_counted(self):
+        """query_sql's statements run under a deadline (STATEMENT_SECONDS, SQLite's progress handler): a question one of them runs past it is refused in
+        words (409) and counted, never handed to the Python engine, which has no deadline of its own and would take longer still; the connection is left
+        without the handler, and the same question is answered once the deadline is back."""
         with self.service() as (base, out):
             self.build(base)
             conn = open_workspace(out / 'workspace.sqlite')
@@ -750,11 +751,13 @@ class StatementDeadline(QueryWorld):
                     query_sql.ON = True
                 why = 'run_query: a statement past its time limit'
                 before = query_sql.counts()['fallbacks'].get(why, 0)
-                with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1):
-                    late = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+                with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1), mock.patch.object(wq, '_readable_rows', side_effect=AssertionError('read in Python')):
+                    with self.assertRaises(wq.QaRefused) as said:
+                        wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+                self.assertEqual(said.exception.status, 409)
+                self.assertIn(str(query_sql.STATEMENT_SECONDS), str(said.exception))
                 self.assertGreater(query_sql.counts()['fallbacks'].get(why, 0), before)
-                self.assertEqual(_answers(late), _answers(python))
-                self.assertEqual(conn.execute('SELECT COUNT(*) FROM element_state').fetchone()[0] >= 0, True)   # the connection still reads: no handler left on it
+                self.assertEqual(_answers(wq.ask(conn, ScriptedModel(), None, asked, keep=False)), _answers(python))   # no handler left on the connection
             finally:
                 conn.close()
 
