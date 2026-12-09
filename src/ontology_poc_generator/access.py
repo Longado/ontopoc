@@ -100,6 +100,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ('POST', r'/api/workspace/query(/text)?', 'viewer'),   # OntoPoc Query: run a text, or read a structured query back as text, within what the person may see (no model)
     # change data, start model work, write definitions
     ('POST', _UPLOAD_AND_DELETE, 'builder'),
+    ('POST', r'/api/workspace/datasets/stage', 'builder'),   # a table file kept on disk for the person who sent it, until their upload names it (workspace_datasets.stage_file)
     ('POST', r'/api/workspace/datasets/own', 'builder'),   # the uploader of a version asks to own the model-written words of columns they changed (workspace_datasets.own_words)
     ('POST', r'/api/workspace/datasets/own/confirm', 'builder'),   # another builder or an admin confirms it, never the one who asked (confirm_own)
     ('POST', r'/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?', 'builder'),

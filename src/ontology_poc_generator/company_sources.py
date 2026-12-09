@@ -9,6 +9,7 @@ from pathlib import PurePath
 import re
 import zipfile
 
+from ontology_poc_generator.lang import tr
 from ontology_poc_generator.sql_names import ROW_NAMES
 
 MAX_BYTES = 10 * 1024 * 1024  # ponytail: whole file in memory; stream rows if customers bring bigger exports
@@ -22,6 +23,27 @@ _FORMULA = re.compile(rb'<(?:\w+:)?f[\s>/]')   # a formula element in a sheet's 
 
 class SourceFileError(ValueError):
     """The uploaded file cannot be read as business data; the message is shown to the user."""
+
+
+def not_utf8_text() -> str:
+    return tr('CSV 文件不是 UTF-8 或 GBK 编码，请另存为 UTF-8 后再上传', 'The CSV file is not in UTF-8 or GBK; save it as UTF-8 and upload it again')
+
+
+def too_many_cells_text(cap: int) -> str:
+    return tr(f'这个 CSV 文件超过 {cap:,} 个单元格，读不完：请拆成几个文件，或只留要用的列', f'This CSV file has more than {cap:,} cells and cannot be read: split it into several files, or keep only the columns you need')
+
+
+def not_a_table_text(suffix: str) -> str:
+    return tr(f'数据表只支持 {" / ".join(TABLE_SUFFIXES)}，不支持 {suffix or "无扩展名"} 文件', f'A data table can only be {" / ".join(TABLE_SUFFIXES)}, not a {suffix or "no-extension"} file')
+
+
+def csv_error_text(exc) -> str:
+    return tr(f'无法作为 CSV 读取（可能有单元格超过 {csv.field_size_limit()} 个字符，或引号没有配对）：{exc}',
+              f'Cannot be read as CSV (a cell may be longer than {csv.field_size_limit()} characters, or a quote is not closed): {exc}')
+
+
+def no_rows_text() -> str:
+    return tr('文件里没有数据行：第一行应是表头，下面是数据', 'The file has no data rows: the first row should be the header, with data below it')
 
 
 def _cell(value) -> str | None:
@@ -166,7 +188,7 @@ def _decode(data: bytes) -> str:
             return data.decode(encoding)
         except UnicodeDecodeError:
             continue
-    raise SourceFileError('CSV 文件不是 UTF-8 或 GBK 编码，请另存为 UTF-8 后再上传')
+    raise SourceFileError(not_utf8_text())
 
 
 def _capped(rows) -> list[list]:
@@ -175,7 +197,7 @@ def _capped(rows) -> list[list]:
     for r in rows:
         cells += max(len(r), 1)   # an empty line costs a row
         if cells > MAX_CELLS:
-            raise SourceFileError(f'这个 CSV 文件超过 {MAX_CELLS:,} 个单元格，读不完：请拆成几个文件，或只留要用的列')
+            raise SourceFileError(too_many_cells_text(MAX_CELLS))
         out.append(r)
     return out
 
@@ -238,20 +260,20 @@ def _sheets(filename: str, data: bytes, places: bool = False) -> dict:
     """One uploaded table file to its sheets; a CSV is one sheet named after the file."""
     suffix = PurePath(filename).suffix.lower()
     if suffix not in TABLE_SUFFIXES:
-        raise SourceFileError(f'数据表只支持 {" / ".join(TABLE_SUFFIXES)}，不支持 {suffix or "无扩展名"} 文件')
+        raise SourceFileError(not_a_table_text(suffix))
     if not data:
-        raise SourceFileError('文件是空的')
+        raise SourceFileError(tr('文件是空的', 'The file is empty'))
     if suffix == '.csv':
         try:
             return {PurePath(filename).stem: _records(_capped(csv.reader(io.StringIO(_decode(data)))), places=places)}
         except csv.Error as exc:   # a cell longer than the reader allows, a stray quote that runs to the end of the file
-            raise SourceFileError(f'无法作为 CSV 读取（可能有单元格超过 {csv.field_size_limit()} 个字符，或引号没有配对）：{exc}') from None
+            raise SourceFileError(csv_error_text(exc)) from None
     return _read_xlsx(data, places)
 
 
 def _bundle(sources: dict, file: dict, purpose: str | None) -> dict:
     if not sources:
-        raise SourceFileError('文件里没有数据行：第一行应是表头，下面是数据')
+        raise SourceFileError(no_rows_text())
     return {
         'schema': 'company_source_bundle.v1',
         'decision': (purpose or '').strip() or DEFAULT_PURPOSE,

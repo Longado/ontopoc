@@ -4,7 +4,7 @@ import argparse
 import base64
 import binascii
 from collections import OrderedDict
-from contextlib import closing
+from contextlib import closing, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +41,7 @@ from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, T
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway, model_missing
 from ontology_poc_generator.model_preview import model_preview
 from ontology_poc_generator.agent_harness import LoggedGateway, calls_here
-from ontology_poc_generator import heavy_work, model_text
+from ontology_poc_generator import heavy_work, model_text, workspace_datasets
 from ontology_poc_generator.name_variants import propose_name_variants
 from ontology_poc_generator.object_rows import find_instances, neighbourhood, object_rows
 from ontology_poc_generator.review_stack import check_mode, relation_band
@@ -1347,9 +1347,43 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 conn.close()
             self.reply(404, {'error': lang.unknown_endpoint()})
 
+        def workspace_stage(self):
+            """POST /api/workspace/datasets/stage: the body is one table file itself (Content-Type application/octet-stream, which no plain form sends), its name
+            in X-Filename (percent-encoded UTF-8). Written to the staging directory a chunk at a time, never whole in memory; the answer {staged, filename, bytes}
+            is what an upload or its preview names ({staged: id} in place of content_base64). Refused past ONTOPOC_UPLOAD_MAX_BYTES (413, the body read and
+            thrown away after the answer: drain) and when the disk has no room (507)."""
+            try:
+                length = int(self.headers.get('Content-Length', ''))
+            except ValueError:
+                self.reply(411, {'error': tr('要写明文件的长度（Content-Length）', 'Give the file length (Content-Length)')})
+                return
+            if length < 0:
+                self.reply(400, {'error': tr('文件的长度（Content-Length）不对', 'The file length (Content-Length) is not valid')})
+                return
+            if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/octet-stream':
+                self.reply(415, {'error': tr('暂存文件要用 application/octet-stream 发送文件本身', 'Send the file itself, as application/octet-stream')})
+                return
+            handler = self
+
+            class Body:   # what stage_file reads: the request's body, marked read once a byte of it is
+                def read(self, n):
+                    handler.body_read = True
+                    return handler.rfile.read(n)
+            conn = open_workspace(output_dir / 'workspace.sqlite')
+            try:
+                answer = workspace_datasets.stage_file(conn, Body(), length, unquote(self.headers.get('X-Filename', '')), self.user)
+            except workspace_datasets.StageRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            finally:
+                conn.close()
+            self.reply(200, answer)
+
         def workspace_upload(self, preview: bool = False):
-            """POST /api/workspace/datasets/upload {who, files: [{filename, content_base64, target?, mode?, key_columns?, name?}]}. With preview (/upload/preview) nothing is
-            written: the answer is what the upload would send back to needs another look (upload_preview)."""
+            """POST /api/workspace/datasets/upload {who, files: [{filename, content_base64, target?, mode?, key_columns?, name?} or {staged, target?, mode?, …}]}. With
+            preview (/upload/preview) nothing is written: the answer is what the upload would send back to needs another look (upload_preview). A staged file is
+            read before the upload lock is taken; one above the old caps then waits for a heavy-work slot, taken before the lock."""
+            prepared = None
             try:
                 payload = self.read_json()
                 if payload is None:
@@ -1357,17 +1391,20 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 parts = payload.get('files')
                 if not isinstance(parts, list):
                     raise ValueError(tr('请求里要有 files 列表', 'The request needs a files list'))
-                if preview:
-                    with runs_lock:   # no write lands while the file is copied and the upload is tried on the copy
-                        answer = moved_by_upload(output_dir / 'workspace.sqlite', parts, self.signer(payload, 'who'), self.user)
-                    self.reply(200, answer)
-                    return
-                with runs_lock:
-                    conn = open_workspace(output_dir / 'workspace.sqlite')
-                    try:
-                        results = upload_datasets(conn, parts, self.signer(payload, 'who'), self.user)
-                    finally:
-                        conn.close()
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    prepared = workspace_datasets.prepare(conn, parts, self.user, preview)   # outside the lock: staged files are read here
+                    if preview:
+                        with runs_lock:   # no write lands while the file is copied and the upload is tried on the copy
+                            answer = moved_by_upload(output_dir / 'workspace.sqlite', parts, self.signer(payload, 'who'), self.user, prepared=prepared)
+                        self.reply(200, answer)
+                        return
+                    busy = lambda exc: heavy_work.TooBusy(exc.retry, exc.mine)
+                    with (heavy_work.slot(heavy_work.who_of(self.user), refused=busy) if workspace_datasets.heavy(prepared) else nullcontext()), runs_lock:
+                        results = upload_datasets(conn, parts, self.signer(payload, 'who'), self.user, prepared=prepared)
+                finally:
+                    workspace_datasets.release(prepared)
+                    conn.close()
             except UploadRefused as exc:
                 self.reply(400, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
                 return
@@ -3056,6 +3093,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if SOURCE_PATH.fullmatch(self.path):
                 self.sources_request(True)
+                return
+            if self.path == '/api/workspace/datasets/stage':
+                self.workspace_stage()
                 return
             if self.path == '/api/workspace/datasets/upload':
                 self.workspace_upload()

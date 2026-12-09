@@ -13,8 +13,11 @@ removed by the next import after KEEP_SECONDS, and a staging table left in the w
 staged, the disk must have room for about HEADROOM times what it may bring (ensure_room); otherwise it is refused in words and nothing is written."""
 from __future__ import annotations
 
+import codecs
 import contextlib
+import csv
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -24,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from ontology_poc_generator import import_limits
+from ontology_poc_generator import company_sources, import_limits
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.source_connect import text_of
 from ontology_poc_generator.workspace_store import _quote, _unique_names, describe_groups
@@ -69,7 +72,7 @@ def ensure_room(folder: Path, expected: int) -> None:
 def _sweep(folder: Path) -> None:
     """Staging files left by a process that is gone."""
     stale = time.time() - KEEP_SECONDS
-    for path in folder.glob('*.sqlite*'):
+    for path in folder.iterdir():
         with contextlib.suppress(OSError):
             if path.stat().st_mtime < stale:
                 path.unlink()
@@ -111,23 +114,28 @@ class Staged:
         self.db.execute('PRAGMA journal_mode = OFF')   # the file is thrown away on any failure: no journal to keep
         self.db.execute('PRAGMA synchronous = OFF')
         self.width, self.rows = 0, 0
-        self.db.execute('CREATE TABLE rows (n INTEGER PRIMARY KEY)')   # n: the row's place in the file or the table, 1 the first
+        self.db.execute('CREATE TABLE rows (n INTEGER PRIMARY KEY, place INTEGER)')   # n: the row's order, 1 the first; place: its row in the file (a CSV)
         self.widen(width)
         self.columns, self.places, self.names, self.sha256, self.described = [], [], [], None, []
         self.copied = None   # the workspace table a copy in pieces filled (precopy)
+        self.cells = 0   # cells read from the file, as the cell cap counts them (a CSV)
 
     def widen(self, width: int) -> None:
         for at in range(self.width, width):
             self.db.execute(f'ALTER TABLE rows ADD COLUMN c{at} TEXT')
         self.width = max(self.width, width)
 
-    def add(self, batch: list) -> None:
+    def add(self, batch: list, places: list | None = None) -> None:
+        """Rows of cells, each padded with NULL to the width; `places`: each row's row in the file."""
         if not batch:
             return
-        marks = ', '.join('?' * self.width)
+        width = self.width
+        marks = ', '.join('?' * (width + 2))
+        first = self.rows + 1
+        rows = ((first + k, None if places is None else places[k], *r, *((None,) * (width - len(r)))) for k, r in enumerate(batch))
         self.db.execute('BEGIN')
         try:
-            self.db.executemany(f'INSERT INTO rows ({", ".join(f"c{i}" for i in range(self.width))}) VALUES ({marks})', batch)
+            self.db.executemany(f'INSERT INTO rows (n, place{"".join(f", c{i}" for i in range(width))}) VALUES ({marks})', rows)
             self.db.execute('COMMIT')
         except BaseException:
             self.db.execute('ROLLBACK')
@@ -154,6 +162,10 @@ class Staged:
                 return
             yield [dict(zip(self.columns, r[1:])) for r in got]
             last = got[-1][0]
+
+    def file_rows(self) -> list[int]:
+        """Each row's row in the file, in order (a CSV's; read whole, only for a file below the old caps)."""
+        return [p for (p,) in self.db.execute('SELECT place FROM rows ORDER BY n')]
 
     def __iter__(self):
         """The records in order, read a chunk at a time."""
@@ -254,4 +266,139 @@ def stage_pull(folder: Path, columns: list[str], batches, cap: int, refused) -> 
         return staged, [columns[i] for i in sorted(binary)]
     except BaseException:
         staged.close()
+        raise
+
+
+def _encoding(path: Path) -> str:
+    """The encoding company_sources._decode would decode the whole file with (utf-8-sig, else gb18030), found a chunk at a time."""
+    for encoding in ('utf-8-sig', 'gb18030'):
+        decoder = codecs.getincrementaldecoder(encoding)()
+        try:
+            with open(path, 'rb') as f:
+                while chunk := f.read(1 << 20):
+                    decoder.decode(chunk)
+            decoder.decode(b'', final=True)
+            return encoding
+        except UnicodeDecodeError:
+            continue
+    raise company_sources.SourceFileError(company_sources.not_utf8_text())
+
+
+def _spellings(db, at: int) -> tuple[str, list[str]] | None:
+    """read_changes' trimmed_together for staging column `at`: the first value (by where it first appears) that the file wrote in more than one way once
+    trimmed, and its spellings in the order they first appear. A trimmed cell is in `trims` (its raw text); one written as stored has no line there."""
+    spelled = (f'WITH t AS (SELECT r.c{at} AS s, x.raw AS raw, MIN(x.n) AS first FROM trims x JOIN rows r ON r.n = x.n WHERE x.col = {at} GROUP BY r.c{at}, x.raw), '
+               f'p AS (SELECT r.c{at} AS s, r.c{at} AS raw, MIN(r.n) AS first FROM rows r WHERE r.c{at} IN (SELECT s FROM t) '
+               f'AND NOT EXISTS (SELECT 1 FROM trims x WHERE x.col = {at} AND x.n = r.n) GROUP BY r.c{at}), '
+               'a AS (SELECT s, raw, first FROM t UNION ALL SELECT s, raw, first FROM p) ')
+    found = db.execute(spelled + 'SELECT s FROM a GROUP BY s HAVING COUNT(*) > 1 ORDER BY MIN(first) LIMIT 1').fetchone()
+    if found is None:
+        return None
+    return found[0], [raw for (raw,) in db.execute(spelled + 'SELECT raw FROM a WHERE s = ? ORDER BY first', (found[0],))]
+
+
+def stage_csv(folder: Path, path: Path, cap: int) -> tuple[Staged | None, dict]:
+    """A CSV file read a row at a time into a staging file: (the Staged, what company_sources._records says it read) — the same records, info and refusals
+    (SourceFileError) as company_sources._sheets gives the whole file, past `cap` cells refused as _capped refuses. The Staged is None when the file holds no
+    data row (the caller refuses it as load_table_file does). info has no 'row_numbers': Staged.file_rows() reads them when they are wanted."""
+    from ontology_poc_generator.company_sources import SourceFileError, _cell, _headers, _start, _width, csv_error_text, read_changes, too_many_cells_text
+    encoding = _encoding(path)
+    staged = None
+    try:
+        with open(path, 'rb') as raw:
+            reader = csv.reader(io.TextIOWrapper(raw, encoding=encoding, newline='\n'))   # as io.StringIO(text) splits it: at \n only
+            cells, index, blank = 0, -1, 0
+
+            def rows():
+                nonlocal cells, index
+                for r in reader:
+                    index += 1
+                    cells += max(len(r), 1)   # an empty line costs a row
+                    if cells > cap:
+                        raise SourceFileError(too_many_cells_text(cap))
+                    yield index, r
+            try:
+                stream, kept = rows(), []
+                for at, r in stream:
+                    if _width(r) > 0:
+                        kept.append((at, r))   # (row index, row) of the first rows that are not blank, up to ten
+                        if len(kept) == 10:
+                            break
+                    else:
+                        blank += 1
+                # kept: fewer than ten only when the whole file is read
+                if not kept:
+                    return None, {}
+                start = _start([r for _, r in kept])
+                header_row = kept[start][1]
+                skipped = [' '.join(str(_cell(c)) for c in r if _cell(c) is not None) for _, r in kept[:start]]
+                staged = Staged(folder, len(header_row))
+                width, filled, trimmed, trims = len(header_row), set(), {}, []
+                batch, places = [], []
+
+                def take(at: int, r: list) -> None:
+                    nonlocal width
+                    if len(r) > staged.width:
+                        staged.widen(len(r))
+                    width = max(width, len(r))
+                    row = []
+                    n = staged.rows + len(batch) + 1
+                    for i, c in enumerate(r):
+                        stored = c.strip() or None
+                        row.append(stored)
+                        if stored is not None:
+                            filled.add(i)
+                            if stored != c:
+                                trimmed[i] = trimmed.get(i, 0) + 1
+                                trims.append((i, n, c))
+                    batch.append(row)
+                    places.append(at + 1)
+
+                def flush() -> None:
+                    staged.add(batch, places)
+                    if trims:
+                        staged.db.execute('BEGIN')
+                        staged.db.executemany('INSERT INTO trims (col, n, raw) VALUES (?, ?, ?)', trims)
+                        staged.db.execute('COMMIT')
+                    batch.clear(), places.clear(), trims.clear()
+                staged.db.execute('CREATE TABLE trims (col INTEGER, n INTEGER, raw TEXT)')
+                for at, r in kept[start + 1:]:
+                    take(at, r)
+                for at, r in stream:
+                    if _width(r) == 0:
+                        blank += 1
+                        continue
+                    take(at, r)
+                    if len(batch) >= READ_ROWS:
+                        flush()
+                flush()
+            except csv.Error as exc:   # a cell longer than the reader allows, a stray quote that runs to the end of the file
+                raise SourceFileError(csv_error_text(exc)) from None
+        total = index + 1
+        if not staged.rows:
+            staged.close()
+            return None, {}
+        keep = [i for i in range(width) if (i < len(header_row) and _cell(header_row[i]) is not None) or i in filled]
+        labels = [header_row[i] if i < len(header_row) else None for i in keep]
+        header = _headers(labels)
+        last = dict(zip(header, keep))   # a name twice is the later cell's, as the dict of a record keeps it
+        columns = list(dict.fromkeys(header))
+        changes = read_changes(labels, header, [])
+        if trimmed:
+            staged.db.execute('CREATE INDEX trims_at ON trims (col, n)')
+        for i, name in zip(keep, header):
+            if not trimmed.get(i):
+                continue
+            changes.setdefault('trimmed_cells', {})[name] = trimmed[i]
+            together = _spellings(staged.db, i)
+            if together is not None:
+                changes.setdefault('trimmed_together', []).append({'column': name, 'stored': together[0], 'written': together[1]})
+        staged.finish(columns, [last[c] for c in columns], None)
+        staged.cells = cells
+        dropped = {'blank': blank, 'title': len(skipped)}
+        return staged, {'rows_read': total - 1, **({'dropped_rows': {k: n for k, n in dropped.items() if n}} if any(dropped.values()) else {}),
+                        **({'skipped_rows': skipped} if skipped else {}), **({'read_changes': changes} if changes else {})}
+    except BaseException:
+        if staged is not None:
+            staged.close()
         raise
