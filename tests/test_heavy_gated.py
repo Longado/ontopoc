@@ -36,7 +36,9 @@ SAMPLE = ('tests.test_type_meaning_draft.MeaningsDraftTests.test_only_the_types_
           'tests.test_published_functions.PublishingTests.test_an_unconfirmed_input_is_refused_by_name_when_it_is_tried_published_or_called',   # read_input, _fetch
           'tests.test_relations_many.SharedKeyManyToManyTests.test_a_sum_across_a_shared_key_many_to_many_is_flagged',   # PATHS: _readable_rows
           'tests.test_derived_view_exact.OrphanRowTests.test_when_every_order_has_its_customer_the_property_still_answers',   # PATHS: evaluate_derived
-          'tests.test_checked_numbers.AnswerCheckTests.test_a_checked_answer_whose_view_left_the_askers_scope_refuses_and_is_never_worked_out_over_more_rows')   # PATHS: kept_positions
+          'tests.test_checked_numbers.AnswerCheckTests.test_a_checked_answer_whose_view_left_the_askers_scope_refuses_and_is_never_worked_out_over_more_rows',
+          # PATHS: kept_positions, which a latest-per-key view still reads in Python (a filter or derived view is a row condition in SQLite: G6 step 2)
+          'tests.test_workspace_questions.QuestionTests.test_latest_views_answer_the_latest_snapshot_and_the_latest_commitment_and_the_numbers_are_those_counted_by_hand')
 
 
 def _run(names) -> tuple:
