@@ -25,10 +25,11 @@ import re
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from ontology_poc_generator import agent_access, agent_requests, explorer, published_functions, source_vault
+from ontology_poc_generator import agent_access, agent_requests, explorer, heavy_work, published_functions, source_vault
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused
 from ontology_poc_generator.workspace_store import open_workspace
@@ -238,7 +239,10 @@ def get_ontology(ctx, h, conn, payload, params, query) -> dict:
 
 
 def get_object_type(ctx, h, conn, payload, params, query) -> dict:
-    confirmed_only = (query.get('confirmed_only') or ['true'])[-1] != 'false'
+    said = (query.get('confirmed_only') or ['true'])[-1]
+    if said not in ('true', 'false'):
+        _bad('confirmed_only 要写 true 或 false', 'confirmed_only must be true or false')
+    confirmed_only = said == 'true'
     got = explorer.describe(conn, h.user, params['type'], check=_checker(confirmed_only, None))
     meta = got['meta']
     data = {'type': meta['type'], 'dataset': meta['dataset'], 'dataset_version': meta['dataset_version'], 'objects': meta['rows'], 'fields': meta['fields'],
@@ -500,6 +504,12 @@ def handle(h, method: str, ctx: dict) -> None:
         return
     except (ValueError, UnicodeError) as exc:
         h.reply(400, {'api_version': API_VERSION, 'error': {'code': 'bad_request', 'message': str(exc)}})
+        return
+    except (heavy_work.TooBusy, OverflowError):
+        raise   # answered by do_GET and do_POST: 503 with Retry-After, 400
+    except Exception:   # a body no check above foresaw: answered, never a dropped connection; the trace goes to the log, not to the asker
+        print(f'{method} {path}:\n{traceback.format_exc()}', file=sys.stderr, flush=True)
+        h.reply(500, {'api_version': API_VERSION, 'error': {'code': 'internal', 'message': tr('服务出错了，已经记下', 'The service failed; it has been logged')}})
         return
     h.reply(200, body)
 

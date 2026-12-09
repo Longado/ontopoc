@@ -722,7 +722,7 @@ def normalize_chart(raw) -> dict:
         raise TypeRefused(tr(f'直方图的分段数要在 2 到 {MAX_BINS} 之间', f'A histogram needs 2 to {MAX_BINS} bins'))
     if out['top'] is not None and (not isinstance(out['top'], int) or isinstance(out['top'], bool) or not 1 <= out['top'] <= MAX_GROUPS):
         raise TypeRefused(tr(f'只看前几组最少 1、最多 {MAX_GROUPS}', f'The top-groups limit is at least 1 and at most {MAX_GROUPS}'))
-    if out['order'] is not None and out['order'] not in ORDERS:
+    if out['order'] is not None and (not isinstance(out['order'], str) or out['order'] not in ORDERS):   # a list or an object is not a key of ORDERS
         raise TypeRefused(tr(f'排序要写 {tr("、", ", ").join(f"{k}（{v}）" for k, v in ORDERS.items())}', f'The order must be one of: {", ".join(f"{k} ({v})" for k, v in ORDERS.items())}'))
     return out
 
