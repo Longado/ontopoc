@@ -4,15 +4,19 @@ A custom role is a named bundle that only narrows Viewer or Builder: `user.role`
 bypass) is decided as before, and a capability it withdraws is refused at the gate (access.TABLE's capability column) or on the asset (rights.may). An edit
 list on a type, an agent profile, a function or a board names people and roles; its owner and the admins are always on it. Walked through the real service
 with invented tables (articles and tags); "Catalog desk" and "Modeller (no confirm)" are custom roles made here."""
+import ast
 import json
+import re
 import sqlite3
 import unittest
+from pathlib import Path
 
 from ontology_poc_generator import access, rights
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_access import Client
 from tests.test_relations_many import ARTICLE, ARTICLES, TAG, TAGS, table
-from tests.test_two_person import SigningTestCase
+from tests import test_workspace_store as planted   # the module, so its test classes are not collected a second time here
+from tests.test_two_person import CODES, SigningTestCase
 
 EN = {'headers': {'Accept-Language': 'en'}}
 FUNCTION_CODE = "def process(tables):\n    return [{'id': r['id']} for r in tables['articles']]\n"
@@ -315,6 +319,96 @@ class EditListTests(RightsCase):
             changed = json.loads(lines[1][3])
             self.assertEqual((changed['caps']['to'], changed['holders']), (['edit_types'], []))
             self.assertEqual(json.loads(lines[4][3]), {'from': 'Ann', 'to': 'Carl'})
+
+
+PACKAGE = Path(access.__file__).parent
+# SQL that writes a confirmation, an approval or a checked number in a person's name: a confirmed state, a confirmer, a decider, a checked number.
+CONFIRMING_SQL = re.compile(r"(state\s*=\s*'confirmed'|\bconfirmed_by\s*=|INSERT[^;]*\b(confirmed_by|decided_by)\b|INSERT INTO checked_number|\bdecided_by\s*=)", re.S)
+# Each function that runs such SQL, and either the capability it checks first (rights.withheld) or why it needs none.
+CONFIRM_WRITERS = {
+    ('workspace_store', 'element_state_writes'): 'confirm',   # every definition: types, views, derived, relations, pipelines, actions, documents, rule items, profiles, functions, templates, the early screen
+    ('object_types', 'write_confirmation'): 'confirm',
+    ('cited_rules', 'confirm_note'): 'confirm',
+    ('needed_questions', 'confirm'): 'confirm',
+    ('checked_numbers', '_insert'): 'confirm',
+    ('object_actions', '_write_state'): 'decide_actions',
+    ('workspace_store', 'restore_if_back'): 'puts back a confirmation made earlier by its own confirmer, when an edit is undone: nobody confirms anew',
+    ('needed_questions', 'update'): 'puts back the confirmation as it stood when an edit is undone, or clears it: nobody confirms anew',
+    ('needed_questions', '_finish'): 'a run sends a confirmed question back or notes what it read: it never confirms',
+    ('change_preview', 'as_last_confirmed'): 'on a copy of the workspace that is thrown away',
+    ('change_preview', '_unmoved'): 'on a copy of the workspace that is thrown away',
+}
+
+
+def confirming_functions() -> set:
+    """Every (module, function) of the package whose body runs SQL that writes a confirmation in a person's name."""
+    found = set()
+    for f in PACKAGE.glob('*.py'):
+        tree = ast.parse(f.read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                direct = [n for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.search(r'\b(INSERT|UPDATE)\b', n.value)]
+                if any(CONFIRMING_SQL.search(n.value) for n in direct) and not any(
+                        isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)) and inner is not node and any(n in list(ast.walk(inner)) for n in direct) for inner in ast.walk(node)):
+                    found.add((f.stem, node.name))
+    return found
+
+
+class NoConfirmAnywhereTests(RightsCase):
+    def test_every_writer_of_a_confirmation_checks_the_role(self):
+        """The sweep: every function that writes a confirmed state, a confirmer, a decider or a checked number is listed, and each one that a person's act reaches
+        asks rights.withheld for its capability before it writes. A new writer fails here until it is listed."""
+        found = confirming_functions()
+        self.assertEqual(sorted(found - set(CONFIRM_WRITERS)), [], 'a function writes a confirmation: check rights.withheld in it, or list why not')
+        for (module, name), cap in CONFIRM_WRITERS.items():
+            if cap not in rights.CAPS:
+                continue
+            source = ast.get_source_segment((PACKAGE / f'{module}.py').read_text(encoding='utf-8'),
+                                            next(n for n in ast.walk(ast.parse((PACKAGE / f'{module}.py').read_text(encoding='utf-8'))) if isinstance(n, ast.FunctionDef) and n.name == name))
+            self.assertIn(f"withheld('{cap}'", source, (module, name))
+
+    def test_a_role_without_confirm_confirms_nothing_on_the_early_screen(self):
+        with self.service(gateway=planted.PlantedDraftModel()) as (base, out):
+            team, ids = self.world(base)
+            admin, bob = team['admin'], team['bob']
+            self.give(admin, ids['bob'], self.role(admin, 'Modeller (no confirm)', without=('confirm',))['id'])
+            run = self.build(bob)
+            status, body = bob.post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': CODES}, **EN)
+            self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            self.assertEqual(body['error'], 'Your role, Modeller (no confirm), does not include confirming.')
+            status, body = bob.post('/api/ontology/views', {'saved_as': run['saved_as'], 'name': '有效订单', 'kind': 'filter', 'base': '订单', 'column': '状态码', 'op': 'is_not',
+                                                           'label': '已取消'})
+            self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            confirmed = conn.execute("SELECT element_id FROM element_state WHERE state = 'confirmed' AND confirmed_by = 'Bob'").fetchall()
+            conn.close()
+            self.assertEqual(confirmed, [])
+            self.ok(team['carl'].post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': CODES}))   # a builder still does
+
+    def test_a_role_without_decide_actions_files_no_agent_request_and_the_ai_routes_follow_the_list(self):
+        self.assertEqual(access.route_cap('POST', '/api/workspace/agent-requests'), 'edit_actions')
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, carl = team['admin'], team['ann'], team['carl']
+            no_actions = self.role(admin, 'No actions', without=('edit_actions',))
+            self.give(admin, ids['bob'], no_actions['id'])
+            token = self.ok(admin.post('/api/users/tokens', {'user_id': ids['bob'], 'label': 'agent', 'scope': 'all'}))['token']
+            status, body = Client(base).post('/api/workspace/agent-requests', {}, headers={'Authorization': f'Bearer {token}'}, origin=None)
+            self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            desk = self.role(admin, 'Catalog desk')
+            self.ok(ann.post('/api/workspace/editors', {'kind': 'type', 'id': 'article', 'roles': [f'role:{desk["id"]}']}))
+            for route in ('/derived/ai', '/derived/ai/update', '/derived/ai/label', '/derived/ai/recompute', '/derived/ai/draw', '/derived/ai/review'):
+                status, body = carl.post(f'/api/workspace/types{route}', {'type': 'article', 'english_name': 'x'})
+                self.assertEqual((status, body.get('code')), (403, 'list'), (route, body))
+
+    def test_an_owner_whose_role_lost_the_edit_capability_cannot_change_the_list(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann = team['admin'], team['ann']
+            self.give(admin, ids['ann'], self.role(admin, 'No types', without=('edit_types',))['id'])
+            status, body = ann.post('/api/workspace/editors', {'kind': 'type', 'id': 'article', 'people': [ids['carl']]})
+            self.assertEqual(status, 403, body)
+            self.assertEqual(self.ok(ann.get('/api/workspace/editors?kind=type&id=article'))['may_change'], False)
 
 
 if __name__ == '__main__':
