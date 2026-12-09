@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setLocale } from "./i18n/index.js";
 
-import { groupFilterOptions, groupSections, groupOfType, groupsNote } from "./groupModel.js";
+import { groupFilterOptions, groupLabel, groupSections, groupOfType, groupsNote } from "./groupModel.js";
 
 setLocale("en");
 
@@ -10,7 +10,7 @@ setLocale("en");
 const GROUP_NAMES = ["Equipment", "People", "Samples", "Standards", "Tests"];
 const TYPES = Array.from({ length: 35 }, (_, i) => ({ id: `t${String(i).padStart(2, "0")}`, name: `Type ${i}` }));
 const LISTING = {
-  groups: GROUP_NAMES.map((name, g) => ({ name, types: TYPES.filter((_, i) => i % 5 === g).map((ty) => ty.id), count: 7 })),
+  groups: GROUP_NAMES.map((name, g) => ({ id: g + 1, name, types: TYPES.filter((_, i) => i % 5 === g).map((ty) => ty.id), count: 7 })),
   ungrouped: [],
   note: "A group only arranges lists: it grants no access and changes no answer.",
 };
@@ -24,7 +24,7 @@ test("35 types in 5 groups read as 5 sections of 7, in the listing's order, each
 });
 
 test("types in no group come last, under no name; with no groups the list is one plain section", () => {
-  const listing = { groups: [{ name: "Sales", types: ["order"], count: 1 }], ungrouped: ["part"] };
+  const listing = { groups: [{ id: 4, name: "Sales", types: ["order"], count: 1 }], ungrouped: ["part"] };
   const sections = groupSections([{ id: "part" }, { id: "order" }, { id: "draft" }], listing);
   assert.deepEqual(sections.map((s) => [s.name, s.items.map((x) => x.id)]), [["Sales", ["order"]], [null, ["part", "draft"]]]);   // a type the listing does not name (a new draft) is ungrouped
   assert.deepEqual(groupSections([{ id: "a" }], { groups: [], ungrouped: ["a"] }).map((s) => s.name), [null]);
@@ -32,7 +32,7 @@ test("types in no group come last, under no name; with no groups the list is one
 });
 
 test("a group with none of the shown items is not a section (the Q&A scope holds only confirmed types)", () => {
-  const listing = { groups: [{ name: "Drafts", types: ["draft"], count: 1 }, { name: "Sales", types: ["order"], count: 1 }], ungrouped: [] };
+  const listing = { groups: [{ id: 1, name: "Drafts", types: ["draft"], count: 1 }, { id: 2, name: "Sales", types: ["order"], count: 1 }], ungrouped: [] };
   assert.deepEqual(groupSections([{ id: "order" }], listing).map((s) => s.name), ["Sales"]);
 });
 
@@ -40,12 +40,23 @@ test("the map filter offers every group with its count, after the whole map", ()
   const options = groupFilterOptions(LISTING);
   assert.equal(options.length, 6);
   assert.deepEqual(options[0], { value: "", label: "All object types" });
-  assert.deepEqual(options[1], { value: "Equipment", label: "Equipment (7)" });
+  assert.deepEqual(options[1], { value: "1", label: "Equipment (7)" });   // by id: two groups may share a name
 });
 
 test("a type's group, and the note that a group grants nothing", () => {
-  assert.equal(groupOfType(LISTING, "t03"), "Standards");
+  assert.equal(groupOfType(LISTING, "t03").name, "Standards");
   assert.equal(groupOfType(LISTING, "nothing"), null);
   assert.match(groupsNote(LISTING), /grants no access/);
   assert.match(groupsNote(null), /grants no access/);   // said even before the listing arrives
+});
+
+test("two groups of one name are two sections and two options, each told apart by its id", () => {
+  const listing = { groups: [{ id: 3, name: "Vault", types: ["part"], count: 1 }, { id: 7, name: "Vault", types: ["secret"], count: 1 }, { id: 8, name: "Sales", types: ["order"], count: 1 }], ungrouped: [] };
+  const sections = groupSections([{ id: "part" }, { id: "secret" }, { id: "order" }], listing);
+  assert.deepEqual(sections.map((s) => [s.id, s.label, s.items.map((x) => x.id)]), [[3, "Vault #3", ["part"]], [7, "Vault #7", ["secret"]], [8, "Sales", ["order"]]]);
+  assert.deepEqual(groupFilterOptions(listing).slice(1).map((o) => [o.value, o.label]), [["3", "Vault #3 (1)"], ["7", "Vault #7 (1)"], ["8", "Sales (1)"]]);
+  assert.equal(groupLabel(listing, listing.groups[2]), "Sales");   // a name no other group has is shown as it is
+  setLocale("zh");
+  assert.equal(groupLabel(listing, listing.groups[0]), "Vault #3");   // the same in Chinese
+  setLocale("en");
 });
