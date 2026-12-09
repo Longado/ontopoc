@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
-from ontology_poc_generator import company_sources, import_limits, import_staging, ontology_server, workspace_datasets, workspace_store
+from ontology_poc_generator import company_sources, import_limits, import_staging, ontology_server, source_connect, workspace_datasets, workspace_store
 from ontology_poc_generator.lang import use
 from tests.test_access import GateTestCase
 from tests.test_import_limits import environment
@@ -188,17 +188,17 @@ class StagedFileTests(Workspaces):
                 self.assertIn(words, str(caught.exception))
                 staged = self.stage(conn, 'a.csv', b'a\n1\n')
 
-    def test_staging_keeps_the_disk_reserve_free_whoever_stages(self):
+    def test_staging_above_the_old_caps_keeps_the_disk_reserve_free_whoever_stages(self):
         conn = self.workspace('reserve')
-        with environment(ONTOPOC_DISK_RESERVE_BYTES=str(100 * 1024 * 1024)), \
-                mock.patch.object(import_staging, 'free_bytes', return_value=100 * 1024 * 1024 + 50):
+        with environment(ONTOPOC_DISK_RESERVE_BYTES=str(100 * 1024 * 1024), ONTOPOC_UPLOAD_MAX_BYTES=str(10 ** 6)), \
+                mock.patch.object(company_sources, 'MAX_BYTES', 50), mock.patch.object(import_staging, 'free_bytes', return_value=100 * 1024 * 1024 + 50):
             for language, words in (('zh', '磁盘空间不够'), ('en', 'Not enough disk space')):
                 use(language)
                 with self.assertRaises(workspace_datasets.StageRefused) as caught:
-                    self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 50)   # 102 bytes would leave less than the reserve
+                    self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 50)   # 102 bytes, past the old byte cap: it would leave less than the reserve
                 self.assertEqual(caught.exception.status, 507)
                 self.assertIn(words, str(caught.exception))
-            self.stage(conn, 'a.csv', b'a\n1\n')   # 4 bytes leave it
+            self.stage(conn, 'a.csv', b'a\n1\n')   # within the old cap: no reserve, as main
         with environment():
             self.assertEqual(import_limits.disk_reserve_bytes(), 1024 ** 3)
         self.assertNotIn('ONTOPOC_DISK_RESERVE_BYTES', import_limits.from_environment({'ONTOPOC_DISK_RESERVE_BYTES': str(10 ** 15)}))
@@ -351,7 +351,8 @@ class PullReasonTests(Fixture):
         with mock.patch.object(import_staging, 'free_bytes', return_value=1024 * 1024):
             room = self.pull(Rows(MIXED, list(mixed(10))))
         wide_run = self.pull(Rows([f'c{i}' for i in range(2100)], [tuple(str(i) for i in range(2100))]))
-        with mock.patch.object(import_staging, 'free_bytes', return_value=512 * 1024 ** 2):   # room for the rows, not for the reserve too
+        with mock.patch.object(import_staging, 'free_bytes', return_value=512 * 1024 ** 2), mock.patch.object(source_connect, 'MAX_PULL_ROWS', 5), \
+                environment(ONTOPOC_PULL_MAX_ROWS='1000'):   # above the old row cap: room for the rows, not for the reserve too
             reserve = self.pull(Rows(MIXED, list(mixed(10))))
         for run, words in ((room, '磁盘空间不够'), (reserve, '磁盘空间不够'), (wide_run, '“t”有 2,100 列')):
             self.assertEqual(run['status'], 'failed', run)
@@ -370,3 +371,35 @@ class ExcelPreviewTests(Workspaces, Big):
             moved_by_upload(self.tmp / 'xlsx' / 'workspace.sqlite', [{'staged': staged}], 'ann', None)
         self.assertNotIsInstance(caught.exception, workspace_datasets.PreviewTooLarge)
         self.assertIn('太大', str(caught.exception))
+
+
+class ReserveAboveTheOldCapsTests(Fixture, Big):
+    """The reserve holds only for imports above the old caps (streamed and staged copies). At or below them every import does what main did on a disk with
+    900 MB free: a small page-staged file, a small pull and a small base64 upload are stored; big ones are refused in words."""
+
+    FREE = 900 * 1024 * 1024
+
+    def workspace_upload(self, parts):
+        return workspace_datasets.upload(self.conn, parts, 'ann', None)
+
+    def test_small_imports_are_stored_and_big_ones_refused_in_words_with_900_mb_free(self):
+        with mock.patch.object(import_staging, 'free_bytes', return_value=self.FREE), environment():
+            staged = workspace_datasets.stage_file(self.conn, io.BytesIO(b'a,b\n1,2'), 8, 'small.csv', None)['staged']
+            self.assertEqual(self.workspace_upload([{'staged': staged}])[0]['rows'], 1)
+            self.assertEqual(self.pull(Rows(MIXED, list(mixed(10))))['status'], 'success')
+            self.assertEqual(self.workspace_upload([b64('b64.csv', b'a,b\n1,2\n')])[0]['rows'], 1)
+        big_rows = ('k,a\n' + ''.join(f'K{i},{i}\n' for i in range(300))).encode()
+        with mock.patch.object(import_staging, 'free_bytes', return_value=self.FREE), mock.patch.object(company_sources, 'MAX_BYTES', 1000), \
+                mock.patch.object(company_sources, 'MAX_CELLS', 100), mock.patch.object(source_connect, 'MAX_PULL_ROWS', 100), \
+                environment(ONTOPOC_UPLOAD_MAX_BYTES=str(10 ** 6), ONTOPOC_UPLOAD_MAX_CELLS='10000000', ONTOPOC_PULL_MAX_ROWS='100000'):
+            with self.assertRaises(workspace_datasets.StageRefused) as caught:   # past the old byte cap
+                workspace_datasets.stage_file(self.conn, io.BytesIO(big_rows), len(big_rows), 'big.csv', None)
+            self.assertEqual(caught.exception.status, 507)
+            self.assertIn('磁盘空间不够', str(caught.exception))
+            run = self.pull(Rows(MIXED, list(mixed(500))))   # past the old row cap
+            self.assertEqual(run['status'], 'failed', run)
+            self.assertIn('磁盘空间不够', run['error'])
+            with self.assertRaises(workspace_datasets.UploadRefused) as caught:   # a base64 CSV past the old cell cap, streamed
+                self.workspace_upload([b64('big.csv', big_rows[:900])])
+            self.assertIn('磁盘空间不够', str(caught.exception))
+        self.assertEqual(self.staging_left(), [])
