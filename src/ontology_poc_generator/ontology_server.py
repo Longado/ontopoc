@@ -31,6 +31,7 @@ from ontology_poc_generator.code_meanings import check_enum, code_columns, draft
 from ontology_poc_generator.answer_checks import choose_rows, definition_catalog, definition_check, filter_conditions, refusal, upstream_problems, with_upstream
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.actor import set_actor
+from ontology_poc_generator.reader_rows import act_as
 from ontology_poc_generator.named_views import StaleProposal, proposed_views, compiled_views, definitions_signature, drop_views_except, name_views, read_views, save_definition, sync_views, table_columns, view_anchor_now, view_rowids, views_of_run
 from ontology_poc_generator.pipelines import PREVIEW_SECONDS, ROW_CAP, RUN_SECONDS, deadline, run_pipeline, workspace_datasets, workspace_views
 from ontology_poc_generator.anchors import check_code, check_relation, check_view, code_anchor, relation_anchor, review_items, view_anchor, stored as stored_anchors, waiting as waiting_change
@@ -1007,6 +1008,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         person sees, and the upload goes on."""
         try:
             set_actor(starter)   # a build runs in the starter's name even on a job's own thread, which has no request behind it
+            act_as(starter)   # and is the starter's work (reader_rows)
             who = starter['display_name'] if starter and starter['id'] is not None else 'system'
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
