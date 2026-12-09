@@ -958,17 +958,18 @@ def _carries_kept(arguments, kept: set) -> bool:
 
 
 def hidden_from(conn, user: dict | None) -> bool:
-    """Whether anything is hidden from this asker: on any object type, a row rule that does not give them every row, a column kept from them, or the type
-    itself kept from them (type_access.anything_hidden); or any object type outside what they may ask about for whatever reason (not confirmed yet, waiting
-    for another look, kept from them: type_access.visible_type_ids with confirmed_only), since main's rule reads every type's rows. Read from their limits and
-    the types' states, never from what any row holds, so which input rule runs (run) tells them nothing a row holds. A profile that leaves out a type they
-    may ask about is not a limit: they read that type outside it."""
+    """Whether anything is hidden from this asker, that is, anything they cannot read: on any object type, a row rule that does not give them every row, a
+    column kept from them, or the type itself kept from them (type_access.anything_hidden); or a type they cannot see in its present state (a viewer sees
+    confirmed types only: one put forward or waiting for another look is not theirs to read, type_access.visible_type_ids). Main's rule reads every type's
+    rows, so for such an asker it would refuse a value only those rows hold; they get the strict rule. A type a builder or an admin reads, confirmed or
+    not, hides nothing from them, and neither does a profile that leaves out a type they read. Read from their limits and the types' states, never from
+    what any row holds."""
     from ontology_poc_generator.object_types import TYPE_PREFIX
     from ontology_poc_generator.type_access import anything_hidden, visible_type_ids
     if anything_hidden(conn, user):
         return True
-    asked = set(visible_type_ids(conn, user, confirmed_only=True))
-    return any(e[len(TYPE_PREFIX):] not in asked for (e,) in conn.execute("SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)))
+    readable = set(visible_type_ids(conn, user))
+    return any(e[len(TYPE_PREFIX):] not in readable for (e,) in conn.execute("SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)))
 
 
 def sendable(conn, user: dict | None, sc: dict, profile: dict | None) -> set:
