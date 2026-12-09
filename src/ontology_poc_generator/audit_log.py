@@ -35,10 +35,10 @@ from ontology_poc_generator.log_chain import AUDIT_ELEMENT, BODY, CHAIN_STARTED,
 PAGE = 100   # lines one page of the listing holds
 SCAN_BOUND = 2000   # lines a listing reads from SQL before it takes a heavy_work slot (an export takes one at once)
 IPS_ERASED = 'ips_erased'
-TOKEN_NEW_ADDRESS = 'token_new_address'
 DEFAULT_IP_DAYS = 180
 _CURSOR_KEY = secrets.token_bytes(32)   # this process's: a cursor from before a restart is refused (400), and the page starts again
-_TIME = re.compile(r'\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2})?)?([+-]\d{2}:\d{2}|Z)?)?')
+_NUMBER = re.compile(r'[0-9]{1,18}')
+_TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}(:[0-9]{2}(:[0-9]{2})?)?([+-][0-9]{2}:[0-9]{2}|Z)?)?')
 _SELECT = 'SELECT rowid, time, who, element_id, change, before_json, after_json, user_id, token_id, via_token, ip FROM log'
 
 
@@ -121,7 +121,7 @@ def read_filters(query: dict) -> dict:
     out = {}
     for key in ('who', 'token'):
         if first(key):
-            if not first(key).isdigit():
+            if not _NUMBER.fullmatch(first(key)):   # ASCII digits only: str.isdigit() also takes ² and other digits int() refuses
                 raise AuditRefused(tr(f'{key} 要写成编号', f'{key} must be a number'))
             out[key] = int(first(key))
     for key in ('element', 'kind'):
@@ -380,8 +380,8 @@ def verify(conn) -> dict:
                 detail = {}
             detail = detail if isinstance(detail, dict) else {}
             if change == 'deleted' and isinstance(detail.get('renamed_from'), str) and element and element.startswith('deleted:'):
-                renames[element] = {'from': detail['renamed_from'], 'at': rowid, 'said': detail, 'seen': []}
-                removals.setdefault(detail['renamed_from'], []).append(rowid)
+                renames[rowid] = {'element': element, 'from': detail['renamed_from'], 'said': detail, 'seen': []}   # by the removal's row: removals of one
+                removals.setdefault(detail['renamed_from'], []).append(rowid)   # name in one second share their id
             elif change == IPS_ERASED and element == AUDIT_ELEMENT:
                 erased.append((rowid, str(detail.get('before') or '')))
             elif change == CHAIN_STARTED and element == AUDIT_ELEMENT:
@@ -405,18 +405,19 @@ def verify(conn) -> dict:
             at = removals.get(old) or []
             i = bisect_right(at, rowid)
             return at[i] if i < len(at) else None
+        renamed_to = {r['element']: r['from'] for r in renames.values()}   # a removal's id -> the id its lines had
         previous, lines, bad = GENESIS, 0, []
         for row in conn.execute(f'SELECT rowid, {", ".join(BODY)}, ip, ip_salt, hash FROM log ORDER BY rowid'):
             rowid, values, ip, salt, stored = row[0], list(row[1:11]), row[11], row[12], row[13]
             lines += 1
             element = values[2]
             placed = True
-            if element in renames and rowid != renames[element]['at']:   # a renamed line: read under its old id, if it is one this removal renamed
-                rename = renames[element]
-                placed = next_removal(rename['from'], rowid) == rename['at']
+            if element in renamed_to and rowid not in renames:   # a renamed line: read under its old id, if the next removal of that name renamed it to this
+                at = next_removal(renamed_to[element], rowid)
+                placed = at is not None and renames[at]['element'] == element
                 if placed:
-                    values[2] = rename['from']
-                    rename['seen'].append(rowid)
+                    values[2] = renames[at]['from']
+                    renames[at]['seen'].append(rowid)
             elif element in removals:   # under a removed dataset's id: only after its last removal
                 placed = next_removal(element, rowid) is None
             ok = stored is not None and placed
@@ -432,10 +433,10 @@ def verify(conn) -> dict:
                 ok = False
             if not ok:
                 bad.append(rowid)
-        for rename in renames.values():
+        for at, rename in renames.items():
             said, seen = rename['said'], rename['seen']
             if 'lines' in said and (said['lines'], said.get('first'), said.get('last')) != (len(seen), seen[0] if seen else None, seen[-1] if seen else None):
-                bad.append(rename['at'])
+                bad.append(at)
         if lines and not starts:
             bad.append(conn.execute('SELECT MIN(rowid) FROM log').fetchone()[0])
         bad = sorted(set(bad))
@@ -470,19 +471,6 @@ def erase_addresses(conn, now: datetime | None = None, days: int | None = None) 
         conn.execute('ROLLBACK')
         raise
     return erased
-
-
-def note_token_address(conn, user: dict, address: str | None) -> None:
-    """A token's first request from an address it has not used: one line token_new_address, written before the request goes on (like a token's first use,
-    accounts.token_user). A known address (in a line of this token, log(token_id) indexed) writes nothing."""
-    if not address or user.get('token_id') is None:
-        return
-    if conn.execute('SELECT 1 FROM log WHERE token_id = ? AND ip = ? LIMIT 1', (user['token_id'], address)).fetchone():
-        return
-    if conn.in_transaction:
-        return
-    log_chain.append(conn, datetime.now(timezone.utc).isoformat(timespec='seconds'), user['display_name'], f'token:{user["token_id"]}', TOKEN_NEW_ADDRESS, None,
-                     json.dumps({'label': user.get('token_label') or ''}, ensure_ascii=False), user['id'], via_token=user.get('token_label') or '', token=user['token_id'], ip=address)
 
 
 def daily(conn, now: datetime | None = None) -> None:

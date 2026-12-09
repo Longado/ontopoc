@@ -68,7 +68,7 @@ export function elementHref(id, homes = {}) {
   return null;
 }
 
-const SECONDS = { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" };
+const SECONDS = { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC", timeZoneName: "short" };   // in UTC, as the date filters read it
 
 /** One line as the list shows it. `key` is unique within a listing (the row number for an admin, else its place). The time to the second; the text is left
  * out when it only repeats the kind (a dataset's import line says itself in its kind). */

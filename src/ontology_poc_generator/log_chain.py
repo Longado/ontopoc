@@ -34,6 +34,7 @@ INDEXES = ('CREATE INDEX IF NOT EXISTS log_element ON log(element_id)', 'CREATE 
 AUDIT_ELEMENT = 'audit'   # the element of the log's own lines (the chain started, addresses erased): no element page reads it, admins read it at the audit page
 CHAIN_STARTED = 'audit_chain_started'
 FROM_ACTOR = object()   # a token's label, id or address as the request that writes the line carries it (actor)
+SEAL_CHUNK = 5000   # lines the upgrade's sealing reads at a time
 _HEAD = 'SELECT hash FROM log WHERE hash IS NOT NULL ORDER BY rowid DESC LIMIT 1'
 
 
@@ -132,20 +133,23 @@ def seal_old_lines(conn, now: str) -> int:
         if started(conn):   # another opener started it while this one waited
             conn.execute('COMMIT')
             return 0
-        previous, sealed = GENESIS, 0
-        rows = conn.execute(f'SELECT rowid, {", ".join(BODY)} FROM log ORDER BY rowid').fetchall()
-        for row in rows:
-            values = list(row[1:])
-            moved = None
-            if values[3] == 'login_failed' and values[9] is None:
-                values[5], moved = _moved_address(values[5])
-            if moved:
-                salt = secrets.token_hex(16)
-                values[9] = address_digest(salt, moved)
-                conn.execute('UPDATE log SET after_json = ?, ip = ?, ip_salt = ?, ip_digest = ? WHERE rowid = ?', (values[5], moved, salt, values[9], row[0]))
-            previous = link(previous, values)
-            conn.execute('UPDATE log SET hash = ? WHERE rowid = ?', (previous, row[0]))
-            sealed += 1
+        previous, sealed, after = GENESIS, 0, 0
+        while True:   # SEAL_CHUNK lines at a time, so a big log is never all in memory
+            rows = conn.execute(f'SELECT rowid, {", ".join(BODY)} FROM log WHERE rowid > ? ORDER BY rowid LIMIT ?', (after, SEAL_CHUNK)).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                values = list(row[1:])
+                if values[3] == 'login_failed' and values[9] is None:
+                    details, moved = _moved_address(values[5])
+                    if details != values[5] or moved:   # what is hashed is exactly what is stored
+                        salt = secrets.token_hex(16) if moved else None
+                        values[5], values[9] = details, address_digest(salt, moved) if moved else None
+                        conn.execute('UPDATE log SET after_json = ?, ip = ?, ip_salt = ?, ip_digest = ? WHERE rowid = ?', (details, moved, salt, values[9], row[0]))
+                previous = link(previous, values)
+                conn.execute('UPDATE log SET hash = ? WHERE rowid = ?', (previous, row[0]))
+                sealed += 1
+            after = rows[-1][0]
         append(conn, now, 'OntoPoc', AUDIT_ELEMENT, CHAIN_STARTED, None, json.dumps({'sealed': sealed}), None, via_token=None, token=None, ip=None)
         conn.execute('COMMIT')
     except BaseException:
