@@ -860,6 +860,8 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
     current = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset else None
     if op == 'create' and rec['state'] != 'approved':   # a create not written yet is about the row it would add: a row its key already names may be one kept from the reader
         current = None
+    elif current is not None and not _may_read(conn, type_row, current, user):   # a row kept from the reader is not there for them: the record reads as one whose row is gone
+        current = None
     if not _may_read(conn, type_row, _subject(op, current, key, before, after), user):
         return None
     steps = json.loads(rec['steps_json'])['steps'] if op == 'chain' and rec.get('steps_json') else None
@@ -1558,7 +1560,7 @@ def undo(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     """{id, reason?}: a new pending request that takes back what an approved request did, for another builder to approve like any other (decide): an edit's values
     written back, a created object deleted, a deleted row put back. Refused when the request is not approved, when an undo of it already waits or was approved, or
     when the object changed since (an edit's or a create's values are no longer what was written; a deleted key is in use again): then a person submits what they
-    want from what is there now."""
+    want from what is there now. A row a rule keeps from this person is not there for them (check_undo)."""
     rec = _record(conn, payload.get('id'), user)
     try:
         planned = check_undo(conn, rec, payload, who, user)
@@ -1571,7 +1573,9 @@ def undo(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | None) -> dict:
     """Every check an undo of the approved request `rec` makes, in its order and its words, writing nothing: SubmitRefused (with the check's name) for the first
     that fails, else {'record', 'log'}: the pending request an undo inserts and what its log line says. A person's undo (undo) and an agent's (agent_requests)
-    both make it."""
+    both make it. A row this person may not read is not there for them, as at the submit (check_submit), whatever the request did: the undo of a delete whose
+    key only such a row holds goes on as one on a free key (it waits for review, and the approval finds the key taken), and the undo of an edit or a create
+    whose row is now such a row answers as one whose row is gone."""
 
     def refuse(message, status=409, check=''):
         raise SubmitRefused(message, status, check)
@@ -1582,6 +1586,8 @@ def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | Non
     key = json.loads(rec['key_json'])
     was, wrote = json.loads(rec['before_json']), json.loads(rec['after_json'])
     found = _find(conn, t, dataset, key) if dataset else None
+    if found is not None and not _may_read(conn, type_row, found, user):   # a row they may not read is not there for them, as at the submit (check_submit)
+        found = None
     if not _may_read(conn, type_row, _subject(op, found, key, was, wrote), user):   # first: nothing about the request is said to someone who may not read its object
         refuse(tr('没有这个对象，或者你看不到它', 'There is no such object, or you cannot see it'), 404, 'object')
     if op == 'chain':
