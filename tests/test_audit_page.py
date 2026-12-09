@@ -93,7 +93,7 @@ class ListingTests(AuditCase):
         with self.service() as (base, out):
             team = self.world(base)
             with sqlite3.connect(out / 'workspace.sqlite') as conn:
-                conn.execute('UPDATE log SET element_id = ? WHERE rowid = (SELECT MAX(rowid) FROM log WHERE element_id = ?)', ('futurekind:x', 'objtype:thing'))
+                conn.execute('UPDATE log SET element_id = ?, user_id = ? WHERE rowid = (SELECT MAX(rowid) FROM log WHERE element_id = ?)', ('futurekind:x', self.ids['root'], 'objtype:thing'))   # by root: nobody else's own
             for who in ('ann', 'bob'):
                 self.assertNotIn('futurekind:x', {line['element_id'] for line in pages(team[who])[0]}, who)
             self.assertIn('futurekind:x', {line['element_id'] for line in pages(team['admin'])[0]})
@@ -217,9 +217,10 @@ class ExportTests(AuditCase):
                     self.assertEqual(rows[1:], [audit_log.csv_row(line, who == 'admin') for line in lines])
 
     def test_export_cells_are_escaped(self):
-        with self.service() as (base, _):
+        with self.service() as (base, out):
             team = self.world(base)
-            self.assertEqual(team['ann'].post('/api/workspace/type-groups', {'name': '=HYPERLINK("http://x")', 'types': ['thing']})[0], 200)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:   # a cell that starts with = (the chain breaks there; the export is still written)
+                conn.execute('UPDATE log SET who = ? WHERE rowid = (SELECT MAX(rowid) FROM log)', ('=HYPERLINK("http://x")',))
             status, data, _ = fetch(team['admin'], EXPORT)
             text = data.decode('utf-8-sig')
             self.assertNotIn(',=HYPERLINK', text)
@@ -303,7 +304,7 @@ class LimitedBuilderTests(undo.UndoTests):   # its world and helpers; only the t
             self.assertNotIn('901', json.dumps(lims, ensure_ascii=False))
             self.assertIn('O3', json.dumps(admins, ensure_ascii=False))
             page = team['lim'].get('/api/workspace/actions/' + quote(SET_AMOUNT['name']))[1]['log']
-            self.assertEqual([line['view'] for line in lims if line['element_id'] == 'objaction:' + SET_AMOUNT['name']], page)
+            self.assertEqual([line['view'] for line in pages(team['lim'])[0] if line['element_id'] == 'objaction:' + SET_AMOUNT['name']], page)
 
 
 def load_tests(loader, standard, pattern):
