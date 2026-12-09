@@ -1,41 +1,49 @@
-"""Every write leaves a line in the workspace log naming who did it (V6): the D-2 world (tests/test_every_route_twice.build_state) is built through the real
-service with each POST recorded, plus the writes it does not make and a token's writes; each POST that writes (POST_CLASSES' WRITES, its previews and trials
-set aside) must add at least one line with the actor's account id, and with a token also the token's id and the caller's address. NOT_LOGGED names the
-routes that write elsewhere and leave no line, each with its reason; NOT_DRIVEN the write patterns no call here reaches, each with its reason."""
+"""Every write leaves a line in the workspace log naming who did it (V6). Each POST a service in this process answers is recorded on the service's side
+(Recorder): its path and status, the person or token it was admitted as, the log lines its own thread appended, and whether the workspace changed under
+it. The calls come from the D-2 world (tests/test_every_route_twice.build_state) with the writes it does not make and a token's writes, and from the
+module tests ELSEWHERE names, which drive the writes that need a fixture of their own (a fake drafter, a lab template, a dbt manifest, an outside server
+or database). Each POST that writes (POST_CLASSES' WRITES, its previews and trials set aside) and changed the workspace must add at least one line with
+the actor's account id, and with a token also the token's id and the caller's address; every write pattern must be reached by such a call. NOT_LOGGED
+names the routes that write and leave no line, KEEPS_NOTHING the ones that change nothing, each with its reason."""
 import functools
+import os
 import re
 import sqlite3
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
-from ontology_poc_generator import accounts
+from ontology_poc_generator import accounts, log_chain
 from tests import test_every_route_twice as d2
-from tests.test_access import Client
 
-# a POST path that matches a WRITES pattern but only reads, previews or tries (POST_CLASSES: DRAFT, RUN_TWICE)
-READS = re.compile(r'.*/(preview|reach|key-check|suggest|meanings-draft|trial|shape|expression|draw|summary|columns|review|format-guess|check|debug|explain|parse|draft|state|label|clear-cache)$')
+# a POST path that matches a WRITES pattern but only reads, previews or tries (POST_CLASSES: DRAFT, RUN_TWICE); the two drafters keep what they draft
+READS = re.compile(r'(?!/api/workspace/(rule-items|case-sets)/draft$).*/(preview|reach|key-check|suggest|meanings-draft|trial|shape|expression|draw|summary|columns|review|format-guess|check|debug|explain|parse|draft|state|label|clear-cache)$')
 NOT_LOGGED = {   # POST pattern -> why a write there leaves no log line
     '/api/workspace/notices/read': "one's own notices marked read: nothing of the team's changes (access.NO_CAP)",
 }
-MODEL = 'asks the model, which the fake model here does not answer in that shape'
-NOT_DRIVEN = {   # POST pattern -> why no call here reaches it (a limit of this sweep: these are not shown to log)
-    '/api/workspace/rule-items/draft': MODEL + ' (rule_drafter)',
-    '/api/workspace/case-sets/draft': MODEL + ' (case_drafter)',
-    '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': MODEL + ' (assistant_history)',
-    '/api/workspace/types/derived/ai(/(update|draw|label|review|recompute))?': MODEL + ' (ai_properties)',
-    '/api/workspace/case-check/run': 'needs a case set, which the case drafter makes with the model (case_check)',
-    '/api/workspace/questions-queue/rule': 'needs a judgement call, which a drafted rule item with two readings makes (question_queue)',
-    '/api/workspace/case-templates(/(update|confirm))?': "needs a lab's template workbook (case_template)",
-    '/api/workspace/datasets/own': 'needs columns the model wrote (workspace_datasets.own_words)',
-    '/api/workspace/datasets/own/confirm': 'needs columns the model wrote (workspace_datasets.confirm_own)',
-    '/api/workspace/types/dbt-import': 'needs a dbt manifest (dbt_import)',
-    '/api/workspace/agent-requests': 'reached only as a refusal (409: the action waits for a second person); its record is in agent_request',
-    '/api/workspace/mcp-servers(/(update|delete|test))?': 'reaches an outside MCP server, whose host must be on the allow list (outside_mcp)',
-    '/api/workspace/writeback(/(preview|test|resend))?': 'sends to an outside host (writeback)',
-    '/api/workspace/sources/(pull|refresh)': 'reads an outside database (workspace_sources)',
-    '/api/workspace/sources(/(update|delete|test))?': 'registers an outside database (workspace_sources)',
-    '/api/ontology/library/import': 'a reference ontology from the library, not part of this world',
+KEEPS_NOTHING = {   # POST pattern -> why it is a write route that changes nothing in the workspace (checked: no call there changed it)
+    '/api/ontology/library/import': 'reads a reference ontology file and answers with its definition; nothing is kept',
 }
+ELSEWHERE = (   # module tests that drive the writes the D-2 world does not, through the real service
+    'tests.test_rule_drafter.LevelsAndRedraftTests.test_identical_drafts_from_two_runs_earn_no_level',   # rule-items/draft
+    'tests.test_case_drafter.CitationTests.test_a_clause_that_names_its_terms_in_words_supports_the_case',   # case-sets/draft
+    'tests.test_question_queue.VersionOneTests.test_a_ruling_records_who_when_the_option_and_why_and_reads_back',   # questions-queue/rule
+    'tests.test_question_queue.VersionOneTests.test_a_builder_names_another_owner',
+    'tests.test_question_queue.VersionOneTests.test_version_one_raises_its_conflicts_and_the_case_checks',   # case-check/run
+    'tests.test_case_template.ExportTests.test_a_number_format_does_not_hide_or_replace_a_value',   # case-templates, /update, /confirm
+    'tests.test_assistant_history.AssistantHistoryTests.test_a_turn_is_the_persons_own_with_a_compact_card_and_can_be_marked_and_deleted',
+    'tests.test_model_written_travels.DraftedCasesTravelTests.test_owning_the_words_takes_the_uploader_s_request_and_another_person_s_confirmation',
+    'tests.test_ai_property.AiPropertyTests.test_3_a_prompt_change_sends_it_back_and_so_does_a_model_change',
+    'tests.test_ai_property.ReviewFollowUpTests.test_a_recompute_asks_only_rows_with_no_value_and_failed_ones_again_once_on_request',
+    'tests.test_dbt_import.DbtImportTests.test_a_new_relations_check_runs_as_often_as_the_forms_own_and_no_more',
+    'tests.test_agent_action_requests.LimitTests.test_at_most_n_requests_of_one_token_wait_and_n_is_a_setting',
+    'tests.test_outside_mcp.ReadOnlyTests.test_a_tool_that_lost_its_read_only_mark_is_refused_at_call_time_for_a_person_and_a_token',
+    'tests.test_writeback.LimitTests.test_three_tries_then_failed_and_a_manual_resend_sends_again_and_is_recorded',
+    'tests.test_sources.SourceServerTests.test_a_source_with_a_dataset_cannot_be_deleted_until_the_dataset_is_gone_and_its_schedules_go_with_it',
+    'tests.test_sources.SourceServerTests.test_the_password_is_in_no_page_error_log_or_file',   # a pull that fails
+    'tests.test_ontology_library.OntologyLibraryTests.test_import_preserves_namespaces_types_units_enums_and_unknown_cardinality',
+)
 
 
 def write_patterns() -> list[str]:
@@ -46,42 +54,86 @@ def pattern_of(path: str) -> str | None:
     return next((p for p in write_patterns() if re.fullmatch(p, path)), None)
 
 
+class Recorder:
+    """While open: every POST a service in this process answers, as (path, status, the user it was admitted as or None, [(user_id, token_id, ip)] of the
+    log lines its own thread appended to that service's workspace, whether the workspace changed under it, the test that made it). Whether it changed is
+    PRAGMA data_version on a connection of the recorder's own, read before and after the request."""
+
+    def __init__(self):
+        self.calls, self.test, self._local, self._watch, self._lock = [], '', threading.local(), {}, threading.Lock()
+
+    def _version(self, db: str) -> int | None:
+        """The workspace's data_version as this recorder's connection reads it; None while there is no workspace file yet."""
+        with self._lock:
+            if db not in self._watch:
+                if not os.path.exists(db):
+                    return None
+                self._watch[db] = sqlite3.connect(f'file:{db}?mode=ro', uri=True, check_same_thread=False)
+            return self._watch[db].execute('PRAGMA data_version').fetchone()[0]
+
+    def __enter__(self):
+        recorder, real_append, real_handle, real_send, real_run = self, log_chain.append, BaseHTTPRequestHandler.handle_one_request, BaseHTTPRequestHandler.send_response, unittest.TestCase.run
+
+        def append(conn, *args, **kwargs):
+            rowid = real_append(conn, *args, **kwargs)
+            if getattr(recorder._local, 'lines', None) is not None:
+                recorder._local.lines.append((conn.execute('PRAGMA database_list').fetchone()[2], rowid))
+            return rowid
+
+        def send_response(handler, code, message=None):
+            handler._recorded_status = code
+            return real_send(handler, code, message)
+
+        def handle_one_request(handler):
+            sender = getattr(handler.server, 'writeback', None)
+            db = getattr(sender, 'path', None)
+            before = recorder._version(db) if db else None
+            recorder._local.lines = []
+            try:
+                real_handle(handler)
+            finally:
+                lines, recorder._local.lines = recorder._local.lines, None
+            if getattr(handler, 'command', None) != 'POST' or db is None:
+                return
+            changed = recorder._version(db) != before
+            with recorder._lock:
+                rows = [] if db not in recorder._watch else [row for at, rowid in lines if at == db for row in recorder._watch[db].execute('SELECT user_id, token_id, ip FROM log WHERE rowid = ?', (rowid,))]
+            recorder.calls.append((handler.path.split('?')[0], getattr(handler, '_recorded_status', None), getattr(handler, 'user', None), rows, changed, recorder.test))
+
+        def run(test, result=None):
+            recorder.test = test.id()
+            return real_run(test, result)
+        self._patches = [mock.patch.object(log_chain, 'append', append), mock.patch.object(BaseHTTPRequestHandler, 'send_response', send_response),
+                         mock.patch.object(BaseHTTPRequestHandler, 'handle_one_request', handle_one_request), mock.patch.object(unittest.TestCase, 'run', run)]
+        for patch in self._patches:
+            patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        for patch in reversed(self._patches):
+            patch.stop()
+        for conn in self._watch.values():
+            conn.close()
+
+
 @functools.lru_cache(maxsize=None)
-def recorded() -> tuple[list, dict]:
-    """[(path, status, actor id, token id or None, [(user_id, token_id, ip)])] for every POST the world makes, and the people's ids."""
-    calls = []
-    harness = d2._Harness('build')
-    with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10):
-        with harness.service(gateway=d2.RecordingModel(), trusted_proxies=['127.0.0.1']) as (base, out):
-            team = harness.people(base, 'ann', 'bob', 'vera', 'lena', roles={'vera': 'viewer'})
-            ids = {u['username']: u['id'] for u in team['admin'].get('/api/users')[1]['users']}
-            who = {id(client): ids['root' if name == 'admin' else name] for name, client in team.items()}
-            db = out / 'workspace.sqlite'
-            last = lambda: sqlite3.connect(db).execute('SELECT coalesce(MAX(rowid), 0) FROM log').fetchone()[0]
-            added = lambda since: sqlite3.connect(db).execute('SELECT user_id, token_id, ip FROM log WHERE rowid > ?', (since,)).fetchall()
-            call, raw_call = Client.call, d2.raw_call
-
-            def person(self, method, path, payload=None, origin='same', headers=None):
-                since = last()
-                status, body = call(self, method, path, payload, origin, headers)
-                if method == 'POST':
-                    calls.append((path.split('?')[0], status, who.get(id(self)), None, added(since)))
-                return status, body
-
-            def agent(base_, path, payload, headers):   # a token's POST (build_state's agent request)
-                since = last()
-                status, text = raw_call(base_, path, payload, headers)
-                calls.append((path, status, ids['ann'], 'token', added(since)))
-                return status, text
-            with mock.patch.object(Client, 'call', person), mock.patch.object(d2, 'raw_call', agent):
+def recorded() -> tuple[list, unittest.TestResult]:
+    """Every POST of the D-2 world, its extra and token writes, and the ELSEWHERE tests (with their result), as Recorder keeps them."""
+    with Recorder() as recorder:
+        recorder.test = 'd2 world'
+        harness = d2._Harness('build')
+        with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10):
+            with harness.service(gateway=d2.RecordingModel(), trusted_proxies=['127.0.0.1']) as (base, out):
+                team = harness.people(base, 'ann', 'bob', 'vera', 'lena', roles={'vera': 'viewer'})
+                ids = {u['username']: u['id'] for u in team['admin'].get('/api/users')[1]['users']}
                 d2.build_state(team, 'base')
                 extra_writes(team, ids)
-            for name, payload in TOKEN_WRITES:
-                made = team['ann'].post('/api/auth/tokens', {'label': 'sweep', 'scope': 'all'})[1]
-                since = last()
-                status, _ = call(Client(base), 'POST', name, payload, None, {'Authorization': f'Bearer {made["token"]}', 'X-Forwarded-For': '198.51.100.7'})
-                calls.append((name, status, ids['ann'], 'token', added(since)))
-    return calls, ids
+                for name, payload in TOKEN_WRITES:
+                    made = team['ann'].post('/api/auth/tokens', {'label': 'sweep', 'scope': 'all'})[1]
+                    d2.raw_call(base, name, payload, {'Content-Type': 'application/json', 'Authorization': f'Bearer {made["token"]}', 'X-Forwarded-For': '198.51.100.7'})
+        result = unittest.TestResult()
+        unittest.defaultTestLoader.loadTestsFromNames(ELSEWHERE).run(result)
+        return recorder.calls, result
 
 
 TOKEN_WRITES = [('/api/workspace/type-groups', {'name': 'Swept', 'types': ['order']})]
@@ -122,27 +174,41 @@ def extra_writes(team, ids):
 
 
 class EveryWriteLogsTests(unittest.TestCase):
+    def test_the_tests_driving_the_other_writes_pass(self):
+        _, result = recorded()
+        self.assertEqual([(test.id(), why[-800:]) for test, why in result.failures + result.errors], [])
+        self.assertEqual(result.testsRun, len(ELSEWHERE))
+
     def test_every_write_route_adds_a_line_with_its_actor(self):
-        calls, ids = recorded()
+        calls, _ = recorded()
         unlogged, reached = {}, set()
-        for path, status, actor, token, lines in calls:
+        for path, status, user, lines, changed, test in calls:
             pattern = pattern_of(path)
-            if pattern is None or READS.fullmatch(path) or status != 200:
+            if pattern is None or READS.fullmatch(path) or status != 200 or not changed:
                 continue
-            reached.add(pattern)
-            own = [line for line in lines if line[0] == actor]
-            if token:
-                own = [line for line in own if line[1] is not None and line[2]]
-            if not own:
-                unlogged.setdefault(pattern, []).append(path)
-        self.assertEqual(sorted(set(unlogged) - set(NOT_LOGGED)), [], unlogged)
-        self.assertEqual(sorted(set(write_patterns()) - reached - set(NOT_DRIVEN)), [])
-        self.assertLessEqual(len(NOT_LOGGED), 5)
+            own = [line for line in lines if user is not None and line[0] == user['id']]
+            if user is not None and user.get('token_id') is not None:
+                own = [line for line in own if line[1] == user['token_id'] and line[2]]
+            if own:
+                reached.add(pattern)
+            else:
+                unlogged.setdefault(pattern, []).append((path, test))
+        self.assertEqual({p: c for p, c in unlogged.items() if p not in NOT_LOGGED}, {})
+        self.assertEqual(sorted(set(write_patterns()) - reached - set(NOT_LOGGED) - set(KEEPS_NOTHING)), [])
+        self.assertLessEqual(len(NOT_LOGGED) + len(KEEPS_NOTHING), 3)
+
+    def test_a_route_said_to_keep_nothing_changes_nothing(self):
+        calls, _ = recorded()
+        for pattern in KEEPS_NOTHING:
+            made = [(status, changed) for path, status, _, _, changed, _ in calls if re.fullmatch(pattern, path)]
+            self.assertIn(200, [status for status, _ in made], pattern)
+            self.assertEqual([c for _, c in made if c], [], pattern)
 
     def test_a_tokens_write_keeps_its_id_and_address(self):
         calls, _ = recorded()
-        mine = [lines for path, status, _, token, lines in calls if token and path == '/api/workspace/type-groups' and status == 200]
-        self.assertTrue(mine and all(any(line[1] is not None and line[2] == '198.51.100.7' for line in lines) for lines in mine))
+        mine = [(user, lines) for path, status, user, lines, _, test in calls if test == 'd2 world' and path == '/api/workspace/type-groups' and status == 200 and user.get('token_id')]
+        self.assertTrue(mine)
+        self.assertTrue(all(any(line[0] == user['id'] and line[1] == user['token_id'] and line[2] == '198.51.100.7' for line in lines) for user, lines in mine))
 
 
 if __name__ == '__main__':
