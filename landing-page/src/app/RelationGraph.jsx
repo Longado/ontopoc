@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from "react";
-import { getRelationGraph } from "./api.js";
+import { getGroupGraph, getRelationGraph, getTypeGroups } from "./api.js";
 import { NodeDrawer } from "./GraphDrawer.jsx";
 import { GraphCanvas } from "./GraphCanvas.jsx";
 import { GraphNode, RelationLine } from "./GraphNodes.jsx";
 import { LEGEND, connectedMeaning, forceLayout, groupEdges, labelWidth, neighbours, placeLabels, verdictText } from "./graphModel.js";
+import { groupFilterOptions, groupLabel, groupsNote } from "./groupModel.js";
 import { t } from "./i18n/index.js";
 import { CARDINALITY_LABEL, keyPairText, lineLabel, matchRateText, sentBackLine } from "./relationModel.js";
 import { hrefFor } from "./routeModel.js";
 import { State } from "./TypesPage.jsx";
+import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { Drawer } from "./ui/Drawer.jsx";
 
@@ -53,14 +55,28 @@ function EdgeDrawer({ group, onClose }) {
 /** The relation graph: the types as cards coloured by state, the relations as lines saying how many rows connect. Picking a type lights it and what it touches and opens its panel;
  * picking a line opens its drawer. A legend says what the colours and the numbers mean. */
 export function RelationGraph() {
-  const [state] = useLoad(getRelationGraph, []);
+  const [filter, setFilter] = useState("");   // a group's id, or "" for the whole map
+  const [listing] = useLoad(getTypeGroups, []);
+  const [state] = useLoad(() => (filter ? getGroupGraph(filter) : getRelationGraph()), [filter]);
   const [picked, setPicked] = useState(null);   // {kind: "node" | "edge", id}
   const graph = state.data;
   const layout = useMemo(() => (graph ? forceLayout(graph.nodes, graph.edges) : null), [graph]);
   const groups = useMemo(() => (graph ? groupEdges(graph.edges.filter((e) => e.from !== e.to)) : []), [graph]);   // a relation from a type to itself has no line: its drawer lists it
   const labels = useMemo(() => (layout ? placeLabels(groups, layout.positions, (g) => labelWidth(lineLabel(g))) : {}), [layout, groups]);
-  if (state.status === "error") return <p className="error">{state.error}</p>;
-  if (!graph) return <p className="muted">{t("common.loading")}</p>;
+  const groupPicker = listing.data?.groups?.length > 0 && (
+    <div className="list-toolbar">
+      <label className="field">
+        <span className="caption">{t("types.groups.filter")}</span>
+        <Select value={filter} label={t("types.groups.filter")} onChange={(value) => { setPicked(null); setFilter(value); }}>
+          {groupFilterOptions(listing.data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </Select>
+      </label>
+      <span className="muted small">{filter && graph?.group?.name ? t("types.groups.mapNote", { name: groupLabel(listing.data, graph.group) }) : groupsNote()}</span>
+    </div>
+  );
+  if (state.status === "error") return <>{groupPicker}<p className="error">{state.error}</p></>;
+  if (!graph) return <>{groupPicker}<p className="muted">{t("common.loading")}</p></>;
+  if (!graph.nodes.length && graph.group) return <>{groupPicker}<p className="muted">{t("types.groups.mapEmpty")}</p></>;
   if (!graph.nodes.length && graph.hidden_types > 0) return <p className="muted">{t("relations.graph.hidden", { count: graph.hidden_types })}</p>;
   if (!graph.nodes.length) return <p className="muted">{t("relations.graph.none")} <a href={hrefFor({ page: "types" })}>{t("relations.graph.toTypes")}</a></p>;
   const group = picked?.kind === "edge" ? groups.find((g) => g.key === picked.id) : null;
@@ -68,6 +84,7 @@ export function RelationGraph() {
   const lit = group ? new Set([group.from, group.to]) : node ? neighbours(node.id, graph.edges) : null;
   return (
     <>
+      {groupPicker}
       <p className="muted rel-intro">{t("relations.graph.intro")}</p>
       <div className={`graph-layout rel-graph${node ? " with-drawer" : ""}`}>
         <GraphCanvas width={layout.width} height={layout.height} label={t("relations.graph.canvas")} fileName={t("relations.graph.file")} onBlank={() => setPicked(null)}>
@@ -77,7 +94,7 @@ export function RelationGraph() {
               onPick={() => setPicked({ kind: "edge", id: g.key })} />
           )))}
           {graph.nodes.map((n) => (
-            <GraphNode key={n.id} node={n} box={layout.positions[n.id]} picked={node?.id === n.id} faded={Boolean(lit) && !lit.has(n.id)} onPick={() => setPicked({ kind: "node", id: n.id })} />
+            <GraphNode key={n.id} node={n} box={layout.positions[n.id]} picked={node?.id === n.id} faded={lit ? !lit.has(n.id) : n.in_group === false} onPick={() => setPicked({ kind: "node", id: n.id })} />
           ))}
         </GraphCanvas>
         {node && <NodeDrawer key={node.id} node={node} onClose={() => setPicked(null)} />}

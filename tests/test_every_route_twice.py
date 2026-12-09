@@ -179,6 +179,8 @@ CALLS = [
     ('GET', '/api/workspace/relations/order_customer', None),
     ('GET', '/api/workspace/relations/order_customer/log', None),
     ('GET', '/api/workspace/graph/relations', None),
+    ('GET', '/api/workspace/graph/relations?group=1', None),   # the map filtered by a group (type_groups): its types and their neighbours, as the reader may see them
+    ('GET', '/api/workspace/type-groups', None),   # the groups: in the type variant the hidden type is in Sales too, and must leave no trace
     ('GET', '/api/workspace/graph/lineage', None),
     ('GET', '/api/workspace/tasks', None),
     ('GET', '/api/workspace/relation-form', None),
@@ -408,6 +410,7 @@ POST_CLASSES = {
     '/api/ontology/(confirm|acceptance|card|derived|bulk-approve|repeat-rules|views|rules|form|pipelines/run)': EARLY,
     '/api/ontology/(form|code-meanings)/draft': EARLY, '/api/ontology/code-meanings(/(dismiss|withdraw))?': EARLY, '/api/ontology/review/confirm': EARLY,
     '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES, '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
+    '/api/workspace/type-groups': TRACE + '; ' + WRITES + ' (types put in a group or moved: a line of each moved type\'s log; renamed: a line of the group\'s; a group grants nothing: type_groups)',
     '/api/workspace/checked': TRACE + '; ' + WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
 }
 
@@ -813,6 +816,7 @@ def build_state(team, variant: str, fake=None):
     must(ann.post('/api/workspace/types', {'english_name': 'customer', 'name': 'Customer', 'dataset': 'customers', 'key': ['customer_id'],
                                            'properties': [{'column': c} for c in ('customer_id', 'name', 'city', 'tier')]}), 'customer')
     confirm_type(bob, 'customer')
+    must(ann.post('/api/workspace/type-groups', {'name': 'Sales', 'types': ['order', 'customer']}), 'group')   # a group on the types the readers see (type_groups)
     must(ann.post('/api/workspace/relations', {'english_name': 'order_customer', 'name': 'Order belongs to customer', 'from': 'order', 'to': 'customer',
                                                'cardinality': 'many_to_one', 'from_column': 'customer_id', 'to_column': 'customer_id'}), 'relation')
     relation = must(bob.get('/api/workspace/relations/order_customer'), 'relation page')
@@ -869,6 +873,8 @@ def build_state(team, variant: str, fake=None):
                                                'properties': [{'column': c} for c in ('secret_id', 'customer_id', 'margin')]}), 'secret')
         confirm_type(bob, 'secret')
         must(admin.post('/api/workspace/permissions', {'type': 'secret', 'visible_to': [ids['ann'], ids['bob']]}), 'permissions')
+        sales = next(g['id'] for g in must(ann.get('/api/workspace/type-groups'), 'groups')['groups'] if g['name'] == 'Sales')
+        must(ann.post('/api/workspace/type-groups', {'group': sales, 'types': ['order', 'customer', 'secret']}), 'secret in the group')   # counted for ann, absent for the readers
     if variant == 'pipeline':
         must(ann.post('/api/workspace/pipelines', {'name': 'secret_copy', 'description': '', 'spec': PIPELINE}), 'pipeline')
     if variant == 'doc':
@@ -1333,6 +1339,10 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('document confirm', lena, 'POST', '/api/workspace/documents/confirm', {'id': doc.get('id'), 'version': doc.get('version')})
     t('document send back', lena, 'POST', '/api/workspace/documents/send-back', {'id': doc.get('id'), 'version': doc.get('version'), 'reason': 'not ready'})
     t('document remove', lena, 'POST', '/api/workspace/documents/remove', {'id': doc.get('id'), 'version': doc.get('version'), 'reason': 'not needed'})
+    # groups on object types (type_groups): she puts the order type in a group of her own and renames it; a group grants nothing
+    _, group = t('type group', lena, 'POST', '/api/workspace/type-groups', {'name': 'Lena desk', 'types': ['order']})
+    lena_group = next((g.get('id') for g in (group.get('groups') or []) if g.get('name') == 'Lena desk'), 0) if isinstance(group, dict) else 0
+    t('type group rename', lena, 'POST', '/api/workspace/type-groups', {'group': lena_group, 'new_name': 'Lena desk two'})
     # profiles, links, functions, the assistant
     t('profile', lena, 'POST', '/api/workspace/profiles', LENA_PROFILE)
     prof = lambda: get('/api/workspace/profiles/' + LENA_PROFILE['english_name'])

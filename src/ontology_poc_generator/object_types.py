@@ -1735,6 +1735,12 @@ def _action_line_readable(conn, element: str, after: dict, user: dict | None) ->
     return any(keeps(r, reading.clauses) for r in each_record(conn, dataset, reader_rows.reader_marker(dataset, reading)) if _key_of(r, t['key']) == wanted)
 
 
+def _group_text(before: str | None, after: str | None) -> str:
+    """A line of a type's log for a move between groups (type_groups): the group before and after, or none."""
+    none = tr('（没有）', '(none)')
+    return tr(f'分组：{before or none} → {after or none}', f'Group: {before or none} → {after or none}')
+
+
 def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:
     """The log lines about these elements, newest first (the caller has checked that this person may read them). A line of an action about a row a row rule keeps
     from `user` is left out altogether. `with_token` is the label of the token a line was written with ('' for one without a label), None when a person did it."""
@@ -1777,5 +1783,6 @@ def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:
                     else tr(f'{after["column"]}：{"不再" if after["hide_values"] else "重新"}把取值发给模型', f'{after["column"]}: values are {"no longer" if after["hide_values"] else "again"} sent to the model') if change == 'values_privacy_changed'
                     else tr(f'{after["column"]}：{"所有人都能看" if after["visible_to"] == "everyone" else "只给 " + tr("、", ", ").join(after["visible_to"]) + " 看（还有管理员）" if after["visible_to"] else "只有管理员能看"}', f'{after["column"]}: {"everyone can see it" if after["visible_to"] == "everyone" else "only " + ", ".join(after["visible_to"]) + " (and admins) can see it" if after["visible_to"] else "only admins can see it"}') if change == 'column_access_changed'
                     else tr(f'第 {after["run"]} 次运行，写了 {tr("、", ", ").join(after["outputs"]) or "没有数据集"}', f'Run {after["run"]} wrote {", ".join(after["outputs"]) or "no datasets"}') if change == 'run'
-                    else tr(f'第 {after["run"]} 次运行失败：{after["error"]}', f'Run {after["run"]} failed: {after["error"]}') if change == 'run_failed' else None})
+                    else tr(f'第 {after["run"]} 次运行失败：{after["error"]}', f'Run {after["run"]} failed: {after["error"]}') if change == 'run_failed'
+                    else _group_text((json.loads(before) if before else {}).get('group'), after.get('group')) if change == 'group_changed' else None})
     return out

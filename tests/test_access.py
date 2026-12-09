@@ -72,6 +72,7 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates/update', 'builder'),
                 ('POST', '/api/workspace/case-templates/confirm', 'builder'),
                 ('GET', '/api/workspace/ask/3/download', 'viewer'), ('GET', '/api/workspace/types/order/download', 'viewer'),   # downloads with provenance (V3)
+                ('GET', '/api/workspace/type-groups', 'viewer'), ('POST', '/api/workspace/type-groups', 'builder'), ('GET', '/api/workspace/graph/relations', 'viewer'),   # groups on types (V4)
                 ('POST', '/api/auth/login', PUBLIC), ('POST', '/api/auth/setup', PUBLIC), ('GET', '/api/auth/setup', 'admin'), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
             self.assertEqual(required_role(method, path), role, (method, path))
 

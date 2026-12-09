@@ -68,7 +68,7 @@ from ontology_poc_generator.ontology_reference import compare_definition, local_
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
-from ontology_poc_generator import published_functions
+from ontology_poc_generator import published_functions, type_groups
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -134,6 +134,7 @@ CASE_SET_HISTORY, CASE_SET_CHOICES, CASE_SET_EXPORT = CASE_SETS + '/history', CA
 CASE_TEMPLATES = '/api/workspace/case-templates'   # a lab's Excel template for drafted case sets, its column mapping a confirmed convention (case_template)
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
+TYPE_GROUPS = '/api/workspace/type-groups'   # groups on object types (type_groups): the list as the reader sees it; a group set, moved, renamed
 FUNCTIONS = '/api/workspace/functions'   # published functions (published_functions): the list, one, a run record; write, edit, try, publish, call, re-run
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
@@ -1195,7 +1196,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     model_text.check('http', f"{self.command} {urlsplit(self.path).path}", payload)
                 except model_text.ModelTextLeak:   # a refusal with a reason, never a dropped connection; the leak stays listed, so the test still fails
                     status, payload, headers = 500, {'error': tr('回答里有不能这样显示的文字，没有发出', 'The reply held text that may not be shown this way, so it was not sent')}, None
-            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8', 'replace')   # a lone surrogate a request carried, quoted back, is a ?, never a dropped connection
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
@@ -1445,7 +1446,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
                 if not parts:
-                    body = {'types': list_types(conn, self.user), 'hidden': hidden_type_count(conn, self.user)}
+                    with needed_questions._one_moment(conn):   # one read: a type is never listed and counted as hidden at once
+                        body = {'types': list_types(conn, self.user), 'hidden': hidden_type_count(conn, self.user)}
                 elif len(parts) == 1:
                     body = type_page(conn, parts[0], self.user)
                 elif len(parts) == 2 and parts[1] == 'objects':
@@ -2517,12 +2519,35 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.reply(200, body)
 
         def graph_get(self):
-            """/api/workspace/graph/relations and /graph/lineage: the ontology as nodes and edges, as much of it as this person may see (ontology_graph)."""
+            """/api/workspace/graph/relations and /graph/lineage: the ontology as nodes and edges, as much of it as this person may see (ontology_graph).
+            /graph/relations?group=<id>: the map of one group of types and their neighbours (type_groups)."""
+            url = urlsplit(self.path)
+            group = (parse_qs(url.query, keep_blank_values=True).get('group') or [None])[0]   # a group's id; ?group= with nothing is no group, not the whole map
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
-                body = relation_graph(conn, self.user) if self.path == '/api/workspace/graph/relations' else lineage_graph(conn, self.user)
+                body = relation_graph(conn, self.user, group) if url.path == '/api/workspace/graph/relations' else lineage_graph(conn, self.user)
             finally:
                 conn.close()
+            self.reply(200, body)
+
+        def type_groups_route(self, method: str):
+            """GET /api/workspace/type-groups (the groups as this person may see them); POST {name, types?, new_name?} (a group set, its types moved into it, or
+            renamed; a line of each type's log). A group grants nothing (type_groups.py). No model is asked."""
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    body = type_groups.listing(conn, self.user) if method == 'GET' else type_groups.set_group(conn, self.user, payload, self.signer(payload, 'who'))
+                finally:
+                    conn.close()
+            except type_groups.GroupRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
             self.reply(200, body)
 
         def use_route(self, method: str):
@@ -2673,6 +2698,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == FUNCTIONS or self.path.startswith(FUNCTIONS + '/'):
                 self.functions_route('GET')
                 return
+            if urlsplit(self.path).path == TYPE_GROUPS:
+                self.type_groups_route('GET')
+                return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
                 return
@@ -2704,7 +2732,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     conn.close()
                 self.reply(200, body)
                 return
-            if self.path in ('/api/workspace/graph/relations', '/api/workspace/graph/lineage'):
+            if urlsplit(self.path).path in ('/api/workspace/graph/relations', '/api/workspace/graph/lineage'):
                 self.graph_get()
                 return
             if self.path.split('?')[0] == '/api/workspace/pipelines' or self.path.startswith('/api/workspace/pipelines/'):
@@ -2960,6 +2988,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == AGENT_REQUESTS:
                 self.agent_requests_route('POST')
+                return
+            if self.path == TYPE_GROUPS:
+                self.type_groups_route('POST')
                 return
             if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
                 self.profile_links_route('POST')

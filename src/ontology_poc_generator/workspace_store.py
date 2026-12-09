@@ -200,12 +200,37 @@ def open_workspace(path) -> sqlite3.Connection:
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
+    _group_ids(conn)
     _allow_needs_look(conn)
     _allow_newer_source_kinds(conn)
     if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
     return conn
+
+
+TYPE_GROUP_TABLES = ('CREATE TABLE IF NOT EXISTS type_group (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)',   # groups on object types (type_groups)
+                     'CREATE TABLE IF NOT EXISTS type_group_member (type_id TEXT PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES type_group(id))')
+
+
+def _group_ids(conn) -> None:
+    """Groups on object types were first kept by name (type_group: type_id, name): one group per name, each with an id now, every member kept. Only then a
+    write."""
+    if [r[1] for r in conn.execute('PRAGMA table_info(type_group)')] != ['type_id', 'name']:
+        return
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        if [r[1] for r in conn.execute('PRAGMA table_info(type_group)')] == ['type_id', 'name']:   # another connection may have moved them meanwhile
+            conn.execute('ALTER TABLE type_group RENAME TO type_group_by_name')
+            for table in TYPE_GROUP_TABLES:
+                conn.execute(table)
+            conn.execute('INSERT INTO type_group(name) SELECT DISTINCT name FROM type_group_by_name ORDER BY name')
+            conn.execute('INSERT INTO type_group_member(type_id, group_id) SELECT o.type_id, g.id FROM type_group_by_name o JOIN type_group g ON g.name = o.name')
+            conn.execute('DROP TABLE type_group_by_name')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    conn.execute('COMMIT')
 
 
 def _write_ahead(conn) -> None:
