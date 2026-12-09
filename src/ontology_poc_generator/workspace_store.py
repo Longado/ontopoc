@@ -206,7 +206,7 @@ def open_workspace(path) -> sqlite3.Connection:
     _group_ids(conn)
     _allow_needs_look(conn)
     _allow_newer_source_kinds(conn)
-    log_chain.seal_old_lines(conn, _now())   # lines from before the chain, hashed once; a chained or empty log: two reads, no write
+    log_chain.seal_old_lines(conn, _now())   # lines from before the chain hashed once, then the start line; a started log: one indexed read, no write
     if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')

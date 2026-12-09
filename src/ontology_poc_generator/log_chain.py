@@ -12,8 +12,9 @@ No new lock and no fork: the insert is one statement that compares the head it r
 chained line), and is tried again when another connection wrote in between, at most TRIES times. Inside a caller's transaction that read an older snapshot the
 write fails with SQLITE_BUSY, as any write there would. The line is then read back.
 
-A file made before the chain has its lines sealed once, in rowid order, at the first open that finds none chained (seal_old_lines), under one BEGIN IMMEDIATE,
-followed by one line `audit_chain_started {sealed: N}`: those N lines were sealed at the upgrade, not when they were written. This module reads only the
+A file made before the chain has its lines sealed once, in rowid order, at the first open that finds no start line (seal_old_lines), under one BEGIN
+IMMEDIATE, followed by one line `audit_chain_started {sealed: N}`: those N lines were sealed at the upgrade, not when they were written. A new file gets the
+start line alone. A file with a start line is never sealed again, so hashes taken away later are breaks, not a fresh seal. This module reads only the
 standard library and actor, so accounts (which workspace_store imports) can use it."""
 from __future__ import annotations
 
@@ -99,20 +100,50 @@ def add_columns(conn) -> None:
             conn.execute(sql)
 
 
+_STARTED = 'SELECT 1 FROM log WHERE element_id = ? AND change = ? LIMIT 1'   # log_element indexed
+
+
+def started(conn) -> bool:
+    return conn.execute(_STARTED, (AUDIT_ELEMENT, CHAIN_STARTED)).fetchone() is not None
+
+
+def _moved_address(after_json: str | None) -> tuple[str | None, str | None]:
+    """An old failed sign-in kept the caller's address in its details ({"client": ...}), where erasure cannot reach it: (the details without it, the
+    address), or (after_json, None) for any other line."""
+    try:
+        detail = json.loads(after_json) if after_json else None
+    except ValueError:
+        return after_json, None
+    if not isinstance(detail, dict) or 'client' not in detail:
+        return after_json, None
+    address = detail.pop('client')
+    return json.dumps(detail, ensure_ascii=False), str(address) if address else None
+
+
 def seal_old_lines(conn, now: str) -> int:
-    """Lines written before the chain, hashed once in rowid order at the first open that finds a log with no chained line, then one line saying how many.
-    Opening a file whose log is chained, or empty, writes nothing (two reads, each stopping at its first row). Returns how many were sealed."""
-    if conn.execute('SELECT 1 FROM log WHERE hash IS NOT NULL LIMIT 1').fetchone() or not conn.execute('SELECT 1 FROM log LIMIT 1').fetchone():
+    """At the first open of a file whose log has no start line (audit_chain_started), under one BEGIN IMMEDIATE: an old failed sign-in's address moved out
+    of its details into the erasable columns (ip, ip_salt, ip_digest), then every line hashed in rowid order, then the start line {sealed: N}. A new file
+    gets the start line alone ({sealed: 0}). Once a start line is there nothing is sealed again: a line whose hash was taken away later stays without one,
+    and the check counts it as a break. Opening a started file is one indexed read. Returns how many lines were sealed."""
+    if started(conn):
         return 0
     conn.execute('BEGIN IMMEDIATE')
     try:
-        if conn.execute('SELECT 1 FROM log WHERE hash IS NOT NULL LIMIT 1').fetchone():   # another opener sealed them while this one waited
+        if started(conn):   # another opener started it while this one waited
             conn.execute('COMMIT')
             return 0
         previous, sealed = GENESIS, 0
         rows = conn.execute(f'SELECT rowid, {", ".join(BODY)} FROM log ORDER BY rowid').fetchall()
         for row in rows:
-            previous = link(previous, row[1:])
+            values = list(row[1:])
+            moved = None
+            if values[3] == 'login_failed' and values[9] is None:
+                values[5], moved = _moved_address(values[5])
+            if moved:
+                salt = secrets.token_hex(16)
+                values[9] = address_digest(salt, moved)
+                conn.execute('UPDATE log SET after_json = ?, ip = ?, ip_salt = ?, ip_digest = ? WHERE rowid = ?', (values[5], moved, salt, values[9], row[0]))
+            previous = link(previous, values)
             conn.execute('UPDATE log SET hash = ? WHERE rowid = ?', (previous, row[0]))
             sealed += 1
         append(conn, now, 'OntoPoc', AUDIT_ELEMENT, CHAIN_STARTED, None, json.dumps({'sealed': sealed}), None, via_token=None, token=None, ip=None)

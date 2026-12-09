@@ -33,6 +33,7 @@ from ontology_poc_generator.lang import tr
 from ontology_poc_generator.log_chain import AUDIT_ELEMENT, BODY, CHAIN_STARTED, GENESIS, address_digest, link
 
 PAGE = 100   # lines one page of the listing holds
+SCAN_BOUND = 2000   # lines a listing reads from SQL before it takes a heavy_work slot (an export takes one at once)
 IPS_ERASED = 'ips_erased'
 TOKEN_NEW_ADDRESS = 'token_new_address'
 DEFAULT_IP_DAYS = 180
@@ -138,10 +139,22 @@ def _reader_key(user) -> str:
     return 'local' if user is None else f'{user.get("id")}:{user.get("token_id")}'
 
 
-def _sign(user, filters: dict, at: str, given: int) -> str:
-    said = json.dumps([at, given], separators=(',', ':'))
-    mac = hmac.new(_CURSOR_KEY, json.dumps([_reader_key(user), sorted(filters.items()), at, given], separators=(',', ':')).encode(), hashlib.sha256).hexdigest()[:32]
-    return base64.urlsafe_b64encode(said.encode()).decode().rstrip('=') + '.' + mac
+def _pad(nonce: bytes, n: int) -> bytes:
+    out, i = b'', 0
+    while len(out) < n:
+        out += hmac.new(_CURSOR_KEY, b'pad' + nonce + i.to_bytes(4, 'big'), hashlib.sha256).digest()
+        i += 1
+    return out[:n]
+
+
+def _sign(user, filters: dict, at: str, rowid: int) -> str:
+    """The cursor to the lines after (at, rowid), newest first: sealed (a keystream of this process's key) so a non-admin does not read a row number in it,
+    and signed for this reader and this filter."""
+    nonce = secrets.token_bytes(12)
+    plain = json.dumps([at, rowid], separators=(',', ':')).encode()
+    sealed = bytes(a ^ b for a, b in zip(plain, _pad(nonce, len(plain))))
+    mac = hmac.new(_CURSOR_KEY, json.dumps([_reader_key(user), sorted(filters.items())], separators=(',', ':')).encode() + nonce + sealed, hashlib.sha256).digest()[:16]
+    return base64.urlsafe_b64encode(nonce + sealed + mac).decode().rstrip('=')
 
 
 def read_cursor(user, filters: dict, cursor: str | None) -> tuple[str, int] | None:
@@ -149,13 +162,22 @@ def read_cursor(user, filters: dict, cursor: str | None) -> tuple[str, int] | No
         return None
     refused = AuditRefused(tr('这一页的位置不对，请从第一页重新看', 'This page position is not valid. Start again from the first page'))
     try:
-        said, mac = cursor.split('.', 1)
-        at, given = json.loads(base64.urlsafe_b64decode(said + '=' * (-len(said) % 4)))
+        raw = base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4))
     except (ValueError, TypeError):
         raise refused from None
-    if not isinstance(at, str) or not isinstance(given, int) or not hmac.compare_digest(_sign(user, filters, at, given).split('.', 1)[1], mac):
+    if len(raw) < 12 + 16 + 2:
         raise refused
-    return at, given
+    nonce, sealed, mac = raw[:12], raw[12:-16], raw[-16:]
+    want = hmac.new(_CURSOR_KEY, json.dumps([_reader_key(user), sorted(filters.items())], separators=(',', ':')).encode() + nonce + sealed, hashlib.sha256).digest()[:16]
+    if not hmac.compare_digest(want, mac):
+        raise refused
+    try:
+        at, rowid = json.loads(bytes(a ^ b for a, b in zip(sealed, _pad(nonce, len(sealed)))))
+    except (ValueError, TypeError):
+        raise refused from None
+    if not isinstance(at, str) or not isinstance(rowid, int):
+        raise refused
+    return at, rowid
 
 
 # --- the lines --------------------------------------------------------------------------------------------------------------------------------------------
@@ -216,7 +238,23 @@ def _line(conn, row: tuple, user, scope: str, caches: dict) -> dict | None:
     return line
 
 
-def _where(filters: dict, user, scope: str) -> tuple[str, list]:
+def _elements(conn, user, caches: dict) -> tuple[list[str], list[str]]:
+    """(the element ids in the log this reader may open, every element id in the log a page decides on), each element judged once (log_element indexed)."""
+    opened = caches.setdefault('opens', {})
+    opens, decided = [], []
+    for (element,) in conn.execute('SELECT DISTINCT element_id FROM log WHERE element_id IS NOT NULL'):
+        check = element_reader(element)
+        if check is None:
+            continue
+        decided.append(element)
+        if opened.setdefault(element, check(conn, element, user)):
+            opens.append(element)
+    return opens, decided
+
+
+def _where(conn, filters: dict, user, scope: str, caches: dict) -> tuple[str, list]:
+    """The filter, and for a non-admin the per-line rules SQL can apply (the elements they may open; about no such element, for a builder only their own
+    lines), so Python reads only lines it may show; line_view's redactions stay in Python."""
     clauses, params = [], []
     for key, column in (('who', 'user_id'), ('token', 'token_id'), ('element', 'element_id'), ('kind', 'change')):
         if key in filters:
@@ -227,33 +265,41 @@ def _where(filters: dict, user, scope: str) -> tuple[str, list]:
         params.append(filters['from'])
     if 'to' in filters:
         clauses.append('time <= ?')
-        params.append(filters['to'] + '￿')   # a date names the whole of its day
+        params.append(filters['to'] + '\uffff')   # a date names the whole of its day
     if scope == 'viewer':
         clauses.append('user_id = ?')
         params.append(user['id'])
     elif scope == 'token':
         clauses.append('token_id = ?')
         params.append(user['token_id'])
+    if scope != 'admin':
+        opens, decided = _elements(conn, user, caches)
+        other = '(element_id IS NULL OR element_id NOT IN (SELECT value FROM json_each(?)))'
+        if scope == 'builder':
+            other += ' AND user_id = ?'
+        clauses.append(f'(element_id IN (SELECT value FROM json_each(?)) OR ({other}))')
+        params += [json.dumps(opens), json.dumps(decided)] + ([user['id']] if scope == 'builder' else [])
     return ' AND '.join(clauses) or '1 = 1', params
 
 
 def lines_for(conn, user, filters: dict, start: tuple[str, int] | None = None):
-    """Every line this reader may read under this filter, newest first (time, then the order written), from `start` (a cursor: lines of its second already
-    given are skipped). The listing's pages and the export both read this one generator, so the export is the pages joined."""
+    """Every line this reader may read under this filter, newest first (time, then the order written), after `start` (a cursor's (time, row number)):
+    (the line, its row number). The listing's pages and the export both read this one generator, so the export is the pages joined. Past SCAN_BOUND lines
+    read from SQL, the rest is read in a heavy_work slot."""
     scope = _scope(user)
-    where, params = _where(filters, user, scope)
+    caches = {}
+    where, params = _where(conn, filters, user, scope, caches)
     if start is not None:
-        where += ' AND time <= ?'
-        params.append(start[0])
-    caches, skipped = {}, 0
+        where += ' AND (time < ? OR (time = ? AND rowid < ?))'
+        params += [start[0], start[0], start[1]]
+    read = 0
     for row in conn.execute(f'{_SELECT} WHERE {where} ORDER BY time DESC, rowid DESC', params):
+        read += 1
+        if read == SCAN_BOUND + 1:
+            heavy_work.need()
         line = _line(conn, row, user, scope, caches)
-        if line is None:
-            continue
-        if start is not None and line['at'] == start[0] and skipped < start[1]:
-            skipped += 1
-            continue
-        yield line
+        if line is not None:
+            yield line, row[0]
 
 
 def listing(conn, user, query: dict) -> dict:
@@ -263,17 +309,15 @@ def listing(conn, user, query: dict) -> dict:
 
     def read():
         lines = []
-        for line in lines_for(conn, user, filters, start):
-            lines.append(line)
+        for line, rowid in lines_for(conn, user, filters, start):
+            lines.append((line, rowid))
             if len(lines) > PAGE:
                 break
         more = None
         if len(lines) > PAGE:
             lines = lines[:PAGE]
-            last = lines[-1]['at']
-            given = sum(1 for line in lines if line['at'] == last) + (start[1] if start is not None and start[0] == last else 0)
-            more = _sign(user, filters, last, given)
-        return {'lines': lines, 'more': more}
+            more = _sign(user, filters, lines[-1][0]['at'], lines[-1][1])
+        return {'lines': [line for line, _ in lines], 'more': more}
     return downloads.read_once(conn, read)
 
 
@@ -293,10 +337,11 @@ def export(conn, user, query: dict) -> tuple[bytes, str, dict]:
     truncation."""
     filters = read_filters(query)
     admin = _scope(user) == 'admin'
+    heavy_work.need()   # up to downloads.MAX_ROWS lines: in a slot, taken before the read transaction
 
     def read():
         rows = []
-        for line in lines_for(conn, user, filters):
+        for line, _ in lines_for(conn, user, filters):
             rows.append(csv_row(line, admin))
             if len(rows) > downloads.MAX_ROWS:
                 downloads._bounded(len(rows))
@@ -318,54 +363,83 @@ def export(conn, user, query: dict) -> tuple[bytes, str, dict]:
 
 def verify(conn) -> dict:
     """GET /api/workspace/audit/verify (an admin's): every line walked once, in the order written, in one read transaction. {lines, head, first_break: the row
-    number of the first line whose hash does not follow (or whose address does not match its digest, or whose erased address no later erasure covers), None
-    when all do; breaks: how many lines do not; sealed_at_upgrade: how many lines were sealed at the upgrade, not when written}. A line a dataset's removal
-    renamed (deleted:<name>@<time>) is read under the id its removal line names (renamed_from)."""
+    number of the first line that does not follow, None when all do; breaks: how many do not; sealed_at_upgrade: how many lines were sealed at the upgrade,
+    not when written}. A line does not follow when its hash is missing or is not the one its body and the line before give, when its address does not
+    match its digest or its erased address no later erasure covers, when it is a start line after the first (or there is none), or when its element is not
+    the one the removals imply. A dataset's removal renamed its lines (dataset:<name> to deleted:<name>@<time>): such a line is read under its old id when
+    it came before that removal and after the one before it of the same name; a line still under the old id from before a later removal of it, or a
+    renamed one outside that span, is a break, and so is the removal line itself when the lines it says it renamed (how many, first, last) are not those."""
     heavy_work.need()
 
     def walk():
-        renamed, erased, sealed = {}, [], 0
+        renames, removals, erased, sealed, starts = {}, {}, [], 0, []
         for element, change, after, rowid in conn.execute("SELECT element_id, change, after_json, rowid FROM log WHERE change IN ('deleted', ?, ?)", (IPS_ERASED, CHAIN_STARTED)):
             try:
                 detail = json.loads(after) if after else {}
             except ValueError:
                 detail = {}
-            if change == 'deleted' and isinstance(detail, dict) and detail.get('renamed_from'):
-                renamed[element] = detail['renamed_from']
-            elif change == IPS_ERASED and element == AUDIT_ELEMENT and isinstance(detail, dict):
+            detail = detail if isinstance(detail, dict) else {}
+            if change == 'deleted' and isinstance(detail.get('renamed_from'), str) and element and element.startswith('deleted:'):
+                renames[element] = {'from': detail['renamed_from'], 'at': rowid, 'said': detail, 'seen': []}
+                removals.setdefault(detail['renamed_from'], []).append(rowid)
+            elif change == IPS_ERASED and element == AUDIT_ELEMENT:
                 erased.append((rowid, str(detail.get('before') or '')))
-            elif change == CHAIN_STARTED and element == AUDIT_ELEMENT and not sealed and isinstance(detail, dict):
-                sealed = int(detail.get('sealed') or 0)
+            elif change == CHAIN_STARTED and element == AUDIT_ELEMENT:
+                starts.append(rowid)
+                if len(starts) == 1:
+                    sealed = int(detail.get('sealed') or 0)
+        for at in removals.values():
+            at.sort()
         erased.sort()
         latest = []   # latest[i]: the latest cut-off of the erasures from erased[i] on
         for _, before in reversed(erased):
             latest.append(max(before, latest[-1]) if latest else before)
         latest.reverse()
-
         at_rows = [r for r, _ in erased]
 
         def covered(rowid: int, at: str) -> bool:
             later = bisect_right(at_rows, rowid)
             return later < len(erased) and at < latest[later]
-        previous, lines, breaks, first = GENESIS, 0, 0, None
+
+        def next_removal(old: str, rowid: int) -> int | None:
+            at = removals.get(old) or []
+            i = bisect_right(at, rowid)
+            return at[i] if i < len(at) else None
+        previous, lines, bad = GENESIS, 0, []
         for row in conn.execute(f'SELECT rowid, {", ".join(BODY)}, ip, ip_salt, hash FROM log ORDER BY rowid'):
             rowid, values, ip, salt, stored = row[0], list(row[1:11]), row[11], row[12], row[13]
             lines += 1
-            ok = stored is not None
-            if ok:
-                if values[2] and values[2].startswith('deleted:') and values[3] != 'deleted' and values[2] in renamed:
-                    values[2] = renamed[values[2]]
-                ok = link(previous, values) == stored
+            element = values[2]
+            placed = True
+            if element in renames and rowid != renames[element]['at']:   # a renamed line: read under its old id, if it is one this removal renamed
+                rename = renames[element]
+                placed = next_removal(rename['from'], rowid) == rename['at']
+                if placed:
+                    values[2] = rename['from']
+                    rename['seen'].append(rowid)
+            elif element in removals:   # under a removed dataset's id: only after its last removal
+                placed = next_removal(element, rowid) is None
+            ok = stored is not None and placed
+            if stored is not None:
+                ok = ok and link(previous, values) == stored
                 digest = values[9]
                 if ip is not None or salt is not None:
                     ok = ok and None not in (ip, salt, digest) and address_digest(salt, ip) == digest
                 elif digest is not None:
                     ok = ok and covered(rowid, values[0])
                 previous = stored
+            if values[3] == CHAIN_STARTED and values[2] == AUDIT_ELEMENT and starts and rowid != starts[0]:
+                ok = False
             if not ok:
-                breaks += 1
-                first = rowid if first is None else first
-        return {'lines': lines, 'head': previous if previous != GENESIS else '', 'first_break': first, 'breaks': breaks, 'sealed_at_upgrade': sealed}
+                bad.append(rowid)
+        for rename in renames.values():
+            said, seen = rename['said'], rename['seen']
+            if 'lines' in said and (said['lines'], said.get('first'), said.get('last')) != (len(seen), seen[0] if seen else None, seen[-1] if seen else None):
+                bad.append(rename['at'])
+        if lines and not starts:
+            bad.append(conn.execute('SELECT MIN(rowid) FROM log').fetchone()[0])
+        bad = sorted(set(bad))
+        return {'lines': lines, 'head': previous if previous != GENESIS else '', 'first_break': bad[0] if bad else None, 'breaks': len(bad), 'sealed_at_upgrade': sealed}
     if conn.in_transaction:
         return walk()
     return downloads.read_once(conn, walk)

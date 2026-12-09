@@ -651,10 +651,12 @@ def delete_dataset(conn, name: str, who: str | None, readers: list[dict]) -> dic
                 conn.execute('DELETE FROM ai_value WHERE dataset_id = ?', (v['id'],))   # and the AI-generated values worked out on it
         conn.execute('DELETE FROM current_dataset WHERE name = ?', (name,))
         conn.execute('DELETE FROM source_table WHERE dataset = ?', (name,))   # it no longer comes from a source: the source can be deleted now
+        renamed = conn.execute('SELECT COUNT(*), MIN(rowid), MAX(rowid) FROM log WHERE element_id = ?', (f'dataset:{name}',)).fetchone()
         conn.execute('UPDATE log SET element_id = ? WHERE element_id = ?', (f'deleted:{name}@{stamp}', f'dataset:{name}'))
         log_chain.append(conn, stamp, signer, f'deleted:{name}@{stamp}', DELETED,
                          json.dumps({'versions': len(versions), 'rows': max(v['rows_stored'] for v in versions)}, ensure_ascii=False),
-                         json.dumps({'renamed_from': f'dataset:{name}'}, ensure_ascii=False), actor_id_for(signer))   # the chain check reads the renamed lines under their old id (audit_log.verify)
+                         json.dumps({'renamed_from': f'dataset:{name}', 'lines': renamed[0], 'first': renamed[1], 'last': renamed[2]}, ensure_ascii=False),
+                         actor_id_for(signer))   # the chain check reads the renamed lines under their old id, and holds them to this count and range (audit_log.verify)
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')
