@@ -118,6 +118,8 @@ ROOT = Path(__file__).resolve().parents[2]
 KEPT_VIEW_CONTEXTS = 6   # runs whose views, row counts and graphs built from them are kept until a definition changes
 KEPT_RUNS_IN_MEMORY = 8   # runs whose rows and graph stay in memory; the least recently used is dropped and read again when asked for
 MAX_BODY = MAX_BYTES * 4 // 3 + 4096  # base64 grows the file by a third, plus the JSON around it
+DRAIN_BYTES = 64 * 1024 * 1024   # the most of a refused request's body read and thrown away, so its client reads the refusal (drain)
+DRAIN_SECONDS = 5   # how long each read of such a body waits: a client that stopped sending is not waited for longer
 USE_BODY = 64 * 1024  # what the explorer, board and agent routes read: a query or a board is a few kilobytes
 LIVE_BODY = 512 * 1024   # a live skill's pins (agent_access.MAX_PINS of them, each an id, a name and versions)
 RULE_ITEMS = '/api/workspace/rule-items'   # rule items (rule_items): read, propose, confirm
@@ -2889,6 +2891,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                 self.reply(415, {'error': tr('请求要用 application/json', 'Expected application/json')})
                 return None
+            self.body_read = True
             try:
                 payload = json.loads(self.rfile.read(length))
             except RecursionError:
@@ -2906,14 +2909,41 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def do_POST(self):
             lang.use(lang.from_header(self.headers.get('Accept-Language')))
             self.payload = None
-            with heavy_work.request(self.asker):   # as in do_GET
-                try:
-                    self.post_route()
-                except OverflowError as exc:   # a number in the body that no table can hold: answered, whichever route it reached
-                    print(f'POST {self.path}: {exc}', file=sys.stderr, flush=True)
-                    self.reply(400, {'error': tr('请求里有一个数字太大。', 'A number in the request is too large.')})
-                except heavy_work.TooBusy as exc:
-                    self.reply(503, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+            self.body_read = False
+            try:
+                with heavy_work.request(self.asker):   # as in do_GET
+                    try:
+                        self.post_route()
+                    except OverflowError as exc:   # a number in the body that no table can hold: answered, whichever route it reached
+                        print(f'POST {self.path}: {exc}', file=sys.stderr, flush=True)
+                        self.reply(400, {'error': tr('请求里有一个数字太大。', 'A number in the request is too large.')})
+                    except heavy_work.TooBusy as exc:
+                        self.reply(503, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+            finally:
+                self.drain()
+
+        def drain(self):
+            """After the answer to a request whose body was not read (too large, the wrong type, refused at the gate): read the body and throw it away, up to
+            DRAIN_BYTES, so the connection closes after all of it was received. Closed with bytes unread, the socket is reset, and a client still sending (any
+            script: the body first, then the answer) sees a broken pipe and never reads the answer. A body past DRAIN_BYTES is not read: the answer is written
+            all the same, and such a client may miss it."""
+            if self.body_read:
+                return
+            try:
+                left = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                return
+            if not 0 < left <= DRAIN_BYTES:
+                return
+            try:
+                self.connection.settimeout(DRAIN_SECONDS)
+                while left > 0:
+                    got = self.rfile.read1(min(left, 64 * 1024))
+                    if not got:
+                        return
+                    left -= len(got)
+            except OSError:   # the client stopped sending or went away: nothing more to do for it
+                return
 
         def note_write(self):
             """A write that keeps its data in a file of its own (a rule, a form, a derived measure, an acceptance question, a reference,
