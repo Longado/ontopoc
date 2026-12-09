@@ -8,9 +8,11 @@ the Python engine.
     columns (one a relation's key column, one a measure); a viewer and the local no-sign-in person.
   - The values: NULL, '', spaces, NUL inside a value, control characters, '\\r', full-width and Arabic-Indic digits, numeric strings in every spelling
     (7, 007, 7.0, 1e3, -0, 1_000, inf, nan, 20 digits), letters whose case folds oddly, unicode, values that tie, a row taken out of the middle of a table.
+  - Keys of two columns (a cell is named by a link's tag and w), blank keys, a value 3,000 characters long, values that differ only in case or spacing.
   - The questions: a generated structured query (start, where with equals, not equals, meanings and ranges, via, group_by over the type's fields and over
     walks, share, sum and average, top and order), asked as a Q&A question (a scripted model writes it) and as OntoPoc Query text (to_text of it), by
-    every person. Then the same again on tables that are empty, and on keys that repeat (each object then reads several rows: Python's work).
+    every person. Then the same again as SQLite before 3.44 is asked (no ORDER BY inside an aggregate: query_sql.ORDERED), on tables that are empty, and on
+    keys that repeat (each object then reads several rows: Python's work).
 
 Besides each answer, the run counts what query_sql worked out and what it left to Python; no statement may fail in SQLite (ONTOPOC_DIFF_VERBOSE=1 prints
 the counts)."""
@@ -19,8 +21,10 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sqlite3
 import unittest
+from unittest import mock
 
 from ontology_poc_generator import accounts, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
@@ -29,16 +33,20 @@ from tests.test_store_queries import BLOBS, ODD   # G6.2a's values SQLite reads 
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
 
-KEYS = ['t01', 't02', 'T03', ' t04', 't05 ', '7', '8', '9.000', '6.0\x00', '5\x00', '4\x00x', '010', 'x　', 'Kelvin K', '１２', 'a\x00b', 'straße', 'İd', '日本', 'ǅ1', '-0', '1e3', '2000', 'x|7|north', 'q|T01']
+HUGE = 'K' * 3000   # a value far longer than any other: a key, a group, a condition
+KEYS = ['t01', 't02', 'T03', ' t04', 't05 ', '7', '8', '9.000', '6.0\x00', '5\x00', '4\x00x', '010', 'x　', 'Kelvin K', '１２', 'a\x00b', 'straße', 'İd', '日本', 'ǅ1', '-0', '1e3', '2000', 'x|7|north', 'q|T01',
+        HUGE, '', ' ', 'Ｔ01', 'STRASSE']
 EDGE = [None, '', ' ', '7', '007', '7.0', ' 7 ', '7\x00', '7.0\x00', 'a\x00b', '\x01ctl', '\r', 'x\r\n', '１２', '١٢', 'İstanbul', 'straße', 'STRASSE', 'Kelvin K',
         '日本語', 'ǅ', '1e3', 'inf', 'nan', '-0', '1_000', '2000', '2000.0', '1999.9999999999', '0.1', '1' + '0' * 20, '99999999999999999', 'west', 'WEST', ' west',
-        'west ', 'east', 'a  b', '\t7', '12', '3.14159', '-2000', '.5', '5.', '+5', '1,000', '١٢.5', *ODD]
+        'west ', 'east', 'a  b', '\t7', '12', '3.14159', '-2000', '.5', '5.', '+5', '1,000', '١٢.5', HUGE, HUGE.lower(), '\t', 'WeSt', *ODD]
 NUMBERS = ['12', '7', '0.1', '0.2', '0.3', '1999.9999999999', '2000', '2000.0', '-0', '1e3', '3.14159', '.5', '1' + '0' * 20, '99999999999999999', '1,000', '１２', '7\x00',
-           None, '', 'x', ' 12 ', '-2000', '5.', '1.0000000000000002', '0.1', *ODD[:16]]
-TEAMS = ['west', 'West', ' west', 'east', 'EAST', 'north', '', None, '7', '7.0', 'a\x00b', 'straße', 'STRASSE', 'İstanbul', 'x\r', 'west\x00', '\x00west', '7\r\n', '\uff17']
+           None, '', 'x', ' 12 ', '-2000', '5.', '1.0000000000000002', '0.1', '1' + '0' * 400, '-' + '9' * 40, '0x10', ' ', *ODD[:16]]
+TEAMS = ['west', 'West', ' west', 'east', 'EAST', 'north', '', None, '7', '7.0', 'a\x00b', 'straße', 'STRASSE', 'İstanbul', 'x\r', 'west\x00', '\x00west', '7\r\n', '\uff17', 'WEST', HUGE, '\t']
 PLACES = [{'name': n, 'size': s} for n, s in [('west', '10'), ('east', '20.5'), ('north', '1e3'), ('7', '7'), ('straße', ''), ('İstanbul', 'x'), ('south', '-0')]]
 THINGS = [{'id': f't{i:02d}', 'team': 'west', 'num': str(i), 'txt': f'w{i}', 'k': str(i % 3), 'day': '2024-01-05'} for i in range(60)]
 LINKS = [{'id': f'l{i:03d}', 'thing': f't{i % 60:02d}', 'w': str(i), 'tag': 'a'} for i in range(150)]
+CELLS = [{'tag': 'a', 'w': str(i), 'label': f'c{i}', 'size': str(i * 2)} for i in range(40)]   # keyed on two columns, which links name both of
+TAGS = ['a', 'A', 'b', ' a', 'a ', '', None, 'B', HUGE]
 BOUNDS = ['2000', '0', '-0', '1e3', '12', '0.5', '7', '1999.9999999999', '-2000', '3.14159', '20.5']
 
 
@@ -69,10 +77,11 @@ def outcome(fn, *args):
         return ('error', type(exc).__name__, said)
 
 
-FIELDS = {'place': ['name', 'size'], 'thing': ['id', 'team', 'num', 'txt', 'k', 'day'], 'thing2': ['id', 'team', 'k'], 'link': ['id', 'thing', 'w', 'tag']}
-NUMERIC = {'place': ['size'], 'thing': ['num'], 'thing2': [], 'link': ['w']}
-WALKS = {'link': [['link_thing'], ['link_thing', 'thing_place']], 'thing': [['thing_place'], ['link_thing']], 'place': [['thing_place'], ['thing_place', 'link_thing']], 'thing2': []}
-TO = {'link_thing': {'link': 'thing', 'thing': 'link'}, 'thing_place': {'thing': 'place', 'place': 'thing'}}
+FIELDS = {'place': ['name', 'size'], 'thing': ['id', 'team', 'num', 'txt', 'k', 'day'], 'thing2': ['id', 'team', 'k'], 'link': ['id', 'thing', 'w', 'tag'], 'cell': ['tag', 'w', 'label', 'size']}
+NUMERIC = {'place': ['size'], 'thing': ['num'], 'thing2': [], 'link': ['w'], 'cell': ['size']}
+WALKS = {'link': [['link_thing'], ['link_thing', 'thing_place'], ['link_cell']], 'thing': [['thing_place'], ['link_thing']], 'place': [['thing_place'], ['thing_place', 'link_thing']], 'thing2': [],
+         'cell': [['link_cell'], ['link_cell', 'link_thing']]}
+TO = {'link_thing': {'link': 'thing', 'thing': 'link'}, 'thing_place': {'thing': 'place', 'place': 'thing'}, 'link_cell': {'link': 'cell', 'cell': 'link'}}
 
 
 def walked_type(start: str, via: list[str]) -> str:
@@ -89,7 +98,7 @@ class Questions:
         self.rnd = random.Random(seed)
         self.values = {}
         tables = dict(conn.execute('SELECT d.name, d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id'))
-        for t, ds in (('place', 'places'), ('thing', 'things'), ('thing2', 'things'), ('link', 'links')):
+        for t, ds in (('place', 'places'), ('thing', 'things'), ('thing2', 'things'), ('link', 'links'), ('cell', 'cells')):
             for f in FIELDS[t]:
                 stored = [v for (v,) in conn.execute(f'SELECT DISTINCT CAST({_quote(f)} AS BLOB) FROM {_quote(tables[ds])}') if v is not None]
                 self.values[(t, f)] = [v for v in map(self.text, stored) if v is not None]
@@ -125,7 +134,7 @@ class Questions:
 
     def query(self) -> dict:
         r = self.rnd
-        t = r.choice(['link', 'link', 'thing', 'thing', 'place', 'thing2'])
+        t = r.choice(['link', 'link', 'thing', 'thing', 'place', 'thing2', 'cell'])
         q = {'start': t, 'where': [self.condition(t) for _ in range(r.choice([0, 0, 1, 1, 2]))], 'via': [], 'group_by': None, 'share': None, 'measure': None}
         shape = r.random()
         if shape < 0.45:
@@ -174,18 +183,21 @@ class QueryWorld(SigningTestCase):
     def build(self, base):
         team = self.people(base, 'ann', 'bob', 'rita', 'esme', 'wes', 'alba', 'hank', 'vic', roles={'vic': 'viewer'})
         ann, bob, admin = team['ann'], team['bob'], team['admin']
-        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('places.csv', PLACES), csv_part('things.csv', THINGS), csv_part('links.csv', LINKS)]})[0], 200)
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('places.csv', PLACES), csv_part('things.csv', THINGS), csv_part('links.csv', LINKS),
+                                                                               csv_part('cells.csv', CELLS)]})[0], 200)
         thing = {'english_name': 'thing', 'name': '物件', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c, **({'enum': True} if c == 'k' else {})} for c in THINGS[0]],
                  'enums': {'k': [{'value': '0', 'label': 'zero'}, {'value': '1', 'label': 'one Kelvin'}, {'value': '2', 'label': 'straße'}]}}
         other = {'english_name': 'thing2', 'name': 'thing again', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c} for c in FIELDS['thing2']]}
         link = {'english_name': 'link', 'name': 'link', 'dataset': 'links', 'key': ['id'], 'properties': [{'column': c} for c in LINKS[0]]}
         place = {'english_name': 'place', 'name': 'place', 'dataset': 'places', 'key': ['name'], 'properties': [{'column': c} for c in PLACES[0]]}
-        for t in (thing, other, link, place):
+        cell = {'english_name': 'cell', 'name': 'cell', 'dataset': 'cells', 'key': ['tag', 'w'], 'properties': [{'column': c} for c in CELLS[0]]}
+        for t in (thing, other, link, place, cell):
             self.assertEqual(ann.post('/api/workspace/types', t)[0], 200, t['english_name'])
         self.confirm(bob, 'thing', ('k',))
-        for name in ('thing2', 'link', 'place'):
+        for name in ('thing2', 'link', 'place', 'cell'):
             self.confirm(bob, name)
         self.relate(ann, bob, {'english_name': 'link_thing', 'name': 'link of thing', 'from': 'link', 'to': 'thing', 'cardinality': 'many_to_one', 'from_column': 'thing', 'to_column': 'id'})
+        self.relate(ann, bob, {'english_name': 'link_cell', 'name': 'link in cell', 'from': 'link', 'to': 'cell', 'cardinality': 'many_to_one', 'from_column': ['tag', 'w'], 'to_column': ['tag', 'w']})
         self.relate(ann, bob, {'english_name': 'thing_place', 'name': 'thing at place', 'from': 'thing', 'to': 'place', 'cardinality': 'many_to_one', 'from_column': 'team', 'to_column': 'name'})
         ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
         rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]}]
@@ -203,7 +215,7 @@ class QueryWorld(SigningTestCase):
         tables = dict(conn.execute('SELECT d.name, d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id'))
         conn.execute('BEGIN IMMEDIATE')
         if empty:
-            for name in ('things', 'links'):
+            for name in ('things', 'links', 'cells'):
                 conn.execute(f'DELETE FROM {_quote(tables[name])}')
             conn.execute('COMMIT')
             return
@@ -216,7 +228,10 @@ class QueryWorld(SigningTestCase):
         spellings = [*keys[:30], ' 7', '7.0', '007', 'T01', 't03', '8.0', '9', '10', '12', '6', '6.0', '5', '5\x00', '4', '-0.0', '1000', '2000.0', '', None, 'nothing', 'a\x00b']
         for i in range(len(LINKS)):
             conn.execute(f'UPDATE {_quote(tables["links"])} SET thing = ?, w = ?, tag = ? WHERE rowid = ?',
-                         (rnd.choice(spellings), rnd.choice(NUMBERS), rnd.choice(['a', 'a', 'b', 'A', ' a', None]), i + 1))
+                         (rnd.choice(spellings), rnd.choice(NUMBERS[:12]) if rnd.random() < 0.6 else rnd.choice(NUMBERS), rnd.choice(TAGS), i + 1))
+        for i in range(len(CELLS)):   # two-column keys: some named by links in another case or spacing, some blank, one repeated in the repeat world
+            tag, w = (rnd.choice(TAGS), rnd.choice(NUMBERS[:12])) if not repeat_keys or i % 9 else ('a', '7')
+            conn.execute(f'UPDATE {_quote(tables["cells"])} SET tag = ?, w = ?, label = ?, size = ? WHERE rowid = ?', (tag, w, rnd.choice(EDGE), rnd.choice(NUMBERS), i + 1))
         if odd_bytes:   # BLOBs, and with 'and text' text that is not UTF-8 (a lone surrogate's bytes), in a key, a group, a measure and a filtered column
             for table, column, rowid in (('things', 'txt', 3), ('things', 'team', 4), ('links', 'w', 6), ('links', 'tag', 7), ('links', 'thing', 8), ('things', 'id', 9)):
                 conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (BLOBS[rowid % len(BLOBS)], rowid))
@@ -225,6 +240,7 @@ class QueryWorld(SigningTestCase):
                     conn.execute(f"UPDATE {_quote(tables[table])} SET {_quote(column)} = CAST(x'eda080' AS TEXT) WHERE rowid = ?", (rowid + 20,))
         conn.execute(f'DELETE FROM {_quote(tables["things"])} WHERE rowid = 5')
         conn.execute(f'DELETE FROM {_quote(tables["links"])} WHERE rowid = 1')
+        conn.execute(f'DELETE FROM {_quote(tables["cells"])} WHERE rowid = 2')
         conn.execute('COMMIT')
         query_sql.KEY_CHECKS.clear()   # the tables were changed in place, which no import does: what was learnt of their keys is forgotten
 
@@ -271,6 +287,16 @@ class QueryWorld(SigningTestCase):
                 self.made_values(conn, 1209)
                 self.ask_all(conn, ids, Questions(conn, 20261209), int(os.environ.get('ONTOPOC_DIFF_QUERIES', 90)), stats)
                 in_sql = sum(query_sql.counts()['in_sql'].values())
+                seen = []   # SQLite before 3.44 has no ORDER BY inside an aggregate: the same answers without it
+                conn.set_trace_callback(seen.append)
+                try:
+                    with mock.patch.object(query_sql, 'ORDERED', False, create=True):
+                        self.ask_all(conn, ids, Questions(conn, 20261214), int(os.environ.get('ONTOPOC_DIFF_OLD', 30)), stats)
+                finally:
+                    conn.set_trace_callback(None)
+                arrays = [q for q in seen if 'json_group_array' in q]
+                self.assertTrue(arrays)
+                self.assertEqual([q for q in arrays if re.search(r'json_group_array\((?:[^()]|\([^()]*\))*ORDER BY', q)], [])
                 self.made_values(conn, 1210, repeat_keys=True)
                 self.ask_all(conn, ids, Questions(conn, 20261210), 15, stats)
                 self.made_values(conn, 1212, odd_bytes='blobs')

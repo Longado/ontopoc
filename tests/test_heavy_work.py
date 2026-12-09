@@ -5,16 +5,23 @@ refused so is not counted against the person's hourly questions. The model is ne
 gets each take one.
 
 Each answer reads its rows in one read transaction: all of an OntoPoc Query's, and an ask's in two, the catalog the model reads and the answer, so that no
-read transaction stays open while the model is asked."""
+read transaction stays open while the model is asked.
+
+Second review: one person (through the page or a token of theirs) may have only ONTOPOC_HEAVY_PER_PERSON answers worked out or waiting at once (default 4),
+past which they are told so with 503 and Retry-After while others go on. An ask refused for want of a slot after the model has answered is counted: the
+model was asked. A board whose card finds no slot says so with 503, to its author and to anyone else. The fallbacks to the Python engine, the SQLite
+version's ordering and the gate's settings are on the readiness answer for an admin, and a fallback is logged as a warning."""
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import accounts, heavy_work, workspace_questions as wq
+from ontology_poc_generator import accounts, heavy_work, query_sql, workspace_questions as wq
 from ontology_poc_generator.workspace_store import open_workspace
+from tests.test_board_query import WHO, BoardCase, card, spec
 from tests.test_workspace_questions import CANCELLED, QUESTION, AskModel, QuestionTests, cancelled
 
 QUERY = 'SELECT count(o) FROM (o:订单) WHERE o.状态码 = 2'
@@ -63,11 +70,44 @@ class GateTests(unittest.TestCase):
 
     def test_the_settings_come_from_the_environment_with_defaults(self):
         made = heavy_work.from_environment({})
-        self.assertEqual((made.slots, made.queue, made.wait), (heavy_work.SLOTS, heavy_work.QUEUE, heavy_work.WAIT))
-        made = heavy_work.from_environment({'ONTOPOC_HEAVY_SLOTS': '3', 'ONTOPOC_HEAVY_QUEUE': '0', 'ONTOPOC_HEAVY_WAIT': '7.5'})
-        self.assertEqual((made.slots, made.queue, made.wait), (3, 0, 7.5))
-        made = heavy_work.from_environment({'ONTOPOC_HEAVY_SLOTS': '0', 'ONTOPOC_HEAVY_QUEUE': '-1', 'ONTOPOC_HEAVY_WAIT': 'soon'})   # not usable: the defaults
-        self.assertEqual((made.slots, made.queue, made.wait), (heavy_work.SLOTS, heavy_work.QUEUE, heavy_work.WAIT))
+        self.assertEqual((made.slots, made.queue, made.wait, made.per_person), (heavy_work.SLOTS, heavy_work.QUEUE, heavy_work.WAIT, heavy_work.PER_PERSON))
+        made = heavy_work.from_environment({'ONTOPOC_HEAVY_SLOTS': '3', 'ONTOPOC_HEAVY_QUEUE': '0', 'ONTOPOC_HEAVY_WAIT': '7.5', 'ONTOPOC_HEAVY_PER_PERSON': '2'})
+        self.assertEqual((made.slots, made.queue, made.wait, made.per_person), (3, 0, 7.5, 2))
+        made = heavy_work.from_environment({'ONTOPOC_HEAVY_SLOTS': '0', 'ONTOPOC_HEAVY_QUEUE': '-1', 'ONTOPOC_HEAVY_WAIT': 'soon', 'ONTOPOC_HEAVY_PER_PERSON': '0'})   # not usable: the defaults
+        self.assertEqual((made.slots, made.queue, made.wait, made.per_person), (heavy_work.SLOTS, heavy_work.QUEUE, heavy_work.WAIT, heavy_work.PER_PERSON))
+
+    def test_one_person_has_only_so_many_answers_running_or_waiting(self):
+        gate = heavy_work.Gate(slots=1, queue=8, wait=5, per_person=2)
+        gate.enter(('user:1', 'token:9'))
+        waiting = threading.Thread(target=lambda: (gate.enter(('user:1',)), gate.leave(('user:1',))))
+        waiting.start()
+        while gate.waiting() < 1:
+            time.sleep(0.005)
+        with self.assertRaises(heavy_work.Full) as refused:   # their own two places are taken: refused at once, whatever the queue has room for
+            gate.enter(('user:1',))
+        self.assertTrue(refused.exception.mine)
+        self.assertGreaterEqual(refused.exception.retry, 1)
+        other = threading.Thread(target=lambda: (gate.enter(('user:2',)), gate.leave(('user:2',))))   # someone else still waits their turn
+        other.start()
+        while gate.waiting() < 2:
+            time.sleep(0.005)
+        gate.leave(('user:1', 'token:9'))
+        waiting.join(5)
+        other.join(5)
+        self.assertEqual((gate.running(), gate.waiting()), (0, 0))
+        gate.enter(('user:1',))   # their places are free again
+        gate.leave(('user:1',))
+        gate = heavy_work.Gate(slots=1, queue=0, wait=0.1, per_person=1)
+        gate.enter(('token:9',))
+        with self.assertRaises(heavy_work.Full) as refused:   # a token has its own count too
+            gate.enter(('user:3', 'token:9'))
+        self.assertTrue(refused.exception.mine)
+        with self.assertRaises(heavy_work.Full) as refused:   # past the queue for anyone else: not their own count
+            gate.enter(('user:4',))
+        self.assertFalse(refused.exception.mine)
+        gate.leave(('token:9',))
+        gate.enter(())   # nobody signed in: no count of their own
+        gate.leave(())
 
     def test_an_answer_inside_an_answer_does_not_wait_for_itself(self):
         heavy_work.GATE = heavy_work.Gate(slots=1, queue=0, wait=0.1)
@@ -113,6 +153,96 @@ class BusyService(QuestionTests):
             gate.leave()   # the other answer is done
             status, body = self.ask(ann)
             self.assertEqual((status, body['answer']['total']), (200, CANCELLED), body)
+
+
+class FairAndCounted(QuestionTests):
+    def gate(self, **settings):
+        heavy_work.GATE = gate = heavy_work.Gate(**settings)
+        self.addCleanup(setattr, heavy_work, 'GATE', None)
+        return gate
+
+    def test_one_person_over_their_share_is_refused_in_their_language_and_the_others_go_on(self):
+        with self.service(gateway=AskModel(cancelled())) as (base, out):
+            team = self.team(base)
+            self.confirmed_orders(team)
+            conn = open_workspace(out / 'workspace.sqlite')
+            ann_id = conn.execute("SELECT id FROM user WHERE username = 'ann'").fetchone()[0]
+            conn.close()
+            gate = self.gate(slots=2, queue=4, wait=1, per_person=1)
+            gate.enter((f'user:{ann_id}',))   # another answer of Ann's, being worked out
+            status, body = team['ann'].post('/api/workspace/query', {'text': QUERY})
+            self.assertEqual(status, 503, body)
+            self.assertIn('你已有', body['error'])
+            self.assertGreaterEqual(int(team['ann'].last_headers['Retry-After']), 1)
+            status, body = team['ann'].post('/api/workspace/query', {'text': QUERY}, headers={'Accept-Language': 'en'})
+            self.assertEqual(status, 503, body)
+            self.assertIn('You already have', body['error'])
+            status, body = team['bob'].post('/api/workspace/query', {'text': QUERY})   # Bob is not held back by Ann's work
+            self.assertEqual((status, body['answer']['total']), (200, CANCELLED), body)
+            gate.leave((f'user:{ann_id}',))
+            self.assertEqual(team['ann'].post('/api/workspace/query', {'text': QUERY})[0], 200)
+
+    def test_an_ask_refused_for_a_slot_after_the_model_answered_is_counted(self):
+        gate = self.gate(slots=1, queue=0, wait=0.2)
+
+        class Meanwhile(AskModel):   # while the model is asked, another answer takes the last slot
+            def complete_json(self, **kwargs):
+                gate.enter()
+                return super().complete_json(**kwargs)
+        with self.service(gateway=Meanwhile(cancelled())) as (base, out):
+            team = self.team(base)
+            self.confirmed_orders(team)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                counted = lambda: conn.execute("SELECT COUNT(*) FROM ask_budget WHERE who LIKE 'user:%'").fetchone()[0]
+                before = counted()
+                status, body = self.ask(team['ann'])
+                self.assertEqual(status, 503, body)
+                self.assertIn('同时', body['error'])
+                self.assertEqual(counted(), before + 1)   # the model was asked: one of Ann's questions
+            finally:
+                conn.close()
+            gate.leave()
+
+
+class BusyBoard(BoardCase):
+    def test_a_board_whose_card_finds_no_slot_says_so_with_503_to_everyone(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            board = self.make(team['ann'], spec=spec(card('who', WHO)), scope='everyone')
+            heavy_work.GATE = gate = heavy_work.Gate(slots=1, queue=0, wait=0.2)
+            self.addCleanup(setattr, heavy_work, 'GATE', None)
+            gate.enter()
+            for who in ('bob', 'ann'):   # not "closed to you" for someone else, nor a broken card for its author
+                status, body = team[who].post('/api/workspace/dashboards/data', {'id': board['id'], 'bar': {}, 'params': {}})
+                self.assertEqual(status, 503, (who, body))
+                self.assertIn('同时', body['error'])
+                self.assertGreaterEqual(int(team[who].last_headers['Retry-After']), 1)
+            gate.leave()
+            status, body = team['bob'].post('/api/workspace/dashboards/data', {'id': board['id'], 'bar': {}, 'params': {}})
+            self.assertEqual((status, self.card(body, 'who')['status']), (200, 'ok'), body)
+
+
+class FallbacksSeen(QuestionTests):
+    def test_a_fallback_is_a_warning_and_an_admin_reads_the_counts_and_the_ordering_on_readiness(self):
+        with self.assertLogs('ontology_poc_generator.query_sql', 'WARNING') as logged:
+            query_sql.fell_back('run_query', 'a test reason')
+        self.assertIn('a test reason', logged.output[0])
+        with self.service(gateway=AskModel(cancelled())) as (base, out):
+            team = self.team(base)
+            self.confirmed_orders(team)
+            self.assertEqual(team['ann'].post('/api/workspace/query', {'text': QUERY})[0], 200)
+            status, body = team['admin'].get('/api/workspace/readiness')
+            self.assertEqual(status, 200, body)
+            engine = body['query_engine']
+            self.assertEqual(engine['sqlite'], sqlite3.sqlite_version)
+            self.assertEqual(engine['ordered_aggregates'], sqlite3.sqlite_version_info >= (3, 44, 0))
+            self.assertGreaterEqual(engine['fallbacks']['run_query: a test reason'], 1)
+            self.assertGreaterEqual(sum(engine['in_sql'].values()), 1)
+            self.assertEqual({k: engine['heavy_work'][k] for k in ('slots', 'queue', 'per_person')}, {'slots': heavy_work.SLOTS, 'queue': heavy_work.QUEUE, 'per_person': heavy_work.PER_PERSON})
+            status, body = team['ann'].get('/api/workspace/readiness')
+            self.assertNotIn('query_engine', body)   # an admin's
 
 
 class OneReadPerAnswer(QuestionTests):
@@ -162,6 +292,10 @@ def load_tests(loader, standard, pattern):   # BusyService and OneReadPerAnswer 
     suite = unittest.TestSuite()
     suite.addTests(loader.loadTestsFromTestCase(GateTests))
     suite.addTest(BusyService('test_a_query_and_a_question_over_the_limit_are_refused_with_retry_after_in_the_askers_language'))
+    suite.addTest(FairAndCounted('test_one_person_over_their_share_is_refused_in_their_language_and_the_others_go_on'))
+    suite.addTest(FairAndCounted('test_an_ask_refused_for_a_slot_after_the_model_answered_is_counted'))
+    suite.addTest(BusyBoard('test_a_board_whose_card_finds_no_slot_says_so_with_503_to_everyone'))
+    suite.addTest(FallbacksSeen('test_a_fallback_is_a_warning_and_an_admin_reads_the_counts_and_the_ordering_on_readiness'))
     suite.addTest(OneReadPerAnswer('test_the_rows_of_an_answer_are_read_in_one_read_transaction'))
     return suite
 
