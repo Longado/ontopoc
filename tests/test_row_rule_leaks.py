@@ -103,7 +103,7 @@ class RelationCheckTests(LeakCase):
             self.assertEqual(status, 200, hidden)
             status, absent = lim.post('/api/workspace/relations', self.probe('probe_absent', 'absent_guess'))
             self.assertEqual(status, 200, absent)
-            self.assertEqual({k: v for k, v in hidden.items() if k != 'id'}, {k: v for k, v in absent.items() if k != 'id'})
+            self.assertEqual(json.dumps({k: v for k, v in hidden.items() if k != 'id'}).replace('Hidden_Guess', 'Absent_Guess'), json.dumps({k: v for k, v in absent.items() if k != 'id'}))   # the same but for the type's name
             self.assertEqual((hidden['numbers']['rows'], hidden['numbers']['matched']), (3, 0))   # lim's three orders, none of 900
             previews = [lim.post('/api/workspace/relations/preview', self.probe('x', to)) for to in ('hidden_guess', 'absent_guess')]
             self.assertEqual([s for s, _ in previews], [200, 200])
