@@ -188,6 +188,71 @@ class ApprovalTests(LeakCase):
             self.orders(team, ORDERS + [{**NORTH, 'order_id': 'O7'}])
             self.assertEqual(self.decide(ann, record, **EN), (200, {'state': 'needs_look', 'why': 'The data changed after the submission: Order O7 exists now, since the submission: create does not overwrite it'}))
 
+    # --- O1 -------------------------------------------------------------------------------------------------------------------------------------------
+
+    def test_no_route_lets_a_row_limited_person_write_a_row_they_cannot_read(self):
+        """lim, at the page and with a token, tries every way a row is written (an action's submit of each kind, a chain, an undo, an approval, an upload, a
+        dataset delete) on the orders lim cannot read; Ann, who reads every order, approves whatever lim's requests are waiting. The orders lim cannot read,
+        as admin reads them, are the same afterwards, and no new one is there."""
+        hidden = lambda rows: sorted((r for r in rows if r['region'] != 'north'), key=lambda r: r['order_id'])
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, ann, admin = team['lim'], team['ann'], team['admin']
+            for action in (NEW_ORDER, CLOSE, TAKE, SET_AMOUNT, DROP):
+                self.action(team, action)
+            status, made = lim.post('/api/auth/tokens', {'label': 'lim agent', 'scope': 'all'})
+            self.assertEqual(status, 200, made)
+            from tests.test_access import Client
+            from tests.test_row_rule_leaks_undo import bearer
+            agent, token = Client(base), made['token']
+
+            def rows():
+                status, body = admin.get('/api/workspace/types/order/objects')
+                self.assertEqual(status, 200, body)
+                columns = [c['column'] for c in body['columns']]
+                return [{c: None if v is None else str(v) for c, v in zip(columns, r)} for r in body['rows']]
+            before = hidden(rows())
+            self.assertEqual([r['order_id'] for r in before], ['O3', 'O5', 'O6'])
+            params = {c: NORTH[c] for c in NEW_ORDER['properties']}
+            tries = [
+                ('submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O3'}, 'params': params}),   # a key only a hidden row holds
+                ('submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O20'}, 'params': {**params, 'region': 'south'}}),   # a new row out of lim's view
+                ('submit', {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O3'}, 'params': {'amount': '1'}}),
+                ('submit', {'action': DROP['name'], 'key': {'order_id': 'O5'}, 'reason': 'gone'}),
+                ('submit', {'action': CLOSE['name'], 'key': {'customer_id': 'C2'}, 'params': {'1:name': 'Closed', '2:status': '2'}, 'reason': 'closing'}),   # all of C2's orders are hidden
+                ('submit', {'action': CLOSE['name'], 'key': {'customer_id': 'C3'}, 'params': {'1:name': 'Closed', '2:status': '2'}, 'reason': 'closing'}),   # one of C3's is
+                ('submit', {'action': TAKE['name'], 'key': {'customer_id': 'C2'}, 'params': {f'1:{c}': v for c, v in {'order_id': 'O6', **NORTH}.items() if c != 'customer_id'}}),
+                ('submit', {'action': TAKE['name'], 'key': {'customer_id': 'C2'}, 'params': {f'1:{c}': v for c, v in {'order_id': 'O21', **NORTH, 'region': 'south'}.items() if c != 'customer_id'}}),
+            ]
+            mine = []
+            for route, payload in tries:
+                for client, more in ((lim, {}), (agent, bearer(token))):
+                    status, body = client.post(f'/api/workspace/actions/{route}', payload, **more)
+                    if status == 200:
+                        mine.append(body['record'])
+            # an approved delete of O1, an admin's O1 back in the south: lim's undo goes on as one on a free key
+            drop = self.submit(lim, DROP, {'order_id': 'O1'}, reason='entered twice')
+            self.assertEqual(self.decide(ann, drop)[0], 200)
+            self.orders(team, [r for r in ORDERS if r['order_id'] != 'O1'] + [{**ORDERS[0], 'region': 'south'}])
+            before = hidden(rows())
+            for client, more in ((lim, {}), (agent, bearer(token))):
+                status, body = client.post('/api/workspace/actions/undo', {'id': drop}, **more)
+                if status == 200:
+                    mine.append(body['record'])
+            # Ann's edit of a hidden order, and lim approving it and lim's own (two-person off)
+            self.assertEqual(admin.post('/api/settings', {'two_person': False})[0], 200)
+            anns = self.submit(ann, SET_AMOUNT, {'order_id': 'O5'}, params={'amount': '7'})
+            for record in [anns, *mine]:
+                self.decide(lim, record)
+            # the dataset itself: an upload and a delete, as lim
+            for mode in ('overwrite', 'append', 'update_by_key'):
+                lim.post('/api/workspace/datasets/upload', {'files': [table_csv('orders.csv', [south('O3', 'C2')], target='orders', mode=mode, **({'key_columns': ['order_id']} if mode == 'update_by_key' else {}))]})
+            lim.post('/api/workspace/datasets/delete', {'name': 'orders'})
+            # every request of lim's still waiting, approved by someone who reads every order
+            for record in mine:
+                self.decide(ann, record)
+            self.assertEqual(hidden(rows()), before)
+
 
 if __name__ == '__main__':
     unittest.main()
