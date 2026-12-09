@@ -1,12 +1,13 @@
 // Groups on object types (GET /api/workspace/type-groups, type_groups.py): how the types list, the relation map's filter and the Q&A scope picker arrange
 // what they show. A group grants nothing: the listing holds only the types this person may see, and nothing here hides or shows a type. A group is known
-// by its id; two groups this person sees may share a name, and then each is shown with its id.
+// by its id, which is for addressing only and never shown: two groups this person sees may share a name, and then each is shown with its place among
+// them (by id), so a group they may not see changes no label.
 import { t } from "./i18n/index.js";
 
-/** The name a group is shown by: its name, or, when another group of the listing has the same name, its name and id. */
+/** The name a group is shown by: its name, or, when other groups of the listing have the same name, its name and its place among them, by id. */
 export function groupLabel(listing, group) {
-  const same = (listing?.groups ?? []).some((g) => g.id !== group.id && g.name === group.name);
-  return same ? t("types.groups.same", { name: group.name, id: group.id }) : group.name;
+  const same = (listing?.groups ?? []).filter((g) => g.name === group.name).map((g) => g.id).sort((a, b) => a - b);
+  return same.length > 1 ? t("types.groups.same", { name: group.name, n: same.indexOf(group.id) + 1 }) : group.name;
 }
 
 /** The items (anything with an id, or what `idOf` reads) in sections: one per group of the listing that holds one of them, in the listing's order, then the
