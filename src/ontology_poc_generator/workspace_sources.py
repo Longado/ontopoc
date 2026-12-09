@@ -26,8 +26,8 @@ from pathlib import Path
 from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import recheck_after_write
 from ontology_poc_generator.source_connect import (
-    DEFAULT_PORTS, generic_failure, KINDS, TLS_MODES, SourceError, check_ca, connect, describe, records_of, screen_host)
-from ontology_poc_generator import import_limits, source_connect, source_rest
+    DEFAULT_PORTS, generic_failure, KINDS, TLS_MODES, SourceError, check_ca, connect, describe, screen_host)
+from ontology_poc_generator import heavy_work, import_limits, import_staging, source_connect, source_rest, workspace_store
 from ontology_poc_generator.source_vault import seal, unseal
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
@@ -542,50 +542,65 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                 raise ValueError(tr(f'“{table}”正在拉取，等这一次结束再试', f'"{table}" is being pulled. Wait for this one to finish and try again'))
             return finish_run(conn, start_run(conn, 'source', source['name'], table, reason, who, schedule_id), 'skipped', dataset=dataset, error=tr('上一次拉取还没结束，这次跳过', 'The last pull has not finished, so this one was skipped'))
         run_id = start_run(conn, 'source', source['name'], table, reason, who, schedule_id)
+        staged = None
         try:
-            cap = import_limits.pull_max_rows()
+            update = mode == 'update_by_key' and current_dataset(conn, dataset) is not None   # an update merges in Python: it stays at the old cap
+            cap = min(import_limits.pull_max_rows(), source_connect.MAX_PULL_ROWS) if update else import_limits.pull_max_rows()
+            folder = import_staging.directory_of(conn)
+            import_staging.ensure_room(folder, import_limits.pull_max_bytes())
             with _open(conn, source) as live:
-                columns, rows = live.read(table, cap + 1)
+                counted = live.count(table, cap)   # a table over the cap is refused before a row of it is read
+                if counted is not None and counted > cap:
+                    raise SourceError(too_many_rows(table, cap))
+                columns, batches = live.stream(table, cap + 1)
+                staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))
                 fetched = getattr(live, 'report', None)   # a REST pull: pages read, the page cap, array fields, cells redacted
-            if len(rows) > cap:
-                raise SourceError(too_many_rows(table, cap))
-            records, left_out = records_of(columns, rows)
-            if not records or not records[0]:
+            if not len(staged) or not staged.names:
                 raise SourceError(tr(f'“{table}”里没有数据行或没有能读成文字的列', f'"{table}" has no data rows or no column that can be read as text') + (tr(f'（二进制列没读：{tr("、", ", ").join(left_out)}）', f' (binary columns were not read: {", ".join(left_out)})') if left_out else ''))
-            with lock:   # the lock an upload takes: the check of what reads the dataset and the write it stands on are not split by other new data
-                if dataset_hidden(conn, dataset, user):
-                    raise ValueError(tr(f'没有叫“{dataset}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset named "{dataset}" to write to, and it cannot be created with this name'))
-                if _bound_elsewhere(conn, source['id'], table, dataset):
-                    raise ValueError(_taken_text(dataset))
-                plan = _plan_for(conn, dataset, mode, key_columns, records)
-                plan['changes'] = {**plan['changes'], 'source': {'name': source['name'], 'table': table, 'left_out': left_out}}
-                current = current_dataset(conn, dataset)
-                overwrites = overwritten_by_upload(conn, dataset, dataset_records(conn, current), plan['records']) if current and not plan['unchanged'] else []
-                before = _confirmed(conn)
-                conn.execute('BEGIN IMMEDIATE')   # apply_upload joins a transaction its caller holds: the version and the binding stand or fall together
-                try:
-                    done = apply_upload(conn, plan, who, origin=origin_of(source['name'], table))
-                    if not _binding(conn, source['id'], table):
-                        conn.execute('INSERT INTO source_table(source_id, table_name, dataset, mode, key_json) VALUES (?, ?, ?, ?, ?)',
-                                     (source['id'], table, dataset, mode, json.dumps(key_columns, ensure_ascii=False) if key_columns else None))
-                    log_write(conn, who, f'source:{source["name"]}', 'pulled', {'table': table, 'dataset': dataset, 'version': done['dataset']['version'], 'created_version': done['created']})
-                    conn.execute('COMMIT')
-                except sqlite3.IntegrityError:   # another pull bound this dataset between the check and the write: the version is taken back with the binding
-                    conn.execute('ROLLBACK')
-                    raise ValueError(_taken_text(dataset)) from None
-                except BaseException:
-                    conn.execute('ROLLBACK')
-                    raise
-                problem = recheck_after_write(conn, dataset, who) if done['created'] else None
-                flagged = sorted(before - _confirmed(conn))
+            records = list(staged) if update else staged
+            heavy = len(staged) > source_connect.MAX_PULL_ROWS   # above the old cap: what reads the dataset after the write may read it whole in Python, so it waits its turn
+            with (heavy_work.slot(heavy_work.who_of(user), refused=lambda exc: ValueError(heavy_work.busy_text(exc.retry, exc.mine))) if heavy else contextlib.nullcontext()), \
+                    (staged.attached(conn) if not update else contextlib.nullcontext()):
+                if not update:
+                    staged.precopy(conn)   # with ONTOPOC_IMPORT_COPY_ROWS: in pieces, before the lock; else nothing here
+                with lock:   # the lock an upload takes: the check of what reads the dataset and the write it stands on are not split by other new data
+                    if dataset_hidden(conn, dataset, user):
+                        raise ValueError(tr(f'没有叫“{dataset}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset named "{dataset}" to write to, and it cannot be created with this name'))
+                    if _bound_elsewhere(conn, source['id'], table, dataset):
+                        raise ValueError(_taken_text(dataset))
+                    plan = _plan_for(conn, dataset, mode, key_columns, records)
+                    plan['changes'] = {**plan['changes'], 'source': {'name': source['name'], 'table': table, 'left_out': left_out}}
+                    current = current_dataset(conn, dataset)
+                    incoming = plan['records']
+                    overwrites = overwritten_by_upload(conn, dataset, lambda: workspace_store.each_record(conn, current), lambda: iter(incoming)) if current and not plan['unchanged'] else []
+                    before = _confirmed(conn)
+                    conn.execute('BEGIN IMMEDIATE')   # apply_upload joins a transaction its caller holds: the version and the binding stand or fall together
+                    try:
+                        done = apply_upload(conn, plan, who, origin=origin_of(source['name'], table))
+                        if not _binding(conn, source['id'], table):
+                            conn.execute('INSERT INTO source_table(source_id, table_name, dataset, mode, key_json) VALUES (?, ?, ?, ?, ?)',
+                                         (source['id'], table, dataset, mode, json.dumps(key_columns, ensure_ascii=False) if key_columns else None))
+                        log_write(conn, who, f'source:{source["name"]}', 'pulled', {'table': table, 'dataset': dataset, 'version': done['dataset']['version'], 'created_version': done['created']})
+                        conn.execute('COMMIT')
+                    except sqlite3.IntegrityError:   # another pull bound this dataset between the check and the write: the version is taken back with the binding
+                        conn.execute('ROLLBACK')
+                        raise ValueError(_taken_text(dataset)) from None
+                    except BaseException:
+                        conn.execute('ROLLBACK')
+                        raise
+                    problem = recheck_after_write(conn, dataset, who) if done['created'] else None
+                    flagged = sorted(before - _confirmed(conn))
             detail = {'changes': {k: v for k, v in done['changes'].items() if k not in ('source', 'pipeline')}, 'left_out': left_out, 'flagged': flagged, 'flagged_count': len(flagged),
                       'recheck_error': problem, 'overwritten_action_rows': len(overwrites) if done['created'] else 0, **({'fetch': fetched} if fetched else {})}
-            return finish_run(conn, run_id, 'success', rows=len(records), dataset=dataset, version=done['dataset']['version'], changed=done['created'], detail=detail)
+            return finish_run(conn, run_id, 'success', rows=len(staged), dataset=dataset, version=done['dataset']['version'], changed=done['created'], detail=detail)
         except (SourceError, ValueError) as exc:   # a REST failure says which page and why (detail)
             return finish_run(conn, run_id, 'failed', dataset=dataset, error=str(exc), error_public=getattr(exc, 'public', str(exc)), detail=getattr(exc, 'detail', None))
         except Exception as exc:   # not ours: the run is not left "running", the person is told something went wrong, and what it was is in the service's log
             print(f'pull of “{table}” from “{source["name"]}” stopped with {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
             return finish_run(conn, run_id, 'failed', dataset=dataset, error=internal_error())
+        finally:
+            if staged is not None:
+                staged.close(conn)   # the staging file, and a table a copy in pieces left when no version was made
 
 
 def pull_table(conn, payload: dict, who: str | None, user: dict | None, lock) -> dict:

@@ -86,6 +86,7 @@ from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
 from ontology_poc_generator.workspace_sources import interrupted_runs
+from ontology_poc_generator import import_staging
 from ontology_poc_generator.object_types import TypeRefused, _type_row, confirm_element, create_type, hidden_type_count, key_preview, list_types, propose_meanings, settle_rules, type_detail, type_log, type_page, type_id, type_objects, update_type, whole_type_row
 from ontology_poc_generator.object_type_suggest import suggest_types
 from ontology_poc_generator.type_meaning_draft import draft_type_meanings
@@ -4194,6 +4195,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         startup = open_workspace(output_dir / 'workspace.sqlite')
         try:
             interrupted_runs(startup)   # a pull or run left "running" by a process that is gone
+            import_staging.sweep_tables(startup)   # and a staging table its copy in pieces left behind
         finally:
             startup.close()
     server = _WorkspaceHTTPServer(('127.0.0.1', port), Handler)

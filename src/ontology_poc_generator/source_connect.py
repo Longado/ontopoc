@@ -310,6 +310,21 @@ class Connection:
         """(the column names, up to `limit` rows) of a table named in tables(); SourceError past MAX_PULL_BYTES."""
         raise NotImplementedError
 
+    def count(self, table: str, cap: int) -> int | None:
+        """How many rows the table has, counted no further than cap + 1, so a table over the cap is told before a row of it is read; None when this
+        connection cannot count (then the stream itself stops at the cap)."""
+        return None
+
+    def stream(self, table: str, limit: int):
+        """(the column names, an iterator of lists of rows): up to `limit` rows as they come, never the whole table at once. Closing the iterator ends the
+        read. Here, read() a batch at a time; the database connections stream from their cursor."""
+        columns, rows = self.read(table, limit)
+
+        def batches():
+            for at in range(0, len(rows), FETCH_ROWS):
+                yield rows[at:at + FETCH_ROWS]
+        return columns, batches()
+
     def close(self) -> None:
         raise NotImplementedError
 
@@ -340,6 +355,9 @@ class _Sql(Connection):
     def _select(self, quoted: str, limit: int) -> str:
         return f'SELECT * FROM {quoted} LIMIT {limit}'
 
+    def _counted(self, quoted: str, cap: int) -> str:
+        return f'SELECT COUNT(*) FROM (SELECT 1 FROM {quoted} LIMIT {cap}) AS counted'
+
     def _batches(self, sql: str):
         """(column names, an iterator of lists of rows): the rows as they come, never the whole result at once. Closing the iterator ends the statement."""
         raise NotImplementedError
@@ -360,17 +378,43 @@ class _Sql(Connection):
     def _supported(self, parts: tuple) -> bool:
         return not any('.' in p or '"' in p or '`' in p for p in parts)
 
-    def read(self, table: str, limit: int) -> tuple[list[str], list[tuple]]:
-        found = next((t for t in self._listed() if t['name'] == table), None)   # only a name the database itself listed is ever put into SQL
+    def _found(self, table: str) -> str:
+        """The table quoted for SQL: only a name the database itself listed is ever put into SQL. Looked up once per connection (count, then stream)."""
+        known = getattr(self, '_known', None)
+        if known is not None and known[0] == table:
+            return known[1]
+        found = next((t for t in self._listed() if t['name'] == table), None)
         if found is None or not self._supported(found['parts']):
             raise SourceError(tr(f'数据源里没有“{table}”这张表，或这个账号读不了它，或它的名字里有点或引号，不支持读取', f'The source has no table "{table}", or this account cannot read it, or its name has a dot or a quote, which is not supported'))
-        columns, batches = self._batches(self._select(self._quoted(found['parts']), int(limit)))
-        rows, weight = [], 0
+        self._known = (table, self._quoted(found['parts']))
+        return self._known[1]
+
+    def count(self, table: str, cap: int) -> int | None:
+        return int(self._query(self._counted(self._found(table), int(cap) + 1))[1][0][0])
+
+    def stream(self, table: str, limit: int):
+        """As Connection.stream, from the cursor, with the byte cap (ONTOPOC_PULL_MAX_BYTES) counted as the batches arrive: past it SourceError, and the
+        statement is closed."""
+        columns, batches = self._batches(self._select(self._found(table), int(limit)))
+        cap = pull_max_bytes()
+
+        def weighed():
+            weight = 0
+            try:
+                for batch in batches:
+                    weight += sum(_weigh(r) for r in batch)
+                    if weight > cap:
+                        raise SourceError(tr(f'“{table}”超过约 {cap // 1024 // 1024} MB，一次读不完。在数据库里建一个只含需要的行和列的视图，再读那个视图', f'"{table}" is over about {cap // 1024 // 1024} MB and cannot be read in one go. Create a view with only the rows and columns you need in the database, and read that view'))
+                    yield batch
+            finally:
+                batches.close()
+        return columns, weighed()
+
+    def read(self, table: str, limit: int) -> tuple[list[str], list[tuple]]:
+        columns, batches = self.stream(table, limit)
+        rows = []
         try:
             for batch in batches:
-                weight += sum(_weigh(r) for r in batch)
-                if weight > pull_max_bytes():
-                    raise SourceError(tr(f'“{table}”超过约 {pull_max_bytes() // 1024 // 1024} MB，一次读不完。在数据库里建一个只含需要的行和列的视图，再读那个视图', f'"{table}" is over about {pull_max_bytes() // 1024 // 1024} MB and cannot be read in one go. Create a view with only the rows and columns you need in the database, and read that view'))
                 rows.extend(batch)
         finally:
             batches.close()
@@ -777,6 +821,9 @@ class SqlServer(_Sql):
 
     def _select(self, quoted: str, limit: int) -> str:
         return f'SELECT TOP ({limit}) * FROM {quoted}'
+
+    def _counted(self, quoted: str, cap: int) -> str:
+        return f'SELECT COUNT(*) FROM (SELECT TOP ({cap}) * FROM {quoted}) AS counted'   # one_select takes no constant after TOP (…): * it is
 
     def _wait(self, seconds: float) -> None:
         tds = getattr(self.raw, '_tds_socket', None)

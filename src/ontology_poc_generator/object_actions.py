@@ -1651,21 +1651,37 @@ def withdraw(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 
 # --- an upload that would write over what an action wrote ------------------------------------------------------------------------------------------------
 
-def overwritten_by_upload(conn, name: str, current: list[dict], incoming: list[dict]) -> list[dict]:
+def overwritten_by_upload(conn, name: str, current, incoming) -> list[dict]:
     """The rows an action wrote into this dataset that the version `incoming` would change back or drop: [{'key', 'columns', 'action', 'record', 'approved_by'}].
-    A warning for the upload's answer; it does not block. `current` and `incoming` are the rows of the current version and of the one about to be written."""
+    A warning for the upload's answer; it does not block. `current` and `incoming` give the rows of the current version and of the one about to be written:
+    lists, or functions that return them one at a time, called only when an approved action wrote this dataset, and read once each."""
     done = _records(conn, "state = 'approved' AND dataset = ?", (name,))
     if not done:
         return []
-    out, seen = [], set()
+    keyed = []
     for rec in done:   # newest first: a later action on the same cell is the one to name
         t = _content(element_row(conn, rec['type_id'])) if element_row(conn, rec['type_id']) else None
         if t is None:
             continue
         key = json.loads(rec['key_json'])
-        wanted = tuple(_canonical(str(key[c])) for c in t['key'])
-        was = next((r for r in current if _key_of(r, t['key']) == wanted), None)
-        now = next((r for r in incoming if _key_of(r, t['key']) == wanted), None)
+        keyed.append((rec, t, key, tuple(t['key']), tuple(_canonical(str(key[c])) for c in t['key'])))
+    wanted: dict[tuple, set] = {}
+    for _, _, _, columns, k in keyed:
+        wanted.setdefault(columns, set()).add(k)
+
+    def first_with_keys(rows) -> dict[tuple, dict]:   # {(key columns, key): the first row with that key}, for the keys wanted, in one pass
+        found: dict[tuple, dict] = {}
+        for r in rows:
+            for columns, keys in wanted.items():
+                key = _key_of(r, list(columns))
+                if key in keys and (columns, key) not in found:
+                    found[(columns, key)] = r
+        return found
+    was_rows = first_with_keys(current() if callable(current) else current)
+    now_rows = first_with_keys(incoming() if callable(incoming) else incoming)
+    out, seen = [], set()
+    for rec, t, key, key_columns, wanted_key in keyed:
+        was, now = was_rows.get((key_columns, wanted_key)), now_rows.get((key_columns, wanted_key))
         if was is None:
             continue
         columns = [c for c, v in json.loads(rec['after_json']).items() if (rec['id'], c) not in seen and _canonical(was.get(c)) == _canonical(v)
