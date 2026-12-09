@@ -105,6 +105,8 @@ Two things in the data folder must be backed up together:
 
 Only the system account that runs the service may read and write these two files (the service tightens their permissions when it starts). Keep backups somewhere only you can read too: copying `workspace.sqlite` hands over the password hashes. Stop the service before backing up, or use `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`. The file is in SQLite's write-ahead-log mode: while the service runs, recent commits can sit in `workspace.sqlite-wal` beside it, so a plain copy of `workspace.sqlite` alone, taken while it runs, can miss them; `.backup` reads both. Keep the data folder on a local disk: the log needs shared memory, which a network file system does not give.
 
+**Answers worked out at once.** A question's or an OntoPoc Query's answer is worked out in SQLite where it can be; one the Python engine works out reads every row of the tables it needs (about 1.6 GB at 500,000 rows). So only `ONTOPOC_HEAVY_SLOTS` answers (default 2) are worked out at once; up to `ONTOPOC_HEAVY_QUEUE` more (default 32) wait their turn in the order they came, each for at most `ONTOPOC_HEAVY_WAIT` seconds (default 120). Past that a request is refused with 503 and `Retry-After`, and a refused question is not counted against the person's hourly questions. No slot is held while the model is asked. Raise the slots only with memory to match.
+
 ## 5. What to watch in permissions
 
 - **A row rule covers one dataset.** A row rule on an object type limits the rows of the types that read the same dataset. If another dataset holds the same IDs or amounts (for example, the order lines table also has the customer ID), those types need their own lists or row rules.

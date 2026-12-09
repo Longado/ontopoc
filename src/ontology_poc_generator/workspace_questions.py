@@ -13,6 +13,7 @@ them) and the dataset versions it read; reopened later it says whether a dataset
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -21,7 +22,7 @@ import threading
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
-from ontology_poc_generator import action_drafts, document_answers, other_names, query_sql
+from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
@@ -64,6 +65,38 @@ class QaRefused(ValueError):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+
+
+class Busy(QaRefused):
+    """Too many answers are being worked out at once (heavy_work): 503, and `wait`, the seconds after which to ask again (Retry-After)."""
+
+    def __init__(self, wait: int):
+        super().__init__(tr(f'现在同时在算的问题太多，请 {wait} 秒后再试', f'Too many questions are being worked out at once. Try again in {wait} seconds'), 503)
+        self.wait = wait
+
+
+_HEAVY = threading.local()
+
+
+@contextmanager
+def _heavy():
+    """A slot of heavy_work for what reads the rows (the model's catalog, an answer), held by this thread; one inside another keeps the slot it has.
+    Busy when none comes within the wait."""
+    held = getattr(_HEAVY, 'held', None)
+    if held is not None:
+        yield
+        return
+    gate = heavy_work.gate()
+    try:
+        gate.enter()
+    except heavy_work.Full as exc:
+        raise Busy(exc.retry) from None
+    _HEAVY.held = gate
+    try:
+        yield
+    finally:
+        _HEAVY.held = None
+        gate.leave()
 
 
 def _now() -> str:
@@ -728,7 +761,13 @@ def _engine_views(conn, sc: dict, alias: dict, sources: dict, derived_attrs: dic
 
 def _catalog_for_model(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
     """(the catalog the model reads, the definitions it is told). Names, typed properties, meaning labels, relation keys and the values of columns with few
-    values; the key columns' values (they identify objects) and every value and meaning of a column marked "don't send values" are left out."""
+    values; the key columns' values (they identify objects) and every value and meaning of a column marked "don't send values" are left out. Read in a slot
+    of heavy_work, given back before the model is asked."""
+    with _heavy():
+        return _catalog_read(conn, sc, parts)
+
+
+def _catalog_read(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
     ontology, bundle, alias = parts['ontology'], parts['bundle'], parts['alias']
     hidden = {f'{alias[t["dataset"]["name"]]}.{c}' for k, t in sc['types'].items() for c in hidden_values(conn, type_id(k))}
     sent = {f: m for f, m in bundle['meanings'].items() if f not in hidden}
@@ -775,7 +814,12 @@ def _catalog_for_model(conn, sc: dict, parts: dict) -> tuple[dict, list[dict]]:
 
 def _checked_relations(conn, sc: dict, parts: dict) -> list[dict]:
     """The relation checks (connected rows, the keys that miss) in the shape relation_checks reads, for every confirmed relation in scope: the engine's
-    "which orders name a customer the table lacks" is answered from these."""
+    "which orders name a customer the table lacks" is answered from these. Read in a slot of heavy_work (they read the keys of both ends)."""
+    with _heavy():
+        return _relations_read(conn, sc, parts)
+
+
+def _relations_read(conn, sc: dict, parts: dict) -> list[dict]:
     out = []
     for k, r in sc['relations'].items():
         c = r['content']
@@ -891,14 +935,15 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
         """`within` (a step of a plan in steps, ask_steps.held_graph): the nodes its list conditions hold, each with the earlier step's objects;
         `capture` (a dict): given the start objects the answer counts ('objects') and the graph they were read on ('graph'). Everything one answer reads, in
         SQLite (query_sql) or as rows read into Python, is read in one read transaction."""
-        own = conn is not None and not conn.in_transaction
-        if own:
-            conn.execute('BEGIN')
-        try:
-            return answered(query, asked, used, check, told, instead, page, today_word, within, capture)
-        finally:
-            if own and conn.in_transaction:
-                conn.execute('COMMIT')
+        with _heavy():   # a slot before the read: an answer waiting its turn holds no transaction
+            own = conn is not None and not conn.in_transaction
+            if own:
+                conn.execute('BEGIN')
+            try:
+                return answered(query, asked, used, check, told, instead, page, today_word, within, capture)
+            finally:
+                if own and conn.in_transaction:
+                    conn.execute('COMMIT')
 
     def answered(query, asked, used, check, told, instead, page, today_word, within, capture):
         listing, today = None, None

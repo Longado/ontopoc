@@ -155,6 +155,12 @@ def failure_reason(exc: BaseException) -> str:
         print(f'request stopped with {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
         return tr('详情见服务日志', 'see the service log')
     return str(exc)
+def retry_after(exc) -> dict | None:
+    """Retry-After for a refusal that says when to ask again: an hourly allowance spent (ask_budget), too many answers at once (workspace_questions.Busy)."""
+    wait = getattr(exc, 'wait', None)
+    return {'Retry-After': str(wait)} if isinstance(wait, int) and wait > 0 else None
+
+
 def no_key() -> str:
     return tr('本机服务没有模型凭据：设置 DEEPSEEK_API_KEY 或 OPENROUTER_API_KEY 后重启 ontology_server。', 'This service has no model credentials: set DEEPSEEK_API_KEY or OPENROUTER_API_KEY and restart ontology_server.')
 def interrupted() -> str:
@@ -1778,7 +1784,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
             except QaRefused as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             finally:
                 conn.close()
@@ -1797,7 +1803,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
             except QaRefused as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             finally:
                 conn.close()
@@ -1819,7 +1825,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
             except QaRefused as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             finally:
                 conn.close()
@@ -2331,7 +2337,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except QaRefused as exc:
-                self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)} if isinstance(exc, ask_budget.AskBudgetSpent) else None)
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             self.reply(200, body)
 
@@ -2348,7 +2354,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             try:
                 body = ask_threads.delete(conn, self.user, payload.get('id'))
             except QaRefused as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             finally:
                 conn.close()
@@ -2431,7 +2437,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 else:
                     body = {'text': query_as_text(conn, self.user, payload.get('query'))}
             except QaRefused as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             finally:
                 conn.close()

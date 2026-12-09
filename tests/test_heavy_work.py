@@ -91,6 +91,7 @@ class BusyService(QuestionTests):
             self.confirmed_orders(team)
             ann = team['ann']
             self.assertEqual(ann.post('/api/workspace/query', {'text': QUERY})[1]['answer']['total'], CANCELLED)
+            self.assertEqual(self.ask(ann)[0], 200)
             gate = self.hold_every_slot()
             status, body = ann.post('/api/workspace/query', {'text': QUERY})
             self.assertEqual(status, 503, body)
@@ -155,6 +156,14 @@ class OneReadPerAnswer(QuestionTests):
             finally:
                 conn.set_trace_callback(None)
                 conn.close()
+
+
+def load_tests(loader, standard, pattern):   # BusyService and OneReadPerAnswer borrow QuestionTests' world, not its tests
+    suite = unittest.TestSuite()
+    suite.addTests(loader.loadTestsFromTestCase(GateTests))
+    suite.addTest(BusyService('test_a_query_and_a_question_over_the_limit_are_refused_with_retry_after_in_the_askers_language'))
+    suite.addTest(OneReadPerAnswer('test_the_rows_of_an_answer_are_read_in_one_read_transaction'))
+    return suite
 
 
 if __name__ == '__main__':
