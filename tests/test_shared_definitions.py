@@ -8,6 +8,7 @@ Units are compared, never converted. Each count here is compared with a plain SQ
 import base64
 import csv
 import io
+import json
 import sqlite3
 import unittest
 
@@ -316,11 +317,14 @@ class SharedDefinitionTests(SharedCase):
             self.assertEqual(status, 200, body)
             version = self.shared(ann, 'valuetype:Voltage')['version']
             confirm, reach = ('confirm', {'id': 'valuetype:Voltage', 'version': version}), ('reach', {'id': 'valuetype:Voltage', 'version': version, 'unit': 'mV'})
-            for person, path, payload in ((lena, *confirm), (lena, *reach), (carl, *confirm)):   # the confirmation asks for every using type; lena is limited on cell
+            for person, path, payload in ((lena, *confirm), (carl, *confirm)):   # the confirmation asks for every using type; lena is limited on cell
                 status, body = person.post(f'{SHARED}/{path}', payload, headers=EN)
                 self.assertEqual(status, 403, body)
                 self.assertNotIn('pack', body['error'].lower())
                 self.assertNotIn('cell', body['error'].lower())
+            status, body = lena.post(f'{SHARED}/reach', reach[1])   # her preview counts no type a row rule limits her on
+            self.assertEqual(status, 200, body)
+            self.assertEqual([c['type'] for c in body['counts']], ['pack'])
             # What carl reads depends only on the types he may see (every_route_twice): his preview names and counts cell alone, the same as if pack did not use it
             status, body = carl.post(f'{SHARED}/reach', reach[1])
             self.assertEqual(status, 200, body)
@@ -502,6 +506,45 @@ class ReviewFindingTests(SharedCase):
             self.assertEqual(said[0], ('Needs someone who can open every type that uses it.',) * 2)
             self.assertTrue(self.shared(self.bob, 'valuetype:Voltage')['can_confirm'])
             self.assertNotIn('cannot_confirm', self.shared(self.bob, 'valuetype:Voltage'))
+
+    def carl_reads(self, cause: str) -> dict:
+        """What carl reads of the waiting Voltage when he cannot confirm it because pack is kept from him ('hidden'), because a row rule limits him on pack
+        ('row rule'), or because pack's voltage column is kept from him ('column'): {view, confirm, reach} as JSON text, plus the view itself."""
+        with self.service() as (base, out):
+            team = self.team(base, 'carl')
+            self.settled(team)
+            admin, ann, carl = team['admin'], team['ann'], team['carl']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            if cause == 'hidden':
+                made = admin.post('/api/workspace/permissions', {'type': 'pack', 'visible_to': [ids['ann'], ids['bob']]})
+            elif cause == 'row rule':
+                made = admin.post('/api/workspace/row-rules', {'type': 'pack', 'rules': [{'column': 'label', 'value': 'pack 1', 'user_ids': [ids['carl']]},
+                                                                                        {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['bob']]}]})
+            else:
+                made = admin.post('/api/workspace/column-access', {'type': 'pack', 'column': 'voltage_v', 'visible_to': [ids['ann'], ids['bob']]})
+            self.assertEqual(made[0], 200, made)
+            shown = self.shared(ann, 'valuetype:Voltage')
+            self.assertEqual(ann.post(f'{SHARED}/update', {'id': 'valuetype:Voltage', 'version': shown['version'], 'description': 'Measured at rest'})[0], 200)
+            status, view = carl.get(f'{SHARED}/valuetype:Voltage', headers=EN)
+            self.assertEqual(status, 200, view)
+            confirm = carl.post(f'{SHARED}/confirm', {'id': 'valuetype:Voltage', 'version': view['version']}, headers=EN)
+            reach = carl.post(f'{SHARED}/reach', {'id': 'valuetype:Voltage', 'unit': 'mV'}, headers=EN)
+            return {'view': view, 'confirm': confirm, 'reach': reach}
+
+    def test_a_builder_blocked_by_a_hidden_type_reads_what_one_blocked_by_a_row_rule_reads_byte_for_byte(self):
+        text = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True)
+        hidden, ruled, column = self.carl_reads('hidden'), self.carl_reads('row rule'), self.carl_reads('column')
+        self.assertFalse(hidden['view']['can_confirm'])
+        self.assertEqual(hidden['view']['cannot_confirm'], 'Needs someone who can open every type that uses it.')
+        self.assertNotIn('who_can_confirm', hidden['view'])   # only beside a button that works
+        self.assertNotIn('held', hidden['view'])
+        self.assertEqual([c['type'] for c in hidden['view']['counts']], ['cell'])   # counted type by type: cell is his in full, whatever pack is
+        # the row rule: pack is a type carl may open, so its use is listed (as it would be had he no limit); with that one line left out, the same bytes
+        without_pack = lambda view: {**view, 'used_by': [u for u in view['used_by'] if u['type'] != 'pack']}
+        self.assertEqual(text(without_pack(ruled['view'])), text(hidden['view']))
+        self.assertEqual(text(ruled['confirm']), text(hidden['confirm']))
+        # the column kept from him: nothing of pack's use is his to read, so everything is the same bytes, the preview too
+        self.assertEqual(text(column), text(hidden))
 
 @unittest.skipIf(pyshacl is None, 'rdflib and pyshacl come with the check extra')
 class SharedExportTests(SharedCase):
