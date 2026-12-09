@@ -573,8 +573,9 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
 
 
 def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None) -> dict:
-    parts = wq._inputs(conn, sc, question)
-    catalog, definitions = wq._catalog_for_model(conn, sc, parts)
+    with wq._heavy(user):   # given back before the model is asked
+        parts = wq._inputs(conn, sc, question)
+        catalog, definitions = wq._catalog_for_model(conn, sc, parts)
     if thread is not None:
         from ontology_poc_generator import ask_threads   # it reads this module
         turns, dropped = ask_threads.earlier(conn, user, thread)
@@ -636,7 +637,13 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
 
 def _ran(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict) -> dict:
     """A plan that reads (_plan) run in order by code, for this person: the question-wide check of the definitions it names, each step on the rows they may
-    read, the trace, the numbers. `said` ({'writes', 'reasoning', 'model', ...}) is carried onto the answer; its reasoning is the first step's text."""
+    read, the trace, the numbers. `said` ({'writes', 'reasoning', 'model', ...}) is carried onto the answer; its reasoning is the first step's text. All of it
+    in one slot of heavy_work: the steps read the rows once."""
+    with wq._heavy(user):
+        return _ran_steps(conn, user, sc, parts, plan, question, said)
+
+
+def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict) -> dict:
     reasoning = said.get('reasoning') or ''
     query_catalog = wq.query_catalog(sc)
     relations = wq._checked_relations(conn, sc, parts)

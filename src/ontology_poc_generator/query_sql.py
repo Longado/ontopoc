@@ -40,6 +40,9 @@ TO_NUMBER, NORMAL, SPELLING, CARRIES = 'onto_to_number', 'onto_normal', 'onto_sp
 SIGNS = {'more_than': '>', 'at_least': '>=', 'less_than': '<', 'at_most': '<='}
 
 ON = True   # off: every answer is worked out by the Python engine (the tests' oracle); nothing is counted then
+ORDERED = sqlite3.sqlite_version_info >= (3, 44, 0)   # SQLite takes ORDER BY inside an aggregate (json_group_array(x ORDER BY r)) from 3.44; before it, each
+# value goes out with its row (json_array(r, x)) and Python puts them in the rows' order (_in_order, _ordered): the same values in the same order either way
+WARN_EVERY = 100   # a fallback is logged as a warning the first time for its reason, then every WARN_EVERY-th time (each is counted: counts())
 FALLBACKS: dict[tuple[str, str], int] = {}   # (what was asked, why it went back to Python) -> how many times, since the process started
 IN_SQL: dict[str, int] = {}   # what was asked -> how many times it was worked out here
 KEY_CHECKS: dict[tuple, tuple[bool, bool]] = {}   # (workspace file, dataset version, table, its last row, key, rule, readable key columns) -> (each key on one
@@ -49,8 +52,9 @@ _COUNTS = threading.Lock()
 
 def fell_back(what: str, why: str) -> None:
     with _COUNTS:
-        FALLBACKS[(what, why)] = FALLBACKS.get((what, why), 0) + 1
-    LOG.info('query_sql: %s worked out in Python: %s', what, why)
+        n = FALLBACKS[(what, why)] = FALLBACKS.get((what, why), 0) + 1
+    if n == 1 or n % WARN_EVERY == 0:
+        LOG.warning('query_sql: %s worked out in Python (%d times since start): %s', what, n, why)
 
 
 def _ran(what: str) -> None:
@@ -62,6 +66,22 @@ def counts() -> dict:
     """{'in_sql': {...}, 'fallbacks': {'what: why': n}}: a copy, for a test or a status line."""
     with _COUNTS:
         return {'in_sql': dict(IN_SQL), 'fallbacks': {f'{w}: {y}': n for (w, y), n in FALLBACKS.items()}}
+
+
+def status() -> dict:
+    """What an admin reads on the readiness answer: the SQLite version, whether it orders inside an aggregate (ORDERED), and the counts since start."""
+    return {'sqlite': sqlite3.sqlite_version, 'ordered_aggregates': ORDERED, 'on': ON, **counts()}
+
+
+def _in_order(e: str, r: str) -> str:
+    """The SQL of a JSON array of `e` in the order of `r` (an aggregate; read back with _ordered)."""
+    return f'json_group_array({e} ORDER BY {r})' if ORDERED else f'json_group_array(json_array({r}, {e}))'
+
+
+def _ordered(got) -> list:
+    """An array _in_order made, as the values in the rows' order."""
+    values = json.loads(got or '[]')
+    return values if ORDERED else [v for _, v in sorted(values, key=lambda pair: pair[0])]
 
 
 class _NotHere(Exception):
@@ -468,7 +488,7 @@ class Rows:
         lookup = _identity_fields(types[start]) if all(len(pop.get('identity') or {}) == 1 for pop in types[start].get('populated_from') or []) else {}
         ranged = [i for i, w in enumerate(where) if 'range' in w]
         removing = [i for i, w in enumerate(where) if measure and not cumulative and w['field'] not in lookup]
-        array = lambda condition: f'json_group_array(s.m ORDER BY s.r) FILTER (WHERE {condition} AND s.m IS NOT NULL)'
+        array = lambda condition: f'{_in_order("s.m", "s.r")} FILTER (WHERE {condition} AND s.m IS NOT NULL)'
         select = ['COUNT(*)'] + [f'COALESCE(SUM({held(i + 1)}), 0)' for i in range(len(where))] + [f'COALESCE(SUM({held(i)} AND s.u{i}), 0)' for i in ranged]
         select += [array(f'{held(i)} AND NOT ({_kept(where[i], i)})') for i in removing]
         if measure:
@@ -507,7 +527,7 @@ class Rows:
                 examples = [named(g) for g in many(keys_sql, f'{gone} ORDER BY s.r LIMIT 3')] if after < before else []
                 removed = {}
                 if i in removed_texts:
-                    read = _numbers(json.loads(removed_texts[i] or '[]'))[0]
+                    read = _numbers(_ordered(removed_texts[i]))[0]
                     removed = {'removed_measure': _int_if_whole(sum(read))} if read else {}
                 line.update(examples=examples, **removed)
             filters.append(line)
@@ -534,7 +554,7 @@ class Rows:
             return {'field': name(measure['field']), 'op': measure['op'], 'value': _int_if_whole(value), 'counted': len(read), 'skipped': skipped}
 
         def starts_measured() -> dict:
-            read, _ = _numbers(json.loads(texts_left or '[]'))
+            read, _ = _numbers(_ordered(texts_left))
             return measured(read, starts - len(read))
 
         if not dims:
@@ -556,7 +576,7 @@ class Rows:
         group_of = lambda values: ' · '.join(shown(m, d['field'], v) for m, d, v in zip(dim_meanings, dims, values))
         counts, hits, without, left_out, members = {}, {}, 0, [], {}
         firsts = {}   # group -> the raw values that gave it: two codes shown alike are one group
-        for got in many(f'{", ".join(dim_sql)}, COUNT(*), {"COALESCE(SUM(s.sh), 0)" if share else "0"}' + (', json_group_array(s.m ORDER BY s.r)' if measure else ''),
+        for got in many(f'{", ".join(dim_sql)}, COUNT(*), {"COALESCE(SUM(s.sh), 0)" if share else "0"}' + (f', {_in_order("s.m", "s.r")}' if measure else ''),
                         f'WHERE {all_held} GROUP BY {", ".join(dim_sql)}'):
             values, n, h = got[:len(dims)], got[len(dims)], got[len(dims) + 1]
             if any(x is None for x in values):
@@ -569,7 +589,7 @@ class Rows:
             counts[key] = counts.get(key, 0) + n
             hits[key] = hits.get(key, 0) + h
             if measure:
-                read, skipped = _numbers(json.loads(got[len(dims) + 2]))
+                read, skipped = _numbers(_ordered(got[len(dims) + 2]))
                 members[key] = (read, n - len(read))
         if without:
             left_out = [text(g) for g in many(keys_sql, f'WHERE {all_held} AND ({missing}) ORDER BY s.r LIMIT 3')]
@@ -622,17 +642,19 @@ class Rows:
                 out.setdefault(field, set()).update({((code_spelling(v) if exact else normalize_value(v)) or '') if v is not None else '' for v in found})
         return out
 
-    def categories(self, ontology: dict, bundle: dict):
+    def categories(self, ontology: dict, bundle: dict, unlisted=frozenset()):
         """ontology_questions.categorical_values: the fields with at most CATEGORY_LIMIT distinct values that repeat (or are codes), over every row this
-        person may read."""
-        return self._ask('categorical_values', lambda: self._categories(ontology, bundle))
+        person may read; none of `unlisted`."""
+        return self._ask('categorical_values', lambda: self._categories(ontology, bundle, unlisted))
 
-    def _categories(self, ontology: dict, bundle: dict) -> dict:
+    def _categories(self, ontology: dict, bundle: dict, unlisted=frozenset()) -> dict:
         from ontology_poc_generator.ontology_questions import _fields
         out = {}
         coded = {f for f, m in (bundle.get('meanings') or {}).items() if m.get('labels')}
         for t in normalize_proposal(ontology)['object_types']:
             for field in _fields(t):
+                if field in unlisted:
+                    continue
                 source, _, path = field.partition('.')
                 if field in self.derived:
                     raise _NotHere('a derived property')
@@ -674,7 +696,7 @@ class Rows:
         where_s, wparams = self._where(info)
         out = f'NOT ({" AND ".join(kept) or "1"}) AND {e} IS NOT NULL AND {_spelling(e)} IS NOT NULL'
         rid, name = info['table']['rid'], info['table']['name']
-        texts = json.loads(self.conn.execute(f'SELECT json_group_array({e} ORDER BY {rid}) FROM {name} WHERE {where_s} AND {out}', [*wparams, *params]).fetchone()[0])
+        texts = _ordered(self.conn.execute(f'SELECT {_in_order(e, rid)} FROM {name} WHERE {where_s} AND {out}', [*wparams, *params]).fetchone()[0])
         read, odd = _numbers(texts)
         if odd:
             return True

@@ -340,6 +340,13 @@ def _conditions_sql(conn, content: dict, measured: str, alias: str) -> tuple[str
     return (' AND '.join(parts) or '1 = 1'), params
 
 
+def standing(conn, content: dict, user: dict | None = None) -> dict:
+    """What evaluate says of the definition before it works out a value, without reading a row: {'problems': [...]} when it cannot be computed, else
+    {'problems': [], 'output_type'} (the check evaluate makes first)."""
+    chain = _chain(conn, content, user)
+    return {'problems': chain['problems']} if chain['problems'] else {'problems': [], 'output_type': chain['output_type']}
+
+
 def evaluate(conn, content: dict, user: dict | None = None) -> dict:
     """The property computed on every object of its type, over the rows `user` may read (everything for None): {'problems': [...]} when it cannot be computed, else
     {'values': {row number in the type's table: value}, 'objects', 'with_value', 'failed', 'rows_used', 'datasets', ...}. `failed` counts the objects whose value could

@@ -36,7 +36,7 @@ from ontology_poc_generator.object_types import _confirmers, _content, element_r
 from ontology_poc_generator.object_views import view_id, view_visible
 from ontology_poc_generator.ontopoc_query import QueryError, _ident, compile_query, is_graph, param_names, to_text
 from ontology_poc_generator.recognition import model_failure_text
-from ontology_poc_generator.workspace_questions import _catalog_for_model, _inputs, query_catalog, scope
+from ontology_poc_generator.workspace_questions import _catalog_for_model, _heavy, _inputs, query_catalog, scope
 
 AGENT = 'board_drafter'
 PROMPT_VERSION = 'board_drafter.v1'
@@ -412,8 +412,9 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
     sc = scope(conn, user)
     if not sc['types']:
         raise BoardDraftRefused(tr('还没有你能看到的已确认对象类型，看板没有可以读的东西', 'There are no confirmed object types you can see yet, so a board has nothing to read'), 409)
-    parts = _inputs(conn, sc, sentence)
-    sent, definitions = _catalog_for_model(conn, sc, parts)
+    with _heavy(user):   # given back before the model is asked
+        parts = _inputs(conn, sc, sentence)
+        sent, definitions = _catalog_for_model(conn, sc, parts)
     catalog, derived = _drafting_catalog(conn, user, sc)
     request = {'asked': sentence, 'ontology': sent, **({'definitions': definitions} if definitions else {})}
     system = SYSTEM_PROMPT + ('\n\nThe person works in English: write the title and captions in English.' if english() else '')

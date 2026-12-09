@@ -229,8 +229,9 @@ class QueryWorld(SigningTestCase):
         for i in range(len(LINKS)):
             conn.execute(f'UPDATE {_quote(tables["links"])} SET thing = ?, w = ?, tag = ? WHERE rowid = ?',
                          (rnd.choice(spellings), rnd.choice(NUMBERS[:12]) if rnd.random() < 0.6 else rnd.choice(NUMBERS), rnd.choice(TAGS), i + 1))
-        for i in range(len(CELLS)):   # two-column keys: some named by links in another case or spacing, some blank, one repeated in the repeat world
-            tag, w = (rnd.choice(TAGS), rnd.choice(NUMBERS[:12])) if not repeat_keys or i % 9 else ('a', '7')
+        cell_w = [w for w in NUMBERS[:12] if w != '2000.0']   # 2000 and 2000.0 are one key (D-4)
+        for i in range(len(CELLS)):   # two-column keys, each once (in the repeat world some twice): a tag in either case, blank, or 3,000 characters long
+            tag, w = (['a', 'A', 'b', '', HUGE][i % 5], cell_w[i // 5 % len(cell_w)]) if not repeat_keys else (rnd.choice(TAGS), rnd.choice(NUMBERS[:12]))
             conn.execute(f'UPDATE {_quote(tables["cells"])} SET tag = ?, w = ?, label = ?, size = ? WHERE rowid = ?', (tag, w, rnd.choice(EDGE), rnd.choice(NUMBERS), i + 1))
         if odd_bytes:   # BLOBs, and with 'and text' text that is not UTF-8 (a lone surrogate's bytes), in a key, a group, a measure and a filtered column
             for table, column, rowid in (('things', 'txt', 3), ('things', 'team', 4), ('links', 'w', 6), ('links', 'tag', 7), ('links', 'thing', 8), ('things', 'id', 9)):

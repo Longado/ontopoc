@@ -12,10 +12,14 @@ what it would take (tests/test_readiness.py calls both, set up and not):
     mcp_hosts         source_rest.hosts_missing(ONTOPOC_MCP_HOSTS)               registering an outside MCP server: not_set_up
     email             notice_email.ready(conn)                                   an e-mail notice: skipped, no_mail_server
 
-What it reads of the workspace (the Python switch, the mail server) is read in one read transaction; nothing is written."""
+What it reads of the workspace (the Python switch, the mail server) is read in one read transaction; nothing is written.
+
+An admin also reads `query_engine`: the SQLite version and whether it orders inside an aggregate (query_sql.ORDERED; before 3.44 the answers take another
+form of the same SQL), how many answers were worked out in SQLite and how many went back to the Python engine and why, since the service started
+(query_sql.status), and the bound on answers worked out at once with what is running and waiting now (heavy_work)."""
 from __future__ import annotations
 
-from ontology_poc_generator import notice_email, outside_mcp, pipeline_python, source_connect, source_rest, writeback
+from ontology_poc_generator import heavy_work, notice_email, outside_mcp, pipeline_python, query_sql, source_connect, source_rest, writeback
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator.needed_questions import _one_moment
 
@@ -59,4 +63,5 @@ def report(conn, user: dict | None, gateway) -> dict:
         'mcp_hosts': _state(source_rest.hosts_missing(outside_mcp.ALLOW_ENV), 'set_env', outside_mcp.ALLOW_ENV),
         'email': email,
     }
-    return {'capabilities': {name: (found[name] if admin else {k: v for k, v in found[name].items() if k != 'setting'}) for name in CAPABILITIES}, 'admin': admin}
+    return {'capabilities': {name: (found[name] if admin else {k: v for k, v in found[name].items() if k != 'setting'}) for name in CAPABILITIES}, 'admin': admin,
+            **({'query_engine': {**query_sql.status(), 'heavy_work': heavy_work.gate().said()}} if admin else {})}

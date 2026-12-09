@@ -183,19 +183,22 @@ class FairAndCounted(QuestionTests):
             self.assertEqual(team['ann'].post('/api/workspace/query', {'text': QUERY})[0], 200)
 
     def test_an_ask_refused_for_a_slot_after_the_model_answered_is_counted(self):
-        gate = self.gate(slots=1, queue=0, wait=0.2)
+        gate, armed = self.gate(slots=1, queue=0, wait=0.2), []
 
         class Meanwhile(AskModel):   # while the model is asked, another answer takes the last slot
             def complete_json(self, **kwargs):
-                gate.enter()
+                if armed:
+                    gate.enter()
                 return super().complete_json(**kwargs)
         with self.service(gateway=Meanwhile(cancelled())) as (base, out):
             team = self.team(base)
             self.confirmed_orders(team)
+            self.assertEqual(self.ask(team['ann'])[0], 200)
             conn = open_workspace(out / 'workspace.sqlite')
             try:
                 counted = lambda: conn.execute("SELECT COUNT(*) FROM ask_budget WHERE who LIKE 'user:%'").fetchone()[0]
                 before = counted()
+                armed.append(True)
                 status, body = self.ask(team['ann'])
                 self.assertEqual(status, 503, body)
                 self.assertIn('同时', body['error'])

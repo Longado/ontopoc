@@ -218,17 +218,20 @@ def _resolve_field(t: dict, field) -> str | None:
     return next((f for f in _fields(t) if f.partition('.')[2] == path), None)
 
 
-def categorical_values(ontology: dict, bundle: dict) -> dict:
+def categorical_values(ontology: dict, bundle: dict, unlisted=frozenset()) -> dict:
     """Fields with few distinct values, listed so the model can filter on real values: a code column with confirmed meanings, or a column whose values repeat
-    (fewer distinct values than filled rows). A column of unique values (names, ids, prices of a short master table) would hand the model the table, so it is not listed."""
+    (fewer distinct values than filled rows). A column of unique values (names, ids, prices of a short master table) would hand the model the table, so it is not listed.
+    `unlisted`: fields whose values the caller never shows (the workspace's derived properties, hidden and key columns): not read."""
     in_sql = bundle.get(ROWS_IN_SQL)   # the workspace's rows, counted where they are stored (query_sql): the same values, or None to read them here
-    got = in_sql.categories(ontology, bundle) if in_sql is not None else None
+    got = in_sql.categories(ontology, bundle, unlisted) if in_sql is not None else None
     if got is not None:
         return got
     out = {}
     coded = {f for f, m in (bundle.get('meanings') or {}).items() if m.get('labels')}
     for t in normalize_proposal(ontology)['object_types']:
         for field in _fields(t):
+            if field in unlisted:
+                continue
             source, _, path = field.partition('.')
             values, filled = set(), 0
             for r in bundle['sources'].get(source, {}).get('records', []):
@@ -960,9 +963,10 @@ def answer_query(ontology: dict, bundle: dict, query: dict, question: str, graph
     return _in_names(ontology, flag_unasked_filters(run_query(ontology, bundle, query, graph, derived, card, objects), question, also))
 
 
-def _catalog(ontology: dict, bundle: dict, derived: list | None = None) -> dict:
+def _catalog(ontology: dict, bundle: dict, derived: list | None = None, unlisted=frozenset()) -> dict:
+    """`unlisted`: fields whose values the caller drops (categorical_values)."""
     p = normalize_proposal(ontology)
-    values = categorical_values(ontology, bundle)
+    values = categorical_values(ontology, bundle, unlisted)
     confirmed_codes = {f: c['labels'] for f, c in (bundle.get('meanings') or {}).items()}   # what a person said each code means
     confirmed = lambda key: [{'name': d['label'], 'formula': formula_text(d)} for d in derived or [] if d['type'] == key]
     return {

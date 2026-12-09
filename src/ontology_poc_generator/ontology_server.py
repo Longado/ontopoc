@@ -39,7 +39,7 @@ from ontology_poc_generator.workspace_store import (
 from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, TABLE_SUFFIXES, SourceFileError, load_table_file, load_table_files
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway, model_missing
 from ontology_poc_generator.model_preview import model_preview
-from ontology_poc_generator.agent_harness import LoggedGateway
+from ontology_poc_generator.agent_harness import LoggedGateway, calls_here
 from ontology_poc_generator import model_text
 from ontology_poc_generator.name_variants import propose_name_variants
 from ontology_poc_generator.object_rows import find_instances, neighbourhood, object_rows
@@ -2327,12 +2327,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     if payload.get('writes') == 'steps' or ((profile is not None or link is not None) and payload.get('writes') is None):
                         ask_steps.clean_conversation(payload.get('conversation'))
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
+                    calls = calls_here()
                     try:
                         body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
                                              profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'))
                     except QaRefused as exc:
-                        if exc.status == 503:   # the service has no model: nothing was asked or saved, so the ask is not counted
-                            ask_budget.give_back(conn, self.user)
+                        if exc.status == 503 and calls_here() == calls:   # no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
+                            ask_budget.give_back(conn, self.user)          # counted; refused for a slot after the model answered, it is (the model was asked)
                         raise
                 finally:
                     conn.close()
@@ -2377,11 +2378,20 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
                     ask_budget.take(conn, self.user)   # one draft is one ask of the person's hourly allowance, however many calls it makes
-                    body = board_drafter.draft(conn, gateway, self.user, payload)
+                    calls = calls_here()
+                    try:
+                        body = board_drafter.draft(conn, gateway, self.user, payload)
+                    except (QaRefused, DashboardRefused) as exc:
+                        if exc.status == 503 and calls_here() == calls:   # no slot before the model was asked: not counted
+                            ask_budget.give_back(conn, self.user)
+                        raise
                 finally:
                     conn.close()
             except ask_budget.AskBudgetSpent as exc:
                 self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                return
+            except (QaRefused, DashboardRefused) as exc:   # too many answers worked out at once (workspace_questions.Busy), said with Retry-After
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             except board_drafter.BoardDraftRefused as exc:
                 self.reply(exc.status, {'error': str(exc)})
@@ -2513,8 +2523,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except (TypeRefused, DashboardRefused) as exc:
-                self.reply(exc.status, {'error': str(exc), **getattr(exc, 'answer', {})})   # a live skill's refusal also lists what moved (agent_access.LiveRefused)
-                return
+                self.reply(exc.status, {'error': str(exc), **getattr(exc, 'answer', {})}, retry_after(exc))   # a live skill's refusal also lists what moved (agent_access.LiveRefused);
+                return                                                                                          # a board with no slot for its card, when to come back
             except (ValueError, TypeError, AttributeError):   # a field of a type the route does not read, that its own checks did not name: the person is told plainly, the cause is logged
                 traceback.print_exc()
                 self.reply(400, {'error': tr('请求的内容不对：有字段的类型写错了', 'The request content is wrong: a field has the wrong type')})

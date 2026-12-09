@@ -331,7 +331,7 @@ def name_views(answer: dict, query, ontology: dict, applied: list[dict], unread:
     """The answer with the views its rows were chosen by named in its evidence ({'views': [{'name', 'kind', 'source', 'rows',
     'from'}]}), or, when a view could not be used and the table's rows were read instead, that said in `views_unread`."""
     tables = query_tables(ontology, query) if isinstance(query, dict) else set()
-    used = [{'name': v['name'], 'kind': v['kind'], 'source': v['source'], 'rows': v['rows'], 'from': v['from']} for v in applied if v['source'] in tables]
+    used = [{'name': v['name'], 'kind': v['kind'], 'source': v['source'], 'rows': v['rows'] if 'rows' in v else len(v['positions']), 'from': v['from']} for v in applied if v['source'] in tables]
     if not used and not unread:
         return answer
     return {**answer, 'evidence': {**(answer.get('evidence') or {}), **({'views': used} if used else {}), **({'views_unread': unread} if unread else {})}}
