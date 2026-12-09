@@ -22,7 +22,7 @@ import sqlite3
 
 from ontology_poc_generator.accounts import SCHEMA as ACCOUNTS_SCHEMA, two_person
 from ontology_poc_generator.actor import actor_id_for, current_actor, token_mark
-from ontology_poc_generator.public_ontology import normalize_proposal
+from ontology_poc_generator.public_ontology import few_collections, normalize_proposal
 
 VALUE_COUNT_LIMIT = 20   # a column with more distinct values than this keeps no value counts
 SAMPLE_LIMIT = 5
@@ -1290,12 +1290,13 @@ def dataset_records(conn, dataset: dict) -> list[dict]:
     if began:
         conn.execute('BEGIN')
     try:
-        got = json.loads(conn.execute(chunk.format(after='')).fetchone()[0])
-        while got:
-            out.extend(dict(zip(names, r[1:])) for r in got)
-            if len(got) < READ_CHUNK:
-                break
-            got = json.loads(conn.execute(chunk.format(after=f'WHERE {row} > ?'), (got[-1][0],)).fetchone()[0])
+        with few_collections():   # 500,000 new dicts: the collector would run over them again and again (public_ontology.few_collections)
+            got = json.loads(conn.execute(chunk.format(after='')).fetchone()[0])
+            while got:
+                out.extend(dict(zip(names, r[1:])) for r in got)
+                if len(got) < READ_CHUNK:
+                    break
+                got = json.loads(conn.execute(chunk.format(after=f'WHERE {row} > ?'), (got[-1][0],)).fetchone()[0])
     finally:
         if began:
             conn.execute('COMMIT')
