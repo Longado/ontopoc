@@ -403,3 +403,27 @@ class ReserveAboveTheOldCapsTests(Fixture, Big):
                 self.workspace_upload([b64('big.csv', big_rows[:900])])
             self.assertIn('磁盘空间不够', str(caught.exception))
         self.assertEqual(self.staging_left(), [])
+
+
+class ExistingRowsTests(Workspaces):
+    """The overwrite warning tells the person who uploads about the rows of the version they write over that they may read (reader_rows.rows), not every row."""
+
+    def test_the_rows_written_over_are_read_as_the_uploader_reads_them(self):
+        from ontology_poc_generator import object_actions, reader_rows
+        conn = self.workspace('existing')
+        workspace_datasets.upload(conn, [b64('t.csv', b'a\n1\n2\n')], 'ann', None)
+        current = workspace_store.current_dataset(conn, 't')
+        lim = {'id': 9, 'role': 'builder', 'username': 'lim'}
+        with mock.patch.object(reader_rows, 'rows', return_value=[(2, {'a': '2'})]) as rows:
+            self.assertEqual(list(object_actions.existing_rows(conn, current, lim)), [{'a': '2'}])
+        (_, dataset, reader), _ = rows.call_args
+        self.assertEqual((dataset['table_name'], reader.user), (current['table_name'], lim))
+        told = []
+        made = workspace_datasets.overwritten_by_upload
+
+        def overwritten(*args, **kwargs):
+            told.append(kwargs.get('user'))
+            return made(*args, **kwargs)
+        with mock.patch.object(workspace_datasets, 'overwritten_by_upload', overwritten):
+            workspace_datasets.upload(conn, [{**b64('t.csv', b'a\n1\n3\n'), 'target': 't', 'mode': 'overwrite'}], 'lim', lim)
+        self.assertEqual(told, [lim])
