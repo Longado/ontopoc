@@ -44,14 +44,8 @@ jobs:
           key: python-wasi-${{ steps.pin.outputs.sha }}
       - name: Install the pinned runtime (checked by SHA-256)
         run: python -m ontology_poc_generator.pipeline_python install
-      - name: Private place for the compiled module
-        # The sandbox refuses a compiled-module folder with a group- or other-writable parent (shared_place). The runner owns $HOME, so tighten it here;
-        # the product's check stays as it is.
-        run: |
-          mkdir -p "$HOME/.cache"
-          chmod go-w "$HOME" "$HOME/.cache"
-          echo "ONTOPOC_PYTHON_COMPILED=$HOME/.cache/ontopoc/python-wasi-compiled" >> "$GITHUB_ENV"
       - name: Guard, the sandbox must be available
+        # The default ~/.cache/ontopoc/python-wasi-compiled, made on first use as on a fresh host; on failure, print why.
         run: |
           python - <<'PY'
           import os, subprocess, sys
