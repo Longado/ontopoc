@@ -6,8 +6,8 @@
   a person kept from one of them is not shown the action;
 - chain (V2): ordered steps on one object (the root) and on what it reaches. A step sets properties of the root (set), edits every object reached from it through
   a relation (edit), or creates one object there (create: the relation's columns take the root's values); a step may copy a property of the root into the
-  object it writes (copy). Up to MAX_STEPS steps, each on a dataset of its own and not on the root's (the root's own set step aside), so what one step reads
-  no step before it wrote. The chain reads every relation and type its steps reach (element_dep): it is confirmed once they all are, and goes to needs_look
+  object it writes (copy). Up to MAX_STEPS steps, each on a dataset of its own and not on the root's (the root's own set step aside). Steps run in order:
+  a later step reads the root as the set steps before it left it (a copy takes the value just set), and no step reads another dataset a step wrote. The chain reads every relation and type its steps reach (element_dep): it is confirmed once they all are, and goes to needs_look
   when one does. The notice and the write-back the action has come after the steps, on the same approval. See "Chains" below.
 
 The definition is an element like the others (objaction:<name>, the name is the id and is fixed): a name, the kind, the type, the properties it writes, up to
@@ -41,7 +41,11 @@ reason that names no row and no count, and the request stays pending for another
 (workspace_store.carry_model_marks), and a property a step copies from such a column is marked too (D36). The write-back is what it is for every action
 (writeback.py): an HTTP request to an outside system, rendered from the root object as written, queued inside the approval's write (a write that rolls back
 queues nothing) and sent by the service's sender after the commit; a send that fails is recorded on the send and logged, and never touches the data. The
-notice is the same: in-app notices are rows of the same write, e-mails are queued in it and sent after the commit (notice_email). A token can neither submit
+notice is the same: in-app notices are rows of the same write, e-mails are queued in it and sent after the commit (notice_email). A chain's notice quotes every
+step, so it goes only to a recipient who may read every object the steps reached (chain_readable), and is listed only while they still may; anyone else gets
+no notice at all (skipped as no_access), since even a notice cut down to what they read would say the chain ran on rows kept from them. The write-back is
+nobody's view: its body is the template the action's two people confirmed, rendered from the root object as written and the action's fields (writeback:
+${row.<column>} of the root's type, never a column a column rule keeps from anyone, and ${action.*}); it can name nothing of a step. A token can neither submit
 nor approve a chain (agent_requests; access.PERSON_ONLY_POSTS), and a chain cannot be undone in one request: its undo is the reverse changes, submitted anew.
 """
 from __future__ import annotations
@@ -1174,6 +1178,11 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
             'model_written': [c for c, source in copy.items() if source in marked], '_rows': writes}
 
 
+def _advanced(root: dict, plan: dict) -> dict:
+    """The root as the steps after `plan` read it: with the values a set step wrote (the steps are ordered: a later copy takes the new value)."""
+    return {**root, **plan['_rows'][0]} if plan['op'] == 'set' else root
+
+
 def _plan_text(conn, plan: dict) -> str:
     """One planned step in words: 2. 售后工单 2 个，处理状态 改成 已关闭 / 3. 新建 订单承诺 DD20260047 + 4."""
     name = _type_name(conn, plan['type'])
@@ -1231,7 +1240,10 @@ def _check_chain_submit(conn, row: dict, content: dict, t: dict, type_row: dict,
     if extra:
         refuse(tr(f'这条链不写“{"、".join(extra)}”', f'This chain does not write {", ".join(extra)}'), 400, 'value')
     try:
-        planned = [plan_step(conn, content, t, found, i, step, params, user) for i, step in enumerate(content['steps'], 1)]
+        planned, root = [], found
+        for i, step in enumerate(content['steps'], 1):
+            planned.append(plan_step(conn, content, t, root, i, step, params, user))
+            root = _advanced(root, planned[-1])
     except ChainStop as stop:
         refuse(str(stop), stop.status, stop.check)
     if not any(p['changes'] for p in planned):
@@ -1292,7 +1304,8 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         for i, step in enumerate(content['steps'], 1):
             at = i
             done.append(_write_step(conn, content, action, rec, plan_step(conn, content, t, root, i, step, params, user, was[i - 1]['version'], everyone=True), who))
-        root_now = {**root, **json.loads(rec['after_json'])}
+            root = _advanced(root, done[-1])
+        root_now = root
         version = current_dataset(conn, rec['dataset'])['version']
         from ontology_poc_generator.writeback import queue as queue_writeback   # in this write, so a chain rolled back queues nothing; sent after the commit (writeback.Sender)
         queue_writeback(conn, action, rec, root_now, version, who, user)
@@ -1302,7 +1315,7 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         from ontology_poc_generator.notices import conditions_readable, deliver, email_queued, spec_of   # notices reads this module's records
         deliver(conn, action, rec['id'], root_now, lambda: tr(f'“{content["name"]}”：{shown}，{tr("；", "; ").join(_plan_text(conn, p) for p in done)}（{rec["submitted_by"]} 提交，{who} 批准）',
                                                               f'"{content["name"]}": {shown}, {"; ".join(_plan_text(conn, p) for p in done)} (submitted by {rec["submitted_by"]}, approved by {who})'), user,
-                columns=_named_columns(content, t, root_now))
+                columns=_named_columns(content, t, root_now), readable=lambda person: chain_readable(conn, done, person))   # it quotes every step: only to who may read them all
         queued = email_queued(conn, rec['id']) if conditions_readable(conn, t['english_name'], spec_of(conn, action['element_id'])['conditions'], user) else None
         conn.execute('COMMIT')
     except ChainStop as stop:

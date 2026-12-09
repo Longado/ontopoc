@@ -375,10 +375,11 @@ def in_language(text: str) -> str:
     return en if en and current() == 'en' else zh
 
 
-def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: dict | None, columns: list[str] | None = None) -> int:
+def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: dict | None, columns: list[str] | None = None, readable=None) -> int:
     """Tell the people the action names that this change (to `row`, as it is after the change) was approved, when its conditions hold. Runs inside the approval's
     write: in-app notices are written, e-mails queued (the service's sender sends them once the write is committed: notice_email.wake). `columns`: the properties the text quotes (the
-    key besides). Records the run and each person's outcome, and logs the run. Returns how many were told."""
+    key besides). `readable`: a further check of each person (a chain's: every object its steps reached; object_actions.chain_readable), failing which they are
+    skipped as no access. Records the run and each person's outcome, and logs the run. Returns how many were told."""
     spec = spec_of(conn, action_row['element_id'])
     recipients = spec['recipients']
     if not recipients:
@@ -432,7 +433,8 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
             continue
         limit = restriction(conn, type_row['element_id'], person)
         if (not _visible(conn, type_row, person) or reads_hidden(conn, action_row['element_id'], person, content) or (limit is not None and not keeps(row, limit))
-                or quoted & hidden_columns(conn, type_row['element_id'], person) or not _aggregates_readable(conn, content['type'], spec['conditions'], person)):
+                or quoted & hidden_columns(conn, type_row['element_id'], person) or not _aggregates_readable(conn, content['type'], spec['conditions'], person)
+                or (readable is not None and not readable(person))):
             skip(conn, run_id, person['id'], 'no_access')
             continue
         if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
@@ -602,10 +604,14 @@ def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None 
     """Whether this person may still read what a notice quotes: the action (its columns not kept from them), its type, and the object's row as it is now (a row rule
     added since keeps it from them: not shown). A notice whose record or action is gone is not shown either."""
     cache = {} if cache is None else cache
-    rec = conn.execute('SELECT action_id, type_id, dataset, key_json FROM action_record WHERE id = ?', (record_id,)).fetchone() if record_id is not None else None
+    rec = conn.execute('SELECT action_id, type_id, dataset, key_json, op, steps_json FROM action_record WHERE id = ?', (record_id,)).fetchone() if record_id is not None else None
     action, type_row = (element_row(conn, rec[0]), element_row(conn, rec[1])) if rec else (None, None)
     if action is None or type_row is None or not _visible(conn, type_row, user) or reads_hidden(conn, rec[0], user, _content(action)):
         return False
+    if rec[4] == 'chain':   # a chain's notice quotes every object its steps reached: shown while the person may still read them all
+        from ontology_poc_generator.object_actions import chain_readable   # object_actions tells people through this module
+        if not rec[5] or not chain_readable(conn, json.loads(rec[5])['steps'], user):
+            return False
     if type_row['element_id'] not in cache:   # once per type in one listing: the limit and the rows it keeps, by key
         limit = restriction(conn, type_row['element_id'], user)
         dataset = current_dataset(conn, rec[2]) if limit is not None else None
