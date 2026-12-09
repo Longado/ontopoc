@@ -171,7 +171,8 @@ def rows(conn, dataset: dict, reader: Reader) -> list[tuple[int, dict]]:
 
 
 def where(conn, dataset: dict, reader: Reader, columns, quote) -> tuple[str, list]:
-    from ontology_poc_generator.row_sql import rule_sql
+    from ontology_poc_generator.row_sql import register, rule_sql
+    register(conn)   # the readings rule_sql falls back on (a value with a NUL, or not text)
     limit = reader.limit(conn, dataset['name'])
     sql, params = rule_sql(limit.clauses, set(columns), quote)   # a rule may read a column kept from the person: it still limits their rows
     return f'{reader_marker(dataset, limit)} ({sql})', params
