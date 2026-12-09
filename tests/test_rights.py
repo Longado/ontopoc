@@ -55,6 +55,12 @@ class RightsCase(SigningTestCase):
         shown = self.ok(client.get('/api/workspace/types/article'))
         return client.post('/api/workspace/types/update', {**ARTICLE, 'id': 'article', 'version': shown['version'], 'description': f'edited {shown["version"]}'}, **more)
 
+    def editors(self, client, kind, asset, status=200, **body):
+        """POST /api/workspace/editors with the version of the list as this person reads it now, unless the test gives one (a profile's own) or hands it over."""
+        if 'version' not in body and 'owner' not in body:
+            body['version'] = self.ok(client.get(f'/api/workspace/editors?kind={kind}&id={asset}'))['version']
+        return self.ok(client.post('/api/workspace/editors', {'kind': kind, 'id': asset, **body}, **EN), status)
+
     def log(self, out, *changes):
         conn = sqlite3.connect(out / 'workspace.sqlite')
         try:
@@ -187,9 +193,6 @@ class CustomRoleTests(RightsCase):
 
 
 class EditListTests(RightsCase):
-    def editors(self, client, kind, asset, status=200, **body):
-        return self.ok(client.post('/api/workspace/editors', {'kind': kind, 'id': asset, **body}, **EN), status)
-
     def test_types(self):
         """No list keeps today's rule; a builder off the list is refused with code list; on it by role, he edits; the owner and admins cannot be taken off."""
         with self.service() as (base, out):
@@ -457,7 +460,7 @@ class NoConfirmAnywhereTests(RightsCase):
             status, body = Client(base).post('/api/workspace/agent-requests', {}, headers={'Authorization': f'Bearer {token}'}, origin=None)
             self.assertEqual((status, body.get('code')), (403, 'role'), body)
             desk = self.role(admin, 'Catalog desk')
-            self.ok(ann.post('/api/workspace/editors', {'kind': 'type', 'id': 'article', 'roles': [f'role:{desk["id"]}']}))
+            self.editors(ann, 'type', 'article', roles=[f'role:{desk["id"]}'])
             for route in ('/derived/ai', '/derived/ai/update', '/derived/ai/label', '/derived/ai/recompute', '/derived/ai/draw', '/derived/ai/review'):
                 status, body = carl.post(f'/api/workspace/types{route}', {'type': 'article', 'english_name': 'x'})
                 self.assertEqual((status, body.get('code')), (403, 'list'), (route, body))
