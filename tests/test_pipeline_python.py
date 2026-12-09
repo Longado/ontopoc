@@ -534,6 +534,18 @@ class PrivateRootTests(unittest.TestCase):
         for folder in (self.base / 'a', self.base / 'a' / 'b', root):
             self.assertEqual(stat.S_IMODE(os.lstat(folder).st_mode), 0o700, folder)
 
+    def test_installing_the_runtime_first_under_a_loose_umask_leaves_the_shared_parents_usable(self):
+        old = os.umask(0o002)
+        self.addCleanup(os.umask, old)
+        cache = self.base / 'cache' / 'ontopoc'
+        fake = self.base / 'fake.zip'
+        fake.write_bytes(b'PK not it')
+        with self.assertRaises(pipeline_python.RuntimeBroken):   # the zip is refused, after the folders for it are made, as on a fresh host
+            pipeline_python.install(cache / 'python-wasi' / 'rt', str(fake))
+        for folder in (self.base / 'cache', cache, cache / 'python-wasi'):
+            self.assertFalse(os.lstat(folder).st_mode & 0o022, folder)
+        self.assertEqual(self.root_at(cache / 'compiled'), cache / 'compiled')
+
     def test_an_existing_folder_others_can_write_above_it_is_refused(self):
         shared = self.base / 'shared'
         shared.mkdir()
