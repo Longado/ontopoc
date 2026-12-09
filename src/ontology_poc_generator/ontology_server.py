@@ -68,7 +68,7 @@ from ontology_poc_generator.ontology_reference import compare_definition, local_
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
-from ontology_poc_generator import published_functions, rights, type_groups
+from ontology_poc_generator import audit_log, published_functions, rights, type_groups
 from ontology_poc_generator import shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -127,6 +127,7 @@ PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, 
 AGENT_REQUESTS = '/api/workspace/agent-requests'   # agents' action requests and the log of every call (agent_requests)
 MCP_SERVERS = '/api/workspace/mcp-servers'   # outside MCP servers (outside_mcp): list and read; register, change, delete, test (an admin at the page)
 OUTSIDE_CALLS = '/api/workspace/outside-calls'   # the log of outside tool calls (outside_mcp)
+AUDIT = '/api/workspace/audit'   # the workspace log, its CSV export and its chain check (audit_log)
 PROFILE_LINKS = '/api/workspace/profile-links'   # agent links (profile_links): list, publish or extend, revoke
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
 CASE_CHECK = '/api/workspace/case-check'   # a case set made elsewhere, held against a document's rule items (case_check): the last run, and a new run
@@ -2110,6 +2111,28 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def audit_route(self):
+            """GET /api/workspace/audit (a page of the lines this person may read, newest first: {lines, more}), /audit/export (the same lines, every page, as
+            CSV; 413 past downloads.MAX_ROWS), /audit/verify (an admin's chain check). See audit_log.py. Each reads in one transaction and writes nothing."""
+            url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            conn = open_workspace(output_dir / 'workspace.sqlite')
+            try:
+                if url.path == AUDIT:
+                    body = audit_log.listing(conn, self.user, query)
+                elif url.path == AUDIT + '/export':
+                    data, filename, headers = audit_log.export(conn, self.user, query)
+                    self.reply_file(data, 'text/csv; charset=utf-8', filename, headers or None)
+                    return
+                else:
+                    body = audit_log.verify(conn)
+            except (audit_log.AuditRefused, downloads.DownloadRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            finally:
+                conn.close()
+            self.reply(200, body)
+
         def outside_route(self, method: str):
             """GET /api/workspace/mcp-servers (the outside MCP servers and their tools; the connection details to an admin only), /mcp-servers/<name> (one),
             /outside-calls (the log of outside tool calls the reader may read); POST /api/workspace/mcp-servers (register), /update, /delete and /test (see
@@ -2785,6 +2808,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path in (MCP_SERVERS, OUTSIDE_CALLS) or self.path.startswith(MCP_SERVERS + '/'):
                 self.outside_route('GET')
+                return
+            if urlsplit(self.path).path in (AUDIT, AUDIT + '/export', AUDIT + '/verify'):
+                self.audit_route()
                 return
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')
@@ -4385,6 +4411,8 @@ def main(argv=None):
         from ontology_poc_generator import demo
         print('Demo mode is ON: visitors get read-only guest accounts (POST /api/auth/demo).', flush=True)
         threading.Thread(target=demo.cleanup_loop, args=(server.gate.connect, stop), name='demo-cleanup', daemon=True).start()
+    if not args.no_auth:   # old addresses erased and the log's head printed here, once a day (audit_log.daily)
+        threading.Thread(target=audit_log.daily_loop, args=(server.gate.connect, stop), name='audit-daily', daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
