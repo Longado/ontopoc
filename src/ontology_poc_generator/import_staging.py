@@ -361,7 +361,8 @@ def _spellings(db, at: int) -> tuple[str, list[str]] | None:
 
 def stage_csv(folder: Path, path: Path, cap: int, big_file: bool = False) -> tuple[Staged | None, dict]:
     """A CSV file read a row at a time into a staging file: (the Staged, what company_sources._records says it read) — the same records, info and refusals
-    (SourceFileError) as company_sources._sheets gives the whole file, past `cap` cells refused as _capped refuses. The Staged is None when the file holds no
+    (SourceFileError) as company_sources._sheets gives the whole file, past `cap` cells below the header refused (company_sources.data_cells: the header and
+    the lines above it not counted; Staged.cells counts every line, as _capped does, for what is above the old caps). The Staged is None when the file holds no
     data row (the caller refuses it as load_table_file does). info has no 'row_numbers': Staged.file_rows() reads them when they are wanted."""
     from ontology_poc_generator.company_sources import SourceFileError, _cell, _headers, _start, _width, csv_error_text, read_changes, too_many_cells_text
     encoding = _encoding(path)
@@ -369,21 +370,21 @@ def stage_csv(folder: Path, path: Path, cap: int, big_file: bool = False) -> tup
     try:
         with open(path, 'rb') as raw:
             reader = csv.reader(io.TextIOWrapper(raw, encoding=encoding, newline='\n'))   # as io.StringIO(text) splits it: at \n only
-            cells, index, blank = 0, -1, 0
+            cells, index, blank, above_data = 0, -1, 0, None   # above_data: the cells of the header and every line above it, once the header is known
 
             def rows():
                 nonlocal cells, index
                 for r in reader:
                     index += 1
                     cells += max(len(r), 1)   # an empty line costs a row
-                    if cells > cap:
+                    if above_data is not None and cells - above_data > cap:
                         raise SourceFileError(too_many_cells_text(cap))
-                    yield index, r
+                    yield index, r, cells
             try:
                 stream, kept = rows(), []
-                for at, r in stream:
+                for at, r, upto in stream:
                     if _width(r) > 0:
-                        kept.append((at, r))   # (row index, row) of the first rows that are not blank, up to ten
+                        kept.append((at, r, upto))   # (row index, row, cells read up to it) of the first rows that are not blank, up to ten
                         if len(kept) == 10:
                             break
                     else:
@@ -391,9 +392,12 @@ def stage_csv(folder: Path, path: Path, cap: int, big_file: bool = False) -> tup
                 # kept: fewer than ten only when the whole file is read
                 if not kept:
                     return None, {}
-                start = _start([r for _, r in kept])
+                start = _start([r for _, r, _ in kept])
                 header_row = kept[start][1]
-                skipped = [' '.join(str(_cell(c)) for c in r if _cell(c) is not None) for _, r in kept[:start]]
+                above_data = kept[start][2]
+                if cells - above_data > cap:   # the rows read past the header to find it
+                    raise SourceFileError(too_many_cells_text(cap))
+                skipped = [' '.join(str(_cell(c)) for c in r if _cell(c) is not None) for _, r, _ in kept[:start]]
                 from ontology_poc_generator.company_sources import MAX_CELLS
                 staged = Staged(folder, len(header_row), above=lambda: big_file or cells > MAX_CELLS)
                 width, filled, trimmed, trims = len(header_row), set(), {}, []
@@ -430,9 +434,9 @@ def stage_csv(folder: Path, path: Path, cap: int, big_file: bool = False) -> tup
                         staged.db.execute('COMMIT')
                     batch.clear(), places.clear(), trims.clear()
                 staged.db.execute('CREATE TABLE trims (col INTEGER, n INTEGER, raw TEXT)')
-                for at, r in kept[start + 1:]:
+                for at, r, _ in kept[start + 1:]:
                     take(at, r)
-                for at, r in stream:
+                for at, r, _ in stream:
                     if _width(r) == 0:
                         blank += 1
                         continue

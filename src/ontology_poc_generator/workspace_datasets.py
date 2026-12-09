@@ -659,13 +659,13 @@ class _Parsed:
                     if self.size > company_sources.MAX_BYTES and self.id:   # base64: load_table_file says it, as before
                         raise SourceFileError(tr(f'文件太大（{self.size // 1024 // 1024} MB），上限 {company_sources.MAX_BYTES // 1024 // 1024} MB',
                                                  f'The file is too large ({self.size // 1024 // 1024} MB); the limit is {company_sources.MAX_BYTES // 1024 // 1024} MB'))
-                    try:
+                    try:   # every line's cells up to the old cap, as main counts them (what is read whole); the setting holds the cells below the header
                         self.read = load_table_file(self.filename, self.data if self.data is not None else self.path.read_bytes(), places=True,
-                                                    cells=min(cap, company_sources.MAX_CELLS) if csv_file else None)['sources']
+                                                    data_cap=cap if csv_file else None)['sources']
                         return
-                    except company_sources.TooManyCells:
+                    except company_sources.TooManyCells as exc:
                         if not csv_file or cap <= company_sources.MAX_CELLS:
-                            raise
+                            raise company_sources.TooManyCells(company_sources.too_many_cells_text(cap)) from exc
                 folder = import_staging.directory_of(conn)
                 if self.path is None:   # sent as base64, past the old cell cap: written out to be read a row at a time
                     import_staging.ensure_room(folder, self.size, reserve=True)

@@ -207,6 +207,13 @@ def _capped(rows, cap: int | None = None) -> list[list]:
     return out
 
 
+def data_cells(all_rows: list[list]) -> int:
+    """The cells of a CSV's rows below its header (header_at), as _capped counts a line: what a workspace upload's cell setting (ONTOPOC_UPLOAD_MAX_CELLS)
+    holds. The header and the title and blank lines above it are not counted."""
+    at = header_at(all_rows)
+    return 0 if at is None else sum(max(len(r), 1) for r in all_rows[at + 1:])
+
+
 def _formula_text(value) -> str:
     text = getattr(value, 'text', None) or str(value)   # an array formula is an object that holds its text
     return text if text.startswith('=') else '=' + text
@@ -261,8 +268,9 @@ def _read_xlsx(data: bytes, places: bool = False) -> dict[str, tuple[list[dict],
             written.close()
 
 
-def _sheets(filename: str, data: bytes, places: bool = False, cells: int | None = None) -> dict:
-    """One uploaded table file to its sheets; a CSV is one sheet named after the file."""
+def _sheets(filename: str, data: bytes, places: bool = False, cells: int | None = None, data_cap: int | None = None) -> dict:
+    """One uploaded table file to its sheets; a CSV is one sheet named after the file. A CSV is refused past `cells` lines' cells (_capped: every line, the
+    header included, as always) and, with `data_cap`, past that many cells below its header (data_cells)."""
     suffix = PurePath(filename).suffix.lower()
     if suffix not in TABLE_SUFFIXES:
         raise SourceFileError(not_a_table_text(suffix))
@@ -270,7 +278,10 @@ def _sheets(filename: str, data: bytes, places: bool = False, cells: int | None 
         raise SourceFileError(tr('文件是空的', 'The file is empty'))
     if suffix == '.csv':
         try:
-            return {PurePath(filename).stem: _records(_capped(csv.reader(io.StringIO(_decode(data))), cells), places=places)}
+            rows = _capped(csv.reader(io.StringIO(_decode(data))), cells)
+            if data_cap is not None and data_cells(rows) > data_cap:
+                raise TooManyCells(too_many_cells_text(data_cap))
+            return {PurePath(filename).stem: _records(rows, places=places)}
         except csv.Error as exc:   # a cell longer than the reader allows, a stray quote that runs to the end of the file
             raise SourceFileError(csv_error_text(exc)) from None
     return _read_xlsx(data, places)
@@ -287,13 +298,13 @@ def _bundle(sources: dict, file: dict, purpose: str | None) -> dict:
     }
 
 
-def load_table_file(filename: str, data: bytes, purpose: str | None = None, places: bool = False, cells: int | None = None) -> dict:
+def load_table_file(filename: str, data: bytes, purpose: str | None = None, places: bool = False, cells: int | None = None, data_cap: int | None = None) -> dict:
     """One table file as a source bundle; with places each sheet also carries 'row_numbers' (see _records), for the workspace's upload to name a row. `cells`:
-    a CSV's cell cap, when not MAX_CELLS (a workspace upload's setting below it)."""
+    a CSV's cap on every line's cells, when not MAX_CELLS; `data_cap`: its cap on the cells below its header (a workspace upload's cell setting)."""
     if len(data) > MAX_BYTES:
         raise SourceFileError(f'文件太大（{len(data) // 1024 // 1024} MB），上限 {MAX_BYTES // 1024 // 1024} MB')
     sources = {name: {'records': records, 'requests': [], **info}
-               for name, (records, info) in _sheets(filename, data, places, cells).items() if records}
+               for name, (records, info) in _sheets(filename, data, places, cells, data_cap).items() if records}
     return _bundle(sources, {'name': PurePath(filename).name, 'kind': 'table', 'sha256': hashlib.sha256(data).hexdigest()}, purpose)
 
 
