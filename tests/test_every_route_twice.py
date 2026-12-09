@@ -953,6 +953,7 @@ DROP = {'name': 'Drop order', 'type': 'order', 'kind': 'delete', 'properties': [
 SET_AMOUNT = {'name': 'Set amount', 'type': 'order', 'properties': ['amount'], 'description': 'A price corrected'}
 CLOSE = {'name': 'Close customer', 'type': 'customer', 'kind': 'chain', 'description': 'Rename the customer and set its orders\' status',
          'steps': [{'op': 'set', 'properties': ['name']}, {'op': 'edit', 'relation': 'order_customer', 'properties': ['status_code']}]}
+RENAME = {'name': 'Rename customer', 'type': 'customer', 'properties': ['name'], 'description': 'A customer renamed'}
 TRACE_ACTIONS = (NEW_ORDER, DROP, SET_AMOUNT, CLOSE)
 OUTSIDE_TOOL = 'depot:depot_note'
 OUTSIDE_ARGUMENTS = {'amount': PROBE_AMOUNT, 'line': LONE['customer_id'], 'code': PROBE_CODE}   # the probe values, sent to the outside tool
@@ -1042,6 +1043,13 @@ def build_trace(team, variant: str, ids: dict, fake) -> None:
     must(admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': MAIL_PORT, 'from_address': 'ontopoc@example.test', 'tls': 'none'}}), 'mail server')
     for name in ('vera', 'lena'):
         must(admin.post('/api/users/update', {'id': ids[name], 'attrs': {'email': f'{name}@example.test'}}), 'e-mail address')
+    # a customer rename that tells, through order_customer, the people whose status_code is one of the customer's orders' (root: 2, the code of hidden
+    # orders); lena approves bob's in her trace, so who it reached is worked out over orders she cannot all read (security review of be66b118)
+    propose_and_confirm(ann, bob, RENAME)
+    root = next(u['id'] for u in must(admin.get('/api/users'), 'users')['users'] if u['role'] == 'admin')
+    must(admin.post('/api/users/update', {'id': root, 'attrs': {'status_code': '2', 'email': 'root@example.test'}}), 'root attribute')
+    must(ann.post('/api/workspace/actions/notify', {'action': RENAME['name'], 'recipients': [{'kind': 'via', 'relation': 'order_customer', 'column': 'status_code',
+                                                                                            'user_attr': 'status_code'}], 'channel': 'both'}), 'notify via')
     for key in DELETED:
         approved(team['lena'], bob, {'action': DROP['name'], 'key': {'order_id': key}, 'reason': 'entered twice'})
     south = {'customer_id': 'C015', 'order_date': '2026-06-30', 'amount': '55', 'status_code': '2'}
@@ -1275,6 +1283,9 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     _, chain = t('chain', lena, 'POST', '/api/workspace/actions/submit', {'action': CLOSE['name'], 'key': {'customer_id': LONE['customer_id']},
                                                                             'params': {'1:name': 'Closed', '2:status_code': '4'}, 'reason': 'closing'})
     review('chain', chain)
+    renamed = must(bob.post('/api/workspace/actions/submit', {'action': RENAME['name'], 'key': {'customer_id': 'C012'}, 'params': {'name': 'Renamed by bob'}}), 'rename')
+    t('decide via notice', lena, 'POST', '/api/workspace/actions/decide', {'id': renamed['record'], 'decision': 'approve'})   # who it reached: over every order
+    view_of(RENAME['name'])
     for action in TRACE_ACTIONS:
         view_of(action['name'])
     t('notify', lena, 'POST', '/api/workspace/actions/notify', {'action': NEW_ORDER['name'], 'recipients': [{'kind': 'people', 'user_ids': [ids['lena']]}], 'channel': 'in_app'})

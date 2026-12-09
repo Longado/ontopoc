@@ -269,6 +269,40 @@ class ApprovalTests(LeakCase):
             status, body = said['ann', 'preview']
             self.assertEqual((status, [r['key'] for r in body['key_check']['repeated']]), (400, [[key]]), body)
 
+    # --- a notice found through a relation (security review of be66b118) --------------------------------------------------------------------------------
+
+    def test_a_limited_approver_is_not_told_how_many_were_reached_through_rows_they_cannot_read(self):
+        """root (the admin) has region=south and an e-mail address. lim sets Rename customer to tell, through order_customer, the people whose region is an order's
+        region, by e-mail, then renames C1 to C4 and approves each alone (two-person confirmation off). C2 and C3 have south orders lim cannot read, C1 and C4
+        none: how many e-mails were queued, in the approval's answer and on the action's runs, read alike to lim for all four. Ann, who reads every order, is
+        told the counts."""
+        from tests.test_notify_more import Sink
+        from tests.test_outside_mcp import SECRET
+        rename = {'name': 'Rename customer', 'type': 'customer', 'properties': ['name'], 'description': 'A customer renamed'}
+        with Sink(), self.service() as (base, out):
+            team = self.world(base)
+            lim, ann, admin = team['lim'], team['ann'], team['admin']
+            root = next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['role'] == 'admin')
+            self.assertEqual(admin.post('/api/users/update', {'id': root, 'attrs': {'region': 'south', 'email': 'root@example.test'}})[0], 200)
+            status, body = admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': 9, 'from_address': 'ontopoc@example.test', 'tls': 'none',
+                                                                 'username': 'mailer', 'password': SECRET}, 'two_person': False})
+            self.assertEqual(status, 200, body)
+            self.action(team, rename)
+            via = [{'kind': 'via', 'relation': 'order_customer', 'column': 'region', 'user_attr': 'region'}]
+            status, body = lim.post('/api/workspace/actions/notify', {'action': rename['name'], 'recipients': via, 'channel': 'email'})
+            self.assertEqual(status, 200, body)
+            said = {}
+            for customer in ('C1', 'C2', 'C3', 'C4'):
+                record = self.submit(lim, rename, {'customer_id': customer}, params={'name': f'Renamed {customer}'})
+                status, body = self.decide(lim, record, **EN)
+                self.assertEqual((status, body.get('state')), (200, 'approved'), body)
+                said[customer] = body.get('email_queued')
+            runs = lambda client: [r.get('counts') for r in client.get('/api/workspace/actions/' + quote(rename['name']))[1]['notify']['runs']]
+            lims_runs, anns_runs = runs(lim), runs(ann)
+        self.assertEqual(len(set(map(json.dumps, said.values()))), 1, said)   # alike, whatever lim's hidden orders are
+        self.assertEqual(len(set(map(json.dumps, lims_runs))), 1, lims_runs)
+        self.assertEqual(sorted(c['email_queued'] for c in anns_runs), [0, 0, 1, 1])   # the truth, to Ann
+
     # --- O1 -------------------------------------------------------------------------------------------------------------------------------------------
 
     def test_no_route_lets_a_row_limited_person_write_a_row_they_cannot_read(self):
