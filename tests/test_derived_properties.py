@@ -380,14 +380,10 @@ class AcceptanceTests(DerivedTestCase):
             full, mine = (self.values(who, 'customer', '客户编号', '已取消订单数') for who in (admin, vera))
             self.assertEqual({k: int(v) for k, v in full.items()}, {k: expected.get(k, 0) for k in full})
             self.assertEqual(mine['KH026'], str(expected['KH026']))
-            self.assertIsNone(mine['KH015'])   # KH015 has two cancelled orders and vera reads none of them: no value, "not in the rows you can see", and never a 0
+            self.assertEqual(mine['KH015'], '0')   # KH015 has two cancelled orders and vera reads none of them: 0, as for a customer with no order (rows she may not read are not hinted at)
             self.assertEqual(expected['KH015'], 2)
             table = vera.post('/api/workspace/explore/table', {'query': {'type': 'customer'}})[1]
-            column = [c['column'] for c in table['columns']].index('derived:cancelled_orders')
-            key = [c['name'] for c in table['columns']].index('客户编号')
-            flagged = {table['rows'][r][key] for r, cells in enumerate(table['outside']) if column in cells}
-            self.assertIn('KH015', flagged)   # the table says which cells are not in her rows, so the page can write why they are empty
-            self.assertNotIn('KH026', flagged)
+            self.assertNotIn('outside', table)   # no cell is marked as worked out from rows she may not read
             mine_rows = sum(r['客户编号'] == 'KH026' for r in ORDERS)
             self.assertEqual(vera.get('/api/workspace/types/customer')[1]['limited_reads'], [{'name': '已取消订单数', 'types': [{'name': '订单', 'rows': mine_rows}]}])   # the customer page can say whose rows its numbers are
             self.assertEqual(admin.get('/api/workspace/types/customer')[1]['limited_reads'], [])

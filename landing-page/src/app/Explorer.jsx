@@ -7,7 +7,7 @@ import { CHART_KINDS, OPS, chartMissing, chartSpec, emptyFilter, fnOptions, goto
 import { t } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
-import { codeCell, outsideNote } from "./typeModel.js";
+import { codeCell } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
 import { useSettled } from "./useSettled.js";
 
@@ -97,7 +97,7 @@ function TableView({ id, result, page, setPage }) {
               <tr key={result.numbers[r]} className="click" onClick={(e) => { if (!e.target.closest("a,button")) window.location.assign(hrefFor({ page: "object", id, n: result.numbers[r] })); }}>
                 {row.map((v, i) => {
                   const e = result.enums[result.columns[i].column];
-                  if (!e) return <td key={i} className="cell" title={v ?? (result.outside?.[r]?.includes(i) ? outsideNote() : undefined)}>{v == null ? <span className="faint">—</span> : <SourceValue value={v} />}</td>;
+                  if (!e) return <td key={i} className="cell" title={v ?? undefined}>{v == null ? <span className="faint">—</span> : <SourceValue value={v} />}</td>;
                   const cell = codeCell(v, e);
                   return <td key={i}><SourceValue value={cell.value} />{cell.note && <span className="muted small"> {cell.note}</span>}</td>;
                 })}
@@ -107,7 +107,6 @@ function TableView({ id, result, page, setPage }) {
           </tbody>
         </table>
       </div>
-      {result.outside?.some((cells) => cells.length > 0) && <p className="muted small">{t("objects.table.outsideKey", { note: outsideNote() })}</p>}
       {result.pages > 1 && (
         <nav className="pager" aria-label={t("objects.table.pagerAria")}>
           {result.page > 1 ? <button className="plain" onClick={() => setPage(result.page - 1)}>{t("objects.table.prev")}</button> : <span className="faint">{t("objects.table.prev")}</span>}
