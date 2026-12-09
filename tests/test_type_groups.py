@@ -335,10 +335,8 @@ class OneMomentTests(SigningTestCase):
         with self.service() as (base, out):
             team = self.workspace(base)
             must(team['ann'].post(GROUPS, {'name': 'Stock', 'types': ['part']}), 'the table exists')
-            must(team['ann'].post(GROUPS, {'name': 'People', 'types': ['part']}), 'people')
-            people = gid(team['ann'], 'People')   # holds nothing vera sees but part; part is moved out below, so People is empty to her
-            must(team['ann'].post(GROUPS, {'group': gid(team['ann'], 'Stock'), 'types': ['part']}), 'part back to stock')
-            must(team['ann'].post(GROUPS, {'group': people, 'types': ['secret']}), 'people holds only secret')
+            must(team['ann'].post(GROUPS, {'name': 'People', 'types': ['secret']}), 'people')
+            people = gid(team['ann'], 'People')   # holds only secret: nothing vera sees
             # in one commit: customer goes into People and order is kept from vera. Before it, People is nothing to her; after it, People is customer alone.
             patch, done = self.between(out, type_groups, 'members', [self.hide(out, team, 'order'), ('INSERT INTO type_group_member(type_id, group_id) VALUES (?, ?)', ('customer', people))])
             with patch:
