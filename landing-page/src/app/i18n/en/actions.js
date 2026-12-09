@@ -20,6 +20,7 @@ export default {
   "kind.edit": "Edit an object",
   "kind.create": "Create an object",
   "kind.delete": "Delete an object",
+  "kind.chain": "A chain of steps",
   "short.edit": "Edit",
   "short.create": "Create",
   "short.delete": "Delete",

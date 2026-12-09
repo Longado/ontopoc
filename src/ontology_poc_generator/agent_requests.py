@@ -220,6 +220,8 @@ def submit(conn, payload, who: str | None, user: dict | None) -> dict:
         refuse('no_action', 404, tr('没有这个行为', 'There is no such action'))
     content = _content(row)
     fields.update(action=content['name'], action_id=row['element_id'], type_id=type_id(content['type']))
+    if object_actions.kind_of(content) == 'chain':   # a chain writes several objects on one approval: a person submits it at the page (object_actions, Chains)
+        refuse('chain', 403, tr('令牌不能运行链：链要由人在页面上提交，再由另一位建设者批准', 'A token cannot run a chain: a person submits it at the page, and another builder approves it'))
     _in_scope(conn, fields, profile, content)
     hidden = hidden_columns(conn, fields['type_id'], user)
     named = {c for part in ('key', 'params') if isinstance(payload.get(part), dict) for c in payload[part]}

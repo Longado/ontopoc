@@ -202,7 +202,8 @@ def seen_by(conn, row: dict, user: dict | None) -> bool:
 def approval_item(rec: dict, conn=None, user: dict | None = None) -> dict:
     """A submitted action as a card in the queue: what is asked of which object, by whom, and whether the data moved since. Approve and reject are their own
     requests (object_actions.decide), not the confirmation of a definition."""
-    said = {'create': tr(f'想新建 {rec["object"]}：{rec["after_text"]}', f'wants to create {rec["object"]}: {rec["after_text"]}'), 'delete': tr(f'想删除 {rec["object"]}：{rec["before_text"]}', f'wants to delete {rec["object"]}: {rec["before_text"]}')}.get(rec.get('kind'), tr(f'想把 {rec["object"]} 的 {rec["change_text"]}', f'wants to change {rec["object"]}: {rec["change_text"]}'))
+    said = {'create': tr(f'想新建 {rec["object"]}：{rec["after_text"]}', f'wants to create {rec["object"]}: {rec["after_text"]}'), 'delete': tr(f'想删除 {rec["object"]}：{rec["before_text"]}', f'wants to delete {rec["object"]}: {rec["before_text"]}'),
+            'chain': tr(f'想在 {rec["object"]} 上运行一条链（一次批准，全部写入或全部不写）：{rec["change_text"]}', f'wants to run a chain on {rec["object"]} (one approval; every step is written or none): {rec["change_text"]}')}.get(rec.get('kind'), tr(f'想把 {rec["object"]} 的 {rec["change_text"]}', f'wants to change {rec["object"]}: {rec["change_text"]}'))
     lines = [{'ok': True, 'text': f'{rec["submitted_by"]} {said}' + (tr(f'（撤销 #{rec["undo_of"]}）', f' (undo of #{rec["undo_of"]})') if rec.get('undo_of') else '')}]
     if rec['reason']:
         lines.append({'ok': True, 'text': tr(f'理由：{rec["reason"]}', f'Reason: {rec["reason"]}')})

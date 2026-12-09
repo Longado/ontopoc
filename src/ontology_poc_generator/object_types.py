@@ -1638,8 +1638,12 @@ def _action_line_readable(conn, element: str, after: dict, user: dict | None) ->
     row cannot be found is not shown to them."""
     rec = after.get('record')
     if rec is not None:
-        found = conn.execute('SELECT type_id, key_json FROM action_record WHERE id = ?', (rec,)).fetchone()
+        found = conn.execute('SELECT type_id, key_json, op, steps_json FROM action_record WHERE id = ?', (rec,)).fetchone()
         tid, key = (found[0], json.loads(found[1])) if found else (None, None)
+        if found is not None and found[2] == 'chain':   # a chain's lines quote every object its steps reach
+            from ontology_poc_generator.object_actions import chain_readable   # object_actions reads this module
+            if not found[3] or not chain_readable(conn, json.loads(found[3])['steps'], user):
+                return False
     else:
         action = element_row(conn, element)
         tid, key = (type_id(_content(action)['type']) if action else None), (after.get('attempt') or {}).get('key')

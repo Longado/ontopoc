@@ -1,9 +1,14 @@
-"""Actions: the one way a person changes data in the workspace. Three kinds, on one object type:
+"""Actions: the one way a person changes data in the workspace. Four kinds, on one object type:
 - edit (the default): change one or more properties of one object;
 - create (R12a): add one object: its key and the properties the action names, every value checked against its property's type; a key that is already there is
   refused, never written over;
 - delete (R12a): remove one object, with a reason. The whole row is kept on the request, so an undo puts the same row back. It reads every column of the row, so
-  a person kept from one of them is not shown the action.
+  a person kept from one of them is not shown the action;
+- chain (V2): ordered steps on one object (the root) and on what it reaches. A step sets properties of the root (set), edits every object reached from it through
+  a relation (edit), or creates one object there (create: the relation's columns take the root's values); a step may copy a property of the root into the
+  object it writes (copy). Up to MAX_STEPS steps, each on a dataset of its own and not on the root's (the root's own set step aside), so what one step reads
+  no step before it wrote. The chain reads every relation and type its steps reach (element_dep): it is confirmed once they all are, and goes to needs_look
+  when one does. The notice and the write-back the action has come after the steps, on the same approval. See "Chains" below.
 
 The definition is an element like the others (objaction:<name>, the name is the id and is fixed): a name, the kind, the type, the properties it writes, up to
 MAX_CONDITIONS conditions the object has to meet (edit and delete: =, ≠, >, ≥, <, ≤ on numbers and dates, empty, not empty, one of; all must hold; the old single
@@ -24,6 +29,20 @@ key an upload uses), with the action and the record on the version, and what sta
 "Can read it" is checked at submit and at approval: the type is visible to the person and a row rule that names them keeps the object's row; a person who may
 not read it is told there is no such object. The log is always on: every submit, approval, rejection, withdrawal, expiry, and every refused or failed attempt
 (who, when, why, what was asked) is a line on the action's element, shown on the type's 日志 tab and the action's page.
+
+Chains. A submit names the root by its key and gives a value for each property a step writes, as params {"<step>:<column>": value}; it checks every step as
+the approval will run it (the objects each reaches, the values, what the submitter may read) and keeps the plan on the record (steps_json: the params, and for
+each step the dataset version it read and each object's key with its values before and after). One approval runs the whole chain in one write (BEGIN
+IMMEDIATE): each step is checked again on the data as it is then (the relation and the type still confirmed, the dataset still at the version the submit read,
+every object one the approver may read and write) and written as a new version of its dataset; the first step that fails rolls the whole write back, so no
+step is written, and the request goes to needs_look saying which step and why. A step that reaches a row the approver may not read is refused to them, with a
+reason that names no row and no count, and the request stays pending for another builder. Each step written is one line on the action's log
+('action_step': the objects' keys with their values before and after). A column holding what a model wrote keeps its mark on the version a step writes
+(workspace_store.carry_model_marks), and a property a step copies from such a column is marked too (D36). The write-back is what it is for every action
+(writeback.py): an HTTP request to an outside system, rendered from the root object as written, queued inside the approval's write (a write that rolls back
+queues nothing) and sent by the service's sender after the commit; a send that fails is recorded on the send and logged, and never touches the data. The
+notice is the same: in-app notices are rows of the same write, e-mails are queued in it and sent after the commit (notice_email). A token can neither submit
+nor approve a chain (agent_requests; access.PERSON_ONLY_POSTS), and a chain cannot be undone in one request: its undo is the reverse changes, submitted anew.
 """
 from __future__ import annotations
 
@@ -42,7 +61,8 @@ from ontology_poc_generator.object_views import meaning_labels
 from ontology_poc_generator.row_rules import conflict_with_actions, keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns, reads_hidden
 from ontology_poc_generator.workspace_store import (
-    _DECIMAL, _INTEGER, _canonical, _key_of, apply_upload, current_dataset, dataset_records, infer_type, log_line, now_text, plan_upload, rows_with_key)
+    _DECIMAL, _INTEGER, _canonical, _key_of, apply_upload, carry_model_marks, current_dataset, dataset_records, infer_type, log_line, model_written_columns, now_text,
+    plan_upload, rows_with_key)
 
 EXPIRE_DAYS = 14
 MAX_PROPERTIES = 5
@@ -52,8 +72,11 @@ MAX_IN = 20
 MAX_SUBMITTERS = 20
 MAX_REASON = 300
 MAX_VALUE = 500   # a text value goes into the dataset, the pending record and the log
-KINDS = ('edit', 'create', 'delete')
-KIND_WORD = TrMap({'edit': ('改', 'change'), 'create': ('新建', 'create'), 'delete': ('删除', 'delete')})
+KINDS = ('edit', 'create', 'delete', 'chain')
+KIND_WORD = TrMap({'edit': ('改', 'change'), 'create': ('新建', 'create'), 'delete': ('删除', 'delete'), 'chain': ('链', 'chain')})
+MAX_STEPS = 5
+MAX_CHAIN_OBJECTS = 200   # the objects one edit step may reach: each is kept on the record and on the step's log line
+STEP_OPS = ('set', 'edit', 'create')
 OPS = TrMap({'eq': ('是', 'is'), 'ne': ('不是', 'is not'), 'gt': ('大于', 'is greater than'), 'ge': ('大于等于', 'is at least'), 'lt': ('小于', 'is less than'), 'le': ('小于等于', 'is at most'), 'empty': ('为空', 'is empty'), 'not_empty': ('不为空', 'is not empty'), 'in': ('是…之一', 'is one of')})
 ORDERED = ('gt', 'ge', 'lt', 'le')
 NUMBER_TYPES = ('integer', 'decimal')
@@ -87,8 +110,10 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
     description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False)
     kind = payload.get('kind') or 'edit'
     if kind not in KINDS:
-        raise TypeRefused(tr('kind 只能是 edit（改）、create（新建）或 delete（删除）', 'kind must be edit, create or delete'))
+        raise TypeRefused(tr('kind 只能是 edit（改）、create（新建）、delete（删除）或 chain（链）', 'kind must be edit, create, delete or chain'))
     t = _content(whole_type_row(conn, payload.get('type'), user))
+    if kind == 'chain':
+        return _check_chain(conn, payload, user, name, description, t)
     columns = payload.get('properties')
     props = {p['column']: p for p in t['properties']}
     if kind == 'delete':
@@ -189,6 +214,138 @@ def _check_submitters(conn, raw) -> list[int]:
     return sorted(set(raw))
 
 
+# --- a chain's steps ------------------------------------------------------------------------------------------------------------------------------------
+
+def _ends(relation: dict, english: str) -> tuple[list[str], str, list[str]] | None:
+    """(the root's columns, the other type, its columns) of a relation with the root's type at one end and another type at the other; None otherwise."""
+    from ontology_poc_generator.object_relations import key_columns
+    for here, there in (('from', 'to'), ('to', 'from')):
+        if relation[here] == english and relation[there] != english:
+            return key_columns(relation, here), relation[there], key_columns(relation, there)
+    return None
+
+
+def _relation_row(conn, name) -> dict | None:
+    from ontology_poc_generator.object_relations import relation_id
+    return element_row(conn, relation_id(name)) if isinstance(name, str) and name else None
+
+
+def step_target(conn, content: dict, step: dict) -> tuple[str, list[str], list[str]] | None:
+    """(the type a step writes, the root's columns its relation joins on, that type's columns): the root's own type and no columns for a set step; None when
+    the relation is gone or no longer has the root's type at one end."""
+    if step['op'] == 'set':
+        return content['type'], [], []
+    row = _relation_row(conn, step.get('relation'))
+    ends = _ends(_content(row), content['type']) if row else None
+    return (ends[1], ends[0], ends[2]) if ends else None
+
+
+def chain_writes(conn, content: dict) -> list[tuple[str, str]]:
+    """(type, column) for each property a chain writes over objects that are there (its set and edit steps, copies included): what a row rule may not read."""
+    out = []
+    for step in content.get('steps') or []:
+        target = step_target(conn, content, step) if step['op'] != 'create' else None
+        if target:
+            out += [(target[0], c) for c in [*step['properties'], *(step.get('copy') or {})]]
+    return out
+
+
+def chain_columns(conn, content: dict) -> set[tuple[str, str]]:
+    """(type element id, column) of everything a chain reads besides the root's written and tested properties: what each step writes, the columns its relation
+    joins on at both ends, the root's properties it copies, and a created object's key."""
+    out = set()
+    for step in content.get('steps') or []:
+        target = step_target(conn, content, step)
+        if target is None:
+            continue
+        english, here, there = target
+        out |= {(type_id(english), c) for c in [*step['properties'], *(step.get('copy') or {}), *there]}
+        out |= {(type_id(content['type']), c) for c in [*here, *(step.get('copy') or {}).values()]}
+        if step['op'] == 'create':
+            row = element_row(conn, type_id(english))
+            out |= {(type_id(english), c) for c in (_content(row)['key'] if row else [])}
+    return out
+
+
+def _check_chain(conn, payload: dict, user: dict | None, name: str, description: str, t: dict) -> dict:
+    """The content of a chain as a person wrote it: its steps in order, each checked against the type it writes; conditions and who may submit as any action's."""
+    from ontology_poc_generator.object_relations import _relation_visible
+    if payload.get('properties') not in (None, []) or payload.get('choices') not in (None, {}):
+        raise TypeRefused(tr('链的属性写在每一步里，也不设可选值', 'A chain names its properties in its steps, and has no choices'))
+    raw = payload.get('steps')
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_STEPS or not all(isinstance(s, dict) for s in raw):
+        raise TypeRefused(tr(f'链要写 1 到 {MAX_STEPS} 步，每一步是 {{op, properties, relation, copy}}', f'A chain needs 1 to {MAX_STEPS} steps, each {{op, properties, relation, copy}}'))
+    props = {p['column']: p for p in t['properties']}
+    steps, datasets, joined, set_columns = [], {}, set(), []
+    for i, s in enumerate(raw, 1):
+        op, columns, copy = s.get('op'), s.get('properties'), s.get('copy') or {}
+
+        def refuse(message, status=400):
+            raise TypeRefused(tr(f'第 {i} 步：{message}', f'Step {i}: {message}'), status)
+        if op not in STEP_OPS:
+            refuse(tr('op 只能是 set（改这个对象）、edit（改经关系找到的每个对象）或 create（经关系新建一个对象）',
+                      'op must be set (this object), edit (every object reached through a relation) or create (one object through a relation)'))
+        if not isinstance(copy, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in copy.items()):
+            refuse(tr('copy 要写成 {要写的属性: 这个对象的属性}', 'copy must be written as {property to write: property of this object}'))
+        if op == 'set':
+            if s.get('relation') is not None or copy:
+                refuse(tr('set 改的是这个对象本身：不走关系，也不抄值', 'set changes this object itself: it follows no relation and copies nothing'))
+            other, here, there = t, [], []
+        else:
+            row = _relation_row(conn, s.get('relation'))
+            if row is None or not _relation_visible(conn, row, user):
+                refuse(tr(f'没有“{s.get("relation")}”这个关系', f'There is no relation "{s.get("relation")}"'))
+            relation = _content(row)
+            if relation.get('link'):
+                refuse(tr(f'“{relation["name"]}”经过链接表：链的一步只走两头列对列的关系', f'"{relation["name"]}" goes through a link table: a chain step follows only a relation whose two ends join column to column'))
+            ends = _ends(relation, t['english_name'])
+            if ends is None:
+                refuse(tr(f'“{relation["name"]}”的一头要是“{t["name"]}”，另一头是别的对象类型', f'"{relation["name"]}" must have "{t["name"]}" at one end and another object type at the other'))
+            here, english, there = ends
+            other = _content(whole_type_row(conn, english, user))
+            joined |= set(here)
+        most, least = (MAX_CREATE_PROPERTIES if op == 'create' else MAX_PROPERTIES), (0 if copy or op == 'create' else 1)
+        if (not isinstance(columns, list) or not least <= len(columns) <= most or not all(isinstance(c, str) for c in columns)
+                or len(set(columns)) != len(columns) or set(columns) & set(copy)):
+            refuse(tr(f'要选 {least} 到 {most} 个要写的属性，不重复', f'Pick {least} to {most} properties to write, without repeats'))
+        other_props = {p['column']: p for p in other['properties']}
+        for column in [*columns, *copy]:
+            if column not in other_props:
+                refuse(tr(f'“{column}”不是“{other["name"]}”的属性', f'"{column}" is not a property of "{other["name"]}"'))
+            if column in there:
+                refuse(tr(f'“{column}”是关系连接的列：它的值来自“{t["name"]}”，不能另写', f'"{column}" is the column the relation joins on: its value comes from "{t["name"]}" and cannot be written otherwise'))
+            if op != 'create' and column in other['key']:
+                refuse(tr(f'“{column}”是主键，链不能改它：主键决定改的是哪一个对象', f'"{column}" is the key and a chain cannot change it: the key decides which object is changed'))
+        for column in columns:
+            if other_props[column]['enum'] and element_row(conn, enum_id(other['english_name'], column)) is None:
+                refuse(tr(f'“{column}”是代码列，先给它写含义：链的参数要从含义里选', f'"{column}" is a code column. Write its meanings first: a chain takes its values from the meanings'))
+        for column, source in copy.items():
+            if source not in props:
+                refuse(tr(f'“{source}”不是“{t["name"]}”的属性', f'"{source}" is not a property of "{t["name"]}"'))
+            if other_props[column]['enum']:
+                refuse(tr(f'“{column}”是代码列，值要从含义里选，不能抄', f'"{column}" is a code column: its value is picked from its meanings and cannot be copied'))
+        if op == 'create':
+            missing = [c for c in other['key'] if c not in columns and c not in copy and c not in there]
+            if missing:
+                refuse(tr(f'新建要填主键“{tr("、", ", ").join(missing)}”', f'A create must fill in the key {", ".join(missing)}'))
+        else:
+            clash = conflict_with_actions(conn, type_id(other['english_name']), [*columns, *copy])
+            if clash:
+                refuse(clash, 409)
+        if other['dataset'] in datasets or (op != 'set' and other['dataset'] == t['dataset']):
+            refuse(tr(f'又写数据集“{other["dataset"]}”：一条链里每个数据集只写一步，经关系的那一步也不写这个对象自己的数据集', f'It writes the dataset "{other["dataset"]}" again: in a chain each dataset is written by one step, and a step through a relation does not write this object\'s own dataset'))
+        datasets[other['dataset']] = i
+        if op == 'set':
+            set_columns += columns
+        steps.append({'op': op, 'properties': list(columns), **({'relation': s['relation']} if op != 'set' else {}), **({'copy': dict(copy)} if copy else {})})
+    if joined & set(set_columns):
+        raise TypeRefused(tr(f'“{tr("、", ", ").join(sorted(joined & set(set_columns)))}”是关系连接的列：链改了它，后面的步骤就找不到原来的对象', f'{", ".join(sorted(joined & set(set_columns)))} is a column a relation joins on: a chain changing it would leave its later steps without the objects they reach'))
+    conditions = _check_conditions(conn, t, props, payload.get('conditions'))
+    submitters = _check_submitters(conn, payload.get('submitters'))
+    return {'name': name, 'description': description, 'kind': 'chain', 'type': t['english_name'], 'properties': list(dict.fromkeys(set_columns)), 'conditions': conditions,
+            'steps': steps, **({'submitters': submitters} if submitters else {})}
+
+
 def _holds(cond: dict, value, ptype: str) -> bool:
     """Whether one condition holds for this value of the object."""
     empty = value is None or str(value).strip() == ''
@@ -286,7 +443,7 @@ def check_names_free(conn, content: dict) -> None:
 
 def _reset_reasons(old: dict, new: dict) -> list[str]:
     read = {'kind': kind_of, 'conditions': conditions_of, 'submitters': lambda c: c.get('submitters') or [], 'choices': lambda c: c.get('choices')}
-    return [label for key, label in (('kind', tr('种类', 'the kind')), ('type', tr('对象类型', 'the object type')), ('properties', tr('要改的属性', 'the properties to change')), ('conditions', tr('条件', 'the conditions')), ('choices', tr('可选值', 'the choices')), ('submitters', tr('能提交的人', 'who can submit')))
+    return [label for key, label in (('kind', tr('种类', 'the kind')), ('type', tr('对象类型', 'the object type')), ('properties', tr('要改的属性', 'the properties to change')), ('conditions', tr('条件', 'the conditions')), ('choices', tr('可选值', 'the choices')), ('submitters', tr('能提交的人', 'who can submit')), ('steps', tr('步骤', 'the steps')))
             if read.get(key, lambda c: c.get(key))(old) != read.get(key, lambda c: c.get(key))(new)]
 
 
@@ -296,11 +453,32 @@ def _enum_columns(content: dict, key: list[str] | None = None) -> list[str]:
 
 
 def _reads(conn, content: dict) -> list[str]:
+    if kind_of(content) == 'chain':
+        return _chain_reads(conn, content)
     t = _content(element_row(conn, type_id(content['type'])))
     coded = {p['column'] for p in t['properties'] if p['enum']}
     written_key = t['key'] if kind_of(content) == 'create' else []
     return list(dict.fromkeys([type_id(content['type']), *(enum_id(content['type'], c) for c in _enum_columns(content, written_key) if c in coded),
                                *(type_id(src['type']) for src in (content.get('choices') or {}).values())]))   # the type its choices come from
+
+
+def _chain_reads(conn, content: dict) -> list[str]:
+    """What a chain stands on: its type and the meanings of the code columns its conditions test, and for each step its relation, the type it writes and the
+    meanings of the code columns it writes (a create's key too)."""
+    from ontology_poc_generator.object_relations import relation_id
+    t = _content(element_row(conn, type_id(content['type'])))
+    out = [type_id(content['type']), *(enum_id(content['type'], c['column']) for c in conditions_of(content) if any(p['column'] == c['column'] and p['enum'] for p in t['properties']))]
+    for step in content['steps']:
+        if step['op'] != 'set':
+            out.append(relation_id(step['relation']))
+        target = step_target(conn, content, step)
+        row = element_row(conn, type_id(target[0])) if target else None
+        if row is None:
+            continue
+        other = _content(row)
+        written = [*step['properties'], *(other['key'] if step['op'] == 'create' else [])]
+        out += [type_id(target[0]), *(enum_id(target[0], p['column']) for p in other['properties'] if p['enum'] and p['column'] in written)]
+    return list(dict.fromkeys(out))
 
 
 def waiting_on(conn, content: dict) -> list[dict]:
@@ -322,13 +500,36 @@ def describe(conn, content: dict) -> str:
     when = tr(f'；只在 {text}{"" if text.endswith("」") else " "}时可以提交', f'; can be submitted only when {text}') if text else ''
     picks = ''.join(tr(f'；「{names[c]}」从 {_type_name(conn, s["type"])} 的 {s["column"]} 里选', f'; "{names[c]}" is picked from {s["column"]} of {_type_name(conn, s["type"])}') for c, s in (content.get('choices') or {}).items())
     kind = kind_of(content)
-    if kind == 'create':
+    if kind == 'chain':
+        said = [_step_text(conn, content, i, step) for i, step in enumerate(content['steps'], 1)]
+        head = tr(f'对 {t["name"]} 依次做：{"；".join(said)}', f'On {t["name"]}, in order: {"; ".join(said)}')
+    elif kind == 'create':
         head = tr(f'新建 {t["name"]}，要填{"".join(f"「{names[c]}」" for c in [*t["key"], *content["properties"]])}', f'Create {t["name"]}, filling in {", ".join(f"{names[c]}" for c in [*t["key"], *content["properties"]])}')
     elif kind == 'delete':
         head = tr(f'删除 {t["name"]}', f'Delete {t["name"]}')
     else:
         head = tr(f'改 {t["name"]} 的{tr("、", ", ").join(f"「{names[c]}」" for c in content["properties"])}', f'Change {", ".join(f"{names[c]}" for c in content["properties"])} of {t["name"]}')
     return f'{head}{picks}{when}'
+
+
+def _step_text(conn, content: dict, i: int, step: dict) -> str:
+    """One step as a sentence: 2. 改经“工单属于订单”找到的每个 售后工单 的「处理状态」."""
+    target = step_target(conn, content, step)
+    if target is None:
+        return tr(f'{i}. 走“{step.get("relation")}”（这个关系已经不在了）', f'{i}. follow "{step.get("relation")}" (that relation is gone)')
+    english = target[0]
+    names = _names(conn, english)
+    own = _names(conn, content['type'])
+    columns = tr('', ', ').join(tr(f'「{names.get(c, c)}」', names.get(c, c)) for c in step['properties'])
+    copied = ''.join(tr(f'，「{names.get(c, c)}」抄它的「{own.get(source, source)}」', f', copying its {own.get(source, source)} into {names.get(c, c)}') for c, source in (step.get('copy') or {}).items())
+    if step['op'] == 'set':
+        return tr(f'{i}. 改它的{columns}', f'{i}. change its {columns}')
+    relation = _relation_row(conn, step['relation'])
+    said = _content(relation)['name'] if relation else step['relation']
+    other = _type_name(conn, english)
+    if step['op'] == 'create':
+        return tr(f'{i}. 经“{said}”新建一个 {other}{"，要填" + columns if columns else ""}{copied}', f'{i}. create one {other} through "{said}"{", filling in " + columns if columns else ""}{copied}')
+    return tr(f'{i}. 改经“{said}”找到的每个 {other}{"的" + columns if columns else ""}{copied}', f'{i}. change {columns + " of " if columns else ""}every {other} reached through "{said}"{copied}')
 
 
 def _type_name(conn, english: str) -> str:
@@ -417,6 +618,13 @@ def action_visible(conn, row: dict, user: dict | None) -> bool:
     content = _content(row)
     type_row = element_row(conn, type_id(content['type']))
     sources = [element_row(conn, type_id(s['type'])) for s in (content.get('choices') or {}).values()]   # the types its values are offered from: theirs to see too
+    if kind_of(content) == 'chain':   # and every relation its steps follow, and the types they reach
+        from ontology_poc_generator.object_relations import _relation_visible
+        relations = [_relation_row(conn, s['relation']) for s in content['steps'] if s['op'] != 'set']
+        targets = [step_target(conn, content, s) for s in content['steps']]
+        sources += [element_row(conn, type_id(target[0])) if target else None for target in targets]
+        if not all(r is not None and _relation_visible(conn, r, user) for r in relations):
+            return False
     return (type_row is not None and _visible(conn, type_row, user) and not reads_hidden(conn, row['element_id'], user, content)
             and all(s is not None and _visible(conn, s, user) for s in sources))
 
@@ -430,6 +638,8 @@ def action_state(conn, row: dict, user: dict | None) -> dict:
 def parameters(conn, content: dict, user: dict | None = None) -> list[dict]:
     """The parameters the action asks for: each written property with its type and, for a code column, the meanings to pick from; for a property with choices, the
     values of the source column over the rows this person may read (at most MAX_OPTIONS). A create asks for the key first ('key': True); a delete asks for none."""
+    if kind_of(content) == 'chain':
+        return _chain_parameters(conn, content)
     t = _content(element_row(conn, type_id(content['type'])))
     props = {p['column']: p for p in t['properties']}
     out = []
@@ -445,7 +655,29 @@ def parameters(conn, content: dict, user: dict | None = None) -> list[dict]:
         labels = meaning_labels(conn, content['type'], column) if props[column]['enum'] else None
         out.append({'column': column, 'name': props[column]['name'], 'type': props[column]['type'], 'type_name': TYPE_NAME[props[column]['type']],
                     'key': column in key, 'choices_from': None,
-                    'options': None if labels is None else [{'value': v, 'label': labels[v]} for v in sorted(labels, key=lambda v: (not v.lstrip('-').isdigit(), int(v) if v.lstrip('-').isdigit() else 0, v))]})
+                    'options': _options(labels)})
+    return out
+
+
+def _options(labels: dict | None) -> list[dict] | None:
+    """A code column's meanings to pick from, numbers in their order first."""
+    return None if labels is None else [{'value': v, 'label': labels[v]} for v in sorted(labels, key=lambda v: (not v.lstrip('-').isdigit(), int(v) if v.lstrip('-').isdigit() else 0, v))]
+
+
+def _chain_parameters(conn, content: dict) -> list[dict]:
+    """A chain asks for a value of each property a step writes (copies aside), named "<step>:<column>", in the order of its steps."""
+    out = []
+    for i, step in enumerate(content['steps'], 1):
+        target = step_target(conn, content, step)
+        row = element_row(conn, type_id(target[0])) if target else None
+        if row is None:
+            continue
+        other = _content(row)
+        props = {p['column']: p for p in other['properties']}
+        for column in step['properties']:
+            labels = meaning_labels(conn, other['english_name'], column) if props[column]['enum'] else None
+            out.append({'column': f'{i}:{column}', 'step': i, 'name': tr(f'第 {i} 步 · {other["name"]} · {props[column]["name"]}', f'Step {i} · {other["name"]} · {props[column]["name"]}'),
+                        'type': props[column]['type'], 'type_name': TYPE_NAME[props[column]['type']], 'key': False, 'choices_from': None, 'options': _options(labels)})
     return out
 
 
@@ -458,7 +690,17 @@ def _line(conn, row: dict, user: dict | None) -> dict:
             'properties': content['properties'], 'conditions': [_condition_view(conn, content['type'], names, c) for c in conditions_of(content)],
             'submitters': [{'id': i, 'name': people[i]['display_name'] if i in people else f'#{i}'} for i in content.get('submitters') or []],
             'can_submit': not content.get('submitters') or (user is not None and user['id'] in content['submitters']),
-            'says': describe(conn, content), 'parameters': parameters(conn, content, user), **action_state(conn, row, user)}
+            'says': describe(conn, content), 'parameters': parameters(conn, content, user), **action_state(conn, row, user),
+            **({'steps': _steps_view(conn, content)} if kind_of(content) == 'chain' else {})}
+
+
+def _steps_view(conn, content: dict) -> list[dict]:
+    out = []
+    for i, step in enumerate(content['steps'], 1):
+        target = step_target(conn, content, step)
+        out.append({'step': i, 'op': step['op'], 'relation': step.get('relation'), 'type': target[0] if target else None, 'type_name': _type_name(conn, target[0]) if target else None,
+                    'properties': step['properties'], 'copy': step.get('copy') or {}, 'says': _step_text(conn, content, i, step)})
+    return out
 
 
 def list_actions(conn, english_name: str, user: dict | None) -> list[dict]:
@@ -614,9 +856,14 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
     current = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset else None
     if not _may_read(conn, type_row, _subject(op, current, key, before, after), user):
         return None
+    steps = json.loads(rec['steps_json'])['steps'] if op == 'chain' and rec.get('steps_json') else None
+    if op == 'chain' and (steps is None or not chain_readable(conn, steps, user)):   # it quotes every object its steps reach
+        return None
     hidden = hidden_columns(conn, type_row['element_id'], user) if user is not None else set()
     before, after = ({c: v for c, v in _of_type(t, d).items() if c not in hidden} for d in (before, after))
     before_text, after_text, change_text = _texts(conn, op, t, user, before, after)
+    if steps is not None:
+        change_text = tr('；', '; ').join(_plan_text(conn, p) for p in steps)
     same_person = user is not None and rec['submitted_by_user_id'] is not None and user['id'] == rec['submitted_by_user_id']
     rule = two_person(conn)
     agent = agent_of(conn, rec['id'])   # an agent's request: its token's owner never decides it (agent_requests)
@@ -627,8 +874,10 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
             'note': rec['note'], 'why': rec['why'], 'new_version': rec['new_version'], 'dataset': rec['dataset'], 'dataset_version': rec['dataset_version'],
             'dataset_now': dataset['version'] if dataset else None, 'stale': rec['state'] == 'pending' and (dataset is None or dataset['version'] != rec['dataset_version']),
             'can_decide': can_decide, 'can_withdraw': rec['state'] in ('pending', 'needs_look') and same_person, 'undo_of': rec.get('undo_of'),
-            'can_undo': rec['state'] == 'approved' and user is not None and user['role'] != 'viewer' and _undone_by(conn, rec['id']) is None,
-            **({'agent': agent} if agent is not None else {})}
+            'can_undo': rec['state'] == 'approved' and op != 'chain' and user is not None and user['role'] != 'viewer' and _undone_by(conn, rec['id']) is None,
+            **({'agent': agent} if agent is not None else {}),
+            **({'steps': [{'step': p['step'], 'op': p['op'], 'type': p['type'], 'type_name': _type_name(conn, p['type']), 'relation': p.get('relation'), 'count': p['count'],
+                           'objects': p['objects'], 'says': _plan_text(conn, p)} for p in steps]} if steps is not None else {})}
 
 
 def open_records(conn, user: dict | None) -> list[dict]:
@@ -715,10 +964,10 @@ def insert_record(conn, rec: dict, who: str | None, user: dict | None, log_after
     if rec.get('undo_of') is not None and _undone_by(conn, rec['undo_of']) is not None:   # again inside the write: two undos sent at once make one request
         raise TypeRefused(tr(f'#{rec["undo_of"]} 已经撤销过，或者有一条撤销在等批准', f'#{rec["undo_of"]} has already been undone, or an undo is waiting for approval'), 409)
     record_id = conn.execute('INSERT INTO action_record(action_id, action_version, type_id, dataset, dataset_version, key_json, before_json, after_json, reason, state, submitted_by,'
-                             " submitted_by_user_id, submitted_at, undo_of, op) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+                             " submitted_by_user_id, submitted_at, undo_of, op, steps_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
                              (rec['action_id'], rec['action_version'], rec['type_id'], rec['dataset'], rec['dataset_version'], json.dumps(rec['key'], ensure_ascii=False),
                               json.dumps(rec['before'], ensure_ascii=False), json.dumps(rec['after'], ensure_ascii=False), rec['reason'], who, user['id'] if user else None,
-                              now_text(), rec.get('undo_of'), rec['op'])).lastrowid
+                              now_text(), rec.get('undo_of'), rec['op'], json.dumps(rec['steps'], ensure_ascii=False) if rec.get('steps') is not None else None)).lastrowid
     log_line(conn, who or tr('未署名', 'unsigned'), rec['action_id'], 'action_submitted', after={'record': record_id, **log_after})
     return record_id
 
@@ -778,6 +1027,8 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
     names = {c: p['name'] for c, p in props.items()}
     found = _find(conn, t, dataset, key)
     english = content['type']
+    if kind == 'chain':
+        return _check_chain_submit(conn, row, content, t, type_row, dataset, found, payload, who, user, reason, refuse)
     if kind == 'create':
         if found is not None and not (hidden_as_missing and not _may_read(conn, type_row, found, user)):
             refuse(tr(f'已经有 {_object_text(t, {c: found[c] for c in t["key"]})}：新建不会改写已有的对象，要改它请用改的行为', f'{_object_text(t, {c: found[c] for c in t["key"]})} already exists: create does not overwrite an existing object; use a change action to edit it') if _may_read(conn, type_row, found, user)
@@ -829,6 +1080,255 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
                        'dataset_version': dataset['version'], 'key': keyed, 'before': before, 'after': after, 'reason': reason, 'op': kind},
             'log': {'text': text, 'object': shown, 'before': _of_type(t, before), 'after': _of_type(t, after), 'dataset_version': dataset['version'], 'kind': kind},
             'type': t, 'type_row': type_row, 'found': found, 'dataset': dataset}
+
+
+# --- running a chain ----------------------------------------------------------------------------------------------------------------------------------
+
+class ChainStop(Exception):
+    """A step of a chain cannot run: str() says which and why, `status` and `check` as SubmitRefused's, `step` its number (0: the object the chain is on)."""
+
+    def __init__(self, message: str, status: int = 409, check: str = 'step', step: int = 0):
+        super().__init__(message)
+        self.status, self.check, self.step = status, check, step
+
+
+def _unreadable() -> str:
+    """Why a step stops on an object the runner may not read or write: the same words whichever object, and no key, value or count of it."""
+    return tr('它会碰到你不能读或不能写的对象，整条链没有写入', 'it would touch objects you may not read or write, so nothing in the chain was written')
+
+
+def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, params: dict, user: dict | None, version: int | None = None, everyone: bool = False) -> dict:
+    """Step `i` of a chain on the data as it is now, run by `user` on the object `root` of type `t`: {'step', 'op', 'type', 'type_id', 'relation', 'dataset',
+    'version', 'key_columns', 'count', 'objects': [{'key', 'before', 'after'}], 'changes', 'model_written'} and '_rows', the rows to write by key. ChainStop when
+    it cannot run: its relation or type not confirmed, its dataset not at `version` (the one the submit read), a value that does not fit, an object `user` may
+    not read or would write out of what they may read, a created key that is taken. `everyone`: a value is checked against every row (the approval)."""
+    def stop(message: str, status: int = 409, check: str = 'step') -> ChainStop:
+        return ChainStop(tr(f'第 {i} 步：{message}', f'Step {i}: {message}'), status, check, i)
+    op = step['op']
+    here, there = [], []
+    if op == 'set':
+        other_row = element_row(conn, type_id(content['type']))
+    else:
+        relation = _relation_row(conn, step['relation'])
+        ends = _ends(_content(relation), content['type']) if relation is not None else None
+        if relation is None or relation['state'] != 'confirmed' or ends is None:
+            raise stop(tr(f'它走的关系“{step["relation"]}”现在不是已确认的状态', f'the relation "{step["relation"]}" it follows is not confirmed now'), check='relation_confirmed')
+        here, english, there = ends
+        other_row = element_row(conn, type_id(english))
+    if other_row is None or other_row['state'] != 'confirmed':
+        raise stop(tr('它写的对象类型现在不是已确认的状态', 'the object type it writes is not confirmed now'), check='type_confirmed')
+    other = _content(other_row)
+    english = other['english_name']
+    copy = step.get('copy') or {}
+    written = [*step['properties'], *copy]
+    hidden = hidden_columns(conn, other_row['element_id'], user) if user is not None else set()
+    if not _visible(conn, other_row, user) or {*written, *there, *other['key']} & hidden:
+        raise stop(_unreadable(), 403, 'step_access')
+    dataset = current_dataset(conn, other['dataset'])
+    if dataset is None:
+        raise stop(tr(f'数据集“{other["dataset"]}”已经不在了', f'the dataset "{other["dataset"]}" is gone'), check='dataset')
+    if version is not None and dataset['version'] != version:
+        raise stop(tr(f'{dataset["name"]} 现在是第 {dataset["version"]} 版，提交时读的是第 {version} 版', f'{dataset["name"]} is now version {dataset["version"]}; the submission read version {version}'), check='moved')
+    if op != 'create':
+        clash = conflict_with_actions(conn, other_row['element_id'], written)
+        if clash:
+            raise stop(clash, check='rule_clash')
+    values, wrong = _check_values(conn, {'type': english, 'properties': step['properties']}, other, {c: params.get(f'{i}:{c}') for c in step['properties']}, user, everyone)
+    if wrong:
+        raise stop(wrong, 400, 'value')
+    props = {p['column']: p for p in other['properties']}
+    for column, source in copy.items():
+        text = '' if root.get(source) is None else str(root[source]).strip()
+        if text and not _fits(infer_type([text]), props[column]['type']):
+            raise stop(tr(f'抄来的值“{text[:40]}”不能当“{props[column]["name"]}”的{TYPE_NAME.get(props[column]["type"], props[column]["type"])}用', f'the copied value "{text[:40]}" cannot be used as {TYPE_NAME.get(props[column]["type"], props[column]["type"])} for "{props[column]["name"]}"'), 400, 'value')
+        values[column] = text
+    limit = restriction(conn, other_row['element_id'], user)
+    if op == 'create':
+        new = {**{c: root.get(h) for h, c in zip(here, there)}, **values}
+        key = {c: new.get(c) for c in other['key']}
+        if any(v is None or str(v).strip() == '' for v in key.values()):
+            raise stop(tr('新对象的主键有空值', 'the new object has an empty key'), 400, 'value')
+        if limit is not None and not keeps(new, limit):
+            raise stop(_unreadable(), 403, 'step_access')
+        taken = rows_with_key(dataset_records(conn, dataset), other['key'], key)
+        if taken:
+            raise stop(tr(f'{_object_text(other, key)} 已经有了：新建不会改写已有的对象', f'{_object_text(other, key)} already exists: create does not overwrite an existing object')
+                       if all(_may_read(conn, other_row, r, user) for r in taken) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
+        objects, writes, changes = [{'key': key, 'before': {}, 'after': {c: new.get(c) for c in written}}], [new], True
+    else:
+        if op == 'set':
+            rows = [root]
+        else:
+            link = [_canonical(root.get(c)) for c in here]
+            rows = [] if any(v in (None, '') for v in link) else [r for r in dataset_records(conn, dataset) if [_canonical(r.get(c)) for c in there] == link]
+        if any(not keeps(r, limit) or not keeps({**r, **values}, limit) for r in rows):
+            raise stop(_unreadable(), 403, 'step_access')
+        if len(rows) > MAX_CHAIN_OBJECTS:
+            raise stop(tr(f'它找到的对象超过 {MAX_CHAIN_OBJECTS} 个，一条链一步不改这么多', f'it reaches more than {MAX_CHAIN_OBJECTS} objects, more than one step of a chain changes'), check='too_many')
+        objects = [{'key': {c: r[c] for c in other['key']}, 'before': {c: r.get(c) for c in written}, 'after': {c: values[c] for c in written}} for r in rows]
+        writes = [{**{c: r[c] for c in other['key']}, **values} for r in rows]
+        changes = any(_canonical(o['before'][c]) != _canonical(o['after'][c]) for o in objects for c in written)
+    marked = set(model_written_columns(conn, current_dataset(conn, t['dataset'])['id'])) if copy else set()
+    return {'step': i, 'op': op, 'type': english, 'type_id': other_row['element_id'], **({'relation': step['relation']} if op != 'set' else {}), 'dataset': dataset['name'],
+            'version': dataset['version'], 'key_columns': other['key'], 'count': len(objects), 'objects': objects, 'changes': changes,
+            'model_written': [c for c, source in copy.items() if source in marked], '_rows': writes}
+
+
+def _plan_text(conn, plan: dict) -> str:
+    """One planned step in words: 2. 售后工单 2 个，处理状态 改成 已关闭 / 3. 新建 订单承诺 DD20260047 + 4."""
+    name = _type_name(conn, plan['type'])
+    after = plan['objects'][0]['after'] if plan['objects'] else {}
+    pairs = _pairs(conn, plan['type'], list(after), after)
+    if plan['op'] == 'create':
+        made = _object_text({'name': name, 'key': plan['key_columns']}, plan['objects'][0]['key'])
+        return tr(f'{plan["step"]}. 新建 {made}（{pairs}）', f'{plan["step"]}. create {made} ({pairs})')
+    if not plan['objects']:
+        return tr(f'{plan["step"]}. 没有找到 {name}，这一步不改什么', f'{plan["step"]}. no {name} found, so this step changes nothing')
+    return tr(f'{plan["step"]}. {name} {plan["count"]} 个，改成 {pairs}', f'{plan["step"]}. {plan["count"]} {name}: set {pairs}')
+
+
+def chain_readable(conn, steps: list[dict], user: dict | None) -> bool:
+    """Whether this person may read every object a chain's steps name (as they are now; a created one not there yet, as it would be): a request, and every log
+    line about it, quotes them."""
+    for step in steps:
+        row = element_row(conn, step['type_id'])
+        if row is None or not _visible(conn, row, user):
+            return False
+        limit = restriction(conn, row['element_id'], user)
+        if limit is None:
+            continue
+        t = _content(row)
+        dataset = current_dataset(conn, t['dataset'])
+        records = dataset_records(conn, dataset) if dataset else []
+        for o in step['objects']:
+            found = rows_with_key(records, t['key'], o['key'])
+            if not keeps(found[0] if len(found) == 1 else {**o['before'], **o['after'], **o['key']}, limit):
+                return False
+    return True
+
+
+def _check_chain_submit(conn, row: dict, content: dict, t: dict, type_row: dict, dataset: dict, found: dict | None, payload: dict, who: str | None, user: dict | None,
+                        reason: str, refuse) -> dict:
+    """check_submit for a chain: the object, its conditions, then every step planned as the approval will run it."""
+    if found is None or not _may_read(conn, type_row, found, user):
+        refuse(tr('没有这个对象，或者你看不到它', 'There is no such object, or you cannot see it'), 404, 'object')
+    english = content['type']
+    props = {p['column']: p for p in t['properties']}
+    names = {c: p['name'] for c, p in props.items()}
+    keyed = {c: found[c] for c in t['key']}
+    shown = _object_text(t, keyed)
+    failed = [c for c in conditions_of(content) if not _holds(c, found.get(c['column']), props[c['column']]['type'])]
+    if failed:
+        c = failed[0]
+        label = _label(conn, english, c['column'], found.get(c['column']))
+        refuse(tr(f'条件不满足：{shown} 的“{names[c["column"]]}”现在是“{label}”，这个行为要 {_phrase(conn, english, names, c)}',
+                  f'The condition is not met: "{names[c["column"]]}" of {shown} is now "{label}", and this action needs {_phrase(conn, english, names, c)}'), check='condition')
+    params = payload.get('params') if payload.get('params') is not None else {}
+    if not isinstance(params, dict):
+        refuse(tr('要给出每一步要写的值，写成 {"步:属性": 值}', 'Give the values each step writes, as {"step:property": value}'), 400, 'value')
+    asked = [f'{i}:{c}' for i, step in enumerate(content['steps'], 1) for c in step['properties']]
+    extra = [str(k) for k in params if k not in asked]
+    if extra:
+        refuse(tr(f'这条链不写“{"、".join(extra)}”', f'This chain does not write {", ".join(extra)}'), 400, 'value')
+    try:
+        planned = [plan_step(conn, content, t, found, i, step, params, user) for i, step in enumerate(content['steps'], 1)]
+    except ChainStop as stop:
+        refuse(str(stop), stop.status, stop.check)
+    if not any(p['changes'] for p in planned):
+        refuse(tr(f'{shown} 和它连着的对象已经是这些值了，链没有要改的', f'{shown} and the objects it reaches already have these values, so the chain has nothing to change'), check='nothing_to_change')
+    before = {c: found.get(c) for c in content['properties']}
+    after = {c: v for p in planned if p['op'] == 'set' for c, v in p['objects'][0]['after'].items()}
+    said = tr('；', '; ').join(_plan_text(conn, p) for p in planned)
+    text = tr(f'{who} 提交“{content["name"]}”：{shown}，{said}', f'{who} submitted "{content["name"]}": {shown}, {said}') + (tr(f'（{reason}）', f' ({reason})') if reason else '')
+    steps = {'params': {k: params[k] for k in asked if k in params}, 'steps': [{k: v for k, v in p.items() if k != '_rows'} for p in planned]}
+    return {'record': {'action_id': row['element_id'], 'action_version': row['version'], 'type_id': type_row['element_id'], 'dataset': dataset['name'],
+                       'dataset_version': dataset['version'], 'key': keyed, 'before': before, 'after': after, 'reason': reason, 'op': 'chain', 'steps': steps},
+            'log': {'text': text, 'object': shown, 'before': _of_type(t, before), 'after': _of_type(t, after), 'dataset_version': dataset['version'], 'kind': 'chain',
+                    'steps': [{'step': p['step'], 'op': p['op'], 'type': p['type'], 'count': p['count']} for p in planned]},
+            'type': t, 'type_row': type_row, 'found': found, 'dataset': dataset}
+
+
+def _write_step(conn, content: dict, action: dict, rec: dict, plan: dict, who: str | None) -> dict:
+    """Write one planned step as a new version of its dataset by key, inside the approval's write, keep the marks of what a model wrote (D36), and log the step
+    with its objects before and after. A step that changes nothing writes no version and still has its line."""
+    signer = who or tr('未署名', 'unsigned')
+    was = current_dataset(conn, plan['dataset'])
+    version, written = was['version'], False
+    if plan['changes']:
+        upload = plan_upload(conn, plan['dataset'], plan['_rows'], mode='update_by_key', key_columns=plan['key_columns'])
+        if plan['op'] == 'create' and upload['changes'].get('added') != 1:
+            raise ValueError(tr('新对象没有加进去', 'the new object was not added'))
+        upload['changes'] = {**upload['changes'], 'action': {'id': content['name'], 'record': rec['id'], 'kind': 'chain', 'step': plan['step'], 'submitted_by': rec['submitted_by'], 'approved_by': who}}
+        done = apply_upload(conn, upload, signer, origin=f'action:{content["name"]}')
+        if done['created']:
+            version, written = done['dataset']['version'], True
+            carry_model_marks(conn, done['dataset'], [was], signer)   # a column that held what a model wrote still does
+            conn.executemany("INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, 'ai')", [(done['dataset']['id'], c) for c in plan['model_written']])
+    log_line(conn, signer, action['element_id'], 'action_step', after={
+        'record': rec['id'], 'step': plan['step'], 'op': plan['op'], 'type': plan['type'], 'step_type': plan['type_id'], 'relation': plan.get('relation'), 'dataset': plan['dataset'],
+        'version': version, 'written': written, 'count': plan['count'], 'objects': plan['objects'], 'model_written': plan['model_written'],
+        'text': tr(f'#{rec["id"]} 第 {plan["step"]} 步：', f'#{rec["id"]} step {plan["step"]}: ') + _plan_text(conn, plan) + (tr(f'；{plan["dataset"]} 有了第 {version} 版', f'; {plan["dataset"]} now has version {version}') if written else '')})
+    return {**plan, 'version': version, 'written': written}
+
+
+def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, t: dict, key: dict, who: str | None, user: dict | None, note: str, refuse) -> dict:
+    """Approve a chain: every step, then the write-back's queue, the record's state and the notices, as one write (BEGIN IMMEDIATE, all of it or none). The
+    first step that cannot run rolls it all back: the request goes to needs_look saying which step and why, unless the step reaches an object this approver
+    may not read, which is refused to them (and logged) while the request waits for another builder."""
+    planned = json.loads(rec.get('steps_json') or '{}')
+    params, was = planned.get('params') or {}, planned.get('steps') or []
+    shown = _object_text(t, key)
+    at, done = 0, []
+    conn.execute('BEGIN IMMEDIATE')   # the caller holds the upload lock; another approval waits here for the whole chain
+    try:
+        dataset = current_dataset(conn, rec['dataset'])
+        if dataset is None or dataset['version'] != rec['dataset_version']:
+            raise ChainStop(tr(f'数据在提交后变了：{rec["dataset"]} 现在不是提交时读的第 {rec["dataset_version"]} 版', f'The data changed after the submission: {rec["dataset"]} is no longer version {rec["dataset_version"]}, the one the submission read'), check='moved')
+        root = _find(conn, t, dataset, key)
+        if root is None:
+            raise ChainStop(tr(f'{shown} 已经不在数据里了', f'{shown} is no longer in the data'), check='object')
+        if len(was) != len(content['steps']):
+            raise ChainStop(tr('提交时的步骤和现在的定义对不上', 'The steps submitted do not match the definition now'), check='definition_changed')
+        for i, step in enumerate(content['steps'], 1):
+            at = i
+            done.append(_write_step(conn, content, action, rec, plan_step(conn, content, t, root, i, step, params, user, was[i - 1]['version'], everyone=True), who))
+        root_now = {**root, **json.loads(rec['after_json'])}
+        version = current_dataset(conn, rec['dataset'])['version']
+        from ontology_poc_generator.writeback import queue as queue_writeback   # in this write, so a chain rolled back queues nothing; sent after the commit (writeback.Sender)
+        queue_writeback(conn, action, rec, root_now, version, who, user)
+        what = tr('；', '; ').join(_plan_text(conn, p) for p in done)
+        _write_state(conn, rec, 'approved', who, user, note, None, 'action_approved',
+                     tr(f'{who} 批准了 #{rec["id"]}（{rec["submitted_by"]} 提交）：{shown}，{what}', f'{who} approved #{rec["id"]} ({rec["submitted_by"]} submitted it): {shown}, {what}'), version)
+        from ontology_poc_generator.notices import conditions_readable, deliver, email_queued, spec_of   # notices reads this module's records
+        deliver(conn, action, rec['id'], root_now, lambda: tr(f'“{content["name"]}”：{shown}，{tr("；", "; ").join(_plan_text(conn, p) for p in done)}（{rec["submitted_by"]} 提交，{who} 批准）',
+                                                              f'"{content["name"]}": {shown}, {"; ".join(_plan_text(conn, p) for p in done)} (submitted by {rec["submitted_by"]}, approved by {who})'), user,
+                columns=_named_columns(content, t, root_now))
+        queued = email_queued(conn, rec['id']) if conditions_readable(conn, t['english_name'], spec_of(conn, action['element_id'])['conditions'], user) else None
+        conn.execute('COMMIT')
+    except ChainStop as stop:
+        conn.execute('ROLLBACK')
+        if stop.check == 'step_access':   # this approver may not read what the step reaches: refused to them; another builder may approve it
+            refuse(str(stop), 403)
+        why = tr(f'{stop}；整条链都没有写入', f'{stop}; nothing in the chain was written')
+        _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
+        return {'state': 'needs_look', 'why': why}
+    except TypeRefused:   # the record was decided by someone else in between
+        conn.execute('ROLLBACK')
+        raise
+    except ValueError as exc:
+        conn.execute('ROLLBACK')
+        why = tr(f'第 {at} 步写入失败：{exc}；整条链都没有写入', f'Step {at}: the write failed: {exc}; nothing in the chain was written')
+        _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_failed', tr(f'{who} 批准 #{rec["id"]} 失败：{why}', f'{who} approved #{rec["id"]} but it failed: {why}'))
+        raise TypeRefused(why, 409) from None
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    from ontology_poc_generator import notice_email
+    if queued:   # sent by the service's sender, after the commit and outside the lock
+        notice_email.wake(conn)
+    versions = {p['dataset']: p['version'] for p in done if p['written']}
+    problems = [recheck_after_write(conn, name, who or tr('未署名', 'unsigned')) for name in versions]   # as after an upload, once the versions stand
+    return {'state': 'approved', 'version': version, 'dataset': rec['dataset'], 'versions': versions, 'recheck_error': next((p for p in problems if p), None), 'email_queued': queued}
 
 
 def submit(conn, payload: dict, who: str | None, user: dict | None) -> dict:
@@ -922,6 +1422,8 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         why = tr('行为定义在提交后变了：现在的定义不是提交时的那一版，没有写入，请按现在的定义重新提交', 'The action definition changed after the submission: the current definition is not the version it was submitted on, so nothing was written. Submit again on the current definition')
         _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
         return {'state': 'needs_look', 'why': why}
+    if op == 'chain':
+        return _decide_chain(conn, rec, action, content, type_row, t, key, who, user, note, refuse)
     english = t['english_name']
     moved = []
     if dataset is None:
@@ -1042,6 +1544,8 @@ def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | Non
     found = _find(conn, t, dataset, key) if dataset else None
     if not _may_read(conn, type_row, _subject(op, found, key, was, wrote), user):   # first: nothing about the request is said to someone who may not read its object
         refuse(tr('没有这个对象，或者你看不到它', 'There is no such object, or you cannot see it'), 404, 'object')
+    if op == 'chain':
+        refuse(tr('链不能一次撤销：要退回的改动，请按现在的数据另外提交', 'A chain cannot be undone in one request: submit the changes that take it back, on the current data'), check='chain')
     if rec['state'] != 'approved':
         refuse(tr('只有已批准的提交可以撤销：还在等批准的，提交的人可以撤回，别人可以驳回', 'Only an approved submission can be undone. One still waiting for approval can be withdrawn by whoever submitted it, or rejected by someone else'), check='not_approved')
     if _undone_by(conn, rec['id']) is not None:
