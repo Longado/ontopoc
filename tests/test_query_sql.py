@@ -688,10 +688,6 @@ class UnreadableBytes(unittest.TestCase):
                 self.assertEqual(len(got), 5)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class ViewsOutOfScope(unittest.TestCase):
     """A view whose filter names a meaning this person cannot read (none in their scope), or whose formula is not in their scope, is refused by
     Rows.within, so every answer read through it is the Python engine's, counted; it never raises."""
@@ -709,3 +705,103 @@ class ViewsOutOfScope(unittest.TestCase):
         self.assertEqual(rows.within([{'name': 'v', 'source': 'things'}]).refused, 'a view on a meaning this person cannot read')
         specs['v']['labels']['secret'], specs['v']['filters'] = {'a': 'L'}, []
         self.assertEqual(rows.within([{'name': 'v', 'source': 'things'}]).refused, 'a view whose formula is worked out in Python')
+
+
+class FormulaSqlSize(unittest.TestCase):
+    """A per-row formula's SQL is written once into each reading of it (text_sql, and each reading query_sql writes over a value: _holds, _compare,
+    _unreadable, _spelling, _normal, _key): SQLite works a written expression out again at each place it is written, so a formula written n times over
+    is worked out n times on every row. The statement grows as the formula does, never as a multiple of a multiple of it."""
+
+    def test_each_reading_holds_the_formula_once_and_grows_linearly_with_it(self):
+        from ontology_poc_generator.derived_properties import text_sql
+        sizes = []
+        for n in (40, 80):
+            formula = '(' + ' + '.join(f'"num" * {i}' for i in range(n)) + ')'
+            for output in ('decimal', 'integer', 'boolean', 'text'):
+                e = f"NULLIF({text_sql({'sql': formula, 'output': output, 'callbacks': False})}, '')"
+                self.assertEqual(e.count(formula), 1, output)
+                readings = [query_sql._holds(e, 'more_than', 5.0)[0], query_sql._compare(e, 'more_than', 5.0)[0], query_sql._unreadable(e), query_sql._spelling(e),
+                            query_sql._normal(e), query_sql._key(e)]
+                for sql in readings:
+                    self.assertEqual(sql.count(formula), 1, (output, sql[:200]))
+                if output == 'decimal':
+                    sizes.append((len(formula), sum(map(len, readings))))
+        (f1, r1), (f2, r2) = sizes
+        self.assertLess(r2 - r1, 7 * (f2 - f1))   # six readings: the formula once in each, and a fixed text around it
+
+
+class StatementDeadline(QueryWorld):
+    test_query_and_qa_answer_as_the_python_engine_does = None
+
+    def test_a_statement_past_its_time_is_worked_out_in_python_and_counted(self):
+        """query_sql's statements run under a deadline (STATEMENT_SECONDS, SQLite's progress handler): one past it is stopped, counted as a fallback, and the
+        Python engine answers; the connection is left without the handler."""
+        with self.service() as (base, out):
+            self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                q = {'start': 'thing', 'where': [], 'via': [], 'group_by': [{'via': [], 'field': 'team'}], 'share': None, 'measure': {'field': 'num', 'op': 'sum'}}
+                asked = json.dumps({'query': q, 'definitions_used': []})
+                query_sql.ON = False
+                try:
+                    python = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+                finally:
+                    query_sql.ON = True
+                why = 'run_query: a statement past its time limit'
+                before = query_sql.counts()['fallbacks'].get(why, 0)
+                with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1):
+                    late = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+                self.assertGreater(query_sql.counts()['fallbacks'].get(why, 0), before)
+                self.assertEqual(_answers(late), _answers(python))
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM element_state').fetchone()[0] >= 0, True)   # the connection still reads: no handler left on it
+            finally:
+                conn.close()
+
+
+class FormulaStatements(QueryWorld):
+    test_query_and_qa_answer_as_the_python_engine_does = None
+
+    def test_a_formula_is_written_a_few_times_per_statement_and_only_under_the_readers_rule(self):
+        """Every statement a question through a derived view, a formula condition, a formula group or a formula measure runs holds each formula's SQL a few
+        times (once per reading of it), and for a person a row rule limits every one of them sits under `CASE WHEN <their rule> THEN`: SQLite never works
+        a formula out on a row kept from them, whatever order it reads the WHERE in."""
+        with self.service() as (base, out):
+            ids = self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                seen, formulas, real = [], set(), query_sql.Rows._formula
+
+                def recorded(rows, table, field):
+                    d = rows.formulas.get(field)
+                    if isinstance(d, dict):
+                        formulas.add(d['sql'])
+                    return real(rows, table, field)
+                plain = {'start': 'thing', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+                asks = [({**plain}, 'BigDoubled'), ({**plain, 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'doubled', 'op': 'sum'}}, 'BigDoubled'),
+                        ({**plain, 'where': [{'field': 'doubled', 'at_least': 5}]}, None), ({**plain, 'group_by': [{'via': [], 'field': 'third'}]}, None)]
+                for user in (None, accounts.get_user(conn, ids['rita'])):
+                    del seen[:]
+                    conn.set_trace_callback(seen.append)
+                    try:
+                        with mock.patch.object(query_sql.Rows, '_formula', recorded), mock.patch.object(wq, 'ADD_BESIDE', False):
+                            for q, view in asks:
+                                used = [{'id': view, 'direction': 'include', 'basis': 'b'}] if view else []
+                                wq.ask(conn, ScriptedModel(), user, json.dumps({'query': q, 'definitions_used': used}), keep=False)
+                    finally:
+                        conn.set_trace_callback(None)
+                    self.assertTrue(formulas)
+                    read = [sql for sql in seen if any(f in sql for f in formulas)]
+                    self.assertTrue(read)
+                    for sql in read:
+                        for f in formulas:
+                            self.assertLessEqual(sql.count(f), 6, (user and user['username'], sql[:300]))
+                            if user is not None:
+                                self.assertLessEqual(sql.count(f), sql.count('(CASE WHEN /*reader:'), sql[:300])
+            finally:
+                conn.close()
+
+
+if __name__ == '__main__':
+    unittest.main()
