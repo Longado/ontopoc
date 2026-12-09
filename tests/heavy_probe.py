@@ -72,8 +72,10 @@ def _whole(name: str, args: tuple, kwargs: dict) -> bool:
 
 
 def _a_tests_own(thread) -> bool:
-    """A thread a test started to call the code directly (two approvals at once), not one serving a request."""
-    return (getattr(getattr(thread, '_target', None), '__module__', None) or '').startswith('tests.')
+    """A thread a test started to call the code directly (two approvals at once), not one serving a request: its target is in tests.test_x, or in test_x as
+    discover -s tests names the module."""
+    module = getattr(getattr(thread, '_target', None), '__module__', None) or ''
+    return module.startswith('tests.') or module.split('.', 1)[0].startswith('test_')
 
 
 def _where() -> str:
