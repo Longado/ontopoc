@@ -34,7 +34,7 @@ from ontology_poc_generator.type_access import can_access, column_allowed, datas
 from ontology_poc_generator.value_rules import EXAMPLES, REASON_EXAMPLES, RuleRefused, broken_text, columns_of, must_hold, note as rules_note, read_rules, run as run_rules, says as rule_says
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
-    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, each_record, element_state_writes, fan_marks, log_line,
+    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _describe, _key_of, _quote, check_key, current_dataset, dataset_records, each_record, element_state_writes, fan_marks, log_line,
     may_confirm, model_written_columns, next_record, now_text, record_result, restore_if_back, tracked)
 
 TYPE_PREFIX = 'objtype:'
@@ -1579,6 +1579,21 @@ def type_page(conn, english_name: str, user: dict | None) -> dict:
     return _waiting_line(conn, row, user) if waiting_for_viewer(conn, row, user) else type_detail(conn, english_name, user)
 
 
+def _columns_read(conn, row: dict, dataset: dict | None, cols: dict, user: dict | None) -> dict:
+    """The dataset's columns ({name: {'type', 'counts'}}) as this person reads them: the stored profile (every row), or, to a person a row rule limits, the type
+    each column reads as and the values it holds worked out over their rows. Whether a column has few enough values to be a code column, or reads as a
+    number, depends on every value it holds: one only hidden rows hold would tell them of those rows."""
+    limit = restriction(conn, row['element_id'], user)
+    if limit is None or dataset is None:
+        return cols
+    mine = [r for r in dataset_records(conn, dataset) if keeps(r, limit)]
+    out = {}
+    for name in cols:
+        said = _describe([r.get(name) for r in mine])
+        out[name] = {'type': said['inferred_type'], 'counts': json.loads(said['value_counts_json']) if said['value_counts_json'] else None}
+    return out
+
+
 def type_detail(conn, english_name: str, user: dict | None) -> dict:
     row = _type_row(conn, english_name, user)
     content = _content(row)
@@ -1600,7 +1615,7 @@ def type_detail(conn, english_name: str, user: dict | None) -> dict:
             'dataset_version': dataset['version'] if dataset else None, 'rows': visible_rows(conn, row, dataset, user) if dataset else None, 'rows_limited': limited,
             **({'limited_note': limited_note()} if limited else {}), 'seen': None if limited else seen_of_type(dataset), 'key': content['key'],
             'properties': props, 'visible_to': None if user is not None and user['role'] == 'viewer' else visible_to(conn, row['element_id']), **_state_view(conn, row, user, whole),
-            'columns': [{'name': n, 'type': c['type'], 'enum_candidate': bool(c['counts']) and c['type'] in CODE_TYPES} for n, c in cols.items() if n not in hidden],
+            'columns': [{'name': n, 'type': c['type'], 'enum_candidate': bool(c['counts']) and c['type'] in CODE_TYPES} for n, c in _columns_read(conn, row, dataset, cols, user).items() if n not in hidden],
             'columns_kept': len(hidden), **({'rules': rules, 'rules_note': rules_note(any(r.get('report_only') for r in rules))} if rules else {}), **({'conflicts': conflicts} if conflicts else {})}
 
 
