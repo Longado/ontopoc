@@ -21,6 +21,8 @@ in one read transaction."""
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
+import hashlib
 import json
 import logging
 import math
@@ -37,8 +39,9 @@ from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.workspace_store import _quote
 
 LOG = logging.getLogger(__name__)
-TO_NUMBER, NORMAL, SPELLING, CARRIES = 'onto_to_number', 'onto_normal', 'onto_spelling', 'onto_carries'
+TO_NUMBER, NORMAL, SPELLING, CARRIES, HOLDS = 'onto_to_number', 'onto_normal', 'onto_spelling', 'onto_carries', 'onto_formula_holds'
 SIGNS = {'more_than': '>', 'at_least': '>=', 'less_than': '<', 'at_most': '<='}
+FORMULA_SIGNS = {'equals': '=', **SIGNS}   # object_views.FORMULA_OPS
 
 ON = True   # off: every answer is worked out by the Python engine (the tests' oracle); nothing is counted then
 ORDERED = sqlite3.sqlite_version_info >= (3, 44, 0)   # SQLite takes ORDER BY inside an aggregate (json_group_array(x ORDER BY r)) from 3.44; before it, each
@@ -163,6 +166,22 @@ def register(conn) -> None:
     conn.create_function(NORMAL, 1, normalize_value, deterministic=True)
     conn.create_function(SPELLING, 1, code_spelling, deterministic=True)
     conn.create_function(CARRIES, 2, _carries, deterministic=True)
+    conn.create_function(HOLDS, 3, _formula_holds, deterministic=True)
+
+
+def _formula_holds(value, op, bound) -> int:
+    """object_views._formula_holds: a per-row formula's value (its text) compared with a view's bound."""
+    from ontology_poc_generator.object_views import _formula_holds as holds   # object_views reads the workspace's modules this one is read by
+    return int(holds(value, op, bound))
+
+
+def _holds(e: str, op: str, bound: float) -> tuple[str, list]:
+    """object_views._formula_holds(e, op, bound) as 1 or 0: formula_number of the value (a yes/no as 1 or 0, an empty or unreadable value never kept)
+    compared with the bound. A plain decimal further from the bound than MARGIN is compared by SQLite; any other value by Python."""
+    sign, fast = FORMULA_SIGNS[op], f'CAST({e} AS REAL)'
+    margin = MARGIN * max(1.0, abs(bound))
+    return (f'(CASE WHEN {e} IS NULL THEN 0 WHEN {_plain(e)} AND abs({fast} - ?) > ? THEN {fast} {sign} ? ELSE IFNULL({HOLDS}({e}, ?, ?), 0) END)',
+            [bound, margin, bound, op, bound])
 
 
 def _carries(value, target) -> int | None:
@@ -182,10 +201,13 @@ class Rows:
     rows, or raises _NotHere (caught by the caller, which counts it). The rows are the reader's (sc['reader'], reader_rows.where): every statement on a
     dataset's table carries the reader's marker and limit."""
 
-    def __init__(self, conn, sc: dict, alias: dict, derived_fields=(), formulas: dict | None = None):
+    def __init__(self, conn, sc: dict, alias: dict, derived_fields=(), formulas: dict | None = None, views: dict | None = None):
         self.conn = conn
         self.derived = set(derived_fields)   # "table.column" of the derived properties: not in the stored table
         self.formulas = formulas or {}   # "table.column" -> derived_properties.sql_of of it: its SQL, or why it is worked out in Python
+        self.views = views or {}   # a confirmed view's name -> {'filters', 'labels': {column: {code: label}}, 'formulas': {property: "table.column"}, 'latest'}
+        self.refused = None   # why a reader within() views works nothing out here (every answer is then the Python engine's, counted)
+        self.chosen = {}   # within(): a view's name -> (its table's alias, its condition, the parameters)
         self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params), 'limit_key'}
         reader = sc['reader'] if 'reader' in sc else reader_rows.reader_of(conn, sc['user'])
         self._unique = {}
@@ -222,6 +244,9 @@ class Rows:
     def _ask(self, what: str, work):
         if not ON:
             return None
+        if self.refused is not None:
+            fell_back(what, self.refused)
+            return None
         try:
             with self._reading():
                 got = work()
@@ -241,6 +266,69 @@ class Rows:
             return None
         _ran(what)
         return got
+
+    # --- views: rows chosen by a condition -------------------------------------------------------------------------------------------------------------
+
+    def within(self, views: list[dict]) -> 'Rows':
+        """A reader of the rows these views keep (workspace_questions' engine views: 'name', 'source'), of the rows this one reads: each view's condition
+        joins the row rule of its table (a dataset two types read is chosen for both, as choose_rows does). A filter and a derived condition are row-local, so
+        "rule and view" keeps what "the readable rows, then kept_positions" keeps. A new reader: this one, which other answers read, is not changed. A view
+        whose condition is not written here (latest per key, a column this person cannot read, a formula worked out in Python) makes every answer of the new
+        reader the Python engine's, counted by why."""
+        other = copy.copy(self)
+        other.tables = {k: dict(t) for k, t in self.tables.items()}
+        other._unique, other.chosen = {}, {}
+        other.base = {k: t['rule'] for k, t in self.tables.items()}
+        try:
+            for v in views:
+                alias, sql, params = self._chooses(v)
+                rule, more = other.tables[alias]['rule']
+                other.tables[alias]['rule'] = (f'({rule}) AND ({sql})', [*more, *params])   # the reader's marker stays at its head
+                chosen = hashlib.sha256(json.dumps([sql, params], ensure_ascii=False).encode()).hexdigest()[:16]
+                other.tables[alias]['limit_key'] = f'{other.tables[alias]["limit_key"]}+view:{chosen}'   # KEY_CHECKS: the limit and the view's condition
+                other.tables[alias].pop('blobs', None)   # asked again over the rows the view keeps, as the Python engine reads them
+                other.chosen[v['name']] = (alias, sql, params)
+        except _NotHere as exc:
+            other.refused = exc.why
+        return other
+
+    def _chooses(self, v: dict) -> tuple[str, str, list]:
+        """(the alias of the view's table, the SQL true of a row it keeps, the parameters): object_views.kept_positions on one row."""
+        spec = self.views.get(v['name'])
+        if spec is None:
+            raise _NotHere('a view this reader was not given')
+        if spec['latest']:   # one row per key: which row is kept depends on the others, so it is no condition on a row
+            raise _NotHere('a view with latest per key')
+        table = self.tables.get(v['source'])
+        if table is None:
+            raise _NotHere('a view on a table this reader does not hold')
+        parts, params = [], []
+        for f in spec['filters']:   # a confirmed code by its spelling: A and a, 1 and 1.0 are two codes
+            if f['column'] not in table['columns']:   # never in scope (scope: a meaning of a column this person cannot read is none); refused all the same
+                raise _NotHere('a view on a column this person cannot read')
+            wanted = {code_spelling(c) for c, label in spec['labels'][f['column']].items() if label == f['label']}
+            read = _spelling(_quote(f['column']))
+            blank = f' OR {read} IS NULL' if None in wanted else ''
+            parts.append(f'IFNULL(({read} IN (SELECT value FROM json_each(?)){blank}), 0) = {1 if f["op"] == "is" else 0}')
+            params.append(json.dumps(sorted(w for w in wanted if w is not None)))
+        for d in spec['derived']:   # a row with no value for the formula is not kept
+            field = spec['formulas'][d['property']]
+            if field not in self.derived:
+                raise _NotHere('a view whose formula is worked out in Python')
+            sql, more = _holds(self._formula(table, field), d['op'], float(d['value']))
+            parts.append(f'{sql} = 1')
+            params += more
+        return v['source'], ' AND '.join(parts) or '1', params
+
+    def view_rows(self, name: str):
+        """How many of the rows this person may read the view keeps (keyless rows too: named_views.name_views' 'rows', len(positions) in Python), for a
+        reader within() it; None when it is worked out in Python."""
+        return self._ask('view_rows', lambda: self._view_rows(name))
+
+    def _view_rows(self, name: str) -> int:
+        alias, sql, params = self.chosen[name]
+        rule, more = self.base[alias]
+        return self.conn.execute(f'SELECT COUNT(*) FROM {self.tables[alias]["name"]} WHERE ({rule}) AND ({sql})', [*more, *params]).fetchone()[0]
 
     # --- a type as rows ------------------------------------------------------------------------------------------------------------------------------------
 
