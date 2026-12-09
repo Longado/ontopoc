@@ -159,14 +159,50 @@ class StagedFileTests(Workspaces):
         self.assertEqual(len(done), 11)
         self.assertEqual(self.files(conn), [])
 
-    def test_an_upload_of_more_files_than_the_quota_is_refused_in_words(self):
+    def test_an_upload_naming_more_staged_files_than_the_quota_is_refused_in_words_and_base64_files_are_not_counted(self):
         conn = self.workspace('many')
         with environment(ONTOPOC_STAGED_FILES='2'):
+            one, two = self.stage(conn, 'a.csv', b'a\n1\n'), self.stage(conn, 'b.csv', b'a\n2\n')
             for language, words in (('zh', '2 个'), ('en', '2 files')):
                 use(language)
-                said, _ = self.outcome(conn, [b64(f'f{i}.csv', b'a\n1\n') for i in range(3)])
+                said, _ = self.outcome(conn, [{'staged': one}, {'staged': two}, {'staged': one, 'name': 'c'}])
                 self.assertEqual(said[0], 'refused', said)
                 self.assertIn(words, said[1])
+            said, _ = self.outcome(conn, [b64(f'f{i}.csv', b'a\n1\n') for i in range(3)])   # as main takes them: no count of base64 files
+            self.assertEqual(len(json.loads(said)), 3, said)
+
+    def test_a_staged_file_removed_while_its_upload_reads_it_is_the_gone_refusal(self):
+        conn = self.workspace('race')
+        staged = self.stage(conn, 'a.csv', b'a\n1\n')
+        made = workspace_datasets._Parsed.__init__
+
+        def init(parsed, *args, **kwargs):   # a discard lands between the owner check and the read
+            made(parsed, *args, **kwargs)
+            if parsed.path is not None:
+                parsed.path.unlink()
+        with mock.patch.object(workspace_datasets._Parsed, '__init__', init):
+            for language, words in (('zh', '找不到这份暂存的文件'), ('en', 'This staged file is not there')):
+                use(language)
+                with self.assertRaises(ValueError) as caught:
+                    workspace_datasets.upload(conn, [{'staged': staged}], 'ann', None)
+                self.assertIn(words, str(caught.exception))
+                staged = self.stage(conn, 'a.csv', b'a\n1\n')
+
+    def test_staging_keeps_the_disk_reserve_free_whoever_stages(self):
+        conn = self.workspace('reserve')
+        with environment(ONTOPOC_DISK_RESERVE_BYTES=str(100 * 1024 * 1024)), \
+                mock.patch.object(import_staging, 'free_bytes', return_value=100 * 1024 * 1024 + 50):
+            for language, words in (('zh', '磁盘空间不够'), ('en', 'Not enough disk space')):
+                use(language)
+                with self.assertRaises(workspace_datasets.StageRefused) as caught:
+                    self.stage(conn, 'a.csv', b'a\n' + b'1\n' * 50)   # 102 bytes would leave less than the reserve
+                self.assertEqual(caught.exception.status, 507)
+                self.assertIn(words, str(caught.exception))
+            self.stage(conn, 'a.csv', b'a\n1\n')   # 4 bytes leave it
+        with environment():
+            self.assertEqual(import_limits.disk_reserve_bytes(), 1024 ** 3)
+        self.assertNotIn('ONTOPOC_DISK_RESERVE_BYTES', import_limits.from_environment({'ONTOPOC_DISK_RESERVE_BYTES': str(10 ** 15)}))
+
 
     def test_a_person_discards_their_own_staged_files_and_nobody_else_s(self):
         conn = self.workspace('discard')
@@ -216,9 +252,9 @@ class SettingBoundTests(unittest.TestCase):
 
 class PullDiskTests(Fixture):
     def test_a_small_pull_needs_room_for_what_it_counted_and_a_big_one_is_still_refused(self):
-        with mock.patch.object(import_staging, 'free_bytes', return_value=50 * 1024 * 1024):
+        with environment(ONTOPOC_DISK_RESERVE_BYTES='0'), mock.patch.object(import_staging, 'free_bytes', return_value=50 * 1024 * 1024):
             self.assertEqual(self.pull(Rows(MIXED, list(mixed(30))))['status'], 'success')
-        with mock.patch.object(import_staging, 'free_bytes', return_value=1024 * 1024):
+        with environment(ONTOPOC_DISK_RESERVE_BYTES='0'), mock.patch.object(import_staging, 'free_bytes', return_value=1024 * 1024):
             run = self.pull(Rows(MIXED, list(mixed(30_000))))
         self.assertEqual(run['status'], 'failed', run)
         self.assertEqual(self.staging_left(), [])
@@ -315,7 +351,9 @@ class PullReasonTests(Fixture):
         with mock.patch.object(import_staging, 'free_bytes', return_value=1024 * 1024):
             room = self.pull(Rows(MIXED, list(mixed(10))))
         wide_run = self.pull(Rows([f'c{i}' for i in range(2100)], [tuple(str(i) for i in range(2100))]))
-        for run, words in ((room, '磁盘空间不够'), (wide_run, '2,100')):
+        with mock.patch.object(import_staging, 'free_bytes', return_value=512 * 1024 ** 2):   # room for the rows, not for the reserve too
+            reserve = self.pull(Rows(MIXED, list(mixed(10))))
+        for run, words in ((room, '磁盘空间不够'), (reserve, '磁盘空间不够'), (wide_run, '“t”有 2,100 列')):
             self.assertEqual(run['status'], 'failed', run)
             for user in (admin, builder):
                 said = workspace_sources.visible_run(self.conn, run, user)
