@@ -12,6 +12,7 @@ O5. An approval that finds the key of a create held by a row the submitter canno
 O1. The passivity invariant: no route lets a row-limited person write a row they cannot read.
 Each "alike" is compared, byte for byte, between two worlds that differ only in a row kept from lim."""
 import json
+import re
 import unittest
 from urllib.parse import quote
 
@@ -299,9 +300,15 @@ class ApprovalTests(LeakCase):
                 said[customer] = body.get('email_queued')
             runs = lambda client: [{k: v for k, v in r.items() if k not in ('id', 'at', 'record')} for r in client.get('/api/workspace/actions/' + quote(rename['name']))[1]['notify']['runs']]
             lims_runs, anns_runs = runs(lim), runs(ann)
+            page = lim.get('/api/workspace/actions/' + quote(rename['name']), **EN)[1]
+            lims_lines = [re.sub(r'\d+', 'N', json.dumps(e, sort_keys=True)) for e in page['log'] if e['change'] == 'action_notified']   # the run's line in the action's log
+            lims_notices = lim.get('/api/workspace/notices')[1]
         self.assertEqual(len(set(map(json.dumps, said.values()))), 1, said)   # alike, whatever lim's hidden orders are
         self.assertEqual(len(set(map(json.dumps, lims_runs))), 1, lims_runs)   # each run's outcome, reason and counts: whether anyone was reached says it too
-        self.assertEqual(sorted(r['counts']['email_queued'] for r in anns_runs), [0, 0, 1, 1])   # the truth, to Ann
+        self.assertEqual((len(lims_lines), len(set(lims_lines))), (4, 1), lims_lines)   # the log says a run was worked out, alike for all four
+        self.assertEqual(lims_notices['notices'], [])   # lim, the approver, is told nothing
+        mails = lambda c: c['email_queued'] + c['email_sent'] + c['email_failed']   # the sender may have tried it by now
+        self.assertEqual(sorted(mails(r['counts']) for r in anns_runs), [0, 0, 1, 1])   # the truth, to Ann
         self.assertEqual(sorted(r['outcome'] for r in anns_runs), ['nobody', 'nobody', 'sent', 'sent'])
 
     def test_an_aggregate_notice_condition_is_worked_out_on_the_teams_data_when_a_limited_approver_approves(self):
