@@ -6,7 +6,8 @@ What is held here:
 - a type a reader may not see leaves no trace in their groups: not named, not counted, and a group of only such types is absent, as one that does not exist;
 - grouping changes no answer: the types list, the Q&A scope, an OntoPoc Query and the unfiltered map are the same bytes before and after;
 - the map filtered by a group shows its types and their neighbours, and the relations that touch the group;
-- each change is a line of the type's log, as other definition edits are.
+- each move is a line of the type's log, as other definition edits are, and a rename a line of the group's;
+- a group has its own id: writes and the map's filter name it by id, so a group a writer sees none of is never joined, and two of one name stay two.
 No model is called."""
 import base64
 import json
@@ -38,6 +39,22 @@ def must(response, what):
 def confirm_type(bob, type_id):
     page = must(bob.get(f'/api/workspace/types/{type_id}'), type_id)
     must(bob.post('/api/workspace/types/confirm', {'id': type_id, 'version': page['version'], 'seen': page['seen']}), f'confirm {type_id}')
+
+
+def gid(client, name: str) -> int:
+    """The id of the one group of this name the client sees."""
+    found = [g['id'] for g in must(client.get(GROUPS), 'groups')['groups'] if g['name'] == name]
+    assert len(found) == 1, (name, found)
+    return found[0]
+
+
+def plain(groups: list[dict]) -> list[dict]:
+    """Groups without their ids, to compare what a reader is shown."""
+    return [{k: v for k, v in g.items() if k != 'id'} for g in groups]
+
+
+def group_map(gid_) -> str:
+    return f'/api/workspace/graph/relations?group={gid_}'
 
 
 def without_times(body):
@@ -75,10 +92,11 @@ class TypeGroupTests(SigningTestCase):
             ann, vera = team['ann'], team['vera']
             self.assertEqual(must(vera.get(GROUPS), 'no groups')['groups'], [])
             body = must(ann.post(GROUPS, {'name': 'Sales', 'types': ['order', 'customer']}), 'group')
-            self.assertEqual(body['groups'], [{'name': 'Sales', 'types': ['customer', 'order'], 'count': 2}])
+            self.assertEqual(plain(body['groups']), [{'name': 'Sales', 'types': ['customer', 'order'], 'count': 2}])
+            self.assertIsInstance(body['groups'][0]['id'], int)
             self.assertEqual(body['ungrouped'], ['part', 'secret'])
             seen = must(vera.get(GROUPS, headers={'Accept-Language': 'en'}), 'groups')
-            self.assertEqual(seen['groups'], [{'name': 'Sales', 'types': ['customer', 'order'], 'count': 2}])
+            self.assertEqual(seen['groups'], body['groups'])
             self.assertEqual(seen['ungrouped'], ['part'])
             self.assertIn('grants no access', seen['note'])   # a group grants nothing, and says so
 
@@ -87,31 +105,42 @@ class TypeGroupTests(SigningTestCase):
             ann = self.workspace(base)['ann']
             must(ann.post(GROUPS, {'name': 'Sales', 'types': ['order', 'customer']}), 'sales')
             body = must(ann.post(GROUPS, {'name': 'People', 'types': ['customer']}), 'people')
-            self.assertEqual(body['groups'], [{'name': 'People', 'types': ['customer'], 'count': 1}, {'name': 'Sales', 'types': ['order'], 'count': 1}])
-            body = must(ann.post(GROUPS, {'name': 'Sales', 'types': []}), 'emptied')   # a group with no types is gone
+            self.assertEqual(plain(body['groups']), [{'name': 'People', 'types': ['customer'], 'count': 1}, {'name': 'Sales', 'types': ['order'], 'count': 1}])
+            sales, people = gid(ann, 'Sales'), gid(ann, 'People')
+            body = must(ann.post(GROUPS, {'group': sales, 'types': []}), 'emptied')   # a group with no types is gone
             self.assertEqual([g['name'] for g in body['groups']], ['People'])
-            body = must(ann.post(GROUPS, {'name': 'People', 'new_name': 'Parties'}), 'renamed')
-            self.assertEqual(body['groups'], [{'name': 'Parties', 'types': ['customer'], 'count': 1}])
+            body = must(ann.post(GROUPS, {'group': people, 'new_name': 'Parties'}), 'renamed')
+            self.assertEqual(body['groups'], [{'id': people, 'name': 'Parties', 'types': ['customer'], 'count': 1}])   # the same group: its id stays
+            status, _ = ann.post(GROUPS, {'group': sales, 'types': ['order']})   # an ended group is gone
+            self.assertEqual(status, 404)
 
     def test_wrong_requests_are_refused_and_a_viewer_may_not_group(self):
         with self.service() as (base, _):
             team = self.workspace(base)
             ann, vera = team['ann'], team['vera']
+            must(ann.post(GROUPS, {'name': 'Sales', 'types': ['order']}), 'sales')
+            sales = gid(ann, 'Sales')
             for payload in ({'name': '', 'types': ['order']}, {'name': 'a\nb', 'types': ['order']}, {'name': 'x' * 61, 'types': ['order']},
-                            {'name': 'Sales', 'types': 'order'}, {'name': 'Sales'}, {'name': 'Sales', 'types': ['order'], 'extra': 1}):
+                            {'name': 'Stock', 'types': 'order'}, {'name': 'Stock'}, {'name': 'Stock', 'types': []}, {'name': 'Stock', 'types': ['part'], 'extra': 1},
+                            {'name': 'Stock', 'group': sales, 'types': ['part']}, {'group': sales}, {'group': 'one', 'types': ['part']}, {'name': 'Stock', 'new_name': 'X'}):
                 status, body = ann.post(GROUPS, payload)
                 self.assertEqual(status, 400, (payload, body))
-            status, _ = ann.post(GROUPS, {'name': 'Sales', 'types': ['nothing']})
+            status, _ = ann.post(GROUPS, {'name': 'Stock', 'types': ['nothing']})
             self.assertEqual(status, 404)
-            status, _ = vera.post(GROUPS, {'name': 'Sales', 'types': ['order']})
+            status, _ = ann.post(GROUPS, {'group': 999, 'types': ['part']})
+            self.assertEqual(status, 404)
+            status, _ = ann.post(GROUPS, {'name': 'Sales', 'types': ['part']})   # a second group of a name the writer sees: refused
+            self.assertEqual(status, 409)
+            status, _ = vera.post(GROUPS, {'name': 'Stock', 'types': ['order']})
             self.assertEqual(status, 403)
 
     def test_each_change_is_a_line_of_the_types_log(self):
         with self.service() as (base, out):
             ann = self.workspace(base)['ann']
             must(ann.post(GROUPS, {'name': 'Sales', 'types': ['order']}), 'group')
-            must(ann.post(GROUPS, {'name': 'Sales', 'new_name': 'Orders'}), 'rename')
-            must(ann.post(GROUPS, {'name': 'Orders', 'types': []}), 'ungroup')
+            sales = gid(ann, 'Sales')
+            must(ann.post(GROUPS, {'group': sales, 'new_name': 'Orders'}), 'rename')
+            must(ann.post(GROUPS, {'group': sales, 'types': []}), 'ungroup')
             lines = [e for e in must(ann.get('/api/workspace/types/order/log', headers={'Accept-Language': 'en'}), 'log')['log'] if e['change'] == 'group_changed']
             self.assertEqual([(e['who'], e['text']) for e in lines], [('Ann', 'Group: Orders → (none)'), ('Ann', 'Group: (none) → Sales')])   # a rename is the group's line
             conn = sqlite3.connect(out / 'workspace.sqlite')
@@ -120,12 +149,12 @@ class TypeGroupTests(SigningTestCase):
                 renamed = conn.execute("SELECT who, element_id, before_json, after_json FROM log WHERE change = 'group_renamed'").fetchall()
             finally:
                 conn.close()
-            self.assertIn(({'group': None}, {'group': 'Sales'}), [(json.loads(b), json.loads(a)) for b, a in stored])   # before and after, as other edits keep them
+            self.assertIn(({'group': None, 'group_id': None}, {'group': 'Sales', 'group_id': sales}), [(json.loads(b), json.loads(a)) for b, a in stored])   # before and after
             self.assertEqual(len(stored), 2)
-            self.assertEqual([(w, e, json.loads(b), json.loads(a)) for w, e, b, a in renamed], [('Ann', 'typegroup:Orders', {'name': 'Sales'}, {'name': 'Orders'})])
+            self.assertEqual([(w, e, json.loads(b), json.loads(a)) for w, e, b, a in renamed], [('Ann', f'typegroup:{sales}', {'name': 'Sales'}, {'name': 'Orders'})])
             # putting a type in the group it is already in changes nothing and writes nothing
-            must(ann.post(GROUPS, {'name': 'Sales', 'types': ['customer']}), 'again')
-            must(ann.post(GROUPS, {'name': 'Sales', 'types': ['customer']}), 'again')
+            must(ann.post(GROUPS, {'name': 'Stock', 'types': ['customer']}), 'stock')
+            must(ann.post(GROUPS, {'group': gid(ann, 'Stock'), 'types': ['customer']}), 'again')
             lines = [e for e in must(ann.get('/api/workspace/types/customer/log'), 'log')['log'] if e['change'] == 'group_changed']
             self.assertEqual(len(lines), 1)
 
@@ -136,30 +165,57 @@ class TypeGroupTests(SigningTestCase):
             team = self.workspace(base)
             ann = team['ann']
             must(ann.post(GROUPS, {'name': 'Sales', 'types': ['order', 'customer']}), 'sales')
+            sales = gid(ann, 'Sales')
             before = {r: must(team[r].get(GROUPS), r) for r in ('vera', 'lena')}
-            must(ann.post(GROUPS, {'name': 'Sales', 'types': ['order', 'customer', 'secret']}), 'secret in sales')
-            self.assertEqual(must(ann.get(GROUPS), 'ann')['groups'], [{'name': 'Sales', 'types': ['customer', 'order', 'secret'], 'count': 3}])
+            must(ann.post(GROUPS, {'group': sales, 'types': ['order', 'customer', 'secret']}), 'secret in sales')
+            self.assertEqual(plain(must(ann.get(GROUPS), 'ann')['groups']), [{'name': 'Sales', 'types': ['customer', 'order', 'secret'], 'count': 3}])
             for reader in ('vera', 'lena'):
                 self.assertEqual(must(team[reader].get(GROUPS), reader), before[reader], reader)   # not named, not counted
             must(ann.post(GROUPS, {'name': 'Vault', 'types': ['secret']}), 'vault')   # a group of only what they may not see: absent to them
+            vault = gid(ann, 'Vault')
             for reader in ('vera', 'lena'):
                 self.assertEqual(must(team[reader].get(GROUPS), reader), before[reader], reader)
-                vault = must(team[reader].get('/api/workspace/graph/relations?group=Vault'), reader)
-                nowhere = must(team[reader].get('/api/workspace/graph/relations?group=Nowhere'), reader)
-                self.assertEqual({**vault, 'group': {**vault['group'], 'name': None}}, {**nowhere, 'group': {**nowhere['group'], 'name': None}}, reader)   # drawn as no group
+                hidden = must(team[reader].get(group_map(vault)), reader)
+                nowhere = must(team[reader].get(group_map(999)), reader)
+                self.assertEqual({**hidden, 'group': {**hidden['group'], 'id': None}}, {**nowhere, 'group': {**nowhere['group'], 'id': None}}, reader)   # drawn as no group
+                self.assertIsNone(hidden['group']['name'])   # its name is not told either
+                status, _ = team[reader].post(GROUPS, {'group': vault, 'types': ['part']}) if reader == 'lena' else (404, None)
+                self.assertEqual(status, 404)   # nor written to: the same refusal as a group that does not exist
 
     def test_a_limited_builder_cannot_name_or_move_a_type_kept_from_them(self):
         with self.service() as (base, _):
             team = self.workspace(base)
             ann, lena = team['ann'], team['lena']
             must(ann.post(GROUPS, {'name': 'Sales', 'types': ['order', 'secret']}), 'sales')
-            hidden = lena.post(GROUPS, {'name': 'Sales', 'types': ['secret']})
-            absent = lena.post(GROUPS, {'name': 'Sales', 'types': ['nothing']})
+            sales = gid(ann, 'Sales')
+            hidden = lena.post(GROUPS, {'group': sales, 'types': ['secret']})
+            absent = lena.post(GROUPS, {'group': sales, 'types': ['nothing']})
             self.assertEqual(hidden[0], 404)
             self.assertEqual(hidden[1]['error'].replace('secret', '?'), absent[1]['error'].replace('nothing', '?'))   # the same refusal as a type that does not exist
-            body = must(lena.post(GROUPS, {'name': 'Sales', 'types': []}), 'lena empties what she sees')
+            body = must(lena.post(GROUPS, {'group': sales, 'types': []}), 'lena empties what she sees')
             self.assertEqual(body['groups'], [])
-            self.assertEqual(must(ann.get(GROUPS), 'ann')['groups'], [{'name': 'Sales', 'types': ['secret'], 'count': 1}])   # the type kept from her stays where it was
+            self.assertEqual(must(ann.get(GROUPS), 'ann')['groups'], [{'id': sales, 'name': 'Sales', 'types': ['secret'], 'count': 1}])   # the type kept from her stays
+
+    def test_a_group_of_only_hidden_types_is_never_joined_and_two_of_a_name_stay_two(self):
+        """The re-review's repro: Vault = {secret}; lena, who may not see secret, makes a Vault of part. Two groups, not one that holds both."""
+        with self.service() as (base, _):
+            team = self.workspace(base)
+            ann, lena = team['ann'], team['lena']
+            must(ann.post(GROUPS, {'name': 'Vault', 'types': ['secret']}), 'ann vault')
+            body = must(lena.post(GROUPS, {'name': 'Vault', 'types': ['part']}), 'lena vault')
+            self.assertEqual(plain(body['groups']), [{'name': 'Vault', 'types': ['part'], 'count': 1}])
+            groups = must(ann.get(GROUPS), 'ann')['groups']
+            self.assertEqual(sorted((g['name'], tuple(g['types'])) for g in groups), [('Vault', ('part',)), ('Vault', ('secret',))])
+            self.assertEqual(len({g['id'] for g in groups}), 2)
+            # a rename onto a name taken only by groups the writer cannot see makes no merge either
+            must(lena.post(GROUPS, {'name': 'Stock', 'types': ['customer']}), 'stock')
+            must(lena.post(GROUPS, {'group': gid(lena, 'Stock'), 'new_name': 'Vault2'}), 'renamed')
+            must(ann.post(GROUPS, {'name': 'Hidden', 'types': ['order']}), 'ann hidden')
+            ids = {u['username']: u['id'] for u in must(team['admin'].get('/api/users'), 'users')['users']}
+            must(team['admin'].post('/api/workspace/permissions', {'type': 'order', 'visible_to': [ids['ann'], ids['bob']]}), 'order kept from lena')
+            must(lena.post(GROUPS, {'group': gid(lena, 'Vault2'), 'new_name': 'Hidden'}), 'onto a name lena sees none of')
+            self.assertEqual(sorted((g['name'], tuple(g['types'])) for g in must(ann.get(GROUPS), 'ann')['groups']),
+                             [('Hidden', ('customer',)), ('Hidden', ('order',)), ('Vault', ('part',)), ('Vault', ('secret',))])
 
     # --- grouping changes no answer ----------------------------------------------------------------------------------------------------------------------
 
@@ -187,18 +243,20 @@ class TypeGroupTests(SigningTestCase):
             team = self.workspace(base)
             ann, vera = team['ann'], team['vera']
             must(ann.post(GROUPS, {'name': 'People', 'types': ['customer']}), 'people')
+            people = gid(ann, 'People')
             whole = must(vera.get('/api/workspace/graph/relations'), 'whole')
             for reader in (ann, vera):
-                graph = must(reader.get('/api/workspace/graph/relations?group=People'), 'filtered')
+                graph = must(reader.get(group_map(people)), 'filtered')
                 self.assertEqual({n['key']: n['in_group'] for n in graph['nodes']}, {'customer': True, 'order': False})   # part touches nothing; secret is not drawn
                 self.assertEqual([e['key'] for e in graph['edges']], ['order_customer'])
-                self.assertEqual(graph['group'], {'name': 'People', 'types': 1, 'neighbours': 1})
-            filtered = must(vera.get('/api/workspace/graph/relations?group=People'), 'filtered')
+                self.assertEqual(graph['group'], {'id': people, 'name': 'People', 'types': 1, 'neighbours': 1})
+            filtered = must(vera.get(group_map(people)), 'filtered')
             same = next(n for n in whole['nodes'] if n['key'] == 'customer')
             self.assertEqual({k: v for k, v in next(n for n in filtered['nodes'] if n['key'] == 'customer').items() if k != 'in_group'}, same)   # a node is drawn as on the whole map
             self.assertNotIn('hidden_types', filtered)   # the whole map's count of types kept from the reader is not a group's: the group's map leaves it out
-            empty = must(vera.get('/api/workspace/graph/relations?group=Nowhere'), 'unknown')
-            self.assertEqual((empty['nodes'], empty['edges'], empty['group']), ([], [], {'name': 'Nowhere', 'types': 0, 'neighbours': 0}))
+            for unknown in ('999', 'People', '1e3', ''):
+                empty = must(vera.get('/api/workspace/graph/relations?group=' + unknown), unknown)
+                self.assertEqual((empty['nodes'], empty['edges'], empty['group']['types'], empty['group']['name']), ([], [], 0, None), unknown)
 
     def test_a_neighbour_kept_from_the_reader_is_not_drawn(self):
         with self.service() as (base, _):
@@ -209,10 +267,11 @@ class TypeGroupTests(SigningTestCase):
             relation = must(bob.get('/api/workspace/relations/secret_customer'), 'relation page')
             must(bob.post('/api/workspace/relations/confirm', {'id': 'secret_customer', 'version': relation['version'], 'seen': relation['check']['signature']}), 'confirm')
             must(ann.post(GROUPS, {'name': 'People', 'types': ['customer']}), 'people')
-            self.assertEqual({n['key'] for n in must(ann.get('/api/workspace/graph/relations?group=People'), 'ann')['nodes']}, {'customer', 'order', 'secret'})
-            graph = must(lena.get('/api/workspace/graph/relations?group=People'), 'lena')
+            people = gid(ann, 'People')
+            self.assertEqual({n['key'] for n in must(ann.get(group_map(people)), 'ann')['nodes']}, {'customer', 'order', 'secret'})
+            graph = must(lena.get(group_map(people)), 'lena')
             self.assertEqual({n['key'] for n in graph['nodes']}, {'customer', 'order'})
-            self.assertEqual(graph['group'], {'name': 'People', 'types': 1, 'neighbours': 1})
+            self.assertEqual(graph['group'], {'id': people, 'name': 'People', 'types': 1, 'neighbours': 1})
 
 
 class OneMomentTests(SigningTestCase):
@@ -263,7 +322,8 @@ class OneMomentTests(SigningTestCase):
             must(team['ann'].post(GROUPS, {'name': 'Sales', 'types': ['order', 'customer']}), 'sales')
             before = must(team['vera'].get(GROUPS), 'before')
             # in one commit: part goes into Sales and is kept from vera. Before it, part is hers and in no group; after it, it is not hers.
-            patch, done = self.between(out, type_groups, '_stored', [self.hide(out, team, 'part'), ("INSERT INTO type_group(type_id, name) VALUES ('part', 'Sales')", ())])
+            sales = gid(team['ann'], 'Sales')
+            patch, done = self.between(out, type_groups, '_stored', [self.hide(out, team, 'part'), ('INSERT INTO type_group_member(type_id, group_id) VALUES (?, ?)', ('part', sales))])
             with patch:
                 seen = must(team['vera'].get(GROUPS), 'groups')
             self.assertEqual(done, [True])
@@ -275,13 +335,17 @@ class OneMomentTests(SigningTestCase):
         with self.service() as (base, out):
             team = self.workspace(base)
             must(team['ann'].post(GROUPS, {'name': 'Stock', 'types': ['part']}), 'the table exists')
-            # in one commit: customer goes into People and order is kept from vera. Before it, People does not exist; after it, People is customer alone.
-            patch, done = self.between(out, type_groups, 'members', [self.hide(out, team, 'order'), ("INSERT INTO type_group(type_id, name) VALUES ('customer', 'People')", ())])
+            must(team['ann'].post(GROUPS, {'name': 'People', 'types': ['part']}), 'people')
+            people = gid(team['ann'], 'People')   # holds nothing vera sees but part; part is moved out below, so People is empty to her
+            must(team['ann'].post(GROUPS, {'group': gid(team['ann'], 'Stock'), 'types': ['part']}), 'part back to stock')
+            must(team['ann'].post(GROUPS, {'group': people, 'types': ['secret']}), 'people holds only secret')
+            # in one commit: customer goes into People and order is kept from vera. Before it, People is nothing to her; after it, People is customer alone.
+            patch, done = self.between(out, type_groups, 'members', [self.hide(out, team, 'order'), ('INSERT INTO type_group_member(type_id, group_id) VALUES (?, ?)', ('customer', people))])
             with patch:
-                graph = must(team['vera'].get('/api/workspace/graph/relations?group=People'), 'map')
+                graph = must(team['vera'].get(group_map(people)), 'map')
             self.assertEqual(done, [True])
-            self.assertEqual((graph['nodes'], graph['edges'], graph['group']), ([], [], {'name': 'People', 'types': 0, 'neighbours': 0}))   # the moment before
-            after = must(team['vera'].get('/api/workspace/graph/relations?group=People'), 'after')
+            self.assertEqual((graph['nodes'], graph['edges'], graph['group']), ([], [], {'id': people, 'name': None, 'types': 0, 'neighbours': 0}))   # the moment before
+            after = must(team['vera'].get(group_map(people)), 'after')
             self.assertEqual(([n['key'] for n in after['nodes']], after['edges']), (['customer'], []))   # the moment after
 
 
@@ -293,7 +357,8 @@ class ReviewNotesTests(SigningTestCase):
     def test_a_name_that_cannot_be_encoded_is_refused_not_a_dropped_connection(self):
         with self.service() as (base, _):
             ann = self.workspace(base)['ann']
-            for payload in ({'name': 'S', 'types': ['\ud800']}, {'name': '\ud800', 'types': ['order']}, {'name': 'S', 'new_name': 'a\udfff'}):
+            must(ann.post(GROUPS, {'name': 'S', 'types': ['order']}), 's')
+            for payload in ({'name': 'T', 'types': ['\ud800']}, {'name': '\ud800', 'types': ['order']}, {'group': gid(ann, 'S'), 'new_name': 'a\udfff'}):
                 status, body = ann.post(GROUPS, payload)
                 self.assertEqual(status, 400, (payload, body))
             status, body = ann.post('/api/workspace/query', {'text': 'SELECT count(o) FROM (o:\ud800)'})   # the shared reply: a refusal, whatever it quotes
@@ -303,14 +368,15 @@ class ReviewNotesTests(SigningTestCase):
         with self.service() as (base, out):
             team = self.workspace(base)
             must(team['ann'].post(GROUPS, {'name': 'Sales', 'types': ['order', 'secret']}), 'sales')
-            must(team['lena'].post(GROUPS, {'name': 'Sales', 'new_name': 'Orders'}), 'lena renames')
-            self.assertEqual(must(team['ann'].get(GROUPS), 'ann')['groups'], [{'name': 'Orders', 'types': ['order', 'secret'], 'count': 2}])
+            sales = gid(team['ann'], 'Sales')
+            must(team['lena'].post(GROUPS, {'group': sales, 'new_name': 'Orders'}), 'lena renames')
+            self.assertEqual(must(team['ann'].get(GROUPS), 'ann')['groups'], [{'id': sales, 'name': 'Orders', 'types': ['order', 'secret'], 'count': 2}])
             conn = sqlite3.connect(out / 'workspace.sqlite')
             try:
                 lena = conn.execute("SELECT element_id, change FROM log WHERE who = 'Lena'").fetchall()
             finally:
                 conn.close()
-            self.assertEqual(lena, [('typegroup:Orders', 'group_renamed')])
+            self.assertEqual(lena, [(f'typegroup:{sales}', 'group_renamed')])
 
     def test_invisible_and_direction_characters_are_refused_and_one_name_is_one_group(self):
         with self.service() as (base, _):
@@ -319,11 +385,11 @@ class ReviewNotesTests(SigningTestCase):
             for name in ('Caf\u00e9\u200b', 'Caf\u200d\u00e9', '\u202eSales', 'Sales\u2066', '\ufeffSales', 'Sa\u00adles'):
                 status, body = ann.post(GROUPS, {'name': name, 'types': ['customer']})
                 self.assertEqual(status, 400, (name, body))
-            body = must(ann.post(GROUPS, {'name': 'Cafe\u0301', 'types': ['order', 'customer']}), 'decomposed')   # the same name, written decomposed: the same group
-            self.assertEqual(body['groups'], [{'name': 'Caf\u00e9', 'types': ['customer', 'order'], 'count': 2}])
+            status, body = ann.post(GROUPS, {'name': 'Cafe\u0301', 'types': ['customer']})   # the same name, written decomposed: a second group of it, refused
+            self.assertEqual(status, 409, body)
             body = must(ann.post(GROUPS, {'name': 'Big \u00a0  lab', 'types': ['part']}), 'spaces')   # runs of spaces are one space
             self.assertIn('Big lab', [g['name'] for g in body['groups']])
-            status, body = ann.post(GROUPS, {'name': 'Big lab', 'new_name': 'Cafe\u0301'})   # renaming onto another group the writer sees: refused
+            status, body = ann.post(GROUPS, {'group': gid(ann, 'Big lab'), 'new_name': 'Cafe\u0301'})   # renaming onto another group the writer sees: refused
             self.assertEqual(status, 409, body)
 
     def test_the_list_and_the_map_count_a_viewers_waiting_type_alike(self):
@@ -335,7 +401,31 @@ class ReviewNotesTests(SigningTestCase):
             listed = {t['id']: t for t in must(vera.get('/api/workspace/types'), 'types')['types']}
             self.assertTrue(listed['part'].get('waiting'), listed['part'])
             groups = must(vera.get(GROUPS), 'groups')['groups']
-            graph = must(vera.get('/api/workspace/graph/relations?group=Mixed'), 'map')
-            self.assertEqual(groups, [{'name': 'Mixed', 'types': ['customer', 'part'], 'count': 2}])
+            graph = must(vera.get(group_map(gid(ann, 'Mixed'))), 'map')
+            self.assertEqual(plain(groups), [{'name': 'Mixed', 'types': ['customer', 'part'], 'count': 2}])
             self.assertEqual(graph['group']['types'], 2)   # counted as the list counts it
             self.assertEqual({n['key'] for n in graph['nodes'] if n['in_group']}, {'customer'})   # drawn as the whole map draws it: a waiting type is not drawn to a viewer
+
+
+class LegacyRowsTests(SigningTestCase):
+    """Groups kept by name (the table before ids) are moved to groups with ids when the workspace is opened: one group per name, every member kept."""
+
+    def test_name_keyed_rows_become_groups_with_ids(self):
+        from ontology_poc_generator.workspace_store import open_workspace
+        with self.service() as (base, out):
+            team = TypeGroupTests.workspace(self, base)
+            conn = sqlite3.connect(out / 'workspace.sqlite', isolation_level=None)
+            try:
+                conn.execute('CREATE TABLE type_group (type_id TEXT PRIMARY KEY, name TEXT NOT NULL)')
+                conn.executemany('INSERT INTO type_group(type_id, name) VALUES (?, ?)', [('order', 'Sales'), ('customer', 'Sales'), ('part', 'Stock')])
+            finally:
+                conn.close()
+            open_workspace(out / 'workspace.sqlite').close()
+            groups = must(team['ann'].get(GROUPS), 'ann')['groups']
+            self.assertEqual(plain(groups), [{'name': 'Sales', 'types': ['customer', 'order'], 'count': 2}, {'name': 'Stock', 'types': ['part'], 'count': 1}])
+            self.assertEqual(len({g['id'] for g in groups}), 2)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            try:
+                self.assertEqual([r[1] for r in conn.execute('PRAGMA table_info(type_group)')], ['id', 'name'])
+            finally:
+                conn.close()

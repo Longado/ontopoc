@@ -159,7 +159,7 @@ CALLS = [
     ('GET', '/api/workspace/relations/order_customer', None),
     ('GET', '/api/workspace/relations/order_customer/log', None),
     ('GET', '/api/workspace/graph/relations', None),
-    ('GET', '/api/workspace/graph/relations?group=Sales', None),   # the map filtered by a group (type_groups): its types and their neighbours, as the reader may see them
+    ('GET', '/api/workspace/graph/relations?group=1', None),   # the map filtered by a group (type_groups): its types and their neighbours, as the reader may see them
     ('GET', '/api/workspace/type-groups', None),   # the groups: in the type variant the hidden type is in Sales too, and must leave no trace
     ('GET', '/api/workspace/graph/lineage', None),
     ('GET', '/api/workspace/tasks', None),
@@ -761,7 +761,8 @@ def build_state(team, variant: str):
                                                'properties': [{'column': c} for c in ('secret_id', 'customer_id', 'margin')]}), 'secret')
         confirm_type(bob, 'secret')
         must(admin.post('/api/workspace/permissions', {'type': 'secret', 'visible_to': [ids['ann'], ids['bob']]}), 'permissions')
-        must(ann.post('/api/workspace/type-groups', {'name': 'Sales', 'types': ['order', 'customer', 'secret']}), 'secret in the group')   # counted for ann, absent for the readers
+        sales = next(g['id'] for g in must(ann.get('/api/workspace/type-groups'), 'groups')['groups'] if g['name'] == 'Sales')
+        must(ann.post('/api/workspace/type-groups', {'group': sales, 'types': ['order', 'customer', 'secret']}), 'secret in the group')   # counted for ann, absent for the readers
     if variant == 'pipeline':
         must(ann.post('/api/workspace/pipelines', {'name': 'secret_copy', 'description': '', 'spec': PIPELINE}), 'pipeline')
     if variant == 'doc':
