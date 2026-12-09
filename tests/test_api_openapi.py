@@ -19,24 +19,37 @@ def rendered(doc: dict) -> str:
     return json.dumps(doc, sort_keys=True, indent=2, ensure_ascii=False) + '\n'
 
 
-def covers(old, new, at: str, problems: list) -> None:
-    """`new` keeps every promise `old` makes to a client: every key, property and parameter; no field newly required (in a schema that had a required list
-    or none); no enum value lost and no enum where any value went; every oneOf/anyOf form still accepted; the same $ref; no allOf part added; every
-    other value the same (descriptions and summaries may be reworded). Lists of objects are compared item by item: parameters by (in, name), oneOf and
-    anyOf by a new form that covers each old one, others by position."""
+REQUEST, RESPONSE = frozenset({'request'}), frozenset({'response'})
+BOTH = REQUEST | RESPONSE
+
+
+def covers(old, new, at: str, problems: list, ways: frozenset = BOTH) -> None:
+    """`new` keeps every promise `old` makes to a client: every key, property and parameter; no enum value lost; every oneOf/anyOf form still accepted;
+    the same $ref; no allOf part added; every other value the same (descriptions and summaries may be reworded). `required` by direction (`ways`: what a
+    client sends, what it is sent, or both): a request may only lose required fields and a response only gain them; an enum or const where there was none
+    narrows a request. Lists of objects are compared item by item: parameters by (in, name), oneOf and anyOf by a new form that covers each old one,
+    others by position."""
     if isinstance(old, dict) and isinstance(new, dict):
         for key, value in old.items():
-            if key not in new:
-                problems.append(f'{at}.{key}: gone')
-            elif key == 'required' and isinstance(value, list):
-                extra = sorted(set(new[key]) - set(value)) if isinstance(new[key], list) else [new[key]]
-                if extra:
+            inner = REQUEST if key in ('requestBody', 'parameters') else RESPONSE if key == 'responses' else ways
+            if key == 'required' and isinstance(value, list):
+                kept = new.get(key, []) if isinstance(new.get(key, []), list) else [new[key]]
+                extra, lost = sorted(set(kept) - set(value)), sorted(set(value) - set(kept))
+                if extra and 'request' in ways:
                     problems.append(f'{at}: newly required {extra}')
+                if lost and 'response' in ways:
+                    problems.append(f'{at}: no longer promised {lost}')
+            elif key == 'required' and isinstance(value, bool):   # a parameter's
+                if new.get(key, False) and not value:
+                    problems.append(f'{at}: now required')
+            elif key not in new:
+                problems.append(f'{at}.{key}: gone')
             else:
-                covers(value, new[key], f'{at}.{key}', problems)
-        for key in ('required', 'enum', 'const'):
-            if key not in old and new.get(key):
-                problems.append(f'{at}: {key} {new[key]!r} where there was none')
+                covers(value, new[key], f'{at}.{key}', problems, inner)
+        if 'request' in ways:
+            for key in ('required', 'enum', 'const'):
+                if key not in old and new.get(key):
+                    problems.append(f'{at}: {key} {new[key]!r} where there was none')
     elif isinstance(old, list) and isinstance(new, list):
         last = at.rsplit('.', 1)[-1]
         if all(not isinstance(v, (dict, list)) for v in old):
@@ -51,13 +64,13 @@ def covers(old, new, at: str, problems: list) -> None:
                 if named(p) not in found:
                     problems.append(f'{at}[{named(p)}]: gone')
                 else:
-                    covers(p, found[named(p)], f'{at}[{named(p)}]', problems)
+                    covers(p, found[named(p)], f'{at}[{named(p)}]', problems, ways)
             for p in new:
                 if named(p) not in {named(q) for q in old} and isinstance(p, dict) and p.get('required'):
                     problems.append(f'{at}[{named(p)}]: a new required parameter')
         elif last in ('oneOf', 'anyOf'):
             for i, form in enumerate(old):
-                if not any(not _found(form, other, f'{at}[{i}]') for other in new):
+                if not any(not _found(form, other, f'{at}[{i}]', ways) for other in new):
                     problems.append(f'{at}[{i}]: no form takes {form!r} any more')
         else:
             if last == 'allOf' and len(new) > len(old):
@@ -66,15 +79,35 @@ def covers(old, new, at: str, problems: list) -> None:
                 if i >= len(new):
                     problems.append(f'{at}[{i}]: gone')
                 else:
-                    covers(value, new[i], f'{at}[{i}]', problems)
+                    covers(value, new[i], f'{at}[{i}]', problems, ways)
     elif old != new and not at.endswith(('.description', '.summary')):
         problems.append(f'{at}: {old!r} became {new!r}')
 
 
-def _found(old, new, at: str) -> list:
+def _found(old, new, at: str, ways: frozenset) -> list:
     problems: list = []
-    covers(old, new, at, problems)
+    covers(old, new, at, problems, ways)
     return problems
+
+
+def directions(doc: dict) -> dict:
+    """Each component schema's direction: sent by a client (a request body's or a parameter's, and what they refer to), sent to one (a response's), or
+    both; a schema nothing refers to counts as both."""
+    refs = lambda node: {r.rsplit('/', 1)[-1] for r in re.findall(r'"\$ref": "(#/components/schemas/[^"]+)"', json.dumps(node))}   # noqa: E731
+    schemas = doc.get('components', {}).get('schemas', {})
+    found: dict = {}
+    for item in doc.get('paths', {}).values():
+        for op in item.values():
+            if not isinstance(op, dict):
+                continue
+            for way, parts in (('request', (op.get('requestBody'), op.get('parameters'))), ('response', (op.get('responses'),))):
+                todo = list(refs(parts))
+                while todo:
+                    name = todo.pop()
+                    if way not in found.setdefault(name, set()):
+                        found[name].add(way)
+                        todo += refs(schemas.get(name, {}))
+    return {name: frozenset(found.get(name) or BOTH) for name in schemas}
 
 
 def breaking_changes() -> dict:
@@ -129,8 +162,16 @@ def breaking_changes() -> dict:
 
 def problems_between(old: dict, new: dict) -> list:
     problems: list = []
-    for part in ('paths', 'components', 'security'):
-        covers(old.get(part), new.get(part), part, problems)
+    covers(old.get('paths'), new.get('paths'), 'paths', problems)
+    covers(old.get('security'), new.get('security'), 'security', problems)
+    old_parts, new_parts = old.get('components', {}), new.get('components', {})
+    covers({k: v for k, v in old_parts.items() if k != 'schemas'}, {k: v for k, v in new_parts.items() if k != 'schemas'}, 'components', problems)
+    ways, now = directions(old), new_parts.get('schemas', {})
+    for name, schema in old_parts.get('schemas', {}).items():
+        if name not in now:
+            problems.append(f'components.schemas.{name}: gone')
+        else:
+            covers(schema, now[name], f'components.schemas.{name}', problems, ways[name])
     return problems
 
 
