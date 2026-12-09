@@ -10,8 +10,10 @@ still moves it:
     ONTOPOC_STATEMENT_SECONDS   how long a database source's statement may run (source_connect.STATEMENT_SECONDS, 60)
     ONTOPOC_IMPORT_COPY_ROWS    rows a staged import copies into the workspace per write transaction (COPY_ROWS here, 0: the whole table in one); a smaller
                                 number lets other writes in between a large copy's pieces
-    ONTOPOC_STAGED_FILES        table files one person may have staged and not yet uploaded (STAGED_FILES here, 10); staging one more removes their oldest
-    ONTOPOC_STAGED_BYTES        the bytes of those files together (STAGED_BYTES here, 2 GiB); the same
+    ONTOPOC_STAGED_FILES        table files one person may have staged and not yet uploaded, and so the files one upload may carry (STAGED_FILES here,
+                                100); past it a new one is refused in words until some are used, discarded or an hour old
+    ONTOPOC_STAGED_BYTES        the bytes of those files together (unset: ONTOPOC_STAGED_FILES files at ONTOPOC_UPLOAD_MAX_BYTES each, so an upload the
+                                other two allow always fits); the same
 
 A value that is not a whole number between the least and the most the setting takes is not used: the default is, and the service's log says so. The public demo
 sets none.
@@ -25,8 +27,8 @@ import threading
 
 LOG = logging.getLogger(__name__)
 COPY_ROWS = 0   # ONTOPOC_IMPORT_COPY_ROWS unset: a staged import is copied in one write transaction
-STAGED_FILES = 10   # ONTOPOC_STAGED_FILES unset
-STAGED_BYTES = 2 * 1024 ** 3   # ONTOPOC_STAGED_BYTES unset: ten files at the self-hosted upload limit
+STAGED_FILES = 100   # ONTOPOC_STAGED_FILES unset
+STAGED_BYTES = 0   # ONTOPOC_STAGED_BYTES unset: worked out from the other two (staged_bytes)
 
 GIB = 1024 ** 3
 SETTINGS = {   # name -> (the module that owns the default, its constant, the least value taken, the most)
@@ -117,7 +119,7 @@ def staged_files() -> int:
 
 
 def staged_bytes() -> int:
-    return value('ONTOPOC_STAGED_BYTES')
+    return value('ONTOPOC_STAGED_BYTES') or staged_files() * upload_max_bytes()
 
 
 def said(admin: bool) -> dict:
@@ -126,6 +128,7 @@ def said(admin: bool) -> dict:
     keys = {'upload_max_bytes': 'ONTOPOC_UPLOAD_MAX_BYTES', 'upload_max_cells': 'ONTOPOC_UPLOAD_MAX_CELLS', 'pull_max_rows': 'ONTOPOC_PULL_MAX_ROWS',
             'pull_max_bytes': 'ONTOPOC_PULL_MAX_BYTES', 'statement_seconds': 'ONTOPOC_STATEMENT_SECONDS', 'copy_rows': 'ONTOPOC_IMPORT_COPY_ROWS',
             'staged_files': 'ONTOPOC_STAGED_FILES', 'staged_bytes': 'ONTOPOC_STAGED_BYTES'}
+    worked = {'staged_bytes': staged_bytes}   # a default worked out from other settings
     if admin:
-        return {key: {'value': value(name), 'default': default(name), 'setting': name} for key, name in keys.items()}
-    return {key: value(name) for key, name in keys.items()}
+        return {key: {'value': worked[key]() if key in worked else value(name), 'default': default(name), 'setting': name} for key, name in keys.items()}
+    return {key: worked[key]() if key in worked else value(name) for key, name in keys.items()}

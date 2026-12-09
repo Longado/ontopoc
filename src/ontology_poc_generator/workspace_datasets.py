@@ -547,9 +547,9 @@ def stage_file(conn, stream, length: int, filename: str, user: dict | None) -> d
     folder = import_staging.directory_of(conn)
     staged = secrets.token_hex(16)
     path, meta = folder / f'{staged}.upload', folder / f'{staged}.json'
-    with _STAGING:   # the sweep, this person's quota and this file's place in it, together
+    with _STAGING:   # the sweep, this person's quota and this file's place in it, together (its meta counts it from now)
         import_staging._sweep(folder)
-        _make_room_for(folder, _owner(user), length)
+        _within_quota(folder, _owner(user), length)
         try:
             import_staging.ensure_room(folder, length)
         except import_staging.NoRoom as exc:
@@ -575,23 +575,42 @@ def stage_file(conn, stream, length: int, filename: str, user: dict | None) -> d
 _STAGING = threading.Lock()
 
 
-def _make_room_for(folder: Path, owner, length: int) -> None:
-    """This person's staged files that are not used yet, oldest first, removed until one more of `length` bytes keeps them within ONTOPOC_STAGED_FILES files
-    and ONTOPOC_STAGED_BYTES bytes. An id removed here is told it is not there, as one past its hour is."""
-    mine = []
+def _within_quota(folder: Path, owner, length: int) -> None:
+    """StageRefused (429), in words, when one more file of `length` bytes would take this person past ONTOPOC_STAGED_FILES files or ONTOPOC_STAGED_BYTES
+    bytes staged and not yet used. Nothing staged is removed to make room: the page may be staging the rest of the same upload."""
+    count, total = 0, 0
     for meta_path in folder.glob('*.json'):
         try:
             meta = json.loads(meta_path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
         if isinstance(meta, dict) and meta.get('user') == owner:
-            mine.append((float(meta.get('at') or 0), int(meta.get('bytes') or 0), meta_path.stem))
-    mine.sort()
-    files, total = import_limits.staged_files(), import_limits.staged_bytes()
-    while mine and (len(mine) + 1 > files or sum(b for _, b, _ in mine) + length > total):
-        _, _, oldest = mine.pop(0)
-        for suffix in ('.upload', '.json'):
-            (folder / f'{oldest}{suffix}').unlink(missing_ok=True)
+            count, total = count + 1, total + int(meta.get('bytes') or 0)
+    files, most = import_limits.staged_files(), import_limits.staged_bytes()
+    if count + 1 > files or total + length > most:
+        raise StageRefused(tr(f'你已经暂存了 {count:,} 个文件（{total / 1024 / 1024:,.1f} MB）还没上传，每人最多 {files:,} 个、{most / 1024 / 1024:,.0f} MB。'
+                              f'它们上传后或一小时后会清掉，那时再试',
+                              f'You have {count:,} staged files ({total / 1024 / 1024:,.1f} MB) not yet uploaded; one person may have {files:,} files and '
+                              f'{most / 1024 / 1024:,.0f} MB. They clear once they are uploaded or after an hour; try again then'), 429)
+
+
+def discard_staged(conn, ids, user: dict | None) -> int:
+    """This person's staged files among `ids` removed (the page let an upload go: back, cancel, an error): how many. Anyone else's, and anything that is not an
+    id, are left alone and not counted."""
+    folder, owner, gone = import_staging.directory_of(conn), _owner(user), 0
+    for staged in ids if isinstance(ids, list) else []:
+        if not (isinstance(staged, str) and STAGED_ID.fullmatch(staged)):
+            continue
+        meta_path = folder / f'{staged}.json'
+        try:
+            meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and meta.get('user') == owner:
+            (folder / f'{staged}.upload').unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            gone += 1
+    return gone
 
 
 def _gone_text() -> str:
@@ -628,7 +647,7 @@ class _Parsed:
         """Below the old caps the file is read whole, as before (load_table_file, the cells at the setting when it is lower). A CSV past the old size or the old
         cell cap, which the setting allows, is read a row at a time into a staging file (import_staging.stage_csv). A file that cannot be read keeps its refusal
         for sources(); a staged one is removed then, as it never will be read."""
-        if preview and self.id and self.size > company_sources.MAX_BYTES:
+        if preview and self.id and self.size > company_sources.MAX_BYTES and PurePath(self.filename).suffix.lower() == '.csv':   # an Excel file that size is refused as it is read
             raise PreviewTooLarge(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
         csv_file = PurePath(self.filename).suffix.lower() == '.csv'
         cap = import_limits.upload_max_cells()
@@ -697,6 +716,9 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
     """The parts of an upload with each staged one ({'staged': id, …}) looked up and read, outside the upload lock: {'filename', '_parsed', …} in its place;
     the others as they are. ValueError (nothing read) when an id is not one of this person's staged files; with preview, when a file is above the old caps.
     release() what it returns."""
+    most = import_limits.staged_files()
+    if len(parts) > most:   # a page upload stages each file first: more than one person may stage would never all be there at once
+        raise ValueError(tr(f'一次上传最多 {most:,} 个文件，这次有 {len(parts):,} 个：请分几次上传', f'One upload takes at most {most:,} files; this one has {len(parts):,}: upload them in several goes'))
     out = []
     try:
         for part in parts:

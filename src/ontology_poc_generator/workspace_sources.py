@@ -362,7 +362,7 @@ def _open(conn, row: dict):
     if row['kind'] == 'rest':   # nothing is dialled until a page is asked for; every failure is a RestError with no server text
         try:
             yield source_rest.RestSource(json.loads(row['rest_json']), password)
-        except SourceError:
+        except (SourceError, import_staging.NoRoom, import_staging.TooWide):   # ours, in words for everyone
             raise
         except Exception as exc:   # not ours: its text is not kept (it could hold what the server sent), only what kind it was, in the service's log
             print(f'REST source “{row["name"]}” stopped with {type(exc).__name__}', file=sys.stderr, flush=True)
@@ -371,7 +371,7 @@ def _open(conn, row: dict):
     live = connect(row['kind'], row['host'], row['port'], row['database'], row['username'], password, row['tls'] or 'required', row.get('ca_pem'))
     try:
         yield live
-    except SourceError:
+    except (SourceError, import_staging.NoRoom, import_staging.TooWide):   # ours, in words for everyone: the disk, a table too wide to store
         raise
     except Exception as exc:
         raise SourceError(describe(exc, password), generic_failure()) from None

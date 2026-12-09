@@ -80,7 +80,7 @@ from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator import downloads
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, PreviewTooLarge, StageRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, prepare as prepare_upload, release as release_upload, heavy as heavy_upload, stage_file, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, PreviewTooLarge, StageRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, prepare as prepare_upload, release as release_upload, heavy as heavy_upload, stage_file, discard_staged, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1415,6 +1415,22 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 self.reply(400, {'error': str(exc)})
                 return
             self.reply(200, {'results': results})
+
+        def workspace_stage_discard(self):
+            """POST /api/workspace/datasets/stage/discard {staged: [id, …]}: the asker's own staged files among them removed, when the page lets an upload go.
+            {discarded: how many}; anyone else's ids are left and not counted."""
+            payload = self.read_json()
+            if payload is None:
+                return
+            ids = payload.get('staged')
+            if not isinstance(ids, list):
+                self.reply(400, {'error': tr('要写明暂存文件的编号列表（staged）', 'Give the list of staged file ids (staged)')})
+                return
+            conn = open_workspace(output_dir / 'workspace.sqlite')
+            try:
+                self.reply(200, {'discarded': discard_staged(conn, ids, self.user)})
+            finally:
+                conn.close()
 
         def workspace_delete(self):
             """POST /api/workspace/datasets/delete {who, name}: remove a dataset with all its versions, unless something reads it (409, naming what)."""
@@ -3100,6 +3116,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if SOURCE_PATH.fullmatch(self.path):
                 self.sources_request(True)
+                return
+            if self.path == '/api/workspace/datasets/stage/discard':
+                self.workspace_stage_discard()
                 return
             if self.path == '/api/workspace/datasets/stage':
                 self.workspace_stage()
