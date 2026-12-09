@@ -52,10 +52,7 @@ jobs:
           a = p.availability()
           print(a)
           sys.exit(0 if a['available'] else 'sandbox not available: %s' % a['reason'])"
-      - run: python -m unittest -v tests.test_pipeline_python tests.test_readiness
-      - name: Published functions tests (once they exist)
-        run: |
-          if [ -f tests/test_published_functions.py ]; then python -m unittest -v tests.test_published_functions; fi
+      - run: python -m unittest -v tests.test_pipeline_python tests.test_readiness tests.test_published_functions
 
   page:
     runs-on: ubuntu-latest
