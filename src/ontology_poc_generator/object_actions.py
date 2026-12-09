@@ -858,6 +858,8 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
     dataset = current_dataset(conn, rec['dataset'])
     key, before, after = json.loads(rec['key_json']), json.loads(rec['before_json']), json.loads(rec['after_json'])
     current = _find(conn, t, dataset, key, ambiguous_as_missing=True) if dataset else None
+    if op == 'create' and rec['state'] != 'approved':   # a create not written yet is about the row it would add: a row its key already names may be one kept from the reader
+        current = None
     if not _may_read(conn, type_row, _subject(op, current, key, before, after), user):
         return None
     steps = json.loads(rec['steps_json'])['steps'] if op == 'chain' and rec.get('steps_json') else None
