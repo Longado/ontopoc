@@ -14,8 +14,8 @@ still moves it:
                                 100); past it a new one is refused in words until some are used, discarded or an hour old
     ONTOPOC_STAGED_BYTES        the bytes of those files together (unset: ONTOPOC_STAGED_FILES files at ONTOPOC_UPLOAD_MAX_BYTES each, so an upload the
                                 other two allow always fits); the same
-    ONTOPOC_DISK_RESERVE_BYTES  free disk no import may write into, whoever imports (DISK_RESERVE_BYTES here, 1 GiB): staging and pulls are refused in words
-                                when what they may write would leave less
+    ONTOPOC_DISK_RESERVE_BYTES  free disk no import above the old caps may write into, whoever imports (DISK_RESERVE_BYTES here, 1 GiB): such staging and
+                                pulls are refused in words when what they may write would leave less; at or below the old caps an import needs what it did
 
 A value that is not a whole number between the least and the most the setting takes is not used: the default is, and the service's log says so. The public demo
 sets none.

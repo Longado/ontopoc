@@ -82,12 +82,12 @@ def _megabytes(n: int) -> str:
     return f'{max(n, 0) / 1024 / 1024:,.0f}'
 
 
-def ensure_room(folder: Path, expected: int) -> None:
-    """NoRoom, in words, when the disk holding `folder` has less than HEADROOM times `expected` bytes free, or writing them would leave less than
-    ONTOPOC_DISK_RESERVE_BYTES free (the reserve holds whoever imports)."""
+def ensure_room(folder: Path, expected: int, reserve: bool = False) -> None:
+    """NoRoom, in words, when the disk holding `folder` has less than HEADROOM times `expected` bytes free; with `reserve` (an import above the old caps), also
+    when writing them would leave less than ONTOPOC_DISK_RESERVE_BYTES free, whoever imports. At or below the old caps an import needs no more than it did."""
     from ontology_poc_generator import import_limits
     free = free_bytes(folder)
-    needed = max(HEADROOM * expected, expected + import_limits.disk_reserve_bytes())
+    needed = max(HEADROOM * expected, expected + import_limits.disk_reserve_bytes()) if reserve else HEADROOM * expected
     if free < needed:
         raise NoRoom(tr(f'磁盘空间不够：这次导入最多要写约 {_megabytes(expected)} MB，需要约 {_megabytes(needed)} MB 空闲，现在只有 {_megabytes(free)} MB。请管理员腾出空间后再试',
                         f'Not enough disk space: this import may write about {_megabytes(expected)} MB and needs about {_megabytes(needed)} MB free; '
@@ -131,8 +131,10 @@ class Staged:
 
     staged = True   # what workspace_store looks for: these rows are copied from the file, not inserted from a list
 
-    def __init__(self, folder: Path, width: int):
+    def __init__(self, folder: Path, width: int, above=None):
+        """`above`: whether the import is above the old caps by now (a function, asked as the file grows): then its checks of the disk keep the reserve."""
         _sweep(folder)
+        self.above = above or (lambda: False)
         self.path = folder / f'{secrets.token_hex(16)}.sqlite'
         self.db = sqlite3.connect(str(self.path), isolation_level=None)
         os.chmod(self.path, 0o600)
@@ -177,7 +179,7 @@ class Staged:
         self.rows += len(batch)
         size = self.path.stat().st_size
         if size > self.checked:   # what was read so far is on disk: the copy into the workspace needs as much again
-            ensure_room(self.folder, size)
+            ensure_room(self.folder, size, reserve=self.above())
             self.checked = 2 * size
 
     def finish(self, columns: list[str], places: list[int], sha256: str | None) -> None:
@@ -295,9 +297,10 @@ def stage_pull(folder: Path, columns: list[str], batches, cap: int, refused) -> 
     """The batches of a pull written into a staging file as they come: (the Staged, the columns left out because they held bytes). Past `cap` rows the read
     stops and refused(cap) is raised; the batches are closed either way, and the file is removed on any failure. The records are those records_of makes:
     {column: text_of(cell)} for every column that never held bytes (a later name over an earlier one of the same spelling, as a dict keeps it)."""
+    from ontology_poc_generator import source_connect
     width = len(columns)
     binary: set[int] = set()
-    staged = Staged(folder, width)
+    staged = Staged(folder, width, above=lambda: staged.rows > source_connect.MAX_PULL_ROWS)
     hashed = True   # the fingerprint is worked out on the way while no column has held bytes; once one has, from the file at the end
     digest = hashlib.sha256(b'[')
     first = True
@@ -356,7 +359,7 @@ def _spellings(db, at: int) -> tuple[str, list[str]] | None:
     return found[0], [raw for (raw,) in db.execute(spelled + 'SELECT raw FROM a WHERE s = ? ORDER BY first', (found[0],))]
 
 
-def stage_csv(folder: Path, path: Path, cap: int) -> tuple[Staged | None, dict]:
+def stage_csv(folder: Path, path: Path, cap: int, big_file: bool = False) -> tuple[Staged | None, dict]:
     """A CSV file read a row at a time into a staging file: (the Staged, what company_sources._records says it read) — the same records, info and refusals
     (SourceFileError) as company_sources._sheets gives the whole file, past `cap` cells refused as _capped refuses. The Staged is None when the file holds no
     data row (the caller refuses it as load_table_file does). info has no 'row_numbers': Staged.file_rows() reads them when they are wanted."""
@@ -391,7 +394,8 @@ def stage_csv(folder: Path, path: Path, cap: int) -> tuple[Staged | None, dict]:
                 start = _start([r for _, r in kept])
                 header_row = kept[start][1]
                 skipped = [' '.join(str(_cell(c)) for c in r if _cell(c) is not None) for _, r in kept[:start]]
-                staged = Staged(folder, len(header_row))
+                from ontology_poc_generator.company_sources import MAX_CELLS
+                staged = Staged(folder, len(header_row), above=lambda: big_file or cells > MAX_CELLS)
                 width, filled, trimmed, trims = len(header_row), set(), {}, []
                 batch, places = [], []
 

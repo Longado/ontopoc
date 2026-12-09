@@ -552,7 +552,8 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                 if counted is not None and counted > cap:
                     raise SourceError(too_many_rows(table, cap))
                 # room for what was counted (a source that cannot count: a little); the staging file checks again each time it doubles (Staged.add)
-                import_staging.ensure_room(folder, min(import_limits.pull_max_bytes(), max(import_staging.GROWTH_FLOOR, (counted or 0) * import_staging.ROW_BYTES)))
+                import_staging.ensure_room(folder, min(import_limits.pull_max_bytes(), max(import_staging.GROWTH_FLOOR, (counted or 0) * import_staging.ROW_BYTES)),
+                                           reserve=(counted or 0) > source_connect.MAX_PULL_ROWS)   # past the old row cap: the reserve holds too
                 columns, batches = live.stream(table, cap + 1)
                 try:
                     staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))

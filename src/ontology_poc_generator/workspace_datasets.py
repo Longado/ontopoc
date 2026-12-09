@@ -551,7 +551,7 @@ def stage_file(conn, stream, length: int, filename: str, user: dict | None) -> d
         import_staging._sweep(folder)
         _within_quota(folder, _owner(user), length)
         try:
-            import_staging.ensure_room(folder, length)
+            import_staging.ensure_room(folder, length, reserve=length > company_sources.MAX_BYTES)   # past the old byte cap: the reserve holds too
         except import_staging.NoRoom as exc:
             raise StageRefused(str(exc), 507) from None
         meta.write_text(json.dumps({'user': _owner(user), 'filename': name, 'bytes': length, 'at': time.time()}), encoding='utf-8')   # counted from now
@@ -667,14 +667,14 @@ class _Parsed:
                         if not csv_file or cap <= company_sources.MAX_CELLS:
                             raise
                 folder = import_staging.directory_of(conn)
-                if self.path is None:   # sent as base64: written out to be read a row at a time
-                    import_staging.ensure_room(folder, self.size)
+                if self.path is None:   # sent as base64, past the old cell cap: written out to be read a row at a time
+                    import_staging.ensure_room(folder, self.size, reserve=True)
                     self.path = folder / f'{secrets.token_hex(16)}.upload'
                     with open(self.path, 'xb') as out:
                         self.path.chmod(0o600)
                         out.write(self.data)
                     self.data = None
-                self.staged, self.info = import_staging.stage_csv(folder, self.path, cap)
+                self.staged, self.info = import_staging.stage_csv(folder, self.path, cap, big_file=self.size > company_sources.MAX_BYTES)
                 self.cells = self.staged.cells if self.staged is not None else 0
             except (SourceFileError, import_staging.NoRoom) as exc:
                 self.error = str(exc)
