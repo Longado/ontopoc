@@ -384,7 +384,7 @@ class ReserveAboveTheOldCapsTests(Fixture, Big):
 
     def test_small_imports_are_stored_and_big_ones_refused_in_words_with_900_mb_free(self):
         with mock.patch.object(import_staging, 'free_bytes', return_value=self.FREE), environment():
-            staged = workspace_datasets.stage_file(self.conn, io.BytesIO(b'a,b\n1,2'), 8, 'small.csv', None)['staged']
+            staged = workspace_datasets.stage_file(self.conn, io.BytesIO(b'a,b\n1,2\n'), 8, 'small.csv', None)['staged']
             self.assertEqual(self.workspace_upload([{'staged': staged}])[0]['rows'], 1)
             self.assertEqual(self.pull(Rows(MIXED, list(mixed(10))))['status'], 'success')
             self.assertEqual(self.workspace_upload([b64('b64.csv', b'a,b\n1,2\n')])[0]['rows'], 1)
