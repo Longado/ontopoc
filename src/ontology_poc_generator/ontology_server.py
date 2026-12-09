@@ -40,7 +40,7 @@ from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, T
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway, model_missing
 from ontology_poc_generator.model_preview import model_preview
 from ontology_poc_generator.agent_harness import LoggedGateway, calls_here
-from ontology_poc_generator import model_text
+from ontology_poc_generator import heavy_work, model_text
 from ontology_poc_generator.name_variants import propose_name_variants
 from ontology_poc_generator.object_rows import find_instances, neighbourhood, object_rows
 from ontology_poc_generator.review_stack import check_mode, relation_band
@@ -259,8 +259,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if not demo and pipeline_python.enabled(start_conn):   # Python steps on: compile the runtime for this boot now, not in the first run
                 pipeline_python.warm_up()
     jobs, jobs_lock = {}, threading.Lock()
-    # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other
-    runs_lock = threading.Lock()
+    # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other. A thread holding it reads
+    # whole tables without a slot of heavy_work: one at a time already, and never waiting for a slot while holding it (heavy_work.Serial)
+    runs_lock = heavy_work.Serial()
     jobs_dir = output_dir / 'jobs'
     graphs, graphs_lock = OrderedDict(), threading.Lock()   # the most recently used kept runs: rows, graph without a choice, and the graph for the repeated-key rules now chosen
 
@@ -2586,13 +2587,20 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def asker(self) -> tuple:
+            """Whom a slot of heavy_work taken during this request counts for: the signed-in person and their token (known once auth_http read them)."""
+            return heavy_work.who_of(getattr(self, 'user', None))
+
         def do_GET(self):
             lang.use(lang.from_header(self.headers.get('Accept-Language')))
-            try:
-                self.get_route()
-            except OverflowError as exc:   # a number in the address that no table can hold: answered, whichever route it reached
-                print(f'GET {self.path.split("?")[0]}: {exc}', file=sys.stderr, flush=True)
-                self.reply(400, {'error': tr('地址里有一个数字太大。', 'A number in the address is too large.')})
+            with heavy_work.request(self.asker):   # a whole table read during the request takes a slot, kept until the answer is out (heavy_work.need)
+                try:
+                    self.get_route()
+                except OverflowError as exc:   # a number in the address that no table can hold: answered, whichever route it reached
+                    print(f'GET {self.path.split("?")[0]}: {exc}', file=sys.stderr, flush=True)
+                    self.reply(400, {'error': tr('地址里有一个数字太大。', 'A number in the address is too large.')})
+                except heavy_work.TooBusy as exc:   # no slot for a read of a whole table: 503 and when to ask again, whichever route it reached
+                    self.reply(503, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
 
         def get_route(self):
             self.serving_page = False
@@ -2875,11 +2883,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def do_POST(self):
             lang.use(lang.from_header(self.headers.get('Accept-Language')))
             self.payload = None
-            try:
-                self.post_route()
-            except OverflowError as exc:   # a number in the body that no table can hold: answered, whichever route it reached
-                print(f'POST {self.path}: {exc}', file=sys.stderr, flush=True)
-                self.reply(400, {'error': tr('请求里有一个数字太大。', 'A number in the request is too large.')})
+            with heavy_work.request(self.asker):   # as in do_GET
+                try:
+                    self.post_route()
+                except OverflowError as exc:   # a number in the body that no table can hold: answered, whichever route it reached
+                    print(f'POST {self.path}: {exc}', file=sys.stderr, flush=True)
+                    self.reply(400, {'error': tr('请求里有一个数字太大。', 'A number in the request is too large.')})
+                except heavy_work.TooBusy as exc:
+                    self.reply(503, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
 
         def note_write(self):
             """A write that keeps its data in a file of its own (a rule, a form, a derived measure, an acceptance question, a reference,

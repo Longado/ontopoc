@@ -7,6 +7,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 """
 from __future__ import annotations
 
+from ontology_poc_generator import heavy_work
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
@@ -1274,7 +1275,9 @@ def dataset_records(conn, dataset: dict) -> list[dict]:
     The rows come READ_CHUNK at a time as one JSON value each, not one SQLite step per row: the sqlite3 module lets go of the GIL at every step and takes it
     back, and with many requests reading at once those hand-overs, not the reading, took the time (G6.2: 10 threads reading 100,000 rows each, 29 s one
     step per row against 2.4 s). JSON carries text (a NUL in it too) and NULL as they are. A table with a column not declared TEXT, or a cell JSON cannot hold
-    (a BLOB, which a TEXT column keeps as it is), is read a step per row, as before. Everything is read in one read transaction."""
+    (a BLOB, which a TEXT column keeps as it is), is read a step per row, as before. Everything is read in one read transaction. During a request, a slot of
+    heavy_work first (need)."""
+    heavy_work.need()
     table = _quote(dataset['table_name'])
     began = not conn.in_transaction
     if began:

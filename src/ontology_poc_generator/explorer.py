@@ -14,6 +14,7 @@ module adds is the selection (which rows), and the standing of a result:
 """
 from __future__ import annotations
 
+from ontology_poc_generator import heavy_work
 from ontology_poc_generator.lang import TrMap, tr
 import functools
 import json
@@ -175,11 +176,13 @@ def _keep_rows(sel: dict, rids: list[int]) -> None:
 
 def _fetch(conn, sel: dict, offset: int | None = None, limit: int | None = None, columns: list[str] | None = None) -> list[dict]:
     """The rows a selection picks, in their order, as _row gives them; a page of them (offset, limit) when asked. `columns`: only these in 'rec' (a caller that
-    reads no other, and a selection with no test in Python)."""
+    reads no other, and a selection with no test in Python). Every row it picks, not a page: during a request, a slot of heavy_work first (need)."""
     frame, s = sel['frame'], sel['frame']['sql']
     columns = s['columns'] if columns is None or sel['post'] else [c for c in s['columns'] if c in columns]
     where, params = _condition(sel)
     page = f' LIMIT {int(limit)} OFFSET {int(offset)}' if limit is not None and not sel['post'] else ''
+    if not page:
+        heavy_work.need()
     got = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in columns)} FROM {s["name"]} WHERE {where} ORDER BY {s["rid"]}{page}', params).fetchall()
     rids = [g[0] for g in got]
     pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
@@ -484,6 +487,7 @@ def _pivot(conn, user: dict | None, query: dict, sel: dict) -> tuple[list[str], 
             raise TypeRefused(tr(f'数据集“{link["dataset"]}”已经不在了', f'The dataset "{link["dataset"]}" is gone'), 409)
         here, there = as_list(link[f'{p["side"]}_column']), as_list(link[f'{other}_column'])
         through = {}
+        heavy_work.need()   # every row of the link table, during a request in a slot
         name = _quote(dataset['table_name'])
         stored = [d[0] for d in conn.execute(f'SELECT * FROM {name} LIMIT 0').description]
         wanted = [c for c in dict.fromkeys([*here, *there]) if c in stored]

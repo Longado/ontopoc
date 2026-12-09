@@ -45,7 +45,7 @@ import itertools
 import json
 import re
 
-from ontology_poc_generator import ai_properties, other_names
+from ontology_poc_generator import ai_properties, heavy_work, other_names
 from ontology_poc_generator.name_checks import STAT_WORDS, claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT, orderable
 from ontology_poc_generator.object_relations import _relation_visible, as_list, name_from, relation_id
@@ -354,6 +354,7 @@ def evaluate(conn, content: dict, user: dict | None = None) -> dict:
     chain = _chain(conn, content, user)
     if chain['problems']:
         return {'problems': chain['problems']}
+    heavy_work.need()   # a value for every object: during a request, in a slot of heavy_work
     register(conn)
     with _tables(conn, chain, user) as tables:
         body = _evaluate_function(conn, content, chain, tables) if content['kind'] == 'function' else _evaluate_ai(conn, content, chain, tables) if content['kind'] == 'ai' \

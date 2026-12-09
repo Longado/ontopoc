@@ -13,7 +13,6 @@ them) and the dataset versions it read; reopened later it says whether a dataset
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -72,77 +71,26 @@ class Busy(QaRefused):
     (or token) has their own count of answers running or waiting already."""
 
     def __init__(self, wait: int, mine: bool = False):
-        if mine:
-            super().__init__(tr(f'你已有 {heavy_work.gate().per_person} 个问题在算或在等，请 {wait} 秒后再试',
-                                f'You already have {heavy_work.gate().per_person} questions being worked out or waiting. Try again in {wait} seconds'), 503)
-        else:
-            super().__init__(tr(f'现在同时在算的问题太多，请 {wait} 秒后再试', f'Too many questions are being worked out at once. Try again in {wait} seconds'), 503)
+        super().__init__(heavy_work.busy_text(wait, mine), 503)
         self.wait, self.mine = wait, mine
 
 
-_HEAVY = threading.local()   # held: the gate this thread has a slot of; who: whom it counts for; read: what was read into Python while it was held;
-                             # keep: inside _kept_slot, the slot taken first is kept until that ends
+_HEAVY = heavy_work.HERE   # the slot this thread holds (heavy_work)
+_who, _was_read, _give_back = heavy_work.who_of, heavy_work.was_read, heavy_work.give_back
 
 
-def _who(user: dict | None) -> tuple:
-    """Whom an answer counts for in heavy_work's count per person: the person, and the token they ask with; nobody for the local no-sign-in person."""
-    if not user or user.get('id') is None:
-        return ()
-    return (f'user:{user["id"]}', *((f'token:{user["token_id"]}',) if user.get('token_id') is not None else ()))
-
-
-def _was_read(later) -> None:
-    """`later` holds rows read into Python now: let go when this thread's slot is given back."""
-    if getattr(_HEAVY, 'held', None) is not None:
-        _HEAVY.read.append(later)
-
-
-def _give_back() -> None:
-    gate, who, read = _HEAVY.held, _HEAVY.who, _HEAVY.read
-    _HEAVY.held, _HEAVY.read = None, []
-    try:
-        for later in read:
-            later.forget()
-    finally:
-        gate.leave(who)
-
-
-@contextmanager
 def _heavy(user: dict | None = None):
-    """A slot of heavy_work for whatever reads rows for an answer (the inputs, the model's catalog, an answer, a board's card), held by this thread; one
-    inside another keeps the slot it has. Busy when none comes within the wait, or when `user` already has their count running or waiting. When the slot is
-    given back, the rows, views, derived values and graphs read into Python while it was held are let go (_Later.forget): nothing read stays while the
-    model is asked or while the request waits for another slot."""
-    if getattr(_HEAVY, 'held', None) is not None:
-        yield
-        return
-    gate, who = heavy_work.gate(), _who(user)
-    try:
-        gate.enter(who)
-    except heavy_work.Full as exc:
-        raise Busy(exc.retry, exc.mine) from None
-    _HEAVY.held, _HEAVY.who, _HEAVY.read = gate, who, []
-    try:
-        yield
-    finally:
-        if not getattr(_HEAVY, 'keep', False):
-            _give_back()
+    """A slot of heavy_work for whatever reads rows for an answer (the inputs, the catalog a model reads, an answer, a board's card), held by this thread; one
+    inside another keeps the slot it has, and so does one inside a request that took a slot already (heavy_work.need). Busy when none comes within the wait, or
+    when `user` already has their count running or waiting. When the slot is given back, the rows, views, derived values and graphs read into Python while it
+    was held are let go (_Later.forget): nothing read stays while the model is asked or while the request waits for another slot."""
+    return heavy_work.slot(_who(user), lambda exc: Busy(exc.retry, exc.mine))
 
 
-@contextmanager
 def _kept_slot():
     """Inside it, the first slot taken (by the first answer, after the model was asked) is kept until it ends, so the answers and the numbers beside them
     read the rows once."""
-    if getattr(_HEAVY, 'keep', False) or getattr(_HEAVY, 'held', None) is not None:
-        yield
-        return
-    _HEAVY.keep = True
-    try:
-        yield
-    finally:
-        _HEAVY.keep = False
-        if getattr(_HEAVY, 'held', None) is not None:
-            _give_back()
+    return heavy_work.kept()
 
 
 def _now() -> str:

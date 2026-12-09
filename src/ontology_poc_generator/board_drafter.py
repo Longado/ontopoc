@@ -415,7 +415,7 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
     with _heavy(user):   # given back before the model is asked
         parts = _inputs(conn, sc, sentence)
         sent, definitions = _catalog_for_model(conn, sc, parts)
-    catalog, derived = _drafting_catalog(conn, user, sc)
+        catalog, derived = _drafting_catalog(conn, user, sc)   # the derived properties' standing reads their values
     request = {'asked': sentence, 'ontology': sent, **({'definitions': definitions} if definitions else {})}
     system = SYSTEM_PROMPT + ('\n\nThe person works in English: write the title and captions in English.' if english() else '')
     calls, model, refused = Calls(), None, None
@@ -452,18 +452,19 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
                     todo.append(i)
                     slots[i] = {'given': c, 'previous': slots[i]}
         fixed = 0
-        for i in todo:
-            try:
-                checked = _component(conn, user, sc, catalog, derived, slots[i]['given'], f'c{i}')
-                slots[i]['kept'], slots[i]['spec'] = _dry_run(conn, user, checked), checked['spec']
-                slots[i].pop('previous', None)
-                fixed += 1
-            except _Drop as exc:
-                if 'previous' in slots[i]:   # the revision is no better: the first one and its reason stand
-                    slots[i] = slots[i]['previous']
-                else:
-                    slots[i]['dropped'] = str(exc)
-                    slots[i]['final'] = exc.final   # waits for a person: the model is not asked to fix it
+        with _heavy(user):   # the components tried on the rows, in a slot given back before the model is asked again
+            for i in todo:
+                try:
+                    checked = _component(conn, user, sc, catalog, derived, slots[i]['given'], f'c{i}')
+                    slots[i]['kept'], slots[i]['spec'] = _dry_run(conn, user, checked), checked['spec']
+                    slots[i].pop('previous', None)
+                    fixed += 1
+                except _Drop as exc:
+                    if 'previous' in slots[i]:   # the revision is no better: the first one and its reason stand
+                        slots[i] = slots[i]['previous']
+                    else:
+                        slots[i]['dropped'] = str(exc)
+                        slots[i]['final'] = exc.final   # waits for a person: the model is not asked to fix it
         if calls.made > 1 and not fixed:
             break
         fix = [{'index': i, **{k: _cut(v) if isinstance(v, str) else v for k, v in ((k, s['given'].get(k)) for k in ('kind', 'query', 'view', 'caption'))}, 'problem': s['dropped']}

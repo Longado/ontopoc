@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ontology_poc_generator import model_text
+from ontology_poc_generator import heavy_work, model_text
 from ontology_poc_generator.recognition import RecognitionError
 
 AGENTS = {
@@ -81,6 +81,7 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
     limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **{k: v for k, v in asked.items() if k != 'images'},
               **({'images': images} if images else {})}
     _ASKED.n = calls_here() + 1
+    heavy_work.before_model()   # a slot a read of this request took is not held while the model answers
     try:
         completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
     except RecognitionError as exc:
