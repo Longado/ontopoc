@@ -45,7 +45,7 @@ import itertools
 import json
 import re
 
-from ontology_poc_generator import ai_properties, heavy_work, other_names
+from ontology_poc_generator import ai_properties, heavy_work, other_names, value_types
 from ontology_poc_generator.name_checks import STAT_WORDS, claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT, orderable
 from ontology_poc_generator.object_relations import _relation_visible, as_list, name_from, relation_id
@@ -796,6 +796,9 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
         content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': [], 'expression': None}
     elif kind == 'function':
         body = _function_body(payload, owner, cols)
+        mixed = value_types.formula_unit_problem(body['expression'], {p['column']: value_types.unit_of(conn, p) for p in owner['properties']})   # units are compared, never converted
+        if mixed:
+            raise TypeRefused(tr(f'算式不对：{mixed}', f'The formula is wrong: {mixed}'))
         content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': []}
     else:
         body = _statistic_body(conn, payload, owner, name, user)

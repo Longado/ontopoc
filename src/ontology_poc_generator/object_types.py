@@ -31,6 +31,8 @@ from ontology_poc_generator.code_meanings import check_enum, merge_enum
 from ontology_poc_generator import other_names
 from ontology_poc_generator.row_rules import keeps, positions, restriction
 from ontology_poc_generator.type_access import can_access, column_allowed, dataset_hidden, hidden_columns, hidden_values, reads_hidden, visible_to
+from ontology_poc_generator import value_types
+from ontology_poc_generator.value_types import SHARED_PREFIX, VALUE_TYPE_PREFIX, effective, uses_of, waiting_uses
 from ontology_poc_generator.value_rules import EXAMPLES, REASON_EXAMPLES, RuleRefused, broken_text, columns_of, must_hold, note as rules_note, read_rules, run as run_rules, says as rule_says
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
@@ -277,7 +279,10 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
     properties, shown_names = [], set()
     for column, p in by_column.items():
         col = cols[column]
-        kind = p.get('type') or col['type']
+        use, base = _use_given(conn, p)
+        kind = p.get('type') or base or col['type']
+        if base is not None and kind != base:
+            raise TypeRefused(tr(f'“{column}”用的{value_types.label(use)}是{TYPE_NAME[base]}，这一列也要当{TYPE_NAME[base]}用', f'"{column}" uses {value_types.label(use)}, which is {TYPE_NAME[base]}: the column must be used as {TYPE_NAME[base]} too'))
         if kind not in FITS[col['type']]:
             raise TypeRefused(tr(f'“{column}”里是{TYPE_NAME[col["type"]]}，不能当{TYPE_NAME.get(kind, kind)}用', f'"{column}" holds {TYPE_NAME[col["type"]]} values and cannot be used as {TYPE_NAME.get(kind, kind)}'))
         enum = p.get('enum') is True
@@ -287,7 +292,8 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         if shown.casefold() in shown_names:
             raise TypeRefused(tr(f'属性名称“{shown}”重复了', f'The property name "{shown}" is repeated'))
         shown_names.add(shown.casefold())
-        properties.append(other_names.put({'column': column, 'name': shown, 'type': kind, 'enum': enum}, other_names.clean(p.get('other_names'), tr(f'属性“{shown}”', f'the property "{shown}"'))))
+        said = {'column': column, 'name': shown, 'type': kind, 'enum': enum, **(_use_key(use) if use else {})}   # the use is kept only when there is one
+        properties.append(other_names.put(said, other_names.clean(p.get('other_names'), tr(f'属性“{shown}”', f'the property "{shown}"'))))
     other_names.check_properties(properties)
     content = other_names.put({'name': name, 'english_name': english, 'description': description, 'dataset': dataset['name'], 'key': list(key), 'properties': properties}, also)
     posted = payload.get('enums') or {}
@@ -306,6 +312,27 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
     if rules:
         content['rules'] = rules
     return content, posted, warnings, key_check
+
+
+def _use_given(conn, prop: dict) -> tuple[str | None, str | None]:
+    """(the shared definition a property as written uses, the base type of its value type), or (None, None) for one that uses none. One of `value_type` and `shared`,
+    naming a definition that is there (in any state: a type waits for it to be confirmed). TypeRefused otherwise."""
+    named = {k: prop.get(k) for k in value_types.USE_KEYS if prop.get(k) is not None}
+    if not named:
+        return None, None
+    if len(named) > 1 or not all(isinstance(v, str) and ENGLISH_NAME.fullmatch(v) for v in named.values()):
+        raise TypeRefused(tr(f'“{prop.get("column")}”只能用一个值类型（value_type）或一个共享属性（shared），写英文名', f'"{prop.get("column")}" uses one value type (value_type) or one shared property (shared), by its English name'))
+    key, english = next(iter(named.items()))
+    use = value_types.value_type_id(english) if key == 'value_type' else value_types.shared_id(english)
+    held = value_types.chain(conn, use)
+    if not held or held[-1][0] != use or not held[0][1]['content'].get('base'):
+        raise TypeRefused(tr(f'没有{value_types.label(use)}', f'There is no {value_types.label(use)}'))
+    return use, held[0][1]['content']['base']
+
+
+def _use_key(use: str) -> dict:
+    """{'value_type': name} or {'shared': name}: how a property keeps the shared definition it uses."""
+    return {'value_type' if use.startswith(VALUE_TYPE_PREFIX) else 'shared': use.partition(':')[2]}
 
 
 def _meanings(kept: list[dict], column: str, col: dict, posted) -> list[dict]:
@@ -357,7 +384,7 @@ def _proposed_rules(conn, content: dict, dataset: dict, user: dict | None) -> tu
     whole = _whole_pass(conn, content, dataset)
     if whole is not None:   # kept, so what is read on every page knows how the rules stand on this version without counting them again
         keep_count(conn, type_id(content['english_name']), content, whole)
-    shown = rules_readout(conn, type_id(content['english_name']), content, dataset, user, whole) if content.get('rules') else None
+    shown = rules_readout(conn, type_id(content['english_name']), content, dataset, user, whole) if effective(conn, content).get('rules') else None
     if shown is None:
         return {}, []
     warnings = [tr(f'值规则{r["says"]}：现在有 {r["broken"]} 行不满足。可以先提出，但有规则不满足时不能确认', f'The value rule {r["says"]}: {r["broken"]} rows break it now. It can be proposed, but it cannot be confirmed while a rule is broken')
@@ -389,7 +416,7 @@ def create_type(conn, payload: dict, who: str | None, user: dict | None = None) 
     check_names_free(conn, content)
     dataset = current_dataset(conn, content['dataset'])
     cols = dataset_columns(conn, dataset['id'])
-    changes, reads = [_type_change(content, dataset, key_check, who)], {type_id(content['english_name']): [f'dataset:{dataset["name"]}', *_cited(content)]}
+    changes, reads = [_type_change(content, dataset, key_check, who)], {type_id(content['english_name']): [f'dataset:{dataset["name"]}', *_cited(content), *uses_of(content)]}
     for column, entries in posted.items():
         values = _meanings([], column, cols[column], entries)
         if values:
@@ -411,6 +438,9 @@ def reset_reasons(old: dict, new: dict) -> list[str]:
     kinds = lambda c: {p['column']: (p['type'], p['enum']) for p in c['properties']}
     if kinds(old) != kinds(new):
         reasons.append(tr('属性的类型', 'a property type'))
+    uses = lambda c: {p['column']: value_types.use_of(p) for p in c['properties'] if value_types.use_of(p)}
+    if uses(old) != uses(new):   # a column that starts or stops using a value type or a shared property: its rules and meaning change
+        reasons.append(tr('属性用的共享定义', "a property's shared definition"))
     if old.get('rules', []) != new.get('rules', []):
         reasons.append(tr('值规则', 'the value rules'))
     return reasons
@@ -517,7 +547,7 @@ def update_type(conn, payload: dict, who: str | None, user: dict | None = None) 
     changes, reads, was_confirmed = [], {}, []
     if reset or row['state'] in ('proposed', 'rejected'):   # a model's draft a person saves becomes theirs, checked, even with nothing changed; so does one that was sent back
         changes.append(_type_change(content, dataset, key_check, who))
-        reads[type_id(english)] = [f'dataset:{dataset["name"]}', *_cited(content)]
+        reads[type_id(english)] = [f'dataset:{dataset["name"]}', *_cited(content), *uses_of(content)]
     for column, entries in posted.items():
         fresh = moved_dataset and column in existing
         kept = [] if fresh else _kept_meanings(conn, english, column)
@@ -644,6 +674,7 @@ def _type_problems(conn, content: dict, record: bool = True, ahead: dict | None 
     be confirmed now). `ahead`: the rules already counted on this version before a write lock was taken (_rules_ahead), used only when it was counted on the same
     version, the same rules and the same codes. `saved_only` (what is read on every page): the rules are not counted, the last kept count on this version is
     used (_saved_rules), and without one that the rules are not counted yet is itself a problem."""
+    content = effective(conn, content)   # with the rules its columns inherit from the shared definitions they use (none: as it is)
     dataset = current_dataset(conn, content['dataset'])
     if dataset is None:
         return [tr(f'数据集“{content["dataset"]}”已经不在了', f'The dataset "{content["dataset"]}" is gone')], None, None
@@ -719,6 +750,7 @@ def _rule_pass(conn, content: dict, dataset: dict, rules: list[dict], examples: 
 def _whole_pass(conn, content: dict, dataset: dict | None, examples: int = EXAMPLES) -> dict | None:
     """The value rules of a type counted over all rows of the current version, in the shape a later check takes as `ahead`; None for a type without rules or
     one whose columns are not all there (its own check says so). 'found' is None when counting failed (RulesUncheckable): the checks that take it say so."""
+    content = effective(conn, content)
     if not content.get('rules') or dataset is None:
         return None
     cols = dataset_columns(conn, dataset['id'])
@@ -795,7 +827,7 @@ def rules_untrusted(conn, element_id: str, latest: dict | None = None) -> dict |
     (no count, or one on other data, rules or codes: count before trusting it) or {'counted': True, 'problems': [which rule, how many rows]}. Reads no data row.
     `latest`: _latest_counts, when the caller reads it once for many types."""
     row = element_row(conn, element_id)
-    content = _content(row) if row and row['content_json'] else {}
+    content = effective(conn, _content(row)) if row and row['content_json'] else {}
     if not any(map(must_hold, content.get('rules') or [])):   # no rules, or only rules that report: nothing to hold
         return None
     dataset = current_dataset(conn, content['dataset'])
@@ -813,7 +845,7 @@ def rules_untrusted(conn, element_id: str, latest: dict | None = None) -> dict |
 def presented_row(conn, row: dict | None) -> dict | None:
     """The row of an element as every reader shows it and relies on it: a confirmed type whose value rules are not known to hold (rules_untrusted: an older
     version wrote to the file) reads as needing another look, with the reason, until it is judged; anything else as stored. Reads no data row; writes nothing."""
-    if row is None or row['state'] != 'confirmed' or not row['element_id'].startswith(TYPE_PREFIX) or '"rules"' not in (row['content_json'] or ''):
+    if row is None or row['state'] != 'confirmed' or not row['element_id'].startswith(TYPE_PREFIX) or ('"rules"' not in (row['content_json'] or '') and not value_types.adopts(row['content_json'])):
         return row
     verdict = rules_untrusted(conn, row['element_id'])
     if verdict is None:
@@ -831,7 +863,7 @@ def settle_rules(conn, only: list[str] | None = None) -> set[str]:
     def failing():
         latest = _latest_counts(conn)
         return {e: verdict for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' AND state = 'confirmed' "
-                                                     "AND json_extract(content_json, '$.rules') IS NOT NULL").fetchall()
+                                                     "AND (json_extract(content_json, '$.rules') IS NOT NULL OR instr(content_json, ?) OR instr(content_json, ?))", value_types._MARKS).fetchall()
                 if (only is None or e in only) and (verdict := rules_untrusted(conn, e, latest)) is not None}
     if not failing():
         return set()
@@ -904,6 +936,7 @@ def _rules_readout(conn, element_id: str, content: dict, dataset: dict | None, u
     count over all rows already made, used when this person reads all rows and every rule. `saved_only` (a list read on every page): no row is read; the counts are
     the last kept ones on this version (_saved_rules), 'counted' False when there are none, 'own_rows' for a person a row rule limits (their rows are counted on
     the type's page)."""
+    content = effective(conn, content)
     hidden = hidden_columns(conn, element_id, user)
     rules = [r for r in content.get('rules') or [] if not columns_of(r) & hidden]
     if not rules:
@@ -999,6 +1032,7 @@ def _label(conn, element_id: str) -> str:
             else tr(f'“{content["name"]}”管道', f'the pipeline "{content["name"]}"') if element_id.startswith(PIPELINE_PREFIX) else tr(f'“{content["name"]}”派生属性', f'the derived property "{content["name"]}"') if element_id.startswith(DERIVED_PREFIX)
             else tr(f'文档《{content["name"]}》', f'the document "{content["name"]}"') if element_id.startswith('document:')   # what a type's cited rules read (cited_rules)
             else tr(f'规则条目 {content.get("clause") or element_id}', f'the rule item {content.get("clause") or element_id}') if element_id.startswith('reqrule:')   # rule_items
+            else value_types.label(element_id) if element_id.startswith((VALUE_TYPE_PREFIX, SHARED_PREFIX))   # a shared definition (shared_definitions)
             else tr(f'“{content["column"]}”的含义', f'the meanings of "{content["column"]}"'))
 
 
@@ -1103,7 +1137,7 @@ def _flag(conn, element_id: str, reason: str, caused_by: str | None, moved: list
     if pending is not None:
         pending.append(element_id)
     for (reader,) in conn.execute('SELECT element_id FROM element_dep WHERE depends_on = ?', (element_id,)).fetchall():
-        _flag(conn, reader, tr(f'它用的{_label(conn, element_id)}需要再看（原因见{"那一组含义" if element_id.startswith(ENUM_PREFIX) else "那条管道" if element_id.startswith(PIPELINE_PREFIX) else "那条规则条目" if element_id.startswith("reqrule:") else "那个对象类型"}）', f'It uses {_label(conn, element_id)}, which needs review (see the reason on {"that set of meanings" if element_id.startswith(ENUM_PREFIX) else "that pipeline" if element_id.startswith(PIPELINE_PREFIX) else "that rule item" if element_id.startswith("reqrule:") else "that object type"})'),
+        _flag(conn, reader, tr(f'它用的{_label(conn, element_id)}需要再看（原因见{"那一组含义" if element_id.startswith(ENUM_PREFIX) else "那条管道" if element_id.startswith(PIPELINE_PREFIX) else "那条规则条目" if element_id.startswith("reqrule:") else "那个共享定义" if element_id.startswith((VALUE_TYPE_PREFIX, SHARED_PREFIX)) else "那个对象类型"}）', f'It uses {_label(conn, element_id)}, which needs review (see the reason on {"that set of meanings" if element_id.startswith(ENUM_PREFIX) else "that pipeline" if element_id.startswith(PIPELINE_PREFIX) else "that rule item" if element_id.startswith("reqrule:") else "that shared definition" if element_id.startswith((VALUE_TYPE_PREFIX, SHARED_PREFIX)) else "that object type"})'),
               caused_by, moved, cause, 'parent' if via == 'self' else 'ancestor', False)
     if top and pending is None:
         tell_safely(conn, moved[start:])
@@ -1269,6 +1303,9 @@ def confirm_element(conn, payload: dict, who: str | None, user: dict | None = No
         if cited and not problems:   # not a check on the data: its own words
             raise TypeRefused(tr(f'引用不成立，不能确认：{tr("；", "; ").join(cited)}', f'A citation no longer stands, so it cannot be confirmed: {"; ".join(cited)}'), 409)
         problems += cited
+        shared = waiting_uses(conn, content)
+        if shared:
+            raise TypeRefused(tr(f'它用的{tr("、", ", ").join(value_types.label(u) for u in shared)}还没有确认，要先确认', f'It uses {", ".join(value_types.label(u) for u in shared)}, not confirmed yet. Confirm that first'), 409)
         waiting = _unconfirmed_meanings(conn, element_id)
         if waiting:
             raise TypeRefused(tr(f'它的{tr("、", ", ").join(f"“{c}”" for c in waiting)}的含义还没有确认，要先确认含义', f'The meanings of {", ".join(waiting)} are not confirmed yet. Confirm the meanings first'), 409)
@@ -1326,9 +1363,11 @@ def write_confirmation(conn, element_id: str, content: dict, evidence: str | Non
 
 # --- what the pages read ------------------------------------------------------------------------------------------------------------------------
 
-def _types_read(row: dict) -> list[str]:
+def _types_read(row: dict, conn=None) -> list[str]:
     """The ids of the object types an element is about (a type: itself; a relation: its two ends; a meaning, view or action: its type; a derived property: its
-    type and every type its path reaches)."""
+    type and every type its path reaches; a shared definition: every type that uses it, directly or through a shared property, which `conn` reads)."""
+    if row['element_id'].startswith((VALUE_TYPE_PREFIX, SHARED_PREFIX)):
+        return [type_id(t) for t in value_types.using_types(conn, row['element_id'])] if conn is not None else []
     content = _content(row) if row['content_json'] else {}
     if row['element_id'].startswith(DERIVED_PREFIX):
         return [type_id(t) for t in content['types']]
@@ -1351,7 +1390,7 @@ def limited_on(conn, row: dict, person: dict | None) -> bool:
     """Whether a row rule limits this person to some of the rows of what the element is about: they do not see all the data, and what confirming a type, its
     meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts, nor does an agent profile
     or a function (published_functions: its runs read what each person may read)."""
-    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX, 'function:')) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
+    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX, 'function:')) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row, conn))   # a column kept from them: not all the data either
 
 
 def row_ruled_on(conn, person: dict | None, types=(), elements=()) -> bool:
@@ -1361,7 +1400,7 @@ def row_ruled_on(conn, person: dict | None, types=(), elements=()) -> bool:
     for element_id in elements:
         row = element_row(conn, element_id) if isinstance(element_id, str) else None
         if row is not None and row['content_json']:
-            ids += _types_read(row)
+            ids += _types_read(row, conn)
     return any(restriction(conn, t, person) is not None for t in dict.fromkeys(ids))
 
 
@@ -1408,7 +1447,7 @@ def refuse_if_limited(conn, row: dict, user: dict | None) -> None:
 
 def _who_may_see(conn, row: dict) -> list[tuple[int, str]]:
     """(id, name) of the builders who may see what it is about and all of its data: who could confirm it, were none of them kept out by who they are."""
-    types = _types_read(row)
+    types = _types_read(row, conn)
     return [(person, name) for person, name, role in conn.execute("SELECT id, display_name, role FROM user WHERE disabled = 0 AND role IN ('builder', 'admin') ORDER BY display_name")
             if all(can_access(conn, t, {'id': person, 'role': role}) for t in types) and not limited_on(conn, row, {'id': person, 'role': role})]
 
@@ -1467,7 +1506,9 @@ def _state_view(conn, row: dict, user: dict | None, ahead: dict | None = None, s
     can, others = _confirmers(conn, row, user)
     meanings = _unconfirmed_meanings(conn, row['element_id']) if row['element_id'].startswith(TYPE_PREFIX) and waiting else []   # a type waits for its meanings first
     producers = unconfirmed_producers(conn, _content(row)['dataset']) if row['element_id'].startswith(TYPE_PREFIX) and waiting else []   # and for the pipeline that writes its data
-    blocked = meanings or producers or (row['state'] == 'needs_look' and conn.execute(
+    adopted = row['element_id'].startswith(TYPE_PREFIX) and bool(uses_of(_content(row)))
+    shared = waiting_uses(conn, _content(row)) if adopted and waiting else []   # and for the shared definitions it uses
+    blocked = meanings or producers or shared or (row['state'] == 'needs_look' and conn.execute(
         "SELECT 1 FROM element_dep d JOIN element_state s ON s.element_id = d.depends_on WHERE d.element_id = ? AND s.state = 'needs_look'", (row['element_id'],)).fetchone())
     last = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, evidence_ref, self_confirmed FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1',
                         (row['element_id'],)).fetchone()
@@ -1482,7 +1523,7 @@ def _state_view(conn, row: dict, user: dict | None, ahead: dict | None = None, s
             'cause': row['cause'] if row['state'] == 'needs_look' else None, 'via': row['via'] if row['state'] == 'needs_look' else None,
             'stale_word': stale_word(row['cause'], row['via']) if row['state'] == 'needs_look' else None,
             'cause_word': CAUSE_WORDS.get(row['cause']) if row['state'] == 'needs_look' else None, 'pipelines_blocking': producers,
-            'confirmers': others if waiting and not blocked else [],
+            'confirmers': others if waiting and not blocked else [], **({'shared_blocking': shared} if adopted else {}),   # said only by a type that uses one
             'meanings_blocking': [c for c in meanings if c not in kept] if meanings and (kept := hidden_columns(conn, row['element_id'], user)) else meanings,   # a column kept from them is not named
             'confirmed_by': last[0] if last else None, 'confirmed_at': last[1] if last else None,
             'confirmed_on': json.loads(last[2]) if last else None, 'evidence': last[3] if last else None, 'written_at': row['confirmed_at'], **({'rules_unchecked': True} if unchecked else {}),
@@ -1603,7 +1644,8 @@ def type_detail(conn, english_name: str, user: dict | None) -> dict:
     cols = dataset_columns(conn, dataset['id']) if dataset else {}
     unsent = hidden_values(conn, row['element_id'])
     fanned = fan_marks(conn, dataset['id']) if dataset else set()
-    props = [{**p, 'key': p['column'] in content['key'], 'hide_values': p['column'] in unsent, 'fan': fan_note() if p['column'] in fanned else None, 'meanings': _meaning_view(conn, content, p, cols, dataset, user) if p['enum'] else None} for p in content['properties']]
+    props = [{**p, 'key': p['column'] in content['key'], 'hide_values': p['column'] in unsent, 'fan': fan_note() if p['column'] in fanned else None, 'meanings': _meaning_view(conn, content, p, cols, dataset, user) if p['enum'] else None,
+              **({'unit': unit} if (unit := value_types.unit_of(conn, p)) else {})} for p in content['properties']]   # a unit from the value type it uses, only then
     limited = restriction(conn, row['element_id'], user) is not None
     whole = _whole_pass(conn, _content(row), dataset) if not limited and not hidden else None   # one pass serves both what the page lists and whether it can be confirmed
     if whole is not None:
