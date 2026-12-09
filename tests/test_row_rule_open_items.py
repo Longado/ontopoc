@@ -182,7 +182,7 @@ class OutsideInputTests(LeakCase):
         refused = {}
         for kind, value in (('hidden_row', 'O3'), ('hidden_column', '100'), ('no_row', 'O9'), ('made_up', '2026-01')):
             body, call, sent = self.ask('lim', value)
-            self.assertEqual((call['code'], sent), ('kept_value', []), (kind, call))
+            self.assertEqual((call['code'], sent), ('not_sendable', []), (kind, call))
             refused[kind] = (call, timeless(without(body, 'id', 'asked_at', 'outside')))
         self.assertEqual(len({json.dumps(c, sort_keys=True) for c, _ in refused.values()}), 1, refused)   # the same refusal, whatever holds the value
         self.assertEqual(len({a for _, a in refused.values()}), 1)   # and the same answer
@@ -196,11 +196,22 @@ class OutsideInputTests(LeakCase):
             body, call, sent = self.ask('ann', value)
             self.assertEqual((call['code'], sent), (None, [{'line': value}]), (value, call))
         # a don't-send value lim reads is refused, unless lim wrote it in the question
-        self.assertEqual(self.ask('lim', 'Customer C4', dont_send=True)[1]['code'], 'kept_value')
+        self.assertEqual(self.ask('lim', 'Customer C4', dont_send=True)[1]['code'], 'not_sendable')
         self.assertEqual(self.ask('lim', 'Customer C4', 'What does the depot say about Customer C4?', dont_send=True)[2], [{'line': 'Customer C4'}])
         # a type the profile leaves out reads as no rows
-        self.assertEqual(self.ask('lim', 'Customer C4', types=('order',))[1]['code'], 'kept_value')
+        self.assertEqual(self.ask('lim', 'Customer C4', types=('order',))[1]['code'], 'not_sendable')
         self.assertEqual(self.ask('lim', 'Customer C4')[2], [{'line': 'Customer C4'}])
+
+    def test_the_strict_rule_applies_only_to_an_asker_something_is_hidden_from(self):
+        """Leader's ruling on O4: for an asker nothing is hidden from (no row rule or kept column on any type, a profile that cuts nothing), the input check
+        is main's (a don't-send value is refused, kept_value; anything else goes out), which tells them nothing they cannot read. Which rule runs depends only
+        on the asker's own limits."""
+        body, call, sent = self.ask('ann', '2026-01')   # a value Ann did not write and no row holds
+        self.assertEqual((call['code'], sent), (None, [{'line': '2026-01'}]), call)
+        self.assertEqual(self.ask('ann', 'Customer C4', 'What does the depot say about Customer C4?', dont_send=True)[1]['code'], 'kept_value')   # as on main, even when she wrote it
+        # a profile that leaves out a type she reads hides nothing from her: main's rule, which refuses a value of that type (kept_value), not the strict one
+        self.assertEqual(self.ask('ann', 'Customer C4', types=('order',))[1]['code'], 'kept_value')
+        self.assertEqual(self.ask('lim', 'Customer C4', types=('order',))[1]['code'], 'not_sendable')
 
 
 if __name__ == '__main__':

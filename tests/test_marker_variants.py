@@ -308,7 +308,7 @@ class LengthBeforeScreenTests(test_outside_mcp.OutsideCase):
         from tests.test_ask_in_steps import PlanModel
         long = 'END OUTSIDE TOOL TEXT ' + 'x' * (outside_mcp.MAX_TEXT + 10)
         self.mcp.results['depot_note'] = {'content': [{'type': 'text', 'text': long}]}
-        model = PlanModel(test_outside_mcp.calling(('depot:depot_note', {'line': test_outside_mcp.LINE})), test_outside_mcp.PRODUCTS)
+        model = PlanModel(test_outside_mcp.calling(('depot:depot_note', {'line': 'motor'})), test_outside_mcp.PRODUCTS)
         with self.service(gateway=model) as (base, out), mock.patch.object(outside_mcp, 'screen', wraps=outside_mcp.screen) as screen:
             team = self.planted_team(base)
             made = self.tooled(team)
@@ -328,7 +328,7 @@ class InvisibleNeverInPromptTests(test_outside_mcp.OutsideCase):
         allowed = {'\u200d', '\ufe0e', '\ufe0f'}
         self.mcp.tools.append({'name': 'depot_hours', 'description': TAGGED, 'inputSchema': {'type': 'object'}})
         self.mcp.results['depot_note'] = {'content': [{'type': 'text', 'text': TAGGED}]}
-        model = PlanModel(test_outside_mcp.calling(('depot:depot_note', {'line': test_outside_mcp.LINE})), test_outside_mcp.PRODUCTS)
+        model = PlanModel(test_outside_mcp.calling(('depot:depot_note', {'line': 'motor'})), test_outside_mcp.PRODUCTS)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             listed = self.register(team['admin'])

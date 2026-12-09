@@ -101,10 +101,10 @@ class OutsideToolTests(LeakCase):
                 said[who, value] = body
         call = lambda who, value: {k: v for k, v in said[who, value]['outside']['calls'][0].items() if k not in ('call', 'ms', 'bytes', 'text')}
         self.assertEqual(json.dumps(call('lim', 'O3')), json.dumps(call('lim', 'O9')))
-        self.assertEqual(call('lim', 'O9')['code'], 'kept_value')   # neither is in lim's rows or words (O4)
+        self.assertEqual(call('lim', 'O9')['code'], 'not_sendable')   # neither is in lim's rows or words (O4: a row rule limits lim, the strict rule)
         timeless = lambda body: re.sub(r'"ms": \d+', '"ms": 0', re.sub(r'\d{4}-\d\d-\d\dT[\d:]+\+00:00', 'T', json.dumps(without(body, 'id', 'asked_at', 'outside'))))   # two services: their uploads' times differ, and how long a step took
         self.assertEqual(timeless(said['lim', 'O3']), timeless(said['lim', 'O9']))
-        self.assertEqual((call('lim', 'Customer C2')['code'], call('admin', 'Customer C2')['code']), ('kept_value', 'kept_value'))
+        self.assertEqual((call('lim', 'Customer C2')['code'], call('admin', 'Customer C2')['code']), ('not_sendable', 'kept_value'))   # lim: the strict rule; admin: as on main
 
 
 VOCABULARY = list(csv.DictReader(io.StringIO((FIXTURE / 'vocabulary.csv').read_text(encoding='utf-8'))))
