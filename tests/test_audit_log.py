@@ -213,5 +213,10 @@ class WritersTests(ChainCase):
         self.assertIsNone(self.check()['first_break'])
 
 
+class TextTests(unittest.TestCase):
+    def test_a_detail_with_no_value_is_left_out_of_the_words(self):
+        self.assertEqual(audit_log._generic_text('token_created', None, json.dumps({'label': 'desk', 'expires_at': None})), 'label: desk')
+
+
 if __name__ == '__main__':
     unittest.main()
