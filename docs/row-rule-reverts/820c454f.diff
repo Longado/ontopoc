@@ -1,0 +1,129 @@
+diff --git a/src/ontology_poc_generator/agent_access.py b/src/ontology_poc_generator/agent_access.py
+index a2b9d384..06404446 100644
+--- a/src/ontology_poc_generator/agent_access.py
++++ b/src/ontology_poc_generator/agent_access.py
+@@ -272,7 +272,7 @@ def read_derived(conn, user: dict | None, type_name, name, key=None, page=1) ->
+     if row is None or not derived_visible(conn, row, user):
+         raise TypeRefused(tr('没有这个派生属性', 'There is no such derived property'), 404)
+     if row['state'] != 'confirmed':
+-        line = line_of(conn, row['element_id'], user)   # a reason that quotes whole-data counts: the words in its place, to a person a row rule limits
++        line = line_of(conn, row['element_id'])
+         raise TypeRefused(tr(f'派生属性「{line["name"]}」现在不是已确认的状态（{line["reason"]}），不给出它的值', f'The derived property "{line["name"]}" is not confirmed now ({line["reason"]}), so its value is not given'), 409)
+     sc = scope(conn, user)   # the one list of what may be told to a model: a property that reads a column kept from models is not in it
+     if row['element_id'] not in sc['derived']:
+diff --git a/src/ontology_poc_generator/derived_properties.py b/src/ontology_poc_generator/derived_properties.py
+index b75df2da..b17ca266 100644
+--- a/src/ontology_poc_generator/derived_properties.py
++++ b/src/ontology_poc_generator/derived_properties.py
+@@ -252,7 +252,7 @@ def _output_type(fn: str, column_type: str | None) -> str:
+ 
+ # --- reading rows through the rows a person may see -----------------------------------------------------------------------------------------------------
+ 
+-_KEY_TABLES = itertools.count()   # names of the temporary key tables: each _tables block its own
++_KEY_TABLES = itertools.count()   # names of the temporary key tables: two _tables blocks can be open at once (_outside)
+ 
+ 
+ @contextmanager
+@@ -353,9 +353,7 @@ def standing(conn, content: dict, user: dict | None = None) -> dict:
+ def evaluate(conn, content: dict, user: dict | None = None) -> dict:
+     """The property computed on every object of its type, over the rows `user` may read (everything for None): {'problems': [...]} when it cannot be computed, else
+     {'values': {row number in the type's table: value}, 'objects', 'with_value', 'failed', 'rows_used', 'datasets', ...}. `failed` counts the objects whose value could
+-    not be worked out although there was something to work it out from; the others without a value are counted by reason, never read as zero. A row `user` may
+-    not read is not there for them (as PostgreSQL row-level security reads it): an object whose related rows are all kept from them reads as one with none (a
+-    count of 0, no sum), so nothing they are given tells hidden rows apart from no rows."""
++    not be worked out although there was something to work it out from; the others without a value are counted by reason, never read as zero."""
+     chain = _chain(conn, content, user)
+     if chain['problems']:
+         return {'problems': chain['problems']}
+@@ -364,6 +362,9 @@ def evaluate(conn, content: dict, user: dict | None = None) -> dict:
+     with _tables(conn, chain, user) as tables:
+         body = _evaluate_function(conn, content, chain, tables) if content['kind'] == 'function' else _evaluate_ai(conn, content, chain, tables) if content['kind'] == 'ai' \
+             else _evaluate_statistic(conn, content, chain, tables)
++        if content['kind'] == 'statistic' and any(restriction(conn, type_id(e), user) is not None for e in chain['types']):
++            with _tables(conn, chain, None) as everything:   # the same joins over all the rows: an object whose related rows are all outside this person's rows has no value for them
++                body = _outside_the_rows(content, chain, body, _outside(conn, chain, tables, everything))
+     owner = chain['types'][chain['owner']]
+     values = body.pop('values')
+     return {'problems': [], 'values': values, 'objects': body.pop('objects'), 'with_value': sum(v is not None for v in values.values()), 'output_type': chain['output_type'],
+@@ -419,6 +420,22 @@ def row_values(conn, content: dict, rows: list[int]) -> dict[int, str | None]:
+     return {i: text_of(_plain(v, chain['output_type']) if not bad else None, chain['output_type']) for i, v, bad in found}
+ 
+ 
++def _outside(conn, chain: dict, tables: dict, everything: dict) -> set[int]:
++    """The objects of the owner type that have related rows, none of which this person may read."""
++    owner = chain['owner']
++    count = lambda t: dict(conn.execute(f'SELECT t0.{t[owner][1]}, COUNT(*) FROM {_joins(chain, t)} GROUP BY 1').fetchall())
++    seen, total = count(tables), count(everything)
++    return {i for i, n in total.items() if n and not seen.get(i)}
++
++
++def _outside_the_rows(content: dict, chain: dict, body: dict, outside: set[int]) -> dict:
++    """The evaluation with those objects' values taken back: a count of 0 there would say there is nothing, when what there is lies outside the rows they may read."""
++    here = {i for i in body['values'] if i in outside}
++    counted = content['fn'] in ('count', 'count_distinct')
++    no_value = {**body['no_value'], 'no_rows': body['no_value']['no_rows'] - (0 if counted else len(here)), 'outside': len(here)}
++    return {**body, 'values': {i: None if i in here else v for i, v in body['values'].items()}, 'no_value': no_value, 'outside': here}
++
++
+ def _joins(chain: dict, tables: dict) -> str:
+     parts = [f'{tables[chain["owner"]][0]} t0']
+     for i, h in enumerate(chain['hops'], 1):
+@@ -631,6 +648,8 @@ def _failure_lines(content: dict, result: dict, owner_name: str) -> list[dict]:
+         out.append({'ok': False, 'text': tr(f'{no["empty_input"]} 个{owner_name}的输入里有空的，算式没有算它们（空值不当成 0）', f'{no["empty_input"]} {owner_name} objects have an empty input, so the formula skipped them (an empty value is not treated as 0)')})
+     if result['failed'] and content['kind'] == 'function':
+         out.append({'ok': False, 'text': tr(f'{result["failed"]} 个{owner_name}输入都有值，算式却算不出结果（除以 0、日期不对）', f'{result["failed"]} {owner_name} objects have every input but the formula gives no result (division by 0, an invalid date)')})
++    if no.get('outside'):
++        out.append({'ok': True, 'text': tr(f'{no["outside"]} 个{owner_name}的相关行都不在你能看的行里，显示为 —，不是 0', f'{no["outside"]} {owner_name} objects have no related row among the rows you can see, shown as —, not 0')})
+     if no.get('no_rows'):
+         out.append({'ok': False, 'text': tr(f'{no["no_rows"]} 个{owner_name}没有可以统计的相关数据（没有相关的行，或条件筛完一行不剩），没有值，不是 0', f'{no["no_rows"]} {owner_name} objects have no related data to calculate (no related rows, or the conditions leave none), so they have no value, not 0')})
+     if no.get('unreadable'):
+@@ -1315,6 +1334,6 @@ def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
+             continue
+         out.append({'id': element_id, 'english_name': content['english_name'], 'name': content['name'], 'output_type': result['output_type'], 'says': describe(conn, content),
+                     **({'ai_generated': True} if ai_properties.is_ai(content) else {}), **({'ai_text': True} if ai_properties.is_text(content) else {}),   # a short text: not grouped or filtered on
+-                    'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()},
++                    'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()}, 'outside': result.get('outside', set()),
+                     **({'doubled_rows': result['doubled_rows']} if result.get('doubled_rows') else {})})   # the flag, counted again over the rows a chart reads (doubled_over)
+     return out
+diff --git a/src/ontology_poc_generator/explorer.py b/src/ontology_poc_generator/explorer.py
+index 5b043a5e..d336f896 100644
+--- a/src/ontology_poc_generator/explorer.py
++++ b/src/ontology_poc_generator/explorer.py
+@@ -132,7 +132,8 @@ def _row(frame: dict, pos: int, n: int, rec: dict, rid: int) -> dict:
+     """A row as a page reads it: `pos` its place among every row, `n` among this person's, and its derived values, looked up by its row number `rid` (by which
+     derived_properties keys them: a place is the number of another row once the table has a gap)."""
+     derived = frame['derived']
+-    return {'n': n, 'pos': pos, 'rid': rid, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(rid) for d in derived}}
++    return {'n': n, 'pos': pos, 'rid': rid, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(rid) for d in derived},
++            'outside': {f'derived:{d["english_name"]}' for d in derived if rid in d['outside']}}
+ 
+ 
+ def _picking(frame: dict) -> dict:
+@@ -678,6 +679,11 @@ def _display(table: dict, row: dict) -> list:
+     return [_value(row, f) for f in table['fields']]
+ 
+ 
++def _outside(table: dict, row: dict) -> list[int]:
++    """The columns (by their place in the row) whose value is empty because everything it is worked out from lies outside the rows this person may read."""
++    return [i for i, f in enumerate(table['fields']) if f['key'] in row['outside']]
++
++
+ def _columns(table: dict) -> list[dict]:
+     return [{'column': f['key'], 'name': f['name'], 'type': f['type'], 'key': f['is_key'], 'derived': f['derived'], 'confirmed': f['confirmed'], 'says': f['says'],
+              **({'ai_generated': True} if f.get('ai_generated') else {}), **({'model_written': True} if f.get('model_written') else {})} for f in table['fields']]
+@@ -697,7 +703,7 @@ def explore_table(conn, user: dict | None, raw_query, page=1) -> dict:
+     pages = max(1, -(-total // OBJECT_PAGE))
+     page = min(max(whole_page(page), 1), pages)
+     shown = _fetch(conn, sel, (page - 1) * OBJECT_PAGE, OBJECT_PAGE)
+-    return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'total': total, 'page': page, 'pages': pages,
++    return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'outside': [_outside(table, r) for r in shown], 'total': total, 'page': page, 'pages': pages,
+             'limit': OBJECT_PAGE, 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows_limited': table['limit'] is not None,
+             'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields']), user), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
+ 
+@@ -1056,5 +1062,5 @@ def explore_object(conn, user: dict | None, english: str, n) -> dict:
+         other = got['frame']
+         related.append({**rel, 'count': count, 'objects': [{'n': r['n'], 'text': _object_key(other, r)[1], 'name': _name_of(other, r)} for r in first], 'query': query,
+                         'rows_limited': other['limit'] is not None})
+-    return {'type': _type_line(conn, user, table['row']), 'n': n, 'key': key, 'text': text, 'columns': _columns(table), 'row': _display(table, found), 'enums': _enums(table),
++    return {'type': _type_line(conn, user, table['row']), 'n': n, 'key': key, 'text': text, 'columns': _columns(table), 'row': _display(table, found), 'outside': _outside(table, found), 'enums': _enums(table),
+             'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'related': related, 'standing': _standing(conn, [table['row']['element_id']], (), user)}

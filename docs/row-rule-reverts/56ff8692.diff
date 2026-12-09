@@ -1,0 +1,13 @@
+diff --git a/src/ontology_poc_generator/object_types.py b/src/ontology_poc_generator/object_types.py
+index 1df03b79..b26150e8 100644
+--- a/src/ontology_poc_generator/object_types.py
++++ b/src/ontology_poc_generator/object_types.py
+@@ -1615,7 +1615,7 @@ def type_detail(conn, english_name: str, user: dict | None) -> dict:
+             'dataset_version': dataset['version'] if dataset else None, 'rows': visible_rows(conn, row, dataset, user) if dataset else None, 'rows_limited': limited,
+             **({'limited_note': limited_note()} if limited else {}), 'seen': None if limited else seen_of_type(dataset), 'key': content['key'],
+             'properties': props, 'visible_to': None if user is not None and user['role'] == 'viewer' else visible_to(conn, row['element_id']), **_state_view(conn, row, user, whole),
+-            'columns': [{'name': n, 'type': c['type'], 'enum_candidate': bool(c['counts']) and c['type'] in CODE_TYPES} for n, c in _columns_read(conn, row, dataset, cols, user).items() if n not in hidden],
++            'columns': [{'name': n, 'type': c['type'], 'enum_candidate': bool(c['counts']) and c['type'] in CODE_TYPES} for n, c in cols.items() if n not in hidden],
+             'columns_kept': len(hidden), **({'rules': rules, 'rules_note': rules_note(any(r.get('report_only') for r in rules))} if rules else {}), **({'conflicts': conflicts} if conflicts else {})}
+ 
+ 
