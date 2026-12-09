@@ -608,6 +608,8 @@ def propose_meanings(conn, payload: dict, who: str | None, user: dict | None = N
     takes a value's meaning back). The meanings become the person's proposal: checked, and another builder confirms them. Meanings that were confirmed and
     are changed move the type that reads them, and the relations on it, to needs_look (in the same write). Returns {'changed': bool}."""
     row = whole_type_row(conn, payload.get('id'), user)
+    if restriction(conn, row['element_id'], user) is not None:   # which values the column holds is a fact of every row: a value only hidden rows hold would be told apart from one no row holds
+        raise TypeRefused(tr('你受行规则限制，看不到这一列的全部取值：含义要由能看全部行的建设者来写', 'A row rule keeps you from seeing every value of this column: a builder who reads every row writes its meanings'), 403)
     content, column = _content(row), payload.get('column')
     if not any(p['column'] == column and p['enum'] for p in content['properties']):
         raise TypeRefused(tr(f'“{column}”不是这个类型里的代码列', f'"{column}" is not a code column of this type'))
