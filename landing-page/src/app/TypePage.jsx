@@ -15,6 +15,7 @@ import { TypeDerived } from "./TypeDerived.jsx";
 import { TypeViews } from "./TypeViews.jsx";
 import { alsoCalled, reportOnlyTag, conflictLine, conflictNoteLine, confirmersText, joinList, limitedNote, logText, meaningsSummary, offerFirstAction, otherNamesFrom, otherNamesText, reconfirmText, ruleExamples, ruleStanding, stateLine, tabCounts, typeSub, typeTabs, usesSummary } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
+import { EditOrBlocked, WhoCanEdit } from "./WhoCanEdit.jsx";
 import { CiteText } from "./CiteText.jsx";
 import { Help } from "./ui/Help.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -325,7 +326,7 @@ export function TypePage({ route }) {
             actions={(
               <>
                 <a className="button secondary" href={typeDownloadHref(id)} download>{t("types.page.download")}</a>
-                {mayBuild && !ty.columns_kept && <a className="button secondary" href={hrefFor({ page: "typeedit", id })}>{t("types.page.edit")}</a>}
+                {mayBuild && !ty.columns_kept && <EditOrBlocked blocked={ty.edit_blocked}><a className="button secondary" href={hrefFor({ page: "typeedit", id })}>{t("types.page.edit")}</a></EditOrBlocked>}
                 {mayBuild && ty.can_confirm && <button className="primary" onClick={confirm} disabled={busy}>{t("types.page.confirm")}</button>}
               </>
             )} />
@@ -338,6 +339,7 @@ export function TypePage({ route }) {
             {!ty.rows_limited && !ty.columns_kept && <p className="small"><a href={hrefFor({ page: "dataset", name: ty.dataset, tab: "fields" })}>{t("types.page.sourceLink", { dataset: ty.dataset })}</a></p>}
             {limitedNote(ty) && <p className="muted small">{limitedNote(ty)}</p>}
             <Standing item={ty} noun={t("types.page.noun")} />
+            {mayBuild && <WhoCanEdit kind="type" id={id} name={ty.name} version={ty.version} />}
             <Uses id={id} uses={uses.data} />
           </div>
           <nav className="tabs" aria-label={t("types.page.tabsAria")}>

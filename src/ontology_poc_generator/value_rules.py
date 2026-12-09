@@ -356,6 +356,9 @@ def says(rule: dict, names: dict[str, str] | None = None, unsent: frozenset | se
     """The rule as one sentence, by the properties' names; a rule that only reports says so. `unsent`: the columns whose values are not sent to the model
     (type_access.hidden_values): a conditional rule's sentence for an agent writes no value of them, only that it is a fixed one."""
     said = _says(rule, names, unsent)
+    if rule.get('from'):   # inherited from a value type or a shared property (value_types.effective): said by its name
+        kind, _, name = rule['from'].partition(':')
+        said += tr(f'（来自值类型 {name}）', f' (from the value type {name})') if kind == 'valuetype' else tr(f'（来自共享属性 {name}）', f' (from the shared property {name})')
     return said + tr('（只报告）', ' (report only)') if rule.get('report_only') else said
 
 

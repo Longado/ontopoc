@@ -23,7 +23,7 @@ import stat
 import zipfile
 import zlib
 
-from ontology_poc_generator.agent_profiles import ProfileRefused, _builder, _content, _plain, _row, _version, _write, view
+from ontology_poc_generator.agent_profiles import ProfileRefused, _builder, _content, _may_edit, _plain, _row, _version, _write, view
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import ENGLISH_NAME, element_row
 
@@ -214,6 +214,7 @@ def _target(conn, user: dict | None, payload, keys: set[str], what_zh: str, what
     if not isinstance(payload.get('profile'), str) or not ENGLISH_NAME.fullmatch(payload['profile']):
         _refuse('profile 写智能体配置的英文名', 'profile is the English name of an agent profile')
     row = _row(conn, user, payload['profile'])
+    _may_edit(conn, user, row)   # its edit list and the person's custom role (rights)
     _version(row, payload)
     return row
 

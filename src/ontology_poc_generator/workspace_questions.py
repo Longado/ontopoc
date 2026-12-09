@@ -21,7 +21,7 @@ import threading
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
-from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql
+from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql, value_types
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, standing as derived_standing, text_of
@@ -406,6 +406,71 @@ def _refused_unsettled(blockers: list[dict]) -> dict:
             why = d['reason'] or (f'{d["stale_word"] or tr("要再看一遍", "Needs another look")}{tr("：", ": ")}{d["reason_hidden"]}' if d['reason_hidden'] else _state_words(d['state']))
             who = tr(f'；可以确认的人：{"、".join(d["who_can_confirm"])}', f'; who can confirm: {", ".join(d["who_can_confirm"])}') if d['who_can_confirm'] else ''
             lines.append({**d, 'text': tr(f'{_kind_word(d["kind"], d.get("ai_generated"))}「{d["name"]}」：{why}{who}', f'{_kind_word(d["kind"], d.get("ai_generated"))} "{d["name"]}": {why}{who}')})
+    return {'status': 'refused', 'reason': tr('没有回答：问题用到的定义不是已确认的状态。', 'Not answered: a definition the question uses is not confirmed. ') + tr('；', '; ').join(l['text'] for l in lines),
+            'refusal': {'kind': 'unsettled', 'definitions': lines}}
+
+
+def _derived_inputs(conn, element_id: str, seen: set) -> list[tuple[str, str]]:
+    """(type, column) of every column a derived property reads: a formula's or an AI property's inputs on its type, a statistic's measured, condition and order
+    columns on the type it measures; through a column that is itself a derived property of that type, that one's too."""
+    if element_id in seen:
+        return []
+    seen.add(element_id)
+    row = element_row(conn, element_id)
+    if row is None or not row['content_json']:
+        return []
+    c = _content(row)
+    if c.get('kind') in ('function', 'ai'):
+        pairs = [(c['type'], i['column']) for i in c.get('inputs') or []]
+    else:
+        latest = c.get('latest') or {}
+        pairs = [(c['types'][-1], col) for col in ((c.get('measure') or {}).get('column'), *(f['column'] for f in c.get('conditions') or []), latest.get('order'), latest.get('tie')) if col]
+    out = []
+    for owner, column in pairs:
+        out.append((owner, column))
+        out += _derived_inputs(conn, derived_id(owner, column), seen)
+    return out
+
+
+def _shared_waiting(conn, user: dict | None, sc: dict, parts: dict, read: list[str], fields: set) -> list[dict]:
+    """The value types and shared properties a column the answer read uses, directly, under a shared property or under a derived property the answer read (through
+    its inputs, and theirs), that are not confirmed now: [{id, kind, name, state, who_can_confirm}] (who may confirm it: for a builder). Nothing for a workspace
+    where no column uses one."""
+    from ontology_poc_generator import shared_definitions   # it reads object_types, as this module does
+    if not conn.execute("SELECT 1 FROM element_state WHERE substr(element_id, 1, 10) = 'valuetype:' LIMIT 1").fetchone():
+        return []   # no value type, so no column uses a shared definition
+    pairs = []
+    for k in read:
+        t = sc['types'].get(k)
+        if t is not None:
+            alias = parts['alias'].get(t['dataset']['name'])
+            pairs += [(k, p['column']) for p in t['content']['properties'] if f'{alias}.{p["column"]}' in fields]
+    seen: set = set()
+    for f in sorted(fields):
+        if f in parts['derived']:
+            pairs += _derived_inputs(conn, parts['derived'][f]['element'], seen)
+    out = {}
+    for owner, column in dict.fromkeys(pairs):
+        t = sc['types'][owner]['content'] if owner in sc['types'] else (_content(r) if (r := element_row(conn, type_id(owner))) and r['content_json'] else None)
+        prop = next((p for p in (t or {}).get('properties', []) if p['column'] == column), None)
+        if prop is None or not value_types.use_of(prop):
+            continue
+        for element_id in value_types.waiting_uses(conn, {'properties': [prop]}):
+            if element_id in out:
+                continue
+            row = element_row(conn, element_id)
+            others = shared_definitions.confirmer_names(conn, row, user) if row is not None and (user is None or user['role'] != 'viewer') else []   # as far as the types this reader may see go
+            out[element_id] = {'id': element_id, 'kind': 'value_type' if element_id.startswith(value_types.VALUE_TYPE_PREFIX) else 'shared_property',
+                               'name': element_id.partition(':')[2], 'state': row['state'] if row is not None else 'gone', 'who_can_confirm': others}
+    return list(out.values())
+
+
+def _refused_shared(waiting: list[dict]) -> dict:
+    lines = []
+    for d in waiting:
+        who = tr(f'；可以确认的人：{"、".join(d["who_can_confirm"])}', f'; who can confirm: {", ".join(d["who_can_confirm"])}') if d['who_can_confirm'] else ''
+        label = value_types.label(d['id'])
+        lines.append({**d, 'text': tr(f'{label}：{_state_words(d["state"]) if d["state"] != "gone" else "已经不在了"}{who}', f'{label[:1].upper()}{label[1:]}: {_state_words(d["state"]) if d["state"] != "gone" else "gone"}{who}')})
     return {'status': 'refused', 'reason': tr('没有回答：问题用到的定义不是已确认的状态。', 'Not answered: a definition the question uses is not confirmed. ') + tr('；', '; ').join(l['text'] for l in lines),
             'refusal': {'kind': 'unsettled', 'definitions': lines}}
 
@@ -1307,6 +1372,10 @@ def _finish(conn, user: dict | None, sc: dict, parts: dict, item: dict, applied:
     query = item.get('query') if isinstance(item.get('query'), dict) and item['query'].get('start') in sc['types'] else None
     read, walked, fields = _reads(sc, parts, query, item.get('definitions_used') or [], spec) if item['status'] in ('answered', 'no_data') else ([], [], set())
     shown = _shown_fields(sc, parts, query, item) if query and item['status'] in ('answered', 'no_data') else set()   # a code column a list shows by its meanings stands on them
+    waiting = _shared_waiting(conn, user, sc, parts, read, fields | shown) if item['status'] in ('answered', 'no_data') else []
+    if waiting:   # a column it read uses a value type or a shared property that is not confirmed now: nothing is said from it
+        return {**_refused_shared(waiting), 'definitions': [], 'types': [], 'datasets': {},
+                'steps': [{'name': tr('核对定义', 'Check definitions'), 'text': tr('查询读到的一列用的共享定义还没有确认，没有回答', 'A column the query read uses a shared definition that is not confirmed, so nothing was answered'), 'failed': True}]}
     lines, types, datasets = _used_definitions(conn, sc, parts, read, walked, fields | shown, applied if item['status'] in ('answered', 'no_data') else [])
     result = {key: item[key] for key in ('status', 'answer', 'path', 'reason', 'reason_from_model', 'reasoning', 'query', 'evidence', 'understood', 'unmet', 'definitions_used', 'today') if key in item}
     if not (item.get('reason_from_model') and item.get('reasoning')):   # labelled only when the model's words are in the reason: with no reasoning the reason is the service's sentence
