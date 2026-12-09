@@ -250,7 +250,6 @@ export default {
   "limited.type_one": "{name} {rows} row",
   "limited.type_other": "{name} {rows} rows",
   "limited.note": "A row rule limits you: {parts}",
-  "outside": "Outside the rows you can read",
   "cell.needsLook": "Meaning needs review",
   "cell.unconfirmed": "Meaning not confirmed",
   "sub.from": "From {dataset} v{version}",

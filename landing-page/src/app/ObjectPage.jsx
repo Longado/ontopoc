@@ -11,7 +11,7 @@ import { t } from "./i18n/index.js";
 import { objectName, relatedCard, unconfirmedNote } from "./objectModel.js";
 import { hrefFor } from "./routeModel.js";
 import { RunAction } from "./TypeActions.jsx";
-import { codeCell, outsideNote } from "./typeModel.js";
+import { codeCell } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
 import { PageHeader } from "./ui/PageHeader.jsx";
 
@@ -48,7 +48,7 @@ export function ObjectPage({ route }) {
               return (
                 <React.Fragment key={c.column}>
                   <dt>{c.name}{c.derived && <span className={c.confirmed ? " small" : " muted small"}>{c.confirmed ? t("objects.page.derived") : t("objects.page.derivedUnconfirmed")}</span>}{c.ai_generated && <> <AiBadge item={c} /></>}<ModelWrittenBadge item={c} /></dt>
-                  <dd>{o.row[i] == null || o.row[i] === "" ? <span className="faint" title={o.outside?.includes(i) ? outsideNote() : undefined}>—{o.outside?.includes(i) && <span className="small"> {outsideNote()}</span>}</span> : <><SourceValue value={cell.value} />{o.enums[c.column] && cell.note && <span className="muted small"> {cell.note}</span>}</>}</dd>
+                  <dd>{o.row[i] == null || o.row[i] === "" ? <span className="faint">—</span> : <><SourceValue value={cell.value} />{o.enums[c.column] && cell.note && <span className="muted small"> {cell.note}</span>}</>}</dd>
                 </React.Fragment>
               );
             })}

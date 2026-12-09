@@ -250,7 +250,6 @@ export default {
   "limited.type_one": "{name} {rows} 行",
   "limited.type_other": "{name} {rows} 行",
   "limited.note": "你受行规则限制：{parts}",
-  "outside": "不在你能看的行里",
   "cell.needsLook": "含义需再看",
   "cell.unconfirmed": "含义未确认",
   "sub.from": "来源 {dataset} 第 {version} 版",
