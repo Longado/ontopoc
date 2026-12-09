@@ -749,14 +749,14 @@ class StatementDeadline(QueryWorld):
                     python = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
                 finally:
                     query_sql.ON = True
-                why = 'run_query: a statement past its time limit'
-                before = query_sql.counts()['fallbacks'].get(why, 0)
+                late = lambda: sum(n for k, n in query_sql.counts()['fallbacks'].items() if k.endswith(': a statement past its time limit'))   # the first statement asked
+                before = late()
                 with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1), mock.patch.object(wq, '_readable_rows', side_effect=AssertionError('read in Python')):
                     with self.assertRaises(wq.QaRefused) as said:
                         wq.ask(conn, ScriptedModel(), None, asked, keep=False)
                 self.assertEqual(said.exception.status, 409)
                 self.assertIn('-1', str(said.exception))   # the deadline it ran under, in its words
-                self.assertGreater(query_sql.counts()['fallbacks'].get(why, 0), before)
+                self.assertEqual(late(), before + 1)
                 self.assertEqual(_answers(wq.ask(conn, ScriptedModel(), None, asked, keep=False)), _answers(python))   # no handler left on the connection
             finally:
                 conn.close()
