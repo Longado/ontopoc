@@ -314,19 +314,19 @@ class EditListTests(RightsCase):
             self.editors(ann, 'type', 'article', roles=[f'role:{desk["id"]}'])
             self.editors(admin, 'type', 'article', owner=ids['carl'])
             self.give(admin, ids['bob'], None)
+            self.editors(admin, 'type', 'article', people=[], roles=[])   # a role a list names is not deleted
             self.ok(admin.post('/api/users/roles/delete', {'id': desk['id'], 'version': desk['version']}))
             lines = self.log(out, 'role_defined', 'role_changed', 'role_deleted', 'custom_role_assigned', 'editors_changed', 'owner_changed')
             self.assertEqual([(who, element, change) for who, element, change, _ in lines], [
                 ('root', f'role:{desk["id"]}', 'role_defined'), ('root', f'role:{desk["id"]}', 'role_changed'), ('root', f'user:{ids["bob"]}', 'custom_role_assigned'),
                 ('Ann', 'objtype:article', 'editors_changed'), ('管理员', 'objtype:article', 'owner_changed'), ('root', f'user:{ids["bob"]}', 'custom_role_assigned'),
-                ('root', f'role:{desk["id"]}', 'role_deleted')])
+                ('管理员', 'objtype:article', 'editors_changed'), ('root', f'role:{desk["id"]}', 'role_deleted')])
             changed = json.loads(lines[1][3])
             self.assertEqual((changed['caps']['to'], changed['holders']), (['edit_types'], []))
             self.assertEqual(json.loads(lines[4][3]), {'from': 'Ann', 'to': 'Carl'})
 
 
 PACKAGE = Path(access.__file__).parent
-# SQL that writes a confirmation, an approval or a checked number in a person's name: a confirmed state, a confirmer, a decider, a checked number.
 # SQL that writes a confirmation, an approval or a checked number in a person's name: a confirmer, a decider, a checked number, or a state set in an UPDATE's SET
 # or an INSERT's columns, written out ('confirmed') or as a parameter (state = ?, which may carry 'confirmed').
 CONFIRMING_SQL = re.compile(r"(\bconfirmed_by\s*=|INSERT[^;]*\b(confirmed_by|decided_by)\b|INSERT INTO checked_number|\bdecided_by\s*=)", re.S)
