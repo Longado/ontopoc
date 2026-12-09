@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { changesExisting, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
+import { afterPreviewError, askFootKey, askNotes, changesExisting, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -67,6 +67,24 @@ test("a staged file is named by its id, with the same target, way and name as be
     { staged: "id3", name: "新数据" },
   ]);
   assert.equal(changesExisting(body), true);
+});
+
+test("above the old caps a refused preview becomes a question: no preview at this size, the overwrite warning, and the way on", () => {
+  const over = stagedPayload("", [file("订单.csv")], ["id1"], [withKind(firstChoice("订单.csv", NAMES), "overwrite")]);
+  const said = Object.assign(new Error("订单.csv：这么大的文件不能预览（超过 1,000,000 个单元格或 10 MB）：请直接上传"), { code: 400, previewUnavailable: true });
+  const review = afterPreviewError(over, said);
+  assert.deepEqual([review.payload, review.moved, review.boards, review.formulaNotes], [over, [], null, []]);
+  const notes = askNotes(review);
+  assert.equal(notes[0], said.message);
+  assert.ok(notes.some((line) => /整张表.*新版本/.test(line)), notes.join("\n"));   // the overwrite warning the pick step shows
+  assert.equal(askFootKey(review), "data.upl.askFootUnavailable");
+  assert.equal(askFootKey({ moved: [{}], boards: null }), "data.upl.askFoot");
+  assert.equal(askFootKey({ moved: [], boards: null }), "data.upl.askFootFormulas");
+  assert.deepEqual(askNotes({ moved: [], boards: null }), []);
+  // update by key above the caps: the service refuses it in words, which stays an error on the pick step
+  assert.equal(afterPreviewError(over, Object.assign(new Error("超过 1,000,000 个单元格的文件不能按主键更新"), { code: 400 })), null);
+  // a new dataset is not previewed at all (a CSV that changes nothing that exists)
+  assert.equal(changesExisting(stagedPayload("", [file("新.csv")], ["id2"], [firstChoice("新.csv", NAMES)])), false);
 });
 
 test("two files writing the same dataset are refused", () => {
