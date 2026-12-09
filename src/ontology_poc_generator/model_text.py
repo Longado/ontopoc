@@ -130,9 +130,10 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     # low-code page's object view (its column says model_written: _marked clears that column only); a group of a chart, a board card, a page's card, an Ask or
     # Query answer, a thread's turn (its result says groups_model_written when it groups by a column the model wrote or an AI-generated property: LABELS).
     ('http', r'POST /api/workspace/case-sets/draft|GET /api/workspace/case-sets',
-     r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why))',
-     "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points "
-     "and the coverage report's sentences are its words, and code's own counts (uncovered clauses, defaults, citations) are shown beside them"),
+     r'set\.(cases\[\d+\]\.(purpose|to_be_confirmed\[\d+\])|coverage\.((contradictions|decisions|not_automatable)\[\d+\]|claimed\.cannot_read\[\d+\]\.why|figures_read\[\d+\]\.shows))',
+     "a case set the model drafted (case_drafter): a set at level drafted, shown under the model's name and prompt version; each case's purpose and open points, "
+     "the coverage report's sentences and what it says a figure shows (text the model read from an image) are its words, and code's own counts (uncovered "
+     "clauses, defaults, citations) are shown beside them"),
     ('http', r'GET /api/workspace/case-sets/export', r'cells\.OntoPoc (note|provenance)!.+',
      "a drafted case set written into a lab's template (case_template): OntoPoc's own two sheets, the note (level drafted, the model and the prompt) and the "
      "provenance of every cell written, may quote the model beside their labels; the cells the drafter wrote are cleared by the drafted label "

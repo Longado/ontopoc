@@ -66,6 +66,7 @@ from ontology_poc_generator.ontology_reference import compare_definition, local_
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
+from ontology_poc_generator import published_functions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -130,6 +131,7 @@ CASE_SET_HISTORY, CASE_SET_CHOICES, CASE_SET_EXPORT = CASE_SETS + '/history', CA
 CASE_TEMPLATES = '/api/workspace/case-templates'   # a lab's Excel template for drafted case sets, its column mapping a confirmed convention (case_template)
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
+FUNCTIONS = '/api/workspace/functions'   # published functions (published_functions): the list, one, a run record; write, edit, try, publish, call, re-run
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
 SECURITY_HEADERS = (('X-Content-Type-Options', 'nosniff'), ('Referrer-Policy', 'no-referrer'),
@@ -170,15 +172,16 @@ def prices_from_env() -> tuple[float | None, float | None]:
 def gateway_from_env(model_name: str | None = None):
     """The model the service asks: DeepSeek's own API with DEEPSEEK_API_KEY (or EIP_MODEL_API_KEY), else OpenRouter with OPENROUTER_API_KEY and DeepSeek
     V4.1 Flash there. EIP_MODEL_API_BASE and EIP_MODEL_NAME name another OpenAI-compatible endpoint or model; `model_name` (a script's own choice) names
-    the model before either. None without a key."""
+    the model before either; EIP_MODEL_IMAGES (1 or 0) says whether it reads images, else model_gateway.IMAGES_BY_MODEL does. None without a key."""
     key = os.environ.get('DEEPSEEK_API_KEY') or os.environ.get('EIP_MODEL_API_KEY')
     base, model = 'https://api.deepseek.com', 'deepseek-flash'
     if not key and os.environ.get('OPENROUTER_API_KEY'):
         key, base, model = os.environ['OPENROUTER_API_KEY'], 'https://openrouter.ai/api/v1', 'deepseek/deepseek-v4.1-flash'
     if not key:
         return None
+    images = {'1': True, '0': False}.get((os.environ.get('EIP_MODEL_IMAGES') or '').strip())   # whether the model reads images; unset: by model (model_gateway)
     return OpenAICompatibleGateway(api_base=os.environ.get('EIP_MODEL_API_BASE') or base, api_key=key,
-                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0)
+                                   model=model_name or os.environ.get('EIP_MODEL_NAME') or model, timeout_seconds=180, temperature=0, reads_images=images)
 
 
 def model_setting_problem() -> str | None:
@@ -1824,7 +1827,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def documents_route(self, method: str):
             """GET /api/workspace/documents (the documents this person may read, whether the feature is on, its limits), GET /api/workspace/documents/<id> (one, with
-            its passages); POST /api/workspace/documents/upload {filename, content_base64, builders_only?} and /confirm {id, version} (see document_answers.py).
+            its passages and figures), GET /api/workspace/documents/<id>/figures/<figure> (a figure's image, with its document's access); POST /api/workspace/documents/upload {filename, content_base64, builders_only?} and /confirm {id, version} (see document_answers.py).
             Writes hold runs_lock, as an upload of data does."""
             parts = [unquote(p) for p in urlsplit(self.path).path[len('/api/workspace/documents'):].split('/') if p]
             try:
@@ -1834,11 +1837,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 if not isinstance(payload, dict):
                     raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
                 conn = open_workspace(output_dir / 'workspace.sqlite')
+                image = None
                 try:
                     if method == 'GET' and not parts:
                         body = document_answers.listing(conn, self.user)
                     elif method == 'GET' and len(parts) == 1:
                         body = document_answers.document(conn, self.user, parts[0])
+                    elif method == 'GET' and len(parts) == 3 and parts[1] == 'figures':
+                        image = document_answers.figure(conn, self.user, parts[0], parts[2])
                     elif method == 'POST' and parts in (['upload'], ['confirm'], ['send-back'], ['remove']):
                         with runs_lock:
                             act = {'upload': document_answers.upload, 'confirm': document_answers.confirm, 'send-back': document_answers.send_back, 'remove': document_answers.remove}[parts[0]]
@@ -1853,6 +1859,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
+                return
+            if image is not None:
+                self.reply_file(image[1], image[0], f'{parts[2]}.{"png" if image[0] == "image/png" else "jpg"}', {'X-Content-Type-Options': 'nosniff'})
                 return
             self.reply(200, body)
 
@@ -2198,6 +2207,55 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     conn.close()
             except (case_template.TemplateRefused, case_check.CaseCheckRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        def functions_route(self, method: str):
+            """GET /api/workspace/functions (the functions this person may see), /<id> (one), /runs/<n> (one of their run records); POST /api/workspace/functions
+            (put one forward), /update {id, version, ...}, /debug {id} (the draft tried), /confirm {id, version} (published by another person), /call {function,
+            profile?} (the published version run over what the caller may read), /rerun {record, profile?}. See published_functions.py. No model is asked; the
+            writes hold runs_lock, a run does not (the sandbox runs one at a time on its own)."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(FUNCTIONS):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = published_functions.listing(conn, self.user)
+                    elif method == 'GET' and len(parts) == 2 and parts[0] == 'runs':
+                        body = published_functions.record(conn, self.user, parts[1])
+                    elif method == 'GET' and len(parts) == 1:
+                        body = published_functions.read(conn, self.user, parts[0])
+                    elif method == 'POST' and url.path == FUNCTIONS:
+                        with runs_lock:
+                            body = published_functions.propose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == FUNCTIONS + '/update':
+                        with runs_lock:
+                            body = published_functions.update(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == FUNCTIONS + '/confirm':
+                        with runs_lock:
+                            body = published_functions.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == FUNCTIONS + '/debug':
+                        body = published_functions.debug(conn, self.user, payload)
+                    elif method == 'POST' and url.path == FUNCTIONS + '/call':
+                        body = published_functions.call(conn, self.user, payload)
+                    elif method == 'POST' and url.path == FUNCTIONS + '/rerun':
+                        body = published_functions.rerun(conn, self.user, payload)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except published_functions.FunctionRefused as exc:
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
@@ -2563,6 +2621,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == CASE_TEMPLATES:
                 self.case_templates_route('GET')
                 return
+            if urlsplit(self.path).path == FUNCTIONS or self.path.startswith(FUNCTIONS + '/'):
+                self.functions_route('GET')
+                return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
                 return
@@ -2865,6 +2926,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (CASE_TEMPLATES, CASE_TEMPLATES + '/update', CASE_TEMPLATES + '/confirm'):
                 self.case_templates_route('POST')
+                return
+            if self.path in (FUNCTIONS, FUNCTIONS + '/update', FUNCTIONS + '/confirm', FUNCTIONS + '/debug', FUNCTIONS + '/call', FUNCTIONS + '/rerun'):
+                self.functions_route('POST')
                 return
             if self.path == QUESTIONS + '/rule':
                 self.questions_route('POST')

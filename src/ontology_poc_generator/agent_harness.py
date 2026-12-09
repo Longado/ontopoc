@@ -53,15 +53,24 @@ class Judgement:
         return self.failure == 'request' and 'HTTP Error 402' in self.message
 
 
+def reads_images(gateway) -> bool:
+    """Whether the gateway's model reads images: a gateway that does not say reads none."""
+    return getattr(gateway, 'reads_images', False) is True
+
+
 def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None,
-              max_tokens: int | None = None, reasoning: dict | None = None) -> Judgement:
+              max_tokens: int | None = None, reasoning: dict | None = None, images: list[dict] | None = None) -> Judgement:
     """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's; `max_tokens`: this call's own
-    limit on the reply's length, thinking included; `reasoning`: a cap on the thinking (the gateway sends it where it knows how). Each passed only when
-    given; the log line and the judgement keep the settings the call went out with."""
+    limit on the reply's length, thinking included; `reasoning`: a cap on the thinking (the gateway sends it where it knows how); `images`: figures
+    ([{id, mime, data}]) for a gateway that reads_images, never another. Each passed only when given; the log line and the judgement keep the settings
+    the call went out with (of the images, their count)."""
     label = AGENTS[agent]   # a call under a name nobody defined does not go out
     started = time.monotonic()
-    asked = {k: v for k, v in (('max_tokens', max_tokens), ('reasoning', reasoning)) if v}
-    limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **asked}
+    if images and not reads_images(gateway):
+        raise ValueError('images for a model that reads none')
+    asked = {k: v for k, v in (('max_tokens', max_tokens), ('reasoning', reasoning), ('images', len(images or ()))) if v}
+    limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **{k: v for k, v in asked.items() if k != 'images'},
+              **({'images': images} if images else {})}
     try:
         completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
     except RecognitionError as exc:
@@ -147,6 +156,10 @@ class LoggedGateway:
     @property
     def provider(self) -> str | None:
         return getattr(self._gateway, 'provider', None)
+
+    @property
+    def reads_images(self) -> bool:
+        return reads_images(self._gateway)
 
     def complete_json(self, *, system_prompt: str, user_prompt: str, **limits):
         return self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)

@@ -59,7 +59,7 @@ SKILLS = ('ask_steps', 'documents')   # ask in steps (ask_steps, writes "steps")
 LANGUAGES = ('', 'zh', 'en')   # '': the asker's
 BREVITY = ('normal', 'short')
 SCOPE_KEYS = ('types', 'relations', 'views', 'measures')
-FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools', 'access')
+FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools', 'access', 'functions')
 ROLES = ('viewer', 'builder', 'admin')   # the roles an access list may name
 MAX_ACCESS = 200   # people on one access list
 BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
@@ -207,9 +207,11 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     skills = _skills(given.get('skills'))
     tools = outside_mcp.profile_tools(conn, given.get('tools'), skills, (old or {}).get('tools'))
     access = _access(conn, given.get('access'))
+    from ontology_poc_generator import published_functions   # it reads this module
+    functions = published_functions.profile_functions(conn, user, given.get('functions'))
     return {'english_name': english, 'name': _line(given.get('name'), '名称', 'The name', MAX_NAME, True), 'instructions': _instructions(given.get('instructions', '')),
             'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {}),
-            **({'access': access} if access is not None else {})}
+            **({'access': access} if access is not None else {}), **({'functions': functions} if functions else {})}
 
 
 def _access(conn, value) -> dict | None:
@@ -347,6 +349,11 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
                     f'Outside tools it names cannot be used now (their server not tested ok, their description changed, or not marked read-only by an admin): {", ".join(tools)}', 409)
     if missing:
         _refuse(f'它的范围里有现在不能用的定义（没有确认，或你看不到）：{"、".join(missing)}', f'Its scope holds definitions that cannot be used now (not confirmed, or kept from you): {", ".join(missing)}', 409)
+    if content.get('functions'):   # a function it grants that is not published now, or kept from the confirmer
+        from ontology_poc_generator import published_functions
+        gone = published_functions.unpublished(conn, user, content['functions'])
+        if gone:
+            _refuse(f'它允许调用的函数现在不能用（没有发布，或你看不到）：{"、".join(gone)}', f'Functions it grants cannot be used now (not published, or kept from you): {", ".join(gone)}', 409)
     try:
         write_confirmation(conn, row['element_id'], content, None, who, None, {}, version=row['version'])
     except SelfConfirmation as exc:
@@ -421,6 +428,8 @@ def view(conn, user: dict | None, row: dict) -> dict:
     if content.get('tools'):   # the outside tools it may call: what each says is outside text, labelled
         from ontology_poc_generator import outside_mcp
         out['tools'] = outside_mcp.tools_view(conn, content)
+    if content.get('functions'):   # the published functions a token may call through it (published_functions)
+        out['functions'] = list(content['functions'])
     if content.get('access') is not None:   # who may use it: by name and role
         from ontology_poc_generator.accounts import list_users
         names = {u['id']: u['display_name'] for u in list_users(conn)}

@@ -50,6 +50,7 @@ from ontology_poc_generator import access, accounts, mcp_server, ontology_server
 from ontology_poc_generator import ask_steps
 from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
+from tests import docx_fixture
 from tests.test_two_person import SigningTestCase
 
 SAMPLE = Path(__file__).resolve().parents[1] / 'docs' / 'pilot' / 'sample'
@@ -62,6 +63,8 @@ COUNT = {'reasoning': 'test', 'query': {'start': 'order', 'where': [], 'via': []
 VISIBLE_DOC = ('order-handling.md', '# Order handling\n\nA paid order is shipped within five working days.\n\nA cancelled order is never shipped and is refunded in full.\n')
 HIDDEN_DOCS = (('pricing-memo.md', '# Pricing memo\n\nThe list price of an order above 5000 is reviewed by a second builder.\n', True, True),   # builders only, confirmed
                ('draft-returns.md', '# Returns draft\n\nA delivered order may be returned within thirty days.\n', False, False))   # waiting for a second person
+# W4: a Word file with a figure, builders only and confirmed: its figure is document material and is hidden with it (tests/docx_fixture.py, invented)
+HIDDEN_FIGURE_DOC = 'figure-memo.docx'
 SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
 QUESTION = 'How many orders are there?'
@@ -82,7 +85,14 @@ DERIVED = ({'type': 'order', 'english_name': 'gross', 'name': 'Gross', 'kind': '
            {'type': 'customer', 'english_name': 'order_count', 'name': 'Order count', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count', 'conditions': []})
 PROFILE = {'english_name': 'desk', 'name': 'Order desk', 'instructions': 'Keep the reasoning short. Name amounts in EUR.',
            'scope': {'types': ['order', 'customer'], 'relations': ['order_customer'], 'views': ['Valid orders'], 'measures': ['order:gross', 'customer:order_count']},
-           'style': {'language': 'en', 'brevity': 'short', 'units': 'EUR'}, 'skills': ['documents']}
+           'style': {'language': 'en', 'brevity': 'short', 'units': 'EUR'}, 'skills': ['documents'], 'functions': ['valid_amounts']}
+# A published function over the order type and its view (published_functions), granted by that profile: a call reads the rows the caller may read.
+FUNCTION = {'english_name': 'valid_amounts', 'name': 'Valid order amounts', 'inputs': [{'name': 'orders', 'type': 'order'}, {'name': 'valid', 'view': 'Valid orders'}],
+            'code': ("def process(tables):\n"
+                     "    valid = {r['order_id'] for r in tables['valid']}\n"
+                     "    rows = sorted(tables['orders'], key=lambda r: r['order_id'])\n"
+                     "    return [{'order_id': r['order_id'], 'customer_id': r['customer_id'], 'amount': r.get('amount'), 'valid': r['order_id'] in valid} for r in rows]\n"),
+            'columns': [{'name': 'order_id', 'type': 'text'}, {'name': 'customer_id', 'type': 'text'}, {'name': 'amount', 'type': 'text'}, {'name': 'valid', 'type': 'boolean'}]}
 # A skill folder imported onto that profile before it is confirmed (skill_import): its text is in the prompt of every ask through the profile or its link.
 SKILL_FILES = [{'path': 'order-desk/SKILL.md', 'content_base64': base64.b64encode(b'---\nname: order-desk\ndescription: How the desk words answers.\n---\n\nName the customer first.\n').decode()}]
 # Pins of a live skill pack (agent_access.live_files) as another person's pack would carry them: the order type, and the type kept from the readers in the type
@@ -99,7 +109,7 @@ VOLATILE = [
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
 VARIANTS = {'row': ('base', READERS), 'row_broken': ('base', READERS), 'type': ('base', READERS), 'doc': ('base', ('vera',)), 'pipeline': ('type', READERS)}
 HIDDEN_KIND = {'row': 'a row outside the reader\'s row rule', 'row_broken': 'a row outside the reader\'s row rule whose customer does not exist (it fails the relation check)', 'type': 'an object type (and its dataset) the reader may not open',
-               'doc': 'a builders-only document and a document waiting for confirmation', 'pipeline': 'a pipeline reading a dataset the reader may not see'}
+               'doc': 'a builders-only document, a document waiting for confirmation and a builders-only Word file with a figure', 'pipeline': 'a pipeline reading a dataset the reader may not see'}
 
 
 def doc_id(name: str) -> str:
@@ -179,6 +189,9 @@ CALLS = [
     ('GET', '/api/workspace/documents/{doc}', None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
     ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_DOCS[1][0]), safe=''), None),
+    ('GET', '/api/workspace/documents/{doc}/figures/fig-1', None),   # the visible document has no figure: the same 404 in every state
+    ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_FIGURE_DOC), safe=''), None),
+    ('GET', '/api/workspace/documents/' + quote(doc_id(HIDDEN_FIGURE_DOC), safe='') + '/figures/fig-1', None),
     ('GET', '/api/workspace/rule-items', None),
     ('GET', '/api/workspace/rule-items?document={doc}', None),
     ('GET', '/api/workspace/rule-items?document=' + quote(doc_id(HIDDEN_DOCS[0][0]), safe=''), None),
@@ -210,6 +223,12 @@ CALLS = [
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'profile': 'desk'}),   # through a confirmed agent profile (agent_profiles): its scope, cut to the reader's
     ('GET', '/api/workspace/profiles', None),
     ('GET', '/api/workspace/profiles/desk', None),
+    ('GET', '/api/workspace/functions', None),   # published functions: what each reader may call, and a call over the rows they may read (published_functions)
+    ('GET', '/api/workspace/functions/valid_amounts', None),
+    ('POST', '/api/workspace/functions/call', {'function': 'valid_amounts'}),
+    ('POST', '/api/workspace/functions/call', {'function': 'valid_amounts', 'profile': 'desk'}),
+    ('GET', '/api/workspace/functions/runs/{run}', None),
+    ('POST', '/api/workspace/functions/rerun', {'record': '{run}'}),
     ('GET', '/api/workspace/profiles/nothing', None),
     ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
     ('GET', '/api/workspace/agent-requests/1', None),
@@ -330,6 +349,8 @@ POST_CLASSES = {
     '/api/workspace/change-walk': 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
+    '/api/workspace/functions(/(update|confirm|debug))?': WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
+    '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
     '/api/workspace/questions-queue/rule': WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': WRITES + '; a turn asks the model on a builder\'s own draft',
@@ -369,6 +390,7 @@ MCP_CALLS = {
     'describe_definitions': {}, 'ask': [{'question': QUESTION}, {'question': DOC_QUESTION}, {'question': DECLINE_QUESTION}], 'ontopoc_query': {'text': 'SELECT count(o) FROM (o:order)'}, 'list_unconfirmed': {},
     'definition_standing': {}, 'read_derived_property': {'type': 'customer', 'name': 'order_count'}, 'use_live_skill': {'pins': FOREIGN_PINS},
     'action_request_status': [{}, {'id': 1}],
+    'list_functions': {}, 'call_function': [{'function': 'valid_amounts', 'profile': 'desk'}, {'function': 'valid_amounts'}],
     'list_threads': {}, 'read_thread': {'id': 1},   # a read token lists only the threads it started: ann's is not its own
 }
 MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
@@ -478,9 +500,19 @@ def step_time(path: str, values) -> bool:
     return STEP_MS.fullmatch(path) is not None and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
 
 
+# A function run's time in milliseconds (published_functions: a run record's ms) is the machine's speed too: skipped only at that path of a function route or
+# the call_function tool, and only while both values are whole numbers.
+RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.record)?\.ms')
+
+
+def run_time(key: str, path: str, values) -> bool:
+    return ((' /api/workspace/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
+
+
 def compared(key: str, a, b) -> dict:
-    """Every differing path of two responses to the same call, a step's run time left out."""
-    return {p: v for p, v in all_paths(canonical(key, a), canonical(key, b)).items() if not step_time(p, v)}
+    """Every differing path of two responses to the same call, a step's or a function run's time left out."""
+    return {p: v for p, v in all_paths(canonical(key, a), canonical(key, b)).items() if not step_time(p, v) and not run_time(key, p, v)}
 
 
 def allowed(variant: str, key: str, path: str, values) -> bool:
@@ -491,10 +523,10 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # The GET dispatchers under the role table's wildcard patterns, and how many branches each has on its path or query (counted from the source by BRANCH). A
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
-DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 2, 'assistant_get': 2,
+DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
-                 'outside_route': 3}
+                 'outside_route': 3, 'functions_route': 3}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
@@ -502,7 +534,7 @@ DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/worksp
                    'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
                    'case_templates_route': '/api/workspace/case-templates',
                    'profiles_route': '/api/workspace/profiles', 'agent_requests_route': '/api/workspace/agent-requests',
-                   'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/'}
+                   'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/', 'functions_route': '/api/workspace/functions'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
@@ -689,6 +721,9 @@ def build_state(team, variant: str):
         must(ann.post('/api/workspace/types/derived', derived), derived['english_name'])
         line = next(d for d in must(bob.get(f'/api/workspace/types/{derived["type"]}/derived'), 'derived')['derived'] if d['id'] == derived['english_name'])
         must(bob.post('/api/workspace/types/derived/confirm', {'type': derived['type'], 'english_name': derived['english_name'], 'version': line['version'], 'seen': line['seen']}), 'confirm derived')
+    must(admin.post('/api/settings', {'python_steps': True}), 'python switch')   # the function below is published before the profile that grants it
+    made = must(ann.post('/api/workspace/functions', FUNCTION), 'function')
+    must(bob.post('/api/workspace/functions/confirm', {'id': made['id'], 'version': made['version']}), 'publish function')
     profile = must(ann.post('/api/workspace/profiles', PROFILE), 'agent profile')   # proposed by ann, confirmed by bob; it covers only what every state holds
     profile = must(ann.post('/api/workspace/profiles/skills', {'profile': profile['id'], 'version': profile['version'], 'files': SKILL_FILES}), 'imported skill')
     profile = must(bob.post('/api/workspace/profiles/confirm', {'id': profile['id'], 'version': profile['version']}), 'confirm agent profile')
@@ -720,17 +755,20 @@ def build_state(team, variant: str):
         for name, text, builders_only, confirm in HIDDEN_DOCS:
             put_doc(ann, bob, name, text, builders_only, confirm)
         put_rule(ann, bob, doc_id(HIDDEN_DOCS[0][0]), HIDDEN_RULE)
+        figured = must(ann.post('/api/workspace/documents/upload', {'filename': HIDDEN_FIGURE_DOC, 'content_base64': base64.b64encode(docx_fixture.spec_docx()).decode(),
+                                                                    'builders_only': True}), HIDDEN_FIGURE_DOC)
+        must(bob.post('/api/workspace/documents/confirm', {'id': figured['id'], 'version': figured['version']}), f'confirm {HIDDEN_FIGURE_DOC}')
     return link
 
 
 def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'run': '0', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
     for headers in LANGUAGES:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
         for method, path, payload in CALLS:
             concrete = path.format(**fill)
-            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins']).replace('"{t}"', fill['t'])) if payload is not None else None
+            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins']).replace('"{t}"', fill['t']).replace('"{run}"', fill['run'])) if payload is not None else None
             status, text = raw(client, method, concrete, body, headers)
             seen[f'{lang} {method} {path} {json.dumps(payload, ensure_ascii=False) if payload else ""}'.rstrip()] = (status, normalised(text))
             if status == 200 and text.startswith('{'):
@@ -739,6 +777,8 @@ def read_as(client, base: str, model: RecordingModel, link: str) -> dict:
                     fill['q'] = str(got['id'])
                     if (payload or {}).get('thread') == 'new' and 'thread' in got:
                         fill['t'] = str(got['thread']['id'])
+                elif path == '/api/workspace/functions/call' and 'record' in got:
+                    fill['run'] = str(got['record']['id'])
                 elif path == '/api/workspace/dashboards' and got.get('dashboards'):
                     fill['board'] = str(got['dashboards'][0]['id'])
                 elif path == '/api/workspace/pages' and got.get('pages'):
@@ -970,8 +1010,8 @@ class OneReplyTests(_Harness):
             ann = team['ann']
             cookie = {'Cookie': f'{ann.cookie_name}={ann.cookie}'}
             token = must(ann.post('/api/auth/tokens', {'label': 'one reply', 'scope': 'all'}), 'token')['token']
-            fill = {'doc': 'none', 'q': '1', 't': '1', 'board': '1', 'rule': 'none', 'link': '1.x', 'page': '1'}
-            calls = [(m, p.format(**fill), json.loads(json.dumps(b).replace('"{board}"', '1').replace('{link}', '1.x')) if b is not None else None, cookie) for m, p, b in CALLS]
+            fill = {'doc': 'none', 'q': '1', 't': '1', 'board': '1', 'rule': 'none', 'link': '1.x', 'page': '1', 'run': '1'}
+            calls = [(m, p.format(**fill), json.loads(json.dumps(b).replace('"{board}"', '1').replace('{link}', '1.x').replace('"{run}"', '1')) if b is not None else None, cookie) for m, p, b in CALLS]
             calls += [('GET', '/api/workspace/agent-requests', None, cookie), ('GET', '/api/workspace/agent-requests/1', None, cookie),
                       ('POST', '/api/workspace/agent-requests', {'action': 'none'}, cookie),
                       ('GET', '/api/workspace/agent-requests', None, {'Authorization': f'Bearer {token}'}),
