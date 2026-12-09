@@ -105,13 +105,15 @@ class SessionTouchTests(TouchTestCase):
             with self.subTest(mode=mode):
                 path, conn, admin = self.workspace(mode)
                 _, token = accounts.create_token(conn, admin, 'script', T0)
+                accounts.token_user(conn, token, T0)   # its first use, recorded
+                later = T0 + timedelta(minutes=5)   # due a touch
                 with write_lock(path):
-                    user = accounts.token_user(conn, token, T0)
+                    user = accounts.token_user(conn, token, later)
                     self.assertEqual((user['username'], user['token_label']), ('root', 'script'))
                     self.after_touch(conn)
-                self.assertIsNone(conn.execute('SELECT last_used_at FROM api_token').fetchone()[0])
-                accounts.token_user(conn, token, T0)
                 self.assertEqual(conn.execute('SELECT last_used_at FROM api_token').fetchone()[0], _stamp(T0))
+                accounts.token_user(conn, token, later)
+                self.assertEqual(conn.execute('SELECT last_used_at FROM api_token').fetchone()[0], _stamp(later))
 
     def test_an_ended_session_is_refused_even_when_its_removal_cannot_be_written(self):
         for mode in MODES:
@@ -150,10 +152,11 @@ class SessionTouchTests(TouchTestCase):
                 path, conn, admin = self.workspace(mode)
                 token = accounts.start_session(conn, admin['id'], T0)
                 _, script = accounts.create_token(conn, admin, 'script', T0)
+                accounts.token_user(conn, script, T0)   # its first use, recorded
                 conn.execute('BEGIN')   # a caller's read transaction
                 conn.execute('SELECT COUNT(*) FROM user').fetchone()
                 self.assertEqual(accounts.session_user(conn, token, T0 + timedelta(minutes=5))['username'], 'root')
-                self.assertEqual(accounts.token_user(conn, script, T0)['username'], 'root')
+                self.assertEqual(accounts.token_user(conn, script, T0 + timedelta(minutes=5))['username'], 'root')
                 self.assertTrue(conn.in_transaction)   # the caller's transaction is left as it was
                 self.assertTrue(can_take_write_lock(path))   # and it holds no write lock
                 conn.execute('COMMIT')
