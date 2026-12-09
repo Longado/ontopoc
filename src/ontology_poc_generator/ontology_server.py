@@ -77,6 +77,7 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, SET
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
+from ontology_poc_generator import downloads
 from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
@@ -1443,10 +1444,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = {'derived': listed, 'form': None if self.user is not None and self.user['role'] == 'viewer' or self._kept(conn, parts[0]) else derived_form(conn, parts[0], self.user, llm.model)}
                 elif len(parts) == 4 and parts[1] == 'derived' and parts[3] == 'log':   # what happened to one of them and the confirmations it has had
                     body = derived_log(conn, parts[0], parts[2], self.user)
+                elif len(parts) == 2 and parts[1] == 'download':   # its rows as .xlsx with a provenance sheet: one read, rolled back; nothing written (downloads)
+                    data, kind, filename, headers = downloads.read_once(conn, lambda: downloads.type_file(conn, parts[0], self.user))
+                    self.reply_file(data, kind, filename, headers or None)
+                    return
                 else:
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
-            except TypeRefused as exc:
+            except (TypeRefused, downloads.DownloadRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             finally:
@@ -1772,10 +1777,15 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = ask_threads.listing(conn, self.user)
                 elif len(parts) == 2 and parts[0] == 'threads' and re.fullmatch(r'[0-9]{1,14}', parts[1]):
                     body = ask_threads.read(conn, self.user, int(parts[1]))
+                elif len(parts) == 2 and re.fullmatch(r'[0-9]{1,15}', parts[0]) and parts[1] == 'download':   # its table, ?format=csv|xlsx: one read, rolled back (downloads)
+                    fmt = (parse_qs(urlsplit(self.path).query).get('format') or [''])[0]
+                    data, kind, filename, headers = downloads.read_once(conn, lambda: downloads.answer_file(conn, self.user, int(parts[0]), fmt))
+                    self.reply_file(data, kind, filename, headers or None)
+                    return
                 else:
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
-            except QaRefused as exc:
+            except (QaRefused, downloads.DownloadRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             finally:

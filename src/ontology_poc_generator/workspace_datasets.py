@@ -297,22 +297,33 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
     sheet.append([cell(c) for c in columns])
     for row in cursor:
         sheet.append([cell(_xlsx_value(v, kinds.get(c, 'text'))) for c, v in zip(columns, row)])
-    try:
-        stamp = datetime.fromisoformat(str(shown['imported_at']).replace('Z', '+00:00')).replace(tzinfo=None, microsecond=0)
-    except ValueError:
-        stamp = datetime(2000, 1, 1)
+    stamp = workbook_stamp(shown['imported_at'])
     book.properties.created = stamp
     buffer = io.BytesIO()
     book.save(buffer)
-    out = io.BytesIO()   # the same bytes every time: each member's time and the "modified" time (which saving sets to now) are the version's
+    return _file_name(conn, name, shown, 'xlsx'), fixed_times(buffer.getvalue(), stamp)   # the same bytes every time: the version's times
+
+
+def workbook_stamp(text) -> datetime:
+    """The time a workbook is stamped with, from a stored time (an import's, an answer's): the same data gives the same file."""
+    try:
+        return datetime.fromisoformat(str(text).replace('Z', '+00:00')).replace(tzinfo=None, microsecond=0)
+    except ValueError:
+        return datetime(2000, 1, 1)
+
+
+def fixed_times(data: bytes, stamp: datetime) -> bytes:
+    """A saved workbook with each member's time and the "modified" time (which saving sets to now) put to `stamp`, so the same content gives the same bytes
+    (dataset_xlsx, and the downloads with provenance: downloads)."""
+    out = io.BytesIO()
     when = stamp.strftime('%Y-%m-%dT%H:%M:%SZ')
-    with zipfile.ZipFile(buffer) as made, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as kept:
+    with zipfile.ZipFile(io.BytesIO(data)) as made, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as kept:
         for item in made.infolist():
-            data = made.read(item)
+            part = made.read(item)
             if item.filename == 'docProps/core.xml':
-                data = re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), data)
-            kept.writestr(zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6]), data, zipfile.ZIP_DEFLATED)
-    return _file_name(conn, name, shown, 'xlsx'), out.getvalue()
+                part = re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), part)
+            kept.writestr(zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6]), part, zipfile.ZIP_DEFLATED)
+    return out.getvalue()
 
 
 DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a version the case drafter wrote carries: its origin (model_text.DRAFTED_HEADER)

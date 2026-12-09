@@ -1577,9 +1577,11 @@ def _conflicts(conn, element_id: str, content: dict, user: dict | None) -> list[
     return findings(conn, element_id, content, user)
 
 
-def type_objects(conn, english_name: str, page: int, user: dict | None) -> dict:
-    """The rows of the type's dataset (its current version) as objects: the key and the properties, one page, with how each code column's meanings stand."""
-    detail = type_detail(conn, english_name, user)
+def type_objects(conn, english_name: str, page: int | None, user: dict | None, bound=None, detail: dict | None = None) -> dict:
+    """The rows of the type's dataset (its current version) as objects: the key and the properties, one page, with how each code column's meanings stand.
+    page None: every row this person may read, as one page (a download: downloads.type_file), after `bound` was given their count and did not refuse it.
+    `detail`: type_detail's, when the caller read it already."""
+    detail = detail or type_detail(conn, english_name, user)
     dataset = current_dataset(conn, detail['dataset'])
     if dataset is None:
         raise TypeRefused(tr(f'数据集“{detail["dataset"]}”已经不在了', f'The dataset "{detail["dataset"]}" is gone'), 409)
@@ -1589,20 +1591,25 @@ def type_objects(conn, english_name: str, page: int, user: dict | None) -> dict:
         raise TypeRefused(tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}'), 409)
     limit = restriction(conn, type_id(english_name), user)
     q = lambda name: '"' + name.replace('"', '""') + '"'
+    every = page is None
     if limit is None:
         total = dataset['rows_stored']
-        pages = max(1, -(-total // OBJECT_PAGE))
-        page = min(max(page, 1), pages)
+        if bound is not None:
+            bound(total)
+        pages = 1 if every else max(1, -(-total // OBJECT_PAGE))
+        page = 1 if every else min(max(page, 1), pages)
         row = table_row(conn, q(dataset['table_name']))
         fetched = [list(r) for r in conn.execute(f'SELECT {row}, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} '
-                                                 f'ORDER BY {row} LIMIT {OBJECT_PAGE} OFFSET {(page - 1) * OBJECT_PAGE}')]
+                                                 f'ORDER BY {row}' + ('' if every else f' LIMIT {OBJECT_PAGE} OFFSET {(page - 1) * OBJECT_PAGE}'))]
         numbers, rows = [r[0] for r in fetched], [r[1:] for r in fetched]
     else:   # a row rule names this person (or none does): only the rows it keeps, paged here
         kept = [(i, r) for i, r in enumerate(dataset_records(conn, dataset), 1) if keeps(r, limit)]
         total = len(kept)
-        pages = max(1, -(-total // OBJECT_PAGE))
-        page = min(max(page, 1), pages)
-        shown = kept[(page - 1) * OBJECT_PAGE:page * OBJECT_PAGE]
+        if bound is not None:
+            bound(total)
+        pages = 1 if every else max(1, -(-total // OBJECT_PAGE))
+        page = 1 if every else min(max(page, 1), pages)
+        shown = kept if every else kept[(page - 1) * OBJECT_PAGE:page * OBJECT_PAGE]
         numbers, rows = [i for i, _ in shown], [[r.get(p['column']) for p in detail['properties']] for _, r in shown]
     from ontology_poc_generator.derived_properties import confirmed_columns   # derived_properties reads this module: imported here, where it is used
     derived = confirmed_columns(conn, english_name, user)   # their values come first, tagged 派生 (those not yet confirmed last, and only for builders), over the rows this person may read

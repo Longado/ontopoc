@@ -152,6 +152,8 @@ export default {
   "steps.carriedDropped_other": "{n} earlier questions in this conversation were not carried into this answer. {reasons}",
   "card.broken": "This answer cannot be shown here.",
   "card.basis": "Show basis",
+  "card.download.csv": "Download CSV",
+  "card.download.xlsx": "Download Excel (with provenance)",
   "saved.missing": "That question no longer exists",
   "history.aria": "Question history",
   "history.title": "Your questions",
