@@ -521,6 +521,7 @@ RESOLVER_SITES: dict[str, str] = {
     'ontology_questions.condition_normalizer': QUERY,   # the key reading a query's WHERE matches with (moved out of _matcher, which calls it); a plan step's value anchors read it too
     'ontology_questions.run_query': QUERY,
     'public_ontology._kept': QUERY,
+    'public_ontology._identity_reader': QUERY,   # _identities with the population's work done once, as _build_graph reads every row
     'row_rules.keeps': 'the row rule every surface applies (the outside_row_rule case): matches a rule value to a column, not a supplied key',
     'row_sql.rule_sql': 'row_rules.keeps as SQL (the outside_row_rule case), on the explorer\'s pages: a rule value matched to a column, not a supplied key',
     'object_actions.decide': 'NOT COVERED: finds the object of a kept action record again at approval; needs written records',

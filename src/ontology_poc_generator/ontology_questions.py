@@ -225,9 +225,15 @@ def categorical_values(ontology: dict, bundle: dict) -> dict:
     for t in normalize_proposal(ontology)['object_types']:
         for field in _fields(t):
             source, _, path = field.partition('.')
-            found = [str(v) for r in bundle['sources'].get(source, {}).get('records', []) for v in resolve(r, path) if v not in (None, '')]
-            values = set(found)
-            if 0 < len(values) <= CATEGORY_LIMIT and (field in coded or len(values) < len(found)):
+            values, filled = set(), 0
+            for r in bundle['sources'].get(source, {}).get('records', []):
+                for v in resolve(r, path):
+                    if v not in (None, ''):
+                        values.add(str(v))
+                        filled += 1
+                if len(values) > CATEGORY_LIMIT:   # too many to list: the rest of the rows cannot change that
+                    break
+            if 0 < len(values) <= CATEGORY_LIMIT and (field in coded or len(values) < filled):
                 out[field] = sorted(values)
     return out
 

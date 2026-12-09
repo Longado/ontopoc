@@ -467,6 +467,38 @@ def _identities(record: dict, pop: dict, key_value=normalize_value) -> list[tupl
     return out
 
 
+def _identity_reader(pop: dict, key_value=normalize_value):
+    """_identities(record, pop, key_value) with what does not depend on the record worked out once: the graph reads every row of every source through
+    it. A population whose identity or conditions reach into a list of a record is read by _identities itself."""
+    ident = pop['identity']
+    keys = sorted(ident)
+    conditions = _conditions(pop)
+    split = pop['transform'] == 'split_comma'
+    if any('[].' in path for path in ident.values()) or (split and len(keys) != 1):
+        return lambda record: _identities(record, pop, key_value)
+    try:
+        tests = [(c['path'], normalize_value(c['equals'])) for c in conditions if '[].' not in c['path']]
+    except (KeyError, TypeError, AttributeError):   # a condition _identities would stumble on: it stumbles the same way, when a record is read
+        return lambda record: _identities(record, pop, key_value)
+    columns = [(k, ident[k]) for k in keys]
+
+    def read(record: dict) -> list[tuple]:
+        for path, wanted in tests:
+            if normalize_value(record.get(path)) != wanted:
+                return []
+        values = []
+        for k, path in columns:
+            v = key_value(record.get(path))
+            if v is None:
+                return []
+            values.append((k, v))
+        if split:
+            ((k, v),) = values
+            return [((k, part.strip()),) for part in v.split(',') if part.strip()]
+        return [tuple(values)]
+    return read
+
+
 def build_graph(proposal: dict, bundle: dict, whole: dict | None = None) -> dict:
     """Instances are (type_key, ((logical_key, value), ...)); edges remember the record that shows them.
 
@@ -495,11 +527,12 @@ def _build_graph(proposal: dict, bundle: dict, left_out: dict) -> dict:
     for t in p['object_types']:
         for pop in t['populated_from']:
             src = pop['source']
+            identities = _identity_reader(pop, key_value)
             for index, record in enumerate(bundle['sources'][src]['records']):
                 if (t['key'], src, index) in left_out:
                     continue
                 found = []
-                for ident in _identities(record, pop, key_value):
+                for ident in identities(record):
                     if pop['transform'] == 'colon_hierarchy':
                         ((k, v),) = ident
                         parts = [s.strip() for s in v.split(':') if s.strip()]
@@ -523,6 +556,7 @@ def _build_graph(proposal: dict, bundle: dict, left_out: dict) -> dict:
     missing_references = []
     for r in p['relations']:
         src = r['source']
+        bound = {end: _bound_reader(r, end, aliases, key_value) for end in ('from', 'to') if r.get(f'{end}_identity') is not None}
         for index, record in enumerate(bundle['sources'][src]['records']):
             by_type = per_record.get((src, index), {})
             ends = {}
@@ -535,7 +569,7 @@ def _build_graph(proposal: dict, bundle: dict, left_out: dict) -> dict:
                     ends[end] = by_type.get(r[end], [])
                     continue
                 ends[end] = []
-                for ident, inst in bound_instances(r, end, record, aliases, key_value):
+                for ident, inst in bound[end](record):
                     if inst in sources_of:
                         ends[end].append(inst)
                     else:
@@ -561,6 +595,20 @@ def bound_instances(r: dict, end: str, record: dict, aliases: dict, key_value=no
         target = aliases.get((r[end], r['source'], ident[0][1])) if len(ident) == 1 else None
         out.append((ident, (r[end], ((ident[0][0], target),)) if target else (r[end], ident)))
     return out
+
+
+def _bound_reader(r: dict, end: str, aliases: dict, key_value=normalize_value):
+    """bound_instances(r, end, record, aliases, key_value) with the identity reader made once for every record."""
+    identities = _identity_reader({'identity': r[f'{end}_identity'], 'transform': 'none'}, key_value)
+    other = r[end]
+
+    def read(record: dict) -> list[tuple]:
+        out = []
+        for ident in identities(record):
+            target = aliases.get((other, r['source'], ident[0][1])) if aliases and len(ident) == 1 else None
+            out.append((ident, (other, ((ident[0][0], target),)) if target else (other, ident)))
+        return out
+    return read
 
 
 def _alias_map(ontology: dict) -> dict:
