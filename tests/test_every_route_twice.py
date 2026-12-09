@@ -159,6 +159,8 @@ CALLS = [
     ('GET', '/api/workspace/relations/order_customer', None),
     ('GET', '/api/workspace/relations/order_customer/log', None),
     ('GET', '/api/workspace/graph/relations', None),
+    ('GET', '/api/workspace/graph/relations?group=Sales', None),   # the map filtered by a group (type_groups): its types and their neighbours, as the reader may see them
+    ('GET', '/api/workspace/type-groups', None),   # the groups: in the type variant the hidden type is in Sales too, and must leave no trace
     ('GET', '/api/workspace/graph/lineage', None),
     ('GET', '/api/workspace/tasks', None),
     ('GET', '/api/workspace/relation-form', None),
@@ -384,6 +386,7 @@ POST_CLASSES = {
     '/api/ontology/(confirm|acceptance|card|derived|bulk-approve|repeat-rules|views|rules|form|pipelines/run)': EARLY,
     '/api/ontology/(form|code-meanings)/draft': EARLY, '/api/ontology/code-meanings(/(dismiss|withdraw))?': EARLY, '/api/ontology/review/confirm': EARLY,
     '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES, '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
+    '/api/workspace/type-groups': WRITES + ' (types put in a group, moved, renamed: a line of each type\'s log; a group grants nothing: type_groups)',
     '/api/workspace/checked': WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
 }
 
@@ -703,6 +706,7 @@ def build_state(team, variant: str):
     must(ann.post('/api/workspace/types', {'english_name': 'customer', 'name': 'Customer', 'dataset': 'customers', 'key': ['customer_id'],
                                            'properties': [{'column': c} for c in ('customer_id', 'name', 'city', 'tier')]}), 'customer')
     confirm_type(bob, 'customer')
+    must(ann.post('/api/workspace/type-groups', {'name': 'Sales', 'types': ['order', 'customer']}), 'group')   # a group on the types the readers see (type_groups)
     must(ann.post('/api/workspace/relations', {'english_name': 'order_customer', 'name': 'Order belongs to customer', 'from': 'order', 'to': 'customer',
                                                'cardinality': 'many_to_one', 'from_column': 'customer_id', 'to_column': 'customer_id'}), 'relation')
     relation = must(bob.get('/api/workspace/relations/order_customer'), 'relation page')
@@ -757,6 +761,7 @@ def build_state(team, variant: str):
                                                'properties': [{'column': c} for c in ('secret_id', 'customer_id', 'margin')]}), 'secret')
         confirm_type(bob, 'secret')
         must(admin.post('/api/workspace/permissions', {'type': 'secret', 'visible_to': [ids['ann'], ids['bob']]}), 'permissions')
+        must(ann.post('/api/workspace/type-groups', {'name': 'Sales', 'types': ['order', 'customer', 'secret']}), 'secret in the group')   # counted for ann, absent for the readers
     if variant == 'pipeline':
         must(ann.post('/api/workspace/pipelines', {'name': 'secret_copy', 'description': '', 'spec': PIPELINE}), 'pipeline')
     if variant == 'doc':
