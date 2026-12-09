@@ -1,0 +1,313 @@
+"""The workspace audit page through the real service (audit_log): GET /api/workspace/audit, its CSV export and the admin's chain check. Each reader gets the
+lines the element pages would show them, under the same per-line rules; hidden means absent. Invented data only."""
+import csv
+import io
+import json
+import sqlite3
+import unittest
+from unittest import mock
+from urllib.error import HTTPError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
+
+from ontology_poc_generator import audit_log, downloads
+from tests.test_access import Client
+from tests.test_object_relations import table_csv
+from tests import test_row_rule_leaks_undo as undo
+from tests.test_two_person import SigningTestCase
+
+AUDIT = '/api/workspace/audit'
+EXPORT = AUDIT + '/export'
+VERIFY = AUDIT + '/verify'
+THINGS = [{'thing_id': f'T{i}', 'size': str(i)} for i in range(1, 4)]
+THING = {'english_name': 'thing', 'name': 'Thing', 'dataset': 'things', 'key': ['thing_id'], 'properties': [{'column': 'thing_id'}, {'column': 'size'}]}
+
+
+def bearer(token, address=None):
+    return {'headers': {'Authorization': f'Bearer {token}', **({'X-Forwarded-For': address} if address else {})}, 'origin': None}
+
+
+def fetch(client, path, headers=None):
+    """A GET as this person, the body as bytes, with the reply's headers."""
+    head = dict(headers or {})
+    if client.cookie:
+        head['Cookie'] = f'{client.cookie_name}={client.cookie}'
+    try:
+        with urlopen(Request(client.base + path, headers=head), timeout=30) as response:
+            return response.status, response.read(), response.headers
+    except HTTPError as exc:
+        with exc:
+            return exc.code, exc.read(), exc.headers
+
+
+def pages(client, query=None, **more):
+    """Every page of the listing for this filter, joined, and how many pages it took."""
+    lines, after, count = [], None, 0
+    while True:
+        status, body = client.get(AUDIT + '?' + urlencode({**(query or {}), **({'after': after} if after else {})}), **more)
+        assert status == 200, body
+        lines += body['lines']
+        count += 1
+        after = body['more']
+        if not after:
+            return lines, count
+
+
+class AuditCase(SigningTestCase):
+    def world(self, base):
+        team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
+        self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': [table_csv('things.csv', THINGS)]})[0], 200)
+        status, body = team['ann'].post('/api/workspace/types', THING)
+        self.assertEqual(status, 200, body)
+        page = team['bob'].get('/api/workspace/types/thing')[1]
+        self.assertEqual(team['bob'].post('/api/workspace/types/confirm', {'id': 'thing', 'version': page['version'], 'seen': page['seen']})[0], 200)
+        self.ids = {u['username']: u['id'] for u in team['admin'].get('/api/users')[1]['users']}
+        return team
+
+
+class ListingTests(AuditCase):
+    def test_a_viewer_reads_exactly_their_own_lines(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            vera = team['vera']
+            self.assertEqual(vera.post('/api/auth/password', {'current': 'correct horse battery', 'new': 'another good one 9'})[0], 200)
+            lines, _ = pages(vera)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                own = conn.execute('SELECT COUNT(*) FROM log WHERE user_id = ?', (self.ids['vera'],)).fetchone()[0]
+            self.assertGreater(own, 0)
+            self.assertEqual(len(lines), own)
+            self.assertTrue(all(line['user_id'] == self.ids['vera'] for line in lines))
+
+    def test_an_admin_reads_every_line_and_a_builder_the_elements_they_may_open(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                total = conn.execute('SELECT COUNT(*) FROM log').fetchone()[0]
+            lines, _ = pages(team['admin'])
+            self.assertEqual(len(lines), total)
+            ann = pages(team['ann'])[0]
+            self.assertTrue({'objtype:thing', 'dataset:things'} <= {line['element_id'] for line in ann})
+            self.assertFalse([line for line in ann if line['element_id'].startswith('user:') and line['user_id'] != self.ids['ann']])   # others' account lines: admin only
+
+    def test_an_unknown_prefix_is_admin_only(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                conn.execute('UPDATE log SET element_id = ? WHERE rowid = (SELECT MAX(rowid) FROM log WHERE element_id = ?)', ('futurekind:x', 'objtype:thing'))
+            for who in ('ann', 'bob'):
+                self.assertNotIn('futurekind:x', {line['element_id'] for line in pages(team[who])[0]}, who)
+            self.assertIn('futurekind:x', {line['element_id'] for line in pages(team['admin'])[0]})
+
+    def test_a_hidden_element_filter_answers_like_a_missing_one(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            self.assertEqual(team['admin'].post('/api/workspace/permissions', {'type': 'thing', 'visible_to': [self.ids['bob']]})[0], 200)
+            ann = team['ann']
+            hidden = ann.get(AUDIT + '?element=objtype:thing')
+            missing = ann.get(AUDIT + '?element=objtype:nothing')
+            self.assertEqual(hidden, missing)
+            self.assertEqual(hidden, (200, {'lines': [], 'more': None}))
+            self.assertFalse([line for line in pages(ann)[0] if line['element_id'] in ('objtype:thing', 'dataset:things')])
+            self.assertTrue(pages(team['bob'], {'element': 'objtype:thing'})[0])
+
+    def test_no_rowid_count_or_head_reaches_a_non_admin(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            for who in ('ann', 'vera'):
+                lines = pages(team[who])[0]
+                self.assertTrue(lines, who)
+                self.assertFalse([line for line in lines if 'n' in line or 'hash' in line], who)
+                status, body = team[who].get(AUDIT)
+                self.assertEqual(set(body), {'lines', 'more'})
+                self.assertEqual(team[who].get(VERIFY)[0], 403, who)
+                status, data, headers = fetch(team[who], EXPORT)
+                self.assertEqual(status, 200)
+                self.assertIsNone(headers.get('X-OntoPoc-Audit-Head'))
+                self.assertNotIn('ip', next(csv.reader(io.StringIO(data.decode('utf-8-sig')))))
+            admin = pages(team['admin'])[0]
+            self.assertTrue(all(isinstance(line['n'], int) for line in admin))
+
+    def test_the_filters_narrow_by_person_token_element_kind_and_time(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            admin = team['admin']
+            made = team['ann'].post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'all'})[1]
+            agent = Client(base)
+            self.assertEqual(agent.post('/api/workspace/type-groups', {'name': 'Kit', 'types': ['thing']}, **bearer(made['token']))[0], 200)
+            by_ann = pages(admin, {'who': self.ids['ann']})[0]
+            self.assertTrue(by_ann and all(line['user_id'] == self.ids['ann'] for line in by_ann))
+            token_id = next(t['id'] for t in team['ann'].get('/api/auth/tokens')[1]['tokens'])
+            by_token = pages(admin, {'token': token_id})[0]
+            self.assertTrue(by_token and all(line['token']['id'] == token_id for line in by_token))
+            by_element = pages(admin, {'element': 'objtype:thing'})[0]
+            self.assertTrue(by_element and all(line['element_id'] == 'objtype:thing' for line in by_element))
+            confirmed = pages(admin, {'kind': 'confirmed'})[0]
+            self.assertTrue(confirmed and all(line['change'] == 'confirmed' for line in confirmed))
+            self.assertEqual(pages(admin, {'to': '2000-01-01'})[0], [])
+            self.assertEqual(len(pages(admin, {'from': '2000-01-01'})[0]), len(pages(admin)[0]))
+            self.assertEqual(admin.get(AUDIT + '?who=ann')[0], 400)
+            self.assertEqual(admin.get(AUDIT + '?from=yesterday')[0], 400)
+            self.assertEqual(admin.get(AUDIT + '?after=forged.cursor')[0], 400)
+
+    def test_a_cursor_is_bound_to_its_filter(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            with mock.patch.object(audit_log, 'PAGE', 2):
+                first = team['admin'].get(AUDIT)[1]
+                self.assertTrue(first['more'])
+                self.assertEqual(team['admin'].get(AUDIT + '?' + urlencode({'kind': 'confirmed', 'after': first['more']}))[0], 400)
+                self.assertEqual(team['ann'].get(AUDIT + '?' + urlencode({'after': first['more']}))[0], 400)   # another reader's cursor
+
+
+class AddressTests(AuditCase):
+    def test_an_address_reaches_only_an_admin_and_its_owner(self):
+        with self.service(trusted_proxies=['127.0.0.1']) as (base, _):
+            team = self.world(base)
+            made = team['ann'].post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'all'})[1]
+            agent = Client(base)
+            self.assertEqual(agent.post('/api/workspace/type-groups', {'name': 'Kit', 'types': ['thing']}, **bearer(made['token'], '198.51.100.23'))[0], 200)
+            seen = lambda who: {line.get('ip') for line in pages(team[who])[0] if line['token'] is not None}
+            self.assertIn('198.51.100.23', seen('admin'))
+            self.assertIn('198.51.100.23', seen('ann'))   # her own token's line
+            self.assertEqual(seen('bob'), {None})   # the group line of a type he may open, without the address
+            token_view = pages(agent, **bearer(made['token'], '198.51.100.23'))[0]
+            self.assertTrue(token_view)
+            self.assertFalse([line for line in token_view if line.get('ip')])   # a token never reads an address
+            status, data, _ = fetch(team['admin'], EXPORT)
+            self.assertIn('198.51.100.23', data.decode('utf-8-sig'))
+            status, data, _ = fetch(team['bob'], EXPORT)
+            self.assertNotIn('198.51.100.23', data.decode('utf-8-sig'))
+
+    def test_a_token_from_a_new_address_writes_one_line_and_a_known_one_none(self):
+        with self.service(trusted_proxies=['127.0.0.1']) as (base, out):
+            team = self.world(base)
+            made = team['ann'].post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'read'})[1]
+            agent = Client(base)
+            count = lambda: sqlite3.connect(out / 'workspace.sqlite').execute("SELECT COUNT(*) FROM log WHERE change = 'token_new_address'").fetchone()[0]
+            for _ in range(3):
+                self.assertEqual(agent.get('/api/workspace/types', **bearer(made['token'], '198.51.100.23'))[0], 200)
+            self.assertEqual(count(), 1)
+            self.assertEqual(agent.get('/api/workspace/types', **bearer(made['token'], '198.51.100.24'))[0], 200)
+            self.assertEqual(agent.get('/api/workspace/types', **bearer(made['token'], '198.51.100.24'))[0], 200)
+            self.assertEqual(count(), 2)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                self.assertEqual(conn.execute("SELECT ip FROM log WHERE change = 'token_new_address' ORDER BY rowid").fetchall(), [('198.51.100.23',), ('198.51.100.24',)])
+            self.assertIsNone(team['admin'].get(VERIFY)[1]['first_break'])
+
+
+class ExportTests(AuditCase):
+    def test_the_export_equals_the_pages_joined(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            total = lambda: sqlite3.connect(out / 'workspace.sqlite').execute('SELECT COUNT(*) FROM log').fetchone()[0]
+            i = 0
+            while total() < 250:   # through the one append, so the chain holds
+                self.assertEqual(team['ann'].post('/api/workspace/type-groups', {'name': f'G{i}', 'types': ['thing']})[0], 200)
+                i += 1
+            have = total()
+            for who in ('admin', 'ann'):
+                with self.subTest(who=who):
+                    lines, count = pages(team[who])
+                    if who == 'admin':
+                        self.assertEqual((len(lines), count), (have, -(-have // 100)))
+                        self.assertGreaterEqual(count, 3)
+                    status, data, _ = fetch(team[who], EXPORT)
+                    rows = list(csv.reader(io.StringIO(data.decode('utf-8-sig'))))
+                    self.assertEqual(status, 200)
+                    self.assertEqual(rows[1:], [audit_log.csv_row(line, who == 'admin') for line in lines])
+
+    def test_export_cells_are_escaped(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            self.assertEqual(team['ann'].post('/api/workspace/type-groups', {'name': '=HYPERLINK("http://x")', 'types': ['thing']})[0], 200)
+            status, data, _ = fetch(team['admin'], EXPORT)
+            text = data.decode('utf-8-sig')
+            self.assertNotIn(',=HYPERLINK', text)
+            self.assertIn("'=HYPERLINK", text)
+
+    def test_export_past_100000_is_413(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            with mock.patch.object(downloads, 'MAX_ROWS', 3):
+                status, data, _ = fetch(team['admin'], EXPORT)
+            self.assertEqual(status, 413, data)
+
+    def test_the_admins_export_names_the_head(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            status, _, headers = fetch(team['admin'], EXPORT)
+            check = team['admin'].get(VERIFY)[1]
+            self.assertEqual(headers['X-OntoPoc-Audit-Head'], f'{check["lines"]}:{check["head"][:12]}')
+
+
+class ChainCheckTests(AuditCase):
+    def test_a_raw_edit_is_named_by_the_check(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            admin = team['admin']
+            self.assertEqual(admin.get(VERIFY)[1]['first_break'], None)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                target = conn.execute("SELECT rowid FROM log WHERE change = 'confirmed' ORDER BY rowid LIMIT 1").fetchone()[0]
+                conn.execute("UPDATE log SET who = 'Mallory' WHERE rowid = ?", (target,))
+            got = admin.get(VERIFY)[1]
+            self.assertEqual((got['first_break'], got['breaks']), (target, 1))
+
+    def test_dataset_delete_and_recreate_still_verifies(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            ann, admin = team['ann'], team['admin']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table_csv('spare.csv', THINGS)]})[0], 200)
+            self.assertEqual(ann.post('/api/workspace/datasets/delete', {'name': 'spare'})[0], 200)
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table_csv('spare.csv', THINGS)]})[0], 200)
+            self.assertEqual(admin.get(VERIFY)[1]['first_break'], None)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                deleted = conn.execute("SELECT element_id, after_json FROM log WHERE change = 'deleted'").fetchone()
+                self.assertEqual(json.loads(deleted[1]), {'renamed_from': 'dataset:spare'})
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM log WHERE element_id = 'dataset:spare'").fetchone()[0], 1)   # the new one starts clean
+
+    def test_a_line_renamed_to_another_datasets_deleted_id_breaks(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            ann = team['ann']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table_csv('spare.csv', THINGS)]})[0], 200)
+            self.assertEqual(ann.post('/api/workspace/datasets/delete', {'name': 'spare'})[0], 200)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                gone = conn.execute("SELECT element_id FROM log WHERE change = 'deleted'").fetchone()[0]
+                target = conn.execute("SELECT rowid FROM log WHERE element_id = 'dataset:things' ORDER BY rowid LIMIT 1").fetchone()[0]
+                conn.execute('UPDATE log SET element_id = ? WHERE rowid = ?', (gone, target))
+            self.assertEqual(team['admin'].get(VERIFY)[1]['first_break'], target)
+
+
+class RendererTests(AuditCase):
+    def test_type_page_log_is_unchanged_and_the_audit_line_renders_it_the_same(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            for who in ('admin', 'ann'):
+                page = team[who].get('/api/workspace/types/thing/log')[1]['log']
+                ours = [line['view'] for line in pages(team[who])[0] if line['element_id'] in ('objtype:thing', 'dataset:things')]
+                self.assertEqual(ours, page, who)
+
+
+class LimitedBuilderTests(undo.UndoTests):   # its world and helpers; only the test below runs here (load_tests)
+    def test_a_limited_builder_never_sees_an_action_line_about_a_hidden_row(self):
+        SET_AMOUNT = undo.SET_AMOUNT
+        with self.service() as (base, _):
+            team = self.ready(base)
+            self.approved(team, 'admin', {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O3'}, 'params': {'amount': '901'}})   # south: hidden from lim
+            self.approved(team, 'admin', {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O1'}, 'params': {'amount': '101'}})   # north
+            lims = [line for line in pages(team['lim'])[0] if line['change'].startswith('action_')]
+            admins = [line for line in pages(team['admin'])[0] if line['change'].startswith('action_')]
+            self.assertTrue(lims)
+            self.assertLess(len(lims), len(admins))
+            self.assertNotIn('O3', json.dumps(lims, ensure_ascii=False))
+            self.assertNotIn('901', json.dumps(lims, ensure_ascii=False))
+            self.assertIn('O3', json.dumps(admins, ensure_ascii=False))
+            page = team['lim'].get('/api/workspace/actions/' + quote(SET_AMOUNT['name']))[1]['log']
+            self.assertEqual([line['view'] for line in lims if line['element_id'] == 'objaction:' + SET_AMOUNT['name']], page)
+
+
+def load_tests(loader, standard, pattern):
+    own = (ListingTests, AddressTests, ExportTests, ChainCheckTests, RendererTests)
+    suite = unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in own)
+    suite.addTest(LimitedBuilderTests('test_a_limited_builder_never_sees_an_action_line_about_a_hidden_row'))
+    return suite
