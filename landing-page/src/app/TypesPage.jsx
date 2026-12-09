@@ -7,6 +7,7 @@ import { hrefFor } from "./routeModel.js";
 import { groupSections, groupsNote, groupOfType } from "./groupModel.js";
 import { reconfirmText, stateText } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
+import { Select } from "./Select.jsx";
 import { DbtImportDialog } from "./DbtImportDialog.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -153,10 +154,10 @@ function GroupDialog({ types, listing, onClose, onDone }) {
         <p className="hint">{groupsNote()}</p>
         <label className="field">
           <span className="caption">{t("types.groups.pick")}</span>
-          <select value={picked} onChange={(e) => pick(e.target.value)}>
+          <Select value={picked} label={t("types.groups.pick")} onChange={pick}>
             {(listing?.groups ?? []).map((g) => <option key={g.name} value={g.name}>{t("types.groups.option", { name: g.name, count: g.count })}</option>)}
             <option value="">{t("types.groups.new")}</option>
-          </select>
+          </Select>
         </label>
         {picked ? (
           <label className="field">

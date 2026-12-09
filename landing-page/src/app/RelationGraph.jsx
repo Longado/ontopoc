@@ -9,6 +9,7 @@ import { t } from "./i18n/index.js";
 import { CARDINALITY_LABEL, keyPairText, lineLabel, matchRateText, sentBackLine } from "./relationModel.js";
 import { hrefFor } from "./routeModel.js";
 import { State } from "./TypesPage.jsx";
+import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { Drawer } from "./ui/Drawer.jsx";
 
@@ -66,9 +67,9 @@ export function RelationGraph() {
     <div className="list-toolbar">
       <label className="field">
         <span className="caption">{t("types.groups.filter")}</span>
-        <select value={filter} onChange={(e) => { setPicked(null); setFilter(e.target.value); }}>
+        <Select value={filter} label={t("types.groups.filter")} onChange={(value) => { setPicked(null); setFilter(value); }}>
           {groupFilterOptions(listing.data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
+        </Select>
       </label>
       <span className="muted small">{filter && graph?.group ? t("types.groups.mapNote", { name: graph.group.name }) : groupsNote()}</span>
     </div>
