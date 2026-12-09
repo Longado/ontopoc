@@ -38,6 +38,13 @@ An admin makes everyone else on the Users page: **viewer** reads and asks, **bui
 
 Everything else a limited person is told is worked out from the rows they read. What still reaches them beyond this list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
+**What changed for everyone (row-rule checkpoint, I1)**: a person no row rule limits, and an admin, are answered as before, except in five cases:
+- outside-tool inputs (O4): for an asker something is hidden from (a row rule, a column or a type they cannot read), an input goes out only when it is in their own words of the question or a value of a cell they read and may send (`not_sendable`); an asker nothing is hidden from keeps the don't-send rule (`kept_value`);
+- O5: an approval that finds a key held, or a chain reaching rows, that the submitter cannot read stays pending, and the approver is told why (409);
+- O6: an approver a row rule limits on a type cannot approve a create, a chain or an undo that creates on it (403);
+- O7: an undo whose row is now hidden from the asker answers as one whose row is gone;
+- row-number gaps: on a dataset table whose row numbers have a gap (a row taken out of the middle), every per-row value is read from its own row. Before, the row at that place in row order was read, so a per-row derived value (`gross`, the amount times 1.13, in the D-2 fixture), a count or a relation match could come from a neighbouring row. On such tables these answers now differ for every reader, admins included, and are the right ones.
+
 **For a team**: the service listens on this machine only and does not do HTTPS. Put a proxy that does in front of it, for example Caddy (full steps, backups and what to watch in permissions are in [docs/DEPLOY.md](DEPLOY.md)):
 
 ```
