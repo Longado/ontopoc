@@ -178,21 +178,37 @@ class AddressTests(AuditCase):
             status, data, _ = fetch(team['bob'], EXPORT)
             self.assertNotIn('198.51.100.23', data.decode('utf-8-sig'))
 
-    def test_a_token_from_a_new_address_writes_one_line_and_a_known_one_none(self):
+    def test_a_tokens_reads_write_nothing_and_its_write_keeps_the_address(self):
         with self.service(trusted_proxies=['127.0.0.1']) as (base, out):
             team = self.world(base)
-            made = team['ann'].post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'read'})[1]
+            made = team['ann'].post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'all'})[1]
             agent = Client(base)
-            count = lambda: sqlite3.connect(out / 'workspace.sqlite').execute("SELECT COUNT(*) FROM log WHERE change = 'token_new_address'").fetchone()[0]
-            for _ in range(3):
-                self.assertEqual(agent.get('/api/workspace/types', **bearer(made['token'], '198.51.100.23'))[0], 200)
-            self.assertEqual(count(), 1)
-            self.assertEqual(agent.get('/api/workspace/types', **bearer(made['token'], '198.51.100.24'))[0], 200)
-            self.assertEqual(agent.get('/api/workspace/types', **bearer(made['token'], '198.51.100.24'))[0], 200)
-            self.assertEqual(count(), 2)
+            count = lambda: sqlite3.connect(out / 'workspace.sqlite').execute('SELECT COUNT(*) FROM log').fetchone()[0]
+            before = count()
+            for address in ('198.51.100.23', '198.51.100.24'):
+                self.assertEqual(agent.get('/api/workspace/types', **bearer(made['token'], address))[0], 200)
+            self.assertEqual(count(), before)   # a read writes nothing, whatever the address
+            status, body = agent.post('/api/workspace/type-groups', {'name': 'Agent group', 'types': ['thing']}, **bearer(made['token'], '198.51.100.25'))
+            self.assertEqual(status, 200, body)
             with sqlite3.connect(out / 'workspace.sqlite') as conn:
-                self.assertEqual(conn.execute("SELECT ip FROM log WHERE change = 'token_new_address' ORDER BY rowid").fetchall(), [('198.51.100.23',), ('198.51.100.24',)])
+                self.assertEqual(conn.execute('SELECT DISTINCT ip FROM log WHERE rowid > ? AND token_id IS NOT NULL', (before,)).fetchall(), [('198.51.100.25',)])
             self.assertIsNone(team['admin'].get(VERIFY)[1]['first_break'])
+
+    def test_a_filter_that_is_no_number_or_date_is_a_400_never_a_dropped_connection(self):
+        import random
+        with self.service() as (base, _):
+            team = self.world(base)
+            admin = team['admin']
+            odd = ['²', '١٢', '1e3', '-1', ' 7', '9' * 40, '2026-02-30', '2026-12-01T25:00', '\x00', '%', "'", '😀', 'x' * 400, '']
+            rnd = random.Random(20261209)
+            odd += [''.join(rnd.choice('0123456789-T:+Z ²٣abc\'"%') for _ in range(rnd.randint(1, 30))) for _ in range(40)]
+            for key in ('who', 'token', 'element', 'kind', 'from', 'to'):
+                for value in odd:
+                    for path in (AUDIT, EXPORT):
+                        with self.subTest(key=key, value=value, path=path):
+                            status = fetch(admin, path + '?' + urlencode({key: value}))[0]
+                            self.assertIn(status, (200, 400))
+            self.assertEqual(admin.get(AUDIT + '?' + urlencode({'who': '²'}))[0], 400)
 
 
 class ExportTests(AuditCase):
@@ -328,6 +344,21 @@ class ChainCheckTests(AuditCase):
             self.assertEqual(team['admin'].get(VERIFY)[1]['first_break'], deleted)
 
 
+class RemovalTests(unittest.TestCase):
+    def test_removals_of_one_name_in_one_second_still_verify(self):
+        from ontology_poc_generator import workspace_datasets
+        from ontology_poc_generator.workspace_store import import_records, open_workspace
+        conn = open_workspace(':memory:')
+        self.addCleanup(conn.close)
+        with mock.patch.object(workspace_datasets, '_now_text', return_value='2026-12-09T10:00:00+00:00'):
+            for i in range(3):
+                import_records(conn, 'spare', [{'id': str(i)}], 'upload', f'{i:064d}', who='Ann')
+                workspace_datasets.delete_dataset(conn, 'spare', 'Ann', [])
+        self.assertEqual(conn.execute("SELECT COUNT(DISTINCT element_id) FROM log WHERE change = 'deleted'").fetchone()[0], 1)   # one id, three removals
+        got = audit_log.verify(conn)
+        self.assertEqual((got['first_break'], got['breaks']), (None, 0))
+
+
 class ScanTests(unittest.TestCase):
     """The listing as the module answers it, on a log most of which a builder may not read: what SQL hands to Python, the order of the pages, the slot."""
     ANN = {'id': 2, 'role': 'builder', 'display_name': 'Ann'}
@@ -408,7 +439,7 @@ class LimitedBuilderTests(undo.UndoTests):   # its world and helpers; only the t
 
 
 def load_tests(loader, standard, pattern):
-    own = (ListingTests, AddressTests, ExportTests, ChainCheckTests, ScanTests, RendererTests)
+    own = (ListingTests, AddressTests, ExportTests, ChainCheckTests, RemovalTests, ScanTests, RendererTests)
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in own)
     suite.addTest(LimitedBuilderTests('test_a_limited_builder_never_sees_an_action_line_about_a_hidden_row'))
     return suite

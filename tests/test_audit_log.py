@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -207,6 +208,44 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual((got['first_break'], got['breaks']), (extra, 1))
         finally:
             conn.close()
+
+    def test_an_old_failed_sign_in_with_an_empty_or_null_address_is_sealed_as_stored(self):
+        for client in ('""', 'null'):
+            old = self.OLD + ("INSERT INTO log VALUES ('2026-10-04T00:00:00+00:00', '(sign-in)', 'login', 'login_failed', NULL, "
+                              "'" + json.dumps({'name': '(unknown name)'})[:-1] + f', "client": {client}}}' + "', NULL, NULL);")
+            with self.subTest(client=client), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'workspace.sqlite'
+                raw = sqlite3.connect(path)
+                raw.executescript(old)
+                raw.close()
+                conn = open_workspace(path)
+                try:
+                    after, ip = conn.execute("SELECT after_json, ip FROM log WHERE change = 'login_failed'").fetchone()
+                    self.assertEqual((json.loads(after), ip), ({'name': '(unknown name)'}, None))
+                    self.assertEqual(audit_log.verify(conn)['first_break'], None)
+                finally:
+                    conn.close()
+
+    def test_sealing_reads_the_log_a_chunk_at_a_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'workspace.sqlite'
+            raw = sqlite3.connect(path)
+            raw.executescript(self.OLD + ''.join(f"INSERT INTO log VALUES ('2026-10-05T00:00:0{i}+00:00', 'Ann', 'objtype:t', 'edited', NULL, NULL, 2, NULL);" for i in range(5)))
+            raw.close()
+            conn = sqlite3.connect(path, isolation_level=None)
+            try:
+                log_chain.add_columns(conn)
+                said = []
+                conn.set_trace_callback(said.append)
+                with mock.patch.object(log_chain, 'SEAL_CHUNK', 2):
+                    self.assertEqual(log_chain.seal_old_lines(conn, '2026-12-01T00:00:00+00:00'), 8)
+                conn.set_trace_callback(None)
+                reads = [q for q in said if q.lstrip().upper().startswith('SELECT ROWID')]
+                self.assertTrue(reads and all('LIMIT' in q.upper() for q in reads), reads)
+                self.assertEqual(len(reads), 5)   # 8 lines, 2 at a time, and the read that finds none left
+                self.assertEqual(audit_log.verify(conn)['first_break'], None)
+            finally:
+                conn.close()
 
     def test_an_old_failed_sign_ins_address_moves_where_erasure_reaches_it_before_sealing(self):
         old = self.OLD + ("INSERT INTO log VALUES ('2026-10-04T00:00:00+00:00', '(sign-in)', 'login', 'login_failed', NULL, "
