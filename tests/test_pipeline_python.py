@@ -472,6 +472,120 @@ class CompiledModuleTests(unittest.TestCase):
         self.assertNotIn('wasm_sha256', limits)
 
 
+class PrivateRootTests(unittest.TestCase):
+    """The folder for the compiled modules on a fresh host: the missing folders are made private one by one, and nothing on the way may be writable by a
+    group or another user, nor a link. The real check runs here, on a fresh folder that only this user can write into (no sandbox needed)."""
+
+    def setUp(self):
+        self.base = None
+        for where in (None, Path.home()):   # Linux /tmp is open to all (refused, rightly), so the home folder when it is private
+            try:
+                base = Path(os.path.realpath(tempfile.mkdtemp(prefix='ontopoc-root-test-', dir=where)))
+            except OSError:
+                continue
+            if REAL_OPEN_TO_OTHERS(base / 'x') is None:
+                self.base = base
+                self.addCleanup(shutil.rmtree, base, True)
+                break
+            shutil.rmtree(base, True)
+        if self.base is None:
+            self.skipTest('no folder here that only this user can write into')
+
+    def root_at(self, root: Path) -> Path:
+        with mock.patch.dict(os.environ, {'ONTOPOC_PYTHON_COMPILED': str(root)}):
+            return pipeline_python._private_root()
+
+    def refused(self, root: Path) -> str:
+        with self.assertRaises(pipeline_python.ModuleProblem) as caught:
+            self.root_at(root)
+        return caught.exception.code
+
+    def private(self, folder: Path) -> bool:
+        st = os.lstat(folder)
+        return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+    def raced(self, at: Path, make):
+        """os.mkdir where `make(at)` puts something at `at` just before this process makes it there."""
+        real = os.mkdir
+        seen = []
+
+        def mkdir(path, mode=0o777, *args, **kwargs):
+            if Path(path) == at and not seen:   # once: make(at) may call os.mkdir itself
+                seen.append(at)
+                make(at)
+                raise FileExistsError(17, 'File exists', str(path))
+            return real(path, mode, *args, **kwargs)
+        self.addCleanup(lambda: self.assertEqual(seen, [at], 'the walk got to the folder that was raced'))
+        return mock.patch('os.mkdir', mkdir)
+
+    def test_a_fresh_root_two_levels_down_is_made_private(self):
+        root = self.base / 'cache' / 'compiled'
+        self.assertEqual(self.root_at(root), root)
+        self.assertTrue(self.private(self.base / 'cache'))
+        self.assertTrue(self.private(root))
+        self.assertEqual(self.root_at(root), root)   # and again on the next boot
+
+    def test_a_loose_umask_still_makes_private_folders(self):
+        old = os.umask(0o002)
+        self.addCleanup(os.umask, old)
+        root = self.base / 'a' / 'b' / 'compiled'
+        self.assertEqual(self.root_at(root), root)
+        self.assertEqual(self.root_at(root), root)
+        for folder in (self.base / 'a', self.base / 'a' / 'b', root):
+            self.assertEqual(stat.S_IMODE(os.lstat(folder).st_mode), 0o700, folder)
+
+    def test_installing_the_runtime_first_under_a_loose_umask_leaves_the_shared_parents_usable(self):
+        old = os.umask(0o002)
+        self.addCleanup(os.umask, old)
+        cache = self.base / 'cache' / 'ontopoc'
+        fake = self.base / 'fake.zip'
+        fake.write_bytes(b'PK not it')
+        with self.assertRaises(pipeline_python.RuntimeBroken):   # the zip is refused, after the folders for it are made, as on a fresh host
+            pipeline_python.install(cache / 'python-wasi' / 'rt', str(fake))
+        for folder in (self.base / 'cache', cache, cache / 'python-wasi'):
+            self.assertFalse(os.lstat(folder).st_mode & 0o022, folder)
+        self.assertEqual(self.root_at(cache / 'compiled'), cache / 'compiled')
+
+    def test_an_existing_folder_others_can_write_above_it_is_refused(self):
+        shared = self.base / 'shared'
+        shared.mkdir()
+        os.chmod(shared, 0o775)
+        self.assertEqual(self.refused(shared / 'a' / 'compiled'), 'shared_place')
+        self.assertFalse((shared / 'a').exists())
+
+    def test_a_link_on_the_way_is_refused(self):
+        real = self.base / 'real'
+        real.mkdir(mode=0o700)
+        (self.base / 'link').symlink_to(real)
+        self.assertEqual(self.refused(self.base / 'link' / 'a' / 'compiled'), 'shared_place')
+        self.assertFalse((real / 'a').exists())
+
+    def test_a_link_put_in_place_of_a_folder_being_made_is_refused(self):
+        real = self.base / 'real'
+        real.mkdir(mode=0o700)
+        with self.raced(self.base / 'cache', lambda at: at.symlink_to(real)):
+            self.assertEqual(self.refused(self.base / 'cache' / 'compiled'), 'shared_place')
+        self.assertFalse((real / 'compiled').exists())
+
+    def test_a_folder_someone_else_made_in_between_is_refused(self):
+        def theirs(at):
+            os.mkdir(at, 0o700)
+            os.chmod(at, 0o770)   # group-writable: not a folder this user keeps to itself
+        with self.raced(self.base / 'cache', theirs):
+            self.assertEqual(self.refused(self.base / 'cache' / 'compiled'), 'shared_place')
+        self.assertFalse((self.base / 'cache' / 'compiled').exists())
+
+    def test_a_folder_of_another_user_made_in_between_is_refused(self):
+        with self.raced(self.base / 'cache', lambda at: os.mkdir(at, 0o700)), mock.patch('os.getuid', return_value=os.getuid() + 1):
+            self.assertEqual(self.refused(self.base / 'cache' / 'compiled'), 'permissions')
+
+    def test_a_private_folder_another_service_of_this_user_made_in_between_is_used(self):
+        root = self.base / 'cache' / 'compiled'
+        with self.raced(self.base / 'cache', lambda at: os.mkdir(at, 0o700)):
+            self.assertEqual(self.root_at(root), root)
+        self.assertTrue(self.private(root))
+
+
 @NEEDS_SANDBOX
 class CompiledModuleSandboxTests(unittest.TestCase):
     def test_a_changed_module_fails_the_run_in_the_runner_and_the_next_run_compiles_again(self):
