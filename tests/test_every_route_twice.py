@@ -125,6 +125,8 @@ LIVE_PACK = '/api/workspace/agent/skill?mode=live'
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)?'), '<time>', 'a wall-clock time: the two states are built some seconds apart'),
+    (re.compile(r'"next_page_token": "[A-Za-z0-9+/=]+"'), '"next_page_token": "<sealed>"',
+     'an /api/v1 page token: sealed with a fresh nonce under the key of each state\'s own data folder, so its bytes differ every time; its length is fixed (padded)'),
 ]
 
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
@@ -266,6 +268,21 @@ CALLS = [
     ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
     ('GET', '/api/workspace/agent-requests/1', None),
     ('GET', '/api/workspace/agent-requests/999', None),
+    # /api/v1 (api_v1): the same reads through the versioned layer, with their standing, versions and sealed page tokens. 14 calls a language: under the burst of 20
+    ('GET', '/api/v1/ontology', None),
+    ('GET', '/api/v1/types/order', None),
+    ('GET', '/api/v1/types/secret', None),
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': 4}),
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': 4, 'page_token': '{cursor}'}),   # the next page of the one before
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'customer', 'linked': {'link': 'order_customer', 'object_set': {'object_type': 'order', 'view': 'Valid orders'}}}}),
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'secret'}}),
+    ('POST', '/api/v1/objects/aggregate', {'object_set': {'object_type': 'order'}, 'fn': 'sum', 'measure': 'amount', 'group_by': 'status_code'}),
+    ('POST', '/api/v1/objects/aggregate', {'object_set': {'object_type': 'customer'}, 'fn': 'count', 'group_by': 'customer_id'}),
+    ('POST', '/api/v1/functions/call', {'function': 'valid_amounts', 'profile': 'desk'}),
+    ('GET', '/api/v1/functions/runs/{run}', None),
+    ('GET', '/api/v1/actions/requests', None),
+    ('GET', '/api/v1/actions/requests/1', None),
+    ('GET', '/api/v1/openapi.json', None),
     ('GET', '/api/workspace/mcp-servers', None),   # outside MCP servers (outside_mcp): their tools for a builder, the connection details for an admin only
     ('GET', '/api/workspace/mcp-servers/nothing', None),
     ('GET', '/api/workspace/outside-calls', None),   # the log of outside tool calls: a viewer's own, every line for a builder (inputs only to one no rule limits)
@@ -409,6 +426,8 @@ POST_CLASSES = {
     '/api/workspace/queue/(confirm|confirm-group|send-back)': TRACE + '; ' + WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': TRACE + '; ' + WRITES,
     '/api/workspace/agent-requests': TRACE + '; ' + WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
+    '/api/v1/objects/load': RUN_TWICE, '/api/v1/objects/aggregate': RUN_TWICE, '/api/v1/functions/call': RUN_TWICE + ' (each call keeps a run record of its own)',
+    '/api/v1/actions/request': TRACE + '; ' + WRITES + ' (the agent request route\'s own submit: a pending record and a line of the append-only log, refused or not)',
     '/api/workspace/writeback(/(preview|test|resend))?': TRACE + '; ' + WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
     '/api/workspace/notices/read': TRACE + '; ' + WRITES,
     '/api/workspace/watches(/(update|delete|run))?': TRACE + '; ' + WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': TRACE + '; ' + WRITES,
@@ -555,11 +574,11 @@ def step_time(path: str, values) -> bool:
 
 # A function run's time in milliseconds (published_functions: a run record's ms) is the machine's speed too: skipped only at that path of a function route or
 # the call_function tool, and only while both values are whole numbers.
-RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.record)?\.ms')
+RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.data)?(\.record)?\.ms')
 
 
 def run_time(key: str, path: str, values) -> bool:
-    return ((' /api/workspace/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
+    return ((' /api/workspace/functions' in key or ' /api/v1/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
             and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
 
 
@@ -903,13 +922,13 @@ def build_state(team, variant: str, fake=None):
 
 
 def read_as(client, base: str, model: RecordingModel, link: str, languages=LANGUAGES) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'run': '0', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'run': '0', 'cursor': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
     for headers in languages:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
         for method, path, payload in CALLS:
             concrete = path.format(**fill)
-            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins']).replace('"{t}"', fill['t']).replace('"{run}"', fill['run'])) if payload is not None else None
+            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins']).replace('"{t}"', fill['t']).replace('"{run}"', fill['run']).replace('{cursor}', fill['cursor'])) if payload is not None else None
             status, text = raw(client, method, concrete, body, headers)
             seen[f'{lang} {method} {path} {json.dumps(payload, ensure_ascii=False) if payload else ""}'.rstrip()] = (status, normalised(text))
             if status == 200 and text.startswith('{'):
@@ -920,6 +939,8 @@ def read_as(client, base: str, model: RecordingModel, link: str, languages=LANGU
                         fill['t'] = str(got['thread']['id'])
                 elif path == '/api/workspace/functions/call' and 'record' in got:
                     fill['run'] = str(got['record']['id'])
+                elif path == '/api/v1/objects/load' and not (payload or {}).get('page_token'):
+                    fill['cursor'] = got['data']['next_page_token'] or 'none'
                 elif path == '/api/workspace/dashboards' and got.get('dashboards'):
                     fill['board'] = str(got['dashboards'][0]['id'])
                 elif path == '/api/workspace/pages' and got.get('pages'):
@@ -1321,6 +1342,7 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
         view_of(action['name'])
     # her token: an agent's request to create, and the MCP tools that write, with the probe values; an outside tool through the fake server
     t('agent request', None, 'POST', '/api/workspace/agent-requests', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent', 'profile': 'desk'}, token=token)
+    t('agent request v1', None, 'POST', '/api/v1/actions/request', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent v1', 'profile': 'desk'}, token=token)
     service = mcp_server.LocalService(base, token=token)
     tool_calls = {'request_action': {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O0148'}, 'params': {'amount': PROBE_AMOUNT}, 'reason': 'agent', 'profile': 'desk'},
                   'ask': {'question': OUTSIDE_QUESTION, 'profile': 'outside'}, 'call_function': {'function': 'valid_amounts', 'profile': 'desk'}, 'action_request_status': {}}

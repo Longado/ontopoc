@@ -27,11 +27,11 @@ class RouteTableTests(unittest.TestCase):
     def test_every_route_the_service_has_is_in_the_table(self):
         """A route added to the service without a line in access.py is admin-only by default; this makes that a failing test instead of a surprise."""
         literals = set()
-        for name in ('ontology_server.py', 'auth_http.py', 'use_layer.py'):
+        for name in ('ontology_server.py', 'auth_http.py', 'use_layer.py', 'api_v1.py'):
             literals |= set(re.findall(r"""['"](/api/[A-Za-z0-9_/-]*)['"]""", (SOURCES / name).read_text(encoding='utf-8')))
         literals -= {'/api/ontology', '/api/workspace', '/api/auth/', '/api/users/', '/api/workspace/', '/api/ontology/runs/', '/api/ontology/library/',
                      '/api/ontology/jobs/', '/api/workspace/datasets/', '/api/workspace/types/', '/api/workspace/relations/', '/api/workspace/ask/', '/api/workspace/actions/', '/api/workspace/pipelines/',
-                     '/api/workspace/explore', '/api/workspace/documents/'}   # prefixes the code compares against; their routes are checked below
+                     '/api/workspace/explore', '/api/workspace/documents/', '/api/v1', '/api/v1/'}   # prefixes the code compares against; their routes are checked below
         self.assertGreater(len(literals), 25)
         missing = sorted(p for p in literals if route_role('GET', p) is None and route_role('POST', p) is None)
         self.assertEqual(missing, [])
@@ -546,6 +546,16 @@ NEW_ROUTES = {
     ('POST', r'/api/workspace/type-groups'): ('builder', 'admin'),
     ('GET', r'/api/workspace/shared(/[^/]+)?'): ('viewer', 'builder', 'admin'),
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?'): ('builder', 'admin'),
+    # /api/v1 (api_v1): reads for everyone signed in; the action request reaches a viewer, whose handler refuses them with its code (BELOW_RANK)
+    ('GET', r'/api/v1/ontology'): ('viewer', 'builder', 'admin'),
+    ('GET', r'/api/v1/types/[^/]+'): ('viewer', 'builder', 'admin'),
+    ('POST', r'/api/v1/objects/load'): ('viewer', 'builder', 'admin'),
+    ('POST', r'/api/v1/objects/aggregate'): ('viewer', 'builder', 'admin'),
+    ('POST', r'/api/v1/functions/call'): ('viewer', 'builder', 'admin'),
+    ('GET', r'/api/v1/functions/runs/[0-9]+'): ('viewer', 'builder', 'admin'),
+    ('POST', r'/api/v1/actions/request'): ('viewer', 'builder', 'admin'),
+    ('GET', r'/api/v1/actions/requests(/[^/]+)?'): ('viewer', 'builder', 'admin'),
+    ('GET', r'/api/v1/openapi\.json'): ('viewer', 'builder', 'admin'),
 }
 
 
