@@ -116,8 +116,15 @@ def breaking_changes() -> dict:
     def security_dropped(d):
         d['security'] = d['security'][:1]
 
+    def answer_field_no_longer_promised(d):
+        schemas(d)['Envelope']['required'].remove('standing')   # a client reads standing on every answer
+
+    def error_code_no_longer_promised(d):
+        schemas(d)['Error']['properties']['error']['required'].remove('code')
+
     return {f.__name__: f for f in (set_type_needed, group_by_string_dropped, load_data_ref_changed, confirmed_only_removed, confirmed_only_required, query_flag_removed,
-                                    query_flag_required, enum_value_removed, enum_added_where_any_string_went, all_of_narrowed, security_dropped)}
+                                    query_flag_required, enum_value_removed, enum_added_where_any_string_went, all_of_narrowed, security_dropped,
+                                    answer_field_no_longer_promised, error_code_no_longer_promised)}
 
 
 def problems_between(old: dict, new: dict) -> list:
@@ -157,6 +164,9 @@ class OpenApiTests(unittest.TestCase):
         grown['components']['schemas']['AggregateRequest']['properties']['group_by']['oneOf'].append({'type': 'array'})   # a new form
         grown['paths']['/api/v1/types/{type}']['get']['parameters'].append({'name': 'lang', 'in': 'query', 'required': False, 'schema': {'type': 'string'}})
         grown['paths']['/api/v1/new'] = {'get': {'operationId': 'getNew'}}
+        grown['components']['schemas']['LoadRequest']['required'] = []   # a request may ask for less
+        grown['components']['schemas']['Standing']['required'] = ['confirmed', 'why']   # an answer may promise more
+        grown['components']['schemas']['Definition']['required'] = ['id']   # an answer's schema that had no required list may gain one
         self.assertEqual(problems_between(golden, grown), [])
 
     def test_the_check_catches_a_removed_field_and_a_new_required_one(self):
