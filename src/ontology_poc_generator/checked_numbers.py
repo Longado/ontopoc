@@ -29,6 +29,7 @@ from ontology_poc_generator.dashboards import DashboardRefused, _found, _is_admi
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row, row_ruled_on, type_id
 from ontology_poc_generator.workspace_store import current_dataset
+from ontology_poc_generator.rights import withheld
 
 MAX_NOTE = 120
 TALLY_WORKED_OUT = 5   # the tally works out again only the latest checked answers: each one runs its query over all the rows it reads
@@ -197,6 +198,7 @@ def _trusted(raw, shown):
 
 
 def _insert(conn, user: dict | None, where: dict, trusted, computed, note: str, datasets: dict, definitions: list[dict]) -> dict:
+    withheld('confirm')   # a checked number is a person's confirmation of a value
     row = {'dashboard_id': where.get('dashboard_id'), 'component_id': where.get('component_id'), 'component_json': where.get('component_json'), 'question_id': where.get('question_id'),
            'trusted': float(trusted), 'computed': float(computed), 'note': note, 'by_user_id': user['id'] if user else None,
            'by_name': user['display_name'] if user else tr('本机', 'local'), 'at': _now(), 'datasets': datasets, 'definitions': definitions}

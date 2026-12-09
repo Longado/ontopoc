@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { createUser, getTwoPerson, getUsers, resetUserPassword, setTwoPerson, setUserDisabled, updateUser } from "./api.js";
+import { createRole, createUser, deleteRole, getRoles, getTwoPerson, getUsers, resetUserPassword, setTwoPerson, setUserDisabled, updateRole, updateUser } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { ROLES, roleLabel, statusText } from "./authModel.js";
 import { CopyButton } from "./CopyButton.jsx";
@@ -9,6 +9,7 @@ import { timeText } from "./format.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { ROLE_CARDS, inviteText, newUserProblem, randomPassword, secureRandom, twoPersonBanner } from "./usersModel.js";
+import { BASES, capsLine, pickedCaps, roleCapsChoices } from "./rightsModel.js";
 import { Icon } from "./ui/Icon.jsx";
 import { Help } from "./ui/Help.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -150,13 +151,70 @@ function TwoPersonBanner({ banner, enabled, onToggle }) {
   );
 }
 
+/** A custom role (rights.py): its name, the built-in role it narrows, and what it keeps of that role's capabilities (only those can be ticked). */
+function RoleDialog({ role, caps, onClose, onDone }) {
+  useT();
+  const [name, setName] = useState(role?.name ?? "");
+  const [base, setBase] = useState(role?.base ?? "builder");
+  const [ticked, setTicked] = useState(role?.caps ?? caps?.builder ?? []);
+  const toggle = (cap) => setTicked(ticked.includes(cap) ? ticked.filter((c) => c !== cap) : [...ticked, cap]);
+  return (
+    <FormDialog title={role ? t("rights.roles.dialogEdit", { name: role.name }) : t("rights.roles.dialogNew")} submitLabel={t("common.save")} valid={!!name.trim()} onClose={onClose}
+      onSubmit={async () => {
+        const fields = { name: name.trim(), base, caps: pickedCaps(caps, base, ticked) };
+        await (role ? updateRole({ id: role.id, version: role.version, ...fields }) : createRole(fields));
+        onDone();
+      }}>
+      <label className="field"><span className="caption">{t("rights.roles.name")}</span><input type="text" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <label className="field"><span className="caption">{t("rights.roles.base")}</span>
+        <Select label={t("rights.roles.base")} value={base} onChange={(b) => { setBase(b); setTicked(pickedCaps(caps, b, ticked)); }}>
+          {BASES.map((b) => <option key={b} value={b}>{roleLabel(b)}</option>)}
+        </Select>
+      </label>
+      <fieldset className="field">
+        <legend className="caption">{t("rights.roles.caps")}</legend>
+        {roleCapsChoices(caps, base).filter((c) => c.allowed).map((c) => (
+          <label key={c.cap} className="check"><input type="checkbox" checked={ticked.includes(c.cap)} onChange={() => toggle(c.cap)} /> {c.label}</label>
+        ))}
+      </fieldset>
+    </FormDialog>
+  );
+}
+
+/** The custom roles: each narrows Viewer or Builder; a person holds one from the people table. */
+function RolesSection({ roles, onEdit, onDelete, onNew }) {
+  useT();
+  return (
+    <section aria-label={t("rights.roles.title")}>
+      <h2 className="section">{t("rights.roles.title")} <button className="plain" onClick={onNew}>{t("rights.roles.new")}</button></h2>
+      {roles.length === 0 ? <p className="faint">{t("rights.roles.none")}</p> : (
+        <div className="table-wrap">
+          <table className="people">
+            <thead><tr><th>{t("rights.roles.col.name")}</th><th>{t("rights.roles.col.base")}</th><th>{t("rights.roles.col.caps")}</th><th>{t("rights.roles.col.holders")}</th><th></th></tr></thead>
+            <tbody>
+              {roles.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.name}</td><td>{roleLabel(r.base)}</td><td>{capsLine(r.caps)}</td><td>{r.holders}</td>
+                  <td><button className="plain" onClick={() => onEdit(r)}>{t("rights.roles.edit")}</button><button className="plain" onClick={() => onDelete(r)}>{t("rights.roles.delete")}</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** Admin only: the people, their roles, and the two-person switch. The service refuses anything else, so a person who is not an admin never gets here. */
 export function UsersPage() {
   useT();
   const me = useAuth().user;
   const [users, reload] = useLoad(getUsers, []);
   const [two, reloadTwo] = useLoad(getTwoPerson, []);
-  const [dialog, setDialog] = useState(null);   // "new" | {reset: user} | {role: user, to} | {disable: user} | {attrs: user} | "two-off"
+  const [rolesState, reloadRoles] = useLoad(getRoles, []);
+  const roles = rolesState.data?.roles ?? [];
+  const [dialog, setDialog] = useState(null);   // "new" | {reset: user} | {role: user, to} | {disable: user} | {attrs: user} | "two-off" | {editRole: role | null} | {deleteRole: role}
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const act = async (call) => {
@@ -167,6 +225,7 @@ export function UsersPage() {
       setSaved(true);
       reload();
       reloadTwo();
+      reloadRoles();
     } catch (e) {
       setError(e.message);
       reload();   // what the person saw may be out of date
@@ -184,7 +243,7 @@ export function UsersPage() {
       {list.length > 0 && (
         <div className="table-wrap">
           <table className="people">
-            <thead><tr><th>{t("users.col.username")}</th><th>{t("users.col.displayName")}</th><th>{t("users.col.attrs")}</th><th>{t("users.col.role")}</th><th>{t("users.col.status")}</th><th>{t("users.col.lastLogin")}</th><th></th></tr></thead>
+            <thead><tr><th>{t("users.col.username")}</th><th>{t("users.col.displayName")}</th><th>{t("users.col.attrs")}</th><th>{t("users.col.role")}</th>{roles.length > 0 && <th>{t("rights.roles.col.name")}</th>}<th>{t("users.col.status")}</th><th>{t("users.col.lastLogin")}</th><th></th></tr></thead>
             <tbody>
               {list.map((u) => (
                 <tr key={u.id} className={u.disabled ? "note" : ""}>
@@ -201,6 +260,17 @@ export function UsersPage() {
                       </Select>
                     )}
                   </td>
+                  {roles.length > 0 && (
+                    <td>
+                      {u.id === me.id ? (u.custom_role?.name ?? "") : (
+                        <Select label={t("rights.roles.pickAria", { name: u.username })} value={String(u.custom_role?.id ?? "")}
+                          onChange={(v) => act(() => updateUser(u.id, { custom_role: v ? Number(v) : null }))}>
+                          <option value="">{t("rights.roles.noCustom")}</option>
+                          {roles.map((r) => <option key={r.id} value={String(r.id)}>{r.name}</option>)}
+                        </Select>
+                      )}
+                    </td>
+                  )}
                   <td>{statusText(u)}</td>
                   <td>{u.last_login_at ? timeText(u.last_login_at) : <span className="faint">{t("users.never")}</span>}</td>
                   <td>
@@ -216,6 +286,14 @@ export function UsersPage() {
             </tbody>
           </table>
         </div>
+      )}
+      {rolesState.data && <RolesSection roles={roles} onNew={() => setDialog({ editRole: null })} onEdit={(r) => setDialog({ editRole: r })} onDelete={(r) => setDialog({ deleteRole: r })} />}
+      {typeof dialog === "object" && dialog && "editRole" in dialog && <RoleDialog role={dialog.editRole} caps={rolesState.data?.caps} onClose={() => setDialog(null)} onDone={() => { setSaved(true); reloadRoles(); reload(); }} />}
+      {dialog?.deleteRole && (
+        <FormDialog title={t("rights.roles.deleteTitle", { name: dialog.deleteRole.name })} submitLabel={t("rights.roles.delete")} valid onClose={() => setDialog(null)}
+          onSubmit={async () => { await deleteRole(dialog.deleteRole); setSaved(true); reloadRoles(); }}>
+          <p>{t("rights.roles.deleteText")}</p>
+        </FormDialog>
       )}
       {dialog === "new" && <UserDialog onClose={() => setDialog(null)} onDone={() => { reload(); reloadTwo(); }} />}
       {dialog?.attrs && <Attributes user={dialog.attrs} onClose={() => setDialog(null)} onDone={() => { setSaved(true); reload(); }} />}

@@ -68,7 +68,8 @@ from ontology_poc_generator.ontology_reference import compare_definition, local_
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
-from ontology_poc_generator import published_functions
+from ontology_poc_generator import published_functions, rights, type_groups
+from ontology_poc_generator import shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
 from ontology_poc_generator.derived_measures import parse_derived
@@ -87,7 +88,7 @@ from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
 from ontology_poc_generator.workspace_schedules import schedule_loop, tick as schedule_tick
 from ontology_poc_generator.workspace_sources import interrupted_runs
-from ontology_poc_generator.object_types import TypeRefused, _type_row, confirm_element, create_type, hidden_type_count, key_preview, list_types, propose_meanings, settle_rules, type_detail, type_log, type_page, type_id, type_objects, update_type, whole_type_row
+from ontology_poc_generator.object_types import TypeRefused, _type_row, confirm_element, create_type, element_row, hidden_type_count, key_preview, list_types, propose_meanings, settle_rules, type_detail, type_log, type_page, type_id, type_objects, update_type, whole_type_row
 from ontology_poc_generator.object_type_suggest import suggest_types
 from ontology_poc_generator.type_meaning_draft import draft_type_meanings
 from ontology_poc_generator.pipeline_llm import LlmService
@@ -103,7 +104,7 @@ from ontology_poc_generator.object_actions import (
     action_detail, action_form, confirm_action, create_action, decide as decide_record, list_actions, submit as submit_action, undo as undo_record, update_action, withdraw as withdraw_record)
 from ontology_poc_generator import writeback
 from ontology_poc_generator.derived_properties import time_limit as derived_time_limit, check_expression as check_derived_expression, confirm_derived, create_derived, derived_form, derived_log, derived_shape, list_derived, trial_payload, update_derived
-from ontology_poc_generator.object_views import confirm_view, create_view, list_views, update_view, view_form
+from ontology_poc_generator.object_views import confirm_view, create_view, list_views, update_view, view_form, view_id
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
 from ontology_poc_generator.row_rules import RuleRefused, set_rules
 from ontology_poc_generator.object_relations import (
@@ -134,6 +135,9 @@ CASE_SET_HISTORY, CASE_SET_CHOICES, CASE_SET_EXPORT = CASE_SETS + '/history', CA
 CASE_TEMPLATES = '/api/workspace/case-templates'   # a lab's Excel template for drafted case sets, its column mapping a confirmed convention (case_template)
 CHANGE_REACH = CASE_CHECK + '/change-reach'   # which cases of a set a document's new version affects (case_reach)
 QUESTIONS = '/api/workspace/questions-queue'   # the judgement calls to rule on (question_queue): the list, and a ruling
+TYPE_GROUPS = '/api/workspace/type-groups'   # groups on object types (type_groups): the list as the reader sees it; a group set, moved, renamed
+SHARED = '/api/workspace/shared'   # value types and shared properties (shared_definitions): the list and one; put forward, edit, confirm, delete, the reach of an edit
+EDITORS = '/api/workspace/editors'   # who may edit an asset, and setting its edit list or owner (rights)
 FUNCTIONS = '/api/workspace/functions'   # published functions (published_functions): the list, one, a run record; write, edit, try, publish, call, re-run
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
@@ -1188,6 +1192,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.wfile.write(body)
 
         def reply(self, status, payload, headers=None):
+            status, payload = rights.refusal_in(status, payload)   # a confirmation a custom role withheld, refused at its writer (rights.withheld)
             if status < 300 and self.command == 'POST' and self.path in LOGGED_WRITES:
                 self.note_write()   # before the answer goes out: whoever sees it saved can find its line
             if model_text.ENABLED:   # tests only: model text out only where allowed (model_text.py)
@@ -1195,7 +1200,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     model_text.check('http', f"{self.command} {urlsplit(self.path).path}", payload)
                 except model_text.ModelTextLeak:   # a refusal with a reason, never a dropped connection; the leak stays listed, so the test still fails
                     status, payload, headers = 500, {'error': tr('回答里有不能这样显示的文字，没有发出', 'The reply held text that may not be shown this way, so it was not sent')}, None
-            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8', 'replace')   # a lone surrogate a request carried, quoted back, is a ?, never a dropped connection
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
@@ -1445,9 +1450,13 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
                 if not parts:
-                    body = {'types': list_types(conn, self.user), 'hidden': hidden_type_count(conn, self.user)}
+                    with needed_questions._one_moment(conn):   # one read: a type is never listed and counted as hidden at once
+                        body = {'types': list_types(conn, self.user), 'hidden': hidden_type_count(conn, self.user)}
                 elif len(parts) == 1:
                     body = type_page(conn, parts[0], self.user)
+                    blocked = rights.blocked(conn, self.user, 'type', parts[0])   # a custom role or an edit list keeps this builder from editing it: said in place of the Edit button
+                    if blocked:
+                        body = {**body, 'edit_blocked': blocked}
                 elif len(parts) == 2 and parts[1] == 'objects':
                     conn.execute('BEGIN')   # one read: the rows and the model-written marks of the same version (model_written_columns)
                     try:
@@ -1494,6 +1503,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 who = self.signer(payload, 'who')
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
+                    edited = self._edited_type(conn, route, payload, self.user)
+                    if edited is not None:   # an edit of a type, its views, derived properties or meanings: its edit list decides (rights), on a type this person may open
+                        rights.refuse_unless(conn, self.user, 'type', edited, TypeRefused, detail=lambda code: {'code': code})
                     if route == '/dbt-import':   # read outside the lock; the preview (on a copy) and the apply run under it (dbt_import)
                         body = dbt_import.import_manifest(output_dir / 'workspace.sqlite', payload, who, self.user, runs_lock)
                     elif route == '/suggest':   # the model takes up to two minutes: asked without the lock, its answer is written under it (suggest_types)
@@ -1552,6 +1564,51 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             except TypeRefused as exc:
                 self.reply(exc.status, {'error': str(exc), **(exc.detail or {})})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        @staticmethod
+        def _edited_type(conn, route: str, payload: dict, user: dict | None) -> str | None:
+            """The type a POST under /api/workspace/types edits, when it is one this edit-list check covers and the type is there: its own fields, meanings and
+            privacy marks ({id}), a new view or derived property ({type}), a view's or a derived property's edit and the AI work on a derived property
+            (labelling, recomputing, drawing and reviewing rows: {type}). A type this person
+            may not open is left to the route's own refusal, so a refusal never names who edits it."""
+            if not isinstance(payload, dict):
+                return None
+            if route in ('/update', '/meanings', '/privacy'):
+                given = payload.get('id')
+            elif route in ('/views', '/derived', '/derived/update', '/derived/ai', '/derived/ai/update', '/derived/ai/label', '/derived/ai/recompute', '/derived/ai/draw',
+                           '/derived/ai/review'):   # the AI routes name the derived property's type, as its edit does
+                given = payload.get('type')
+            elif route == '/views/update':
+                row = element_row(conn, view_id(payload['id'])) if isinstance(payload.get('id'), str) else None
+                given = json.loads(row['content_json'] or '{}').get('type') if row and row.get('content_json') else None
+            else:
+                return None
+            return given if isinstance(given, str) and rights.visible(conn, user, 'type', given) else None
+
+        def editors_route(self, method: str):
+            """GET /api/workspace/editors?kind=&id= (who may edit an asset this person may open); POST /api/workspace/editors {kind, id, people, roles} or {kind,
+            id, owner} (see rights.py). Writes hold runs_lock."""
+            url = urlsplit(self.path)
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET':
+                        body = rights.read(conn, self.user, parse_qs(url.query))
+                    else:
+                        with runs_lock:
+                            body = rights.set_editors(conn, self.user, payload, self.signer(payload, 'who') if isinstance(payload, dict) else None)
+                finally:
+                    conn.close()
+            except (rights.RightsRefused, agent_profiles.ProfileRefused) as exc:
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if getattr(exc, 'code', None) else {})})
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
@@ -1982,7 +2039,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except agent_profiles.ProfileRefused as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if getattr(exc, 'code', None) else {})})
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
@@ -2294,6 +2351,51 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def shared_route(self, method: str):
+            """GET /api/workspace/shared (the value types and shared properties this person may see, and the unit table), /<id> (one); POST /api/workspace/shared (put
+            one forward), /update {id, version, ...}, /confirm {id, version}, /delete {id, version}, /reach {id, ...} (what an edit would do, nothing written). See
+            shared_definitions.py. No model is asked; the writes hold runs_lock."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(SHARED):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = shared_definitions.listing(conn, self.user)
+                    elif method == 'GET' and len(parts) == 1:
+                        body = shared_definitions.read(conn, self.user, parts[0])
+                    elif method == 'POST' and url.path == SHARED:
+                        with runs_lock:
+                            body = shared_definitions.propose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/update':
+                        with runs_lock:
+                            body = shared_definitions.update(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/confirm':
+                        with runs_lock:
+                            body = shared_definitions.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/delete':
+                        with runs_lock:
+                            body = shared_definitions.delete(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SHARED + '/reach':
+                        body = shared_definitions.reach(conn, self.user, payload)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except TypeRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def questions_route(self, method: str):
             """GET /api/workspace/questions-queue[?document=<id>] (the judgement calls this person may see, open first); POST
             /api/workspace/questions-queue/rule {id, basis, option, reason} or {id, owner} (a ruling, or an owner named). No model is asked."""
@@ -2517,12 +2619,35 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.reply(200, body)
 
         def graph_get(self):
-            """/api/workspace/graph/relations and /graph/lineage: the ontology as nodes and edges, as much of it as this person may see (ontology_graph)."""
+            """/api/workspace/graph/relations and /graph/lineage: the ontology as nodes and edges, as much of it as this person may see (ontology_graph).
+            /graph/relations?group=<id>: the map of one group of types and their neighbours (type_groups)."""
+            url = urlsplit(self.path)
+            group = (parse_qs(url.query, keep_blank_values=True).get('group') or [None])[0]   # a group's id; ?group= with nothing is no group, not the whole map
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
-                body = relation_graph(conn, self.user) if self.path == '/api/workspace/graph/relations' else lineage_graph(conn, self.user)
+                body = relation_graph(conn, self.user, group) if url.path == '/api/workspace/graph/relations' else lineage_graph(conn, self.user)
             finally:
                 conn.close()
+            self.reply(200, body)
+
+        def type_groups_route(self, method: str):
+            """GET /api/workspace/type-groups (the groups as this person may see them); POST {name, types?, new_name?} (a group set, its types moved into it, or
+            renamed; a line of each type's log). A group grants nothing (type_groups.py). No model is asked."""
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    body = type_groups.listing(conn, self.user) if method == 'GET' else type_groups.set_group(conn, self.user, payload, self.signer(payload, 'who'))
+                finally:
+                    conn.close()
+            except type_groups.GroupRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
             self.reply(200, body)
 
         def use_route(self, method: str):
@@ -2649,6 +2774,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == PROFILES or self.path.startswith(PROFILES + '/'):
                 self.profiles_route('GET')
                 return
+            if urlsplit(self.path).path == EDITORS:
+                self.editors_route('GET')
+                return
             if urlsplit(self.path).path == AGENT_REQUESTS or self.path.startswith(AGENT_REQUESTS + '/'):
                 self.agent_requests_route('GET')
                 return
@@ -2672,6 +2800,12 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == FUNCTIONS or self.path.startswith(FUNCTIONS + '/'):
                 self.functions_route('GET')
+                return
+            if urlsplit(self.path).path == TYPE_GROUPS:
+                self.type_groups_route('GET')
+                return
+            if urlsplit(self.path).path == SHARED or self.path.startswith(SHARED + '/'):
+                self.shared_route('GET')
                 return
             if urlsplit(self.path).path == QUESTIONS:
                 self.questions_route('GET')
@@ -2704,7 +2838,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     conn.close()
                 self.reply(200, body)
                 return
-            if self.path in ('/api/workspace/graph/relations', '/api/workspace/graph/lineage'):
+            if urlsplit(self.path).path in ('/api/workspace/graph/relations', '/api/workspace/graph/lineage'):
                 self.graph_get()
                 return
             if self.path.split('?')[0] == '/api/workspace/pipelines' or self.path.startswith('/api/workspace/pipelines/'):
@@ -2958,8 +3092,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in (PROFILES, PROFILES + '/update', PROFILES + '/confirm', PROFILES + '/skills', PROFILES + '/skills/delete'):
                 self.profiles_route('POST')
                 return
+            if self.path == EDITORS:
+                self.editors_route('POST')
+                return
             if self.path == AGENT_REQUESTS:
                 self.agent_requests_route('POST')
+                return
+            if self.path == TYPE_GROUPS:
+                self.type_groups_route('POST')
                 return
             if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
                 self.profile_links_route('POST')
@@ -2978,6 +3118,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (CASE_TEMPLATES, CASE_TEMPLATES + '/update', CASE_TEMPLATES + '/confirm'):
                 self.case_templates_route('POST')
+                return
+            if self.path in (SHARED, SHARED + '/update', SHARED + '/confirm', SHARED + '/delete', SHARED + '/reach'):
+                self.shared_route('POST')
                 return
             if self.path in (FUNCTIONS, FUNCTIONS + '/update', FUNCTIONS + '/confirm', FUNCTIONS + '/debug', FUNCTIONS + '/call', FUNCTIONS + '/rerun'):
                 self.functions_route('POST')

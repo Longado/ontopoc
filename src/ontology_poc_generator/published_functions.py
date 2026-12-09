@@ -33,7 +33,7 @@ import sqlite3
 import time
 import unicodedata
 
-from ontology_poc_generator import pipeline_python
+from ontology_poc_generator import pipeline_python, rights
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import (
     ENGLISH_NAME, TypeRefused, _confirmers, _content, _visible, element_row, enum_id, held_note, presented_row, type_id, write_confirmation)
@@ -265,6 +265,9 @@ def update(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     _person_writes(user, ('改函数', 'Editing a function'))
     with _writing(conn):
         row = _row(conn, user, payload.get('id'))
+        verdict = rights.may(conn, user, 'edit_functions', ('function', _content(row)['english_name']))   # its edit list and the person's custom role
+        if not verdict.ok:
+            raise FunctionRefused(verdict.text, 403, verdict.code)
         _version(row, payload)
         content = _check(conn, user, payload, _content(row))
         if content != _content(row):
@@ -357,6 +360,9 @@ def view(conn, user: dict | None, row: dict) -> dict:
                                                    **({'self_confirmed': True} if out['self_confirmed'] else {}), **_said(out['content'], person)}}
     if person:
         body['draft'] = {'proposed_by': row['proposed_by'], **_said(content, True)}
+        blocked = rights.blocked(conn, user, 'function', content['english_name'])   # a custom role or an edit list keeps this builder from editing it
+        if blocked:
+            body['edit_blocked'] = blocked
         body['unpublished_change'] = out is None or out['content'] != content
         if row['state'] != 'confirmed':
             can, others = _confirmers(conn, row, user)

@@ -9,6 +9,7 @@ import { PageHeader } from "./ui/PageHeader.jsx";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { useSettled } from "./useSettled.js";
+import { WhoCanEdit } from "./WhoCanEdit.jsx";
 
 function ComponentForm({ c, metas, types, onChange, onRemove }) {
   const t = useT();
@@ -122,6 +123,7 @@ function Editor({ id, board }) {
     <main className="page">
       <PageHeader crumbs={[{ label: t("boards.title"), href: "#/boards" }, ...(id ? [{ label: board.name, href: `#/boards/${id}` }] : []), { label: id ? t("boards.form.edit") : t("boards.form.new") }]}
         title={id ? t("boards.form.edit") : t("boards.form.new")} />
+      {id && <WhoCanEdit kind="board" id={id} name={board.name} version={board.version} />}
       <div className="stack wide">
         <label className="field"><span className="caption">{t("boards.form.name")}</span>
           <input type="text" aria-label={t("boards.form.boardName")} value={draft.name} maxLength={40} onChange={(e) => set({ name: e.target.value })} />

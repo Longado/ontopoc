@@ -16,6 +16,7 @@ import { Icon } from "./ui/Icon.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import "./boards-home.css";
 import { EmptyState } from "./ui/EmptyState.jsx";
+import { EditOrBlocked } from "./WhoCanEdit.jsx";
 
 /** The view a result was worked out on, by name, when its caliber names one. */
 const viewOf = (result) => result.standing?.lines?.find((l) => l.kind === "view")?.name ?? "";
@@ -207,6 +208,7 @@ export function BoardPage({ route }) {
             <button className="secondary" onClick={copy}>{copied ? t("boards.page.copied") : t("boards.page.copy")}</button>
             <button className="secondary" onClick={reload}>{t("boards.page.refresh")}</button>
             {b.may_change && canBuild(user) && <a className="button secondary" href={`#/boards/${id}/edit`}>{t("boards.page.edit")}</a>}
+            {!b.may_change && b.edit_blocked && <EditOrBlocked blocked={b.edit_blocked} />}
             {b.may_change && canBuild(user) && <button className="plain" onClick={remove}>{t("boards.page.delete")}</button>}
           </>
         )} />

@@ -11,6 +11,7 @@ import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
 import { StatusChip } from "./ui/StatusChip.jsx";
+import { EditOrBlocked, WhoCanEdit } from "./WhoCanEdit.jsx";
 import "./profiles.css";
 
 /** The team's agents (agent_profiles.py): the list, one agent with propose / edit / confirm, and its test chat while it waits for a second person. Builders;
@@ -104,10 +105,11 @@ function ProfileDetail({ profile, limits, onEdit, onChange }) {
       {waiting && !profile.held && (profile.who_can_confirm?.length ? <p className="muted small">{t("profiles.detail.whoCan", { names: profile.who_can_confirm.join(", ") })}</p>
         : profile.who_can_confirm && <p className="muted small">{t("profiles.detail.nobody")}</p>)}
       <div className="ap-actions">
-        <button type="button" className="secondary" onClick={onEdit} disabled={busy}>{t("profiles.detail.edit")}</button>
+        <EditOrBlocked blocked={profile.edit_blocked}><button type="button" className="secondary" onClick={onEdit} disabled={busy}>{t("profiles.detail.edit")}</button></EditOrBlocked>
         {waiting && profile.may_confirm && <button type="button" className="primary" onClick={confirm} disabled={busy}>{busy ? t("profiles.detail.confirming") : t("profiles.detail.confirm")}</button>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      <WhoCanEdit kind="profile" id={profile.id} name={profile.name} version={profile.version} onSaved={onChange} />
       <ImportedSkills profile={profile} limits={limits} onChange={onChange} />
       <ShareSection profile={profile} />
       {waiting && <TestChat profile={profile} />}

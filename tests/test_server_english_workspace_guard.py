@@ -12,7 +12,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parent.parent / 'src' / 'ontology_poc_generator'
 FILES = ['ontology_server', 'object_actions', 'object_types', 'explorer', 'object_views', 'accounts', 'object_relations', 'named_views', 'review_queue', 'review_stack',
          'batch_confirm', 'ontology_confirm', 'code_meanings', 'ontology_card', 'workspace_sources', 'source_connect', 'sources_http', 'auth_http', 'workspace_datasets',
-         'row_rules', 'type_access', 'notices', 'dashboards', 'name_checks', 'repeated_keys', 'relation_checks', 'anchors', 'use_layer', 'workspace_store', 'ontology_graph']
+         'row_rules', 'type_access', 'notices', 'dashboards', 'name_checks', 'repeated_keys', 'relation_checks', 'anchors', 'use_layer', 'workspace_store', 'ontology_graph', 'value_types', 'shared_definitions']
 CJK = re.compile('[一-龥，。；：、（）“”「」？！]')
 # (file, text fragment, why it stays Chinese)
 ALLOWED = [

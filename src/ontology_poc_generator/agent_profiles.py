@@ -31,7 +31,10 @@ one it is open to everyone eligible, as before. With one, a confirmed profile is
 through a published link: profile_links, where a reader not on the list reads 410 "gone") only by the people it names, the people whose role it names, its
 owner (who first put it forward: the first line of its log) and admins; to anyone else it is not there (404, left out of every listing and of the lineage).
 A profile waiting for confirmation is shown as before to the builders who may confirm it. Only an admin or the owner may set or change the list (403 for
-anyone else), and a change is an edit like any other: it waits for someone else to confirm it."""
+anyone else), and a change is an edit like any other: it waits for someone else to confirm it. The list may also name a custom role (role:<id>, rights).
+
+A profile may carry an edit list (`editors`: {'people', 'roles'}, rights.py): who may edit it besides its owner and the admins. Without one every builder
+edits it, as before. Only an admin or the owner sets it, and a change is an edit like any other, confirmed by someone else."""
 from __future__ import annotations
 
 import hashlib
@@ -59,7 +62,7 @@ SKILLS = ('ask_steps', 'documents')   # ask in steps (ask_steps, writes "steps")
 LANGUAGES = ('', 'zh', 'en')   # '': the asker's
 BREVITY = ('normal', 'short')
 SCOPE_KEYS = ('types', 'relations', 'views', 'measures')
-FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools', 'access', 'functions')
+FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools', 'access', 'functions', 'editors')
 ROLES = ('viewer', 'builder', 'admin')   # the roles an access list may name
 MAX_ACCESS = 200   # people on one access list
 BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
@@ -69,7 +72,12 @@ SKILL_END = '-----END IMPORTED SKILL TEXT-----'
 
 
 class ProfileRefused(QaRefused):
-    """A profile request that cannot be served: str() says why, `status` is the HTTP status. A QaRefused, so an ask through a profile is answered like any."""
+    """A profile request that cannot be served: str() says why, `status` is the HTTP status, `code` a reason code (rights: role, list) or None. A QaRefused,
+    so an ask through a profile is answered like any."""
+
+    def __init__(self, message: str, status: int = 400, code: str | None = None):
+        super().__init__(message, status)
+        self.code = code
 
 
 def _refuse(zh: str, en: str, status: int = 400):
@@ -206,15 +214,31 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     from ontology_poc_generator import outside_mcp   # it reads this module
     skills = _skills(given.get('skills'))
     tools = outside_mcp.profile_tools(conn, given.get('tools'), skills, (old or {}).get('tools'))
-    access = _access(conn, given.get('access'))
+    access = _access(conn, given.get('access'), (old or {}).get('access'))
     from ontology_poc_generator import published_functions   # it reads this module
     functions = published_functions.profile_functions(conn, user, given.get('functions'))
+    editors = _editors(conn, given.get('editors'), (old or {}).get('editors'))
     return {'english_name': english, 'name': _line(given.get('name'), '名称', 'The name', MAX_NAME, True), 'instructions': _instructions(given.get('instructions', '')),
             'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {}),
-            **({'access': access} if access is not None else {}), **({'functions': functions} if functions else {})}
+            **({'access': access} if access is not None else {}), **({'functions': functions} if functions else {}), **({'editors': editors} if editors is not None else {})}
 
 
-def _access(conn, value) -> dict | None:
+def _editors(conn, value, old=None) -> dict | None:
+    """The edit list as written (rights): None, or {'people': user ids, 'roles': built-in names and role:<id>}. Only names that `old` (the list before this
+    edit) did not hold are checked: a disabled person or a deleted role already on it never blocks a save."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {'people', 'roles'}:
+        _refuse('editors 写成 {people: [用户编号], roles: [角色]}，或 null 表示每位建设者', 'editors is {people: [user ids], roles: [roles]}, or null for every builder')
+    from ontology_poc_generator import rights
+    try:
+        kept = old if isinstance(old, dict) else {}
+        return {'people': rights._people(conn, value.get('people', []), kept.get('people') or ()), 'roles': rights._roles(conn, value.get('roles', []), kept.get('roles') or ())}
+    except rights.RightsRefused as exc:
+        raise ProfileRefused(str(exc), exc.status) from None
+
+
+def _access(conn, value, old=None) -> dict | None:
     """The access list as written: None (no list: everyone eligible), or {'people': ids of accounts that are there and not disabled, sorted, 'roles': names of
     ROLES in their order}. Both may be empty: then only the owner and admins. 400 for anything else."""
     if value is None:
@@ -228,9 +252,16 @@ def _access(conn, value) -> dict | None:
     there = {u['id'] for u in list_users(conn) if not u['disabled']}
     if any(isinstance(p, bool) or not isinstance(p, int) or p not in there for p in people):
         _refuse('access 里有不在的用户', 'access names a user who is not there')
-    if any(r not in ROLES for r in roles):
+    from ontology_poc_generator import rights
+    if any(not isinstance(r, str) for r in roles):
         _refuse(f'access 的角色只能是 {"、".join(ROLES)}', f'access roles are {", ".join(ROLES)}')
-    return {'people': sorted(set(people)), 'roles': [r for r in ROLES if r in roles]}
+    if any(r not in ROLES and not rights.ROLE_KEY.fullmatch(r) for r in roles):
+        _refuse(f'access 的角色只能是 {"、".join(ROLES)}', f'access roles are {", ".join(ROLES)}')
+    try:
+        roles = rights.check_roles(conn, roles, ((old or {}).get('roles') or ()) if isinstance(old, dict) else ())   # a custom role (role:<id>) that exists or was already named
+    except rights.RightsRefused as exc:
+        raise ProfileRefused(str(exc), exc.status) from None
+    return {'people': sorted(set(people)), 'roles': roles}
 
 
 def owner_of(conn, row: dict) -> int | None:
@@ -249,7 +280,9 @@ def open_to(conn, row: dict, user: dict | None) -> bool:
         return _builder(user)
     if access is None:
         return True
-    return user.get('id') in access['people'] or user.get('role') in access['roles'] or (conn is not None and user.get('id') is not None and user.get('id') == owner_of(conn, row))
+    from ontology_poc_generator.rights import custom_key
+    return (user.get('id') in access['people'] or user.get('role') in access['roles'] or (custom_key(user) or '') in access['roles']
+            or (conn is not None and user.get('id') is not None and user.get('id') == owner_of(conn, row)))
 
 
 def may_set_access(conn, row: dict | None, user: dict | None) -> bool:
@@ -300,15 +333,26 @@ def update(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     if not _builder(user):
         _refuse('改智能体配置要搭建者', 'Editing an agent profile needs a builder', 403)
     row = _row(conn, user, payload.get('id'))
+    _may_edit(conn, user, row)
     _version(row, payload)
     content = _check(conn, user, payload, _content(row))
     if content.get('access') != _content(row).get('access') and not may_set_access(conn, row, user):
         _refuse('只有管理员和提出这个智能体配置的人能改谁可以用它', "Only an admin or whoever first put this agent profile forward may change who can use it", 403)
+    if content.get('editors') != _content(row).get('editors') and not may_set_access(conn, row, user):
+        _refuse('只有管理员和提出这个智能体配置的人能改谁可以编辑它', 'Only an admin or whoever first put this agent profile forward may change who can edit it', 403)
     if _content(row).get('imported'):   # imported skills change only through their own routes (skill_import); an edit keeps them
         content['imported'] = _content(row)['imported']
     if content != _content(row):
         _write(conn, row, content, who)
     return view(conn, user, element_row(conn, row['element_id']))
+
+
+def _may_edit(conn, user: dict | None, row: dict) -> None:
+    """Its edit list and the person's custom role (rights.may): refused with the reason code and the sentence the page shows."""
+    from ontology_poc_generator import rights
+    verdict = rights.may(conn, user, 'edit_profiles', ('profile', _content(row)['english_name']))
+    if not verdict.ok:
+        raise ProfileRefused(verdict.text, 403, verdict.code)
 
 
 def _not_usable(conn, user: dict | None, content: dict) -> list[str]:
@@ -434,8 +478,16 @@ def view(conn, user: dict | None, row: dict) -> dict:
         from ontology_poc_generator.accounts import list_users
         names = {u['id']: u['display_name'] for u in list_users(conn)}
         out['access'] = {'people': [{'id': p, 'name': names[p]} for p in content['access']['people'] if p in names], 'roles': content['access']['roles']}
+    if content.get('editors') is not None:   # who may edit it besides its owner and the admins (rights)
+        from ontology_poc_generator.accounts import list_users
+        names = {u['id']: u['display_name'] for u in list_users(conn)}
+        out['editors'] = {'people': [{'id': p, 'name': names[p]} for p in content['editors']['people'] if p in names], 'roles': content['editors']['roles']}
     if _builder(user):
         out['may_set_access'] = may_set_access(conn, row, user)
+        from ontology_poc_generator import rights
+        blocked = rights.blocked(conn, user, 'profile', content['english_name'])
+        if blocked:
+            out['edit_blocked'] = blocked
     if _builder(user) and row['state'] != 'confirmed':
         can, others = _confirmers(conn, row, user)
         missing = _not_usable(conn, user, content)

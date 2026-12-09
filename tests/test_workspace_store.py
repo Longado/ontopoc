@@ -266,6 +266,7 @@ class UserIdsTests(unittest.TestCase):
             conn.execute('DROP TABLE user')   # the table as an older build made it: no AUTOINCREMENT
             conn.execute("CREATE TABLE user (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('viewer', 'builder', 'admin')),"
                          " password_hash TEXT, disabled INTEGER NOT NULL DEFAULT 0, must_change INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_login_at TEXT, provider TEXT NOT NULL DEFAULT 'local', attrs_json TEXT)")
+            conn.execute('ALTER TABLE user ADD COLUMN custom_role_id INTEGER')   # what opening it adds before the rebuild (open_workspace); the accounts below are made without reopening
             first = accounts.create_user(conn, 'ada', 'Ada', 'admin', 'correct horse battery', 'test', must_change=False)
             last = accounts.create_user(conn, 'bob', 'Bob', 'viewer', 'correct horse battery', 'test', must_change=False)
             token = accounts.start_session(conn, first['id'])

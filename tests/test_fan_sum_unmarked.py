@@ -62,6 +62,17 @@ def blank(value):
     return value
 
 
+RIGHTS_TABLES = ('asset_editors', 'role_def')   # custom roles and edit lists (rights.py): in every file since that card, empty while nobody uses them; main's has neither
+
+
+def without_rights(case: unittest.TestCase, tables: dict) -> dict:
+    """`tables` (a stored() dump) as main's file would hold it: the rights tables are checked to be there and empty, then taken out. Every other table is
+    compared as it is."""
+    for name in RIGHTS_TABLES:
+        case.assertEqual(tables.pop(name), [], name)
+    return tables
+
+
 def stored(out: Path) -> dict:
     """Every row the walk left in the file, table by table (the data tables of the datasets too), but the accounts and their sessions."""
     conn = sqlite3.connect(out / 'workspace.sqlite')
@@ -186,8 +197,11 @@ class UnmarkedTests(FanSumTests):
         - column_fan_measured, one row per version a pipeline wrote whose copies were measured (here the one version each walk's pipeline wrote);
         - in the first walk, the mark on `customer`: a text column of the orders' side, which the join copies (O1 is on two lines). The mark is kept for
           every type, so that no cast or numeric reading escapes it; it shows no note (pages are main's, compared above), and nothing here aggregates it.
+        - the rights tables, there and empty (without_rights).
         Nothing else may differ: every answer, refusal, page and every other row is main's."""
         out = json.loads(json.dumps(walked))
+        without_rights(self, out['stored'])
+        without_rights(self, out['one_to_one_stored'])
         line_rows = next(d['id'] for d in out['stored']['dataset'] if d['name'] == 'line_rows')
         self.assertEqual(out['stored'].pop('column_fan_measured'), [{'dataset_id': line_rows}])
         self.assertEqual(out['stored']['column_fan'], [{'dataset_id': line_rows, 'column_name': 'customer', 'origin': '订单行客户'}])

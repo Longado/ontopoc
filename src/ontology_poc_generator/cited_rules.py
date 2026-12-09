@@ -29,6 +29,7 @@ from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.value_rules import RuleRefused, _trim, columns_of, conflicts, holds_sql, says as rule_says
 from ontology_poc_generator.workspace_store import log_line, now_text
+from ontology_poc_generator.rights import withheld
 
 MAX_ASKED = 80   # characters of the "asked <who>" of a note: one line
 _NOTES = '''CREATE TABLE IF NOT EXISTS rule_conflict_note (
@@ -339,6 +340,7 @@ def confirm_note(conn, payload: dict, who: str | None, user: dict | None) -> dic
         raise TypeRefused(tr('这条冲突还没有人记下“已知”', 'Nobody has noted this conflict as known yet'), 404)
     if not _may_confirm_note(note, user, who):
         raise TypeRefused(tr('这条是你自己记下的，要另一位来确认', 'You wrote this note yourself, so someone else must confirm it'), 403)
+    withheld('confirm')
     conn.execute('BEGIN IMMEDIATE')
     try:
         if conn.execute('UPDATE rule_conflict_note SET confirmed_by = ?, confirmed_by_user_id = ?, confirmed_at = ? WHERE type = ? AND pair = ? AND confirmed_at IS NULL AND asked = ?',

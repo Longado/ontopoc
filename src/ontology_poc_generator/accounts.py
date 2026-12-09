@@ -70,8 +70,12 @@ CREATE TABLE IF NOT EXISTS api_token (
 '''
 
 _USER_KEYS = ('id', 'username', 'display_name', 'role', 'disabled', 'must_change', 'created_at', 'last_login_at', 'provider', 'attrs_json')
-_USER_COLUMNS = ', '.join(_USER_KEYS)
-_JOINED = ', '.join(f'u.{k}' for k in _USER_KEYS)   # for queries that also read session or api_token, which have columns of the same names
+# the person with their custom role (rights: its id, name and capabilities), read in the same statement, so the capabilities a request acts with are the person's
+# own of that moment; every query reads `user u` (session and api_token have columns of the same names)
+_USER_COLUMNS = ', '.join(f'u.{k}' for k in _USER_KEYS) + ', r.id, r.name, r.caps_json'
+_JOINED = _USER_COLUMNS
+_CUSTOM = 'LEFT JOIN role_def r ON r.id = u.custom_role_id'
+_USER_FROM = f'user u {_CUSTOM}'
 
 
 class AccountError(ValueError):
@@ -272,6 +276,13 @@ class LoginLimiter:
 
 def _public(row: sqlite3.Row | tuple) -> dict:
     user = dict(zip(_USER_KEYS, row))
+    custom = tuple(row[len(_USER_KEYS):len(_USER_KEYS) + 3])
+    if custom and custom[0] is not None:   # only a person who holds one carries it: every other answer stays what it was
+        try:
+            caps = json.loads(custom[2] or '[]')
+        except ValueError:
+            caps = []
+        user['custom_role'] = {'id': custom[0], 'name': custom[1], 'caps': caps if isinstance(caps, list) else []}
     try:
         attrs = json.loads(user.pop('attrs_json') or '{}')
     except ValueError:   # a value damaged by hand must not lock the person out; they get no attribute, so no row from an attribute rule
@@ -290,12 +301,12 @@ def _log(conn, who: str, element: str, change: str, detail: dict | None = None) 
 
 
 def get_user(conn, user_id: int) -> dict | None:
-    row = conn.execute(f'SELECT {_USER_COLUMNS} FROM user WHERE id = ?', (user_id,)).fetchone()
+    row = conn.execute(f'SELECT {_USER_COLUMNS} FROM {_USER_FROM} WHERE u.id = ?', (user_id,)).fetchone()
     return _public(row) if row else None
 
 
 def list_users(conn) -> list[dict]:
-    return [_public(r) for r in conn.execute(f'SELECT {_USER_COLUMNS} FROM user ORDER BY id')]
+    return [_public(r) for r in conn.execute(f'SELECT {_USER_COLUMNS} FROM {_USER_FROM} ORDER BY u.id')]
 
 
 def user_count(conn) -> int:
@@ -362,7 +373,7 @@ def authenticate(conn, limiter: LoginLimiter, username, password, client: str) -
     if seconds:
         raise AccountError(tr(f'试得太多了，请 {seconds} 秒后再试', f'Too many tries. Try again in {seconds} seconds'), 429)
     try:
-        row = conn.execute(f'SELECT {_USER_COLUMNS}, password_hash FROM user WHERE username = ?', (name,)).fetchone()
+        row = conn.execute(f'SELECT {_USER_COLUMNS}, u.password_hash FROM {_USER_FROM} WHERE u.username = ?', (name,)).fetchone()
         stored = row[-1] if row and row[-1] else None
         good = verify_password(password, stored or dummy_hash())
     except Busy:
@@ -427,6 +438,9 @@ def set_role(conn, actor: dict, user_id, role) -> dict:
     if target['role'] == 'admin' and role != 'admin' and not target['disabled'] and _active_admins(conn) <= 1:
         raise AccountError(tr('至少要留一位启用的管理员', 'At least one admin must stay enabled'))
     conn.execute('UPDATE user SET role = ? WHERE id = ?', (role, target['id']))
+    if role != target['role'] and target.get('custom_role'):   # a custom role narrows the role it was made from: another role leaves it behind (rights.assign gives a new one after)
+        conn.execute('UPDATE user SET custom_role_id = NULL WHERE id = ?', (target['id'],))
+        _log(conn, actor['username'], f'user:{target["id"]}', 'custom_role_assigned', {'from': target['custom_role']['name'], 'to': None})
     end_sessions(conn, target['id'])   # the person signs in again, and tokens are made again: nothing issued under the old role survives
     revoke_tokens(conn, target['id'])
     _log(conn, actor['username'], f'user:{target["id"]}', 'role_changed', {'from': target['role'], 'to': role})
@@ -563,7 +577,7 @@ def session_user(conn, token: str | None, now: datetime | None = None) -> dict |
     if not token:
         return None
     now = now or _now()
-    row = conn.execute(f'SELECT s.last_seen_at, s.expires_at, {_JOINED} FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ?',
+    row = conn.execute(f'SELECT s.last_seen_at, s.expires_at, {_JOINED} FROM session s JOIN user u ON u.id = s.user_id {_CUSTOM} WHERE s.token_hash = ?',
                        (_digest(token),)).fetchone()
     if row is None:
         return None
@@ -673,7 +687,7 @@ def token_user(conn, token: str | None, now: datetime | None = None) -> dict | N
     if not token or not token.startswith(TOKEN_PREFIX):
         return None
     now = now or _now()
-    row = conn.execute(f'SELECT t.id, t.last_used_at, t.scope, t.expires_at, t.label, {_JOINED} FROM api_token t JOIN user u ON u.id = t.user_id '
+    row = conn.execute(f'SELECT t.id, t.last_used_at, t.scope, t.expires_at, t.label, {_JOINED} FROM api_token t JOIN user u ON u.id = t.user_id {_CUSTOM} '
                        'WHERE t.token_hash = ? AND t.revoked_at IS NULL AND u.disabled = 0', (_digest(token),)).fetchone()
     if row is None or (row[3] and now >= datetime.fromisoformat(row[3])):
         return None

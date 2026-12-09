@@ -68,6 +68,7 @@ from ontology_poc_generator.type_access import hidden_columns, reads_hidden
 from ontology_poc_generator.workspace_store import (
     _DECIMAL, _INTEGER, _canonical, _key_of, apply_upload, carry_model_marks, current_dataset, dataset_records, infer_type, log_line, model_written_columns, now_text,
     plan_upload, rows_with_key)
+from ontology_poc_generator.rights import withheld
 
 EXPIRE_DAYS = 14
 MAX_PROPERTIES = 5
@@ -1454,6 +1455,8 @@ def submit(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 
 def _write_state(conn, rec: dict, state: str, who: str | None, user: dict | None, note: str | None, why: str | None, change: str, text: str, new_version: int | None = None) -> None:
     """The record's new state and its log line, inside the caller's transaction."""
+    if state in ('approved', 'rejected'):
+        withheld('decide_actions')
     if conn.execute('UPDATE action_record SET state = ?, decided_by = ?, decided_by_user_id = ?, decided_at = ?, note = ?, why = ?, new_version = ? WHERE id = ? AND state IN (?, ?)',
                     (state, who, user['id'] if user else None, now_text(), note, why, new_version, rec['id'], 'pending', 'needs_look')).rowcount != 1:
         raise TypeRefused(tr('这条提交在你看过之后被处理了，请刷新', 'This submission was handled after you looked. Refresh'), 409)

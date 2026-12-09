@@ -28,7 +28,7 @@ import zipfile
 from decimal import Decimal
 
 from ontology_poc_generator.agent_access import STANDING_PATH, _last_confirmation, _says, readable_rules
-from ontology_poc_generator import other_names
+from ontology_poc_generator import other_names, value_types
 from ontology_poc_generator.object_relations import as_list, columns_text
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, _content, type_id
@@ -117,6 +117,12 @@ VOCAB_TERMS = {
 SKOS_KINDS = (('skos:Concept', 'owl:Class'), ('skos:ConceptScheme', 'owl:Class'), ('skos:inScheme', 'owl:ObjectProperty'), ('skos:hasTopConcept', 'owl:ObjectProperty'),
               ('skos:prefLabel', 'owl:AnnotationProperty'), ('skos:notation', 'owl:DatatypeProperty'))
 ALT_LABEL = ('skos:altLabel', 'owl:AnnotationProperty')   # S10 too; declared only in a file that has an other name, so a file without any is as it was
+# Value types and shared properties (shared_definitions): written, with their prefixes and terms, only in a file where a column uses one, so a file without is as it was
+QUDT_PREFIXES = '@prefix qudt: <http://qudt.org/schema/qudt/> .\n@prefix unit: <http://qudt.org/vocab/unit/> .\n'
+VALUE_TYPE_TERM = ('valueType', ('The value type this property uses (a datatype the property\'s values belong to).', '这个属性用的值类型（它的值属于的数据类型）。'))
+HAS_UNIT_NOTE = ('Declared here as an annotation, as the SKOS terms are: QUDT itself types qudt:hasUnit as an object property. A unit is compared, never converted.',
+                 '这里把它声明成注释属性，和 SKOS 的词一样；QUDT 自己把 qudt:hasUnit 定为对象属性。单位只比较，不换算。')
+FACETS = {'gt': 'xsd:minExclusive', 'ge': 'xsd:minInclusive', 'lt': 'xsd:maxExclusive', 'le': 'xsd:maxInclusive'}
 
 
 def _alt(names: list[str]) -> list[tuple[str, str]]:
@@ -255,6 +261,52 @@ def _rule_shape(rule: dict, kinds: dict[str, str], listed: set[str], column) -> 
     return [], 'when'
 
 
+def _facets(rules: list[dict], base: str) -> list[str]:
+    """A value type's number bounds as OWL 2 datatype facets (rdfs:Datatype with owl:withRestrictions); a rule that is no bound (not empty) is not a facet."""
+    if base not in NUMBER_TYPES:
+        return []
+    out = []
+    for r in rules:
+        if r['check'] in FACETS:
+            out.append(f'[ {FACETS[r["check"]]} {_bound(r["value"], base)} ]')
+        elif r['check'] == 'between':
+            out += [f'[ xsd:minInclusive {_bound(r["low"], base)} ]', f'[ xsd:maxInclusive {_bound(r["high"], base)} ]']
+    return out
+
+
+def _settled_uses(conn, content: dict) -> dict:
+    """The type's content with only the uses whose shared definitions are all confirmed now: the file says what is confirmed, nothing that waits."""
+    if not value_types.uses_of(content):
+        return content
+    keep = lambda p: not value_types.use_of(p) or not value_types.waiting_uses(conn, {'properties': [p]})
+    return {**content, 'properties': [p if keep(p) else {k: v for k, v in p.items() if k not in value_types.USE_KEYS} for p in content['properties']]}
+
+
+def _shared_statements(conn, uses: list[str], n) -> list[str]:
+    """The value types and shared properties the written columns use (each once, value types first): a value type as an rdfs:Datatype, its bounds as facets and
+    its unit as qudt:hasUnit; a shared property as a datatype property whose range is its value type, with no domain (several would mean their intersection)."""
+    out = []
+    held = {}
+    for use in uses:
+        for element_id, row in value_types.chain(conn, use):
+            held[element_id] = row
+    for element_id in sorted(held, key=lambda e: (not e.startswith(value_types.VALUE_TYPE_PREFIX), e)):
+        c = held[element_id]['content']
+        name = element_id.partition(':')[2]
+        facts = [('rdfs:label', literal(c['name']))] + _alt(other_names.of(c)) + ([('rdfs:comment', literal(c['description']))] if c.get('description') else [])
+        facts += _stamp(conn, element_id)
+        if element_id.startswith(value_types.VALUE_TYPE_PREFIX):
+            facets = _facets(c.get('rules') or [], c['base'])
+            facts.append(('owl:equivalentClass', f'[ a rdfs:Datatype ; owl:onDatatype {RANGES[c["base"]]} ; owl:withRestrictions ( {" ".join(facets)} ) ]' if facets else RANGES[c['base']]))
+            if c.get('unit'):
+                facts.append(('qudt:hasUnit', f'unit:{value_types.unit_row(c["unit"])["qudt"]}'))
+            out.append(_statement(n('valuetype', name), ['rdfs:Datatype'], facts))
+        else:
+            facts.append(('rdfs:range', n('valuetype', c['value_type'])))
+            out.append(_statement(n('property', name), ['owl:DatatypeProperty'], facts))
+    return out
+
+
 def joined_note(c: dict, names: dict) -> tuple[str, str] | None:
     """What a relation joins on, in words, for one that OWL and SHACL Core cannot say with an axiom: many to many (through a link dataset or on a shared key) and a
     join on several column pairs. None for a single-key relation, whose column pair stays in op:definitionText only, as it always was."""
@@ -310,6 +362,7 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
     onto.append(''.join(f'{term} a {kind} .\n' for term, kind in SKOS_KINDS))
     declared = len(onto) - 1   # where altLabel is declared too, once one is written
     wrote = []   # every other name written as an alternative label: what decides the declaration, never the file's text
+    used = []   # the shared definitions the written columns use: what decides the shared statements, prefixes and terms
 
     def alt(names):
         wrote.extend(names)
@@ -320,7 +373,7 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
     ruled = False   # whether any value rule is written or counted: only then does the header speak of rules
     keys = []     # (type name, key property): a key of one column, whose repeats SHACL can see
     for name, t in types.items():
-        content = t['content']
+        content = _settled_uses(conn, t['content'])
         cls = n.type(name)
         columns = {p['column'] for p in content['properties']}
         facts = [('rdfs:label', literal(content['name']))] + alt(other_names.of(content)) + ([('rdfs:comment', literal(content['description']))] if content['description'] else [])
@@ -341,6 +394,10 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
             facts += [('op:note', _both(TYPE_NOTES[p['type']]))] if p['type'] in TYPE_NOTES else []
             if p['column'] in meanings:
                 facts.append(('op:codeList', n.codes(name, p['column'])))
+            use = value_types.use_of(p)
+            if use:   # a shared property: this column is one of its sub-properties; a value type alone: said by an annotation (op:valueType)
+                used.append(use)
+                facts.append(('rdfs:subPropertyOf', n('property', p['shared'])) if use.startswith(value_types.SHARED_PREFIX) else ('op:valueType', n('valuetype', p['value_type'])))
             onto.append(_statement(n.column(name, p['column']), ['owl:DatatypeProperty', 'owl:FunctionalProperty'], facts))
         for column, m in meanings.items():
             scheme = n.codes(name, column)
@@ -360,7 +417,7 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
             onto.append(_statement(scheme, ['skos:ConceptScheme'], facts))
         kinds = {p['column']: p['type'] for p in content['properties']}
         said = {p['column']: p['name'] for p in content['properties']}
-        for rule in readable_rules(content):   # the type's value rules this person may read, in the order they are kept
+        for rule in readable_rules(value_types.effective(conn, content)):   # the type's value rules this person may read, in the order they are kept, then those its columns inherit
             bodies, why = _rule_shape(rule, kinds, listed, lambda c: n.column(name, c))
             ruled = ruled or bool(bodies) or why is not None
             for body in bodies:
@@ -399,6 +456,10 @@ def files(conn, user: dict | None, now: datetime | None = None) -> dict[str, str
 
     if wrote:
         onto[declared] += f'{ALT_LABEL[0]} a {ALT_LABEL[1]} .\n'
+    if used:
+        onto[1] += QUDT_PREFIXES
+        onto[declared] += _statement(f'op:{VALUE_TYPE_TERM[0]}', ['owl:AnnotationProperty'], [('rdfs:comment', _both(VALUE_TYPE_TERM[1]))]) + _statement('qudt:hasUnit', ['owl:AnnotationProperty'], [('rdfs:comment', _both(HAS_UNIT_NOTE))])
+        onto += _shared_statements(conn, list(dict.fromkeys(used)), n)
     out = [_header(made, root, ('SHACL shapes for what OntoPoc checks on the confirmed definitions (schema only).', '已确认定义里 OntoPoc 会检查的规则，写成 SHACL（只有结构）。'),
                    [('No other tool has read the shapes.', '别的工具没有读过规则文件。'), (SEVERAL_COLUMNS_NOTE[1], SEVERAL_COLUMNS_NOTE[0]), *([RULES_NOTE] if ruled else [])]), PREFIXES]
     for name in types:

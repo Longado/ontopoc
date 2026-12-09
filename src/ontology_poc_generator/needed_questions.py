@@ -57,6 +57,7 @@ from ontology_poc_generator.object_types import element_row
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION
 from ontology_poc_generator.workspace_questions import HELD_BACK as GATE, QaRefused, _clean_question, ask
 from ontology_poc_generator.workspace_store import current_dataset, fingerprint, log_line, now_text, read_record, writers_in_log
+from ontology_poc_generator.rights import withheld
 
 MAX_QUESTIONS = 30
 MAX_REPEATS = 5
@@ -550,6 +551,7 @@ def confirm(conn, user: dict | None, payload: dict) -> dict:
     passing run records it."""
     _reader(conn, user)
     _person(user)
+    withheld('confirm')
     with transaction(conn):
         row = _found(conn, payload)
         if row['state'] == 'none':

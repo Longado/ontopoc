@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getDatasets, getModelReady, getTypeList, suggestTypes } from "./api.js";
+import { getDatasets, getModelReady, getTypeGroups, getTypeList, createTypeGroup, setTypeGroup, suggestTypes } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { t } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
+import { groupLabel, groupSections, groupsNote, groupOfType } from "./groupModel.js";
 import { reconfirmText, stateText } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
+import { Select } from "./Select.jsx";
 import { DbtImportDialog } from "./DbtImportDialog.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -115,8 +117,111 @@ function SuggestDialog({ onClose, onDone }) {
   );
 }
 
+/** Puts object types in a group, moves them, renames or ends a group (type_groups). Only the types this person sees are offered; a group grants nothing. */
+function GroupDialog({ types, listing, onClose, onDone }) {
+  const ref = useRef(null);
+  const first = listing?.groups?.[0] ? String(listing.groups[0].id) : "";
+  const [picked, setPicked] = useState(first);   // a group's id, or "" for a new group
+  const inPicked = (id, value) => Boolean(value) && String(groupOfType(listing, id)?.id) === value;
+  const pickedGroup = (listing?.groups ?? []).find((g) => String(g.id) === picked);
+  const [name, setName] = useState("");
+  const [rename, setRename] = useState("");
+  const [chosen, setChosen] = useState(() => types.filter((ty) => inPicked(ty.id, first)).map((ty) => ty.id));
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  useEffect(() => { ref.current.showModal(); }, []);
+  const pick = (value) => {
+    setPicked(value);
+    setRename("");
+    setChosen(types.filter((ty) => inPicked(ty.id, value)).map((ty) => ty.id));
+  };
+  const close = () => { ref.current.close(); onClose(); };
+  const save = async () => {
+    setSending(true);
+    setError("");
+    try {
+      if (pickedGroup) await setTypeGroup(pickedGroup.id, chosen, rename.trim() && rename.trim() !== pickedGroup.name ? rename.trim() : null);
+      else await createTypeGroup(name.trim(), chosen);
+      onDone();
+      close();
+    } catch (e) {
+      setError(e.message);
+    }
+    setSending(false);
+  };
+  const toggle = (id, on) => setChosen(on ? [...chosen, id] : chosen.filter((x) => x !== id));
+  return (
+    <dialog ref={ref} className="upload" onCancel={(e) => { e.preventDefault(); close(); }}>
+      <div className="dialog-body">
+        <h2>{t("types.groups.title")}</h2>
+        <p className="hint">{groupsNote()}</p>
+        <label className="field">
+          <span className="caption">{t("types.groups.pick")}</span>
+          <Select value={picked} label={t("types.groups.pick")} onChange={pick}>
+            {(listing?.groups ?? []).map((g) => <option key={g.id} value={String(g.id)}>{t("types.groups.option", { name: groupLabel(listing, g), count: g.count })}</option>)}
+            <option value="">{t("types.groups.new")}</option>
+          </Select>
+        </label>
+        {picked ? (
+          <label className="field">
+            <span className="caption">{t("types.groups.rename")}</span>
+            <input type="text" value={rename} maxLength={60} onChange={(e) => setRename(e.target.value)} />
+          </label>
+        ) : (
+          <label className="field">
+            <span className="caption">{t("types.groups.name")}</span>
+            <input type="text" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
+          </label>
+        )}
+        <fieldset className="keys">
+          <legend>{t("types.groups.types")}</legend>
+          {types.map((ty) => (
+            <label key={ty.id}>
+              <input type="checkbox" checked={chosen.includes(ty.id)} onChange={(e) => toggle(ty.id, e.target.checked)} />
+              {ty.name} {groupOfType(listing, ty.id) && !inPicked(ty.id, picked) && <span className="muted small">({groupLabel(listing, groupOfType(listing, ty.id))})</span>}
+            </label>
+          ))}
+        </fieldset>
+        <p className="hint">{t("types.groups.hint")}</p>
+      </div>
+      <div className="actions">
+        {error ? <span className="error">{error}</span> : <span></span>}
+        <button className="plain" onClick={close} disabled={sending}>{t("common.cancel")}</button>
+        <button className="primary" onClick={save} disabled={sending || (!pickedGroup && (!name.trim() || !chosen.length))}>{t("common.save")}</button>
+      </div>
+    </dialog>
+  );
+}
+
+/** One table of types: the whole list, or one group's part of it. */
+function TypeTable({ types }) {
+  return (
+    <div className="table-wrap">
+      <table className="resource-table">
+        <thead>
+          <tr><th>{t("types.list.col.name")}</th><th>{t("types.list.col.id")}</th><th>{t("types.list.col.source")}</th><th>{t("types.list.col.state")}</th><th className="num">{t("types.list.col.objects")}</th><th>{t("types.list.col.confirmedBy")}</th></tr>
+        </thead>
+        <tbody>
+          {types.map((ty) => (
+            <tr key={ty.id}>
+              <td><a className="row-name" href={hrefFor({ page: "type", id: ty.id, tab: "props" })}>{ty.name}</a></td>
+              <td className="id">{ty.id}</td>
+              <td>{ty.waiting ? <span className="faint">—</span> : <>{ty.dataset}{ty.dataset_version != null && <span className="muted">{t("types.list.version", { version: ty.dataset_version })}</span>}</>}</td>
+              <td><State item={ty} />{ty.waiting && <span className="muted small"> {reconfirmText(ty.waiting_for)}</span>}{ty.meanings_waiting > 0 && <span className="muted small"> {t("types.list.meaningsWaiting", { count: ty.meanings_waiting })}</span>}</td>
+              <td className="num">{ty.rows ?? "—"}</td>
+              <td>{ty.waiting ? <span className="faint">—</span> : ty.confirmed_by ?? <span className="faint">{t("types.none")}</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function TypesPage() {
   const [state, reload] = useLoad(getTypeList, []);
+  const [groups, reloadGroups] = useLoad(getTypeGroups, []);
+  const [grouping, setGrouping] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [filter, setFilter] = useState("");
@@ -124,6 +229,7 @@ export function TypesPage() {
   const all = state.data?.types;
   const hidden = state.data?.hidden ?? 0;
   const types = (all ?? []).filter((ty) => `${ty.name} ${ty.id}`.toLowerCase().includes(filter.trim().toLowerCase()));
+  const sections = groupSections(types, groups.data);   // a group only arranges the list: the rows are the list's own
   return (
     <main className="page">
       <PageHeader crumbs={[{ label: t("types.list.crumbGroup") }, { label: t("types.list.title") }]} title={t("types.list.title")} sub={t("types.list.sub")}
@@ -131,6 +237,7 @@ export function TypesPage() {
           <>
             <button className="secondary" onClick={() => setSuggesting(true)}>{t("types.list.suggest")}</button>
             <button className="secondary" onClick={() => setImporting(true)}>{t("types.dbt.open")}</button>
+            {all?.length > 0 && <button className="secondary" onClick={() => setGrouping(true)}>{t("types.groups.edit")}</button>}
             <a className="button primary" href={hrefFor({ page: "typenew" })}>{t("types.list.new")}</a>
           </>
         )} />
@@ -146,31 +253,18 @@ export function TypesPage() {
           <input type="search" className="list-search" aria-label={t("types.list.filter")} placeholder={t("types.list.filter")} value={filter} onChange={(e) => setFilter(e.target.value)} />
         </div>
       )}
-      {types.length > 0 && (
-        <div className="table-wrap">
-          <table className="resource-table">
-            <thead>
-              <tr><th>{t("types.list.col.name")}</th><th>{t("types.list.col.id")}</th><th>{t("types.list.col.source")}</th><th>{t("types.list.col.state")}</th><th className="num">{t("types.list.col.objects")}</th><th>{t("types.list.col.confirmedBy")}</th></tr>
-            </thead>
-            <tbody>
-              {types.map((ty) => (
-                <tr key={ty.id}>
-                  <td><a className="row-name" href={hrefFor({ page: "type", id: ty.id, tab: "props" })}>{ty.name}</a></td>
-                  <td className="id">{ty.id}</td>
-                  <td>{ty.waiting ? <span className="faint">—</span> : <>{ty.dataset}{ty.dataset_version != null && <span className="muted">{t("types.list.version", { version: ty.dataset_version })}</span>}</>}</td>
-                  <td><State item={ty} />{ty.waiting && <span className="muted small"> {reconfirmText(ty.waiting_for)}</span>}{ty.meanings_waiting > 0 && <span className="muted small"> {t("types.list.meaningsWaiting", { count: ty.meanings_waiting })}</span>}</td>
-                  <td className="num">{ty.rows ?? "—"}</td>
-                  <td>{ty.waiting ? <span className="faint">—</span> : ty.confirmed_by ?? <span className="faint">{t("types.none")}</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {types.length > 0 && sections.map((section) => (
+        <section key={section.id ?? ""}>
+          {sections.length > 1 && <h2 className="section">{section.id == null ? t("types.groups.none") : t("types.groups.option", { name: section.label, count: section.items.length })}</h2>}
+          <TypeTable types={section.items} />
+        </section>
+      ))}
+      {sections.length > 1 && <p className="hint">{groupsNote()}</p>}
       {all?.length > 0 && <p className="hint">{t("types.list.explorerHint")}</p>}
       {all?.length > 0 && hidden > 0 && <p className="hint">{t("types.list.hiddenMore", { count: hidden })}</p>}
       {suggesting && <SuggestDialog onClose={() => setSuggesting(false)} onDone={reload} />}
       {importing && <DbtImportDialog onClose={() => setImporting(false)} onDone={reload} />}
+      {grouping && <GroupDialog types={all ?? []} listing={groups.data} onClose={() => setGrouping(false)} onDone={reloadGroups} />}
     </main>
   );
 }
