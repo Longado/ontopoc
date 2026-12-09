@@ -343,7 +343,10 @@ CALLS = [
     ('GET', '/api/workspace/assistant/turns/1', None),
     ('GET', '/api/workspace/permissions', None),
     ('GET', '/api/users', None),
+    ('GET', '/api/users/roles', None),   # custom roles: an admin's, so refused to both readers
     ('GET', '/api/users/tokens', None),
+    ('GET', '/api/workspace/editors?kind=type&id=order', None),   # who may edit a type: a hidden one answers as one that is not there
+    ('GET', '/api/workspace/editors?kind=board&id=1', None),
     ('GET', '/api/settings', None),
     ('GET', '/api/auth/tokens', None),
     ('GET', '/api/ontology/runs', None),
@@ -417,7 +420,9 @@ POST_CLASSES = {
     '/api/ontology/(build|jobs|preview|compare|variants|requery)': EARLY, '/api/ontology/reference/(preview|confirm)': EARLY,
     '/api/ontology/(confirm|acceptance|card|derived|bulk-approve|repeat-rules|views|rules|form|pipelines/run)': EARLY,
     '/api/ontology/(form|code-meanings)/draft': EARLY, '/api/ontology/code-meanings(/(dismiss|withdraw))?': EARLY, '/api/ontology/review/confirm': EARLY,
-    '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES, '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
+    '/api/users(/(update|disable|reset-password))?': WRITES, '/api/users/tokens(/revoke)?': WRITES,
+    '/api/users/roles(/(update|delete))?': WRITES + ' (a custom role made, changed or deleted by an admin at the page: rights)',
+    '/api/workspace/editors': TRACE + '; ' + WRITES + ' (an asset\'s edit list or its owner, set by its owner or an admin at the page: rights)', '/api/settings': WRITES, '/api/workspace/permissions': WRITES,
     '/api/workspace/type-groups': TRACE + '; ' + WRITES + ' (types put in a group or moved: a line of each moved type\'s log; renamed: a line of the group\'s; a group grants nothing: type_groups)',
     '/api/workspace/checked': TRACE + '; ' + WRITES, '/api/workspace/needed(/(update|delete|confirm|run))?': WRITES + '; run asks the model many times, started by a person at the page',
 }
@@ -1372,6 +1377,8 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('function', lena, 'POST', '/api/workspace/functions', LENA_FUNCTION)
     fn = lambda: get('/api/workspace/functions/' + LENA_FUNCTION['english_name'])
     t('function update', lena, 'POST', '/api/workspace/functions/update', {**LENA_FUNCTION, 'id': LENA_FUNCTION['english_name'], 'version': fn().get('version'), 'name': 'Lena amounts two'})
+    listed = get(f'/api/workspace/editors?kind=function&id={LENA_FUNCTION["english_name"]}')   # who may edit her function (rights): she names bob
+    t('function editors', lena, 'POST', '/api/workspace/editors', {'kind': 'function', 'id': LENA_FUNCTION['english_name'], 'version': listed.get('version', 0), 'people': [ids['bob']], 'roles': []})
     t('function confirm', lena, 'POST', '/api/workspace/functions/confirm', {'id': LENA_FUNCTION['english_name'], 'version': fn().get('version')})
     t('function debug', lena, 'POST', '/api/workspace/functions/debug', {'id': LENA_FUNCTION['english_name'], 'code': LENA_FUNCTION['code']})
     _, turn = t('assistant', lena, 'POST', '/api/workspace/assistant/turns', {'mode': 'pipeline', 'message': f'Copy the orders above {PROBE_AMOUNT}', 'scope': {}})

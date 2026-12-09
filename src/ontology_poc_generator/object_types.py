@@ -38,6 +38,7 @@ from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
     SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _describe, _key_of, _quote, check_key, current_dataset, each_record, element_state_writes, fan_marks, log_line,
     may_confirm, model_written_columns, next_record, now_text, record_result, restore_if_back, tracked)
+from ontology_poc_generator.rights import withheld
 
 TYPE_PREFIX = 'objtype:'
 ENUM_PREFIX = 'enum:'
@@ -1339,6 +1340,7 @@ def write_confirmation(conn, element_id: str, content: dict, evidence: str | Non
     row has moved since; `reads`: what the element reads now, written with it; `snapshot`: more evidence kept with the confirmation (a pipeline's statistics).
     For the definitions the changed-since rule covers (workspace_store.tracked), nobody who changed it since it was last confirmed confirms it either (may_confirm):
     refused with who did and the ways out (held_note); with two-person confirmation off it is allowed and marked a self-confirmation."""
+    withheld('confirm')   # a custom role that withdrew confirming confirms nothing, whichever route reached here
     row = element_row(conn, element_id)
     person = actor_id_for(who)
     if row is not None and person is not None and two_person(conn)['active'] and person in sample_people(conn, element_id):

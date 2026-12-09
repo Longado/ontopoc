@@ -22,6 +22,7 @@ import re
 import sqlite3
 
 from ontology_poc_generator.accounts import SCHEMA as ACCOUNTS_SCHEMA, two_person
+from ontology_poc_generator.rights import SCHEMA as RIGHTS_SCHEMA, withheld
 from ontology_poc_generator.actor import actor_id_for, current_actor, token_mark
 from ontology_poc_generator.public_ontology import normalize_proposal
 
@@ -185,7 +186,7 @@ def open_workspace(path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
     if str(path) != ':memory:':
         _write_ahead(conn)
-    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA)
+    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA + RIGHTS_SCHEMA)
     if str(path) != ':memory:':
         os.chmod(path, 0o600)   # the file holds password hashes and sessions: this account only
     for table, column in (('dataset', 'dropped_json'), ('dataset', 'who'), ('dataset', 'mode'), ('dataset', 'changes_json'), ('check_result', 'dataset_id'), ('check_result', 'null_key_rows'),
@@ -197,6 +198,7 @@ def open_workspace(path) -> sqlite3.Connection:
                           ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
+    _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
@@ -231,6 +233,23 @@ def _group_ids(conn) -> None:
         conn.execute('ROLLBACK')
         raise
     conn.execute('COMMIT')
+
+
+def _add_column_once(conn, table: str, column: str, declared: str) -> None:
+    """A column a file made before it existed lacks, added once however many open the file at the same moment: looked for without a lock (opening takes
+    none when nothing is missing), then looked for again under the write lock, so a second opener that saw it missing finds it added and leaves it."""
+    def missing() -> bool:
+        return column not in {r[1] for r in conn.execute(f'PRAGMA table_info({_quote(table)})')}
+    if not missing():
+        return
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        if missing():
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {declared}')   # names of this module, never user text: the table's SQL reads as the other migrations write it
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
 
 
 def _write_ahead(conn) -> None:
@@ -468,6 +487,8 @@ def element_state_writes(conn, changes: list[tuple], versions: dict[str, int] | 
                     evidence_ref, given = before['evidence_ref'], kept   # this run is older than the evidence on file
                 if (before['state'], before['confirmed_by'], before['content_json'], before['anchors_json'], kept) == (state, confirmed_by, content, anchors, given):
                     continue
+            if state == 'confirmed' and not (before and before['state'] == 'confirmed' and before['confirmed_by'] == confirmed_by and before['content_json'] == content):
+                withheld('confirm')   # a new confirmation, or new content under an old one: either confirms now, in the actor's name
             author = rest[2] if len(rest) > 2 else None
             carried = before is not None and author is None and state in ('confirmed', 'checked')   # a confirmation keeps who proposed what it confirms
             proposed_by = before['proposed_by'] if carried else author
