@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { changesExisting, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
+import { changesExisting, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -40,6 +40,32 @@ test("files are checked for type and total size before sending", () => {
   assert.match(filesProblem([file("a.xlsx", 6 * 1024 * 1024), file("b.xlsx", 6 * 1024 * 1024)]), /上限 10.0 MB/);
   assert.equal(filesProblem([]), "先选择文件");
   assert.equal(stem("订单.2026.xlsx"), "订单.2026");
+});
+
+test("the size limit is the one the service says, when it says one", () => {
+  const big = [file("a.csv", 150 * 1024 * 1024)];
+  assert.match(filesProblem(big), /上限 10.0 MB/);
+  assert.equal(filesProblem(big, 200 * 1024 * 1024), "");
+  assert.match(filesProblem([file("a.csv", 250 * 1024 * 1024)], 200 * 1024 * 1024), /上限 200.0 MB/);
+  assert.match(uploadProblem(big, [firstChoice("a.csv", NAMES)], NAMES), /上限 10.0 MB/);
+  assert.equal(uploadProblem(big, [firstChoice("a.csv", NAMES)], NAMES, 200 * 1024 * 1024), "");
+});
+
+test("a staged file is named by its id, with the same target, way and name as before", () => {
+  const files = [file("产品.xlsx"), file("订单.csv"), file("新.csv")];
+  const choices = [
+    firstChoice("产品.xlsx", NAMES),
+    withKeyColumn(withKind(firstChoice("订单.csv", NAMES), "update_by_key"), "订单号", true),
+    { ...firstChoice("新.csv", NAMES), name: " 新数据 " },
+  ];
+  const body = stagedPayload(" 小林 ", files, ["id1", "id2", "id3"], choices);
+  assert.equal(body.who, "小林");
+  assert.deepEqual(body.files, [
+    { staged: "id1" },
+    { staged: "id2", target: "订单", mode: "update_by_key", key_columns: ["订单号"] },
+    { staged: "id3", name: "新数据" },
+  ]);
+  assert.equal(changesExisting(body), true);
 });
 
 test("two files writing the same dataset are refused", () => {
