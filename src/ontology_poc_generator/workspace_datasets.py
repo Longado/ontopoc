@@ -516,6 +516,10 @@ STAGED_ID = re.compile(r'[0-9a-f]{32}')
 STAGE_CHUNK = 64 * 1024
 
 
+class PreviewTooLarge(ValueError):
+    """A preview refused because a file is above the old caps: the upload itself may still be made (the page says so and asks before writing)."""
+
+
 class StageRefused(ValueError):
     """A file not staged: str() in the asker's language, `status` the HTTP status (400, 413, 507)."""
 
@@ -625,7 +629,7 @@ class _Parsed:
         cell cap, which the setting allows, is read a row at a time into a staging file (import_staging.stage_csv). A file that cannot be read keeps its refusal
         for sources(); a staged one is removed then, as it never will be read."""
         if preview and self.id and self.size > company_sources.MAX_BYTES:
-            raise ValueError(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
+            raise PreviewTooLarge(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
         csv_file = PurePath(self.filename).suffix.lower() == '.csv'
         cap = import_limits.upload_max_cells()
         try:
@@ -660,7 +664,7 @@ class _Parsed:
             self.used()
             raise
         if preview and self.big:
-            raise ValueError(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
+            raise PreviewTooLarge(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
 
     @property
     def big(self) -> bool:
@@ -716,7 +720,7 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
                 raise ValueError(_gone_text())
             parsed = _Parsed(folder, staged, meta)
             out.append({**{k: v for k, v in part.items() if k not in ('staged', 'filename', 'content_base64')}, 'filename': parsed.filename, '_parsed': parsed})
-            parsed.parse(conn, preview)
+            _parse(conn, parsed, part, preview)
         return out
     except BaseException:
         release(out)
@@ -736,11 +740,22 @@ def _base64_csv(conn, part, preview: bool):
     rest = {k: v for k, v in part.items() if k != 'content_base64'}
     out = {**rest, 'filename': filename, '_parsed': parsed}
     try:
-        parsed.parse(conn, preview)
+        _parse(conn, parsed, part, preview)
     except BaseException:
         parsed.close()
         raise
     return out
+
+
+def _parse(conn, parsed, part: dict, preview: bool) -> None:
+    """parsed.parse, with a preview of an update by key above the old caps refused as the upload would refuse it, not as a preview that is unavailable."""
+    try:
+        parsed.parse(conn, preview)
+    except PreviewTooLarge:
+        if part.get('mode') == 'update_by_key':
+            label = PurePath(parsed.filename).name
+            raise ValueError(tr(f'{label}：{_by_key_text()}', f'{label}: {_by_key_text()}')) from None
+        raise
 
 
 def release(prepared: list) -> None:

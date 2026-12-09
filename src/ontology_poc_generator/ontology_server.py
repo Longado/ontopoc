@@ -80,7 +80,7 @@ from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator import downloads
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, StageRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, prepare as prepare_upload, release as release_upload, heavy as heavy_upload, stage_file, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, PreviewTooLarge, StageRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, prepare as prepare_upload, release as release_upload, heavy as heavy_upload, stage_file, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1407,6 +1407,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     conn.close()
             except UploadRefused as exc:
                 self.reply(400, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
+                return
+            except PreviewTooLarge as exc:   # the page says so and asks before the upload, which is still made
+                self.reply(400, {'error': str(exc), 'preview_unavailable': True})
                 return
             except (ValueError, UnicodeError, RowCountMismatch) as exc:
                 self.reply(400, {'error': str(exc)})
