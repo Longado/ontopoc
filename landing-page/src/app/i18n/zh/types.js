@@ -506,4 +506,5 @@ export default {
   "groups.saved": "已保存。",
   "groups.mapNote": "{name}：分组里的对象类型，以及通过关系连到它们的对象类型（淡色）。",
   "groups.mapEmpty": "这个分组里没有画给你的对象类型。",
+  "groups.same": "{name} #{id}",
 };

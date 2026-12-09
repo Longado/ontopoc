@@ -609,8 +609,8 @@ function TypeChip({ types, type, setType }) {
         <>
           {types.length === 0 && <p>{t("ask.assistant.scope.type.empty")}</p>}
           {sections.map((section) => (
-            <React.Fragment key={section.name ?? ""}>
-              {sections.length > 1 && <p className="muted small scope-sub">{section.name ?? t("types.groups.none")}</p>}
+            <React.Fragment key={section.id ?? ""}>
+              {sections.length > 1 && <p className="muted small scope-sub">{section.label ?? t("types.groups.none")}</p>}
               <div className="as-pick">
                 {section.items.map((x) => <button type="button" key={x.id} className={type?.id === x.id ? "on" : ""} onClick={() => { setType({ id: x.id, label: x.name }); close(); }}>{x.name}</button>)}
               </div>
@@ -640,7 +640,7 @@ function ScopeChip({ scope }) {
           {!scope.types.length && <p>{t("ask.scope.empty")}</p>}
           {scope.types.length > 0 && sections.length === 1 && <p>{scope.types.map((type) => type.name).join(t("ask.sep"))}</p>}
           {sections.length > 1 && sections.map((section) => (
-            <p key={section.name ?? ""}><strong>{section.name ?? t("types.groups.none")}</strong>{t("types.colon")} {section.items.map((type) => type.name).join(t("ask.sep"))}</p>
+            <p key={section.id ?? ""}><strong>{section.label ?? t("types.groups.none")}</strong>{t("types.colon")} {section.items.map((type) => type.name).join(t("ask.sep"))}</p>
           ))}
           {sections.length > 1 && <p className="muted small">{groupsNote()}</p>}
           {scope.views?.length > 0 && <p className="muted">{t("ask.scope.views", { names: scope.views.map((v) => v.name).join(t("ask.sep")) })}</p>}

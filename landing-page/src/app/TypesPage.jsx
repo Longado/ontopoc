@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getDatasets, getModelReady, getTypeGroups, getTypeList, setTypeGroup, suggestTypes } from "./api.js";
+import { getDatasets, getModelReady, getTypeGroups, getTypeList, createTypeGroup, setTypeGroup, suggestTypes } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { t } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
-import { groupSections, groupsNote, groupOfType } from "./groupModel.js";
+import { groupLabel, groupSections, groupsNote, groupOfType } from "./groupModel.js";
 import { reconfirmText, stateText } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
 import { Select } from "./Select.jsx";
@@ -120,25 +120,28 @@ function SuggestDialog({ onClose, onDone }) {
 /** Puts object types in a group, moves them, renames or ends a group (type_groups). Only the types this person sees are offered; a group grants nothing. */
 function GroupDialog({ types, listing, onClose, onDone }) {
   const ref = useRef(null);
-  const first = listing?.groups?.[0]?.name ?? "";
-  const [picked, setPicked] = useState(first);   // "" is a new group
+  const first = listing?.groups?.[0] ? String(listing.groups[0].id) : "";
+  const [picked, setPicked] = useState(first);   // a group's id, or "" for a new group
+  const inPicked = (id, value) => Boolean(value) && String(groupOfType(listing, id)?.id) === value;
+  const pickedGroup = (listing?.groups ?? []).find((g) => String(g.id) === picked);
   const [name, setName] = useState("");
   const [rename, setRename] = useState("");
-  const [chosen, setChosen] = useState(() => types.filter((ty) => groupOfType(listing, ty.id) === first && first).map((ty) => ty.id));
+  const [chosen, setChosen] = useState(() => types.filter((ty) => inPicked(ty.id, first)).map((ty) => ty.id));
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   useEffect(() => { ref.current.showModal(); }, []);
   const pick = (value) => {
     setPicked(value);
     setRename("");
-    setChosen(value ? types.filter((ty) => groupOfType(listing, ty.id) === value).map((ty) => ty.id) : []);
+    setChosen(types.filter((ty) => inPicked(ty.id, value)).map((ty) => ty.id));
   };
   const close = () => { ref.current.close(); onClose(); };
   const save = async () => {
     setSending(true);
     setError("");
     try {
-      await setTypeGroup(picked || name.trim(), chosen, picked && rename.trim() && rename.trim() !== picked ? rename.trim() : null);
+      if (pickedGroup) await setTypeGroup(pickedGroup.id, chosen, rename.trim() && rename.trim() !== pickedGroup.name ? rename.trim() : null);
+      else await createTypeGroup(name.trim(), chosen);
       onDone();
       close();
     } catch (e) {
@@ -155,7 +158,7 @@ function GroupDialog({ types, listing, onClose, onDone }) {
         <label className="field">
           <span className="caption">{t("types.groups.pick")}</span>
           <Select value={picked} label={t("types.groups.pick")} onChange={pick}>
-            {(listing?.groups ?? []).map((g) => <option key={g.name} value={g.name}>{t("types.groups.option", { name: g.name, count: g.count })}</option>)}
+            {(listing?.groups ?? []).map((g) => <option key={g.id} value={String(g.id)}>{t("types.groups.option", { name: groupLabel(listing, g), count: g.count })}</option>)}
             <option value="">{t("types.groups.new")}</option>
           </Select>
         </label>
@@ -175,7 +178,7 @@ function GroupDialog({ types, listing, onClose, onDone }) {
           {types.map((ty) => (
             <label key={ty.id}>
               <input type="checkbox" checked={chosen.includes(ty.id)} onChange={(e) => toggle(ty.id, e.target.checked)} />
-              {ty.name} {groupOfType(listing, ty.id) && groupOfType(listing, ty.id) !== picked && <span className="muted small">({groupOfType(listing, ty.id)})</span>}
+              {ty.name} {groupOfType(listing, ty.id) && !inPicked(ty.id, picked) && <span className="muted small">({groupLabel(listing, groupOfType(listing, ty.id))})</span>}
             </label>
           ))}
         </fieldset>
@@ -184,7 +187,7 @@ function GroupDialog({ types, listing, onClose, onDone }) {
       <div className="actions">
         {error ? <span className="error">{error}</span> : <span></span>}
         <button className="plain" onClick={close} disabled={sending}>{t("common.cancel")}</button>
-        <button className="primary" onClick={save} disabled={sending || (!picked && !name.trim())}>{t("common.save")}</button>
+        <button className="primary" onClick={save} disabled={sending || (!pickedGroup && (!name.trim() || !chosen.length))}>{t("common.save")}</button>
       </div>
     </dialog>
   );
@@ -251,8 +254,8 @@ export function TypesPage() {
         </div>
       )}
       {types.length > 0 && sections.map((section) => (
-        <section key={section.name ?? ""}>
-          {sections.length > 1 && <h2 className="section">{section.name == null ? t("types.groups.none") : t("types.groups.option", { name: section.name, count: section.items.length })}</h2>}
+        <section key={section.id ?? ""}>
+          {sections.length > 1 && <h2 className="section">{section.id == null ? t("types.groups.none") : t("types.groups.option", { name: section.label, count: section.items.length })}</h2>}
           <TypeTable types={section.items} />
         </section>
       ))}

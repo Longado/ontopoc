@@ -506,4 +506,5 @@ export default {
   "groups.saved": "Saved.",
   "groups.mapNote": "{name}: its object types, and the ones a relation connects them to (faded).",
   "groups.mapEmpty": "No object type of this group is drawn for you.",
+  "groups.same": "{name} #{id}",
 };

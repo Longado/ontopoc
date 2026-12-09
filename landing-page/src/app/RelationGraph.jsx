@@ -4,7 +4,7 @@ import { NodeDrawer } from "./GraphDrawer.jsx";
 import { GraphCanvas } from "./GraphCanvas.jsx";
 import { GraphNode, RelationLine } from "./GraphNodes.jsx";
 import { LEGEND, connectedMeaning, forceLayout, groupEdges, labelWidth, neighbours, placeLabels, verdictText } from "./graphModel.js";
-import { groupFilterOptions, groupsNote } from "./groupModel.js";
+import { groupFilterOptions, groupLabel, groupsNote } from "./groupModel.js";
 import { t } from "./i18n/index.js";
 import { CARDINALITY_LABEL, keyPairText, lineLabel, matchRateText, sentBackLine } from "./relationModel.js";
 import { hrefFor } from "./routeModel.js";
@@ -55,7 +55,7 @@ function EdgeDrawer({ group, onClose }) {
 /** The relation graph: the types as cards coloured by state, the relations as lines saying how many rows connect. Picking a type lights it and what it touches and opens its panel;
  * picking a line opens its drawer. A legend says what the colours and the numbers mean. */
 export function RelationGraph() {
-  const [filter, setFilter] = useState("");   // a group's name, or "" for the whole map
+  const [filter, setFilter] = useState("");   // a group's id, or "" for the whole map
   const [listing] = useLoad(getTypeGroups, []);
   const [state] = useLoad(() => (filter ? getGroupGraph(filter) : getRelationGraph()), [filter]);
   const [picked, setPicked] = useState(null);   // {kind: "node" | "edge", id}
@@ -71,7 +71,7 @@ export function RelationGraph() {
           {groupFilterOptions(listing.data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </Select>
       </label>
-      <span className="muted small">{filter && graph?.group ? t("types.groups.mapNote", { name: graph.group.name }) : groupsNote()}</span>
+      <span className="muted small">{filter && graph?.group?.name ? t("types.groups.mapNote", { name: groupLabel(listing.data, graph.group) }) : groupsNote()}</span>
     </div>
   );
   if (state.status === "error") return <>{groupPicker}<p className="error">{state.error}</p></>;
