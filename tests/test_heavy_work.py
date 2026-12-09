@@ -339,6 +339,20 @@ class OneSlotPerRequest(unittest.TestCase):
                 self.assertEqual(self.gate.running(), 1)
             self.assertEqual(self.gate.running(), 0)
 
+    def test_a_batch_of_model_calls_starts_after_the_request_gave_its_slot_back_seen_from_the_workers(self):
+        from ontology_poc_generator import pipeline_llm
+        seen = []
+
+        def judge(gateway, eff, request):
+            seen.append((heavy_work.request_holds(), threading.current_thread() is not threading.main_thread()))
+            return {'status': 'ok', 'values': ['x'], 'message': None, 'request_failed': False}
+        with mock.patch.object(pipeline_llm, 'judge', judge), heavy_work.request(lambda: ()):
+            heavy_work.need()   # the rows of an AI property, read in the request's slot
+            self.assertTrue(heavy_work.request_holds())
+            pipeline_llm.call_many(None, {}, {'a': {}, 'b': {}})
+            self.assertEqual(self.gate.running(), 0)
+        self.assertEqual(seen, [(False, True), (False, True)])   # each call, in a worker thread, saw its request hold no slot
+
     def test_under_the_upload_lock_a_read_takes_no_slot_and_never_waits_for_one(self):
         lock = heavy_work.Serial()
         self.gate.enter()   # every slot taken

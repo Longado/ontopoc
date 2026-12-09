@@ -13,9 +13,12 @@ from __future__ import annotations
 import collections
 import importlib
 import io
+import json
 import re
+import sqlite3
 import sys
 import threading
+import traceback
 import unittest
 from unittest import mock
 
@@ -54,7 +57,8 @@ class EveryReadHoldsASlot(unittest.TestCase):
 ROUTES = (*PATHS, 'tests.test_every_route_twice', 'tests.test_access', 'tests.test_explorer', 'tests.test_object_types', 'tests.test_action_chains',
           'tests.test_action_kinds', 'tests.test_published_functions', 'tests.test_derived_properties', 'tests.test_board_query', 'tests.test_named_views',
           'tests.test_mcp_derived', 'tests.test_mcp_query', 'tests.test_agent_profiles', 'tests.test_ai_property', 'tests.test_case_drafter', 'tests.test_rule_drafter',
-          'tests.test_type_meaning_draft', 'tests.test_needed_questions', 'tests.test_code_meanings', 'tests.test_field_descriptions')
+          'tests.test_type_meaning_draft', 'tests.test_needed_questions', 'tests.test_code_meanings', 'tests.test_field_descriptions',
+          'tests.test_pipeline_llm')
 READERS = (('workspace_store', 'dataset_records'), ('workspace_questions', '_readable_rows'), ('ai_properties', '_readable_rows'), ('ai_properties', '_rows'),
            ('derived_properties', 'evaluate'), ('explorer', '_fetch'), ('explorer', '_pivot'), ('object_types', 'visible_rows'), ('object_actions', '_find'),
            ('object_views', 'view_summary'), ('published_functions', 'read_input'))
@@ -79,18 +83,111 @@ def _a_tests_own(thread) -> bool:
     return (getattr(getattr(thread, '_target', None), '__module__', None) or '').startswith('tests.')
 
 
+PAGE = 50   # rows a page shows at most: a read that hands Python more rows of a dataset's table than this reads it whole, or a large part of it
+DATASET_TABLE = re.compile(r'\bds_\d+\b')
+
+
+def _where() -> str:
+    """The service's functions on the stack, innermost last: where a read was made."""
+    frames = [f for f in traceback.extract_stack() if '/ontology_poc_generator/' in f.filename]
+    return ' > '.join(f'{f.filename.rsplit("/", 1)[1][:-3]}.{f.name}' for f in frames[-4:])
+
+
+def _serving() -> bool:
+    """This thread works for a request that has not had its answer: the request's own, or one it started with its context (lang.carry)."""
+    var = getattr(heavy_work, 'REQUEST', None)
+    if var is None:   # a build from before requests were tracked: a thread of the HTTP server
+        return 'process_request_thread' in threading.current_thread().name
+    r = var.get()
+    return r is not None and not r.done
+
+
+def _holds_through_the_model() -> bool:
+    """A model call is starting while the request it works for holds a slot: from another thread (a batch's workers), or the request's own thread holding an
+    answer's slot (one need took is given back by ask_model itself)."""
+    if _held() and not getattr(wq._HEAVY, 'pinned', False):
+        return True
+    r = getattr(heavy_work, 'REQUEST', None)
+    r = r.get() if r is not None else None
+    return r is not None and not r.done and r.held and r.thread is not threading.current_thread()
+
+
+class _Counting(sqlite3.Cursor):
+    """Counts the rows a statement on a dataset's table hands to Python (a JSON array of rows counts each row in it) and tells `seen` once it is done."""
+    seen = None
+
+    def execute(self, sql, *args):
+        self.dataset, self.rows = (DATASET_TABLE.search(sql).group(0) if DATASET_TABLE.search(sql) else None), 0
+        self.grouped, self.told = 'json_group_array' in sql, False
+        return super().execute(sql, *args)
+
+    def _took(self, rows):
+        if getattr(self, 'dataset', None):
+            for row in rows:
+                cell = row[0] if row else None
+                self.rows += 1
+                if self.grouped and isinstance(cell, str) and cell.startswith('['):
+                    try:
+                        self.rows += max(len(json.loads(cell)) - 1, 0)
+                    except ValueError:
+                        pass
+            if self.rows > PAGE and not getattr(self, 'told', False):
+                self.told = True
+                type(self).seen(self, self.rows)
+        return rows
+
+    def __next__(self):
+        row = super().__next__()
+        self._took([row])
+        return row
+
+    def fetchone(self):
+        row = super().fetchone()
+        return row if row is None else self._took([row])[0]
+
+    def fetchmany(self, *args):
+        return self._took(super().fetchmany(*args))
+
+    def fetchall(self):
+        return self._took(super().fetchall())
+
+
+def _probing(connect, seen):
+    """sqlite3.connect for every connection the service opens: its statements are run through _Counting."""
+    class Connection(sqlite3.Connection):
+        def cursor(self, factory=None):
+            return super().cursor(factory or Counting)
+
+        def execute(self, sql, *args):
+            return self.cursor().execute(sql, *args)
+
+    class Counting(_Counting):
+        pass
+    Counting.seen = staticmethod(seen)
+
+    def opened(*args, **kwargs):
+        kwargs.setdefault('factory', Connection)
+        return connect(*args, **kwargs)
+    return opened
+
+
 class EveryRouteReadHoldsASlot(unittest.TestCase):
     """The third review: the older reads of whole tables were outside the gate (the explorer and boards' view_summary, the type lists' visible_rows, the
     action chains' _find, the published functions' inputs, the derived-property columns, the second loop of the outside tool's kept_values). The tests of
     every route are run with every reader of a whole table wrapped: during a request (a thread of the HTTP server, or one it started), none may have read
     without a slot (or the upload lock, whose holders read one at a time), and no model may be asked while a slot is held. The gate has one slot and a short
-    wait, so a request waiting on a slot its own work holds would show as a failure, not a hang."""
+    wait, so a request waiting on a slot its own work holds would show as a failure, not a hang.
+
+    Fourth review: two checks that need no list of readers. Every connection the service opens counts, at the cursor, the rows a statement on a dataset's
+    table hands to Python (each row of a JSON array too): more than a page of them during a request, outside a slot, fails, whatever function read them. And a
+    model call fails if the request it works for holds a slot, seen from any thread: the request is carried into the threads it starts (heavy_work.REQUEST),
+    so the workers of a batch of model calls (pipeline_llm.call_many) are checked as the request's own thread is."""
 
     def test_no_route_reads_a_whole_table_without_a_slot(self):
         from ontology_poc_generator import agent_harness
         heavy_work.GATE = heavy_work.Gate(slots=1, queue=64, wait=15, per_person=1000)
         self.addCleanup(setattr, heavy_work, 'GATE', None)
-        calls, outside, asked_holding = {}, [], []
+        calls, outside, asked_holding, unbounded, patches = {}, [], [], [], []
         lock = threading.Lock()
         main = threading.main_thread()
 
@@ -123,12 +220,20 @@ class EveryRouteReadHoldsASlot(unittest.TestCase):
 
         def asking(fn):
             def run(*args, **kwargs):
-                if threading.current_thread() is not main and _held() and not getattr(wq._HEAVY, 'pinned', False):   # need's slot is given back in ask_model
+                if threading.current_thread() is not main and _holds_through_the_model():
                     with lock:
-                        asked_holding.append(args[1] if len(args) > 1 else kwargs.get('agent'))
+                        asked_holding.append((args[1] if len(args) > 1 else kwargs.get('agent'), re.sub(r'-\d+', '', threading.current_thread().name)))
                 return fn(*args, **kwargs)
             return run
-        patches = []
+
+        def counted(label):   # the rows a statement on a dataset's table hands to Python, outside a slot, during a request
+            def seen(cursor, rows: int) -> None:
+                here = threading.current_thread()
+                if rows > PAGE and cursor.dataset and here is not main and not _a_tests_own(here) and _serving() and not _in_slot():
+                    with lock:
+                        unbounded.append(_where())
+            return seen
+        patches.append(mock.patch.object(sqlite3, 'connect', _probing(sqlite3.connect, counted('sql'))))
         originals = {}
         for module, name in READERS:
             originals[getattr(importlib.import_module(f'ontology_poc_generator.{module}'), name)] = f'{module}.{name}'
@@ -156,7 +261,8 @@ class EveryRouteReadHoldsASlot(unittest.TestCase):
                       'explorer._fetch', 'published_functions.read_input'):
             self.assertGreater(calls.get(label, 0), 0, (label, calls))
         self.assertFalse(outside, f'{collections.Counter(outside).most_common(40)} {len(outside)} of {sum(calls.values())} reads during a request without a slot: {calls}')
-        self.assertEqual(collections.Counter(asked_holding), {}, 'a model was asked while a slot was held')
+        self.assertEqual(collections.Counter(asked_holding), {}, 'a model was asked, from some thread, while the request it works for held a slot')
+        self.assertFalse(bool(unbounded), f'statements on a dataset table that handed more than {PAGE} rows to Python outside a slot: {collections.Counter(unbounded).most_common(30)}')
 
 
 class ReadRowsAreLetGo(unittest.TestCase):
