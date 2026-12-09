@@ -1,6 +1,7 @@
 """G6.2 step 1: the workspace file is in write-ahead-log mode. A long read no longer holds up a commit (the load baseline saw commits wait 23-26 s of the
 30 s timeout behind readers), the reader keeps the version it began on, every commit is still synced before it is answered, and a copy made the way the
 service makes one holds every committed row, -wal and -shm being private like the file."""
+import json
 import os
 import sqlite3
 import stat
@@ -147,6 +148,9 @@ class SQLiteItNeeds(unittest.TestCase):
                 conn.execute(sql).fetchall()
             except sqlite3.Error as exc:
                 self.fail(f'SQLite {version} cannot run {sql}: {exc}')
+        # a NUL inside a text goes through JSON both ways whole (dataset_records, the explorer's key lists)
+        both = conn.execute("SELECT json_extract(value, '$[0]'), json_group_array(json(json_array(?))) FROM json_each(?)", ('a\x00b', '[["a\\u0000b"]]')).fetchone()
+        self.assertEqual((both[0], json.loads(both[1])), ('a\x00b', [['a\x00b']]), f'SQLite {version} cuts a text at a NUL in JSON')
 
     def test_no_sql_in_the_package_uses_the_json_arrows(self):
         import ontology_poc_generator
