@@ -11,7 +11,11 @@ path.
     with values from the data and from the key table, search words, row numbers, views, pivots over every relation from both ends, charts of every kind on
     every group, measure and statistic, the groups through a relation, and one object page each.
 
-Each world prints how many questions it asked (ONTOPOC_DIFF_VERBOSE=1)."""
+Each world prints how many questions it asked (ONTOPOC_DIFF_VERBOSE=1).
+
+The worlds ask every question with ONTOPOC_DIFF_FULL=1 (the differential job of .github/workflows/tests.yml runs them so on every change). In the default
+suite each world asks the first question of each kind for each person and then one in STRIDE, a different one for each person and kind (the full worlds took
+262 s of 1,245 s of the suite on 2026-12-09)."""
 from __future__ import annotations
 
 import json
@@ -19,6 +23,7 @@ import os
 import random
 import sqlite3
 import unittest
+import zlib
 
 from ontology_poc_generator import accounts, explorer, row_rules, row_sql
 from ontology_poc_generator.object_types import TypeRefused
@@ -145,11 +150,28 @@ class ReadingsAgree(unittest.TestCase):
             self.assertEqual(got, [row_rules.keeps(r, limit) for r in records], limit)
 
 
+FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
+STRIDE = 1 if FULL else int(os.environ.get('ONTOPOC_DIFF_STRIDE', 10))
+LEAST = 5000 if FULL else 5000 // STRIDE   # questions a world asks at least
+
+
 class Differential:
     """Asks a world's explorer questions of the explorer and of the oracle, as every person of the world."""
     asked = 0
 
+    def taken(self, what: str) -> bool:
+        """Whether this question is asked: all of them with ONTOPOC_DIFF_FULL=1; else the first of its kind (its words without a chart's settings, which
+        name the person) and then one in STRIDE, starting at a place of its own for each kind and person."""
+        if STRIDE == 1:
+            return True
+        kind = what.split(' {', 1)[0]
+        seen = self.__dict__.setdefault('_seen', {})
+        n = seen[kind] = seen.get(kind, -1) + 1
+        return n == 0 or (n + zlib.crc32(kind.encode())) % STRIDE == 0
+
     def same(self, what, new_fn, old_fn, *args):
+        if not self.taken(what):
+            return
         new, old = outcome(new_fn, *args), outcome(old_fn, *args)
         self.asked += 1
         if new != old:
@@ -278,7 +300,7 @@ class PlantedWorld(UseLayerCase, Differential):
             conn = open_workspace(out / 'workspace.sqlite')
             try:
                 types = [e.partition(':')[2] for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' ORDER BY element_id")]
-                self.assertGreater(self.ask_world(conn, types, every_filter=False), 5000)
+                self.assertGreater(self.ask_world(conn, types, every_filter=False), LEAST)
             finally:
                 conn.close()
 
@@ -313,7 +335,7 @@ class KeyWorld(Matrix, Differential):
             self.world(base)
             conn = open_workspace(out / 'workspace.sqlite')
             try:
-                self.assertGreater(self.ask_world(conn, ['parts', 'twins', 'lots', 'readings']), 5000)
+                self.assertGreater(self.ask_world(conn, ['parts', 'twins', 'lots', 'readings']), LEAST)
             finally:
                 conn.close()
 
@@ -363,7 +385,7 @@ class MadeWorld(SigningTestCase, Differential):
                 accounts.set_attrs(conn, root, ids['esme'], {'region': 'east'})
                 accounts.set_attrs(conn, root, ids['wes'], {'region': ' west '})
                 self.made_values(conn)
-                self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), 5000)
+                self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
             finally:
                 conn.close()
 

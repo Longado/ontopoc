@@ -15,7 +15,10 @@ the Python engine.
     keys that repeat (each object then reads several rows: Python's work).
 
 Besides each answer, the run counts what query_sql worked out and what it left to Python; no statement may fail in SQLite (ONTOPOC_DIFF_VERBOSE=1 prints
-the counts)."""
+the counts).
+
+With ONTOPOC_DIFF_FULL=1 (the differential job of .github/workflows/tests.yml, on every change) the world asks every question; the default suite asks a
+third of them, each part of the world still asked (the full world took 37 s of 1,245 s of the suite on 2026-12-09)."""
 from __future__ import annotations
 
 import json
@@ -28,6 +31,13 @@ from unittest import mock
 
 from ontology_poc_generator import accounts, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
+
+FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
+
+
+def how_many(name: str, full: int, default: int) -> int:
+    """Questions a part of the world asks: its own setting (ONTOPOC_DIFF_<name>), else all of them with ONTOPOC_DIFF_FULL=1, else the default suite's."""
+    return int(os.environ.get(f'ONTOPOC_DIFF_{name}', full if FULL else default))
 from ontology_poc_generator.workspace_store import _quote, open_workspace
 from tests import test_row_rule_leaks as leaks   # the module, not its classes: their tests run in their own module
 from tests.test_store_queries import BLOBS, ODD   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
@@ -287,35 +297,36 @@ class QueryWorld(SigningTestCase):
                 accounts.set_attrs(conn, accounts.get_user(conn, ids['root']), ids['esme'], {'region': 'east'})
                 accounts.set_attrs(conn, accounts.get_user(conn, ids['root']), ids['wes'], {'region': ' west '})
                 self.made_values(conn, 1209)
-                self.ask_all(conn, ids, Questions(conn, 20261209), int(os.environ.get('ONTOPOC_DIFF_QUERIES', 90)), stats)
+                self.ask_all(conn, ids, Questions(conn, 20261209), how_many('QUERIES', 90, 30), stats)
                 in_sql = sum(query_sql.counts()['in_sql'].values())
                 seen = []   # SQLite before 3.44 has no ORDER BY inside an aggregate: the same answers without it
                 conn.set_trace_callback(seen.append)
                 try:
                     with mock.patch.object(query_sql, 'ORDERED', False, create=True):
-                        self.ask_all(conn, ids, Questions(conn, 20261214), int(os.environ.get('ONTOPOC_DIFF_OLD', 30)), stats)
+                        self.ask_all(conn, ids, Questions(conn, 20261214), how_many('OLD', 30, 10), stats)
                 finally:
                     conn.set_trace_callback(None)
                 arrays = [q for q in seen if 'json_group_array' in q]
                 self.assertTrue(arrays)
                 self.assertEqual([q for q in arrays if re.search(r'json_group_array\((?:[^()]|\([^()]*\))*ORDER BY', q)], [])
                 self.made_values(conn, 1210, repeat_keys=True)
-                self.ask_all(conn, ids, Questions(conn, 20261210), 15, stats)
+                self.ask_all(conn, ids, Questions(conn, 20261210), how_many('REPEATS', 15, 5), stats)
                 self.made_values(conn, 1212, odd_bytes='blobs')
-                self.ask_all(conn, ids, Questions(conn, 20261212), int(os.environ.get('ONTOPOC_DIFF_ODD', 15)), stats)
+                self.ask_all(conn, ids, Questions(conn, 20261212), how_many('ODD', 15, 5), stats)
                 self.made_values(conn, 1213, odd_bytes='and text')
-                self.ask_all(conn, ids, Questions(conn, 20261213), 8, stats)
+                self.ask_all(conn, ids, Questions(conn, 20261213), how_many('TEXT', 8, 3), stats)
                 self.made_values(conn, 1211, empty=True)
-                self.ask_all(conn, ids, Questions(conn, 20261211), 15, stats)
+                self.ask_all(conn, ids, Questions(conn, 20261211), how_many('EMPTY', 15, 5), stats)
             finally:
                 conn.close()
         counts = query_sql.counts()
         if os.environ.get('ONTOPOC_DIFF_VERBOSE'):
             print(json.dumps({'stats': stats, **counts}, ensure_ascii=False, indent=1))
         self.assertEqual([k for k in counts['fallbacks'] if 'SQLite error' in k], [])
-        self.assertGreater(stats['asked'], 1500)
-        self.assertGreater(stats['answered'], 300)
-        self.assertGreater(in_sql, 500)   # most of the first world's answers are worked out in SQLite
+        least = (1500, 300, 500) if FULL else (500, 100, 160)   # the default suite asks about a third
+        self.assertGreater(stats['asked'], least[0])
+        self.assertGreater(stats['answered'], least[1])
+        self.assertGreater(in_sql, least[2])   # most of the first world's answers are worked out in SQLite
         self.assertTrue(any('repeats' in k for k in counts['fallbacks']), counts['fallbacks'])
 
 
