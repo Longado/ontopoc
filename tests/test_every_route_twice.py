@@ -269,6 +269,13 @@ CALLS = [
     ('GET', '/api/workspace/mcp-servers', None),   # outside MCP servers (outside_mcp): their tools for a builder, the connection details for an admin only
     ('GET', '/api/workspace/mcp-servers/nothing', None),
     ('GET', '/api/workspace/outside-calls', None),   # the log of outside tool calls: a viewer's own, every line for a builder (inputs only to one no rule limits)
+    ('GET', '/api/workspace/audit', None),   # the workspace log (audit_log): a viewer's own lines, a builder's the elements they may open and their own, each as its element page reads it
+    ('GET', '/api/workspace/audit?element=objtype:order', None),
+    ('GET', '/api/workspace/audit?element=objtype:secret', None),   # the type the type variant keeps from the readers: answered as one that is not there
+    ('GET', '/api/workspace/audit?kind=confirmed&from=2000-01-01&to=2100-01-01', None),
+    ('GET', '/api/workspace/audit?who=1&token=1', None),
+    ('GET', '/api/workspace/audit/export', None),   # the same lines as CSV
+    ('GET', '/api/workspace/audit/verify', None),   # the chain check: an admin's, refused to both readers
     ('GET', '/api/workspace/profile-links', None),   # agent links (profile_links): the ones shared with the reader, and for a builder every link with its readers and uses
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'link': '{link}'}),   # through the link the profile was published with, to both readers: their own ask through it
     ('GET', '/api/workspace/ask', None),
@@ -588,7 +595,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 9, 'pipelines_get': 7, 'ask_get': 6, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
-                 'outside_route': 3, 'functions_route': 3}
+                 'outside_route': 3, 'functions_route': 3, 'audit_route': 2}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
@@ -596,7 +603,8 @@ DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/worksp
                    'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
                    'case_templates_route': '/api/workspace/case-templates',
                    'profiles_route': '/api/workspace/profiles', 'agent_requests_route': '/api/workspace/agent-requests',
-                   'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/', 'functions_route': '/api/workspace/functions'}
+                   'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/', 'functions_route': '/api/workspace/functions',
+                   'audit_route': '/api/workspace/audit'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
@@ -933,6 +941,14 @@ def read_as(client, base: str, model: RecordingModel, link: str, languages=LANGU
         seen[f'{lang} model input'] = (0, normalised('\n'.join(model.calls[before:])))
     # the MCP tools, as an agent holding this person's read token
     _, made = client.post('/api/auth/tokens', {'label': 'd2', 'scope': 'read'})
+    for path in ('/api/workspace/audit', '/api/workspace/audit/export'):   # the workspace log as the token reads it: the lines written with it (audit_log)
+        try:
+            with urlopen(Request(base + path, headers={'Authorization': f'Bearer {made["token"]}'}), timeout=60) as response:
+                status, text = response.status, response.read().decode('utf-8')
+        except HTTPError as exc:
+            with exc:
+                status, text = exc.code, exc.read().decode('utf-8')
+        seen[f'token GET {path}'] = (status, normalised(text))
     service = mcp_server.LocalService(base, token=made['token'])
     before = len(model.calls)
     for name in read_tools():
