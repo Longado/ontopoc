@@ -24,7 +24,7 @@ from ontology_poc_generator import model_text
 from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
-from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, sql_of, standing as derived_standing, text_of
+from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, standing_and_sql as derived_standing_and_sql, text_of
 from ontology_poc_generator.named_views import name_views, query_tables, query_types
 from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
@@ -587,7 +587,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
     derived_attrs, extra, formulas = {}, {}, {}
     for element_id, d in sc['derived'].items():   # a confirmed derived property is one more column of its type's rows, worked out over the rows this person may read
         content, owner = d['content'], sc['types'][d['content']['type']]
-        result = derived_standing(conn, content, sc['user'])   # what evaluate_derived would refuse it for: its values are worked out when the rows are read
+        result, formula = derived_standing_and_sql(conn, content, sc['user'])   # what evaluate_derived would refuse it for (its values are worked out when the rows are read), and its SQL
         if result['problems']:
             continue
         source = alias[owner['dataset']['name']]
@@ -597,7 +597,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
                                                         'source': alias[sc['types'][content['types'][-1]]['dataset']['name']], 'conditions': content['conditions'],
                                                         **({'ai_text': True} if content.get('kind') == 'ai' and content['output']['kind'] == 'text' else {})}   # the table its rows are counted from, and by which conditions (answer_checks)
         derived_attrs[f'{source}.{content["name"]}'].update(**_each_row_once(conn, sc, content), waiting=_waiting_views(conn, sc, content), fn=content['fn'])   # whether it can stand for a view's rows (answer_checks)
-        formulas[f'{source}.{content["name"]}'] = sql_of(conn, content, sc['user'])   # its SQL, for query_sql: or why it is worked out here
+        formulas[f'{source}.{content["name"]}'] = formula   # its SQL, for query_sql: or why it is worked out here
     object_types = [{'key': k, 'label': t['content']['name'], 'populated_from': [{'source': alias[t['dataset']['name']], 'identity': {c: c for c in t['content']['key']}}],
                      'attributes': [*({'source': alias[t['dataset']['name']], 'path': p['column']} for p in t['content']['properties']), *extra.get(k, [])]} for k, t in sc['types'].items()]
     relations, unusable = [], []

@@ -19,6 +19,7 @@ function SQLite calls on every row takes Python's lock once per row, and with ma
 from __future__ import annotations
 
 import math
+import re
 
 WHITESPACE = ''.join(chr(i) for i in range(0x110000) if chr(i).isspace())   # what str.strip() removes
 _CODES = '(' + ', '.join(str(ord(c)) for c in WHITESPACE) + ')'
@@ -98,12 +99,12 @@ def literal(conn, value) -> str | None:
         return 'NULL'
     if isinstance(value, bool):
         value = int(value)
-    if isinstance(value, int):
-        return str(value) if -2 ** 63 <= value < 2 ** 63 else None
+    if isinstance(value, int):   # a negative number in brackets: "-" before it never makes "--", which SQL reads as a comment
+        return (str(value) if value >= 0 else f'({value})') if -2 ** 63 <= value < 2 ** 63 else None
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        text = repr(value)
+        text = repr(value) if math.copysign(1, value) > 0 else f'({value!r})'
         got = conn.execute(f'SELECT {text}').fetchone()[0]
         return text if isinstance(got, float) and got == value and math.copysign(1, got) == math.copysign(1, value) else None
     if isinstance(value, str):
@@ -186,3 +187,22 @@ def register(conn) -> None:
     conn.create_function(NUMBER_OF, 1, number_of, deterministic=True)
     conn.create_function(FOLDED_IN, 2, folded_in, deterministic=True)
     conn.create_function(NAME_IS, 2, lambda text, wanted: text is not None and matches_name(text, wanted), deterministic=True)
+
+
+_NAMED = re.compile(r'"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_]*(?:\.(?:"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_]*))?|[0-9]+|NULL')
+
+
+def once(e: str, body):
+    """body(e), with `e` worked out once per row: SQLite works an expression out again at each place it is written, so a reading that names its value several
+    times (a NULL test, a type test, a cast, a comparison) works a long expression out that many times on every row, and a reading of a reading multiplies
+    it. A stored column (a name, or NULLIF of one) is read as it is; anything else is worked out in a scalar subquery over a MATERIALIZED one-row CTE (which
+    SQLite never folds back into the expression) and `body` reads its one column, oN.v (N past every such name inside `e`). `body` may give (sql, params):
+    the parameters are its own (e holds none), in the order it writes them."""
+    bare = e[7:-5] if e.startswith('NULLIF(') and e.endswith(", '')") else e
+    if _NAMED.fullmatch(bare):
+        return body(e)
+    name = f'o{e.count(" AS MATERIALIZED (SELECT ")}'
+    got = body(f'{name}.v')
+    sql, params = got if isinstance(got, tuple) else (got, None)
+    wrapped = f'(WITH {name}(v) AS MATERIALIZED (SELECT {e}) SELECT {sql} FROM {name})'
+    return wrapped if params is None else (wrapped, params)

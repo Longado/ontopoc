@@ -343,7 +343,14 @@ def register_text(conn) -> None:
     conn.create_function(DERIVED_TEXT, 2, lambda value, output: text_of(_plain(value, output), output), deterministic=True)
 
 
-def sql_of(conn, content: dict, user: dict | None = None) -> dict | str:
+def standing_and_sql(conn, content: dict, user: dict | None = None) -> tuple[dict, dict | str]:
+    """(standing, sql_of) of one definition from one reading of it (its chain compiled once)."""
+    chain = _chain(conn, content, user)
+    said = {'problems': chain['problems']} if chain['problems'] else {'problems': [], 'output_type': chain['output_type']}
+    return said, sql_of(conn, content, user, chain)
+
+
+def sql_of(conn, content: dict, user: dict | None = None, chain: dict | None = None) -> dict | str:
     """A per-row formula as SQL over its owner's own row, for a reader that works its value out where the rows are stored (query_sql): {'sql': the value as
     evaluate gets it, every parameter written in (row_sql.inline), 'fields': the columns it reads, 'output': its output type, 'callbacks': whether it calls
     Python already}, read as text_sql reads it. Else the reason it is worked out in Python (evaluate): a statistic or an AI-generated property, a
@@ -352,7 +359,7 @@ def sql_of(conn, content: dict, user: dict | None = None) -> dict | str:
     from ontology_poc_generator.row_sql import inline   # row_sql reads nothing of this module; imported here, where it is used
     if content.get('kind') != 'function':
         return 'a derived statistic or an AI-generated property'
-    chain = _chain(conn, content, user)
+    chain = chain if chain is not None else _chain(conn, content, user)
     if chain['problems']:
         return 'a derived property that cannot be worked out now'
     compiled = chain['compiled']
@@ -369,11 +376,17 @@ def text_sql(d: dict) -> str:
     values whose text it gives exactly as Python's str() does (a whole number within WHOLE, a text, yes/no from a whole number or a text); any other value
     (a float with a fraction, a number past WHOLE, bytes) goes to the Python reading itself (DERIVED_TEXT), as does every value of a formula that calls
     Python already (its value is then worked out once). register_text first."""
-    from ontology_poc_generator.row_sql import literal   # as above
-    v, out = f'({d["sql"]})', d['output']
-    slow = f'{DERIVED_TEXT}({v}, {literal(None, out)})'
+    from ontology_poc_generator.row_sql import literal, once   # as above
+    out = d['output']
     if d['callbacks']:
-        return slow
+        return f'{DERIVED_TEXT}(({d["sql"]}), {literal(None, out)})'
+    return once(f'({d["sql"]})', lambda v: _text_cases(v, out))
+
+
+def _text_cases(v: str, out: str) -> str:
+    """text_sql over `v`, a name SQLite reads at no cost (row_sql.once)."""
+    from ontology_poc_generator.row_sql import literal   # as above
+    slow = f'{DERIVED_TEXT}({v}, {literal(None, out)})'
     whole = f'{v} BETWEEN -{WHOLE} AND {WHOLE}'
     cases = []
     if out in ('decimal', 'integer'):

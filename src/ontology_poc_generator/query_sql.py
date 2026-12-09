@@ -28,13 +28,14 @@ import logging
 import math
 import sqlite3
 import threading
+import time
 
 from ontology_poc_generator.code_meanings import code_spelling, shown
 from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, normalize_proposal, normalize_value
 from ontology_poc_generator import reader_rows
-from ontology_poc_generator.row_sql import MARGIN, _odd, canonical_sql, register as register_row_sql, row_text
+from ontology_poc_generator.row_sql import MARGIN, _odd, canonical_sql, inline, once, register as register_row_sql, row_text
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.workspace_store import _quote
 
@@ -53,6 +54,8 @@ KEY_CHECKS: dict[tuple, tuple[bool, bool]] = {}   # (workspace file, dataset ver
 # on one row, every row keyed). A dataset version's table is never changed once imported (an import makes a new version), so the answer holds while the version
 # does. Keyed on the limit (reader_rows.Limit.key), not the person: shared by everyone under one rule, never between two limits
 _COUNTS = threading.Lock()
+STATEMENT_SECONDS = 60   # the longest one answer's statements may run here (SQLite's progress handler): past it, the Python engine answers, counted
+PROGRESS_STEPS = 1000   # SQLite's steps between two looks at the clock
 
 
 def fell_back(what: str, why: str) -> None:
@@ -102,19 +105,18 @@ class _NotHere(Exception):
 def _key(e: str) -> str:
     """public_ontology.workspace_key on a stored value: its canonical form (NULL or '' is no key). row_sql.canonical_sql reads a value holding a NUL, or one
     that is not text, by Python's _canonical."""
-    return canonical_sql(e)
+    return once(e, canonical_sql)
 
 
 def _spelling(e: str) -> str:
     """code_spelling: the value trimmed, NULL when nothing is left."""
-    return f'(CASE WHEN {_odd(e)} THEN {SPELLING}({e}) ELSE {row_text(e)} END)'
+    return once(e, lambda e: f'(CASE WHEN {_odd(e)} THEN {SPELLING}({e}) ELSE {row_text(e)} END)')
 
 
 def _normal(e: str) -> str:
     """normalize_value: runs of whitespace as one space, trimmed, upper case, NULL when nothing is left. Printable ASCII with no two spaces together is read
     by SQLite (its only whitespace is the space, and upper() is ASCII's); anything else by Python."""
-    e = _bare(e)
-    return f"(CASE WHEN {_odd(e)} OR {e} GLOB '*[^ -~]*' OR instr({e}, '  ') > 0 THEN {NORMAL}({e}) ELSE NULLIF(upper(trim({e}, ' ')), '') END)"
+    return once(_bare(e), lambda e: f"(CASE WHEN {_odd(e)} OR {e} GLOB '*[^ -~]*' OR instr({e}, '  ') > 0 THEN {NORMAL}({e}) ELSE NULLIF(upper(trim({e}, ' ')), '') END)")
 
 
 def _bare(e: str) -> str:
@@ -125,21 +127,20 @@ def _bare(e: str) -> str:
 def _plain(e: str) -> str:
     """A plain decimal of at most 15 characters stored as text (-?digits, at most one point, a digit at the end; no NUL: SQLite's length() stops at one),
     which SQLite and float() read as the same number to far less than row_sql.MARGIN."""
-    e = _bare(e)
-    return (f"(typeof({e}) = 'text' AND {e} GLOB '[0-9-]*' AND {e} GLOB '*[0-9]' AND NOT {e} GLOB '?*[^0-9.]*' AND NOT {e} GLOB '*.*.*' AND length({e}) <= 15 "
-            f"AND length({e}) = length(CAST({e} AS BLOB)))")
+    return once(_bare(e), lambda e: (f"(typeof({e}) = 'text' AND {e} GLOB '[0-9-]*' AND {e} GLOB '*[0-9]' AND NOT {e} GLOB '?*[^0-9.]*' AND NOT {e} GLOB '*.*.*' "
+                                      f"AND length({e}) <= 15 AND length({e}) = length(CAST({e} AS BLOB)))"))
 
 
 def _compare(e: str, key: str, bound: float) -> tuple[str, list]:
     """to_number(e) <sign> bound, NULL when e is no number."""
-    sign, fast = SIGNS[key], f'CAST({e} AS REAL)'
-    margin = MARGIN * max(1.0, abs(bound))
-    return (f'(CASE WHEN {_plain(e)} AND abs({fast} - ?) > ? THEN {fast} {sign} ? ELSE {TO_NUMBER}({e}) {sign} ? END)', [bound, margin, bound, bound])
+    sign, margin = SIGNS[key], MARGIN * max(1.0, abs(bound))
+    return once(e, lambda e: (f'(CASE WHEN {_plain(e)} AND abs(CAST({e} AS REAL) - ?) > ? THEN CAST({e} AS REAL) {sign} ? ELSE {TO_NUMBER}({e}) {sign} ? END)',
+                              [bound, margin, bound, bound]))
 
 
 def _unreadable(e: str) -> str:
     """A value that is there and is not a number (to_number), as 1 or 0. CASE: SQLite evaluates both sides of an AND in a value."""
-    return f'(CASE WHEN {e} IS NULL THEN 0 WHEN {_plain(e)} THEN 0 WHEN {TO_NUMBER}({e}) IS NULL THEN 1 ELSE 0 END)'
+    return once(e, lambda e: f'(CASE WHEN {e} IS NULL THEN 0 WHEN {_plain(e)} THEN 0 WHEN {TO_NUMBER}({e}) IS NULL THEN 1 ELSE 0 END)')
 
 
 def _numbers(texts) -> tuple[list[float], int]:
@@ -178,10 +179,9 @@ def _formula_holds(value, op, bound) -> int:
 def _holds(e: str, op: str, bound: float) -> tuple[str, list]:
     """object_views._formula_holds(e, op, bound) as 1 or 0: formula_number of the value (a yes/no as 1 or 0, an empty or unreadable value never kept)
     compared with the bound. A plain decimal further from the bound than MARGIN is compared by SQLite; any other value by Python."""
-    sign, fast = FORMULA_SIGNS[op], f'CAST({e} AS REAL)'
-    margin = MARGIN * max(1.0, abs(bound))
-    return (f'(CASE WHEN {e} IS NULL THEN 0 WHEN {_plain(e)} AND abs({fast} - ?) > ? THEN {fast} {sign} ? ELSE IFNULL({HOLDS}({e}, ?, ?), 0) END)',
-            [bound, margin, bound, op, bound])
+    sign, margin = FORMULA_SIGNS[op], MARGIN * max(1.0, abs(bound))
+    return once(e, lambda e: (f'(CASE WHEN {e} IS NULL THEN 0 WHEN {_plain(e)} AND abs(CAST({e} AS REAL) - ?) > ? THEN CAST({e} AS REAL) {sign} ? '
+                              f'ELSE IFNULL({HOLDS}({e}, ?, ?), 0) END)', [bound, margin, bound, op, bound]))
 
 
 def _carries(value, target) -> int | None:
@@ -227,6 +227,8 @@ class Rows:
                                         'text': bool(stored) and all((c[2] or '').upper() == 'TEXT' for c in found),
                                         'rule': reader_rows.where(conn, held[0]['dataset'], reader, stored, _quote),
                                         'limit_key': reader.limit(conn, name).key}
+            limit, rule = reader.limit(conn, name), self.tables[alias[name]]['rule']
+            self.tables[alias[name]]['guard'] = None if limit.clauses is None else (inline(conn, *rule) or False)   # the rule with its values written in
         register(conn)
 
     @contextmanager
@@ -247,13 +249,19 @@ class Rows:
         if self.refused is not None:
             fell_back(what, self.refused)
             return None
+        outer = None
         try:
-            with self._reading():
+            with self._reading(), self._deadline() as outer:
                 got = work()
         except _NotHere as exc:
             fell_back(what, exc.why)
             return None
         except sqlite3.Error as exc:
+            if isinstance(exc, sqlite3.OperationalError) and 'interrupted' in str(exc):
+                if outer is not None:   # the deadline of the work this answer is part of (pipelines.deadline): it says so in its own words
+                    raise
+                fell_back(what, 'a statement past its time limit')
+                return None
             if isinstance(exc, sqlite3.OperationalError) and 'decode to UTF-8' in str(exc):
                 fell_back(what, 'a stored value that is not UTF-8 text')   # read into Python, it is refused there as it always was
                 return None
@@ -266,6 +274,22 @@ class Rows:
             return None
         _ran(what)
         return got
+
+    @contextmanager
+    def _deadline(self):
+        """Every statement inside runs until STATEMENT_SECONDS from now (SQLite's progress handler on this connection, taken off after). Inside the deadline
+        of a pipelines.deadline block, that one holds instead (yields its Lease), and its handler is left as it is."""
+        from ontology_poc_generator.pipelines import _LEASE   # pipelines reads the workspace's modules this one is read by
+        outer = _LEASE.get()
+        if outer is not None:
+            yield outer
+            return
+        end = time.monotonic() + STATEMENT_SECONDS
+        self.conn.set_progress_handler(lambda: 1 if time.monotonic() > end else 0, PROGRESS_STEPS)
+        try:
+            yield None
+        finally:
+            self.conn.set_progress_handler(None, 0)
 
     # --- views: rows chosen by a condition -------------------------------------------------------------------------------------------------------------
 
@@ -283,7 +307,7 @@ class Rows:
             for v in views:
                 alias, sql, params = self._chooses(v)
                 rule, more = other.tables[alias]['rule']
-                other.tables[alias]['rule'] = (f'({rule}) AND ({sql})', [*more, *params])   # the reader's marker stays at its head
+                other.tables[alias]['rule'] = (f'(CASE WHEN ({rule}) THEN ({sql}) ELSE 0 END)', [*more, *params])   # the view read only on the reader's rows
                 chosen = hashlib.sha256(json.dumps([sql, params], ensure_ascii=False).encode()).hexdigest()[:16]
                 other.tables[alias]['limit_key'] = f'{other.tables[alias]["limit_key"]}+view:{chosen}'   # KEY_CHECKS: the limit and the view's condition
                 other.tables[alias].pop('blobs', None)   # asked again over the rows the view keeps, as the Python engine reads them
@@ -330,7 +354,7 @@ class Rows:
     def _view_rows(self, name: str) -> int:
         alias, sql, params = self.chosen[name]
         rule, more = self.base[alias]
-        return self.conn.execute(f'SELECT COUNT(*) FROM {self.tables[alias]["name"]} WHERE ({rule}) AND ({sql})', [*more, *params]).fetchone()[0]
+        return self.conn.execute(f'SELECT COUNT(*) FROM {self.tables[alias]["name"]} WHERE (CASE WHEN ({rule}) THEN ({sql}) ELSE 0 END)', [*more, *params]).fetchone()[0]
 
     # --- a type as rows ------------------------------------------------------------------------------------------------------------------------------------
 
@@ -458,11 +482,18 @@ class Rows:
             raise _NotHere(d if isinstance(d, str) else 'a derived property')
         if any(c not in table['columns'] for c in d['fields']):   # never in scope (scope: derived_visible); refused all the same
             raise _NotHere('a derived property reading a column this person cannot read')
-        return f"NULLIF({text_sql(d)}, '')"
+        if table['guard'] is None:   # every row is the reader's
+            return f"NULLIF({text_sql(d)}, '')"
+        if table['guard'] is False:
+            raise _NotHere('a row rule SQLite would read otherwise')
+        # under the reader's rule, written in: whatever order SQLite reads a WHERE in, a formula is never worked out on a row kept from them
+        return f"NULLIF((CASE WHEN {table['guard']} THEN {text_sql(d)} END), '')"
 
     def _condition(self, info: dict, w: dict, normalizer) -> tuple[str, list]:
         """has(object, w) of ontology_questions._matcher, without `not`, as 1 or 0."""
-        e = self._value(info, w['field'])
+        return once(self._value(info, w['field']), lambda e: self._condition_on(info, w, normalizer, e))
+
+    def _condition_on(self, info: dict, w: dict, normalizer, e: str) -> tuple[str, list]:
         if 'range' in w:
             if w.get('kind') != 'number':
                 raise _NotHere('a range of dates')
