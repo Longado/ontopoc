@@ -163,7 +163,7 @@ export default {
   "versions.preview": "预览",
   "upl.chooseFile": "先选择文件",
   "upl.onlyTypes": "{file}：数据集只收 .xlsx 和 .csv 文件",
-  "upl.tooBig": "这些文件一共 {total}，上限 {max}，请分批上传",
+  "upl.fileTooBig": "{file} 有 {size}，一个文件上限 {max}",
   "upl.pickWay": "{file}：选一种方式：新数据集、按主键更新或覆盖",
   "upl.needName": "{file}：给新数据集起个名字（1 到 {max} 个字）",
   "upl.nameTaken": "{file}：已经有叫“{name}”的数据集，请改名，或选择更新或覆盖",

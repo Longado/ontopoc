@@ -12,14 +12,14 @@ const suffix = (filename) => (filename.match(/\.[^.]+$/)?.[0] || "").toLowerCase
 
 export const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-/** "" when these files can be sent, else why not. `max`: the most one upload may carry, as the service says it (readiness limits.upload_max_bytes). */
+/** "" when these files can be sent, else why not. `max`: the most one file may hold, as the service says it (readiness limits.upload_max_bytes). */
 export function filesProblem(files, max = MAX_TOTAL) {
   if (!files.length) return t("data.upl.chooseFile");
   for (const file of files) {
     if (![".xlsx", ".csv"].includes(suffix(file.name))) return t("data.upl.onlyTypes", { file: file.name });
   }
-  const total = files.reduce((n, f) => n + f.size, 0);
-  return total > max ? t("data.upl.tooBig", { total: sizeText(total), max: sizeText(max) }) : "";
+  const over = files.find((f) => f.size > max);   // each file is staged on its own, and the service holds each to the limit
+  return over ? t("data.upl.fileTooBig", { file: over.name, size: sizeText(over.size), max: sizeText(max) }) : "";
 }
 
 /**

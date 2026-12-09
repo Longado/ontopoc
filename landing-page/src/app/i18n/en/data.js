@@ -163,7 +163,7 @@ export default {
   "versions.preview": "Preview",
   "upl.chooseFile": "Choose a file first",
   "upl.onlyTypes": "{file}: datasets accept only .xlsx and .csv files",
-  "upl.tooBig": "These files total {total}, over the {max} limit: upload them in batches",
+  "upl.fileTooBig": "{file} is {size}; one file may be at most {max}",
   "upl.pickWay": "{file}: choose how to handle it: new dataset, update by key, or overwrite",
   "upl.needName": "{file}: name the new dataset (1 to {max} characters)",
   "upl.nameTaken": "{file}: a dataset named \"{name}\" already exists: rename it, or choose update or overwrite",
