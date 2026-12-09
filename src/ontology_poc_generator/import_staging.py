@@ -188,7 +188,9 @@ class Staged:
 
     def precopy(self, conn) -> None:
         """With ONTOPOC_IMPORT_COPY_ROWS set: the rows copied into a table of the workspace of their own, a piece of that many rows per write, so other writes
-        get in between. Attached already. import_records renames it to the version's table."""
+        get in between. Attached already. import_records renames it to the version's table. Row numbers: the table is new, has no INTEGER PRIMARY KEY or
+        AUTOINCREMENT, no other code knows its name, rows are only ever appended in staging order (ORDER BY n) and never deleted or replaced, so each piece
+        takes the numbers after the last; a piece that fails is rolled back and then the whole table dropped, so a gap can never reach a version (1..n)."""
         step = import_limits.copy_rows()
         if not step:
             return
@@ -201,14 +203,25 @@ class Staged:
         except BaseException:
             conn.execute('ROLLBACK')
             raise
-        for after in range(0, self.rows, step):
-            conn.execute('BEGIN IMMEDIATE')
-            try:
-                conn.execute(f'INSERT INTO main.{_quote(self.copied)} ({listed}) {self._select(after, step)}')
-                conn.execute('COMMIT')
-            except BaseException:
-                conn.execute('ROLLBACK')
-                raise
+        try:
+            for after in range(0, self.rows, step):
+                conn.execute('BEGIN IMMEDIATE')
+                try:
+                    conn.execute(f'INSERT INTO main.{_quote(self.copied)} ({listed}) {self._select(after, step)}')
+                    conn.execute('COMMIT')
+                except BaseException:
+                    conn.execute('ROLLBACK')
+                    raise
+        except BaseException:   # a piece failed: the table is half filled and never becomes a version, whoever called
+            self.drop_copied(conn)
+            raise
+
+    def drop_copied(self, conn) -> None:
+        """The table a copy in pieces filled dropped, when it did not become a version's table."""
+        if self.copied:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute(f'DROP TABLE IF EXISTS main.{_quote(self.copied)}')
+            self.copied = None
 
     def fill(self, conn, table: str) -> None:
         """Inside the write that makes the version: its table is the one precopy filled, renamed, or a new one filled now in one INSERT … SELECT."""
@@ -221,10 +234,8 @@ class Staged:
 
     def close(self, conn=None) -> None:
         """The staging file removed, and a table a copy in pieces left behind (when the import did not make its version) dropped."""
-        if self.copied and conn is not None:
-            with contextlib.suppress(sqlite3.Error):
-                conn.execute(f'DROP TABLE IF EXISTS main.{_quote(self.copied)}')
-            self.copied = None
+        if conn is not None:
+            self.drop_copied(conn)
         with contextlib.suppress(sqlite3.Error):
             self.db.close()
         for suffix in ('', '-journal', '-wal', '-shm'):
