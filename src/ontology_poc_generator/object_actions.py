@@ -1738,10 +1738,32 @@ def withdraw(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 # --- an upload that would write over what an action wrote ------------------------------------------------------------------------------------------------
 
 def existing_rows(conn, dataset: dict, user: dict | None):
-    """The rows of the version an upload or a pull writes over, as `user` reads them (reader_rows.rows: their row rule in SQL, their kept columns dropped):
-    the one read of a dataset's existing rows in an import whose result its person is shown (overwritten_by_upload's warning)."""
-    from ontology_poc_generator import reader_rows
-    return (record for _, record in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user)))
+    """The rows of the version an upload or a pull writes over, as `user` reads them, one at a time in one read transaction: their row rule in SQL
+    (reader_rows.where, its marker included), the columns kept from them not selected. The one read of a dataset's existing rows in an import whose result
+    its person is shown (overwritten_by_upload's warning); never the whole version in Python."""
+    from ontology_poc_generator import heavy_work, reader_rows
+    from ontology_poc_generator.workspace_store import _quote, table_row
+    reader = reader_rows.reader_of(conn, user)
+    heavy_work.need()   # as the store's readers do
+    table = _quote(dataset['table_name'])
+    began = not conn.in_transaction
+    if began:
+        conn.execute('BEGIN')   # the limit and the rows from one snapshot
+    try:
+        limit = reader.limit(conn, dataset['name'])
+        stored = [c[1] for c in conn.execute(f'PRAGMA table_info({table})')]
+        kept = [c for c in stored if c not in limit.removed]
+        listed = ', '.join(_quote(c) for c in kept) or '1'
+        if limit.clauses is None:
+            sql, params = f'SELECT {listed} FROM {reader_rows.reader_marker(dataset, limit)}{table} ORDER BY {table_row(conn, table)}', []
+        else:
+            rule, params = reader_rows.where(conn, dataset, reader, stored, _quote)
+            sql = f'SELECT {listed} FROM {table} WHERE {rule} ORDER BY {table_row(conn, table)}'
+        for row in conn.execute(sql, params):
+            yield dict(zip(kept, row))
+    finally:
+        if began:
+            conn.execute('COMMIT')
 
 
 def overwritten_by_upload(conn, name: str, current, incoming, user: dict | None = None) -> list[dict]:
