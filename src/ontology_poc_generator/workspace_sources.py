@@ -577,10 +577,23 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                       'recheck_error': problem, 'overwritten_action_rows': len(overwrites) if done['created'] else 0, **({'fetch': fetched} if fetched else {})}
             return finish_run(conn, run_id, 'success', rows=len(records), dataset=dataset, version=done['dataset']['version'], changed=done['created'], detail=detail)
         except (SourceError, ValueError) as exc:   # a REST failure says which page and why (detail)
-            return finish_run(conn, run_id, 'failed', dataset=dataset, error=str(exc), error_public=getattr(exc, 'public', str(exc)), detail=getattr(exc, 'detail', None))
+            return _pull_failed(conn, run_id, source, table, dataset, who, str(exc), getattr(exc, 'public', str(exc)), getattr(exc, 'detail', None))
         except Exception as exc:   # not ours: the run is not left "running", the person is told something went wrong, and what it was is in the service's log
             print(f'pull of “{table}” from “{source["name"]}” stopped with {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
-            return finish_run(conn, run_id, 'failed', dataset=dataset, error=internal_error())
+            return _pull_failed(conn, run_id, source, table, dataset, who, internal_error(), None, None)
+
+
+def _pull_failed(conn, run_id: int, source: dict, table: str, dataset: str, who: str, error: str, public: str | None, detail) -> dict:
+    """A failed pull's run closed, and its line in the workspace log (who tried which table, and what they were told), together."""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        run = finish_run(conn, run_id, 'failed', dataset=dataset, error=error, error_public=public, detail=detail)
+        log_write(conn, who, f'source:{source["name"]}', 'pull_failed', {'table': table, 'dataset': dataset, 'error': run['error_public']})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    return run
 
 
 def pull_table(conn, payload: dict, who: str | None, user: dict | None, lock) -> dict:
