@@ -306,14 +306,16 @@ class Rows:
         for f in spec['filters']:   # a confirmed code by its spelling: A and a, 1 and 1.0 are two codes
             if f['column'] not in table['columns']:   # never in scope (scope: a meaning of a column this person cannot read is none); refused all the same
                 raise _NotHere('a view on a column this person cannot read')
+            if spec['labels'].get(f['column']) is None:
+                raise _NotHere('a view on a meaning this person cannot read')
             wanted = {code_spelling(c) for c, label in spec['labels'][f['column']].items() if label == f['label']}
             read = _spelling(_quote(f['column']))
             blank = f' OR {read} IS NULL' if None in wanted else ''
             parts.append(f'IFNULL(({read} IN (SELECT value FROM json_each(?)){blank}), 0) = {1 if f["op"] == "is" else 0}')
             params.append(json.dumps(sorted(w for w in wanted if w is not None)))
         for d in spec['derived']:   # a row with no value for the formula is not kept
-            field = spec['formulas'][d['property']]
-            if field not in self.derived:
+            field = spec['formulas'].get(d['property'])
+            if field is None or field not in self.derived:
                 raise _NotHere('a view whose formula is worked out in Python')
             sql, more = _holds(self._formula(table, field), d['op'], float(d['value']))
             parts.append(f'{sql} = 1')

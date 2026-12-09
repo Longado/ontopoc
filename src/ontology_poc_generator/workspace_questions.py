@@ -768,9 +768,11 @@ def _view_specs(sc: dict, alias: dict) -> dict:
     for name, v in sc['views'].items():
         content, t = v['content'], sc['types'][v['content']['type']]
         source = alias[t['dataset']['name']]
-        out[name] = {'filters': content['filters'], 'labels': {f['column']: sc['meanings'][content['type']][f['column']]['labels'] for f in content['filters']},
-                     'derived': content.get('derived') or [], 'latest': bool(content['latest']),
-                     'formulas': {d['property']: f'{source}.{sc["derived"][derived_id(content["type"], d["property"])]["content"]["name"]}' for d in content.get('derived') or []}}
+        meanings = sc['meanings'].get(content['type']) or {}   # a meaning of a column this person cannot read is none in scope: None, refused by Rows.within
+        derived = {d['property']: sc['derived'].get(derived_id(content['type'], d['property'])) for d in content.get('derived') or []}   # one they cannot read: None
+        out[name] = {'filters': content['filters'], 'labels': {f['column']: (meanings.get(f['column']) or {}).get('labels') for f in content['filters']},
+                     'derived': content.get('derived') or [], 'latest': bool(content.get('latest')),
+                     'formulas': {p: d and f'{source}.{d["content"]["name"]}' for p, d in derived.items()}}
     return out
 
 
