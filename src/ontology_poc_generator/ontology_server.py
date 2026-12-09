@@ -14,6 +14,7 @@ import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import socket
 import sqlite3
 import sys
@@ -78,7 +79,8 @@ from ontology_poc_generator.auth_http import DEFAULT_FEEDBACK_URL, LOOPBACK, SET
 from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator import downloads
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1249,18 +1251,30 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     z.writestr(file_name, text.encode('utf-8'))
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
-        def reply_file(self, body: bytes, content_type: str, filename: str, headers: dict | None = None):
-            if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) member by member, a CSV cell by cell (model_text.file_payload)
-                model_text.check('http', f"{self.command} {urlsplit(self.path).path}", model_text.file_payload(content_type, body, headers))
-            self.send_response(200)
-            self.send_header('Content-Type', content_type)
-            self.send_header('Content-Length', str(len(body)))
-            self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{url_quote(filename)}")
-            self.send_header('Cache-Control', 'no-store')
-            for key, value in (headers or {}).items():
-                self.send_header(key, value)
-            self.end_headers()
-            self.wfile.write(body)
+        def reply_file(self, body, content_type: str, filename: str, headers: dict | None = None):
+            """A file to download: `body` bytes, or an open binary file (a big download written to a temporary file: downloads), sent in pieces and closed.
+            The file name without control or format characters (plain_name: a U+202E would turn it around)."""
+            try:
+                size = len(body) if isinstance(body, (bytes, bytearray)) else body.seek(0, io.SEEK_END)
+                if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) member by member, a CSV cell by cell (model_text.file_payload)
+                    whole = body if isinstance(body, (bytes, bytearray)) else (body.seek(0), body.read())[1]
+                    model_text.check('http', f"{self.command} {urlsplit(self.path).path}", model_text.file_payload(content_type, whole, headers))
+                self.send_response(200)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Content-Length', str(size))
+                self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{url_quote(plain_name(filename))}")
+                self.send_header('Cache-Control', 'no-store')
+                for key, value in (headers or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                if isinstance(body, (bytes, bytearray)):
+                    self.wfile.write(body)
+                else:
+                    body.seek(0)
+                    shutil.copyfileobj(body, self.wfile, 1 << 20)
+            finally:
+                if not isinstance(body, (bytes, bytearray)):
+                    body.close()
 
         def local_request(self):
             try:
@@ -1452,10 +1466,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = {'derived': listed, 'form': None if self.user is not None and self.user['role'] == 'viewer' or self._kept(conn, parts[0]) else derived_form(conn, parts[0], self.user, llm.model)}
                 elif len(parts) == 4 and parts[1] == 'derived' and parts[3] == 'log':   # what happened to one of them and the confirmations it has had
                     body = derived_log(conn, parts[0], parts[2], self.user)
+                elif len(parts) == 2 and parts[1] == 'download':   # its rows as .xlsx with a provenance sheet: one read, rolled back; nothing written (downloads)
+                    data, kind, filename, headers = downloads.read_once(conn, lambda: downloads.type_file(conn, parts[0], self.user))
+                    self.reply_file(data, kind, filename, headers or None)
+                    return
                 else:
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
-            except TypeRefused as exc:
+            except (TypeRefused, downloads.DownloadRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             finally:
@@ -1781,10 +1799,15 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = ask_threads.listing(conn, self.user)
                 elif len(parts) == 2 and parts[0] == 'threads' and re.fullmatch(r'[0-9]{1,14}', parts[1]):
                     body = ask_threads.read(conn, self.user, int(parts[1]))
+                elif len(parts) == 2 and re.fullmatch(r'[0-9]{1,15}', parts[0]) and parts[1] == 'download':   # its table, ?format=csv|xlsx: one read, rolled back (downloads)
+                    fmt = (parse_qs(urlsplit(self.path).query).get('format') or [''])[0]
+                    data, kind, filename, headers = downloads.read_once(conn, lambda: downloads.answer_file(conn, self.user, int(parts[0]), fmt))
+                    self.reply_file(data, kind, filename, headers or None)
+                    return
                 else:
                     self.reply(404, {'error': lang.unknown_endpoint()})
                     return
-            except QaRefused as exc:
+            except (QaRefused, downloads.DownloadRefused) as exc:
                 self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             finally:

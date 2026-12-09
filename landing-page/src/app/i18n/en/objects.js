@@ -65,7 +65,6 @@ export default {
   "table.pagerAria": "Object pages",
   "table.prev": "Previous",
   "table.next": "Next",
-  "table.outsideKey": "—: {note}",
   "bar.view": "Display",
   "bar.table": "Table",
   "bar.chart": "Chart",

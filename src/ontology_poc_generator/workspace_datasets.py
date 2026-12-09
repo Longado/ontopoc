@@ -14,6 +14,8 @@ from datetime import datetime
 import io
 import json
 import re
+import shutil
+import unicodedata
 from pathlib import PurePath
 from urllib.parse import quote as url_quote
 import zipfile
@@ -21,7 +23,7 @@ import zipfile
 from ontology_poc_generator.actor import actor_id_for, token_mark
 from ontology_poc_generator.company_sources import TABLE_SUFFIXES, SourceFileError, _cell, load_table_file
 from ontology_poc_generator.object_actions import overwritten_by_upload
-from ontology_poc_generator.object_types import dataset_readers_of, element_row, one_telling, recheck_after_write
+from ontology_poc_generator.object_types import control_refusal, dataset_readers_of, element_row, has_control, one_telling, recheck_after_write
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
     _DECIMAL, _INTEGER, DELETED, MODEL_TEXT_OWN_ASKED, MODEL_TEXT_OWNED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, carry_model_marks, current_dataset, dataset_records, drafted_by_model,
@@ -231,8 +233,15 @@ def _xlsx_value(value, kind: str):
     return text
 
 
+def plain_name(text: str) -> str:
+    """A name as a download's file name or sheet title shows it: without control characters (Unicode Cc), which break a workbook, nor format characters
+    (Cf) such as U+202E, which turn how a file name reads around. Every download's file name (drafted_file_name, and the server's reply_file) and sheet
+    title (_sheet_name) goes through it."""
+    return ''.join(c for c in str(text) if unicodedata.category(c) not in ('Cc', 'Cf'))
+
+
 def _sheet_name(name: str) -> str:
-    return _SHEET_NAME.sub('_', name)[:31] or 'Sheet1'
+    return _SHEET_NAME.sub('_', plain_name(name))[:31] or 'Sheet1'
 
 
 def _xlsx_changes_of(conn, shown: dict) -> dict:
@@ -297,22 +306,43 @@ def dataset_xlsx(conn, name: str, version: int | None = None, user: dict | None 
     sheet.append([cell(c) for c in columns])
     for row in cursor:
         sheet.append([cell(_xlsx_value(v, kinds.get(c, 'text'))) for c, v in zip(columns, row)])
-    try:
-        stamp = datetime.fromisoformat(str(shown['imported_at']).replace('Z', '+00:00')).replace(tzinfo=None, microsecond=0)
-    except ValueError:
-        stamp = datetime(2000, 1, 1)
+    stamp = workbook_stamp(shown['imported_at'])
     book.properties.created = stamp
     buffer = io.BytesIO()
     book.save(buffer)
-    out = io.BytesIO()   # the same bytes every time: each member's time and the "modified" time (which saving sets to now) are the version's
+    return _file_name(conn, name, shown, 'xlsx'), fixed_times(buffer.getvalue(), stamp)   # the same bytes every time: the version's times
+
+
+def workbook_stamp(text) -> datetime:
+    """The time a workbook is stamped with, from a stored time (an import's, an answer's): the same data gives the same file."""
+    try:
+        return datetime.fromisoformat(str(text).replace('Z', '+00:00')).replace(tzinfo=None, microsecond=0)
+    except ValueError:
+        return datetime(2000, 1, 1)
+
+
+def fixed_times(data: bytes, stamp: datetime) -> bytes:
+    """A saved workbook with each member's time and the "modified" time (which saving sets to now) put to `stamp`, so the same content gives the same bytes
+    (dataset_xlsx; a download with provenance restamps its file: downloads)."""
+    out = io.BytesIO()
+    restamp(io.BytesIO(data), out, stamp)
+    return out.getvalue()
+
+
+def restamp(source, out, stamp: datetime, edits: dict | None = None) -> None:
+    """fixed_times from one open file to another, a member at a time and a big member (a sheet) in pieces, so a big workbook is never held in memory whole;
+    `edits` {member: bytes -> bytes} changes a small member as it is copied."""
     when = stamp.strftime('%Y-%m-%dT%H:%M:%SZ')
-    with zipfile.ZipFile(buffer) as made, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as kept:
+    edits = {'docProps/core.xml': lambda part: re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), part), **(edits or {})}
+    with zipfile.ZipFile(source) as made, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as kept:
         for item in made.infolist():
-            data = made.read(item)
-            if item.filename == 'docProps/core.xml':
-                data = re.sub(rb'(<dcterms:modified[^>]*>)[^<]*', lambda m: m.group(1) + when.encode(), data)
-            kept.writestr(zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6]), data, zipfile.ZIP_DEFLATED)
-    return _file_name(conn, name, shown, 'xlsx'), out.getvalue()
+            info = zipfile.ZipInfo(item.filename, date_time=max(stamp, datetime(1980, 1, 1)).timetuple()[:6])
+            info.compress_type = zipfile.ZIP_DEFLATED
+            if item.filename in edits:
+                kept.writestr(info, edits[item.filename](made.read(item)))
+            else:
+                with made.open(item) as part, kept.open(info, 'w') as copy:
+                    shutil.copyfileobj(part, copy, 1 << 20)
 
 
 DRAFTED_HEADER = 'X-OntoPoc-Drafted-By-Model'   # the header a download of a version the case drafter wrote carries: its origin (model_text.DRAFTED_HEADER)
@@ -326,7 +356,7 @@ def drafted_file_name(stem: str, origin, model_written: bool, suffix: str) -> st
     are the model's), and for any other with model-written columns, that it holds AI-written text. One helper for every download that carries the model's
     words: a dataset version's (_file_name) and a drafted set in a lab's template (case_template)."""
     mark = tr('-AI起草', '-AI-drafted') if drafted_by_model(origin) else tr('-含AI生成', '-AI-written') if model_written else ''
-    return f'{stem}{mark}.{suffix}'
+    return f'{plain_name(stem)}{mark}.{suffix}'
 
 
 def drafted_headers(origin, model_columns: list[str]) -> dict:
@@ -470,6 +500,8 @@ def _name(value) -> str:
     text = str(value or '').strip()
     if not text or len(text) > MAX_NAME:
         raise ValueError(tr(f'数据集名字要写 1 到 {MAX_NAME} 个字', f'The dataset name must be 1 to {MAX_NAME} characters'))
+    if has_control(text):
+        raise ValueError(control_refusal(tr('数据集名字', 'The dataset name')))
     return text
 
 

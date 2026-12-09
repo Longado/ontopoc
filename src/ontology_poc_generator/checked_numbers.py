@@ -27,7 +27,7 @@ import traceback
 from ontology_poc_generator.caliber import lines_of, root_reason
 from ontology_poc_generator.dashboards import DashboardRefused, _found, _is_admin, _owns, evaluate
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.object_types import _content, element_row, type_id
+from ontology_poc_generator.object_types import _content, element_row, row_ruled_on, type_id
 from ontology_poc_generator.workspace_store import current_dataset
 
 MAX_NOTE = 120
@@ -73,10 +73,14 @@ def answer_number(result: dict) -> float | None:
     return answer.get('total')
 
 
-def _limited(worked: dict) -> bool:
-    """Whether a reader's rows of what the number reads are limited by a row rule: their number is not the team's."""
+def _limited(conn, user: dict | None, worked: dict) -> bool:
+    """Whether a row rule limits the reader on what the number reads: the card's type, or a type a definition it stands on reads (a statistic of the orders on a
+    card over customers reads the orders). Their number is not the team's, and the team's would tell them of rows they may not read."""
     result = worked.get('result') or {}
-    return bool(result.get('rows_limited') or result.get('limited_by_rule'))
+    if result.get('rows_limited') or result.get('limited_by_rule'):
+        return True
+    used = [l['id'] for l in (result.get('standing') or {}).get('lines') or [] if l.get('kind') != 'note'] + [d['id'] for d in result.get('definitions') or [] if isinstance(d, dict)]
+    return row_ruled_on(conn, user, [t.get('id') for t in result.get('types') or [] if isinstance(t, dict)], used)
 
 
 def _card_number(component: dict, worked: dict) -> tuple[float | None, str | None]:
@@ -222,7 +226,7 @@ def record(conn, user: dict | None, payload: dict) -> dict:
         raise DashboardRefused(tr('这个查询算出的不是一个数（是分组或占比），不能核对', 'This query does not work out one number (it gives groups or a share), so it cannot be checked'))
     if shown is None:
         raise DashboardRefused(tr(f'这个数现在不是按已确认的定义算出的，不能拿来核对：{why}', f'This number is not worked out on confirmed definitions now, so it cannot be checked: {why}'))
-    if _limited(worked):
+    if _limited(conn, user, worked):
         raise DashboardRefused(tr('你只能读到其中一部分行（行规则），核对要在全部行上做', 'A row rule lets you read only some of the rows; a check is made over all of them'))
     trusted = _trusted(payload.get('value'), shown)
     datasets, definitions = _card_reads(conn, component, worked['result'])
@@ -252,7 +256,7 @@ def on_board(conn, user: dict | None, board: dict, components: list[dict], as_sh
     out, statuses = [], []
     for c in components:
         row = live.get(c['id'])
-        if row is None or _limited(c):
+        if row is None or _limited(conn, user, c):
             out.append(c)
             continue
         try:
@@ -288,9 +292,9 @@ def _rerun(conn, asker: dict | None, question_id: int, stored: dict, question: s
         return {'status': 'refused', 'reason': str(exc)}
     if 'withheld' in shown:
         return {'status': 'refused', 'reason': shown['reason']}
-    lines = lines_of(conn, [d['id'] for d in stored.get('definitions') or []])
+    lines = lines_of(conn, [d['id'] for d in stored.get('definitions') or []], asker)
     if any(not l['confirmed'] for l in lines):
-        return {'status': 'refused', 'reason': root_reason(conn, lines)}
+        return {'status': 'refused', 'reason': root_reason(conn, lines, asker)}
     sc = scope(conn, asker)
     query = stored.get('query')
     if not isinstance(query, dict) or query.get('start') not in sc['types']:
@@ -351,9 +355,10 @@ def question_check(conn, user: dict | None, question_id: int) -> dict:
     return {'check': _view(conn, row, now, why, True)}
 
 
-def answers_tally(conn) -> dict:
+def answers_tally(conn, reader: dict | None = None) -> dict:
     """The latest TALLY_WORKED_OUT checked answers, each worked out again as its asker: the counts of the four marks and one line, which says when older checks were
-    left out ('all' is how many answers carry a check). No question and no source: the tally names nobody's."""
+    left out ('all' is how many answers carry a check). No question and no source: the tally names nobody's. To a `reader` a row rule limits, an answer that
+    reads a type limited for them (its own, or one a definition it stands on reads) is not counted: whether it still matches depends on rows they may not read."""
     from ontology_poc_generator.accounts import get_user
     checks = _all_question_checks(conn)
     statuses = []
@@ -361,8 +366,11 @@ def answers_tally(conn) -> dict:
         found = conn.execute('SELECT user_id, question, answer_json FROM qa_question WHERE id = ?', (row['question_id'],)).fetchone()
         if found is None:
             continue
+        stored = json.loads(found[2])
+        if _answer_limited(conn, reader, stored):
+            continue
         asker = get_user(conn, found[0]) if found[0] is not None else None
-        now, _ = _answer_now(_rerun(conn, asker, row['question_id'], json.loads(found[2]), found[1])) if asker is not None or found[0] is None else (None, None)
+        now, _ = _answer_now(_rerun(conn, asker, row['question_id'], stored, found[1])) if asker is not None or found[0] is None else (None, None)
         statuses.append(_status(row['trusted'], row['computed'], now))
     out = {**_summary(statuses, '回答', 'answers'), 'all': len(checks)}
     if len(checks) > len(statuses) and statuses:
@@ -370,6 +378,13 @@ def answers_tally(conn) -> dict:
         out['text'] = tr(f'只重算了最近核对的 {len(statuses)} 个（共 {len(checks)} 个回答核对过）：{c["same"]} 一致、{c["moved"]} 变了、{c["refused"]} 拒答、{c["differs"]} 不一致',
                          f'Only the {len(statuses)} most recently checked of {len(checks)} checked answers were worked out again: {c["same"]} match, {c["moved"]} moved, {c["refused"]} refused, {c["differs"]} differ')
     return out
+
+
+def _answer_limited(conn, reader: dict | None, stored: dict) -> bool:
+    """Whether a row rule limits the reader on what a saved answer read: its start type, the types it lists, or a type a definition it stands on reads."""
+    query = stored.get('query') if isinstance(stored.get('query'), dict) else {}
+    types = [query.get('start'), *(t.get('id') for t in stored.get('types') or [] if isinstance(t, dict))]
+    return row_ruled_on(conn, reader, types, [d.get('id') for d in stored.get('definitions') or [] if isinstance(d, dict)])
 
 
 def _all_question_checks(conn) -> list[dict]:

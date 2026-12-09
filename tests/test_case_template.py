@@ -301,6 +301,7 @@ class ExportTests(TemplateCase):
         self.assertEqual(note['Defaults'], f'{made["defaults"]["count"]} of {made["defaults"]["of"]} expected values ({values})')
         self.assertEqual(note['Level'], 'drafted')
         self.assertEqual(note['Convention'], 'clearwater, version 3, confirmed by Bob')
+        self.assertEqual(note['Reader'], 'Bob (bob)')   # V3: every .xlsx names who read it
         provenance = rows_of(book['OntoPoc provenance'])
         self.assertEqual(provenance[0], ['Sheet', 'Cell', 'Case', 'Column', 'Provenance', 'Detail'])
         label = {r[1]: r[4] for r in provenance[1:]}

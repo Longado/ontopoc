@@ -127,8 +127,7 @@ def _load(conn, user: dict | None, english: str) -> dict:
 
 def _row(frame: dict, pos: int, n: int, rec: dict) -> dict:
     derived = frame['derived']
-    return {'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived},
-            'outside': {f'derived:{d["english_name"]}' for d in derived if pos in d['outside']}}
+    return {'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived}}
 
 
 def _picking(frame: dict) -> dict:
@@ -555,13 +554,13 @@ def _pivot_counts(conn, got: dict) -> dict:
 
 # --- standing ------------------------------------------------------------------------------------------------------------------------------------------------
 
-def _standing(conn, used: list[str], notes: list[str] = ()) -> dict:
+def _standing(conn, used: list[str], notes: list[str] = (), user: dict | None = None) -> dict:
     """{'confirmed', 'reasons', 'lines'}: the caliber of what was selected. The type itself is a line only when it is not confirmed (a confirmed type is no
     definition worth reciting on every card). `notes` are sentences about the columns it read that the definitions do not carry (含重复计算), added as lines that are
     in colour: they are a caution, not a reason to grey."""
-    lines = lines_of(conn, used)
+    lines = lines_of(conn, used, user)   # a reason quoting whole-data counts: not to a person a row rule limits
     shown = [l for l in lines if l['kind'] != 'type' or not l['confirmed']]
-    return {'confirmed': all(l['confirmed'] for l in lines), 'reasons': grey_reasons(lines), 'why': root_reason(conn, lines),
+    return {'confirmed': all(l['confirmed'] for l in lines), 'reasons': grey_reasons(lines), 'why': root_reason(conn, lines, user),
             'lines': [*shown, *({'id': f'note:{n}', 'kind': 'note', 'name': n, 'confirmed': True, 'line': n} for n in notes)]}
 
 
@@ -573,7 +572,7 @@ def _doubled_groups(rows: list[dict], group: dict, measure: dict) -> dict:
     return {k: d for k, owners in members.items() if (d := doubled_over(measure['doubled_rows'], owners))}
 
 
-def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict | None, doubled: dict | None, by_group: dict | None, drawn: list[dict] | None) -> dict:
+def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict | None, doubled: dict | None, by_group: dict | None, drawn: list[dict] | None, user: dict | None = None) -> dict:
     """The chart with its standing and the doubled-sum flag over the rows it charts: one value's over all of them; each drawn group's (bar, slice or table row)
     over its own, and the chart's as a whole (the groups' together) only when a drawn group carries one."""
     if by_group is not None and drawn is not None:
@@ -583,7 +582,7 @@ def _flagged(conn, body: dict, used: list[str], notes: list[str], measure: dict 
         if flagged:
             doubled = {'relations': flagged[0]['doubled']['relations'], 'shared': sum(i['doubled']['shared'] for i in flagged), 'repeated': sum(i['doubled']['repeated'] for i in flagged)}
     notes = [*notes, *([_doubled_note(measure['name'], doubled)] if doubled else [])]
-    return {**body, 'standing': _standing(conn, used, notes), **({'doubled': doubled} if doubled else {})}
+    return {**body, 'standing': _standing(conn, used, notes, user), **({'doubled': doubled} if doubled else {})}
 
 
 def _doubled_note(name: str, doubled: dict) -> str:
@@ -673,11 +672,6 @@ def _display(table: dict, row: dict) -> list:
     return [_value(row, f) for f in table['fields']]
 
 
-def _outside(table: dict, row: dict) -> list[int]:
-    """The columns (by their place in the row) whose value is empty because everything it is worked out from lies outside the rows this person may read."""
-    return [i for i, f in enumerate(table['fields']) if f['key'] in row['outside']]
-
-
 def _columns(table: dict) -> list[dict]:
     return [{'column': f['key'], 'name': f['name'], 'type': f['type'], 'key': f['is_key'], 'derived': f['derived'], 'confirmed': f['confirmed'], 'says': f['says'],
              **({'ai_generated': True} if f.get('ai_generated') else {}), **({'model_written': True} if f.get('model_written') else {})} for f in table['fields']]
@@ -697,9 +691,9 @@ def explore_table(conn, user: dict | None, raw_query, page=1) -> dict:
     pages = max(1, -(-total // OBJECT_PAGE))
     page = min(max(whole_page(page), 1), pages)
     shown = _fetch(conn, sel, (page - 1) * OBJECT_PAGE, OBJECT_PAGE)
-    return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'outside': [_outside(table, r) for r in shown], 'total': total, 'page': page, 'pages': pages,
+    return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'total': total, 'page': page, 'pages': pages,
             'limit': OBJECT_PAGE, 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows_limited': table['limit'] is not None,
-            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields'])), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
+            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields']), user), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
 
 
 # --- charts --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -929,8 +923,8 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
             texts = [m for _, m in _pairs(rows, None, measure)]
         else:
             texts = [m for _, m in conn.execute(*_stored(sel, None, measure))]
-        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure])), **_histogram(texts, chart['bins'])}
-    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn)
+        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure]), user), **_histogram(texts, chart['bins'])}
+    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn, user)
     other = None   # the rows a group through a relation does not place
     if rows is not None:
         db, source = _memory(_pairs(rows, group, measure)), ('SELECT g, m FROM t', [])
@@ -1056,5 +1050,5 @@ def explore_object(conn, user: dict | None, english: str, n) -> dict:
         other = got['frame']
         related.append({**rel, 'count': count, 'objects': [{'n': r['n'], 'text': _object_key(other, r)[1], 'name': _name_of(other, r)} for r in first], 'query': query,
                         'rows_limited': other['limit'] is not None})
-    return {'type': _type_line(conn, user, table['row']), 'n': n, 'key': key, 'text': text, 'columns': _columns(table), 'row': _display(table, found), 'outside': _outside(table, found), 'enums': _enums(table),
-            'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'related': related, 'standing': _standing(conn, [table['row']['element_id']])}
+    return {'type': _type_line(conn, user, table['row']), 'n': n, 'key': key, 'text': text, 'columns': _columns(table), 'row': _display(table, found), 'enums': _enums(table),
+            'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'related': related, 'standing': _standing(conn, [table['row']['element_id']], (), user)}

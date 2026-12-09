@@ -70,6 +70,9 @@ const datasetPath = (name, version, extra = "") => {
 
 export const getDataset = (name, version = null, page = 1) => request(datasetPath(name, version, page > 1 ? `page=${page}` : ""));
 
+/** The address that downloads a type's rows as .xlsx: the rows the reader may read under the property names, with a provenance sheet (downloads.py). */
+export const typeDownloadHref = (id) => `/api/workspace/types/${encodeURIComponent(id)}/download`;
+
 /** The address that downloads one version as a CSV. */
 export const csvHref = (name, version = null) => datasetPath(name, version, "format=csv");
 
@@ -250,6 +253,9 @@ export const setColumnAccess = (type, column, visibleTo) => send("/api/workspace
 
 // Q&A: the scope line with the person's own history, one saved answer as it stands now, a new question
 export const getAsk = () => request("/api/workspace/ask");
+/** The address that downloads a kept answer's table, every row the reader may read: format "csv", or "xlsx" with its provenance sheet (downloads.py). */
+export const answerDownloadHref = (id, format) => `/api/workspace/ask/${id}/download?format=${format}`;
+
 export const getAnswer = (id, page = 1) => request(`/api/workspace/ask/${id}${page > 1 ? `?page=${page}` : ""}`);   // a page of a kept list is worked out again
 // The team's questions counted by outcome over the last 7 days and the 7 before (builders and admins): no question text, no asker
 export const getAskTally = () => request("/api/workspace/ask/tally");

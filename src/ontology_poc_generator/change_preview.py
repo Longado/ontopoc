@@ -28,7 +28,7 @@ import threading
 
 from ontology_poc_generator import dashboards
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.object_types import TypeRefused, element_row, type_id
+from ontology_poc_generator.object_types import TypeRefused, element_row, row_ruled_on, type_id
 from ontology_poc_generator.object_views import view_id
 from ontology_poc_generator.workspace_store import SelfConfirmation, open_workspace
 
@@ -370,12 +370,29 @@ def impact(conn, user: dict | None, payload: dict) -> dict:
     return {'refused': None, 'cards': compare(picked, now, after, touched), 'answers': answers(conn, user, touched), 'checked': checked, 'data_moved': data_moved}
 
 
+def _unmoved(copy, user: dict | None, confirmed: set[str]) -> None:
+    """On the copy, after the upload: the definitions that went back and read a type a row rule limits for this person are put back to confirmed, so what the
+    preview tells them (what moves, which cards turn grey) is worked out from the rows they read. Whether such a definition goes back depends on rows kept from
+    them: dropping a customer whose orders are all hidden from them moves the relation, dropping one with none does not. The copy is thrown away."""
+    back = [e for (e,) in copy.execute("SELECT element_id FROM element_state WHERE state != 'confirmed'") if e in confirmed and row_ruled_on(copy, user, (), [e])]
+    if not back:
+        return
+    copy.execute('BEGIN IMMEDIATE')
+    try:
+        copy.executemany("UPDATE element_state SET state = 'confirmed', reason = NULL, cause = NULL, via = NULL WHERE element_id = ?", [(e,) for e in back])
+        copy.execute('COMMIT')
+    except BaseException:
+        copy.execute('ROLLBACK')
+        raise
+
+
 def upload_impact(copy, user: dict | None, upload) -> tuple[object, dict]:
     """On a copy: (what `upload()` returns, the board cards it moves as impact() words them). "Now" is the copy before the upload: nothing waits yet."""
     picked, checked = cards(copy, user)
     now = work_out(copy, user, picked)
     confirmed = {e for (e,) in copy.execute("SELECT element_id FROM element_state WHERE state = 'confirmed'")}
     written = upload()
+    _unmoved(copy, user, confirmed)
     after = work_out(copy, user, picked)
     touched = {e for (e,) in copy.execute("SELECT element_id FROM element_state WHERE state != 'confirmed'")} & confirmed
     return written, {'refused': None, 'cards': compare(picked, now, after, touched, moved_too=True), 'answers': answers(copy, user, touched), 'checked': checked, 'data_moved': []}

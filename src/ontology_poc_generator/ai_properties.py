@@ -33,9 +33,9 @@ from ontology_poc_generator.pipeline_llm import (
     LlmError, LlmService, PROMPT_VERSION, _blank, cache_clear, cache_get, cache_put, call_many, compile_prompt, contract_of, effective, read_rows, refuse_over,
     request_of, row_hash)
 from ontology_poc_generator.pipeline_llm_review import SAMPLE_ROWS, draw, labels_of, remove_label, review_rows, review_state, run_review, save_labels
-from ontology_poc_generator.row_rules import keeps, restriction
+from ontology_poc_generator.row_rules import keeps, positions, restriction
 from ontology_poc_generator.type_access import hidden_columns, hidden_values
-from ontology_poc_generator.workspace_store import current_dataset, log_line, note_contributor, now_text
+from ontology_poc_generator.workspace_store import current_dataset, dataset_records, log_line, note_contributor, now_text
 
 AGENT = 'row_judge'   # the agent card the calls go out under (docs/AGENTS.md): the pipelines' row judge, one judgement per row
 STEP = 'ai'
@@ -176,18 +176,22 @@ def stored(conn, content: dict, dataset: dict) -> dict:
     return {'rows': {}, 'computed': False, 'stale': earlier is not None, 'computed_on': earlier, 'at': None, 'model': None, 'prompt_version': None, 'agent': None}
 
 
-def values_line(conn, content: dict) -> dict:
-    """Where the values stand for a page: computed on which version, whether they are stale, and the counts of the rows by what came back."""
+def values_line(conn, content: dict, user: dict | None = None) -> dict:
+    """Where the values stand for a page: computed on which version, whether they are stale, and the counts of the rows by what came back. To a person a row
+    rule limits, the counts are over the rows they may read, and the calls a recompute would make (which they may not press: it reads every row) are not said."""
     dataset = current_dataset(conn, _owner(conn, content)['dataset'])
     if dataset is None:
         return {'computed': False, 'stale': False, 'computed_on': None, 'now': None, 'counts': {}}
     found = stored(conn, content, dataset)
+    limit = restriction(conn, type_id(content['type']), user)
+    readable = None if limit is None else positions(dataset_records(conn, dataset), limit)
     counts = {}
-    for status, _, _ in found['rows'].values():
-        counts[status] = counts.get(status, 0) + 1
+    for row_id, (status, _, _) in found['rows'].items():
+        if readable is None or row_id in readable:
+            counts[status] = counts.get(status, 0) + 1
     return {'computed': found['computed'], 'stale': found['stale'], 'computed_on': {dataset['name']: found['computed_on']} if found['computed_on'] is not None else None,
             'now': {dataset['name']: dataset['version']}, 'counts': counts, 'at': found['at'], 'model': found['model'], 'prompt_version': found['prompt_version'],
-            'agent': found['agent'], **_calls_ahead(conn, content)}
+            'agent': found['agent'], **(_calls_ahead(conn, content) if limit is None else {'to_ask': None, 'to_retry': None})}
 
 
 def _calls_ahead(conn, content: dict) -> dict:
@@ -441,7 +445,7 @@ def page_line(conn, content: dict, user: dict | None) -> dict:
             'prompt_version': content['prompt_version'], 'agent': AGENTS[AGENT], 'min_match': content['min_match'], 'inputs': [i['column'] for i in content['inputs']],
             'allowed': [c for c in _own_columns(owner) if c not in unsent], 'unsent': sorted(unsent),
             'review': review_state(conn, element, step, content['model']), 'review_rows': rows, 'labels': labels, 'rows_hidden': hidden,
-            'values': values_line(conn, content), 'min_labelled': MIN_LABELLED}
+            'values': values_line(conn, content, user), 'min_labelled': MIN_LABELLED}
 
 
 def ready_to_confirm(conn, content: dict) -> list[str]:

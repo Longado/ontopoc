@@ -56,7 +56,7 @@ def outcome(fn, *args):
 
 def rows_seen(got: dict) -> str:
     """select()'s rows as the callers read them (published_functions, agent_access)."""
-    return json.dumps([{**r, 'outside': sorted(r['outside'])} for r in got['rows']], ensure_ascii=False) + json.dumps(got.get('pivot'), ensure_ascii=False) + json.dumps(got['used'])
+    return json.dumps(got['rows'], ensure_ascii=False) + json.dumps(got.get('pivot'), ensure_ascii=False) + json.dumps(got['used'])
 
 
 class ReadingsAgree(unittest.TestCase):

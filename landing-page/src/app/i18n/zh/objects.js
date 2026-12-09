@@ -65,7 +65,6 @@ export default {
   "table.pagerAria": "对象分页",
   "table.prev": "上一页",
   "table.next": "下一页",
-  "table.outsideKey": "—：{note}",
   "bar.view": "看法",
   "bar.table": "表格",
   "bar.chart": "图表",

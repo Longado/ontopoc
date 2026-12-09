@@ -1,5 +1,6 @@
 // The words of the Q&A page, as plain functions of what the service sends, so they can be tested without a browser.
 import { timeText } from "./format.js";
+import { answerDownloadHref } from "./api.js";
 import { t } from "./i18n/index.js";
 import { graphNote } from "./objectGraphModel.js";
 import { overlapNote } from "./relationModel.js";
@@ -95,6 +96,15 @@ export const stepSource = (step) => (step?.from_model === true ? t("ask.refusal.
 
 /** The answer, or the refusal, in one word for the history list. */
 export const statusText = (status) => t(status === "answered" ? "ask.status.answered" : status === "no_data" ? "ask.status.noData" : status === "from_documents" ? "ask.status.fromDocuments" : status === "from_outside" ? "ask.status.fromOutside" : status === "draft" ? "ask.status.draft" : "ask.status.refused");   // from_outside: rests only on outside text, never confirmed
+/** The downloads a kept answer offers: its table as CSV and as .xlsx with a provenance sheet, for a list (or one object) worked out again or a grouped
+ * answer; none for a count, an answer not kept, a withheld one, or a list at the end of a plan in steps (its rows are not worked out again). */
+export function answerDownloads(record) {
+  const a = record?.answer;
+  if (record?.id == null || record.withheld || record.rows_not_kept || !a) return [];
+  if (!(Array.isArray(a.objects?.rows) || (Array.isArray(a.groups) && a.groups.length))) return [];
+  return ["csv", "xlsx"].map((format) => ({ format, href: answerDownloadHref(record.id, format), label: t(`ask.card.download.${format}`) }));
+}
+
 export const isAnswer = (record) => record.status === "answered" || record.status === "no_data";
 
 /** What an answer read: "orders v1". */

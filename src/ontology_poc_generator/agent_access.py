@@ -272,7 +272,7 @@ def read_derived(conn, user: dict | None, type_name, name, key=None, page=1) -> 
     if row is None or not derived_visible(conn, row, user):
         raise TypeRefused(tr('没有这个派生属性', 'There is no such derived property'), 404)
     if row['state'] != 'confirmed':
-        line = line_of(conn, row['element_id'])
+        line = line_of(conn, row['element_id'], user)   # a reason that quotes whole-data counts: the words in its place, to a person a row rule limits
         raise TypeRefused(tr(f'派生属性「{line["name"]}」现在不是已确认的状态（{line["reason"]}），不给出它的值', f'The derived property "{line["name"]}" is not confirmed now ({line["reason"]}), so its value is not given'), 409)
     sc = scope(conn, user)   # the one list of what may be told to a model: a property that reads a column kept from models is not in it
     if row['element_id'] not in sc['derived']:

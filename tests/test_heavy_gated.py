@@ -58,7 +58,7 @@ ROUTES = (*PATHS, 'tests.test_every_route_twice', 'tests.test_access', 'tests.te
           'tests.test_action_kinds', 'tests.test_published_functions', 'tests.test_derived_properties', 'tests.test_board_query', 'tests.test_named_views',
           'tests.test_mcp_derived', 'tests.test_mcp_query', 'tests.test_agent_profiles', 'tests.test_ai_property', 'tests.test_case_drafter', 'tests.test_rule_drafter',
           'tests.test_type_meaning_draft', 'tests.test_needed_questions', 'tests.test_code_meanings', 'tests.test_field_descriptions',
-          'tests.test_pipeline_llm')
+          'tests.test_pipeline_llm', 'tests.test_downloads', 'tests.test_row_rule_leaks', 'tests.test_row_rule_leaks_2')
 READERS = (('workspace_store', 'dataset_records'), ('workspace_questions', '_readable_rows'), ('ai_properties', '_readable_rows'), ('ai_properties', '_rows'),
            ('derived_properties', 'evaluate'), ('explorer', '_fetch'), ('explorer', '_pivot'), ('object_types', 'visible_rows'), ('object_actions', '_find'),
            ('object_views', 'view_summary'), ('published_functions', 'read_input'))

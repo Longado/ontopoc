@@ -1314,6 +1314,15 @@ def _records_in_chunks(conn, table: str, row: str, names: list[str]) -> list[dic
     return out
 
 
+def each_record(conn, dataset: dict):
+    """dataset_records one row at a time, for a reader that keeps only some or writes each out (a download: object_types.type_objects). During a request, a
+    slot of heavy_work first (need), taken now and not at the first row."""
+    heavy_work.need()
+    cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY {table_row(conn, _quote(dataset["table_name"]))}')   # rowid, or its other name (sql_names)
+    names = [c[0] for c in cursor.description]
+    return (dict(zip(names, row)) for row in cursor)
+
+
 def _canonical(value):
     """A key value as it is matched: a number in its plain form (1.0, 1.00 and 1 are one key, as an Excel file and a CSV
     file write the same number differently), anything else as the trimmed text. A code with a leading zero (007) is text, not 7."""

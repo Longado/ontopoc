@@ -29,6 +29,7 @@ from unittest import mock
 from ontology_poc_generator import accounts, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
 from ontology_poc_generator.workspace_store import _quote, open_workspace
+from tests import test_row_rule_leaks as leaks   # the module, not its classes: their tests run in their own module
 from tests.test_store_queries import BLOBS, ODD   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
@@ -316,6 +317,74 @@ class QueryWorld(SigningTestCase):
         self.assertGreater(stats['answered'], 300)
         self.assertGreater(in_sql, 500)   # most of the first world's answers are worked out in SQLite
         self.assertTrue(any('repeats' in k for k in counts['fallbacks']), counts['fallbacks'])
+
+
+def leak_questions() -> list[dict]:
+    """Structured queries over the row-rule leak world: the C1/C2 cases of test_row_rule_leaks and the plain reads around them that SQLite works out."""
+    plain = {'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+    out = []
+    for name in leaks.NAMES:
+        out += [{**plain, 'start': 'customer', 'where': [{'field': 'customer_id', 'equals': c}, {'field': name, 'at_least': 0}]} for c in ('C1', 'C2', 'C3')]
+        out += [{**plain, 'start': 'customer', 'where': [{'field': name, 'at_least': 0}]}, {**plain, 'start': 'customer', 'group_by': [{'via': [], 'field': name}]},
+                {**plain, 'start': 'order', 'group_by': [{'via': ['order_customer'], 'field': name}]}]
+    for c in ('C1', 'C2', 'C3'):
+        out += [{**plain, 'start': 'customer', 'where': [{'field': 'customer_id', 'equals': c}], 'via': ['order_customer']},
+                {**plain, 'start': 'order', 'where': [{'field': 'customer_id', 'equals': c}], 'measure': {'field': 'amount', 'op': 'sum'}},
+                {**plain, 'start': 'order', 'where': [{'field': 'customer_id', 'equals': c}], 'group_by': [{'via': [], 'field': 'region'}]}]
+    out += [{**plain, 'start': 'order'}, {**plain, 'start': 'order', 'where': [{'field': 'amount', 'equals': '900'}]}, {**plain, 'start': 'order', 'where': [{'field': 'region', 'equals': 'south'}]},
+            {**plain, 'start': 'order', 'group_by': [{'via': [], 'field': 'customer_id'}], 'measure': {'field': 'amount', 'op': 'average'}},
+            {**plain, 'start': 'order', 'group_by': [{'via': ['order_customer'], 'field': 'customer_id'}]},
+            {**plain, 'start': 'customer', 'group_by': [{'via': ['order_customer'], 'field': 'region'}]},
+            {**plain, 'start': 'customer', 'group_by': [{'via': ['order_customer'], 'field': 'status'}], 'top': 2, 'order': 'largest'},
+            {**plain, 'start': 'order', 'where': [{'field': 'status', 'equals': 'cancelled'}], 'measure': {'field': 'amount', 'op': 'sum'}}]
+    return out
+
+
+class RowRuleLeakCases(leaks.LeakCase):
+    def test_an_owner_whose_related_rows_are_all_hidden_reads_alike_from_both_engines(self):
+        model, stats = ScriptedModel(), {'asked': 0, 'answered': 0, 'differ': []}
+        with self.service() as (base, out):
+            self.world(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                askers = [None, *(accounts.get_user(conn, self.ids[u]) for u in ('root', 'ann', 'bob', 'lim'))]
+                lim = {}
+                for q in leak_questions():
+                    asked = json.dumps({'query': q, 'definitions_used': []}, ensure_ascii=False)
+                    for user in askers:
+                        for how in ('ask', 'text'):
+                            if how == 'ask':
+                                fn, arg = (lambda u, a: wq.ask(conn, model, u, a, keep=False)), asked
+                            else:
+                                try:
+                                    arg = wq.query_as_text(conn, user, q)
+                                except wq.QaRefused:
+                                    continue
+                                fn = lambda u, t: wq.run_text(conn, u, t)
+                            query_sql.ON = True
+                            new = outcome(fn, user, arg)
+                            query_sql.ON = False
+                            try:
+                                old = outcome(fn, user, arg)
+                            finally:
+                                query_sql.ON = True
+                            stats['asked'] += 1
+                            stats['answered'] += new[0] == 'ok' and '"status": "answered"' in new[1]
+                            if new != old:
+                                stats['differ'].append(f'{how} as {user and user["username"]}: {arg}\nsql:    {new}\npython: {old}')
+                            if user is not None and user['username'] == 'lim':
+                                lim[(how, json.dumps(q, sort_keys=True))] = new
+            finally:
+                conn.close()
+        if os.environ.get('ONTOPOC_DIFF_VERBOSE'):
+            print(json.dumps({'leak_world': {k: v if k != 'differ' else len(v) for k, v in stats.items()}}))
+        self.assertEqual(stats['differ'], [])
+        self.assertGreater(stats['answered'], 150)
+        for (how, key), got in lim.items():   # for lim, C2's question is C1's: the same bytes but for the name
+            q = json.loads(key)
+            if q['start'] == 'customer' and any(w.get('equals') == 'C2' for w in q['where']):
+                twin = (how, key.replace('"C2"', '"C1"'))
+                self.assertEqual(leaks.as_c1(json.loads(json.dumps(got))), leaks.as_c1(json.loads(json.dumps(lim[twin]))), key)
 
 
 class UnreadableBytes(unittest.TestCase):

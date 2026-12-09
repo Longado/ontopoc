@@ -252,7 +252,7 @@ def _output_type(fn: str, column_type: str | None) -> str:
 
 # --- reading rows through the rows a person may see -----------------------------------------------------------------------------------------------------
 
-_KEY_TABLES = itertools.count()   # names of the temporary key tables: two _tables blocks can be open at once (_outside)
+_KEY_TABLES = itertools.count()   # names of the temporary key tables: each _tables block its own
 
 
 @contextmanager
@@ -350,7 +350,9 @@ def standing(conn, content: dict, user: dict | None = None) -> dict:
 def evaluate(conn, content: dict, user: dict | None = None) -> dict:
     """The property computed on every object of its type, over the rows `user` may read (everything for None): {'problems': [...]} when it cannot be computed, else
     {'values': {row number in the type's table: value}, 'objects', 'with_value', 'failed', 'rows_used', 'datasets', ...}. `failed` counts the objects whose value could
-    not be worked out although there was something to work it out from; the others without a value are counted by reason, never read as zero."""
+    not be worked out although there was something to work it out from; the others without a value are counted by reason, never read as zero. A row `user` may
+    not read is not there for them (as PostgreSQL row-level security reads it): an object whose related rows are all kept from them reads as one with none (a
+    count of 0, no sum), so nothing they are given tells hidden rows apart from no rows."""
     chain = _chain(conn, content, user)
     if chain['problems']:
         return {'problems': chain['problems']}
@@ -359,9 +361,6 @@ def evaluate(conn, content: dict, user: dict | None = None) -> dict:
     with _tables(conn, chain, user) as tables:
         body = _evaluate_function(conn, content, chain, tables) if content['kind'] == 'function' else _evaluate_ai(conn, content, chain, tables) if content['kind'] == 'ai' \
             else _evaluate_statistic(conn, content, chain, tables)
-        if content['kind'] == 'statistic' and any(restriction(conn, type_id(e), user) is not None for e in chain['types']):
-            with _tables(conn, chain, None) as everything:   # the same joins over all the rows: an object whose related rows are all outside this person's rows has no value for them
-                body = _outside_the_rows(content, chain, body, _outside(conn, chain, tables, everything))
     owner = chain['types'][chain['owner']]
     values = body.pop('values')
     return {'problems': [], 'values': values, 'objects': body.pop('objects'), 'with_value': sum(v is not None for v in values.values()), 'output_type': chain['output_type'],
@@ -415,22 +414,6 @@ def row_values(conn, content: dict, rows: list[int]) -> dict[int, str | None]:
         found = conn.execute(f'SELECT {row}, ({result["sql"]}), ({failing}) FROM {table} WHERE {row} IN ({",".join("?" * len(rows))}) ORDER BY {row}',
                              [*result['params'], *failing_params, *rows]).fetchall()
     return {i: text_of(_plain(v, chain['output_type']) if not bad else None, chain['output_type']) for i, v, bad in found}
-
-
-def _outside(conn, chain: dict, tables: dict, everything: dict) -> set[int]:
-    """The objects of the owner type that have related rows, none of which this person may read."""
-    owner = chain['owner']
-    count = lambda t: dict(conn.execute(f'SELECT t0.{t[owner][1]}, COUNT(*) FROM {_joins(chain, t)} GROUP BY 1').fetchall())
-    seen, total = count(tables), count(everything)
-    return {i for i, n in total.items() if n and not seen.get(i)}
-
-
-def _outside_the_rows(content: dict, chain: dict, body: dict, outside: set[int]) -> dict:
-    """The evaluation with those objects' values taken back: a count of 0 there would say there is nothing, when what there is lies outside the rows they may read."""
-    here = {i for i in body['values'] if i in outside}
-    counted = content['fn'] in ('count', 'count_distinct')
-    no_value = {**body['no_value'], 'no_rows': body['no_value']['no_rows'] - (0 if counted else len(here)), 'outside': len(here)}
-    return {**body, 'values': {i: None if i in here else v for i, v in body['values'].items()}, 'no_value': no_value, 'outside': here}
 
 
 def _joins(chain: dict, tables: dict) -> str:
@@ -645,8 +628,6 @@ def _failure_lines(content: dict, result: dict, owner_name: str) -> list[dict]:
         out.append({'ok': False, 'text': tr(f'{no["empty_input"]} 个{owner_name}的输入里有空的，算式没有算它们（空值不当成 0）', f'{no["empty_input"]} {owner_name} objects have an empty input, so the formula skipped them (an empty value is not treated as 0)')})
     if result['failed'] and content['kind'] == 'function':
         out.append({'ok': False, 'text': tr(f'{result["failed"]} 个{owner_name}输入都有值，算式却算不出结果（除以 0、日期不对）', f'{result["failed"]} {owner_name} objects have every input but the formula gives no result (division by 0, an invalid date)')})
-    if no.get('outside'):
-        out.append({'ok': True, 'text': tr(f'{no["outside"]} 个{owner_name}的相关行都不在你能看的行里，显示为 —，不是 0', f'{no["outside"]} {owner_name} objects have no related row among the rows you can see, shown as —, not 0')})
     if no.get('no_rows'):
         out.append({'ok': False, 'text': tr(f'{no["no_rows"]} 个{owner_name}没有可以统计的相关数据（没有相关的行，或条件筛完一行不剩），没有值，不是 0', f'{no["no_rows"]} {owner_name} objects have no related data to calculate (no related rows, or the conditions leave none), so they have no value, not 0')})
     if no.get('unreadable'):
@@ -1334,6 +1315,6 @@ def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
             continue
         out.append({'id': element_id, 'english_name': content['english_name'], 'name': content['name'], 'output_type': result['output_type'], 'says': describe(conn, content),
                     **({'ai_generated': True} if ai_properties.is_ai(content) else {}), **({'ai_text': True} if ai_properties.is_text(content) else {}),   # a short text: not grouped or filtered on
-                    'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()}, 'outside': result.get('outside', set()),
+                    'confirmed': state == 'confirmed', 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()},
                     **({'doubled_rows': result['doubled_rows']} if result.get('doubled_rows') else {})})   # the flag, counted again over the rows a chart reads (doubled_over)
     return out

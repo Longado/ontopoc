@@ -12,7 +12,8 @@ import json
 
 from ontology_poc_generator.derived_properties import describe as describe_derived
 from ontology_poc_generator.object_relations import join_text
-from ontology_poc_generator.object_types import DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _content, _settled_since, element_row, presented_row, stale_word
+from ontology_poc_generator.object_types import (
+    DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _content, _settled_since, element_row, hidden_reason, limited_on, presented_row, stale_word)
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_views import FORMULA_OPS, in_out_text
 
@@ -87,9 +88,11 @@ def self_confirmed(conn, element_id: str) -> bool:
     return bool(last and last[0])
 
 
-def line_of(conn, element_id: str) -> dict:
+def line_of(conn, element_id: str, user: dict | None = None) -> dict:
     """One definition as a line: {'id', 'kind', 'name', 'state', 'confirmed', 'text' (the definition), 'by' and 'on' (who confirmed it, on which dataset versions), 'line'
-    (the sentence a reader sees; it ends with self_tag() when the proposer confirmed it, and then 'self_confirmed': True is there too), 'reason' (why it needs a look, or what state it is in)}. A definition that is gone says so and is not confirmed."""
+    (the sentence a reader sees; it ends with self_tag() when the proposer confirmed it, and then 'self_confirmed': True is there too), 'reason' (why it needs a look, or what state it is in)}. A definition that is gone says so and is not confirmed.
+    The reason a changed dataset sends it back for quotes counts of the whole data: to `user`, when a row rule limits them on what it reads, the words in its place
+    (object_types.reason_for)."""
     row = presented_row(conn, element_row(conn, element_id))   # a type whose value rules are not known to hold is not confirmed to a reader
     if row is None or not row['content_json']:
         return {'id': element_id, 'kind': _kind(element_id), 'name': element_id.split(':', 1)[1], 'state': None, 'confirmed': False, 'text': '', 'by': None, 'on': None,
@@ -101,6 +104,8 @@ def line_of(conn, element_id: str) -> dict:
     confirmed = row['state'] == 'confirmed'
     stored = _settled_since(conn, row) if row['state'] == 'needs_look' and row['reason'] and not row.get('untrusted') else row['reason']   # as the pages read it: a parent confirmed again says so
     reason = None if confirmed else (stored if row['state'] in ('needs_look', 'rejected') and stored else _state_word(row['state']))
+    if row['state'] == 'needs_look' and row['reason'] and user is not None and limited_on(conn, row, user):
+        reason = hidden_reason()
     own = confirmed and bool(last and last[2])   # its proposer confirmed it: said on the line, and as a field only then (a second person's line is as it was)
     sentence = (tr(f'{text}，', f'{text}, ') + confirmed_words(by, on, own) if confirmed and by and on else text if confirmed
                 else tr(f'{text}（{reason}）', f'{text} ({reason})'))
@@ -109,9 +114,9 @@ def line_of(conn, element_id: str) -> dict:
             **({'self_confirmed': True} if own else {})}
 
 
-def lines_of(conn, element_ids: list[str]) -> list[dict]:
-    """The lines of these definitions, each once, in the order given."""
-    return [line_of(conn, e) for e in dict.fromkeys(element_ids)]
+def lines_of(conn, element_ids: list[str], user: dict | None = None) -> list[dict]:
+    """The lines of these definitions, each once, in the order given, as `user` may read them."""
+    return [line_of(conn, e, user) for e in dict.fromkeys(element_ids)]
 
 
 def grey_reasons(lines: list[dict]) -> list[str]:
@@ -127,11 +132,11 @@ def _roots(conn, element_id: str, seen: frozenset = frozenset()) -> list[str]:
     return [r for d in under for r in _roots(conn, d, seen | {element_id})] or [element_id]
 
 
-def root_reason(conn, lines: list[dict]) -> str | None:
+def root_reason(conn, lines: list[dict], user: dict | None = None) -> str | None:
     """The reason at the bottom of the chain, as one sentence: a definition that is not confirmed because of what is under it says "原因见……", and what a reader needs is
     the reason of the definition under it that is not confirmed for a reason of its own. None when everything is confirmed."""
     grey = next((l for l in lines if not l['confirmed']), None)
     if grey is None:
         return None
-    root = line_of(conn, _roots(conn, grey['id'])[0])
+    root = line_of(conn, _roots(conn, grey['id'])[0], user)
     return tr(f'{_kind_word(root["kind"])}「{root["name"]}」：{root["reason"]}', f'{_kind_word(root["kind"])} "{root["name"]}": {root["reason"]}')

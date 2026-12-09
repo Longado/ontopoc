@@ -8,7 +8,8 @@ Here:
 - the log has one line per step, with the objects' values before and after;
 - one approval runs the whole chain; a token can neither submit nor approve one;
 - the definition is put forward by one person and confirmed by another who did not change it, and editing its steps sends it back to waiting (D19);
-- a step reaching a row the runner may not read stops the whole chain, with a reason that says nothing about the hidden rows;
+- a row the submitter may not read is not there for their request (it plans as if the row did not exist); an approval that would reach a row the request did
+  not show, or one the approver may not read, stops the whole chain, with a reason that says nothing about the hidden rows;
 - two chains on one object: the whole chain holds one write lock (BEGIN IMMEDIATE), so the second finds the data moved and writes nothing;
 - a column holding what a model wrote keeps its mark through a step's write, and a property a step copies from one is marked too (D36)."""
 import json
@@ -192,18 +193,22 @@ class ChainTests(DerivedTestCase):
             self.assertEqual(agent.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'}, **bearer(tokens['bob']))[0], 403)
             self.assertEqual(self.state(out)['订单'][0], 1)
 
-    def test_a_step_reaching_a_row_the_runner_may_not_read_stops_the_chain_and_says_nothing_about_that_row(self):
+    def test_a_row_the_runner_may_not_read_is_not_there_for_their_request_and_its_approval_writes_no_row_the_request_did_not_show(self):
         with self.service() as (base, out):
             team = self.ready(base)
             ann, bob, admin = team['ann'], team['bob'], team['admin']
             ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
             rule = {'type': 'ticket', 'rules': [{'column': '负责工程师', 'value': '售后工程师-丁', 'user_ids': [ids['ann']]}]}
             self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
-            status, body = self.run_chain(ann)   # SH0025 (engineer 丙) is kept from Ann
-            self.assertEqual(status, 403, body)
-            for hidden in ('SH0025', '售后工程师-丙', '处理中', '1 个', '2 个'):
-                self.assertNotIn(hidden, body['error'])
-            self.assertEqual(body['error'], '第 2 步：它会碰到你不能读或不能写的对象，整条链没有写入')   # the same words whichever row: no key, value or count
+            status, body = self.run_chain(ann)   # SH0025 (engineer 丙) is kept from Ann: to her it is not there, so her request plans over the ticket she reads
+            self.assertEqual(status, 200, body)
+            said = json.dumps(next(r for r in ann.get(URL)[1]['records'] if r['id'] == body['record']), ensure_ascii=False)
+            for hidden in ('SH0025', '售后工程师-丙', '处理中', '2 个'):
+                self.assertNotIn(hidden, said)
+            # the approval, by someone who reads every ticket, does not write a row the request did not show: it goes to needs another look, and says no row
+            status, decided = admin.post('/api/workspace/actions/decide', {'id': body['record'], 'decision': 'approve'})
+            self.assertEqual((status, decided['state']), (200, 'needs_look'), decided)
+            self.assertEqual(decided['why'], '第 2 步：它现在碰到的对象和提交时列出的不一样；整条链都没有写入')   # the same words whichever row: no key, value or count
             self.assertEqual(self.state(out)['订单'][0], 1)
             status, body = self.run_chain(ann, order=QUIET_ORDER, **{'3:承诺版本': '1'})   # every ticket of this order is one she may read
             self.assertEqual(status, 200, body)

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Explorer } from "./Explorer.jsx";
 import { TypeActions } from "./TypeActions.jsx";
-import { confirmConflictNote, confirmType, getTypeUses, getType, getTypeLog, noteConflict, proposeMeanings, setValuesHidden } from "./api.js";
+import { confirmConflictNote, confirmType, getTypeUses, getType, getTypeLog, noteConflict, proposeMeanings, setValuesHidden, typeDownloadHref } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { timeText, typeLabel } from "./format.js";
@@ -322,10 +322,11 @@ export function TypePage({ route }) {
       {ty && !ty.waiting && (
         <>
           <PageHeader crumbs={TYPE_CRUMBS(ty.name)} title={ty.name} status={<State item={ty} />} sub={typeSub(ty, uploaded)}
-            actions={mayBuild && (
+            actions={(
               <>
-                {!ty.columns_kept && <a className="button secondary" href={hrefFor({ page: "typeedit", id })}>{t("types.page.edit")}</a>}
-                {ty.can_confirm && <button className="primary" onClick={confirm} disabled={busy}>{t("types.page.confirm")}</button>}
+                <a className="button secondary" href={typeDownloadHref(id)} download>{t("types.page.download")}</a>
+                {mayBuild && !ty.columns_kept && <a className="button secondary" href={hrefFor({ page: "typeedit", id })}>{t("types.page.edit")}</a>}
+                {mayBuild && ty.can_confirm && <button className="primary" onClick={confirm} disabled={busy}>{t("types.page.confirm")}</button>}
               </>
             )} />
           {error && <p className="error">{error}</p>}
