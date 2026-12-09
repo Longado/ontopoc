@@ -483,7 +483,8 @@ def load_tests(loader, standard, pattern):
 
 
 # --- every function that matches keys is accounted for -----------------------------------------------------------------------------------------------------
-PRIMITIVES = {'_canonical', '_key_of', 'merge_by_key', 'rows_with_key', 'key_form', 'key_matcher', 'workspace_key', 'normalize_value', 'matches_name', 'name_key'}
+PRIMITIVES = {'_canonical', '_key_of', 'merge_by_key', 'rows_with_key', 'key_form', 'key_matcher', 'workspace_key', 'normalize_value', 'matches_name', 'name_key',
+              'canonical_sql', '_key_sql'}   # row_sql.canonical_sql: _canonical as SQL; explorer._key_sql: the key columns in it
 # 'surface: <names of the table>' for a function a surface of the table runs through; anything else says why the function resolves no supplied object key, or
 # that it does and is not run through the table (those start with 'NOT COVERED').
 QUERY = 'surface: query LIST, query COUNT, query GRAPH edge'
@@ -492,7 +493,11 @@ VALUES = 'compares the values of a property (a condition, a filter, a choice), n
 RESOLVER_SITES: dict[str, str] = {
     'agent_access.read_derived': 'surface: agent derived read',
     'explorer._matches': 'surface: explorer = filter',   # a filter on a derived property, read in Python on the rows SQL picked
-    'explorer._filter_sql': 'surface: explorer = filter',   # a filter on a stored column: the wanted value in its plain form, matched in SQL (row_sql.canonical)
+    'explorer._filter_sql': 'surface: explorer = filter',   # a filter on a stored column: the wanted value in its plain form, matched in SQL (row_sql.canonical_sql)
+    'explorer._key_sql': 'surface: explorer related objects',   # a relation's key columns in row_sql.canonical_sql, for _pivot and _stored
+    'explorer._pivot': 'surface: explorer related objects',   # the target rows whose key, in row_sql.canonical_sql, is one the source rows reach
+    'explorer._stored': 'NOT COVERED: a chart grouped through a relation places each row by its key in row_sql.canonical_sql, against the keys explorer._key read on '
+                        'the other end; the table asks the relation walk through the pivot, and tests.test_store_queries holds the chart to its Python reading',
     'explorer._key': 'surface: explorer related objects, chain step walk',   # a row's key on a relation's columns, every pair: _pivot reads it (and _reach, a chart grouped through a relation, which the table asks only through the pivot); a chain's edit step walks its relation through it too (object_actions.plan_step)
     'object_actions._find': 'surface: action submit',
     'workspace_questions._lookup': 'surface: query ONE',
@@ -560,10 +565,10 @@ SQL_SITES: dict[str, str] = {
     'object_relations._pairing': 'NOT COVERED: the pairs a relation joins, for the recheck after a new version (review of f1f0266d), in key_form',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store.check_key': 'the key check a type is confirmed against (GROUP BY key_form)',
-    'explorer._filter_sql': 'surface: explorer = filter',   # row_sql.canonical(column) = the wanted value's plain form
-    'explorer._pivot': 'surface: explorer related objects',   # the target rows whose key, in row_sql.canonical, is one the source rows reach
-    'explorer._pivot_counts': 'surface: explorer related objects',   # the target rows counted per key, in row_sql.canonical
-    'explorer._stored': 'NOT COVERED: a chart grouped through a relation places each row by its key in row_sql.canonical, against the keys explorer._key read on '
+    'explorer._filter_sql': 'surface: explorer = filter',   # row_sql.canonical_sql(column) = the wanted value's plain form
+    'explorer._pivot': 'surface: explorer related objects',   # the target rows whose key, in row_sql.canonical_sql, is one the source rows reach
+    'explorer._pivot_counts': 'surface: explorer related objects',   # the target rows counted per key, in row_sql.canonical_sql
+    'explorer._stored': 'NOT COVERED: a chart grouped through a relation places each row by its key in row_sql.canonical_sql, against the keys explorer._key read on '
                         'the other end; the table asks the relation walk through the pivot, and tests.test_store_queries holds the chart to its Python reading',
 }
 KEY_TOOLS: dict[str, str] = {

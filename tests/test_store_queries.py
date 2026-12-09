@@ -30,12 +30,18 @@ from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
 
 SPELLINGS = sorted({str(v) for _, _, key in CASES for v in key.values()} | {'7', '007', 'RX-A', '1.50', 'R 7', '42', 'HID-9', '3', '3.00', 'A', '01', '1', '2.0', '10'})
-NUMBERS = ['2000', ' 2000.0', '2000.0000000001', '1999.9999999999', '1e3', '1E3', 'inf', '-inf', 'nan', 'Infinity', '1_000', '١٢', '１２', '', None, '-0', '+5', '.5',
+NUMBERS = ['1.50\x00', '7.0\x00', '\uff11\uff12', '\r12\r', '2000', ' 2000.0', '2000.0000000001', '1999.9999999999', '1e3', '1E3', 'inf', '-inf', 'nan', 'Infinity', '1_000', '١٢', '１２', '', None, '-0', '+5', '.5',
            '5.', ' 12 ', 'abc', '3.14159', '1' + '0' * 20, '0.1', '-0.0', '0000123', '99999999999999999', '1.0000000000000002', '-2000', '7']
 TEXTS = ['Kelvin K', 'straße', 'STRASSE', 'İstanbul', 'eﬀort', 'plain', ' Spaced ', '', None, 'MiXeD', '日本語', 'ǅ', 'a b', '　x　',
-         '​zw', 'ǈ', 'σς', 'ΣΑΣ', 'tab\t', '\n', 'x,y']
+         '​zw', 'ǈ', 'σς', 'ΣΑΣ', 'tab\t', '\n', 'x,y', 'k\x00K', 'ss\x00', '\x00\u00e9', '\u00e9\r', '\x1fstra\x1f', '\u03c3\x7f']
 WORDS = ['k', 'ss', 'i̇', 'ff', 'stra', '日本', 'x', 'SPACED', 'σ', 'zw', '7', '.5', 'west', 'Kelvin']
-KIND_SPELLINGS = ['0', '1', '2', '01', '2.0', ' 1', '1 ', '-0', None, '', 'x']
+KIND_SPELLINGS = ['0', '1', '2', '01', '2.0', ' 1', '1 ', '-0', None, '', 'x', '1\x00', '1.0\x00', '\r1', '\uff11', '1\r\n']
+# what SQLite's text functions read otherwise than Python: a NUL ends the text for GLOB, substr, unicode, trim and length; control characters, some of which
+# str.strip() takes as whitespace (\x1c-\x1f, \x85) and some not (\x00, \x01, \x7f); full-width and Arabic-Indic digits, which float() reads and GLOB [0-9] does not
+ODD = ['7.0\x00', '1.50\x00', '\x00', 'a\x00b', ' 7\x00', '\x007', '7\x00 ', '\x00 ', '\r7\r', '7\r\n', '\x1f7\x1e', '\x0b1\x0c', '\x857\x85', '\uff11\uff12', '\uff17',
+       '\u0667', '1.5\x00x', '-0\x00', '2.0\x00', 'K\x00\u00df', '\x01', '\x7f', '7\x01', '\x1c', 'west\x00', '\x00west', '1e3\x00', '\uff11.5']
+# a cell SQLite holds as a BLOB (a TEXT column keeps a BLOB as it is), read in Python as bytes; invalid UTF-8 among them
+BLOBS = [b'\xff\xfe7', b'7', b'1.50', b'', b'\x00', b' 7 ', b'\xc3\xa9', b'west']
 
 
 def outcome(fn, *args):
@@ -58,9 +64,9 @@ class ReadingsAgree(unittest.TestCase):
 
     def values(self) -> list:
         rnd = random.Random(20261208)
-        alphabet = '0123456789.-+ \t 　ab١eE_xKKß'
+        alphabet = '0123456789.-+ \t\x00\r\x1f\x85\x01\uff11\u0667 　ab١eE_xKKß'
         made = [''.join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 9))) for _ in range(20000)]
-        return [*SPELLINGS, *NUMBERS, *TEXTS, *KIND_SPELLINGS, *made, *(f' {s}' for s in SPELLINGS), *(f'{s}　' for s in SPELLINGS)]
+        return [*ODD, *SPELLINGS, *NUMBERS, *TEXTS, *KIND_SPELLINGS, *made, *(s + o for s in SPELLINGS[:10] for o in ODD[:6]), *(f' {s}' for s in SPELLINGS), *(f'{s}　' for s in SPELLINGS)]
 
     def table(self, values):
         conn = sqlite3.connect(':memory:')
@@ -73,11 +79,31 @@ class ReadingsAgree(unittest.TestCase):
     def test_row_text_and_canonical_read_every_value_as_python_does(self):
         values = self.values()
         conn = self.table(values)
-        got = conn.execute(f'SELECT v, {row_sql.row_text("v")}, {row_sql.canonical("v")} FROM t ORDER BY rowid').fetchall()
+        got = conn.execute(f'SELECT v, {row_sql.row_text("v")}, {row_sql.canonical_sql("v")} FROM t ORDER BY rowid').fetchall()
         self.assertEqual(len(got), len(values))
         for v, text, form in got:
             self.assertEqual(text, explorer._row_text(v), repr(v))
             self.assertEqual(form, _canonical(v), repr(v))
+
+    def test_a_cell_held_as_bytes_reads_as_python_reads_the_bytes(self):
+        conn = self.table(BLOBS)
+        self.assertEqual({t for (t,) in conn.execute('SELECT typeof(v) FROM t')}, {'blob'})
+        got = conn.execute(f'SELECT v, {row_sql.row_text("v")}, {row_sql.canonical_sql("v")} FROM t ORDER BY rowid').fetchall()
+        self.assertEqual([(text, form) for _, text, form in got], [(explorer._row_text(v), _canonical(v)) for v in BLOBS])
+        for word in ('7', 'x', 'west', 'b'):
+            sql, params = row_sql.contains('t', word)
+            got = conn.execute(f'SELECT v, {sql} FROM (SELECT v, {row_sql.row_text("v")} AS t FROM t) WHERE t IS NOT NULL', params).fetchall()
+            self.assertEqual([bool(h) for _, h in got], [word in explorer._row_text(v).casefold() for v in BLOBS if explorer._row_text(v) is not None])
+        for op in ('gt', 'le'):
+            sql, params = row_sql.number_cmp('t', op, 1.0)
+            got = conn.execute(f'SELECT {sql} FROM (SELECT v, {row_sql.row_text("v")} AS t FROM t) WHERE t IS NOT NULL', params).fetchall()
+            self.assertEqual([bool(h) for (h,) in got], [False] * len(got))   # str(bytes) is b'...', never a number
+
+    def test_a_lone_surrogate_cannot_reach_a_table(self):
+        """Not in the generator: sqlite3 refuses to store it, so no dataset holds one."""
+        conn = self.table([])
+        with self.assertRaises(UnicodeEncodeError):
+            conn.execute('INSERT INTO t VALUES (?)', ('a\ud800',))
 
     def test_a_number_compared_with_a_bound_reads_as_python_float_reads_it(self):
         values = [*NUMBERS, *self.values()[:3000]]
@@ -105,13 +131,13 @@ class ReadingsAgree(unittest.TestCase):
 
     def test_a_row_rule_keeps_the_rows_keeps_keeps(self):
         rnd = random.Random(7)
-        records = [{'team': rnd.choice(['west', ' west', 'WEST', 'east', '', None, '7', '7.0', '007']), 'k': rnd.choice(KIND_SPELLINGS)} for _ in range(400)]
+        records = [{'team': rnd.choice(['west', ' west', 'WEST', 'east', '', None, '7', '7.0', '007', *ODD]), 'k': rnd.choice(KIND_SPELLINGS)} for _ in range(600)]
         conn = sqlite3.connect(':memory:')
         self.addCleanup(conn.close)
         conn.execute('CREATE TABLE t ("team" TEXT, "k" TEXT)')
         conn.executemany('INSERT INTO t VALUES (?, ?)', [(r['team'], r['k']) for r in records])
         limits = [None, [], [[]], [[('team', 'west')]], [[('team', ' west ')], [('k', '1')]], [[('team', '7'), ('team', 'east')]], [[('missing', 'x')]],
-                  [[('missing', None)]], [[('k', '2.0'), ('team', 'WEST')], [('team', 'west'), ('team', 'east')]]]
+                  [[('missing', None)]], [[('k', '2.0'), ('team', 'WEST')], [('team', 'west'), ('team', 'east')]], [[('team', '7')]], [[('k', '1')]], [[('team', 'west\x00')]]]
         for limit in limits:
             sql, params = row_sql.rule_sql(limit, {'team', 'k'}, _quote)
             got = [bool(x) for (x,) in conn.execute(f'SELECT ({sql}) FROM t ORDER BY rowid', params)]
@@ -257,6 +283,30 @@ class PlantedWorld(UseLayerCase, Differential):
 
 
 class KeyWorld(Matrix, Differential):
+    def test_every_explorer_request_reads_in_one_read_transaction(self):
+        with self.service() as (base, out):
+            self.world(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                dana = accounts.get_user(conn, conn.execute("SELECT id FROM user WHERE username = 'dana'").fetchone()[0])
+                seen = []
+                conn.set_trace_callback(lambda sql: seen.append((sql.lstrip()[:6].upper(), conn.in_transaction)))
+                calls = [lambda: explorer.explore_meta(conn, dana, 'parts'), lambda: explorer.explore_table(conn, dana, {'type': 'parts', 'search': '7'}, 1),
+                         lambda: explorer.explore_chart(conn, dana, {'type': 'readings'}, {'kind': 'bar', 'group': None, 'fn': 'count'}),
+                         lambda: explorer.explore_object(conn, dana, 'parts', 1),
+                         lambda: explorer.explore_table(conn, dana, {'type': 'readings', 'pivot': {'relation': 'measures', 'side': 'to', 'source': {'type': 'parts'}}}, 1),
+                         lambda: explorer.select(conn, dana, explorer.normalize_query({'type': 'parts'}))]
+                for call in calls:
+                    seen.clear()
+                    call()
+                    reads = [inside for kind, inside in seen if kind in ('SELECT', 'WITH')]
+                    self.assertTrue(reads)
+                    self.assertEqual(reads, [True] * len(reads), seen)
+                    self.assertFalse(conn.in_transaction)
+            finally:
+                conn.set_trace_callback(None)
+                conn.close()
+
     def test_the_explorer_answers_as_before_on_the_key_table(self):
         with self.service() as (base, out):
             self.world(base)
@@ -300,7 +350,8 @@ class MadeWorld(SigningTestCase, Differential):
             detail = bob.get('/api/workspace/relations/link_thing')[1]
             self.assertEqual(bob.post('/api/workspace/queue/confirm', {'element': 'relation:link_thing', 'version': detail['version'], 'seen': detail['check']['signature']})[0], 200)
             ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
-            rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]}]
+            rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]},
+                     {'column': 'id', 'value': '7', 'user_ids': [ids['hank']]}, {'column': 'num', 'value': '1.5', 'user_ids': [ids['vic']]}]
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': rules})[0], 200)
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing2', 'rules': [{'column': 'k', 'value': '1', 'user_ids': [ids['rita'], ids['alba']]}]})[0], 200)
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'thing', 'column': 'txt', 'visible_to': [ids['ann'], ids['bob']]})[0], 200)
@@ -320,7 +371,7 @@ class MadeWorld(SigningTestCase, Differential):
         its places)."""
         rnd = random.Random(1208)
         tables = dict(conn.execute("SELECT d.name, d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id"))
-        ids = [*SPELLINGS, ' 8 ', '-0', '0.0', '9.000', 'x　']
+        ids = [*ODD[:12], *SPELLINGS, ' 8 ', '-0', '0.0', '9.000', 'x　']
         conn.execute('BEGIN IMMEDIATE')
         for i in range(len(THINGS)):
             conn.execute(f'UPDATE {_quote(tables["things"])} SET id = ?, team = ?, num = ?, txt = ?, k = ?, day = ? WHERE rowid = ?',
@@ -328,6 +379,9 @@ class MadeWorld(SigningTestCase, Differential):
                           KIND_SPELLINGS[i % len(KIND_SPELLINGS)], rnd.choice(['2024-01-05', '2024-1-5', ' 2023-12-31', None, '2024-02-30', 'soon']), i + 1))
         for i in range(len(LINKS)):
             conn.execute(f'UPDATE {_quote(tables["links"])} SET thing = ?, w = ? WHERE rowid = ?', (rnd.choice([*ids, ' 7', '7.0', 'rx-a', '1.5', '', None, '42 ']), NUMBERS[i % len(NUMBERS)], i + 1))
+        for rowid, column, blob in ((3, 'txt', BLOBS[0]), (4, 'num', b'1.50'), (6, 'id', b'7'), (7, 'team', b'west'), (8, 'k', b'1')):
+            conn.execute(f'UPDATE {_quote(tables["things"])} SET {_quote(column)} = ? WHERE rowid = ?', (blob, rowid))
+        conn.execute(f'UPDATE {_quote(tables["links"])} SET thing = ? WHERE rowid = 2', (b'7',))
         conn.execute(f'DELETE FROM {_quote(tables["things"])} WHERE rowid = 5')
         conn.execute(f'DELETE FROM {_quote(tables["links"])} WHERE rowid = 1')
         conn.execute('COMMIT')

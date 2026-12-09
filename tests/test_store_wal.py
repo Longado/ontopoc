@@ -131,5 +131,29 @@ class RowsInFewSteps(unittest.TestCase):
         self.assertLess(counting.fetched, 20)
 
 
+
+class SQLiteItNeeds(unittest.TestCase):
+    """What the store's SQL needs of SQLite: window functions (3.25), row values (3.15) and the JSON functions (built in from 3.38; Debian's builds have them
+    earlier). `->` and `->>` (3.38) are not used, so an older SQLite with JSON still reads every page; this fails, naming the version, where one is missing."""
+
+    def test_the_sqlite_here_has_what_the_store_uses(self):
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        version = sqlite3.sqlite_version
+        self.assertGreaterEqual(sqlite3.sqlite_version_info, (3, 25, 0), f'SQLite {version} is older than 3.25: no window functions')
+        for sql in ("SELECT ROW_NUMBER() OVER (ORDER BY 1)", "SELECT (1, 2) IN (VALUES (1, 2))", "SELECT json_extract(value, '$[0]') FROM json_each('[[1]]')",
+                    "SELECT json_group_array(json(json_array(1, 'a', NULL)))", "SELECT instr(CAST('a' AS BLOB), x'00')"):
+            try:
+                conn.execute(sql).fetchall()
+            except sqlite3.Error as exc:
+                self.fail(f'SQLite {version} cannot run {sql}: {exc}')
+
+    def test_no_sql_in_the_package_uses_the_json_arrows(self):
+        import ontology_poc_generator
+        package = Path(ontology_poc_generator.__file__).parent
+        found = [f'{p.name}:{n}' for p in sorted(package.glob('*.py')) for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1) if ' ->> ' in line or " -> '$" in line]
+        self.assertEqual(found, [], 'SQLite before 3.38 has no -> or ->>: use json_extract')
+
+
 if __name__ == '__main__':
     unittest.main()
