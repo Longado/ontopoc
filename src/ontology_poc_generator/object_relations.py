@@ -326,23 +326,39 @@ def _link_both(conn, l_table: str, tables: dict, l_cols: dict, cols: dict, form:
             conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
 
 
-def shared_pairs(conn, content: dict) -> int | None:
-    """How many pairs a many-to-many relation on a shared key makes over all the current rows; None when a dataset is gone."""
+def shared_pairs(conn, content: dict, reader) -> int | None:
+    """How many pairs a many-to-many relation on a shared key makes over the rows this reader may read (reader_rows.Reader: each table read under their own
+    limit, with its marker; a reader no rule limits counts every row); None when a dataset is gone. Whether a question may walk it is decided on this
+    (workspace_questions._walk_problem): a count over every row would refuse a row-limited person for rows they may not read. A dataset version's table is
+    never changed once imported, so the count is kept per version of each side and the reader's limit on it, as query_sql.KEY_CHECKS keeps a key check."""
     rows = {e: element_row(conn, type_id(content[e])) for e in ('from', 'to')}
     if any(r is None for r in rows.values()):
         return None
     ds = {e: current_dataset(conn, _content(r)['dataset']) for e, r in rows.items()}
     if any(d is None for d in ds.values()):
         return None
-    return _pair_count(conn, {e: _quote(d['table_name']) for e, d in ds.items()}, {e: key_columns(content, e) for e in ('from', 'to')}, key_form(conn))
+    from ontology_poc_generator import query_sql
+    cols = {e: key_columns(content, e) for e in ('from', 'to')}
+    form = key_form(conn)
+    cache = ('pairs', *((d['id'], d['file_sha256'], d['imported_at'], d['table_name'], reader.limit(conn, d['name']).key, tuple(cols[e])) for e, d in ds.items()), form)
+
+    def count() -> int:
+        rules = {e: reader_rows.where(conn, d, reader, [c[1] for c in conn.execute(f'PRAGMA main.table_info({_quote(d["table_name"])})')], _quote)
+                 for e, d in ds.items()}
+        return _pair_count(conn, {e: _quote(d['table_name']) for e, d in ds.items()}, cols, form, rules)
+    return query_sql.key_check(conn, cache, count)
 
 
-def _pair_count(conn, tables: dict, cols: dict, form: str) -> int:
-    """How many pairs of rows a join on the shared key makes: for each key both sides have, the rows of one side times the rows of the other."""
+def _pair_count(conn, tables: dict, cols: dict, form: str, rules: dict | None = None) -> int:
+    """How many pairs of rows a join on the shared key makes: for each key both sides have, the rows of one side times the rows of the other. `rules`: each
+    side's (condition, params) from reader_rows.where, to count over a reader's rows only."""
+    rules = rules or {}
     grouped = lambda end: (f'SELECT {", ".join(f"{form}({_quote(c)}) AS k{i}" for i, c in enumerate(cols[end]))}, COUNT(*) AS n FROM {tables[end]} t '
-                           f'WHERE {_all_filled("t", cols[end])} GROUP BY {", ".join(f"{form}({_quote(c)})" for c in cols[end])}')   # by the key itself: GROUP BY k0 would read a column called k0
+                           f'WHERE {_all_filled("t", cols[end])}{f" AND {rules[end][0]}" if end in rules else ""} '
+                           f'GROUP BY {", ".join(f"{form}({_quote(c)})" for c in cols[end])}')   # by the key itself: GROUP BY k0 would read a column called k0
     on = ' AND '.join(f'a.k{i} = b.k{i}' for i in range(len(cols['from'])))
-    return conn.execute(f'SELECT COALESCE(SUM(a.n * b.n), 0) FROM ({grouped("from")}) a JOIN ({grouped("to")}) b ON {on}').fetchone()[0]
+    params = [*(rules['from'][1] if 'from' in rules else ()), *(rules['to'][1] if 'to' in rules else ())]
+    return conn.execute(f'SELECT COALESCE(SUM(a.n * b.n), 0) FROM ({grouped("from")}) a JOIN ({grouped("to")}) b ON {on}', params).fetchone()[0]
 
 
 # --- the pairs a relation joins ------------------------------------------------------------------------------------------------------------------

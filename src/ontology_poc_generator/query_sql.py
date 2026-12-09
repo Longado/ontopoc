@@ -49,7 +49,27 @@ IN_SQL: dict[str, int] = {}   # what was asked -> how many times it was worked o
 KEY_CHECKS: dict[tuple, tuple[bool, bool]] = {}   # (workspace file, dataset version, table, its last row, key, the limit's key, readable key columns) -> (each key
 # on one row, every row keyed). A dataset version's table is never changed once imported (an import makes a new version), so the answer holds while the version
 # does. Keyed on the limit (reader_rows.Limit.key), not the person: shared by everyone under one rule, never between two limits
+# key_check keeps other such facts in it the same way (a shared key's pair count under one limit: object_relations.shared_pairs)
 _COUNTS = threading.Lock()
+
+
+def key_check(conn, cache: tuple, work):
+    """KEY_CHECKS[(the workspace file, *cache)], worked out by work() the first time: for a fact about a dataset version under one reader's limit kept by
+    another module (object_relations.shared_pairs). `cache` must name each version (id, file sha, imported_at, table) and the limit's key. Never kept for a
+    database in memory."""
+    where = next((f for _, n, f in conn.execute('PRAGMA database_list') if n == 'main'), '') or ''
+    if not where:
+        return work()
+    key = (where, *cache)
+    with _COUNTS:
+        known = KEY_CHECKS.get(key)
+    if known is None:
+        known = work()
+        with _COUNTS:
+            if len(KEY_CHECKS) > 1000:
+                KEY_CHECKS.clear()
+            KEY_CHECKS[key] = known
+    return known
 
 
 def fell_back(what: str, why: str) -> None:
