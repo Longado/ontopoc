@@ -1,7 +1,8 @@
 """Rows as one reader sees them: the one checked place for what a person a row rule limits learns from rows (card row-rule-checkpoint, D40).
 
 Whatever reaches a response, a notice, an e-mail, a model prompt or an outside tool's input is worked out from the rows of the person it goes to, read here,
-or from a stored fact about every row that whole_rows / whole_data say that person may be told. A read of every row happens only through everything(), for
+or from a stored fact about every row that object_types.row_ruled_on / limited_on say that person may be told (no row rule limits them on the types / no
+row rule and no column kept from them on what the element reads). A read of every row happens only through everything(), for
 one of PURPOSES, at a site tests/reader_probe.WHOLE_DATA_SITES lists with its reason. The interface, all of it:
 
     reader_of(conn, user, profile=None) -> Reader
@@ -23,9 +24,6 @@ one of PURPOSES, at a site tests/reader_probe.WHOLE_DATA_SITES lists with its re
     everything(conn, dataset, purpose) -> [(row number, record)]
         Every row, for a write, an integrity check whose verdict sets a team state, or an admins-only route; the statement carries /*whole:<purpose>:ds_N*/.
         whole_marker(dataset, purpose) is that marker for a statement written in SQL.
-    whole_rows(conn, person, types=(), elements=()) / whole_data(conn, row, person) -> bool
-        May this person be told a stored fact about every row of these types (no row rule limits them on one) / about every row and column of what the
-        element reads (no row rule and no column kept from them)?
 
 The marker, and every cache keyed on it (query_sql.KEY_CHECKS), stands for the limit applied, never for the person: row_rules.without_rules(user) keeps the
 person's id and drops their rule, so it gets the key of every row. Two people with the same rule share a key; two different limits never do. KNOWN keeps
@@ -198,16 +196,6 @@ def where(conn, dataset: dict, reader: Reader, columns, quote) -> tuple[str, lis
 def everything(conn, dataset: dict, purpose: str) -> list[tuple[int, dict]]:
     from ontology_poc_generator.workspace_store import dataset_records
     return dataset_records(conn, dataset, mark=whole_marker(dataset, purpose), numbered=True)
-
-
-def whole_rows(conn, person: dict | None, types=(), elements=()) -> bool:
-    from ontology_poc_generator.object_types import row_ruled_on
-    return not row_ruled_on(conn, person, types, elements)
-
-
-def whole_data(conn, row: dict, person: dict | None) -> bool:
-    from ontology_poc_generator.object_types import limited_on
-    return not limited_on(conn, row, person)
 
 
 # --- whose work it is ---------------------------------------------------------------------------------------------------------------------------------------
