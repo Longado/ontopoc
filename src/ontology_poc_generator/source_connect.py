@@ -16,7 +16,6 @@ from __future__ import annotations
 from ontology_poc_generator.import_limits import pull_max_bytes, statement_seconds
 from ontology_poc_generator.lang import tr
 import contextlib
-import importlib
 import importlib.util
 import ipaddress
 import json

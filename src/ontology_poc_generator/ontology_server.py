@@ -41,7 +41,7 @@ from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, T
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway, model_missing
 from ontology_poc_generator.model_preview import model_preview
 from ontology_poc_generator.agent_harness import LoggedGateway, calls_here
-from ontology_poc_generator import heavy_work, model_text, workspace_datasets
+from ontology_poc_generator import heavy_work, model_text
 from ontology_poc_generator.name_variants import propose_name_variants
 from ontology_poc_generator.object_rows import find_instances, neighbourhood, object_rows
 from ontology_poc_generator.review_stack import check_mode, relation_band
@@ -80,7 +80,7 @@ from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator import downloads
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, StageRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, prepare as prepare_upload, release as release_upload, heavy as heavy_upload, stage_file, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1371,8 +1371,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     return handler.rfile.read(n)
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
-                answer = workspace_datasets.stage_file(conn, Body(), length, unquote(self.headers.get('X-Filename', '')), self.user)
-            except workspace_datasets.StageRefused as exc:
+                answer = stage_file(conn, Body(), length, unquote(self.headers.get('X-Filename', '')), self.user)
+            except StageRefused as exc:
                 self.reply(exc.status, {'error': str(exc)})
                 return
             finally:
@@ -1393,17 +1393,17 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     raise ValueError(tr('请求里要有 files 列表', 'The request needs a files list'))
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
-                    prepared = workspace_datasets.prepare(conn, parts, self.user, preview)   # outside the lock: staged files are read here
+                    prepared = prepare_upload(conn, parts, self.user, preview)   # outside the lock: staged files are read here
                     if preview:
                         with runs_lock:   # no write lands while the file is copied and the upload is tried on the copy
                             answer = moved_by_upload(output_dir / 'workspace.sqlite', parts, self.signer(payload, 'who'), self.user, prepared=prepared)
                         self.reply(200, answer)
                         return
                     busy = lambda exc: heavy_work.TooBusy(exc.retry, exc.mine)
-                    with (heavy_work.slot(heavy_work.who_of(self.user), refused=busy) if workspace_datasets.heavy(prepared) else nullcontext()), runs_lock:
+                    with (heavy_work.slot(heavy_work.who_of(self.user), refused=busy) if heavy_upload(prepared) else nullcontext()), runs_lock:
                         results = upload_datasets(conn, parts, self.signer(payload, 'who'), self.user, prepared=prepared)
                 finally:
-                    workspace_datasets.release(prepared)
+                    release_upload(prepared)
                     conn.close()
             except UploadRefused as exc:
                 self.reply(400, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
