@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { fileToBase64, getDataset, getDatasets, previewUpload, uploadDatasets } from "./api.js";
+import { getDataset, getDatasets, getReadiness, previewUpload, stageFile, uploadDatasets } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { t, useT } from "./i18n/index.js";
 import { ImpactList } from "./ImpactList.jsx";
 import { impactMatters } from "./impactModel.js";
 import { Select } from "./Select.jsx";
 import { diffRowLines, diffText, formulaLines, headerLines } from "./versionText.js";
-import { ACCEPT, afterUpload, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
+import { ACCEPT, MAX_TOTAL, afterUpload, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, stagedPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
 
 const WHO_KEY = "ontopoc.who";
 
@@ -94,10 +94,12 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
   const [error, setError] = useState("");
   const [refused, setRefused] = useState({});   // the service's problem with each file, by its position
   const [loaded, setLoaded] = useState(false);
+  const [maxBytes, setMaxBytes] = useState(MAX_TOTAL);   // the most one upload may carry, as the service says it
 
   useEffect(() => {
     ref.current.showModal();
     getDatasets().then((list) => setNames(list.map((d) => d.name)), (e) => setError(e.message)).finally(() => setLoaded(true));
+    getReadiness().then((r) => setMaxBytes(r.limits?.upload_max_bytes ?? MAX_TOTAL), () => {});
   }, []);
 
   // the key-column choices come from the target dataset's own columns
@@ -130,7 +132,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
   useEffect(() => {
     ref.current?.querySelector(".file.refused")?.scrollIntoView({ block: "nearest" });   // the refused file may be below the fold
   }, [refused]);
-  const problem = loaded ? uploadProblem(files, choices, names) : "";
+  const problem = loaded ? uploadProblem(files, choices, names, maxBytes) : "";
   const close = () => {
     ref.current.close();
     onClose();
@@ -142,7 +144,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     if (!reviewedPayload) setPhase("checking");
     setError("");
     try {
-      const payload = reviewedPayload ?? uploadPayload(who, files, await Promise.all(files.map(fileToBase64)), choices);
+      const payload = reviewedPayload ?? stagedPayload(who, files, (await Promise.all(files.map(stageFile))).map((s) => s.staged), choices);   // each file sent as itself first
       if (!isCurrent()) return;
       if (!reviewedPayload && (changesExisting(payload) || hasExcel(files))) {   // an Excel file is tried on a copy too: its formula notes come before the write
         const found = await previewUpload(payload);

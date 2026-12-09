@@ -12,14 +12,14 @@ const suffix = (filename) => (filename.match(/\.[^.]+$/)?.[0] || "").toLowerCase
 
 export const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-/** "" when these files can be sent, else why not. */
-export function filesProblem(files) {
+/** "" when these files can be sent, else why not. `max`: the most one upload may carry, as the service says it (readiness limits.upload_max_bytes). */
+export function filesProblem(files, max = MAX_TOTAL) {
   if (!files.length) return t("data.upl.chooseFile");
   for (const file of files) {
     if (![".xlsx", ".csv"].includes(suffix(file.name))) return t("data.upl.onlyTypes", { file: file.name });
   }
   const total = files.reduce((n, f) => n + f.size, 0);
-  return total > MAX_TOTAL ? t("data.upl.tooBig", { total: sizeText(total), max: sizeText(MAX_TOTAL) }) : "";
+  return total > max ? t("data.upl.tooBig", { total: sizeText(total), max: sizeText(max) }) : "";
 }
 
 /**
@@ -56,8 +56,8 @@ export function choiceProblem(filename, choice, datasetNames) {
 }
 
 /** The first problem across all files, or "" — including two files that would write the same dataset. */
-export function uploadProblem(files, choices, datasetNames) {
-  const whole = filesProblem(files);
+export function uploadProblem(files, choices, datasetNames, max = MAX_TOTAL) {
+  const whole = filesProblem(files, max);
   if (whole) return whole;
   for (let i = 0; i < files.length; i += 1) {
     const why = choiceProblem(files[i].name, choices[i], datasetNames);
@@ -70,11 +70,20 @@ export function uploadProblem(files, choices, datasetNames) {
 
 /** The request body; the new-name field is sent only when the person changed it from the file's name. */
 export function uploadPayload(who, files, contents, choices) {
+  return payloadOf(who, files, choices, (file, i) => ({ filename: file.name, content_base64: contents[i] }));
+}
+
+/** The same body for files staged first (POST /api/workspace/datasets/stage): each is named by the id the service gave it. */
+export function stagedPayload(who, files, ids, choices) {
+  return payloadOf(who, files, choices, (file, i) => ({ staged: ids[i] }));
+}
+
+function payloadOf(who, files, choices, baseOf) {
   return {
     who: who.trim(),
     files: files.map((file, i) => {
       const choice = choices[i];
-      const base = { filename: file.name, content_base64: contents[i] };
+      const base = baseOf(file, i);
       if (choice.kind === "new") return choice.name.trim() === stem(file.name) ? base : { ...base, name: choice.name.trim() };
       if (choice.kind === "overwrite") return { ...base, target: choice.target, mode: "overwrite" };
       return { ...base, target: choice.target, mode: "update_by_key", key_columns: choice.keyColumns };

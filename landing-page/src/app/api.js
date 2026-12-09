@@ -93,6 +93,10 @@ export const confirmOwnWords = (name, version) =>
 export const previewUpload = (payload) =>
   request("/api/workspace/datasets/upload/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 
+/** One table file sent as itself (the browser streams it), kept by the service for this person until an upload names it: {staged, filename, bytes}. */
+export const stageFile = (file) =>
+  request("/api/workspace/datasets/stage", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(file.name) }, body: file });
+
 export const uploadDatasets = (payload) =>
   request("/api/workspace/datasets/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then((b) => b.results);
 
