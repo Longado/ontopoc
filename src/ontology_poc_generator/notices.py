@@ -39,7 +39,7 @@ from ontology_poc_generator.object_types import (ACTION_PREFIX, CAUSE_WORDS, DER
                                                  TypeRefused, _content, _label, _state_view, _visible, confirmer_people, element_row, limited_on, type_id, whole_type_row)
 from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns, reads_hidden
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, each_record, log_line, now_text
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, each_record, log_line, now_text
 
 MAX_RECIPIENTS = 5
 MAX_NOTICE_CONDITIONS = 5
