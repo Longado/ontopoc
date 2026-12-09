@@ -157,6 +157,14 @@ def set_access(conn, english_name: str, visible_to, who: str | None) -> dict:
 
 # --- columns kept from people ---------------------------------------------------------------------------------------------------------------------------
 
+def anything_hidden(conn, user: dict | None) -> bool:
+    """Whether any object type holds something kept from this person: the type itself, rows a row rule keeps from them, or a column kept from them
+    (_type_hidden). From their own limits only. Admins and the local no-sign-in person: nothing."""
+    if user is None or user['role'] == 'admin':
+        return False
+    return any(_type_hidden(conn, e, user, set()) for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' ORDER BY element_id"))
+
+
 def column_allowed(conn, type_element_id: str) -> dict[str, list[int]]:
     """{column: the user ids who may see it} for the columns of this type that are not everyone's."""
     return {c: json.loads(ids) for c, ids in conn.execute('SELECT column_name, user_ids_json FROM column_access WHERE type_id = ?', (type_element_id,))}

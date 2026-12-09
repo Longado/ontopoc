@@ -18,9 +18,11 @@ changed since is not offered until the profile is edited and confirmed again.
 
 Asking. Through such a profile the question writer (ask_steps) is told the tools it may call, below every rule, their names and descriptions inside an
 outside-text block. In its first reply it may ask for at most CALLS_PER_QUESTION calls; code checks each (the profile's, available, within the token's scope: a
-tool still marked read-only, whoever asks; every input value goes out only when it is in the asker's own words of this question, or a value of a cell they
-read through this profile and may send, never one of a column marked "don't send values" they did not write: anything else is refused alike, whether a
-row a rule keeps from them, a column kept from them or no row holds it, _carries), makes it, screens what comes back (no control characters, no marker words
+tool still marked read-only, whoever asks; every input value checked by one of two rules, chosen by the asker's own limits alone (hidden_from). For an asker
+nothing is hidden from, the don't-send rule of model calls: no value of a column marked "don't send values", nor of a type the profile leaves out (kept_values,
+_carries_kept): refusing what they may read anywhere tells them nothing. For an asker something is hidden from, a value goes out only when it is in their own
+words of this question, or a value of a cell they read through this profile and may send, never one of a column marked "don't send values" they did not
+write: anything else is refused alike, whether a row a rule keeps from them, a column kept from them or no row holds it (sendable, _carries)), makes it, screens what comes back (no control characters, no marker words
 and no runs of five dashes or equals signs: it cannot close its block), and hands it back in an outside-text block for the plan. A failing, slow or oversized
 call fails only itself, with a reason code and never the server's own words. Every call, refused or not, is a line of outside_call (append-only).
 
@@ -101,7 +103,8 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the server
     'not_offered': ('这个工具不在这个智能体能用的工具里（没有配置、服务器没测通，或工具说明改过还没重新确认）', 'This tool is not among the tools this agent may use (not named, its server not tested, or its description changed and not confirmed again)'),
     'too_many_calls': (f'一个问题最多调用 {CALLS_PER_QUESTION} 次外部工具', f'A question may call outside tools at most {CALLS_PER_QUESTION} times'),
     'not_read_only': ('这个工具没有被管理员标为只读：提问从不写外部系统，所以不调用它（要写外部系统，走行为和人工批准）', 'An admin has not marked this tool as reading only: asking never writes to an outside system, so it is not called (a write goes through actions and a person\'s approval)'),
-    'kept_value': ('输入里有不能发出去的值：只发出这次问题里你自己写的字，或你能读、可以发送的数据里的值', 'The input holds a value that may not be sent: only words you wrote in this question, or values of data you read and may send, go out'),
+    'kept_value': ('输入里有不能发出去的值（标了不发送取值的列、你看不到的列或行）', 'The input holds a value that may not be sent (a column marked not to send values, or a column or row kept from you)'),
+    'not_sendable': ('输入里有不能发出去的值：只发出这次问题里你自己写的字，或你能读、可以发送的数据里的值', 'The input holds a value that may not be sent: only words you wrote in this question, or values of data you read and may send, go out'),
     'bad_arguments': ('调用要写成 {"tool": 工具, "arguments": {…}}，参数不能太长', 'A call is {"tool": tool, "arguments": {...}}, and its arguments may not be too long'),
     'marker': ('工具返回的文字里有像标记行的写法（标记行的字，或五个以上连着的 - 或 =），没有交给模型', "The tool's text holds something like a marker line (a marker's words, or five or more dashes or equals signs in a row), so it was not given to the model"),
     'unsafe_text': ('工具返回的文字里有控制字符、段落分隔符或看不见的字符，没有交给模型', "The tool's text holds control characters, line separators or invisible characters, so it was not given to the model"),
@@ -902,6 +905,66 @@ def _names(schema, depth: int = 0) -> set:
     return out
 
 
+def kept_values(conn, user: dict | None, sc: dict) -> set:
+    """The values a tool input may not carry, normalised: every stored value of the datasets object types read that this asker does not read through this
+    profile (a column kept from them, a type they may not see or the profile leaves out), and every value of a column marked "don't send values", whoever asks.
+    A row a rule keeps from the asker is not there for them (as PostgreSQL row-level security reads it): its values are neither refused nor let through on its
+    account, so a value only such rows hold goes out as one no row holds does. Refusing it would tell the asker that hidden rows hold it; and what the model
+    writes into an input it read from the asker's rows, or from the asker."""
+    from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator.object_types import TYPE_PREFIX, type_id
+    from ontology_poc_generator.row_rules import keeps, restriction
+    from ontology_poc_generator.type_access import hidden_values
+    from ontology_poc_generator.workspace_store import current_dataset, dataset_records
+    readable, never, kept = set(), set(), set()
+    with wq._heavy(user):   # every row of every dataset a type reads: read in one slot of heavy_work, as an answer's rows are
+        for name, t in sc['types'].items():
+            columns = (set(t['content']['key']) | {p['column'] for p in t['content']['properties']}) - hidden_values(conn, type_id(name))
+            for _, r in wq._readable_rows(conn, sc, t['dataset']['name'], t['dataset']):
+                readable |= {_norm(r[c]) for c in columns if r.get(c) not in (None, '')}
+        datasets, dont_send, limits = {}, {}, {}
+        for element_id, content in conn.execute("SELECT element_id, content_json FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
+            dataset = json.loads(content).get('dataset')
+            if isinstance(dataset, str):
+                datasets.setdefault(dataset, current_dataset(conn, dataset))
+                dont_send.setdefault(dataset, set()).update(hidden_values(conn, element_id))
+                limit = restriction(conn, element_id, user)
+                if limit is not None:
+                    limits.setdefault(dataset, []).append(limit)
+        for name, dataset in datasets.items():
+            if dataset is None:
+                continue
+            for r in dataset_records(conn, dataset):
+                if any(not keeps(r, limit) for limit in limits.get(name, ())):   # a row a rule keeps from the asker: not there for them
+                    continue
+                for c, v in r.items():
+                    if v in (None, ''):
+                        continue
+                    n = _norm(v)
+                    if c in dont_send.get(name, ()):
+                        never.add(n)
+                    elif n not in readable:
+                        kept.add(n)
+    return kept | never
+
+
+def _carries_kept(arguments, kept: set) -> bool:
+    """Main's check, for an asker nothing is hidden from (hidden_from): whether an input holds a value kept_values names."""
+    for leaf in _leaves(arguments):
+        n = _norm(leaf)
+        if n in kept or any(len(k) >= 4 and k in n for k in kept):
+            return True
+    return False
+
+
+def hidden_from(conn, user: dict | None) -> bool:
+    """Whether anything is hidden from this asker: on any object type, a row rule that does not give them every row, a column kept from them, or the type
+    itself kept from them (type_access.anything_hidden). Read from their own limits only, never from what any row holds, so which input rule runs (run) tells
+    them nothing about the data. A profile that leaves out a type they read is not a limit: they read that type outside it."""
+    from ontology_poc_generator.type_access import anything_hidden
+    return anything_hidden(conn, user)
+
+
 def sendable(conn, user: dict | None, sc: dict) -> set:
     """The values a tool input may carry from the data, normalised: those of the cells this asker reads through this profile and may send. Read through the
     asker's own rows only (workspace_questions._readable_rows: a row rule applied, the columns kept from them dropped) of the types in the scope, which the
@@ -962,7 +1025,7 @@ def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], unm
     by_ref = {t['ref']: t for t in tools}
     named = {t['ref'] for t in profile['content'].get('tools') or []}
     asked = asked if isinstance(asked, list) else [asked]
-    calls, allowed, said, listed = [], None, _norm(question), None
+    calls, allowed, said, listed, strict = [], None, _norm(question), None, None
     for i, item in enumerate(asked[:CALLS_PER_QUESTION + 5]):
         ref = item.get('tool') if isinstance(item, dict) else None
         arguments = item.get('arguments', {}) if isinstance(item, dict) else None
@@ -975,12 +1038,20 @@ def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], unm
         if not isinstance(ref, str) or not isinstance(arguments, dict) or _depth(arguments) > MAX_DEPTH or len(json.dumps(arguments, ensure_ascii=False)) > MAX_ARGUMENTS:
             code, inputs = 'bad_arguments', None
         else:
-            allowed = sendable(conn, user, sc) if allowed is None else allowed
-            if tool is None:   # not offered: its argument names are still the ones its server lists for it, if any (refused below either way)
-                listed = _listed(conn) if listed is None else listed
-            schema = tool['input_schema'] if tool is not None else listed[ref][1]['input_schema'] if ref in listed else None
-            if _carries(arguments, allowed, said, _names(schema)):
-                code, inputs = 'kept_value', {'withheld': 'kept_value'}   # the values it carried are not written down either
+            strict = hidden_from(conn, user) if strict is None else strict
+            if not strict:   # nothing is hidden from the asker: main's rule
+                allowed = kept_values(conn, user, sc) if allowed is None else allowed
+                if _carries_kept(arguments, allowed):
+                    code = 'kept_value'
+            else:
+                allowed = sendable(conn, user, sc) if allowed is None else allowed
+                if tool is None:   # not offered: its argument names are still the ones its server lists for it, if any (refused below either way)
+                    listed = _listed(conn) if listed is None else listed
+                schema = tool['input_schema'] if tool is not None else listed[ref][1]['input_schema'] if ref in listed else None
+                if _carries(arguments, allowed, said, _names(schema)):
+                    code = 'not_sendable'
+            if code is not None:
+                inputs = {'withheld': code}   # the values it carried are not written down either
         if code is None:
             code = 'too_many_calls' if i >= CALLS_PER_QUESTION else 'not_read_only' if ref in unmarked else 'not_offered' if tool is None else None
         outcome = 'refused' if code else 'ok'
