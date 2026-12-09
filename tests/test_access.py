@@ -79,6 +79,23 @@ class RouteTableTests(unittest.TestCase):
         for method, path, role in (('POST', '/api/workspace/checked', 'builder'), ('GET', '/api/workspace/checked/question/3', 'builder'), ('GET', '/api/workspace/checked/question/x', None)):
             self.assertEqual(route_role(method, path), role, (method, path))
 
+    def test_every_post_route_has_a_capability_or_a_reason(self):
+        """A POST that changes anything names the capability a custom role may withdraw (rights.CAPS); one with none says why in access.NO_CAP."""
+        from ontology_poc_generator import access, rights
+        self.assertEqual([r[:3] for r in access.TABLE], [tuple(r) for r in access.ROUTES])   # ROUTES is the table without its capability column
+        missing = [p for m, p, _, cap in access.TABLE if m == 'POST' and not access.caps_named(cap) and p not in access.NO_CAP]
+        self.assertEqual(missing, [])
+        self.assertTrue(all(isinstance(why, str) and why for why in access.NO_CAP.values()))
+        self.assertEqual(sorted(set(access.NO_CAP) - {p for m, p, _, cap in access.TABLE if m == 'POST' and not access.caps_named(cap)}), [])
+        named = {c for *_, cap in access.TABLE for c in access.caps_named(cap)}
+        self.assertEqual(named, set(rights.CAPS))   # every capability is used, and none is made up
+        for path in access.PERSON_ONLY_POSTS:
+            self.assertTrue(access.route_cap('POST', path), path)
+        for path in ('/api/workspace/types/confirm', '/api/workspace/queue/confirm', '/api/workspace/pipelines/confirm', '/api/workspace/profiles/confirm'):
+            self.assertEqual(access.route_cap('POST', path), 'confirm', path)
+        self.assertEqual(access.route_cap('POST', '/api/workspace/types/update'), 'edit_types')
+        self.assertIsNone(access.route_cap('GET', '/api/workspace/types'))
+
     def test_a_pattern_matches_the_whole_path(self):
         self.assertEqual(required_role('GET', '/api/workspace/datasets/../../users'), 'viewer')   # no traversal on the server: it is a name, so this is a viewer read of a dataset
         self.assertEqual(required_role('POST', '/api/ontology/confirm/extra'), 'admin')

@@ -1,0 +1,321 @@
+"""Per-asset edit rights and custom roles (rights.py, card edit-rights-custom-roles).
+
+A custom role is a named bundle that only narrows Viewer or Builder: `user.role` keeps the base role, so what a person reads (row rules, type lists, the admin
+bypass) is decided as before, and a capability it withdraws is refused at the gate (access.TABLE's capability column) or on the asset (rights.may). An edit
+list on a type, an agent profile, a function or a board names people and roles; its owner and the admins are always on it. Walked through the real service
+with invented tables (articles and tags); "Catalog desk" and "Modeller (no confirm)" are custom roles made here."""
+import json
+import sqlite3
+import unittest
+
+from ontology_poc_generator import access, rights
+from ontology_poc_generator.workspace_store import open_workspace
+from tests.test_access import Client
+from tests.test_relations_many import ARTICLE, ARTICLES, TAG, TAGS, table
+from tests.test_two_person import SigningTestCase
+
+EN = {'headers': {'Accept-Language': 'en'}}
+FUNCTION_CODE = "def process(tables):\n    return [{'id': r['id']} for r in tables['articles']]\n"
+FUNCTION = {'english_name': 'article_ids', 'name': 'Article ids', 'description': 'Each article id', 'inputs': [{'name': 'articles', 'type': 'article'}],
+            'code': FUNCTION_CODE, 'columns': [{'name': 'id', 'type': 'text'}]}
+PROFILE = {'english_name': 'catalog_desk', 'name': 'Catalog desk agent', 'instructions': 'Answer about articles.',
+           'scope': {'types': ['article'], 'relations': [], 'views': [], 'measures': []}, 'style': {'language': 'en', 'brevity': 'short', 'units': ''},
+           'skills': ['ask_steps']}
+BOARD_SPEC = {'components': [{'id': 'n', 'title': 'Articles', 'query': {'type': 'article'}, 'chart': {'kind': 'number'}}]}
+
+
+class RightsCase(SigningTestCase):
+    def world(self, base):
+        """Ann (owner of what she puts forward), Bob and Carl (builders), Vera (a viewer); the article and tag types put forward by Ann and confirmed by Bob."""
+        team = self.people(base, 'ann', 'bob', 'carl', 'vera', roles={'vera': 'viewer'})
+        self.ok(team['ann'].post('/api/workspace/datasets/upload', {'files': [table('articles', ARTICLES), table('tags', TAGS)]}))
+        for payload in (ARTICLE, TAG):
+            self.ok(team['ann'].post('/api/workspace/types', payload))
+            shown = team['bob'].get(f'/api/workspace/types/{payload["english_name"]}')[1]
+            self.ok(team['bob'].post('/api/workspace/types/confirm', {'id': payload['english_name'], 'version': shown['version'], 'seen': shown['seen']}))
+        ids = {u['username']: u['id'] for u in team['admin'].get('/api/users')[1]['users']}
+        return team, ids
+
+    def ok(self, response, status=200):
+        self.assertEqual(response[0], status, response[1])
+        return response[1]
+
+    def role(self, admin, name, base='builder', without=()):
+        caps = self.ok(admin.get('/api/users/roles'))['caps'][base]
+        return self.ok(admin.post('/api/users/roles', {'name': name, 'base': base, 'caps': [c for c in caps if c not in without]}))['role']
+
+    def give(self, admin, user_id, role_id, status=200):
+        return self.ok(admin.post('/api/users/update', {'id': user_id, 'custom_role': role_id}), status)
+
+    def edit_article(self, client, **more):
+        shown = self.ok(client.get('/api/workspace/types/article'))
+        return client.post('/api/workspace/types/update', {**ARTICLE, 'id': 'article', 'version': shown['version'], 'description': f'edited {shown["version"]}'}, **more)
+
+    def log(self, out, *changes):
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        try:
+            marks = ','.join('?' * len(changes))
+            return conn.execute(f'SELECT who, element_id, change, after_json FROM log WHERE change IN ({marks}) ORDER BY rowid', changes).fetchall()
+        finally:
+            conn.close()
+
+
+class BundleTests(unittest.TestCase):
+    def test_builtin_bundles_are_derived_from_the_route_table(self):
+        viewer = {cap for _, _, role, cap in access.TABLE if role == 'viewer' for cap in access.caps_named(cap)}
+        self.assertEqual(rights.BUILTIN['viewer'], frozenset(viewer))
+        self.assertEqual(rights.BUILTIN['admin'], frozenset(rights.CAPS))
+        self.assertIn('confirm', rights.BUILTIN['builder'])
+        self.assertNotIn('admin', rights.BUILTIN['builder'])
+        self.assertLess(rights.BUILTIN['viewer'], rights.BUILTIN['builder'])
+
+    def test_a_custom_role_cannot_hold_a_cap_outside_its_base(self):
+        conn = open_workspace(':memory:')
+        root = {'id': 1, 'username': 'root', 'display_name': 'Root', 'role': 'admin'}
+        conn.execute("INSERT INTO user(username, display_name, role, created_at) VALUES ('root', 'Root', 'admin', 'now')")
+        for payload in ({'name': 'Board viewer', 'base': 'viewer', 'caps': ['edit_boards']}, {'name': 'Super', 'base': 'admin', 'caps': []},
+                        {'name': 'Flyer', 'base': 'builder', 'caps': ['fly']}, {'name': 'Admin-ish', 'base': 'builder', 'caps': ['admin']}):
+            with self.subTest(payload=payload), self.assertRaises(rights.RightsRefused) as caught:
+                rights.define_role(conn, root, payload)
+            self.assertEqual(caught.exception.status, 400)
+        made = rights.define_role(conn, root, {'name': 'Reader', 'base': 'viewer', 'caps': ['subscribe']})
+        with self.assertRaises(rights.RightsRefused):
+            rights.change_role(conn, root, {'id': made['id'], 'version': made['version'], 'caps': ['subscribe', 'edit_types']})
+        conn.execute("UPDATE role_def SET caps_json = '[\"admin\", \"edit_types\", \"subscribe\"]' WHERE id = ?", (made['id'],))   # written past the checks
+        bob = {'id': 2, 'role': 'viewer', 'custom_role': {'id': made['id'], 'name': 'Reader', 'caps': ['admin', 'edit_types', 'subscribe']}}
+        self.assertEqual(rights.caps_of(bob), frozenset({'subscribe'}))   # never above the base, whatever is stored
+        self.assertFalse(rights.may(conn, bob, 'edit_types').ok)
+        conn.close()
+
+
+class CustomRoleTests(RightsCase):
+    def test_modeller_without_confirm_edits_but_cannot_confirm(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, bob, carl = team['admin'], team['ann'], team['bob'], team['carl']
+            modeller = self.role(admin, 'Modeller (no confirm)', without=('confirm',))
+            self.give(admin, ids['bob'], modeller['id'])
+            me = self.ok(bob.get('/api/auth/me'))['user']
+            self.assertEqual((me['role'], me['custom_role']['name']), ('builder', 'Modeller (no confirm)'))   # the base role is kept
+            self.ok(self.edit_article(bob))   # he edits types
+            shown = self.ok(bob.get('/api/workspace/types/article'))
+            status, body = bob.post('/api/workspace/types/confirm', {'id': 'article', 'version': shown['version'], 'seen': shown['seen']}, **EN)
+            self.assertEqual((status, body['code']), (403, 'role'), body)
+            self.assertEqual(body['error'], 'Your role, Modeller (no confirm), does not include confirming.')
+            status, body = bob.post('/api/workspace/queue/confirm', {'element': 'objtype:article', 'version': shown['version'], 'seen': shown['seen']})
+            self.assertEqual((status, body['code']), (403, 'role'), body)
+            self.assertEqual(body['error'], '你的角色「Modeller (no confirm)」不含确认。')
+            self.ok(carl.post('/api/workspace/types/confirm', {'id': 'article', 'version': shown['version'], 'seen': shown['seen']}))   # a plain builder still confirms
+            self.assertEqual(self.ok(ann.get('/api/auth/me'))['user'].get('custom_role'), None)
+
+    def test_no_role_makes_a_token_confirm(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin = team['admin']
+            desk = self.role(admin, 'Catalog desk')
+            self.give(admin, ids['bob'], desk['id'])
+            bearers = {}
+            for name in ('vera', 'carl', 'bob'):
+                made = self.ok(admin.post('/api/users/tokens', {'user_id': ids[name], 'label': 'agent', 'scope': 'all'}))
+                bearers[name] = made['token']
+            bearers['root'] = self.ok(admin.post('/api/auth/tokens', {'label': 'own'}))['token']
+            for name, token in bearers.items():
+                for path in access.PERSON_ONLY_POSTS:
+                    status, body = Client(base).post(path, {}, headers={'Authorization': f'Bearer {token}'}, origin=None)
+                    self.assertEqual(status, 403, (name, path, body))
+                    if name != 'vera':   # a viewer's token is refused by role first, as before
+                        self.assertTrue(body.get('needs_person'), (name, path, body))
+
+    def test_the_last_admin_cannot_take_a_custom_role_or_be_disabled(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin = team['admin']
+            desk = self.role(admin, 'Catalog desk')
+            self.give(admin, ids['root'], desk['id'], 400)   # one's own: a demotion, and the last admin
+            self.ok(admin.post('/api/users', {'username': 'deputy', 'display_name': 'Deputy', 'role': 'admin', 'password': 'first password 1'}))
+            deputy_id = self.ok(admin.get('/api/users'))['users'][-1]['id']
+            moved = self.give(admin, deputy_id, desk['id'])['user']   # an admin given a custom role is demoted to its base
+            self.assertEqual((moved['role'], moved['custom_role']['name']), ('builder', 'Catalog desk'))
+            self.give(admin, ids['root'], desk['id'], 400)
+            self.ok(admin.post('/api/users/disable', {'id': ids['root'], 'disabled': True}), 400)
+            self.assertEqual(self.ok(admin.get('/api/auth/me'))['user']['role'], 'admin')
+
+    def test_a_held_role_cannot_be_deleted_or_rebased(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin = team['admin']
+            desk = self.role(admin, 'Catalog desk')
+            self.give(admin, ids['bob'], desk['id'])
+            status, body = admin.post('/api/users/roles/delete', {'id': desk['id'], 'version': desk['version']}, **EN)
+            self.assertEqual(status, 409, body)
+            self.assertIn('1 person', body['error'])
+            status, body = admin.post('/api/users/roles/update', {'id': desk['id'], 'version': desk['version'], 'base': 'viewer', 'caps': []})
+            self.assertEqual(status, 409, body)
+            listed = self.ok(admin.get('/api/users/roles'))['roles']
+            self.assertEqual([(r['name'], r['holders']) for r in listed], [('Catalog desk', 1)])
+            self.give(admin, ids['bob'], None)
+            self.ok(admin.post('/api/users/roles/delete', {'id': desk['id'], 'version': desk['version']}))
+            self.assertEqual(self.ok(admin.get('/api/users/roles'))['roles'], [])
+
+    def test_only_an_admin_at_the_page_defines_or_assigns_roles(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann = team['admin'], team['ann']
+            self.assertEqual(ann.get('/api/users/roles')[0], 403)
+            self.assertEqual(ann.post('/api/users/roles', {'name': 'x', 'base': 'builder', 'caps': []})[0], 403)
+            token = self.ok(admin.post('/api/auth/tokens', {'label': 'own'}))['token']
+            status, body = Client(base).post('/api/users/roles', {'name': 'x', 'base': 'builder', 'caps': []}, headers={'Authorization': f'Bearer {token}'}, origin=None)
+            self.assertEqual(status, 403, body)
+
+    def test_a_custom_role_never_bypasses_a_row_rule(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, bob = team['admin'], team['bob']
+            self.ok(admin.post('/api/workspace/row-rules', {'type': 'article', 'rules': [{'column': 'id', 'value': 'A1', 'user_ids': [ids['bob']]},
+                                                                                    {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['carl']]}]}))
+            before = bob.get('/api/workspace/types/article/objects')
+            self.assertEqual(before[0], 200, before[1])
+            everything = self.role(admin, 'Every builder cap')
+            self.give(admin, ids['bob'], everything['id'])
+            self.assertEqual(bob.get('/api/workspace/types/article/objects'), before)
+            self.assertEqual(len(before[1]['rows']), 1)
+
+
+class EditListTests(RightsCase):
+    def editors(self, client, kind, asset, status=200, **body):
+        return self.ok(client.post('/api/workspace/editors', {'kind': kind, 'id': asset, **body}, **EN), status)
+
+    def test_types(self):
+        """No list keeps today's rule; a builder off the list is refused with code list; on it by role, he edits; the owner and admins cannot be taken off."""
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, bob, carl, vera = (team[n] for n in ('admin', 'ann', 'bob', 'carl', 'vera'))
+            self.ok(self.edit_article(carl))   # no list: every builder
+            self.assertNotIn('edit_blocked', self.ok(carl.get('/api/workspace/types/article')))
+            desk = self.role(admin, 'Catalog desk')
+            self.give(admin, ids['bob'], desk['id'])
+            self.editors(carl, 'type', 'article', 403, roles=[f'role:{desk["id"]}'])   # only the owner and admins set the list
+            shown = self.editors(ann, 'type', 'article', roles=[f'role:{desk["id"]}'])
+            self.assertEqual((shown['owner']['name'], shown['roles'][0]['name'], shown['may_change']), ('Ann', 'Catalog desk', True))
+            status, body = self.edit_article(carl, **EN)
+            self.assertEqual((status, body['code']), (403, 'list'), body)
+            self.assertEqual(body['error'], 'Only Ann (owner), Catalog desk and admins edit this type.')
+            blocked = self.ok(carl.get('/api/workspace/types/article', **EN))['edit_blocked']
+            self.assertEqual((blocked['code'], blocked['text']), ('list', 'Only Ann (owner), Catalog desk and admins edit this type.'))
+            self.assertEqual(blocked['ask'], ['Ann', '管理员'])
+            self.assertEqual(self.ok(carl.get('/api/workspace/types/article'))['edit_blocked']['text'], '只有 Ann（主人）、Catalog desk 和管理员能改这个类型。')
+            status, body = carl.post('/api/workspace/types/privacy', {'id': 'article', 'column': 'title', 'hide_values': True})
+            self.assertEqual((status, body.get('code')), (403, 'list'), body)
+            self.ok(self.edit_article(bob))   # on the list by role
+            self.ok(self.edit_article(ann))
+            self.ok(self.edit_article(admin))
+            shown = self.editors(ann, 'type', 'article', people=[], roles=[])   # the owner and admins stay on an emptied list
+            self.assertEqual((shown['owner']['name'], shown['people'], shown['roles']), ('Ann', [], []))
+            self.ok(self.edit_article(ann))
+            self.ok(self.edit_article(admin))
+            self.assertEqual(self.edit_article(bob)[0], 403)
+            shown = self.editors(ann, 'type', 'article', people=[ids['vera']])
+            self.assertEqual(shown['warnings'], ['Vera is a viewer: being on this list lets them edit nothing.'])
+            self.assertEqual(self.ok(vera.get('/api/workspace/types/article')).get('edit_blocked'), None)   # a viewer is told nothing new on the page
+            self.assertEqual(self.ok(carl.get('/api/workspace/editors?kind=type&id=article'))['can_edit'], False)
+            self.assertEqual(carl.get('/api/workspace/editors?kind=type&id=nothing')[0], 404)
+
+    def test_profiles(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, bob, carl = team['admin'], team['ann'], team['bob'], team['carl']
+            made = self.ok(ann.post('/api/workspace/profiles', PROFILE))
+            made = self.ok(bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
+            made = self.ok(carl.post('/api/workspace/profiles/update', {'id': made['id'], 'version': made['version'], 'instructions': 'Short answers.'}))   # no list: every builder
+            self.editors(carl, 'profile', 'catalog_desk', 403, version=made['version'], people=[ids['bob']])
+            shown = self.editors(ann, 'profile', 'catalog_desk', version=made['version'], people=[ids['bob']])
+            self.assertEqual([p['name'] for p in shown['people']], ['Bob'])
+            profile = self.ok(ann.get('/api/workspace/profiles/catalog_desk'))
+            self.assertEqual(profile['state'], 'checked')   # a change of its editors is an edit another person confirms
+            status, body = carl.post('/api/workspace/profiles/update', {'id': 'catalog_desk', 'version': profile['version'], 'instructions': 'x'}, **EN)
+            self.assertEqual((status, body['code']), (403, 'list'), body)
+            self.assertEqual(body['error'], 'Only Ann (owner), Bob and admins edit this agent profile.')
+            profile = self.ok(bob.post('/api/workspace/profiles/update', {'id': 'catalog_desk', 'version': profile['version'], 'instructions': 'By Bob.'}))
+            profile = self.ok(admin.post('/api/workspace/profiles/update', {'id': 'catalog_desk', 'version': profile['version'], 'instructions': 'By root.'}))
+            shown = self.editors(ann, 'profile', 'catalog_desk', version=profile['version'], people=[])
+            self.assertEqual(shown['owner']['name'], 'Ann')
+            profile = self.ok(ann.get('/api/workspace/profiles/catalog_desk'))
+            self.ok(ann.post('/api/workspace/profiles/update', {'id': 'catalog_desk', 'version': profile['version'], 'instructions': 'By Ann.'}))
+
+    def test_functions(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, bob, carl = team['admin'], team['ann'], team['bob'], team['carl']
+            made = self.ok(ann.post('/api/workspace/functions', FUNCTION))
+            made = self.ok(carl.post('/api/workspace/functions/update', {'id': 'article_ids', 'version': made['version'], 'description': 'By Carl'}))   # no list
+            desk = self.role(admin, 'Catalog desk')
+            self.give(admin, ids['bob'], desk['id'])
+            self.editors(ann, 'function', 'article_ids', roles=[f'role:{desk["id"]}'])
+            status, body = carl.post('/api/workspace/functions/update', {'id': 'article_ids', 'version': made['version'], 'description': 'Again'}, **EN)
+            self.assertEqual((status, body['code']), (403, 'list'), body)
+            self.assertEqual(body['error'], 'Only Ann (owner), Catalog desk and admins edit this function.')
+            made = self.ok(bob.post('/api/workspace/functions/update', {'id': 'article_ids', 'version': made['version'], 'description': 'By Bob'}))
+            self.editors(ann, 'function', 'article_ids', roles=[])
+            made = self.ok(ann.post('/api/workspace/functions/update', {'id': 'article_ids', 'version': made['version'], 'description': 'By Ann'}))
+            self.ok(admin.post('/api/workspace/functions/update', {'id': 'article_ids', 'version': made['version'], 'description': 'By root'}))
+
+    def test_boards(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, bob, carl = team['admin'], team['ann'], team['bob'], team['carl']
+            board = self.ok(ann.post('/api/workspace/dashboards', {'name': 'Catalog', 'spec': BOARD_SPEC, 'scope': 'everyone'}))
+            status, body = carl.post('/api/workspace/dashboards/update', {'id': board['id'], 'version': board['version'], 'name': 'Carl', 'spec': BOARD_SPEC, 'scope': 'everyone'})
+            self.assertEqual((status, body), (403, {'error': '只有看板的主人或管理员能改它'}))   # no list: the owner and admins, word for word as today
+            self.editors(ann, 'board', board['id'], people=[ids['carl']])
+            detail = self.ok(carl.get(f'/api/workspace/dashboards/{board["id"]}'))
+            self.assertEqual(detail['spec'], BOARD_SPEC)   # an editor reads what the board is made of
+            board = self.ok(carl.post('/api/workspace/dashboards/update', {'id': board['id'], 'version': detail['version'], 'name': 'Carl', 'spec': BOARD_SPEC, 'scope': 'everyone'}))
+            status, body = bob.post('/api/workspace/dashboards/update', {'id': board['id'], 'version': board['version'], 'name': 'Bob', 'spec': BOARD_SPEC, 'scope': 'everyone'}, **EN)
+            self.assertEqual((status, body['code']), (403, 'list'), body)
+            self.assertEqual(body['error'], 'Only Ann (owner), Carl and admins edit this board.')
+            self.editors(ann, 'board', board['id'], people=[])
+            self.ok(ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'version': board['version'], 'name': 'Ann', 'spec': BOARD_SPEC, 'scope': 'everyone'}))
+            self.assertEqual(carl.post('/api/workspace/dashboards/delete', {'id': board['id']})[0], 403)
+            self.ok(admin.post('/api/workspace/dashboards/delete', {'id': board['id']}))
+
+    def test_use_by_role_opens_the_asset_but_not_more_rows(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, bob, carl = team['admin'], team['ann'], team['bob'], team['carl']
+            desk = self.role(admin, 'Catalog desk')
+            self.give(admin, ids['bob'], desk['id'])
+            self.ok(admin.post('/api/workspace/row-rules', {'type': 'article', 'rules': [{'column': 'id', 'value': 'A1', 'user_ids': [ids['bob']]},
+                                                                                    {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['carl']]}]}))
+            made = self.ok(ann.post('/api/workspace/profiles', {**PROFILE, 'access': {'people': [], 'roles': [f'role:{desk["id"]}']}}))
+            self.ok(carl.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
+            self.ok(bob.get('/api/workspace/profiles/catalog_desk'))
+            self.assertEqual(team['vera'].get('/api/workspace/profiles/catalog_desk')[0], 404)
+            board = self.ok(ann.post('/api/workspace/dashboards', {'name': 'Catalog', 'spec': BOARD_SPEC, 'scope': 'named', 'visible_to': [f'role:{desk["id"]}']}))
+            self.assertEqual(carl.get(f'/api/workspace/dashboards/{board["id"]}')[0], 404)
+            data = self.ok(bob.post('/api/workspace/dashboards/data', {'id': board['id']}))
+            self.assertEqual(data['components'][0]['result']['value'], 1)   # Bob's one row, not the five
+            self.assertEqual(self.ok(ann.post('/api/workspace/dashboards/data', {'id': board['id']}))['components'][0]['result']['value'], 5)
+
+    def test_every_rights_change_writes_its_log_line(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann = team['admin'], team['ann']
+            desk = self.role(admin, 'Catalog desk')
+            desk = self.ok(admin.post('/api/users/roles/update', {'id': desk['id'], 'version': desk['version'], 'caps': ['edit_types']}))['role']
+            self.give(admin, ids['bob'], desk['id'])
+            self.editors(ann, 'type', 'article', roles=[f'role:{desk["id"]}'])
+            self.editors(admin, 'type', 'article', owner=ids['carl'])
+            self.give(admin, ids['bob'], None)
+            self.ok(admin.post('/api/users/roles/delete', {'id': desk['id'], 'version': desk['version']}))
+            lines = self.log(out, 'role_defined', 'role_changed', 'role_deleted', 'custom_role_assigned', 'editors_changed', 'owner_changed')
+            self.assertEqual([(who, element, change) for who, element, change, _ in lines], [
+                ('root', f'role:{desk["id"]}', 'role_defined'), ('root', f'role:{desk["id"]}', 'role_changed'), ('root', f'user:{ids["bob"]}', 'custom_role_assigned'),
+                ('Ann', 'objtype:article', 'editors_changed'), ('管理员', 'objtype:article', 'owner_changed'), ('root', f'user:{ids["bob"]}', 'custom_role_assigned'),
+                ('root', f'role:{desk["id"]}', 'role_deleted')])
+            changed = json.loads(lines[1][3])
+            self.assertEqual((changed['caps']['to'], changed['holders']), (['edit_types'], []))
+            self.assertEqual(json.loads(lines[4][3]), {'from': 'Ann', 'to': 'Carl'})
+
+
+if __name__ == '__main__':
+    unittest.main()
