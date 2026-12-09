@@ -18,6 +18,7 @@ tests/test_reader_rows_gate.py checks it covers every module and fails on what i
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import re
 import sqlite3
@@ -231,3 +232,50 @@ def after_test(test, result) -> None:
             raise ReaderProbeFailure('; '.join(said))
         except ReaderProbeFailure:
             result.addFailure(test, sys.exc_info())
+
+
+# --- the row-number gap: a row's place among the rows is not its number ------------------------------------------------------------------------------------
+
+def gap_rows(path) -> None:
+    """Every dataset table of the workspace at `path` renumbered one up: row 1 left empty, the rows, their order and every cell as they were. A row's place
+    among the rows (1, 2, 3...) is then the number of the row before it: code that takes one for the other reads another row's values, for a row-limited
+    person perhaps a row they may not read (G6 step 2). The answers must not change."""
+    from ontology_poc_generator import query_sql
+    from ontology_poc_generator.sql_names import table_row
+    from ontology_poc_generator.workspace_store import _quote, open_workspace
+    conn = open_workspace(path)
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        tables = [t for (t,) in conn.execute('SELECT d.table_name FROM dataset d JOIN sqlite_master m ON m.name = d.table_name AND m.type = ?', ('table',)).fetchall()]
+        for table in tables:
+            row = table_row(conn, _quote(table))   # rowid, or its other name (sql_names)
+            conn.execute(f'UPDATE {_quote(table)} SET {row} = {row} + ?', (GAP_FAR,))   # out of the way first: no number is held twice on the way
+            conn.execute(f'UPDATE {_quote(table)} SET {row} = {row} - ?', (GAP_FAR - 1,))
+        conn.execute('COMMIT')
+    finally:
+        conn.close()
+    query_sql.KEY_CHECKS.clear()   # the tables were changed in place, which no import does
+
+
+GAP_FAR = 1 << 40
+
+
+class GapWorld:
+    """Mixed in before a test case of the row-rule leak tests: its world's tables have a row-number gap from the moment their data is in (LeakCase.world,
+    AiPropertyCase.team), and every expectation of the test must still hold."""
+
+    @contextlib.contextmanager
+    def service(self, *args, **more):
+        with super().service(*args, **more) as (base, out):
+            self.gap_path = out / 'workspace.sqlite'
+            yield base, out
+
+    def world(self, base, *args, **more):
+        team = super().world(base, *args, **more)
+        gap_rows(self.gap_path)
+        return team
+
+    def team(self, base, *args, **more):
+        team = super().team(base, *args, **more)
+        gap_rows(self.gap_path)
+        return team

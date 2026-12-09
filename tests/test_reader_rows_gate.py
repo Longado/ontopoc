@@ -184,3 +184,58 @@ class WhoseWorkTests(SigningTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# --- the row-number gap (G6 step 2): the leak tests again, on tables whose row numbers are not their places --------------------------------------------------
+
+from tests import test_row_rule_leaks as leaks, test_row_rule_leaks_2 as leaks_2   # noqa: E402  (the leak worlds, mixed with the gap below)
+
+GAPPED = [type(f'Gapped{c.__name__}', (reader_probe.GapWorld, c), {'__module__': __name__, '__doc__': f'{c.__name__}, its tables renumbered one up (reader_probe.gap_rows).'})
+          for c in (leaks.RelationCheckTests, leaks.StatisticTests, leaks.BuilderToolTests, leaks.AiValueTests, leaks_2.CheckedNumberTests, leaks_2.WriteTests,
+                    leaks_2.TallyTests)]
+globals().update({c.__name__: c for c in GAPPED})
+
+DOUBLED = {'type': 'order', 'english_name': 'doubled', 'name': 'Doubled', 'kind': 'function', 'expression': 'amount * 2'}
+BIG = {'name': 'Big orders', 'type': 'order', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 1000}]}   # O3 only (900 * 2)
+EVERY_DOUBLED = {'O1': '200', 'O2': '300', 'O3': '1800', 'O4': '400', 'O5': '600', 'O6': '400'}
+LIM_DOUBLED = {'O1': '200', 'O2': '300', 'O4': '400'}   # the north orders
+
+
+class GappedFormulaTests(reader_probe.GapWorld, leaks.LeakCase):
+    """A per-row formula and a view on it, on an orders table whose row numbers are one more than their places: lim, who reads the north orders, gets
+    each of them its own value and a view that keeps none of theirs (the view keeps O3, a south order); place for number would give O4 the doubled
+    amount of O3 (row 4), and the view one of lim's rows."""
+
+    def formula_world(self, base):
+        team = self.world(base)
+        ann, bob = team['ann'], team['bob']
+        rules = [{'column': 'region', 'value': 'north', 'user_ids': [self.ids['lim']]}, {'column': '', 'value': '', 'user_ids': [self.ids['ann'], self.ids['bob']]}]
+        self.assertEqual(team['admin'].post('/api/workspace/row-rules', {'type': 'order', 'rules': rules})[0], 200)   # Bob reads every order too: he confirms
+        self.assertEqual(ann.post('/api/workspace/types/derived', DOUBLED)[0], 200)
+        self.assertEqual(self.confirm(bob, DOUBLED)[0], 200)
+        status, body = ann.post('/api/workspace/types/views', BIG)
+        self.assertEqual(status, 200, body)
+        shown = next(v for v in bob.get('/api/workspace/types/order/views')[1]['views'] if v['name'] == BIG['name'])
+        status, body = bob.post('/api/workspace/types/views/confirm', {'id': BIG['name'], 'version': shown['version'], 'seen': shown['seen']})
+        self.assertEqual(status, 200, body)
+        return team
+
+    def test_each_order_reads_its_own_formula_value_and_the_view_keeps_its_own_rows(self):
+        with self.service() as (base, _):
+            team = self.formula_world(base)
+            for who, doubled in (('admin', EVERY_DOUBLED), ('lim', LIM_DOUBLED)):
+                client = team[who]
+                shown = self.objects(client, 'order')
+                columns = [c['name'] for c in shown['columns']]
+                self.assertEqual({r[columns.index('order_id')]: r[columns.index('Doubled')] for r in shown['rows']}, doubled, who)
+                status, table = client.post('/api/workspace/explore/table', {'query': {'type': 'order'}})
+                self.assertEqual(status, 200, table)
+                columns = [c['name'] for c in table['columns']]
+                self.assertEqual({r[columns.index('order_id')]: r[columns.index('Doubled')] for r in table['rows']}, doubled, who)
+                kept = sum(int(v) >= 1000 for v in doubled.values())   # every row: O3; lim: none
+                view = next(v for v in client.get('/api/workspace/types/order/views')[1]['views'] if v['name'] == BIG['name'])
+                self.assertEqual((view['rows'], view['of']), (kept, len(doubled)), who)
+                status, table = client.post('/api/workspace/explore/table', {'query': {'type': 'order', 'view': BIG['name']}})
+                self.assertEqual(status, 200, table)
+                self.assertEqual(len(table['rows']), kept, who)
+
