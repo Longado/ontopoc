@@ -10,8 +10,8 @@ This holds the fixed checker to that sample: every flag called real is still an 
 and each is real or debatable, and the omissions are few, each with its reason.
 
 Recall, the other side: a held-out set of 49 cases (tests/fixtures/dosing/independent/direct-ai-compact-v1.csv, written the same way by a second run and
-adjudicated blind, eval-rehearsal/heldout-adjudication.md) has 6 real defects; 5 must be errors, and the sixth (C26, an order the
-case's columns cannot state) a note and an omission of the set (HeldOutTests). And defects the precision fix first let
+adjudicated blind, eval-rehearsal/heldout-adjudication.md) has 6 real defects; 4 must be errors, the fifth (C26, an order the
+case's columns cannot state) a note and an omission of the set, and the sixth (C49) a note since D26 (HeldOutTests). And defects the precision fix first let
 through (a contradiction excused by an item the case does not cite, a release that could never fire, an effect excused by a case where another condition
 fired, a reset read twice) are errors again (RecallTests).
 
@@ -34,6 +34,7 @@ HELD_OUT = [plain.read_case(r) for r in csv.DictReader(io.StringIO((FIXTURE / 'i
 # The adjudicated sample, (case, kind) -> verdict, as adjudication-v1.md section 1 gives it. TC-087 was flagged "not exercised"; the adjudication's reason
 # is that it cannot fail ("it would pass if R9.1 were never implemented": the valve is 1 in Priming before anything happens), the kind it is found as now.
 REAL = [('TC-087', 'positive_cannot_fail'), ('TC-004', 'rests_on_default')]
+LOOK_KINDS = ('positive_cannot_fail',)   # D37: a class the adjudicators split on needs a look, never an error (D37Tests)
 DEBATABLE = [('TC-106', 'requirement_not_exercised'), ('TC-003', 'requirement_not_exercised'), ('TC-015', 'rests_on_default'), ('TC-047', 'rests_on_default'),
              ('TC-069', 'rests_on_default'), ('TC-069', 'value_never_seen'), ('TC-063', 'negative_cannot_fail'), ('TC-106', 'unreadable')]
 WRONG = ([(c, 'effect_not_asserted') for c in ('TC-050', 'TC-026', 'TC-063', 'TC-100', 'TC-013', 'TC-016', 'TC-081', 'TC-019')]
@@ -45,9 +46,9 @@ WRONG = ([(c, 'effect_not_asserted') for c in ('TC-050', 'TC-026', 'TC-063', 'TC
 # Every case the adjudication found a real or debatable defect in: its sample, and its own read of all 106 (section 4, method C).
 REAL_OR_DEBATABLE = {c for c, _ in REAL + DEBATABLE} | {'TC-003', 'TC-015', 'TC-026', 'TC-029', 'TC-030', 'TC-047', 'TC-063', 'TC-069', 'TC-084', 'TC-092',
                                                         'TC-093', 'TC-105', 'TC-106'}
-# Two error cases the adjudication did not judge, each for a reason it gives elsewhere:
+# An error case the adjudication did not judge, for a reason it gives elsewhere. TC-082 was here too (a level written where R8.2 needs an edge,
+# "fault_reset=1" with nothing before it): a note since D26, as TC-003's same pattern is (D26Tests).
 NOT_JUDGED = {
-    'TC-082': 'a level written where R8.2 needs an edge ("fault_reset=1", nothing before it): the pattern the adjudication calls debatable in TC-003',
     'TC-088': 'cites R9.2, but R9.1 never holds there, so the release R9.2 is never exercised (the adjudication: R9.2 is the release half of R9.1, TC-100)',
 }
 # Error cases the first adjudication did not call defects, with the defect each shares with a real one of the held-out adjudication (heldout-adjudication.md):
@@ -70,7 +71,7 @@ STILL_OMITTED = {
 # Every omission left on the set, with why: none is a check a case covers in substance.
 OMITTED = {
     ('R8.2', 'start'): 'no case gives a reset edge with leak_alarm 0 outside Fault',
-    ('R8.2', 'when.0'): 'TC-082 is that negative, but it is an error on R8.2 itself (fault_reset before it changes is unsaid)',
+    ('R8.2', 'when.0'): 'TC-082 is that negative, but its steps leave R8.2 undecided (fault_reset before it changes is unsaid)',
     ('R9.1', 'start'): 'no case asserts the valve under overpressure outside Priming',
     ('R5.1', 'order'): 'the plain columns cannot state an order; it needs a grammar with per-output timing or sequence (D27)',
     ('R11.1', 'when.0'): STILL_OMITTED[('R11.1', 'when.1')],
@@ -127,8 +128,12 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual((len(REAL), len(DEBATABLE), len(WRONG)), (2, 8, 39))
 
     def test_every_flag_called_real_is_still_an_error(self):
+        """Or, for positive_cannot_fail, a case that needs a look (D37: TC-087), never a pass."""
         for case_id, kind in REAL:
             v = verdict(self.result, case_id)
+            if kind in LOOK_KINDS:
+                self.assertEqual((v['verdict'], check_of(v, 'positives_fail')['severity']), ('needs_runs', 'look'), case_id)
+                continue
             self.assertIn(kind, kinds(v), case_id)
             self.assertEqual(v['verdict'], 'fails', case_id)
 
@@ -137,22 +142,26 @@ class PrecisionTests(unittest.TestCase):
             self.assertNotIn(kind, kinds(verdict(self.result, case_id)), (case_id, kind))
         # TC-029 cites R6.1, whose closing R3.2 undoes unasserted (TC-087's real defect): an error the adjudication's own read calls debatable
         flagged_only_wrongly = {c for c, _ in WRONG} - {c for c, _ in REAL + DEBATABLE} - set(HELD_OUT_CLASS) - {'TC-029'}
-        for case_id in sorted(flagged_only_wrongly):   # and no other error took its place: each of these cases now passes (TC-028: see HELD_OUT_CLASS)
-            v = verdict(self.result, case_id)
-            self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
+        for case_id in sorted(flagged_only_wrongly):   # and no other error took its place (TC-028: see HELD_OUT_CLASS); some need a look (no run with
+            v = verdict(self.result, case_id)          # their setup, review of 99af8df8), none fails
+            self.assertIn(v['verdict'], ('passes', 'needs_runs'), case_id)
+            self.assertEqual(kinds(v), [], case_id)
 
     def test_the_error_cases_are_few_and_each_real_or_debatable(self):
         """The adjudication estimates about 4 failing cases with a real defect (plausible range 2 to 8), and 12 to 20 counting the debatable ones. The first
         fix kept to 8; the recall fixes added the cases that share a real defect of the held-out adjudication (HELD_OUT_CLASS), to 14. The cross-case key that
         reads the start state only for an item with a start state or a scope takes 3 away, so the bound is 11: TC-064 and TC-072 (see HELD_OUT_CLASS), and
-        TC-069, whose R5.1 and R11.1 effects TC-048, TC-049 and others assert (the adjudication calls it debatable for its no_flow mapping, a note still)."""
+        TC-069, whose R5.1 and R11.1 effects TC-048, TC-049 and others assert (the adjudication calls it debatable for its no_flow mapping, a note still).
+        D26 takes 2 more: TC-003 and TC-082 write a level where R1.1 and R8.2 read a change, a note now (D26Tests), so the bound is 9. D37 takes the
+        5 positives that may not be able to fail (TC-027, TC-028, TC-029, TC-087, TC-089): each needs a look now (D37Tests), so the bound is 4."""
         failing = sorted(v['id'] for v in self.result['verdicts'] if v['verdict'] == 'fails')
-        self.assertLessEqual(len(failing), 11, failing)
+        self.assertLessEqual(len(failing), 4, failing)
         self.assertEqual(self.result['errors']['cases'], len(failing))
         for case_id in failing:
             self.assertIn(case_id, REAL_OR_DEBATABLE | set(NOT_JUDGED) | set(HELD_OUT_CLASS), case_id)
-        for case_id, _ in REAL:
-            self.assertIn(case_id, failing)
+        for case_id, kind in REAL:
+            if kind not in LOOK_KINDS:
+                self.assertIn(case_id, failing)
 
     def test_omissions_are_few_and_each_has_its_reason(self):
         """Coverage counts substance: a required check is covered by any case that exercises it with a correct expectation, whatever notes or other errors
@@ -343,13 +352,15 @@ class ContextTests(unittest.TestCase):
 
     def test_on_the_independent_set_a_kept_value_is_a_default_noted_not_seen(self):
         """TC-034 keeps first_fault=none, TC-086 keeps Priming, TC-071's Standby rests on R8.2, which the steps leave undecided (leak_alarm unsaid): each
-        was "seen in a passed run" from runs of other steps. Now a default, a note (the adjudication calls these cases fine), never an error."""
+        was "seen in a passed run" from runs of other steps. Now a default, a note (the adjudication calls these cases fine), never an error. No passed run
+        has their setup, so none can show the reading wrong: each needs a look (review of 99af8df8), never passes."""
         result = run()
         for case_id, cell, why in (('TC-034', 'first_fault=none', 'kept'), ('TC-086', 'pump_state=Priming', 'kept'), ('TC-071', 'pump_state=Standby', 'undecided')):
             v = verdict(result, case_id)
             self.assertEqual(next(c['source'] for c in v['cells'] if c['cell'] == cell), 'default', case_id)
             self.assertIn(why, [r['why'] for r in check_of(v, 'no_default')['facts']['read'] if r['cell'] == cell], case_id)
-            self.assertEqual(v['verdict'], 'passes', case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('needs_runs', []), case_id)
+            self.assertIn({'check': 'values_seen', 'cell': cell, 'why': why, 'setup': True}, v['no_runs'], case_id)
 
 
 class CrossCaseTests(unittest.TestCase):
@@ -391,8 +402,11 @@ class UndoTests(unittest.TestCase):
 # results ("in that order") without their order. It is a note, not an error (D27): a case-level error is only what the author could fix in the case's own
 # grammar, and the plain columns cannot state an order ("within N ms" is an upper bound from the trigger, for every output alike). The order is reported
 # instead as a required check no case covers, for every item whose results follow in order.
-HELD_OUT_REAL = {'C15': 'positive_cannot_fail', 'C46': 'positive_cannot_fail', 'C34': 'effect_not_asserted',
-                 'C35': 'requirement_not_exercised', 'C49': None}   # C49: R8.2 is cited and never exercised; any error kind
+HELD_OUT_REAL = {'C34': 'effect_not_asserted', 'C35': 'requirement_not_exercised'}
+# C15 and C46 (a positive that cannot fail) are real defects too, but of a class the adjudicators split on: each needs a look since D37 (D37Tests).
+# C49 (R8.2 cited and never exercised) was an error as a negative that cannot fail. Its R8.2 is undecided, not false: a reset edge alone still reads
+# leak_alarm, which the case never gives. Since D26 that is a note naming leak_alarm: S TC-R11.1-06 and TC-R11.2-05 have the same steps and the same
+# citation and are adjudicated clean, so no rule on the case's own columns tells C49 apart from them (HeldOutTests.test_c49_is_a_note_now).
 
 
 class HeldOutTests(unittest.TestCase):
@@ -411,11 +425,12 @@ class HeldOutTests(unittest.TestCase):
             if kind:
                 self.assertIn(kind, kinds(v), case_id)
 
-    def test_a_positive_that_cannot_fail_is_an_error(self):
-        """C15 and C46 expect the valve to open to 1 in Dosing, where it is 1 before anything happens (T09, T15): they pass whether or not the rule is built."""
+    def test_a_positive_that_cannot_fail_is_found(self):
+        """C15 and C46 expect the valve to open to 1 in Dosing, where it is 1 before anything happens (T09, T15): they pass whether or not the rule is built.
+        Found, at the severity D37 gives the class: a look."""
         for case_id in ('C15', 'C46'):
             check = check_of(verdict(self.result, case_id), 'positives_fail')
-            self.assertEqual((check['severity'], [c['cell'] for c in check['facts']['cells']]), ('error', ['inlet_valve_cmd=1']), case_id)
+            self.assertEqual((check['severity'], [c['cell'] for c in check['facts']['cells']]), ('look', ['inlet_valve_cmd=1']), case_id)
 
     def test_results_in_order_are_a_note_on_the_case_and_an_omission_of_the_set(self):
         """C26: a note that it cannot check the order of R5.1's results (see HELD_OUT_REAL), and the order an omission of the set."""
@@ -425,11 +440,147 @@ class HeldOutTests(unittest.TestCase):
         self.assertNotIn('order_not_checked', kinds(v))
         self.assertIn(('R5.1', 'order'), {(m['clause'], m['check']) for m in self.result['omissions']['missing']})
 
+    def test_c49_is_a_note_now(self):
+        check = check_of(verdict(self.result, 'C49'), 'negatives_fail')
+        self.assertEqual((check['severity'], check['facts']['items'], check['facts']['undecided']), ('note', [], [{'item': 'R8.2', 'unsaid': ['leak_alarm']}]))
+
     def test_c45_exercises_r9_2(self):
         """C45 makes R9.1 hold in Priming and then release (6 bar): R9.2 is exercised, and the case is judged on substance, not as "not exercised"."""
         v = verdict(self.result, 'C45')
         self.assertNotIn('requirement_not_exercised', kinds(v))
         self.assertIn(IDS['R9.2'], v['rests_on'])
+
+
+class D26Tests(unittest.TestCase):
+    """The D26 precision test (eval-rehearsal/d26-precision-2026-12-08, kept outside the repository) ran the check on 8 independent sets and found three
+    classes of error that landed on cases their adjudication calls clean, never on a real one but for 2. Each case here is copied from those sets, as
+    written. Each fix is narrow: an error only where the case's own grammar could have said otherwise (D27), and never from the purpose text (D25)."""
+
+    def test_a_run_from_another_start_state_is_no_evidence_against_a_value(self):
+        """P AI-022 holds 8.5 bar for 1.9 s in Standby and keeps Standby; T15 held 8.5 bar for 1 s in Dosing and observed Dosing. J AI-008 holds 5.1 L/h
+        for 5 s in Standby; T16 starts in Dosing (where R4.2 tripped Fault). Neither run shares the case's start state and preconditions, so neither goes
+        against the Standby the steps leave: not an error (D26: 23 such errors, all on clean cases). But no run with this setup could show it wrong either:
+        the check cannot be made, so the case needs a look, never passes (review of 99af8df8)."""
+        for case_id, requirements, steps in (('AI-022', 'R4.1', 'pump_state=Standby; line_pressure=8.5 for 1900 ms'),
+                                             ('AI-008', 'R1.2', 'pump_state=Standby; dose_mode=2; tank_level=50; line_pressure=5; leak_sensor=0; flow_sensor_ok=1; '
+                                                                'flow_setpoint=10; start_cmd=0; flow_rate=5.1 for 5 s')):
+            v = verdict(judged(case(case_id, requirements, steps, 'pump_state=Standby')), case_id)
+            seen = check_of(v, 'values_seen')
+            self.assertEqual((seen['severity'], seen['facts']['expected'], seen['facts']['against']), ('note', [], []), case_id)
+            self.assertEqual([(r['value'], r['why']) for r in seen['facts']['expected_read']], [('pump_state=Standby', 'kept')], case_id)
+            self.assertEqual(check_of(v, 'no_default')['severity'], 'note', case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('needs_runs', []), case_id)
+            self.assertEqual(v['no_runs'], [{'check': 'values_seen', 'cell': 'pump_state=Standby', 'why': 'kept', 'setup': True}], case_id)
+            with speaking('en'):
+                self.assertIn('no passed run with this setup', case_check._no_runs_says(v['no_runs'][0]), case_id)
+            with speaking('zh'):
+                self.assertIn('pump_state=Standby', case_check._no_runs_says(v['no_runs'][0]), case_id)
+
+    def test_a_level_no_cited_rule_reads_or_one_in_the_same_class_still_meets_the_run(self):
+        """Review of 99af8df8: exact matching let a case escape its run. A level the cited items never read (tank_level for R4.1 and R8.2) is left out of
+        the match, and a level they read matches by the classes the confirmed rule items tell apart (8.5 and 8.6 bar are both above R4.1's 8 and below
+        R11.1's 9). Each case still meets T15 or T25, which saw the valve at 1: an error naming the run."""
+        for requirements, steps, run_id in (('R4.1', 'pump_state=Dosing; line_pressure=8.5 for 1 s; tank_level=50', 'T15'),
+                                            ('R4.1', 'pump_state=Dosing; line_pressure=8.6 for 1 s', 'T15'),
+                                            ('R8.2', 'pump_state=Fault; leak_alarm=0; tank_level=50; fault_reset=0->1', 'T25')):
+            v = verdict(judged(case('X', requirements, steps, 'inlet_valve_cmd=0')), 'X')
+            seen = check_of(v, 'values_seen')
+            self.assertEqual((v['verdict'], seen['severity']), ('fails', 'error'), steps)
+            self.assertEqual(seen['facts']['against'], [{'value': 'inlet_valve_cmd=0', 'observed': 'inlet_valve_cmd=1', 'runs': [run_id]}], steps)
+
+    def test_a_level_in_another_class_is_another_setup(self):
+        """9.5 bar is above R11.1's 9: not T15's setup. No run shares it, so the case needs a look rather than passing or failing on T15."""
+        v = verdict(judged(case('X', 'R4.1', 'pump_state=Dosing; line_pressure=9.5 for 1 s', 'inlet_valve_cmd=0')), 'X')
+        self.assertEqual(check_of(v, 'values_seen')['facts']['against'], [])
+        self.assertNotEqual(v['verdict'], 'passes')
+
+    def test_a_run_from_the_same_start_state_and_preconditions_still_goes_against_a_value(self):
+        """T15's own steps, expecting the valve at 0 where T15 saw it at 1: the run shares the case's start state and preconditions, an error naming it.
+        T28 (6 bar in Priming) is no longer named with it: another start state."""
+        v = verdict(judged(case('T', 'R4.1', 'pump_state=Dosing; line_pressure=8.5 for 1 s', 'pump_state=Dosing; inlet_valve_cmd=0')), 'T')
+        seen = check_of(v, 'values_seen')
+        self.assertEqual((seen['severity'], seen['facts']['against']),
+                         ('error', [{'value': 'inlet_valve_cmd=0', 'observed': 'inlet_valve_cmd=1', 'runs': ['T15']}]))
+
+    def test_a_negative_left_undecided_by_an_unsaid_value_is_a_note_naming_it(self):
+        """S TC-R8.2-06 gives a falling reset edge in Fault: changed alone to a rising one, R8.2 still reads leak_alarm, which the case never gives (only
+        R5.1 sets it, on a leak edge the case does not make). J AI-039: R6.2 changed alone to Flushing still reads how long the run command has been 0,
+        which the steps leave unsaid (R2.1 sets it in mode 1, from a value never given; the run command 0 is asserted here, which J AI-039 left out, an
+        error of its own). Undecided is not "cannot fail": a note naming what is unsaid
+        (D26: 11 such errors on clean cases). A negative every single change leaves false is still an error (D06 to D08, JudgeTests)."""
+        for case_id, requirements, steps, expected, unsaid, said in (
+                ('TC-R8.2-06', 'R8.2', 'fault_reset=1; leak_sensor=0; pump_state=Fault; fault_reset=1->0; wait 2 s', 'pump_state=Fault', ['leak_alarm'],
+                 'leak_alarm'),
+                ('AI-039', 'R6.2', 'pump_state=Dosing; dose_mode=1; flow_rate=50; flow_setpoint=50; leak_sensor=0; flow_sensor_ok=1; line_pressure=3; '
+                                   'tank_level=50; wait 31 s', 'pump_state=Dosing; pump_run_cmd=0', ['held_ms(pump_run_cmd=0)'], 'how long pump_run_cmd=0 has held')):
+            v = verdict(judged(case(case_id, requirements, steps, expected)), case_id)
+            check = check_of(v, 'negatives_fail')
+            self.assertEqual((check['severity'], check['facts']['items'], check['facts']['undecided']), ('note', [], [{'item': requirements, 'unsaid': unsaid}]), case_id)
+            self.assertEqual(kinds(v), [], case_id)   # (it needs a look: no passed run has its setup)
+            with speaking('en'):
+                self.assertIn(f'Cannot tell whether this negative of {requirements} can fail', case_check.says(check), case_id)
+                self.assertIn(said, case_check.says(check), case_id)
+            with speaking('zh'):
+                self.assertIn(requirements, case_check.says(check), case_id)
+
+    def test_a_level_written_where_an_item_reads_a_change_is_a_note(self):
+        """S TC-R1.1-03 and Q AI-002 hold start_cmd at 0 in Standby: R1.1 reads a change from 0 to 1, and the value before is unsaid. "start_cmd=0 for
+        5 s" is as much as the plain grammar can say of "no edge", so it is not an error (D27): a note naming the value before (D26: 7 such errors on clean
+        cases, 2 on debatable ones, none on a real one)."""
+        for case_id, steps in (('TC-R1.1-03', 'pump_state=Standby; start_cmd=0 for 5 s'), ('AI-002', 'pump_state=Standby; start_cmd=0 for 1 s')):
+            v = verdict(judged(case(case_id, 'R1.1', steps, 'pump_state=Standby')), case_id)
+            check = check_of(v, 'requirements')
+            self.assertEqual((check['severity'], check['facts']['undecided']), ('note', [{'item': 'R1.1', 'unsaid': ['start_cmd@before']}]), case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('passes', []), case_id)
+
+
+class D37Tests(unittest.TestCase):
+    """D37 (ops/DECISIONS.md): an error class whose errors on independent adjudicated sets are not majority real reports its cases as "needs a look", the
+    status #195 added (needs_runs), with the class's reason, counted apart from passes and fails. On the D26 sets positive_cannot_fail was 15 real against
+    13 clean (P1, the valve already at 1: C15 and C46) and 15 against 16 (P2, a rule whose writes another undoes: TC-087). Classes with more real than clean
+    (requirement_not_exercised's unheld item, value_never_seen with no rule and no run) stay errors."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.held = case_check.judge(HELD_OUT, RECORDS, items(), VOCABULARY, STATE_NAMES, 1)
+        cls.indep = run()
+
+    def test_c15_and_c46_need_a_look_with_the_reason(self):
+        for case_id, item in (('C15', 'R3.2'), ('C46', 'R10.1')):
+            v = verdict(self.held, case_id)
+            self.assertEqual((v['verdict'], kinds(v)), ('needs_runs', []), case_id)
+            self.assertEqual(check_of(v, 'positives_fail')['severity'], 'look', case_id)
+            [look] = [n for n in v['no_runs'] if n.get('why') == 'may_not_fail']
+            self.assertEqual((look['check'], look['why'], look['cell'], look['item'], look['state']),
+                             ('positives_fail', 'may_not_fail', 'inlet_valve_cmd=1', item, 'pump_state=Dosing'), case_id)
+            with speaking('en'):
+                self.assertEqual(case_check._no_runs_says(look), f'this case may not be able to fail: inlet_valve_cmd already rests at 1 in pump_state=Dosing ({item}; T09, T15)')
+            with speaking('zh'):
+                self.assertEqual(case_check._no_runs_says(look), f'这个用例可能不会失败：inlet_valve_cmd 在 pump_state=Dosing 里本来就是 1（{item}；T09, T15）')
+
+    def test_a_rule_another_undoes_needs_a_look(self):
+        """TC-087 cites R9.1 in Priming: R9.2 reopens the valve R9.1 closed, and every expected value comes out the same without R9.1."""
+        v = verdict(self.indep, 'TC-087')
+        self.assertEqual((v['verdict'], kinds(v), v['no_runs']), ('needs_runs', [], [{'check': 'positives_fail', 'why': 'undone', 'item': 'R9.1'}]))
+        with speaking('en'):
+            self.assertIn('this case may not be able to fail: other rules change back what R9.1 sets', case_check._no_runs_says(v['no_runs'][0]))
+        with speaking('zh'):
+            self.assertIn('R9.1', case_check._no_runs_says(v['no_runs'][0]))
+
+    def test_unheld_and_unseen_values_stay_errors(self):
+        """C35 (real: 30 s counted from the stop, not from the pump going off) expects what R6.2 gives without making R6.2 hold (U2), and a value no rule
+        gives and no run observed (V2): both classes have more real than clean, so the case still fails."""
+        v = verdict(self.held, 'C35')
+        self.assertEqual(v['verdict'], 'fails')
+        self.assertIn('requirement_not_exercised', kinds(v))
+        self.assertIn('value_never_seen', kinds(v))
+        self.assertEqual(check_of(v, 'requirements')['facts']['unheld'][0]['item'], 'R6.2')
+
+    def test_a_set_with_cases_that_need_a_look_is_counted_apart(self):
+        for result in (self.held, self.indep):
+            self.assertGreater(result['needs_runs'], 0)
+            self.assertEqual(result['passes'] + result['fails'] + result['needs_runs'], result['cases'])
+            self.assertEqual(result['errors']['by_kind']['positive_cannot_fail'], 0)
 
 
 if __name__ == '__main__':
@@ -440,17 +591,19 @@ class NoRunEvidenceTests(unittest.TestCase):
     """Review of 9d59915f: with no passed run the check cannot know what an output rests at before the trigger (positives_fail learns it from the runs:
     _resting) nor whether a run goes against a value a case reads (values_seen turns that note into an error only on a run that contradicts it). A verdict
     that rests on either is "needs a look: no run evidence" (needs_runs), never "passes", and is counted apart from passes and fails. C15 and C46 are real
-    defects of the held-out set; TC-027, TC-028 and TC-089 share them: each fails with the fixture's records."""
+    defects of the held-out set; TC-027, TC-028 and TC-089 share them. With the fixture's records each needs a look as well, for another reason (D37):
+    the runs show the valve already at 1, and the adjudicators split on whether that is a defect."""
 
     @classmethod
     def setUpClass(cls):
         cls.held, cls.held_alone = (case_check.judge(HELD_OUT, r, items(), VOCABULARY, STATE_NAMES, 1) for r in (RECORDS, []))
         cls.indep, cls.indep_alone = (case_check.judge(INDEPENDENT, r, items(), VOCABULARY, STATE_NAMES, 1) for r in (RECORDS, []))
 
-    def test_the_repro_cases_need_a_look_with_no_runs_and_fail_with_the_records(self):
+    def test_the_repro_cases_need_a_look_with_no_runs_and_with_the_records(self):
         for with_runs, alone, ids in ((self.held, self.held_alone, ('C15', 'C46')), (self.indep, self.indep_alone, ('TC-027', 'TC-028', 'TC-089'))):
             for case_id in ids:
-                self.assertEqual(verdict(with_runs, case_id)['verdict'], 'fails', case_id)
+                self.assertIn('may_not_fail', [n['why'] for n in verdict(with_runs, case_id)['no_runs']], case_id)
+                self.assertEqual(verdict(with_runs, case_id)['verdict'], 'needs_runs', case_id)
                 v = verdict(alone, case_id)
                 self.assertEqual(v['verdict'], 'needs_runs', case_id)
                 self.assertTrue(v['no_runs'], case_id)
@@ -469,10 +622,14 @@ class NoRunEvidenceTests(unittest.TestCase):
             self.assertGreater(alone['needs_runs'], 0)
             self.assertEqual(alone['evidence'], False)
 
-    def test_with_the_records_nothing_needs_runs(self):
+    def test_with_the_records_only_d37_or_a_missing_setup_needs_a_look(self):
+        """With records what is left to look at is D37's (a positive that may not be able to fail), or a reading no passed run with the case's setup could
+        show wrong (review of 99af8df8), never "no run evidence"."""
         for result in (self.held, self.indep):
-            self.assertEqual((result['needs_runs'], result['evidence']), (0, True))
-            self.assertEqual([v['id'] for v in result['verdicts'] if v['no_runs']], [])
+            self.assertEqual(result['evidence'], True)
+            looks = [v for v in result['verdicts'] if v['no_runs']]
+            self.assertEqual(result['needs_runs'], sum(v['verdict'] == 'needs_runs' for v in result['verdicts']))
+            self.assertEqual([n for v in looks for n in v['no_runs'] if n.get('why') not in ('may_not_fail', 'undone') and not n.get('setup')], [])
 
     def test_a_case_that_needs_runs_does_not_cover_the_positive_it_cannot_show_can_fail(self):
         missing = {(m['clause'], m['check']) for m in case_check.judge([c for c in HELD_OUT if c['id'] == 'C15'], [], items(), VOCABULARY, STATE_NAMES, 1)['omissions']['missing']}

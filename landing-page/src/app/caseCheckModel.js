@@ -2,7 +2,7 @@
 import { stateOf } from "./caseTemplateModel.js";
 import { t } from "./i18n/index.js";
 
-export const VERDICTS = ["passes", "fails", "needs_look", "needs_runs"];   // needs_runs: needs a look, no run evidence (never a pass)
+export const VERDICTS = ["passes", "fails", "needs_look", "needs_runs"];   // needs_runs: needs a look, each with its reason (no run evidence, or D37) (never a pass)
 export const SOURCES = ["rule", "evidence", "default"];   // "evidence" is shown as "seen in a passed run"
 export const LOW_LEVELS = ["none", "drafted"];   // "none": the verdict rests on no confirmed item, never shown as "confirmed"
 

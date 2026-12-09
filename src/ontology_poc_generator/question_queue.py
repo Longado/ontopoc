@@ -18,7 +18,8 @@ Where questions come from (SOURCES), each read from what already finds it:
               conflict note between rules that no conflict above already holds (a conflict note on a pair above adds its cases to that question), an
               event that undoes another rule's write among them (R9.2 reopening the valve R5.1's leak shut: the two rules are named, never settled by
               who wrote last). When the set checked is one the model drafted (case_drafter), also every case it fails on an error (fix the case, or drop
-              it: nobody wrote it but the model) and every rule item with a required check no case covers, the order of results aside (draft more, or
+              it: nobody wrote it but the model), every case that needs a look for D37's reason or for want of a run with its setup (fix, keep or
+              drop) and every rule item with a required check no case covers, the order of results aside (draft more, or
               not needed); a set written elsewhere keeps these on the case check's own page, with its author
   no_form     a rule item whose sentence fits no form of the catalogue (rule_items: a form the catalogue does not hold, or no_form; a person's or the rule
               drafter's), among the items that speak for the document's current text: how to read it is a person's call, and no form is invented for it
@@ -341,9 +342,24 @@ def _kinds(kinds: list[str]) -> str:
 
 def _drafted(run: dict, verdicts: list[dict], contents: dict, clause: dict, by_clause: dict, add, asked: list[str]) -> None:
     """The questions a set the model drafted raises (case_drafter): every case that fails on an error other than an expected value against a rule (asked above),
+    every case that needs a look for D37's reason or for want of a run with its setup (not for want of any run: a set drafted with no records says so),
     and every rule item on a clause it was asked to cover with a required check no case covers, the order of its results aside (no case in the plain columns
     can cover it). Each is added through `add`."""
     for v in verdicts:
+        looks = [n for n in v.get('no_runs', []) if n.get('why') in ('may_not_fail', 'undone') or n.get('setup')]
+        if v['verdict'] == 'needs_runs' and looks:
+            # a case that needs a look for a reason a run would not settle (D37: a positive that may not be able to fail), or no run with its setup:
+            # what a person should look at (review of 99af8df8: these were errors, and questions, before)
+            named = [c for c in dict.fromkeys(v['requirements']) if c in by_clause]
+            ids = [i for c in named for i in by_clause[c]]
+            options = [{'key': 'fix', 'says': _both(lambda v=v: tr(f'留下 {v["id"]}，由人改好', f'Keep {v["id"]} and a person fixes it'))},
+                       {'key': 'keep', 'says': _both(lambda v=v: tr(f'{v["id"]} 这样就对', f'{v["id"]} is right as it is'))},
+                       {'key': 'drop', 'says': _both(lambda v=v: tr(f'删掉 {v["id"]}', f'Drop {v["id"]}'))}]
+            add('case_check', ['drafted_case_look', v['id']], ids, named, [v['id']],
+                _both(lambda v=v, looks=looks: tr(f'AI 起草的用例 {v["id"]} 要看一眼：{"；".join(case_check._no_runs_says(n) for n in looks)}。改好它、留着，还是删掉？',
+                                                  f'{v["id"]}, a case the AI drafted, needs a look: {"; ".join(case_check._no_runs_says(n) for n in looks)}. Fix it, keep it, or drop it?')),
+                options, extra={'check': 'drafted_case_look', 'run_moved': bool(run.get('moved'))})
+            continue
         if v['verdict'] != 'fails':
             continue
         kinds = list(dict.fromkeys(c['kind'] for c in v['checks'] if c.get('severity') == 'error' and c['check'] != 'agrees'))
