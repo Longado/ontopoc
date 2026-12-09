@@ -216,6 +216,52 @@ class RunTests(FunctionCase):
                                          'params': {'name': 'call_function', 'arguments': {'function': 'order_amounts'}}}, service)
             self.assertEqual((refused['result']['structuredContent']['status'], refused['result']['structuredContent']['code']), ('refused', 'no_grant'))
 
+    def test_a_token_never_reruns_code_nobody_published(self):
+        """The review's chain: Ann edits a published function, tries the draft (D), re-runs D as herself (R, a rerun carrying the draft code). Her token,
+        through a profile that grants the function, may re-run neither: a record is a trial by its code, not by its kind."""
+        with self.service() as (base, out):
+            team = self.world(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            self.propose(ann)
+            self.publish(bob)
+            self.granting(team)
+            published = self.call(ann)
+            shown = self.ok(ann.get(f'{URL}/order_amounts'))
+            self.ok(ann.post(f'{URL}/update', {'id': 'order_amounts', 'version': shown['version'], 'code': CODE_V2}))
+            trial = self.ok(ann.post(f'{URL}/debug', {'id': 'order_amounts'}))['record']
+            again = self.ok(ann.post(f'{URL}/rerun', {'record': trial['id']}))['record']   # a person re-runs her own trial
+            self.assertEqual((again['kind'], again['function_version'], again['code_sha256']), ('rerun', None, trial['code_sha256']))
+            _, token = self.bearer(admin, 'ann')
+            for record in (trial, again):
+                refused = self.ok(ann.post(f'{URL}/rerun', {'record': record['id'], 'profile': 'fn_desk'}, **token), 403)
+                self.assertEqual(refused['code'], 'token', record['kind'])
+            self.assertEqual(self.ok(ann.post(f'{URL}/call', {'function': 'order_amounts', 'profile': 'fn_desk'}, **token))['record']['output_sha256'],
+                             published['record']['output_sha256'])   # the token still gets the published version
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM function_run WHERE token_id IS NOT NULL AND code_sha256 = ?", (trial['code_sha256'],)).fetchone()[0], 0)
+            conn.close()
+
+    def test_a_token_reruns_only_records_of_the_current_published_version_and_a_person_any_of_their_own(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            self.propose(ann)
+            self.publish(bob)
+            self.granting(team)
+            _, token = self.bearer(admin, 'bob')
+            old = self.ok(bob.post(f'{URL}/call', {'function': 'order_amounts', 'profile': 'fn_desk'}, **token))['record']
+            self.assertTrue(self.ok(bob.post(f'{URL}/rerun', {'record': old['id'], 'profile': 'fn_desk'}, **token))['record']['identical'])   # current: allowed
+            shown = self.ok(ann.get(f'{URL}/order_amounts'))
+            self.ok(ann.post(f'{URL}/update', {'id': 'order_amounts', 'version': shown['version'], 'code': CODE_V2}))
+            self.publish(bob)
+            refused = self.ok(bob.post(f'{URL}/rerun', {'record': old['id'], 'profile': 'fn_desk'}, **token), 409)
+            self.assertEqual(refused['code'], 'superseded')
+            audit = self.ok(bob.post(f'{URL}/rerun', {'record': old['id']}))['record']   # a person re-runs their own old record, as an audit
+            self.assertEqual((audit['identical'], audit['function_version']), (True, 1))
+            fresh = self.ok(bob.post(f'{URL}/call', {'function': 'order_amounts', 'profile': 'fn_desk'}, **token))['record']
+            self.assertEqual(fresh['function_version'], 2)
+            self.assertTrue(self.ok(bob.post(f'{URL}/rerun', {'record': fresh['id'], 'profile': 'fn_desk'}, **token))['record']['identical'])
+
     def test_a_call_reads_only_what_the_caller_may_read_and_says_whose_view_it_used(self):
         with self.service() as (base, out):
             team = self.world(base)
