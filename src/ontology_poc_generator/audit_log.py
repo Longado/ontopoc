@@ -169,7 +169,7 @@ def _generic_text(change: str, before: str | None, after: str | None) -> str:
     detail = detail if isinstance(detail, dict) else {'value': detail}
     if 'from' in detail and 'to' in detail:
         return f'{detail["from"]} → {detail["to"]}'
-    return tr('；', '; ').join(f'{k}: {v}' for k, v in detail.items())
+    return tr('；', '; ').join(f'{k}: {v}' for k, v in detail.items() if v is not None)
 
 
 def _element_text(view: dict) -> str:
