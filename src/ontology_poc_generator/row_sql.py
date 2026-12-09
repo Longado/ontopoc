@@ -31,7 +31,12 @@ NUMBER_OF, FOLDED_IN, NAME_IS, ROW_TEXT, CANONICAL = 'onto_number_of', 'onto_fol
 def _odd(e: str) -> str:
     """A value the SQL readings below would read otherwise than Python: one holding a NUL, which SQLite's text functions take as its end, or one that is not
     text (a BLOB, which Python reads as bytes). Such a value is handed to the Python reading. NULL is not odd."""
-    return f"(typeof({e}) NOT IN ('text', 'null') OR instr(CAST({e} AS BLOB), x'00') > 0)"
+    return f"(typeof({e}) NOT IN ('text', 'null') OR instr({e}, char(0)) > 0)"   # instr reads a text to its full length, past a NUL
+
+
+def _nul(t: str) -> str:
+    """_odd for what row_text gave: always text or NULL, so only the NUL is asked about."""
+    return f'instr({t}, char(0)) > 0'
 
 
 def _edge_space(e: str) -> str:
@@ -108,7 +113,7 @@ def number_cmp(t: str, op: str, bound: float) -> tuple[str, list]:
         return f'({slow})', [bound]
     margin = MARGIN * max(1.0, abs(bound))
     fast = f'CAST({t} AS REAL)'
-    return (f'(CASE WHEN NOT {_odd(t)} AND {_plain_decimal(t)} AND abs({fast} - ?) > ? THEN {fast} {sign} ? ELSE {slow} END)', [bound, margin, bound, bound])
+    return (f'(CASE WHEN NOT {_nul(t)} AND {_plain_decimal(t)} AND abs({fast} - ?) > ? THEN {fast} {sign} ? ELSE {slow} END)', [bound, margin, bound, bound])
 
 
 def folded_in(wanted, text) -> bool:
@@ -120,7 +125,7 @@ def contains(t: str, wanted: str) -> tuple[str, list]:
     folded = wanted.casefold()
     if not folded.isascii():
         return f'{FOLDED_IN}(?, {t})', [folded]
-    return f'(CASE WHEN {_odd(t)} OR {t} GLOB {_NOT_ASCII} THEN {FOLDED_IN}(?, {t}) ELSE instr(lower({t}), ?) > 0 END)', [folded, folded]
+    return f'(CASE WHEN {_nul(t)} OR {t} GLOB {_NOT_ASCII} THEN {FOLDED_IN}(?, {t}) ELSE instr(lower({t}), ?) > 0 END)', [folded, folded]
 
 
 def register(conn) -> None:
