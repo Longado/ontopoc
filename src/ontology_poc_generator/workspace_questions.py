@@ -37,6 +37,8 @@ from ontology_poc_generator.ontology_questions import RANGES, ROWS_IN_SQL, _cata
 from ontology_poc_generator.public_ontology import build_graph, normalize_proposal
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
+from ontology_poc_generator import reader_rows
+from ontology_poc_generator.reader_rows import reader_of
 from ontology_poc_generator.row_rules import describe as describe_limit, keeps, limit_as_list, positions as row_positions, restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, hidden_values, reads_hidden, visible_type_ids
 from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, key_form, model_written_columns, not_measured, shown_pipeline
@@ -158,7 +160,8 @@ def scope(conn, user: dict | None) -> dict:
                 and not columns & hidden_values(conn, type_id(content['type'])) \
                 and all(derived_id(content['type'], d['property']) in derived for d in content.get('derived') or []):   # a per-row formula it uses: confirmed, and this person's
             views[content['name']] = {'row': row, 'content': content}
-    return {'types': types, 'meanings': meanings, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back, 'user': user, 'untrusted': untrusted}
+    return {'types': types, 'meanings': meanings, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back, 'user': user, 'untrusted': untrusted,
+            'reader': reader_of(conn, user)}   # the rows every read of this scope gives the person (reader_rows): their limit, read once per scope
 
 
 def _unsettled(conn, user: dict | None) -> list[dict]:
@@ -751,16 +754,10 @@ def _waiting_views(conn, sc: dict, content: dict) -> list[str]:
 
 
 def _readable_rows(conn, sc: dict, name: str, dataset: dict) -> list[tuple[int, dict]]:
-    """[(position from 1, row)] of the rows of a dataset this person may read: all of them, or only those that every row-ruled type in scope reading it lets through
-    (the rows are limited here, before anything is counted, grouped or joined; two types on one dataset keep the rows both allow)."""
-    records = dataset_records(conn, dataset)
-    kept = None
-    for t in sc['types'].values():
-        if t['dataset']['name'] == name and t['limit'] is not None:
-            allowed = row_positions(records, t['limit'])
-            kept = allowed if kept is None else kept & allowed
-    hidden = set().union(*(t['hidden'] for t in sc['types'].values() if t['dataset']['name'] == name))   # columns kept from this person leave the rows here, before anything reads them
-    return [(i, {c: v for c, v in r.items() if c not in hidden} if hidden else r) for i, r in enumerate(records, 1) if kept is None or i in kept]
+    """[(position from 1, row)] of the rows of a dataset this person may read (reader_rows.rows of the scope's reader): every row-ruled type reading it keeps
+    them (the rows are limited here, before anything is counted, grouped or joined; two types on one dataset keep the rows both allow), and the columns kept
+    from the person leave them here, before anything reads them."""
+    return reader_rows.rows(conn, dataset, sc['reader'] if 'reader' in sc else reader_of(conn, sc['user']))
 
 
 def _engine_views(conn, sc: dict, alias: dict, sources: dict, derived_attrs: dict | None = None) -> list[dict]:

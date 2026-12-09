@@ -1270,7 +1270,7 @@ def _set_current(conn, who: str, dataset: dict) -> None:
 READ_CHUNK = 5000   # rows handed to Python as one value by dataset_records
 
 
-def dataset_records(conn, dataset: dict) -> list[dict]:
+def dataset_records(conn, dataset: dict, mark: str = '') -> list[dict]:
     """Every row of one stored dataset version, in the order it was stored, as {column: text or None}.
 
     The rows come READ_CHUNK at a time as one JSON value each, not one SQLite step per row: the sqlite3 module lets go of the GIL at every step and takes it
@@ -1280,6 +1280,7 @@ def dataset_records(conn, dataset: dict) -> list[dict]:
     heavy_work first (need)."""
     heavy_work.need()
     table = _quote(dataset['table_name'])
+    read = f'{mark}{table}'   # mark: the comment reader_rows heads a read with (reader_rows.rows, everything), so the probe sees whose read it is
     began = not conn.in_transaction
     if began:
         conn.execute('BEGIN')
@@ -1289,11 +1290,11 @@ def dataset_records(conn, dataset: dict) -> list[dict]:
         names = [c[1] for c in found]
         if names and all((c[2] or '').upper() == 'TEXT' for c in found):
             try:
-                return _records_in_chunks(conn, table, row, names)
+                return _records_in_chunks(conn, read, row, names)
             except sqlite3.OperationalError as exc:
                 if 'BLOB' not in str(exc):
                     raise
-        cursor = conn.execute(f'SELECT * FROM {table} ORDER BY {row}')
+        cursor = conn.execute(f'SELECT * FROM {read} ORDER BY {row}')
         names = [c[0] for c in cursor.description]
         return [dict(zip(names, r)) for r in cursor]
     finally:
@@ -1314,11 +1315,11 @@ def _records_in_chunks(conn, table: str, row: str, names: list[str]) -> list[dic
     return out
 
 
-def each_record(conn, dataset: dict):
+def each_record(conn, dataset: dict, mark: str = ''):
     """dataset_records one row at a time, for a reader that keeps only some or writes each out (a download: object_types.type_objects). During a request, a
     slot of heavy_work first (need), taken now and not at the first row."""
     heavy_work.need()
-    cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY {table_row(conn, _quote(dataset["table_name"]))}')   # rowid, or its other name (sql_names)
+    cursor = conn.execute(f'SELECT * FROM {mark}{_quote(dataset["table_name"])} ORDER BY {table_row(conn, _quote(dataset["table_name"]))}')   # rowid, or its other name (sql_names)
     names = [c[0] for c in cursor.description]
     return (dict(zip(names, row)) for row in cursor)
 
