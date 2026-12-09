@@ -13,6 +13,7 @@ the key O3 as the key O9 no order holds. Admin (or Ann, who reads every order) s
 import csv
 import io
 import json
+import re
 import unittest
 from unittest import mock
 from urllib.parse import quote
@@ -100,7 +101,8 @@ class OutsideToolTests(LeakCase):
         call = lambda who, value: {k: v for k, v in said[who, value]['outside']['calls'][0].items() if k not in ('call', 'ms', 'bytes', 'text')}
         self.assertEqual(json.dumps(call('lim', 'O3')), json.dumps(call('lim', 'O9')))
         self.assertEqual(call('lim', 'O9')['code'], None)
-        self.assertEqual(json.dumps(without(said['lim', 'O3'], 'id', 'asked_at', 'outside')), json.dumps(without(said['lim', 'O9'], 'id', 'asked_at', 'outside')))
+        timeless = lambda body: re.sub(r'\d{4}-\d\d-\d\dT[\d:]+\+00:00', 'T', json.dumps(without(body, 'id', 'asked_at', 'outside')))   # two services: their uploads' times differ
+        self.assertEqual(timeless(said['lim', 'O3']), timeless(said['lim', 'O9']))
         self.assertEqual((call('lim', 'Customer C2')['code'], call('admin', 'Customer C2')['code']), ('kept_value', 'kept_value'))
 
 
