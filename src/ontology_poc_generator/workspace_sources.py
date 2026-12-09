@@ -577,7 +577,7 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                     plan['changes'] = {**plan['changes'], 'source': {'name': source['name'], 'table': table, 'left_out': left_out}}
                     current = current_dataset(conn, dataset)
                     incoming = plan['records']
-                    overwrites = overwritten_by_upload(conn, dataset, current, lambda: iter(incoming)) if current and not plan['unchanged'] else []
+                    overwrites = overwritten_by_upload(conn, dataset, current, lambda: iter(incoming), user=user) if current and not plan['unchanged'] else []
                     before = _confirmed(conn)
                     conn.execute('BEGIN IMMEDIATE')   # apply_upload joins a transaction its caller holds: the version and the binding stand or fall together
                     try:

@@ -908,7 +908,7 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None, prepare
                 plan = job['plan']
                 current = current_dataset(conn, plan['name'])
                 incoming = plan['records']
-                overwrites = (overwritten_by_upload(conn, plan['name'], current, lambda: iter(incoming))   # a warning, not a block
+                overwrites = (overwritten_by_upload(conn, plan['name'], current, lambda: iter(incoming), user=user)   # a warning, not a block
                               if current and not plan['unchanged'] else [])
                 staged = incoming if getattr(incoming, 'staged', False) else None   # above the old caps: copied from the staging file
                 with (staged.attached(conn) if staged is not None else contextlib.nullcontext()):
