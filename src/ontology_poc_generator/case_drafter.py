@@ -26,8 +26,12 @@ rule item and no vocabulary named there is nothing to write a case in: the refus
 What code does with a reply, case by case:
 - a field of the wrong type, a method, a source label or a field nobody listed, a term or a state outside the vocabulary (with up to 3 near matches), a value
   the term does not take, or anything the plain columns cannot write, refuses the case with a reason (as the model's words: quotes_model); nothing crashes;
-- every cited source must exist, a clause of the document or a term of the vocabulary, and a cited clause must name one of the case's terms (or a state of
-  the state map) exactly, as the case check reads a purpose (D25: names only, never meaning). A citation that fails is an error on that case, kept with it;
+- every cited source must exist, a clause or a figure of the document or a term of the vocabulary, and must have been sent to the call: else an error on
+  that case, kept with it. A cited clause should name a term or a state of the steps that cite it (normalised names, _Reader.citations), or hold a figure
+  the case cites: else a note: on the adjudicated sets 0 of its 3 flags was a citation error (D26);
+- figures (W4): a Word document's figures (document_answers.figures_of) go with the clauses that hold them, only to a model that reads images
+  (agent_harness.reads_images), at most MAX_FIGURES_PER_CALL a call, under the prompt version's +figures.v1; a case citing one names it; what the model
+  says a figure shows is kept as its words; without such a model the set says which figures were not read;
 - the cases kept are written in the plain grammar (grammars/plain.py) as a new version of a dataset whose origin names the agent, the prompt version and the
   model, and case_check.run runs on it with the executed records and the confirmed rule items only (D21: a value only a proposed item gives is a default;
   a proposed item names no clause to ask about and no vocabulary either; review of 9d59915f). Each expected value is labelled by that check: rule, evidence (seen in a passed run) or
@@ -43,11 +47,13 @@ import itertools
 import json
 import math
 import re
+import unicodedata
 from contextlib import contextmanager, nullcontext
+from functools import lru_cache
 from urllib.parse import quote
 
-from ontology_poc_generator import case_check, change_walk, document_answers, rule_items
-from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, text_depth
+from ontology_poc_generator import case_check, change_walk, document_answers, model_text, rule_items
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
 from ontology_poc_generator.model_gateway import reasoning_for
@@ -92,6 +98,13 @@ REPORT_LISTS = ('contradictions', 'decisions', 'not_automatable')
 _OPEN = {'covering': re.compile(r'\s*\{.*?"covering"\s*:\s*', re.S), 'cases': re.compile(r'\s*\{.*?"cases"\s*:\s*\[', re.S)}
 _TOKEN = re.compile(r'[^\s=>;]+')   # a value the plain columns can write
 _LABEL = re.compile(r'[A-Za-z0-9_.()§\-]{1,20}')
+_FIGURE = re.compile(r'fig-\d+')   # a figure's id in its document (document_answers.figures_of)
+MAX_FIGURES_PER_CALL = 8   # figures sent with one call, those of the clauses to cover first: more are named as not sent
+SHORT_DESCRIPTION = 3   # words: a vocabulary description this short is the signal's name in words ("Pump run command"), and a clause naming it names the term
+FIGURE_PROMPT_VERSION = 'figures.v1'   # added to the prompt version of a call that sends figures; a call without figures goes out exactly as before
+FIGURE_PROMPT = '''
+
+Figures: `figures` lists the figures in the clauses ({"id", "clause"}); each image follows the request, labelled with its id. A figure is part of its clause: use what it shows as you use the clause's text. When a step or an expected value relies on a figure, cite the figure's id in its "sources" beside the clause. In the report, add "figures_read": [{"figure": "<id>", "shows": "<one sentence: what the figure shows that the cases rely on>"}].'''
 _TABLE = '''CREATE TABLE IF NOT EXISTS case_draft_set (
     id INTEGER PRIMARY KEY AUTOINCREMENT, document TEXT NOT NULL, dataset TEXT, dataset_version INTEGER, model TEXT, prompt_version TEXT NOT NULL,
     level TEXT NOT NULL, by_name TEXT, by_user_id INTEGER, at TEXT NOT NULL, set_json TEXT NOT NULL)'''
@@ -464,8 +477,11 @@ def _num(x) -> str:
 class _Reader:
     """Reads one case of a reply against the vocabulary and the state map, into a plain row and what the set keeps of it."""
 
-    def __init__(self, vocabulary: dict, states: dict | None, clauses: dict, terms: case_check._Terms, runs: bool = True):
+    def __init__(self, vocabulary: dict, states: dict | None, clauses: dict, terms: case_check._Terms, figures: dict | None = None,
+                 descriptions: dict | None = None, runs: bool = True):
         self.vocabulary, self.states, self.clauses, self.terms = vocabulary, states, clauses, terms
+        self.figures = figures or {}   # the document's figures: id -> the clause that holds it
+        self.descriptions = descriptions or {}   # term -> its vocabulary description
         self.runs = runs   # False: no executed records were used, so a value or time the model says a run observed is its own choice (a default)
 
     def _source(self, said: str) -> tuple[str, bool]:
@@ -557,12 +573,13 @@ class _Reader:
             _no('steps 写 1 到 40 步', 'steps is a list of 1 to 40 steps')
         if not isinstance(cells_given, list) or not cells_given or len(cells_given) > 20:
             _no('expected 写 1 到 20 个预期值', 'expected is a list of 1 to 20 expected values')
-        steps, cited = [], []
+        steps, cited, uses = [], [], []
         for n, s in enumerate(steps_given, 1):
             where = (f'第 {n} 步', f'step {n}')
             if isinstance(s, dict) and 'wait' in s:
                 self.fields(s, WAIT_FIELDS, where)
                 steps.append(f'wait {self.time(s["wait"], where)[0]}')
+                uses.append(None)
             else:
                 self.fields(s, STEP_FIELDS, where)
                 term = self.term(s.get('term'), where)
@@ -571,6 +588,7 @@ class _Reader:
                 if 'for' in s:
                     text += f' for {self.time(s["for"], where)[0]}'
                 steps.append(text)
+                uses.append((term, value))
             cited.append((where, self.sources(s.get('sources'), where)))
         cells, no_runs = [], []
         for n, c in enumerate(cells_given, 1):
@@ -591,6 +609,7 @@ class _Reader:
                 no_runs.append(cell['cell'])
             cell['claimed'] = max((claimed, cell['claimed_time'] or claimed), key=case_check.SOURCES.index)   # the weaker of the value and the time
             cells.append(cell)
+            uses.append((term, value))
             cited.append((where, self.sources(c.get('sources'), where)))
         tbc = given.get('to_be_confirmed', [])
         if not isinstance(tbc, list) or len(tbc) > 10:
@@ -600,8 +619,8 @@ class _Reader:
         read = plain.read_case({**row, 'id': 'x'})
         if read['problems'] or len(read['steps']) != len(steps) or len(read['expected']) != len(cells):   # written as plain reads it, or not at all
             _no('这个用例写不进用例的列', 'This case cannot be written in the plain columns')
-        return {'purpose': purpose, 'clauses': clauses, 'method': given['method'], 'steps': steps, 'expected': cells, 'cited': cited, 'to_be_confirmed': tbc,
-                'no_runs': no_runs}
+        return {'purpose': purpose, 'clauses': clauses, 'method': given['method'], 'steps': steps, 'expected': cells, 'cited': cited, 'uses': uses,
+                'to_be_confirmed': tbc, 'no_runs': no_runs}
 
     def backed(self, read: dict, sent: set) -> list[str]:
         """The clauses that back a case read: those it verifies that are clauses of the document, were sent to the call that wrote it, and are cited by
@@ -609,22 +628,48 @@ class _Reader:
         cited = {s for _, sources in read['cited'] for s in sources}
         return [c for c in read['clauses'] if c in self.clauses and c in sent and c in cited]
 
+    def names(self, term: str, value) -> list[str]:
+        """What a clause may call a step's signal or state: the term; its vocabulary description when that is SHORT_DESCRIPTION words or fewer; for the state
+        term, the state's name and its other names."""
+        out = [term]
+        described = self.descriptions.get(term) or ''
+        if described and len(described.split()) <= SHORT_DESCRIPTION:
+            out.append(described)
+        if self.states and term in self.states['terms'] and isinstance(value, str):
+            out += [value] + [folded for folded, label in self.states['names'].items() if label == value]
+        return out
+
+    def figures_cited(self, read: dict) -> list[str]:
+        """The document's figures the case cites, in the order first cited."""
+        return list(dict.fromkeys(s for _, sources in read['cited'] for s in sources if s in self.figures))
+
     def unrun(self, read: dict) -> list[dict]:
         """A note for each expected value the model said a run observed when no executed records were used: it is counted as a default."""
         return [{'kind': NO_RUNS, 'source': None, 'says': _both(lambda cell=cell: tr(
             f'AI 说 {cell} 是通过的运行里见过的，但没有用执行记录：算作默认值', f'the AI says a passed run observed {cell}, but no executed records were used: '
             f'it counts as a default'))} for cell in read['no_runs']]
 
-    def citations(self, read: dict, sent: set) -> tuple[list[dict], list[dict]]:
-        """The citation errors and notes of a case read; `sent`: the clauses the call that wrote it was sent. An error only for what is certainly wrong
-        (D26: a flag must not be wrong): a clause id the document does not have, a source that is neither a clause nor a term of the vocabulary, a clause the
-        model was not sent. Notes for what names alone cannot settle (D25): a cited clause that does not name the case's terms exactly may still support
-        it (R2.2 names only the state Dosing), a clause that names no term at all cannot be checked by name, and a step or an expected value that cites
-        nothing."""
+    def citations(self, read: dict, sent: set, sent_figures: set = frozenset()) -> tuple[list[dict], list[dict]]:
+        """The citation errors and notes of a case read; `sent`: the clauses the call that wrote it was sent; `sent_figures`: the figures it was sent. An error
+        only for what is certainly wrong (D26: a flag must not be wrong): a clause id the document does not have, a source that is neither a clause, a figure
+        nor a term of the vocabulary, a figure the document does not have, a clause or a figure the model was not sent. Each is fixed in the case itself, by
+        what it cites (D27).
+
+        Support, a note (D26): a cited clause should name a term or a state of the steps and expected values that cite it (names(), matched as whole words
+        after supports() normalises both), or hold a figure the case cites. Names cannot settle it (a negative case's setup cites the clause it tests, R2.2
+        names only the state Dosing), and measured on the adjudicated case sets (eval-rehearsal 2026-12-08: the drafter's sets P and Q per step, the direct
+        sets R, S and arm 2 by their requirements) it raised 3 flags, 0 of them adjudicated citation errors (precision 0 of 3), and none of the 3
+        adjudicated citation errors was among them: so it is a note, "cited source ... doesn't mention ...", never a failure. A clause naming no term of the vocabulary at all
+        and holding no figure the case cites cannot be checked by name: a note. A step or an expected value citing nothing: a note."""
         out: list[dict] = []
         notes: list[dict] = []
         uses = sorted({c['term'] for c in read['expected']} | {s.split('=', 1)[0] for s in read['steps'] if '=' in s})
         cited = {s for _, sources in read['cited'] for s in sources}
+        figures_cited = set(self.figures_cited(read))
+        by_source: dict[str, list] = {}
+        for (_, sources), used in zip(read['cited'], read['uses']):
+            for s in sources:
+                by_source.setdefault(s, []).append(used)
         for clause in read['clauses']:
             if clause in self.clauses and clause in sent and clause not in cited:
                 notes.append({'kind': 'not_cited', 'source': clause, 'says': _both(lambda clause=clause: tr(
@@ -644,22 +689,56 @@ class _Reader:
                     continue
                 seen.add(s)
                 if s in self.clauses:
-                    named = {n['term'] for n in case_check.purpose_names(self.clauses[s]['text'], self.terms)}
                     if s not in sent:
                         if s in read['clauses']:
                             continue   # said above, as a clause it verifies
                         out.append({'kind': 'not_sent', 'source': s, 'says': _both(lambda s=s: tr(
                             f'引用的来源 {s} 没有发给 AI', f'cited source {s} was not sent to the AI'))})
-                    elif not named:
+                        continue
+                    text = self.clauses[s]['text']
+                    if any(f'[{f}]' in text for f in figures_cited):
+                        continue   # it holds a figure the case cites
+                    citing = [u for u in by_source[s] if u is not None]
+                    wanted = [n for term, value in citing for n in self.names(term, value)] if citing else \
+                        [n for term in uses for n in self.names(term, None)]
+                    if not any(supports(text, n) for n in self.vocabulary_names()):
                         notes.append({'kind': 'not_checkable', 'source': s, 'says': _both(lambda s=s: tr(
                             f'无法按名字核对这个引用：{s} 没有写出词表里的任何一个词', f"can't check this citation by name: {s} names no term of the vocabulary"))})
-                    elif not named & set(uses):
-                        notes.append({'kind': 'not_mentioned', 'source': s, 'says': _both(lambda s=s: tr(
-                            f'引用的来源 {s} 没有提到 {"、".join(uses)}', f'cited source {s} doesn\'t mention {", ".join(uses)}'))})
+                    elif not any(supports(text, n) for n in wanted):
+                        terms = sorted({term for term, _ in citing}) if citing else uses
+                        notes.append({'kind': 'not_mentioned', 'source': s, 'says': _both(lambda s=s, terms=terms: tr(
+                            f'引用的来源 {s} 没有提到 {"、".join(terms)}', f'cited source {s} doesn\'t mention {", ".join(terms)}'))})
+                elif s in self.figures:
+                    if s not in sent_figures:
+                        out.append({'kind': 'not_sent', 'source': s, 'says': _both(lambda s=s: tr(
+                            f'引用的图 {s} 没有发给 AI', f'cited figure {s} was not sent to the AI'))})
+                elif _FIGURE.fullmatch(s):
+                    out.append({'kind': 'no_such_figure', 'source': s, 'says': _both(lambda s=s: tr(
+                        f'引用的图 {s} 不在文档里', f'cited figure {s}, which the document does not have'))})
                 elif s not in self.vocabulary:
                     out.append({'kind': 'no_such_source', 'source': s, 'says': _both(lambda s=s: tr(
                         f'引用的来源“{_shown(s)}”既不是文档的条款，也不是词表里的词', f'cited source "{_shown(s)}" is neither a clause of the document nor a term of the vocabulary'))})
         return out, notes
+
+    def vocabulary_names(self) -> list[str]:
+        """Every name a clause may use for a term or a state (names()), over the whole vocabulary."""
+        out = [n for term in self.vocabulary for n in self.names(term, None)]
+        if self.states:
+            out += list(self.states['codes']) + list(self.states['names'])
+        return out
+
+
+@lru_cache(maxsize=4096)
+def _normal(text: str) -> str:
+    """A name or a clause as the support check reads it: NFKC, case folded, "_" and "-" read as spaces, its spacing collapsed as check D-1 collapses it
+    (model_text._flat)."""
+    return model_text._flat(unicodedata.normalize('NFKC', str(text)).casefold().replace('_', ' ').replace('-', ' '))
+
+
+def supports(clause_text: str, name: str) -> bool:
+    """Whether the clause names this, as a whole word or phrase after _normal on both ("the flow rate" names flow_rate; "dose modes" names dose_mode)."""
+    wanted = _normal(name)
+    return bool(wanted) and re.search(r'(?<!\w)' + re.escape(wanted) + r's?(?!\w)', _normal(clause_text)) is not None
 
 
 def limits_for(gateway) -> dict:
@@ -738,10 +817,17 @@ class _Report:
         self.lists = {k: [] for k in REPORT_LISTS}
         self.problem = False
         self.any = False
+        self.figures_read = []
 
-    def add(self, reply: dict, interactions: bool = False) -> None:
-        """One reply's report. The interaction call's makes no claim of coverage: only its lists are kept."""
+    def add(self, reply: dict, interactions: bool = False, figures: set = frozenset()) -> None:
+        """One reply's report. The interaction call's makes no claim of coverage: only its lists are kept. What it says a figure shows is kept (the
+        model's words) for a figure the call was sent, one line each."""
         report, covering = reply.get('report'), reply.get('covering')
+        said = report.get('figures_read') if isinstance(report, dict) else None
+        for one in said if isinstance(said, list) else []:
+            if isinstance(one, dict) and one.get('figure') in figures and isinstance(one.get('shows'), str) and one['shows'].strip() \
+                    and len(one['shows'].strip()) <= MAX_TEXT and '\n' not in one['shows'].strip() and len(self.figures_read) < MAX_LINES:
+                self.figures_read.append({'figure': one['figure'], 'shows': one['shows'].strip()})
         if interactions:
             for key in REPORT_LISTS:
                 kept, dropped = _lines(report.get(key)) if isinstance(report, dict) else ([], 0)
@@ -776,7 +862,28 @@ class _Report:
         differs = claimed is not None and set(claimed['uncovered']) != set(uncovered)
         lists = {k: list(dict.fromkeys(v)) for k, v in self.lists.items()}   # a sentence two calls both wrote is kept once
         return {'asked': asked, 'covered': covered, 'uncovered': uncovered, 'claimed': claimed, 'differs': differs, **lists, 'report_problem': self.problem,
-                'required': None}
+                'required': None, **({'figures_read': self.figures_read} if self.figures_read else {})}
+
+
+# --- figures ---------------------------------------------------------------------------------------------------------------------------------------------
+
+def _figure_order(figure: str) -> int:
+    return int(figure.split('-', 1)[1])
+
+
+def _figures_said(seen: list[str], sent: list[str], images: bool) -> dict:
+    """What the set says of the figures in the clauses sent: {'in_clauses', 'sent', 'read' (every one was sent), 'says'}. Without a model that reads images,
+    drafting works from the clauses' text and says the figures were not read."""
+    missing = [f for f in seen if f not in sent]
+    if not images:
+        says = _both(lambda: tr(f'这里配置的模型不读图：{"、".join(seen)} 没有读，用例只依据条款的文字',
+                                f'The model set up here does not read images: {", ".join(seen)} not read; the cases rest on the clauses\' text only'))
+    elif missing:
+        says = _both(lambda: tr(f'{"、".join(sent) or "没有图"} 随条款发给了模型；{"、".join(missing)} 没有读：一次调用最多 {MAX_FIGURES_PER_CALL} 张',
+                                f'{", ".join(sent) or "No figure"} went to the model with their clauses; {", ".join(missing)} not read: at most {MAX_FIGURES_PER_CALL} a call'))
+    else:
+        says = _both(lambda: tr(f'{"、".join(sent)} 随条款发给了模型', f'{", ".join(sent)} went to the model with their clauses'))
+    return {'in_clauses': seen, 'sent': sent, 'read': images and not missing, 'says': says}
 
 
 # --- defaults --------------------------------------------------------------------------------------------------------------------------------------------
@@ -885,7 +992,7 @@ def _store(conn, user, who, doc: dict, the_set: dict) -> int:
     try:
         made = conn.execute('INSERT INTO case_draft_set(document, dataset, dataset_version, model, prompt_version, level, by_name, by_user_id, at, set_json) '
                             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (doc['element_id'], the_set['dataset'], the_set['dataset_version'], the_set['model'],
-                                                                      PROMPT_VERSION, LEVEL, who, (user or {}).get('id'), the_set['at'], stored)).lastrowid
+                                                                      the_set['prompt_version'], LEVEL, who, (user or {}).get('id'), the_set['at'], stored)).lastrowid
         back = conn.execute('SELECT set_json FROM case_draft_set WHERE id = ?', (made,)).fetchone()
         if back is None or back[0] != stored:
             raise DraftRefused(tr('起草的用例读回来和写进去的不一样，没有保存', 'The drafted set did not read back as written, so it was not kept'), 500)
@@ -1053,12 +1160,15 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     records_set, record_columns, records, records_unsent = _records(conn, payload)
     withheld = records_set is not None and bool({record_columns['observed'], record_columns['outcome']} & records_unsent)
     version = document_answers.version_number(conn, doc['element_id'], _content(doc).get('sha256'))
+    figures = {f['id']: f for f in document_answers.figures_of(conn, doc['element_id'], data=True)}   # read with the document, which this person may read
+    images = reads_images(gateway)
     base = {'document': {'name': _content(doc)['name'], 'version': version},
             'vocabulary': vocabulary_sent(dataset_records(conn, vocab_dataset) if vocab_dataset else [], unsent),
             'states': states_sent(_content(states_row)['values'] if states_row else None),
             'observed': [] if withheld else observed_sent(records, case_check._Terms(vocabulary, states)), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
             'comes_from': list(COMES_FROM) if records_set else [k for k in COMES_FROM if k != 'observed']}   # no run, no "observed"
     calls, replies, failed, model, settings, not_returned, cut_calls = Calls(), [], [], None, None, [], []
+    figures_seen, figures_sent, prompt_versions = set(), set(), set()
     plan = [(False, batch) for batch in batches] + ([(True, asked)] if len(asked) >= 2 else [])   # the interaction call last, over every clause asked
     interactions = {'asked': False, 'cases': 0, 'refused': 0, 'returned': None}
     for together, batch in plan:
@@ -1075,8 +1185,17 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         request = {**base, 'clauses': [{'id': c, 'text': clauses[c]['text']} for c in batch],
                    'context': [{'id': c, 'text': clauses[c]['text']} for c in clauses if c in named]}
         sent = set(batch) | {c for c in clauses if c in named}
-        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, INTERACTION_PROMPT if together else SYSTEM_PROMPT, request, MODEL_SECONDS, limits['max_tokens'],
-                              limits.get('reasoning'))
+        shown = [f for c in list(batch) + [c for c in clauses if c in named] for f in figures.values() if f['clause'] == c]   # the clauses to cover first
+        going = shown[:MAX_FIGURES_PER_CALL] if images else []
+        figures_seen.update(f['id'] for f in shown)
+        figures_sent.update(f['id'] for f in going)
+        system, prompt_version = INTERACTION_PROMPT if together else SYSTEM_PROMPT, PROMPT_VERSION
+        if going:   # only then: a call without figures goes out exactly as before
+            request['figures'] = [{'id': f['id'], 'clause': f['clause']} for f in going]
+            system, prompt_version = system + FIGURE_PROMPT, f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}'
+            prompt_versions.add(prompt_version)
+        judgement = ask_model(gateway, AGENT, prompt_version, system, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'),
+                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None)
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
@@ -1089,11 +1208,11 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                 '模型的回复嵌套太深，读不了：这几个条款什么都没留下', "The model's reply nests too deep to read: nothing of it was kept for these clauses"))})
         elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
             cut_calls.append({'pass': 'interactions' if together else 'clauses', 'clauses': list(batch)})
-            replies.append((sent, {'cases': []}, judgement.model, together))
+            replies.append((sent, {'cases': []}, judgement.model, together, {f['id'] for f in going}))
             not_returned += whose
         elif cut is not None:
             cut_calls.append({'pass': 'interactions' if together else 'clauses', 'clauses': list(batch)})
-            replies.append((sent, cut, judgement.model, together))
+            replies.append((sent, cut, judgement.model, together, {f['id'] for f in going}))
             reached = _reached(cut['cases'])
             not_returned += [c for c in whose if c not in reached]
             if together:
@@ -1106,7 +1225,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}),
                            'reason': _both(lambda: tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'))})
         else:
-            replies.append((sent, reply, judgement.model, together))
+            replies.append((sent, reply, judgement.model, together, {f['id'] for f in going}))
             if judgement.finish_reason == 'length':   # it parses, but the model stopped at the limit: its last cases may be missing all the same
                 cut_calls.append({'pass': 'interactions' if together else 'clauses', 'clauses': list(batch)})
             if together:
@@ -1114,11 +1233,14 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     if not replies:
         first = failed[0]['reason'] if failed else _both(lambda: tr('没有起草任何条款', 'No clause was drafted'))
         raise DraftRefused(first['en' if english() else 'zh'], 502)
-    reader = _Reader(vocabulary, states, clauses, case_check._Terms(vocabulary, states), runs=records_set is not None)
+    descriptions = {(r.get('term') or '').strip(): (r.get('description') or '').strip() for r in (dataset_records(conn, vocab_dataset) if vocab_dataset else [])
+                    if 'description' not in unsent}
+    reader = _Reader(vocabulary, states, clauses, case_check._Terms(vocabulary, states), {f: x['clause'] for f, x in figures.items()}, descriptions,
+                     runs=records_set is not None)
     report = _Report()
     kept, refused = [], []
-    for call, (sent, reply, _served, together) in enumerate(replies, 1):
-        report.add(reply, interactions=together)
+    for call, (sent, reply, _served, together, sent_figures) in enumerate(replies, 1):
+        report.add(reply, interactions=together, figures=sent_figures)
         given = reply['cases']
         for n, one in enumerate(given[:MAX_CASES_PER_REPLY], 1):
             try:
@@ -1138,7 +1260,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                 refused.append({'call': call, 'case': n, 'reason': _both(lambda: tr('这个用例有字段的类型不对', 'A field of this case is of the wrong type')),
                                 'near': [], 'quotes_model': True})
                 continue
-            read['errors'], read['notes'] = reader.citations(read, sent)
+            read['errors'], read['notes'] = reader.citations(read, sent, sent_figures)
+            read['figures'] = [{'id': f, 'clause': figures[f]['clause']} for f in reader.figures_cited(read)]
             read['notes'] += reader.unrun(read)
             kept.append(read)
             interactions['cases'] += together
@@ -1150,10 +1273,12 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     for n, read in enumerate(kept, 1):
         cases.append({'id': f'AI-{n:03d}', 'purpose': read['purpose'], 'clauses': read['clauses'], 'backed': read['backed'], 'method': read['method'], 'level': LEVEL,
                       'steps': read['steps'], 'expected': read['expected'], 'sources': list(dict.fromkeys(s for _, ss in read['cited'] for s in ss)), 'errors': read['errors'],
-                      'notes': read['notes'], 'to_be_confirmed': read['to_be_confirmed']})
+                      'notes': read['notes'], 'to_be_confirmed': read['to_be_confirmed'],
+                      **({'figures': read['figures']} if read['figures'] else {})})
     covered = [c for c in asked if any(c in read['backed'] for read in kept)]   # only a clause some step or expected value of the case cites
     coverage = report.shown(asked, covered)
-    origin = f'{AGENT}:{PROMPT_VERSION}:{model}'
+    prompt_version = max(prompt_versions, default=PROMPT_VERSION)   # with figures sent in any call, the figures addition's version is named
+    origin = f'{AGENT}:{prompt_version}:{model}'
     with lock or nullcontext():
         conn.execute('BEGIN IMMEDIATE')   # the dataset version, the check run and the set are kept or taken back together: a failure part-way leaves none
         try:
@@ -1177,12 +1302,13 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             the_set = {'defaults': _defaults(cases, run is not None), 'level': LEVEL, 'document': doc['element_id'], 'document_name': _content(doc)['name'],
                        'document_version': version, 'dataset': dataset['name'] if dataset else None, 'dataset_version': dataset['version'] if dataset else None,
                        'records': records_set['name'] if records_set else None, 'records_version': records_set['version'] if records_set else None,
-                       'origin': origin, 'model': model, 'prompt_version': PROMPT_VERSION,
+                       'origin': origin, 'model': model, 'prompt_version': prompt_version,
                        'by': who, 'at': now_text(), 'calls': calls.made, 'max_calls': MAX_CALLS, 'observed_withheld': withheld, 'cases': cases, 'refused': refused,
                        'interactions': interactions, 'cut': cut_calls,
                        'failed': [{k: v for k, v in f.items() if k != 'stop'} for f in failed], 'not_returned': not_returned, 'settings': settings,
                        'coverage': coverage, 'check': check, 'citation_failures': sum(len(c['errors']) for c in cases),
-                       'citation_notes': sum(n['kind'] != NO_RUNS for c in cases for n in c['notes']), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases)}
+                       'citation_notes': sum(n['kind'] != NO_RUNS for c in cases for n in c['notes']), 'to_be_confirmed': sum(bool(c['to_be_confirmed']) for c in cases),
+                       **({'figures': _figures_said(sorted(figures_seen, key=_figure_order), sorted(figures_sent, key=_figure_order), images)} if figures_seen else {})}
             for c in cases:
                 for cell in c['expected']:
                     cell.pop('default_parts', None)

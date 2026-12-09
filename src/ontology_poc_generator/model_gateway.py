@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from http.client import HTTPException
 from typing import Callable
@@ -21,6 +22,7 @@ class OpenAICompatibleGateway:
         timeout_seconds: float = 60,
         opener: Callable[..., object] = urlopen,
         temperature: float | None = None,
+        reads_images: bool | None = None,
     ) -> None:
         for field, value in (
             ("api_base", api_base),
@@ -37,6 +39,7 @@ class OpenAICompatibleGateway:
         self._timeout_seconds = timeout_seconds
         self._opener = opener
         self._temperature = temperature
+        self._reads_images = reads_images
 
     @property
     def model(self) -> str:
@@ -53,6 +56,14 @@ class OpenAICompatibleGateway:
         return reasoning_for(self.provider, self._model)
 
     @property
+    def reads_images(self) -> bool:
+        """Whether the model reads images (a figure of a document): as the service was told (EIP_MODEL_IMAGES), else by IMAGES_BY_MODEL."""
+        if self._reads_images is not None:
+            return self._reads_images
+        name = self._model.lower()
+        return any(self.provider == at and name.startswith(prefix) for at, prefix in IMAGES_BY_MODEL)
+
+    @property
     def takes_reasoning(self) -> bool:
         """Whether this endpoint is told how much the model may think: OpenRouter's `reasoning` field."""
         return self.provider == "openrouter"
@@ -65,17 +76,26 @@ class OpenAICompatibleGateway:
         timeout_seconds: float | None = None,
         max_tokens: int | None = None,
         reasoning: dict | None = None,
+        images: list[dict] | None = None,
     ) -> ModelCompletion:
         """One JSON-mode completion. `max_tokens`: this call's own limit on the reply's length, thinking included (left to the provider when None).
         `reasoning`: a cap on the model's thinking, sent as OpenRouter documents it (`reasoning: {"max_tokens": N}` or `{"effort": "low"}`) and only to
         OpenRouter: another endpoint's way is not known here, so it gets none. The completion and a failure say what was `sent` of the two. A failure
         also carries the body as received (`raw`, at most RAW_KEPT characters, after any blank padding), the `finish_reason` and the token `usage`, for a
-        script's own record; its message stays short."""
+        script's own record; its message stays short. `images`: [{id, mime, data}], each sent after the request as a text part naming it ("Figure fig-1:")
+        and an image part (a data URL), in the OpenAI-compatible way; only a gateway that reads_images is handed any (the callers check), and without them the
+        request is as it always was."""
+        user = user_prompt
+        if images:
+            user = [{"type": "text", "text": user_prompt}]
+            for image in images:
+                user.append({"type": "text", "text": f"Figure {image['id']}:"})
+                user.append({"type": "image_url", "image_url": {"url": f"data:{image['mime']};base64,{base64.b64encode(image['data']).decode()}"}})
         payload = {
             "model": self._model,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": user},
             ],
             "response_format": {"type": "json_object"},
         }
@@ -86,6 +106,8 @@ class OpenAICompatibleGateway:
         if reasoning and self.takes_reasoning:
             payload["reasoning"] = reasoning
         sent = {k: payload[k] for k in ("max_tokens", "reasoning") if k in payload}
+        if images:
+            sent["images"] = len(images)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         text, finish_reason, usage = None, None, None
         try:
@@ -139,6 +161,14 @@ PROVIDER_HOSTS = {"openrouter.ai": "openrouter", "api.deepseek.com": "deepseek"}
 REASONING_BY_MODEL = (
     ("openrouter", "deepseek/", {"effort": "low"}),
     ("openrouter", "", {"max_tokens": 3000}),
+)
+
+
+# Which models read images, by provider and model name prefix (EIP_MODEL_IMAGES=1 or 0 says so for any other endpoint or model). DeepSeek's models read none.
+IMAGES_BY_MODEL = (
+    ("openrouter", "anthropic/"),
+    ("openrouter", "openai/"),
+    ("openrouter", "google/"),
 )
 
 
