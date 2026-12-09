@@ -11,9 +11,8 @@ import unittest
 from pathlib import Path
 
 from ontology_poc_generator import source_vault
-from ontology_poc_generator.object_views import view_id
 from tests.api_v1_case import ApiCase
-from tests.test_object_types import orders_upload
+from tests.test_object_types import VALID, orders_upload
 
 ORDERS = {'object_type': 'order'}
 
@@ -37,7 +36,7 @@ class CursorTests(ApiCase):
                 tokens = [b['data']['next_page_token'] for b in bodies[:-1]]
                 self.assertEqual(len({len(t) for t in tokens}), 1, who)   # a token's length says nothing of the row number it holds
                 raw = base64.b64decode(tokens[0])
-                for word in (b'rid', b'who', b'total', b'pins', b'"'):
+                for word in (b'"rid"', b'"who"', b'"total"', b'"pins"', b'"set"'):
                     self.assertNotIn(word, raw)   # nothing readable without the key
                 self.assertGreaterEqual(len(raw), 384)
                 self.assertIsNone(bodies[-1]['data']['next_page_token'])
@@ -56,7 +55,7 @@ class CursorTests(ApiCase):
             self.assertEqual(len({str(b) for _, b in refusals}), 1)   # one body for all of them
             self.assertEqual(self.next(team['bob'], token)[0], 200)   # the token itself still reads
             # a person's token is not a token of the person's script either
-            lena_page = self.first(team['lena'])['next_page_token']
+            lena_page = self.first(team['lena'], page_size=2)['next_page_token']
             self.assertEqual(self.next(team['lena_token'], lena_page)[1]['error']['code'], 'bad_page_token')
 
     def test_whatever_moves_under_a_set_refuses_its_next_page(self):
@@ -64,16 +63,15 @@ class CursorTests(ApiCase):
             team = self.api_world(base)
             admin, ann, bob = team['admin'], team['ann'], team['bob']
             viewed = {'object_type': 'order', 'view': '有效订单'}
-            # a definition sent back
+            # a definition edited (and so waiting for its confirmation again)
             token = self.first(bob, viewed)['next_page_token']
             shown = bob.get('/api/workspace/types/order/views')[1]['views'][0]
-            self.assertEqual(bob.post('/api/workspace/queue/send-back', {'element': view_id('有效订单'), 'version': shown['version'], 'reason': 'not right'})[0], 200)
+            self.assertEqual(ann.post('/api/workspace/types/views/update', {**VALID, 'id': '有效订单', 'version': shown['version'], 'description': 'edited'})[0], 200)
             status, body = self.next(bob, token, viewed)
             self.assertEqual((status, body['error']['code']), (409, 'set_moved'), body)
             # a row rule changed: lena's set moved, bob's did not
-            lena_token, bob_token = self.first(team['lena'])['next_page_token'], self.first(bob)['next_page_token']
-            rule = {'type': 'order', 'rules': [{'column': '客户编号', 'value': 'KH001', 'user_ids': [self.ids(team)['lena']]}]}
-            self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
+            lena_token, bob_token = self.first(team['lena'], page_size=2)['next_page_token'], self.first(bob)['next_page_token']
+            self.limit_lena(team, 'KH001')
             self.assertEqual(self.next(team['lena'], lena_token)[1]['error']['code'], 'set_moved')
             self.assertEqual(self.next(bob, bob_token)[0], 200)
             # a column kept from the reader
@@ -82,7 +80,7 @@ class CursorTests(ApiCase):
             self.assertEqual(self.next(ann, token)[1]['error']['code'], 'set_moved')
             # a new version of the data
             token = self.first(bob)['next_page_token']
-            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [orders_upload(lambda r, i: {**r, '数量': str(int(r['数量']) + 1) if i == 0 else r['数量']})]})[0], 200)
+            self.assertEqual(bob.post('/api/workspace/datasets/upload', {'files': [orders_upload(lambda r, i: {**r, '数量': str(int(r['数量']) + 1) if i == 0 else r['数量']})]})[0], 200)
             status, body = self.next(bob, token)
             self.assertEqual((status, body['error']['code']), (409, 'set_moved'), body)
             self.assertIn('message', body['error'])

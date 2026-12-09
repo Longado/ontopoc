@@ -22,7 +22,7 @@ def covers(old, new, at: str, problems: list) -> None:
     """`new` keeps everything `old` holds: its keys and properties, and no required field `old` did not require."""
     if isinstance(old, dict) and isinstance(new, dict):
         for key, value in old.items():
-            if key == 'required':
+            if key == 'required' and isinstance(value, list):
                 extra = sorted(set(new.get('required', [])) - set(value))
                 if extra:
                     problems.append(f'{at}: newly required {extra}')

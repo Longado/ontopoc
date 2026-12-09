@@ -17,6 +17,7 @@ from unittest import mock
 from ontology_poc_generator import api_v1
 from tests.api_v1_case import ApiCase
 from tests.test_object_types import orders_upload
+from tests.test_relations_many import table
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'sdk' / 'python'))
@@ -32,13 +33,13 @@ class SdkTests(ApiCase):
         doc = json.loads((ROOT / 'docs' / 'api' / 'openapi-v1.json').read_text(encoding='utf-8'))
         ids = {op['operationId'] for methods in doc['paths'].values() for op in methods.values()}
         self.assertEqual(set(ontopoc_client.OPERATIONS), ids)
-        client = Client('http://127.0.0.1:1', token='t')
+        client = Client('http://127.0.0.1:1', token='secret-token-value')
         for name in ontopoc_client.OPERATIONS.values():
             target = client
             for part in name.split('.'):
                 target = getattr(target, part)
             self.assertTrue(callable(target), name)
-        self.assertNotIn('t', repr(client).replace('Client', ''))   # the token is never in what the client says of itself
+        self.assertNotIn('secret-token-value', repr(client))   # the token is never in what the client says of itself
         self.assertEqual(ontopoc_client.__version__.split('.')[0], '1')
 
     def test_the_client_reads_pages_aggregates_hops_calls_and_requests_and_raises_refusals_by_code(self):
@@ -64,19 +65,20 @@ class SdkTests(ApiCase):
             self.assertEqual(c.openapi()['info']['title'], api_v1.openapi()['info']['title'])
             with self.assertRaises(Refused) as no:
                 c.functions.call('nothing')
-            self.assertEqual((no.exception.code, no.exception.status), ('not_found', 404))
+            self.assertEqual((no.exception.code, no.exception.status), ('no_function', 404))   # a function call keeps its own code
             with self.assertRaises(Refused) as no:
                 c.actions.request('quarantine', key={'订单号': 'x'}, reason='checking')
             self.assertEqual(no.exception.code, 'no_action')
             self.assertIsInstance(c.actions.requests()['requests'], list)
             # a definition put forward and not confirmed: Unconfirmed, with the standing
-            self.assertEqual(team['ann'].post('/api/workspace/types', {'english_name': 'ticket', 'name': '售后工单', 'dataset': '售后工单', 'key': ['工单号'],
-                                                                     'properties': [{'column': '工单号'}]})[0], 200)
+            self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': [table('parts', [{'part': 'P1'}, {'part': 'P2'}])]})[0], 200)
+            self.assertEqual(team['ann'].post('/api/workspace/types', {'english_name': 'part', 'name': 'Part', 'dataset': 'parts', 'key': ['part'],
+                                                                     'properties': [{'column': 'part'}]})[0], 200)
             bob = Client(base, token=bob_token)
             with self.assertRaises(Unconfirmed) as no:
-                bob.objects('ticket').page()
+                bob.objects('part').page()
             self.assertFalse(no.exception.standing['confirmed'])
-            self.assertFalse(bob.objects('ticket').page(confirmed_only=False).standing['confirmed'])   # a builder may read it grey
+            self.assertFalse(bob.objects('part').page(confirmed_only=False).standing['confirmed'])   # a builder may read it grey
             # the data moved under a set being read: SetMoved
             pages = c.objects('order').iterate(page_size=50)
             next(pages)
@@ -85,7 +87,7 @@ class SdkTests(ApiCase):
                 list(pages)
 
     def test_a_busy_or_limited_answer_is_retried_three_times_after_retry_after_then_raised(self):
-        with self.service() as (base, out):
+        with self.service(real_limits=True) as (base, out):
             team = self.api_world(base)
             waits = []
             c = Client(base, token=team['lena_token'].token, sleep=waits.append)

@@ -21,7 +21,8 @@ from tests.test_object_types import VALID
 from tests.test_relations_many import table
 
 SOURCE = Path(api_v1.__file__)
-TICKET = {'english_name': 'ticket', 'name': '售后工单', 'dataset': '售后工单', 'key': ['工单号'], 'properties': [{'column': '工单号'}, {'column': '订单号'}, {'column': '问题类型'}]}
+PARTS = [{'part': f'P{i}', '订单号': f'DD2026000{i}'} for i in range(1, 6)]
+PART = {'english_name': 'part', 'name': 'Part', 'dataset': 'parts', 'key': ['part'], 'properties': [{'column': 'part'}, {'column': '订单号'}]}
 CJK = re.compile(r'[一-鿿]')
 
 
@@ -30,14 +31,15 @@ class ConfirmedOnlyTests(ApiCase):
         with self.service() as (base, out):
             team = self.api_world(base)
             ann, bob, vera = team['ann'], team['bob'], team['vera']
-            self.assertEqual(ann.post('/api/workspace/types', TICKET)[0], 200)   # a type put forward, not confirmed
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table('parts', PARTS)]})[0], 200)
+            self.assertEqual(ann.post('/api/workspace/types', PART)[0], 200)   # a type put forward, not confirmed
             self.assertEqual(ann.post('/api/workspace/types/views', {**VALID, 'name': '大单'})[0], 200)   # a view put forward
-            self.assertEqual(ann.post('/api/workspace/relations', {'english_name': 'ticket_order', 'name': '工单属于订单', 'from': 'ticket', 'to': 'order', 'cardinality': 'many_to_one',
+            self.assertEqual(ann.post('/api/workspace/relations', {'english_name': 'part_order', 'name': 'Part of order', 'from': 'part', 'to': 'order', 'cardinality': 'many_to_one',
                                                                    'from_column': '订单号', 'to_column': '订单号'})[0], 200)
             self.assertEqual(ann.post('/api/workspace/types/derived', GROSS)[0], 200)   # a derived property put forward
-            cases = [({'object_type': 'ticket'}, 'objtype:ticket'),
+            cases = [({'object_type': 'part'}, 'objtype:part'),
                      ({'object_type': 'order', 'view': '大单'}, 'objview:大单'),
-                     ({'object_type': 'ticket', 'linked': {'link': 'ticket_order', 'side': 'to', 'object_set': {'object_type': 'order'}}}, 'relation:ticket_order'),
+                     ({'object_type': 'part', 'linked': {'link': 'part_order', 'side': 'to', 'object_set': {'object_type': 'order'}}}, 'relation:part_order'),
                      ({'object_type': 'order', 'where': [{'property': 'derived:gross', 'op': 'gt', 'value': '1'}]}, 'derived:order:gross')]
             for object_set, element in cases:
                 status, body = self.v1(bob, 'POST', '/objects/load', {'object_set': object_set})
@@ -57,11 +59,11 @@ class ConfirmedOnlyTests(ApiCase):
             self.assertNotIn('derived:gross', [c['column'] for c in plain])
             self.assertIn('derived:gross', [c['column'] for c in grey])
             # a viewer is not told a type not confirmed is there: the words of a missing one
-            unconfirmed = self.v1(vera, 'POST', '/objects/load', {'object_set': {'object_type': 'ticket'}, 'confirmed_only': False})
+            unconfirmed = self.v1(vera, 'POST', '/objects/load', {'object_set': {'object_type': 'part'}, 'confirmed_only': False})
             missing = self.v1(vera, 'POST', '/objects/load', {'object_set': {'object_type': 'nothing'}})
             self.assertEqual(unconfirmed, missing)
             self.assertEqual(missing[0], 404)
-            self.assertEqual(self.v1(vera, 'GET', '/types/ticket'), self.v1(vera, 'GET', '/types/nothing'))
+            self.assertEqual(self.v1(vera, 'GET', '/types/part'), self.v1(vera, 'GET', '/types/nothing'))
 
     def test_a_column_kept_from_the_reader_reads_as_one_that_is_not_there(self):
         with self.service() as (base, out):
@@ -103,7 +105,7 @@ class RouteTests(ApiCase):
             self.assertNotIn(word, text, word)
 
     def test_the_21st_request_of_a_burst_is_refused_and_the_page_routes_are_not_limited(self):
-        with self.service() as (base, out):
+        with self.service(real_limits=True) as (base, out):
             team = self.api_world(base)
             bob, ann = team['bob'], team['ann']
             now = [1000.0]

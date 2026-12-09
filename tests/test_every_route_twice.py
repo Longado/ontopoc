@@ -1606,14 +1606,14 @@ class RouteListTests(unittest.TestCase):
     def test_every_read_route_is_run_twice_or_exempt_with_a_reason(self):
         called = [(m, p.split('?')[0]) for m, p, _ in CALLS]
         missing = [(m, p) for m, p in read_routes() if (m, p) not in EXEMPT_ROUTES
-                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')) for cm, cp in called)]
+                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax').replace('{run}', '1')) for cm, cp in called)]
         self.assertEqual(missing, [], 'route has no twice-run entry in CALLS, or an exemption with its reason in EXEMPT_ROUTES')
         self.assertTrue(all(isinstance(why, str) and why for why in EXEMPT_ROUTES.values()))
 
     def test_every_call_is_a_read_route(self):
         routes = read_routes()
         for m, p, _ in CALLS:
-            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')
+            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax').replace('{run}', '1')
             self.assertTrue(any(m == rm and re.fullmatch(rp, concrete) for rm, rp in routes), (m, p))
 
     def test_the_allow_list_sets_aside_only_the_count_of_hidden_types(self):

@@ -2,6 +2,10 @@
 people. lena is a builder a row rule limits to customer KH026's orders, and holds a read token; the token's client is `lena_token`. Not a test module."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import os
+from unittest import mock
+
 from tests.test_access import GOOD, Client
 from tests.test_explorer import UseLayerCase
 
@@ -21,6 +25,14 @@ class TokenClient(Client):
 
 
 class ApiCase(UseLayerCase):
+    @contextmanager
+    def service(self, *args, real_limits=False, **more):
+        """The service with the /api/v1 rate so high no test that reads many pages meets it; real_limits: the defaults (10 a second, bursts of 20)."""
+        env = {} if real_limits else {'ONTOPOC_API_RATE': '1000000', 'ONTOPOC_API_BURST': '1000000'}
+        with mock.patch.dict(os.environ, env):
+            with super().service(*args, **more) as got:
+                yield got
+
     def person(self, team, base, name, role):
         admin = team['admin']
         status, body = admin.post('/api/users', {'username': name, 'display_name': name.title(), 'role': role, 'password': 'first password 1'})
@@ -44,10 +56,16 @@ class ApiCase(UseLayerCase):
         team = self.team(base)
         self.world(team)
         self.person(team, base, 'lena', 'builder')
-        rule = {'type': 'order', 'rules': [{'column': '客户编号', 'value': LIMITED_TO, 'user_ids': [self.ids(team)['lena']]}]}
-        self.assertEqual(team['admin'].post('/api/workspace/row-rules', rule)[0], 200)
+        self.limit_lena(team, LIMITED_TO)
         team['lena_token'] = self.token(team, base, 'lena')
         return team
+
+    def limit_lena(self, team, customer: str) -> None:
+        """The order type's row rules: lena reads one customer's orders; ann, bob and vera every row (a type with rules shows no row to a person none names)."""
+        ids = self.ids(team)
+        rules = [{'column': '客户编号', 'value': customer, 'user_ids': [ids['lena']]}, {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['bob'], ids['vera']]}]
+        status, body = team['admin'].post('/api/workspace/row-rules', {'type': 'order', 'rules': rules})
+        self.assertEqual(status, 200, body)
 
     def v1(self, client, method, path, payload=None, expect=None, **more):
         status, body = client.call(method, V1 + path, payload, **more) if method == 'POST' else client.get(V1 + path, **more)
