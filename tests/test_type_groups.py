@@ -13,7 +13,9 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+from unittest import mock
 
+from ontology_poc_generator import ontology_server, type_groups
 from tests.test_two_person import SigningTestCase
 
 SAMPLE = Path(__file__).resolve().parents[1] / 'docs' / 'pilot' / 'sample'
@@ -209,3 +211,73 @@ class TypeGroupTests(SigningTestCase):
             graph = must(lena.get('/api/workspace/graph/relations?group=People'), 'lena')
             self.assertEqual({n['key'] for n in graph['nodes']}, {'customer', 'order'})
             self.assertEqual(graph['group'], {'name': 'People', 'types': 1, 'neighbours': 1})
+
+
+class OneMomentTests(SigningTestCase):
+    """The types list, the group counts and a group's map each read the file as one moment (one read transaction): another request that commits between
+    their reads cannot give a view no state of the file ever held. The other request's write is made from inside the listing, between its first reads and
+    its last, on a connection of its own; the file is in write-ahead-log mode, so the commit goes through while the listing reads."""
+
+    workspace = TypeGroupTests.workspace
+
+    def between(self, out, module, name, sql: list[tuple]):
+        """Patch module.name so that, the first time it is called, another connection runs `sql` and commits before it reads."""
+        real, done = getattr(module, name), []
+
+        def wrapped(*args, **kwargs):
+            if not done:
+                done.append(True)
+                other = sqlite3.connect(out / 'workspace.sqlite', isolation_level=None, timeout=5)
+                try:
+                    other.execute('BEGIN IMMEDIATE')
+                    for statement, params in sql:
+                        other.execute(statement, params)
+                    other.execute('COMMIT')
+                finally:
+                    other.close()
+            return real(*args, **kwargs)
+        return mock.patch.object(module, name, wrapped), done
+
+    def hide(self, out, team, type_id):
+        """A statement that keeps `type_id` from everyone but ann and bob (type_access)."""
+        ids = {u['username']: u['id'] for u in must(team['admin'].get('/api/users'), 'users')['users']}
+        return ('INSERT INTO type_access(type_id, user_ids_json) VALUES (?, ?) ON CONFLICT(type_id) DO UPDATE SET user_ids_json = excluded.user_ids_json',
+                (f'objtype:{type_id}', json.dumps([ids['ann'], ids['bob']])))
+
+    def test_the_types_list_never_lists_a_type_and_counts_it_hidden_at_once(self):
+        with self.service() as (base, out):
+            team = self.workspace(base)
+            patch, done = self.between(out, ontology_server, 'hidden_type_count', [self.hide(out, team, 'part')])   # after the list is read, before the count
+            with patch:
+                body = must(team['vera'].get('/api/workspace/types'), 'types')
+            self.assertEqual(done, [True])
+            self.assertEqual(([t['id'] for t in body['types']], body['hidden']), (['customer', 'order', 'part'], 1))   # the moment before the write
+            body = must(team['vera'].get('/api/workspace/types'), 'types')
+            self.assertEqual(([t['id'] for t in body['types']], body['hidden']), (['customer', 'order'], 2))   # and the one after
+
+    def test_the_group_counts_never_show_a_type_in_a_group_it_never_was_in_for_the_reader(self):
+        with self.service() as (base, out):
+            team = self.workspace(base)
+            must(team['ann'].post(GROUPS, {'name': 'Sales', 'types': ['order', 'customer']}), 'sales')
+            before = must(team['vera'].get(GROUPS), 'before')
+            # in one commit: part goes into Sales and is kept from vera. Before it, part is hers and in no group; after it, it is not hers.
+            patch, done = self.between(out, type_groups, '_stored', [self.hide(out, team, 'part'), ("INSERT INTO type_group(type_id, name) VALUES ('part', 'Sales')", ())])
+            with patch:
+                seen = must(team['vera'].get(GROUPS), 'groups')
+            self.assertEqual(done, [True])
+            self.assertEqual(seen, before)
+            self.assertEqual(must(team['vera'].get(GROUPS), 'after')['groups'], before['groups'])
+            self.assertEqual(must(team['vera'].get(GROUPS), 'after')['ungrouped'], [])
+
+    def test_a_groups_map_never_draws_a_neighbour_from_before_with_a_group_from_after(self):
+        with self.service() as (base, out):
+            team = self.workspace(base)
+            must(team['ann'].post(GROUPS, {'name': 'Stock', 'types': ['part']}), 'the table exists')
+            # in one commit: customer goes into People and order is kept from vera. Before it, People does not exist; after it, People is customer alone.
+            patch, done = self.between(out, type_groups, 'members', [self.hide(out, team, 'order'), ("INSERT INTO type_group(type_id, name) VALUES ('customer', 'People')", ())])
+            with patch:
+                graph = must(team['vera'].get('/api/workspace/graph/relations?group=People'), 'map')
+            self.assertEqual(done, [True])
+            self.assertEqual((graph['nodes'], graph['edges'], graph['group']), ([], [], {'name': 'People', 'types': 0, 'neighbours': 0}))   # the moment before
+            after = must(team['vera'].get('/api/workspace/graph/relations?group=People'), 'after')
+            self.assertEqual(([n['key'] for n in after['nodes']], after['edges']), (['customer'], []))   # the moment after
