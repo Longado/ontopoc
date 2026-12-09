@@ -22,7 +22,7 @@ import re
 import unittest
 from urllib.parse import quote
 
-from tests.test_fan_sum_unmarked import stored
+from tests.test_fan_sum_unmarked import stored, without_rights
 from tests.test_object_relations import table_csv
 from tests.test_object_types import TABLES
 from tests.test_two_person import SigningTestCase
@@ -138,7 +138,7 @@ class AgainstMain(SigningTestCase):
                 calls.append(seen(f'{name} confirm', *bob.post(f'{PIPELINES}/confirm', {'id': name, 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}})))
                 calls.append(seen(f'{name} detail after', *bob.get(f'{PIPELINES}/{quote(name)}')))
             calls.append(seen('list', *ann.get(PIPELINES)))
-            kept = blank(json.loads(json.dumps(stored(out), ensure_ascii=False, default=str)))
+            kept = without_rights(self, blank(json.loads(json.dumps(stored(out), ensure_ascii=False, default=str))))   # main's tables, each compared as it is
             walked['stored'] = {table: hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode()).hexdigest() for table, rows in kept.items()}
             walked['stored_specs'] = [r['definition_json'] for r in kept.get('pipeline_version', [])]
         return walked

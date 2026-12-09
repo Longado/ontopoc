@@ -47,6 +47,14 @@ export const createUser = (fields) => send("/api/users", fields);
 export const updateUser = (id, fields) => send("/api/users/update", { id, ...fields });
 export const setUserDisabled = (id, disabled) => send("/api/users/disable", { id, disabled });
 export const resetUserPassword = (id, password) => send("/api/users/reset-password", { id, password });
+// custom roles (rights.py): an admin's; a person holds one with updateUser(id, {custom_role: id or null})
+export const getRoles = () => request("/api/users/roles");   // {roles, caps: {viewer, builder}}
+export const createRole = (fields) => send("/api/users/roles", fields).then((b) => b.role);
+export const updateRole = (fields) => send("/api/users/roles/update", fields).then((b) => b.role);
+export const deleteRole = (role) => send("/api/users/roles/delete", { id: role.id, version: role.version });
+// who may edit an asset (kind: type, profile, function, board): its owner, its edit list, admins
+export const getEditors = (kind, id) => request(`/api/workspace/editors?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`);
+export const setEditors = (body) => send("/api/workspace/editors", body);   // rightsModel.editorsPayload
 export const getTwoPerson = () => request("/api/settings").then((b) => b.two_person);
 export const setTwoPerson = (enabled) => send("/api/settings", { two_person: enabled }).then((b) => b.two_person);
 /** The whole settings object ({two_person, smtp}): the Settings page reads both at once. */
@@ -128,6 +136,13 @@ export const getTypeUses = (id) => request(typePath(id, "/uses"));
 /** {nodes, edges, rows_limited}: the types and relations this person may see; the lineage adds datasets, views, actions and their own saved answers. */
 export const getRelationGraph = () => request("/api/workspace/graph/relations");
 export const getLineageGraph = () => request("/api/workspace/graph/lineage");
+/** {nodes (each with in_group), edges, group: {id, name, types, neighbours}}: one group (by id) and its neighbours, as this person may see them (type_groups). */
+export const getGroupGraph = (group) => request(`/api/workspace/graph/relations?group=${encodeURIComponent(group)}`);
+/** {groups: [{id, name, types, count}], ungrouped, note}: the groups on object types, only the types this person may see. A group grants nothing. */
+export const getTypeGroups = () => request("/api/workspace/type-groups");
+/** A new group of `types` (by name), or the group of id `group` holding exactly `types` (moved out of any other group) and renamed to `newName`. Answers the listing. */
+export const createTypeGroup = (name, types) => send("/api/workspace/type-groups", { name, types });
+export const setTypeGroup = (group, types, newName = null) => send("/api/workspace/type-groups", { group, ...(types ? { types } : {}), ...(newName ? { new_name: newName } : {}) });
 export const getTypeViews = (id) => request(typePath(id, "/views"));
 export const createView = (payload) => send("/api/workspace/types/views", payload);
 export const confirmView = (id, version, seen, newValues = undefined) => send("/api/workspace/types/views/confirm", { id, version, seen, ...(newValues?.length ? { new_values: newValues } : {}) });

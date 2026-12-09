@@ -21,11 +21,11 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ontology_poc_generator import accounts
+from ontology_poc_generator import accounts, rights
 from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.actor import set_actor
 from ontology_poc_generator.reader_rows import act_as
-from ontology_poc_generator.access import PUBLIC, UNLIMITED, allows, read_token_allows, required_role, token_allows
+from ontology_poc_generator.access import PUBLIC, UNLIMITED, allows, read_token_allows, required_role, route_cap, token_allows
 from ontology_poc_generator.workspace_store import open_workspace
 
 COOKIE = 'ontopoc_session'
@@ -275,6 +275,7 @@ class Gate:
         h.user, h.session_token = None, None
         set_actor(None)   # this thread served another request before: nothing of that one stays
         act_as(None)   # a request nobody signed in to yet: a stranger reads no row (reader_rows)
+        rights.clear_said()
         if self.no_auth:
             if any(h.headers.get(name) is not None for name in PROXY_HEADERS):   # a request that came through a proxy is not from this machine, whatever its Host says
                 h.reply(403, {'error': tr('没开登录的服务不接受经过代理的请求。', 'A service without sign-in does not accept requests that came through a proxy.')})
@@ -331,6 +332,10 @@ class Gate:
         if user.get('token_id') is not None and not token_allows(method, path):   # before the body is read: the answer is the same whether or not the definition exists
             h.reply(403, {'error': person_only(path), 'needs_person': True})
             return False
+        cap = route_cap(method, path)   # last: what a custom role withdrew from its base (rights); a built-in role holds every capability its rank lets it reach
+        if cap is not None and cap not in rights.caps_of(user) and cap in rights.BUILTIN.get(user.get('role'), frozenset()):   # a lower rank on a BELOW_RANK route: its handler answers
+            h.reply(403, {'error': rights.role_text(user, cap), 'code': 'role'})
+            return False
         return True
 
     # accounts
@@ -359,6 +364,8 @@ class Gate:
                 conn.close()
         except accounts.AccountError as exc:
             h.reply(exc.status, {'error': str(exc)}, {'Retry-After': '60'} if exc.status == 429 else None)
+        except rights.RightsRefused as exc:
+            h.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
         except (ValueError, UnicodeError) as exc:
             h.reply(400, {'error': str(exc)})
         return True
@@ -447,6 +454,13 @@ class Gate:
                 if pipeline_python.SETTING in payload:
                     said[pipeline_python.SETTING] = pipeline_python.set_enabled(conn, payload[pipeline_python.SETTING], user)
             h.reply(200, said)
+        elif path == '/api/users/roles' and method == 'GET':   # custom roles (rights): each with its base, its capabilities and how many hold it
+            h.reply(200, rights.list_roles(conn))
+        elif path in ('/api/users/roles', '/api/users/roles/update', '/api/users/roles/delete'):
+            act = {'/api/users/roles': rights.define_role, '/api/users/roles/update': rights.change_role, '/api/users/roles/delete': rights.delete_role}[path]
+            with transaction(conn):
+                done = act(conn, user, payload)
+            h.reply(200, done if path.endswith('/delete') else {'role': done})
         elif path in ('/api/users/update', '/api/users/disable', '/api/users/reset-password'):
             with transaction(conn):
                 changed = self._change(conn, user, path, payload)
@@ -463,10 +477,13 @@ class Gate:
             if target == actor['id']:
                 raise accounts.AccountError(tr('自己的密码要在“我的账号”里改，那里要输入现在的密码', 'Change your own password under My account, where you enter the current password'), 403)
             return accounts.reset_password(conn, actor['username'], target, payload.get('password'))
-        if 'role' not in payload and 'display_name' not in payload and 'attrs' not in payload:
-            raise accounts.AccountError(tr('要写明改什么（role、display_name 或 attrs）', 'Say what to change (role, display_name or attrs)'))
+        if 'role' not in payload and 'display_name' not in payload and 'attrs' not in payload and 'custom_role' not in payload:
+            raise accounts.AccountError(tr('要写明改什么（role、display_name、attrs 或 custom_role）', 'Say what to change (role, display_name, attrs or custom_role)'))
         if 'attrs' in payload:
             accounts.set_attrs(conn, actor, target, payload['attrs'])
         if 'display_name' in payload:
             accounts.set_display_name(conn, actor, target, payload['display_name'])
-        return accounts.set_role(conn, actor, target, payload['role']) if 'role' in payload else accounts.get_user(conn, target)
+        changed = accounts.set_role(conn, actor, target, payload['role']) if 'role' in payload else accounts.get_user(conn, target)
+        if 'custom_role' in payload:   # a custom role (rights): it sets the person's role to its base; null takes it away
+            changed = rights.assign(conn, actor, target, payload['custom_role'])
+        return changed

@@ -1,6 +1,7 @@
 """The route table, and the sign-in gate in front of the real service: who may call what, the cookie, the Origin check, the first admin."""
 import base64
 from contextlib import contextmanager
+import contextvars
 from http.client import HTTPMessage
 import json
 import os
@@ -13,7 +14,7 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from ontology_poc_generator import accounts, auth_http, ontology_server
+from ontology_poc_generator import access, accounts, auth_http, ontology_server
 from ontology_poc_generator.access import PUBLIC, SESSION, required_role, route_role, UNLIMITED
 from ontology_poc_generator.auth_http import Gate
 from ontology_poc_generator.workspace_store import open_workspace
@@ -72,12 +73,30 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates/update', 'builder'),
                 ('POST', '/api/workspace/case-templates/confirm', 'builder'),
                 ('GET', '/api/workspace/ask/3/download', 'viewer'), ('GET', '/api/workspace/types/order/download', 'viewer'),   # downloads with provenance (V3)
+                ('GET', '/api/workspace/type-groups', 'viewer'), ('POST', '/api/workspace/type-groups', 'builder'), ('GET', '/api/workspace/graph/relations', 'viewer'),   # groups on types (V4)
                 ('POST', '/api/auth/login', PUBLIC), ('POST', '/api/auth/setup', PUBLIC), ('GET', '/api/auth/setup', 'admin'), ('GET', '/api/ontology/health', PUBLIC), ('GET', '/api/auth/me', SESSION), ('POST', '/api/auth/tokens/revoke', SESSION)):
             self.assertEqual(required_role(method, path), role, (method, path))
 
     def test_checked_numbers_are_recorded_and_read_in_full_by_builders(self):
         for method, path, role in (('POST', '/api/workspace/checked', 'builder'), ('GET', '/api/workspace/checked/question/3', 'builder'), ('GET', '/api/workspace/checked/question/x', None)):
             self.assertEqual(route_role(method, path), role, (method, path))
+
+    def test_every_post_route_has_a_capability_or_a_reason(self):
+        """A POST that changes anything names the capability a custom role may withdraw (rights.CAPS); one with none says why in access.NO_CAP."""
+        from ontology_poc_generator import access, rights
+        self.assertEqual([r[:3] for r in access.TABLE], [tuple(r) for r in access.ROUTES])   # ROUTES is the table without its capability column
+        missing = [p for m, p, _, cap in access.TABLE if m == 'POST' and not access.caps_named(cap) and p not in access.NO_CAP]
+        self.assertEqual(missing, [])
+        self.assertTrue(all(isinstance(why, str) and why for why in access.NO_CAP.values()))
+        self.assertEqual(sorted(set(access.NO_CAP) - {p for m, p, _, cap in access.TABLE if m == 'POST' and not access.caps_named(cap)}), [])
+        named = {c for *_, cap in access.TABLE for c in access.caps_named(cap)}
+        self.assertEqual(named, set(rights.CAPS))   # every capability is used, and none is made up
+        for path in access.PERSON_ONLY_POSTS:
+            self.assertTrue(access.route_cap('POST', path), path)
+        for path in ('/api/workspace/types/confirm', '/api/workspace/queue/confirm', '/api/workspace/pipelines/confirm', '/api/workspace/profiles/confirm'):
+            self.assertEqual(access.route_cap('POST', path), 'confirm', path)
+        self.assertEqual(access.route_cap('POST', '/api/workspace/types/update'), 'edit_types')
+        self.assertIsNone(access.route_cap('GET', '/api/workspace/types'))
 
     def test_a_pattern_matches_the_whole_path(self):
         self.assertEqual(required_role('GET', '/api/workspace/datasets/../../users'), 'viewer')   # no traversal on the server: it is a name, so this is a viewer read of a dataset
@@ -445,6 +464,135 @@ class NoAuthTests(GateTestCase):
             self.assertEqual((status, body['user']['role'], body['auth']), (200, 'admin', False))
             self.assertEqual(guest.post('/api/users', {'username': 'x'})[0], 400)
             self.assertEqual(guest.get('/api/workspace/datasets', headers={'Host': 'evil.example'})[0], 403)
+
+
+FROZEN_ROUTES = Path(__file__).parent / 'golden' / 'route_roles_0ada7294.json'   # the role table as it was at 0ada7294, before custom roles (method, pattern, role)
+FROZEN_RANK = {'viewer': 1, 'builder': 2, 'admin': 3}
+
+
+def frozen_allows(role: str, needed: str) -> bool:
+    """access.allows as it was at 0ada7294."""
+    return needed in (PUBLIC, SESSION) or FROZEN_RANK[role] >= FROZEN_RANK['builder' if needed == UNLIMITED else needed]
+
+
+class _SharedConnection:
+    """The gate's own connections, served from one: closing it is a no-op, so a sweep of every route does not open the file thousands of times."""
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+    def close(self):
+        pass
+
+
+class BuiltinRolesTests(unittest.TestCase):
+    """Custom roles (rights.py) narrow a built-in role; the three built-in roles themselves must decide every route exactly as the role table did before."""
+
+    def test_builtin_roles_decide_every_route_as_before(self):
+        frozen = [(m, re.compile(p), r) for m, p, r in json.loads(FROZEN_ROUTES.read_text(encoding='utf-8'))]
+
+        def frozen_role(method, path):
+            return next((r for m, p, r in frozen if m == method and p.fullmatch(path)), 'admin')
+
+        from tests.test_token_no_confirm import paths
+        concrete = sorted({c for _, p, _ in frozen for c in paths(p.pattern)})
+        with tempfile.TemporaryDirectory() as out:
+            conn = open_workspace(Path(out) / 'workspace.sqlite')
+            cookies = {}
+            for role in ('viewer', 'builder', 'admin'):
+                made = accounts.create_user(conn, f'{role}1', f'{role.title()} One', role, GOOD, 'test', must_change=False)
+                cookies[role] = accounts.start_session(conn, made['id'])
+            gate = Gate(str(Path(out) / 'workspace.sqlite'), 8000)
+            shared = _SharedConnection(conn)
+            decided, differ = 0, []
+            with mock.patch.object(gate, 'connect', lambda: shared):
+                for path in concrete:
+                    for method in ('GET', 'POST'):
+                        for role, cookie in cookies.items():
+                            replies = []
+
+                            class Handler:
+                                client_address = ('127.0.0.1', 5)
+
+                                def __init__(self):
+                                    self.path, self.headers = path, HTTPMessage()
+                                    self.headers['Host'] = '127.0.0.1:8000'
+                                    self.headers['Origin'] = 'http://127.0.0.1:8000'
+                                    self.headers['Cookie'] = f'{auth_http.COOKIE}={cookie}'
+
+                                def reply(self, status, body, headers=None):
+                                    replies.append(status)
+
+                            let_in = contextvars.copy_context().run(gate.admit, Handler(), method)   # what the gate sets for the request (actor, reader) ends with it
+                            expected = frozen_allows(role, frozen_role(method, path))
+                            decided += 1
+                            if (let_in, replies) != (expected, [] if expected else [403]):
+                                differ.append((role, method, path, let_in, replies))
+            conn.close()
+        self.assertEqual(differ, [])
+        self.assertEqual(decided, len(concrete) * 2 * 3)
+        self.assertGreater(len(concrete), 200)
+
+
+# Every route added after the frozen table (FROZEN_ROUTES): which built-in roles it lets in. Extend it with each new route: the test below fails until it is.
+NEW_ROUTES = {
+    ('GET', r'/api/users/roles'): ('admin',),
+    ('POST', r'/api/users/roles(/(update|delete))?'): ('admin',),
+    ('GET', r'/api/workspace/editors'): ('builder', 'admin'),
+    ('POST', r'/api/workspace/editors'): ('builder', 'admin'),
+    ('GET', r'/api/workspace/type-groups'): ('viewer', 'builder', 'admin'),
+    ('POST', r'/api/workspace/type-groups'): ('builder', 'admin'),
+    ('GET', r'/api/workspace/shared(/[^/]+)?'): ('viewer', 'builder', 'admin'),
+    ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?'): ('builder', 'admin'),
+    ('POST', r'/api/workspace/datasets/stage/discard'): ('builder', 'admin'),   # streaming import: staged files, as the upload that names them
+    ('POST', r'/api/workspace/datasets/stage'): ('builder', 'admin'),
+}
+
+
+class LiveRouteTableTests(unittest.TestCase):
+    """The frozen table proves the routes it holds decide as before; a route added since is stated here, and the gate is held to it."""
+
+    def test_every_route_added_since_the_frozen_table_is_stated_and_decided_as_stated(self):
+        frozen = {(m, p) for m, p, _ in json.loads(FROZEN_ROUTES.read_text(encoding='utf-8'))}
+        live = {(m, p) for m, p, _, _ in access.TABLE}
+        self.assertEqual(sorted(frozen - live), [], 'a frozen route left the table')
+        self.assertEqual(sorted(live - frozen), sorted(NEW_ROUTES), 'a route was added: state which built-in roles it lets in (NEW_ROUTES)')
+        for method, pattern, _, cap in access.TABLE:
+            if method == 'POST':
+                self.assertTrue(cap is not None or pattern in access.NO_CAP, pattern)   # a capability, or the reason it has none
+        from tests.test_token_no_confirm import paths
+        with tempfile.TemporaryDirectory() as out:
+            conn = open_workspace(Path(out) / 'workspace.sqlite')
+            cookies = {role: accounts.start_session(conn, accounts.create_user(conn, f'{role}1', f'{role.title()} One', role, GOOD, 'test', must_change=False)['id'])
+                       for role in ('viewer', 'builder', 'admin')}
+            gate = Gate(str(Path(out) / 'workspace.sqlite'), 8000)
+            shared, differ, decided = _SharedConnection(conn), [], 0
+            with mock.patch.object(gate, 'connect', lambda: shared):
+                for (method, pattern), let_in in NEW_ROUTES.items():
+                    for path in paths(pattern):
+                        for role, cookie in cookies.items():
+                            replies = []
+
+                            class Handler:
+                                client_address = ('127.0.0.1', 5)
+
+                                def __init__(self):
+                                    self.path, self.headers = path, HTTPMessage()
+                                    self.headers['Host'] = '127.0.0.1:8000'
+                                    self.headers['Origin'] = 'http://127.0.0.1:8000'
+                                    self.headers['Cookie'] = f'{auth_http.COOKIE}={cookie}'
+
+                                def reply(self, status, body, headers=None):
+                                    replies.append(status)
+
+                            decided += 1
+                            if contextvars.copy_context().run(gate.admit, Handler(), method) != (role in let_in):   # as above: nothing outlives the request
+                                differ.append((role, method, path))
+            conn.close()
+        self.assertEqual(differ, [])
+        self.assertGreaterEqual(decided, len(NEW_ROUTES) * 3)
 
 
 class ImpactRouteTests(unittest.TestCase):
