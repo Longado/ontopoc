@@ -58,6 +58,15 @@ def as_c1(body) -> str:
     return json.dumps(body, ensure_ascii=False, sort_keys=True).replace('C2', 'C1')
 
 
+
+def unplaced(page: dict) -> dict:
+    """An object's page without its row number (`n`, and the row its related objects' query starts from): C1 is row 1 and C2 row 2."""
+    page = json.loads(json.dumps(page))
+    page.pop('n')
+    for r in page['related']:
+        r['query']['pivot']['source']['rows'] = None
+    return page
+
 class LeakCase(DerivedTestCase):
     def world(self, base, model=None):
         """The customers and orders, their types, the relation and the five statistics (Ann puts forward, Bob confirms), then the rule that gives lim the
@@ -179,13 +188,13 @@ class StatisticTests(LeakCase):
             # one customer's table and page: C2's is C1's
             filtered = [lim.post('/api/workspace/explore/table', {'query': {'type': 'customer', 'filters': [{'field': 'customer_id', 'op': 'eq', 'value': c}]}}) for c in ('C1', 'C2')]
             self.assertEqual([s for s, _ in filtered], [200, 200])
-            self.assertEqual(as_c1(filtered[1][1]), as_c1(filtered[0][1]))
+            self.assertEqual(as_c1({k: v for k, v in filtered[1][1].items() if k != 'numbers'}), as_c1({k: v for k, v in filtered[0][1].items() if k != 'numbers'}))   # but for the row's own number
             pages = {c: lim.get(f'/api/workspace/explore/customer/object/{n}') for c, n in (('C1', 1), ('C2', 2))}
             self.assertEqual([s for s, _ in pages.values()], [200, 200])
             self.assertNotIn('outside', pages['C2'][1])
-            self.assertEqual(as_c1({k: v for k, v in pages['C2'][1].items() if k != 'n'}), as_c1({k: v for k, v in pages['C1'][1].items() if k != 'n'}))
+            self.assertEqual(as_c1(unplaced(pages['C2'][1])), as_c1(unplaced(pages['C1'][1])))
             # the note that the values are over lim's rows stays
-            self.assertEqual([(r['name'], r['types']) for r in lim.get('/api/workspace/types/customer')[1]['limited_reads']], [(n, [{'name': 'Order', 'rows': 3}]) for n in NAMES])
+            self.assertEqual(sorted((r['name'], r['types']) for r in lim.get('/api/workspace/types/customer')[1]['limited_reads']), sorted((n, [{'name': 'Order', 'rows': 3}]) for n in NAMES))
             line = self.line(lim, 'customer', 'order_count')
             self.assertNotIn('outside', json.dumps(line, ensure_ascii=False))
             self.assertNotIn('不在你能看的行里', json.dumps(line, ensure_ascii=False))
@@ -215,7 +224,7 @@ class StatisticTests(LeakCase):
                 self.assertEqual([s for s, _ in answers], [200, 200], answers)
                 self.assertEqual(as_c1(answers[1][1]), as_c1(answers[0][1]), name)
             status, kept = lim.post('/api/workspace/query', {'text': 'SELECT count(c) FROM (c:Customer) WHERE c.OrderCount >= 0'})
-            self.assertEqual((status, kept.get('status'), kept.get('answer', {}).get('measure', {}).get('value')), (200, 'answered', 5), kept)   # C2 is not dropped
+            self.assertEqual((status, kept.get('status'), kept.get('answer', {}).get('total')), (200, 'answered', 5), kept)   # C2 is not dropped
             text = 'SELECT c.OrderCount, count(c) FROM (c:Customer) GROUP BY c.OrderCount'
             status, grouped = lim.post('/api/workspace/query', {'text': text})
             self.assertEqual(status, 200, grouped)
@@ -224,7 +233,7 @@ class StatisticTests(LeakCase):
             self.assertEqual(status, 200, grouped)
             self.assertEqual((grouped['answer']['without_value'], sorted(map(tuple, grouped['answer']['groups']))), (0, [('0', 1), ('1', 2), ('2', 2)]))
             status, whole = admin.post('/api/workspace/query', {'text': "SELECT count(c) FROM (c:Customer) WHERE c.customer_id = 'C2' AND c.TotalAmount >= 1000"})
-            self.assertEqual((status, whole.get('answer', {}).get('measure', {}).get('value')), (200, 1), whole)
+            self.assertEqual((status, whole.get('answer', {}).get('total')), (200, 1), whole)
 
     def test_a_read_with_a_token_gives_an_owner_whose_related_rows_are_all_hidden_the_value_of_one_with_none(self):
         with self.service() as (base, out):
@@ -278,12 +287,12 @@ class StatisticTests(LeakCase):
             for name in NAMES:
                 one = [ask(lim, [{'field': 'customer_id', 'equals': c}, {'field': name, 'at_least': 0}]) for c in ('C1', 'C2')]
                 self.assertEqual(as_c1(one[1]), as_c1(one[0]), name)
-            self.assertEqual(ask(lim, [{'field': 'OrderCount', 'at_least': 0}])['answer']['measure']['value'], 5)   # C2 is not dropped
+            self.assertEqual(ask(lim, [{'field': 'OrderCount', 'at_least': 0}])['answer']['total'], 5)   # C2 is not dropped
             grouped = ask(lim, [], 'Customer.OrderCount')
             self.assertEqual((grouped['answer']['without_value'], sorted(map(tuple, grouped['answer']['groups']))), (0, [('0', 2), ('1', 3)]), grouped)
             grouped = ask(admin, [], 'Customer.OrderCount')
             self.assertEqual((grouped['answer']['without_value'], sorted(map(tuple, grouped['answer']['groups']))), (0, [('0', 1), ('1', 2), ('2', 2)]), grouped)
-            self.assertEqual(ask(admin, [{'field': 'customer_id', 'equals': 'C2'}, {'field': 'TotalAmount', 'at_least': 1000}])['answer']['measure']['value'], 1)
+            self.assertEqual(ask(admin, [{'field': 'customer_id', 'equals': 'C2'}, {'field': 'TotalAmount', 'at_least': 1000}])['answer']['total'], 1)
 
 if __name__ == '__main__':
     unittest.main()
