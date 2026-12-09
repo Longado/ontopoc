@@ -55,6 +55,7 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     ('derived_properties._tables', 'integrity'): DERIVED_CHECK,
     ('derived_properties._orphans', 'integrity'): DERIVED_CHECK,
     ('derived_properties._evaluate_statistic', 'integrity'): DERIVED_CHECK,
+    ('derived_properties._evaluate_function', 'integrity'): DERIVED_CHECK,
     ('ai_properties._rows', 'write'): 'the team\'s recompute of an AI property over every row, its review and its sample (refused to a row-limited person); the card says how many calls it would make, a count and no cell',
     ('object_actions.plan_step', 'write'): 'the approval of a chain plans its step over every row it will write (everyone=True) and stops on one the request did not show; the submit reads the runner\'s rows',
     ('workspace_store.import_records', 'write'): 'the version a write makes (an upload, an action\'s write), read in that write: its row count and its columns\' numbers',
