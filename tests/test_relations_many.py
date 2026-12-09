@@ -471,3 +471,15 @@ class LimitedReaderPairsTests(ManyCase):
                 self.assertIn('3', text)
                 self.assertNotIn('5', text)   # her own count
                 self.assertNotIn('6', text)   # every row's
+
+    def test_each_limit_counts_its_pairs_once_per_version(self):
+        from unittest import mock
+        from ontology_poc_generator import object_relations
+        with self.service(gateway=None) as (base, out):
+            team = self.limited(base, 'Q2')
+            counted, real = [], object_relations._pair_count
+            with mock.patch.object(object_relations, '_pair_count', lambda *a, **k: counted.append(real(*a, **k)) or counted[-1]):
+                for _ in range(2):
+                    for who in ('rita', 'admin'):
+                        self.scope_line(team[who])
+            self.assertEqual(sorted(counted), [1, 6])   # rita's 1 pair and every row's 6, each counted once: the second page reads them kept
