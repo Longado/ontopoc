@@ -22,7 +22,7 @@ import re
 import sqlite3
 
 from ontology_poc_generator.accounts import SCHEMA as ACCOUNTS_SCHEMA, two_person
-from ontology_poc_generator.rights import SCHEMA as RIGHTS_SCHEMA
+from ontology_poc_generator.rights import SCHEMA as RIGHTS_SCHEMA, withheld
 from ontology_poc_generator.actor import actor_id_for, current_actor, token_mark
 from ontology_poc_generator.public_ontology import normalize_proposal
 
@@ -446,6 +446,8 @@ def element_state_writes(conn, changes: list[tuple], versions: dict[str, int] | 
                     evidence_ref, given = before['evidence_ref'], kept   # this run is older than the evidence on file
                 if (before['state'], before['confirmed_by'], before['content_json'], before['anchors_json'], kept) == (state, confirmed_by, content, anchors, given):
                     continue
+            if state == 'confirmed' and not (before and before['state'] == 'confirmed' and before['confirmed_by'] == confirmed_by):   # a new confirmation, in the actor's name
+                withheld('confirm')
             author = rest[2] if len(rest) > 2 else None
             carried = before is not None and author is None and state in ('confirmed', 'checked')   # a confirmation keeps who proposed what it confirms
             proposed_by = before['proposed_by'] if carried else author

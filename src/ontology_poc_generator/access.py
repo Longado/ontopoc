@@ -55,7 +55,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('GET', r'/api/workspace/(tasks|relation-form|queue(/group)?)', 'builder', None),   # the task list quotes keys and the reasons the model's suggestions were dropped, which carry values
     ('GET', r'/api/workspace/actions(/.+)?', 'builder', None),   # actions are for builders: a viewer runs and reads none (object_actions.action_visible)
     ('GET', r'/api/workspace/agent-requests(/[^/]+)?', 'viewer', None),   # agents' action requests: every call for a builder or an admin at the page, a token's own calls only, a viewer's own; values kept from the reader left out (agent_requests)
-    ('POST', r'/api/workspace/agent-requests', 'viewer', None),   # an agent's action request (agent_requests.submit): a pending record for a person to approve; a viewer's token is refused there, with its reason code, and the call kept
+    ('POST', r'/api/workspace/agent-requests', 'viewer', 'edit_actions'),   # an agent's action request (agent_requests.submit): a pending record for a person to approve; a viewer's token is refused there, with its reason code, and the call kept (BELOW_RANK)
     ('GET', r'/api/workspace/writeback', 'builder', None),   # ?action=: its write-back settings (a secret header only says it is set) and the sends the reader may read (writeback.detail)
     ('POST', r'/api/workspace/writeback(/(preview|test|resend))?', 'builder', 'edit_actions'),   # set up, show and test-send, resend: a person signed in only (WRITEBACK_POSTS)
     ('GET', r'/api/workspace/pipelines(/.+)?', 'builder', None),   # pipelines are for builders: their steps and previews quote the data (workspace_pipelines.pipeline_visible)
@@ -170,11 +170,14 @@ TABLE: list[tuple[str, str, str, object]] = [
 ROUTES: list[tuple[str, str, str]] = [(method, pattern, role) for method, pattern, role, _ in TABLE]   # the table without its capability column, as it always read
 _COMPILED = [(method, re.compile(pattern), role, cap) for method, pattern, role, cap in TABLE]
 
+# Routes a lower role reaches though their capability is not in its bundle: the handler refuses that role with its own reason (and keeps the call), as before.
+# The capability is a higher rank's (rights.BUILTIN): the gate refuses only what a custom role withdrew from it.
+BELOW_RANK = {r'/api/workspace/agent-requests': 'builder'}
+
 # The POSTs that name no capability, and why: a custom role cannot withdraw them (it narrows what a person authors, not what they read or their own session).
 NO_CAP = {
     r'/api/auth/login': 'signing in', r'/api/auth/demo': 'signing in as a demo guest', r'/api/auth/setup': 'the first admin, before any account exists',
     r'/api/auth/(logout|password)': "one's own session and password", r'/api/auth/tokens(/revoke)?': "one's own tokens, which never exceed their owner",
-    r'/api/workspace/agent-requests': "an agent's request: a pending record a person with decide_actions approves",
     r'/api/workspace/explore/(table|chart)': 'a read sent as a POST', r'/api/workspace/dashboards/data': 'a read sent as a POST',
     r'/api/workspace/agent/derived': 'a read sent as a POST', r'/api/workspace/agent/skill/live': 'a read sent as a POST', r'/api/workspace/query(/text)?': 'a read sent as a POST',
     r'/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': "a builder's own assistant turns: nothing of the team's is written",

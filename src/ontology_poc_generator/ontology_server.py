@@ -1187,6 +1187,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             self.wfile.write(body)
 
         def reply(self, status, payload, headers=None):
+            status, payload = rights.refusal_in(status, payload)   # a confirmation a custom role withheld, refused at its writer (rights.withheld)
             if status < 300 and self.command == 'POST' and self.path in LOGGED_WRITES:
                 self.note_write()   # before the answer goes out: whoever sees it saved can find its line
             if model_text.ENABLED:   # tests only: model text out only where allowed (model_text.py)
@@ -1566,13 +1567,15 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         @staticmethod
         def _edited_type(conn, route: str, payload: dict, user: dict | None) -> str | None:
             """The type a POST under /api/workspace/types edits, when it is one this edit-list check covers and the type is there: its own fields, meanings and
-            privacy marks ({id}), a new view or derived property ({type}), and a view's or a derived property's edit (the view's type, {type}). A type this person
+            privacy marks ({id}), a new view or derived property ({type}), a view's or a derived property's edit and the AI work on a derived property
+            (labelling, recomputing, drawing and reviewing rows: {type}). A type this person
             may not open is left to the route's own refusal, so a refusal never names who edits it."""
             if not isinstance(payload, dict):
                 return None
             if route in ('/update', '/meanings', '/privacy'):
                 given = payload.get('id')
-            elif route in ('/views', '/derived', '/derived/update', '/derived/ai', '/derived/ai/update'):
+            elif route in ('/views', '/derived', '/derived/update', '/derived/ai', '/derived/ai/update', '/derived/ai/label', '/derived/ai/recompute', '/derived/ai/draw',
+                           '/derived/ai/review'):   # the AI routes name the derived property's type, as its edit does
                 given = payload.get('type')
             elif route == '/views/update':
                 row = element_row(conn, view_id(payload['id'])) if isinstance(payload.get('id'), str) else None

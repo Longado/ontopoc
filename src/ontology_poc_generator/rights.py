@@ -14,14 +14,21 @@ builder for types, profiles and functions; the owner and admins for boards. Bein
 
 may() answers in this order: no sign-in or an admin, yes; a token never confirms; the base role lacks the capability, `base`; the custom role withdrew it,
 `role`; no asset, yes; no list, the kind's default; the owner, or a person or role on the list, yes; else `list`. Each refusal carries the sentence the
-page shows in place of the Edit button and a refused POST answers with (EN and ZH)."""
+page shows in place of the Edit button and a refused POST answers with (EN and ZH).
+
+withheld() is the same question asked where a confirmation, an approval or a checked number is written (workspace_store.element_state_writes,
+object_types.write_confirmation, object_actions._write_state...), of the person acting in this thread: a route that carries a confirmation in its body
+(a view saved with `confirm`, code meanings) is refused there whatever path reached it. It refuses only what a custom role withdrew, so the built-in roles
+decide as before; the reply of such a request says 403 and `role` whichever handler caught it (refusal_in)."""
 from __future__ import annotations
 
 import json
 import re
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import NamedTuple
 
+from ontology_poc_generator.actor import current_actor
 from ontology_poc_generator.lang import tr
 
 CAPS = ('confirm', 'edit_types', 'edit_pipelines', 'edit_actions', 'decide_actions', 'edit_boards', 'edit_profiles', 'edit_functions', 'manage_sources',
@@ -45,8 +52,9 @@ CREATE TABLE IF NOT EXISTS asset_editors (
 
 
 def _derive() -> dict[str, frozenset]:
-    from ontology_poc_generator.access import TABLE, allows, caps_named
-    out = {role: frozenset(c for _, _, needed, cap in TABLE if allows(role, needed) for c in caps_named(cap)) for role in ('viewer', 'builder', 'admin')}
+    from ontology_poc_generator.access import BELOW_RANK, TABLE, allows, caps_named
+    out = {role: frozenset(c for _, pattern, needed, cap in TABLE if allows(role, needed) and allows(role, BELOW_RANK.get(pattern, needed)) for c in caps_named(cap))
+           for role in ('viewer', 'builder', 'admin')}
     assert out['admin'] == frozenset(CAPS), sorted(out['admin'] ^ frozenset(CAPS))   # every capability is on some route, and the table names none but these
     return out
 
@@ -111,6 +119,34 @@ def _kind_words(kind: str, plural: bool = False) -> str:
     zh = {'type': '类型', 'profile': '智能体配置', 'function': '函数', 'board': '看板'}.get(kind, kind)
     en = {'type': 'type', 'profile': 'agent profile', 'function': 'function', 'board': 'board'}.get(kind, kind)
     return tr(zh, en + 's' if plural else en)
+
+
+_said: ContextVar[str | None] = ContextVar('withheld_said', default=None)
+
+
+def withheld(cap: str) -> None:
+    """Raises RightsRefused (403, `role`) when the person acting in this thread holds a custom role that withdrew `cap` from their base role. Called by the
+    writers of a confirmation, an approval or a checked number, inside their transaction, so nothing of the write is kept. Work nobody asked for (no actor)
+    and what the base role already lacks are decided where they always were."""
+    user = current_actor()
+    if not withdrawn(user, cap):
+        return
+    text = role_text(user, cap)
+    _said.set(text)
+    raise RightsRefused(text, 403, 'role')
+
+
+def clear_said() -> None:
+    """A new request on this thread: no refusal of the last one stays."""
+    _said.set(None)
+
+
+def refusal_in(status: int, payload) -> tuple[int, object]:
+    """The reply of a request withheld() refused, whichever handler caught the refusal and with whatever status: 403 and code `role`."""
+    text = _said.get()
+    if text is None or status < 400 or not isinstance(payload, dict) or text not in str(payload.get('error') or ''):
+        return status, payload
+    return 403, {**payload, 'error': text, 'code': 'role'}   # the refusal's own sentence, not the handler's wrapping of it
 
 
 def role_text(user: dict | None, cap: str) -> str:
@@ -326,9 +362,16 @@ def _asset(conn, user: dict | None, payload) -> tuple[str, object]:
     return kind, asset_id
 
 
+def withdrawn(user: dict | None, cap: str) -> bool:
+    """Whether this person's custom role took `cap` from their base role (what their base role never held is decided where it always was)."""
+    return user is not None and user.get('role') != 'admin' and cap in BUILTIN.get(user.get('role'), frozenset()) and cap not in caps_of(user)
+
+
 def may_change(conn, user: dict | None, kind: str, asset_id) -> bool:
-    """Who sets the list: its owner and admins (the local service too)."""
-    return user is None or user.get('role') == 'admin' or (user.get('id') is not None and user.get('id') == owner_id(conn, kind, asset_id))
+    """Who sets the list: its owner and admins (the local service too); not an owner whose custom role took the kind's edit capability away."""
+    if user is None or user.get('role') == 'admin':
+        return True
+    return user.get('id') is not None and user.get('id') == owner_id(conn, kind, asset_id) and not withdrawn(user, KIND_CAP[kind])
 
 
 def view(conn, user: dict | None, kind: str, asset_id) -> dict:
@@ -410,6 +453,8 @@ def set_editors(conn, user: dict | None, payload: dict, who: str | None) -> dict
         if 'owner' in payload:
             _hand_over(conn, user, kind, asset_id, payload.get('owner'), who, element)
         else:
+            if withdrawn(user, KIND_CAP[kind]):
+                raise RightsRefused(role_text(user, KIND_CAP[kind]), 403, 'role')
             if not may_change(conn, user, kind, asset_id):
                 _refuse('只有主人和管理员能改谁可以编辑', 'Only the owner and admins change who may edit', 403)
             clear = payload.get('people') is None and payload.get('roles') is None

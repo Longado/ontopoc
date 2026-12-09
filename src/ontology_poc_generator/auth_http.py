@@ -273,6 +273,7 @@ class Gate:
         """Sets h.user (None for a stranger on a public route) and h.session_token; replies and returns False when the request is refused."""
         h.user, h.session_token = None, None
         set_actor(None)   # this thread served another request before: nothing of that one stays
+        rights.clear_said()
         if self.no_auth:
             if any(h.headers.get(name) is not None for name in PROXY_HEADERS):   # a request that came through a proxy is not from this machine, whatever its Host says
                 h.reply(403, {'error': tr('没开登录的服务不接受经过代理的请求。', 'A service without sign-in does not accept requests that came through a proxy.')})
@@ -328,7 +329,7 @@ class Gate:
             h.reply(403, {'error': person_only(path), 'needs_person': True})
             return False
         cap = route_cap(method, path)   # last: what a custom role withdrew from its base (rights); a built-in role holds every capability its rank lets it reach
-        if cap is not None and cap not in rights.caps_of(user):
+        if cap is not None and cap not in rights.caps_of(user) and cap in rights.BUILTIN.get(user.get('role'), frozenset()):   # a lower rank on a BELOW_RANK route: its handler answers
             h.reply(403, {'error': rights.role_text(user, cap), 'code': 'role'})
             return False
         return True
