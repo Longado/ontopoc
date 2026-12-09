@@ -134,6 +134,7 @@ class ReadingsAgree(unittest.TestCase):
         records = [{'team': rnd.choice(['west', ' west', 'WEST', 'east', '', None, '7', '7.0', '007', *ODD]), 'k': rnd.choice(KIND_SPELLINGS)} for _ in range(600)]
         conn = sqlite3.connect(':memory:')
         self.addCleanup(conn.close)
+        row_sql.register(conn)   # a value SQLite would read otherwise goes to the Python reading
         conn.execute('CREATE TABLE t ("team" TEXT, "k" TEXT)')
         conn.executemany('INSERT INTO t VALUES (?, ?)', [(r['team'], r['k']) for r in records])
         limits = [None, [], [[]], [[('team', 'west')]], [[('team', ' west ')], [('k', '1')]], [[('team', '7'), ('team', 'east')]], [[('missing', 'x')]],
@@ -292,7 +293,7 @@ class KeyWorld(Matrix, Differential):
                 seen = []
                 conn.set_trace_callback(lambda sql: seen.append((sql.lstrip()[:6].upper(), conn.in_transaction)))
                 calls = [lambda: explorer.explore_meta(conn, dana, 'parts'), lambda: explorer.explore_table(conn, dana, {'type': 'parts', 'search': '7'}, 1),
-                         lambda: explorer.explore_chart(conn, dana, {'type': 'readings'}, {'kind': 'bar', 'group': None, 'fn': 'count'}),
+                         lambda: explorer.explore_chart(conn, dana, {'type': 'readings'}, {'kind': 'number', 'group': None, 'fn': 'count'}),
                          lambda: explorer.explore_object(conn, dana, 'parts', 1),
                          lambda: explorer.explore_table(conn, dana, {'type': 'readings', 'pivot': {'relation': 'measures', 'side': 'to', 'source': {'type': 'parts'}}}, 1),
                          lambda: explorer.select(conn, dana, explorer.normalize_query({'type': 'parts'}))]
