@@ -40,6 +40,7 @@ reads it goes back, and the log says who changed it.
 """
 from __future__ import annotations
 
+from ontology_poc_generator import reader_rows
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, tr
 import json
@@ -53,9 +54,9 @@ from ontology_poc_generator.object_types import (
     write_confirmation, write_elements, MAX_DESCRIPTION, MAX_NAME, ENGLISH_NAME, kept_columns)
 from ontology_poc_generator.marker_text import hidden as _invisible, marker_found
 from ontology_poc_generator.relation_checks import _side_numbers
-from ontology_poc_generator.row_rules import positions, restriction
+from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, reads_hidden
-from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current_dataset, dataset_records, fingerprint, key_form, log_line, parse_record, record_result
+from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current_dataset, fingerprint, key_form, log_line, parse_record, record_result
 
 CARDINALITY = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one'),
                      'many_to_many': ('多对多', 'many to many')})
@@ -122,8 +123,8 @@ def check_relation(conn, content: dict, record: bool = True, user: dict | None =
     (see the top of the file) and `signature`, the six counts a person confirms against. With record the two checks are kept as check_result rows. With `user`
     (and no record), an end that a row rule limits for them is read through a temporary copy of the rows they may see, so the counts and rows are theirs. With
     examples=False the rows that miss and the rows that repeat are not fetched (the graphs draw counts only)."""
-    if user is None or record:
-        return _check_relation(conn, content, record, {}, examples)
+    if user is None or record:   # the team's check: every row (reader_rows 'integrity')
+        return _check_relation(conn, content, record, {}, examples, team=True)
     copies, made = {}, []
     try:
         for end in ('from', 'to'):
@@ -131,21 +132,22 @@ def check_relation(conn, content: dict, record: bool = True, user: dict | None =
             limit = restriction(conn, type_row['element_id'], user) if type_row else None
             dataset = current_dataset(conn, _content(type_row)['dataset']) if limit is not None else None
             if dataset is not None:
-                keep = sorted(positions(dataset_records(conn, dataset), limit))
                 name = f'rr_{end}'
                 conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
-                row = table_row(conn, _quote(dataset['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
-                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT * FROM {_quote(dataset["table_name"])} WHERE {row} IN ({",".join(map(str, keep)) or "NULL"}) ORDER BY {row}')
+                source = _quote(dataset['table_name'])
+                row = table_row(conn, source)   # rowid, or its other name when a column is called rowid (sql_names)
+                rule, params = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), [c[1] for c in conn.execute(f'PRAGMA main.table_info({source})')], _quote)
+                conn.execute(f'CREATE TEMP TABLE {name} AS SELECT * FROM {source} WHERE {rule} ORDER BY {row}', params)
                 made.append(name)
-                copies[end] = {**dataset, 'table_name': name, 'rows_stored': len(keep)}
+                copies[end] = {**dataset, 'table_name': name, 'rows_stored': conn.execute(f'SELECT COUNT(*) FROM temp.{name}').fetchone()[0]}
         hide = {end: hidden_columns(conn, type_id(content[end]), user) for end in ('from', 'to')}   # the rows that repeat show no column kept from them
-        return _check_relation(conn, content, record, copies, examples, hide)
+        return _check_relation(conn, content, record, copies, examples, hide, reader=reader_rows.reader_of(conn, user))
     finally:
         for name in made:
             conn.execute(f'DROP TABLE IF EXISTS temp.{name}')
 
 
-def _check_relation(conn, content: dict, record: bool, copies: dict, examples: bool = True, hide: dict | None = None) -> dict:
+def _check_relation(conn, content: dict, record: bool, copies: dict, examples: bool = True, hide: dict | None = None, team: bool = False, reader=None) -> dict:
     ends = {end: element_row(conn, type_id(content[end])) for end in ('from', 'to')}
     problems = [tr(f'对象类型“{content[end]}”已经不在了', f'The object type "{content[end]}" is gone') for end, row in ends.items() if row is None]
     if problems:
@@ -159,8 +161,12 @@ def _check_relation(conn, content: dict, record: bool, copies: dict, examples: b
     if problems:
         return {'problems': problems}
     datasets = {end: copies.get(end, d) for end, d in datasets.items()}   # the rows a row rule leaves this person, when it limits an end
+    # a table read as it is (not a copy of a reader's rows): every row for the team's check; for a reader, their own only when no rule limits it for them
+    # (a link table a rule limits is left unmarked: read whole, the probe stops it)
+    whole = lambda ds, end: '' if end in copies else f' {reader_rows.whole_marker(ds, "integrity")}' if team else (
+        f' {reader_rows.reader_marker(ds, lim)}' if (lim := reader.limit(conn, ds['name'])).clauses is None else '')
     if content['cardinality'] == 'many_to_many':
-        return _check_many(conn, content, record, types, datasets, columns, examples)
+        return _check_many(conn, content, record, types, datasets, columns, examples, whole)
     many_end, one_end = ('from', 'to') if content['cardinality'] in ('many_to_one', 'one_to_one') else ('to', 'from')
     m, o = types[many_end], types[one_end]
     m_ds, o_ds = datasets[many_end], datasets[one_end]
@@ -171,7 +177,7 @@ def _check_relation(conn, content: dict, record: bool, copies: dict, examples: b
             for c in wanted if c not in columns[end]]   # a column in double quotes that is not there would be read by SQLite as its own name, as a value
     if gone:
         return {'problems': gone}
-    m_table, o_table = _quote(m_ds['table_name']), _quote(o_ds['table_name'])
+    m_table, o_table = _quote(m_ds['table_name']) + whole(m_ds, many_end), _quote(o_ds['table_name']) + whole(o_ds, one_end)
     form = key_form(conn)   # keys compared as every workspace surface resolves them (workspace_store.rows_with_key): 7.0 is 7
     found = _side_numbers(conn, m_table, o_table, m_cols, o_cols, m_ds['rows_stored'], form)
     unmatched_rows = _unmatched_sample(conn, m_table, o_table, m_cols, o_cols, shown) if examples and found['unmatched'] else []   # none miss: nothing to look for
@@ -230,10 +236,10 @@ def _side(found: dict, raw: dict, rows: int) -> dict:
             'unmatched_keys': found['unmatched_keys'], 'samples': found['samples'], 'if_trimmed': found['near'], 'respelled': raw['unmatched'] - found['unmatched']}
 
 
-def _check_many(conn, content: dict, record: bool, types: dict, datasets: dict, columns: dict, examples: bool) -> dict:
+def _check_many(conn, content: dict, record: bool, types: dict, datasets: dict, columns: dict, examples: bool, whole=lambda ds, end: '') -> dict:
     """The check of a many-to-many relation (see the top of the file): through its link dataset, or on the key both types share."""
     form = key_form(conn)
-    tables = {end: _quote(datasets[end]['table_name']) for end in ('from', 'to')}
+    tables = {end: _quote(datasets[end]['table_name']) + whole(datasets[end], end) for end in ('from', 'to')}
     cols = {end: key_columns(content, end) for end in ('from', 'to')}
     named = lambda end: {'type': types[end]['english_name'], 'name': types[end]['name'], 'dataset': datasets[end]['name'], 'version': datasets[end]['version'],
                          'column': columns_text(cols[end])}
@@ -248,7 +254,7 @@ def _check_many(conn, content: dict, record: bool, types: dict, datasets: dict, 
                 for end in ('from', 'to') for c in link_columns(content, end) if c not in l_known]
         if gone:
             return {'problems': gone}
-        l_table, l_rows = _quote(l_ds['table_name']), l_ds['rows_stored']
+        l_table, l_rows = _quote(l_ds['table_name']) + whole(l_ds, 'link'), l_ds['rows_stored']
         for end in ('from', 'to'):
             l_cols = link_columns(content, end)
             found = _side_numbers(conn, l_table, tables[end], l_cols, cols[end], l_rows, form)
@@ -349,6 +355,11 @@ def _version_table(conn, name: str, version) -> str | None:
     return row[0]
 
 
+def _whole(table: str) -> str:
+    """A dataset table read whole for the team's check of a relation (_pairing: its standing after a write), with reader_rows' marker."""
+    return f'{_quote(table)} {reader_rows.whole_marker({"table_name": table}, "integrity")}'
+
+
 def _pairing(conn, content: dict, versions: dict, objects: bool = False) -> dict | None:
     """The object pairs this relation joins on these dataset versions ({name: version}): a set of (the from object's key, the to object's key), each key as it is
     matched (key_form). For one to many and one to one, a row of each type whose relation columns agree; through a link, the two objects a link row names; on a
@@ -380,12 +391,12 @@ def _pairing(conn, content: dict, versions: dict, objects: bool = False) -> dict
             conn.execute(f'DROP TABLE IF EXISTS temp.{names[end]}')
             conn.execute(f'CREATE TEMP TABLE {names[end]} AS SELECT DISTINCT '
                          + ', '.join([*(f'{form}({_quote(c)}) AS p{i}' for i, c in enumerate(keys[end])), *(f'{form}({_quote(c)}) AS k{i}' for i, c in enumerate(cols))])
-                         + f' FROM {_quote(tables[end])} t WHERE {_all_filled("t", cols)}')
+                         + f' FROM {_whole(tables[end])} t WHERE {_all_filled("t", cols)}')
             conn.execute(f'CREATE INDEX temp.{names[end]}_k ON {names[end]}({", ".join(f"k{i}" for i in range(len(cols)))})')
         picked = ', '.join([*(f'f.p{i}' for i in range(len(keys['from']))), *(f't.p{i}' for i in range(len(keys['to'])))])
         if link:
             on = {end: ' AND '.join(f'{alias}.k{i} = {form}(l.{_quote(c)})' for i, c in enumerate(link_columns(content, end))) for end, alias in (('from', 'f'), ('to', 't'))}
-            sql = (f'SELECT DISTINCT {picked} FROM {_quote(l_table)} l JOIN temp.{names["from"]} f ON {on["from"]} JOIN temp.{names["to"]} t ON {on["to"]} '
+            sql = (f'SELECT DISTINCT {picked} FROM {_whole(l_table)} l JOIN temp.{names["from"]} f ON {on["from"]} JOIN temp.{names["to"]} t ON {on["to"]} '
                    f'WHERE {_all_filled("l", link_columns(content, "from"))} AND {_all_filled("l", link_columns(content, "to"))}')
         else:
             on = ' AND '.join(f'f.k{i} = t.k{i}' for i in range(len(key_columns(content, 'from'))))
@@ -401,7 +412,7 @@ def _pairing(conn, content: dict, versions: dict, objects: bool = False) -> dict
     if objects:
         out['objects'] = {}
         for end in ('from', 'to'):
-            found = conn.execute(f'SELECT DISTINCT {", ".join(f"{form}({_quote(c)})" for c in keys[end])} FROM {_quote(tables[end])} LIMIT {MAX_PAIRING + 1}').fetchall()
+            found = conn.execute(f'SELECT DISTINCT {", ".join(f"{form}({_quote(c)})" for c in keys[end])} FROM {_whole(tables[end])} LIMIT {MAX_PAIRING + 1}').fetchall()
             if len(found) > MAX_PAIRING:
                 return {'over': MAX_PAIRING}
             out['objects'][end] = {tuple(r) for r in found}

@@ -25,17 +25,19 @@ import json
 
 from ontology_poc_generator import pipeline_llm
 from ontology_poc_generator.agent_harness import AGENTS
-from ontology_poc_generator import heavy_work
+from ontology_poc_generator import heavy_work, reader_rows
+from ontology_poc_generator.pipeline_llm import _text
+from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TypeRefused, type_id
 from ontology_poc_generator.pipeline_funcs import number_text
 from ontology_poc_generator.pipeline_llm import (
-    LlmError, LlmService, PROMPT_VERSION, _blank, cache_clear, cache_get, cache_put, call_many, compile_prompt, contract_of, effective, read_rows, refuse_over,
+    LlmError, LlmService, PROMPT_VERSION, _blank, cache_clear, cache_get, cache_put, call_many, compile_prompt, contract_of, effective, refuse_over,
     request_of, row_hash)
 from ontology_poc_generator.pipeline_llm_review import SAMPLE_ROWS, draw, labels_of, remove_label, review_rows, review_state, run_review, save_labels
-from ontology_poc_generator.row_rules import keeps, positions, restriction
+from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import hidden_columns, hidden_values
-from ontology_poc_generator.workspace_store import current_dataset, dataset_records, log_line, note_contributor, now_text
+from ontology_poc_generator.workspace_store import current_dataset, log_line, note_contributor, now_text
 
 AGENT = 'row_judge'   # the agent card the calls go out under (docs/AGENTS.md): the pipelines' row judge, one judgement per row
 STEP = 'ai'
@@ -184,7 +186,7 @@ def values_line(conn, content: dict, user: dict | None = None) -> dict:
         return {'computed': False, 'stale': False, 'computed_on': None, 'now': None, 'counts': {}}
     found = stored(conn, content, dataset)
     limit = restriction(conn, type_id(content['type']), user)
-    readable = None if limit is None else positions(dataset_records(conn, dataset), limit)
+    readable = None if limit is None else {i for i, _ in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))}
     counts = {}
     for row_id, (status, _, _) in found['rows'].items():
         if readable is None or row_id in readable:
@@ -238,8 +240,10 @@ def _ready(conn, content: dict, service: LlmService | None, calls: bool) -> tupl
 
 
 def _rows(conn, dataset: dict, fields: list[str]) -> list[tuple[int, dict]]:
+    """Every row, by row number: the team's recompute, its review and its sample (refused to a row-limited person: _action), and the calls a recompute would
+    make, said on the card before the press (reader_rows 'write': the cost of the team's write, a count of calls and no cell)."""
     heavy_work.need()   # every row: during a request, in a slot of heavy_work
-    return read_rows(conn, _q(dataset['table_name']), fields)
+    return [(n, {f: _text(r.get(f)) for f in fields}) for n, r in reader_rows.everything(conn, dataset, 'write')]
 
 
 def draw_rows(conn, content: dict, payload: dict) -> dict:
@@ -418,8 +422,11 @@ def _readable_rows(conn, content: dict, user: dict | None) -> set[str] | None:
     from ontology_poc_generator.object_types import dataset_columns
     cols = dataset_columns(conn, dataset['id'])
     fields = [i['column'] for i in content['inputs'] if i['column'] in cols]
-    ruled = [c for clause in limit for c, _ in clause if c in cols]
-    return {row_hash(v, fields) for _, v in _rows(conn, dataset, list(dict.fromkeys([*fields, *ruled]))) if keeps(v, limit)}
+    rule, params = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), list(cols), _q)   # the rows this person reads, picked in SQL
+    heavy_work.need()   # every row they read: during a request, in a slot of heavy_work
+    table = _q(dataset['table_name'])
+    return {row_hash({f: _text(v) for f, v in zip(fields, r)}, fields)
+            for r in conn.execute(f'SELECT {", ".join([_q(f) for f in fields] or ["NULL"])} FROM {table} WHERE {rule} ORDER BY {table_row(conn, table)}', params)}
 
 
 def _shown(conn, content: dict, user: dict | None) -> tuple[list[dict], list[dict], int]:

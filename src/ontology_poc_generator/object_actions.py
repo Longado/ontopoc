@@ -55,6 +55,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from ontology_poc_generator.accounts import get_user, list_users, two_person
+from ontology_poc_generator import reader_rows
 from ontology_poc_generator.agent_requests import agent_of
 from ontology_poc_generator.object_types import (
     edit_sends_back,
@@ -429,11 +430,11 @@ def _allowed_values(conn, source: dict, user: dict | None, everyone: bool = Fals
     dataset = current_dataset(conn, other['dataset'])
     if dataset is None:
         return [], other
-    limit = None if everyone else restriction(conn, row['element_id'], user)
     values: dict = {}
-    for r in dataset_records(conn, dataset):
+    records = [r for _, r in (reader_rows.everything(conn, dataset, 'integrity') if everyone else reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user)))]
+    for r in records:
         text = str(r.get(source['column']) or '').strip()
-        if text and keeps(r, limit):
+        if text:
             values.setdefault(_canonical(text), text)   # 1 and 1.0 are one value: the first spelling met is offered
     return sorted(values.values()), other
 
@@ -760,7 +761,7 @@ def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missi
     3.00, in a version written after the key check passed) no row is chosen: TypeRefused (409), so an action never lands on a row other than the one named.
     The refusal names neither the rows nor how many: it can come before the check of whether this person may read them (the type's own key check says
     which keys repeat, to whoever may see it). `ambiguous_as_missing`: None instead, for a page that only shows a record."""
-    found = rows_with_key(dataset_records(conn, dataset), type_content['key'], key)
+    found = rows_with_key([r for _, r in reader_rows.everything(conn, dataset, 'integrity')], type_content['key'], key)   # every row: a key taken is the team's fact; who may be told is decided after
     if len(found) > 1:
         if ambiguous_as_missing:
             return None
@@ -1174,7 +1175,8 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
         else:   # the objects the relation reaches, matched as the explorer's related objects are (explorer._key: each column trimmed, a number in its plain form)
             from ontology_poc_generator.explorer import _key as relation_key   # the explorer reads this module's neighbours: imported where it is used
             link = relation_key(root, here)
-            rows = [] if link is None else [r for r in dataset_records(conn, dataset) if relation_key(r, there) == link]
+            mark = reader_rows.whole_marker(dataset, 'write') if everyone else reader_rows.reader_marker(dataset, reader_rows.reader_of(conn, user).limit(conn, dataset['name']))   # the approval writes over every row; the submit reads the runner's
+            rows = [] if link is None else [r for r in dataset_records(conn, dataset, mark) if relation_key(r, there) == link]
             if not everyone:   # the submit: a row kept from the runner is not there for them (the approval reads them all and stops on one the request did not show)
                 rows = [r for r in rows if keeps(r, limit)]
         if any(not keeps(r, limit) or not keeps({**r, **values}, limit) for r in rows):
@@ -1230,7 +1232,7 @@ def chain_readable(conn, steps: list[dict], user: dict | None) -> bool:
             continue
         t = _content(row)
         dataset = current_dataset(conn, t['dataset'])
-        records = dataset_records(conn, dataset) if dataset else []
+        records = dataset_records(conn, dataset, reader_rows.whole_marker(dataset, 'integrity')) if dataset else []   # each object found by its key over every row, then judged by the person's rule
         for o in step['objects']:
             found = rows_with_key(records, t['key'], o['key'])
             if not keeps(found[0] if len(found) == 1 else {**o['before'], **o['after'], **o['key']}, limit):
@@ -1511,7 +1513,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     try:
         if op == 'delete':
             wanted = tuple(_canonical(str(key[c])) for c in t['key'])
-            rest = [r for r in dataset_records(conn, dataset) if _key_of(r, t['key']) != wanted]
+            rest = [r for r in dataset_records(conn, dataset, reader_rows.whole_marker(dataset, 'write')) if _key_of(r, t['key']) != wanted]   # the version the delete writes: every other row
             plan = plan_upload(conn, dataset['name'], rest, mode='overwrite')
         else:
             plan = plan_upload(conn, dataset['name'], [{**{c: (found or key)[c] for c in t['key']}, **written}], mode='update_by_key', key_columns=t['key'])
