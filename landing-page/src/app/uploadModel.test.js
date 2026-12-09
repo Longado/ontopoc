@@ -76,7 +76,7 @@ test("above the old caps a refused preview becomes a question: no preview at thi
   assert.deepEqual([review.payload, review.moved, review.boards, review.formulaNotes], [over, [], null, []]);
   const notes = askNotes(review);
   assert.equal(notes[0], said.message);
-  assert.ok(notes.some((line) => /整张表.*新版本/.test(line)), notes.join("\n"));   // the overwrite warning the pick step shows
+  assert.ok(notes.some((line) => /整表换成新文件/.test(line)), notes.join("\n"));   // the overwrite warning the pick step shows
   assert.equal(askFootKey(review), "data.upl.askFootUnavailable");
   assert.equal(askFootKey({ moved: [{}], boards: null }), "data.upl.askFoot");
   assert.equal(askFootKey({ moved: [], boards: null }), "data.upl.askFootFormulas");
