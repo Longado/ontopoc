@@ -971,25 +971,22 @@ def hidden_from(conn, user: dict | None) -> bool:
     return any(e[len(TYPE_PREFIX):] not in asked for (e,) in conn.execute("SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?", (len(TYPE_PREFIX), TYPE_PREFIX)))
 
 
-def sendable(conn, user: dict | None, sc: dict) -> set:
-    """The values a tool input may carry from the data, normalised: those of the cells this asker reads through this profile and may send. Read through the
-    asker's own rows only (workspace_questions._readable_rows: a row rule applied, the columns kept from them dropped) of the types in the scope, which the
-    profile has cut (a type it leaves out reads as no rows). A value they read in a column marked "don't send values" is not one, even where another column
-    they read holds it too. No other row is read: what a hidden row, a column kept from them or no row at all holds is alike not here (O4), so whether an input
-    goes out never depends on data they may not read."""
+def sendable(conn, user: dict | None, sc: dict, profile: dict | None) -> set:
+    """The values a tool input may carry from the data, normalised: those of the cells this asker reads through this profile and may send. Read through
+    reader_rows.rows of reader_of(asker, profile) (card I2): a row rule applied, the columns kept from them and the columns marked "don't send values"
+    dropped, and a dataset no type of the profile's scope reads has no rows, whatever `sc` holds; only the types of `sc` are read. No other row is read:
+    what a hidden row, a column kept from them or no row at all holds is alike not here (O4), so whether an input goes out never depends on data they may
+    not read. `profile`: the profile's content ({'scope': ...})."""
+    from ontology_poc_generator import reader_rows
     from ontology_poc_generator import workspace_questions as wq
-    from ontology_poc_generator.object_types import type_id
-    from ontology_poc_generator.type_access import hidden_values
-    readable, never = set(), set()
+    reader = reader_rows.reader_of(conn, user, profile)
+    readable = set()
     with wq._heavy(user):   # the asker's rows of every dataset a type in scope reads: in one slot of heavy_work, as an answer's rows are
-        for name, t in sc['types'].items():
-            dont_send = hidden_values(conn, type_id(name))
+        for t in sc['types'].values():
             columns = set(t['content']['key']) | {p['column'] for p in t['content']['properties']}
-            for _, r in wq._readable_rows(conn, sc, t['dataset']['name'], t['dataset']):
-                for c in columns:
-                    if r.get(c) not in (None, ''):
-                        (never if c in dont_send else readable).add(_norm(r[c]))
-    return readable - never
+            for _, r in reader_rows.rows(conn, t['dataset'], reader):
+                readable |= {_norm(r[c]) for c in columns if r.get(c) not in (None, '')}
+    return readable
 
 
 def _carries(arguments, allowed: set, said: str, names: set) -> bool:
@@ -1050,7 +1047,7 @@ def run(conn, user: dict | None, profile: dict, sc: dict, tools: list[dict], unm
                 if _carries_kept(arguments, allowed):
                     code = 'kept_value'
             else:
-                allowed = sendable(conn, user, sc) if allowed is None else allowed
+                allowed = sendable(conn, user, sc, profile['content']) if allowed is None else allowed
                 if tool is None:   # not offered: its argument names are still the ones its server lists for it, if any (refused below either way)
                     listed = _listed(conn) if listed is None else listed
                 schema = tool['input_schema'] if tool is not None else listed[ref][1]['input_schema'] if ref in listed else None
