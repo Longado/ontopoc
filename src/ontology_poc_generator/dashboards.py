@@ -451,7 +451,7 @@ def _work_out_text(conn, user: dict | None, component: dict, values: dict, autho
     if got['status'] not in ('answered', 'no_data'):
         return {**base, 'status': 'unavailable', 'message': (got.get('reason') or tr('没有算出来', 'It could not be computed')) if author else unsettled_text()}
     result = {k: got[k] for k in ('status', 'answer', 'reason', 'text', 'definitions', 'limited_by_rule', 'types', 'datasets') if k in got}
-    return {**base, 'status': 'ok', 'result': {**result, 'standing': _standing(conn, [d['id'] for d in got.get('definitions', [])])}}
+    return {**base, 'status': 'ok', 'result': {**result, 'standing': _standing(conn, [d['id'] for d in got.get('definitions', [])], (), user)}}
 
 
 def _runs(conn, user: dict | None, component: dict, values: dict) -> bool:

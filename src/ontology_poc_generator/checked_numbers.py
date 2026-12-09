@@ -288,9 +288,9 @@ def _rerun(conn, asker: dict | None, question_id: int, stored: dict, question: s
         return {'status': 'refused', 'reason': str(exc)}
     if 'withheld' in shown:
         return {'status': 'refused', 'reason': shown['reason']}
-    lines = lines_of(conn, [d['id'] for d in stored.get('definitions') or []])
+    lines = lines_of(conn, [d['id'] for d in stored.get('definitions') or []], asker)
     if any(not l['confirmed'] for l in lines):
-        return {'status': 'refused', 'reason': root_reason(conn, lines)}
+        return {'status': 'refused', 'reason': root_reason(conn, lines, asker)}
     sc = scope(conn, asker)
     query = stored.get('query')
     if not isinstance(query, dict) or query.get('start') not in sc['types']:
