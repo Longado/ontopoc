@@ -2518,9 +2518,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def graph_get(self):
             """/api/workspace/graph/relations and /graph/lineage: the ontology as nodes and edges, as much of it as this person may see (ontology_graph).
-            /graph/relations?group=<name>: the map of one group of types and their neighbours (type_groups)."""
+            /graph/relations?group=<id>: the map of one group of types and their neighbours (type_groups)."""
             url = urlsplit(self.path)
-            group = (parse_qs(url.query).get('group') or [None])[0]
+            group = (parse_qs(url.query, keep_blank_values=True).get('group') or [None])[0]   # a group's id; ?group= with nothing is no group, not the whole map
             conn = open_workspace(output_dir / 'workspace.sqlite')
             try:
                 body = relation_graph(conn, self.user, group) if url.path == '/api/workspace/graph/relations' else lineage_graph(conn, self.user)

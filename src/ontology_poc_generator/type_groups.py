@@ -9,23 +9,26 @@ For a reader, a type they may not see is absent, and so it leaves no trace here:
 not listed, the same as a group nobody made. A write names only types the writer may see (any other is refused as a type that does not exist) and
 leaves the ones kept from them where they are.
 
-A type is in at most one group. A group exists while it holds a type; there is nothing else to it, so it needs no confirmation. Each move is a line of
+A group has its own id: an existing group is written to, and the map filtered, by id, never by name, so a group a writer sees none of is never joined by
+a group they make of the same name, and a reader may see two groups of one name (the page tells them apart by id). A type is in at most one group. A
+group exists while it holds a type; there is nothing else to it, so it needs no confirmation. Each move is a line of
 the type's log (change `group_changed`, the group before and after), as other definition edits are, and the type's log shows it to whoever may read that;
-a rename is a line of the group's own (`typegroup:<name>`, change `group_renamed`). A name is kept in NFC with its spaces folded, and a character one cannot
+a rename is a line of the group's own (`typegroup:<id>`, change `group_renamed`). A name is kept in NFC with its spaces folded, and a character one cannot
 see or that turns the text around is refused, so two groups never look alike.
-The table is made on the first write; a workspace with no groups has none. No model is called."""
+The tables are made on the first write (workspace_store.TYPE_GROUP_TABLES; rows kept by name before ids are moved when the workspace is opened). No model is called."""
 from __future__ import annotations
 
+import re
 import unicodedata
 
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TYPE_PREFIX, _visible, element_row, type_id, waiting_for_viewer
-from ontology_poc_generator.workspace_store import log_line
+from ontology_poc_generator.workspace_store import TYPE_GROUP_TABLES, log_line
 
-TABLE = 'CREATE TABLE IF NOT EXISTS type_group (type_id TEXT PRIMARY KEY, name TEXT NOT NULL)'   # type_id: the type's English name
 MAX_NAME = 60
 MAX_TYPES = 500
-FIELDS = {'name', 'types', 'new_name', 'who'}
+FIELDS = {'group', 'name', 'types', 'new_name', 'who'}
+GROUP_ID = re.compile(r'[0-9]{1,18}', re.ASCII)
 
 
 class GroupRefused(ValueError):
@@ -42,12 +45,16 @@ def note() -> str:
 
 
 def _has_table(conn) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'type_group'").fetchone() is not None
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'type_group_member'").fetchone() is not None
 
 
-def _stored(conn) -> dict[str, str]:
-    """{type: group} as stored, every type (the caller keeps to what its reader may see)."""
-    return dict(conn.execute('SELECT type_id, name FROM type_group ORDER BY type_id').fetchall()) if _has_table(conn) else {}
+def _stored(conn) -> dict[str, int]:
+    """{type: group id} as stored, every type (the caller keeps to what its reader may see)."""
+    return dict(conn.execute('SELECT type_id, group_id FROM type_group_member ORDER BY type_id').fetchall()) if _has_table(conn) else {}
+
+
+def _names(conn) -> dict[int, str]:
+    return dict(conn.execute('SELECT id, name FROM type_group').fetchall()) if _has_table(conn) else {}
 
 
 def listed(conn, user: dict | None) -> list[str]:
@@ -60,14 +67,20 @@ def listed(conn, user: dict | None) -> list[str]:
     return out
 
 
-def _listing(conn, user: dict | None) -> dict:
-    shown = listed(conn, user)
-    stored = _stored(conn)
-    groups: dict[str, list[str]] = {}
+def _seen(shown, stored: dict[str, int]) -> dict[int, list[str]]:
+    """{group id: its types this reader sees}, only the groups that hold one."""
+    groups: dict[int, list[str]] = {}
     for t in shown:
         if t in stored:
             groups.setdefault(stored[t], []).append(t)
-    return {'groups': [{'name': name, 'types': types, 'count': len(types)} for name, types in sorted(groups.items())],
+    return groups
+
+
+def _listing(conn, user: dict | None) -> dict:
+    shown = listed(conn, user)
+    stored, names = _stored(conn), _names(conn)
+    groups = _seen(shown, stored)
+    return {'groups': [{'id': g, 'name': names[g], 'types': types, 'count': len(types)} for g, types in sorted(groups.items(), key=lambda kv: (names[kv[0]], kv[0]))],
             'ungrouped': [t for t in shown if t not in stored], 'note': note()}
 
 
@@ -78,10 +91,22 @@ def listing(conn, user: dict | None) -> dict:
         return _listing(conn, user)
 
 
-def members(conn, user: dict | None, name: str) -> list[str]:
-    """The types of the group `name` this person may see (none for a group that does not exist, or holds only types kept from them). Inside the caller's read."""
+def group_id(value) -> int | None:
+    """A group id as the map's filter or a write gives it: a whole number, or None for anything else (which is no group)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return int(value) if isinstance(value, str) and GROUP_ID.fullmatch(value) else None
+
+
+def members(conn, user: dict | None, group: int | None) -> list[str]:
+    """The types of group `group` this person may see (none for a group that does not exist, or holds only types kept from them). Inside the caller's read."""
     stored = _stored(conn)
-    return [t for t in listed(conn, user) if stored.get(t) == name]
+    return [t for t in listed(conn, user) if group is not None and stored.get(t) == group]
+
+
+def name_seen(conn, group: int | None, seen: list[str]) -> str | None:
+    """The group's name when the reader sees one of its types (`seen`, from members), else None: a group they see none of is not named to them."""
+    return _names(conn).get(group) if seen else None
 
 
 UNSEEN = ('Cc', 'Cf', 'Cs', 'Co', 'Cn', 'Zl', 'Zp')   # control, format (zero-width, direction marks, soft hyphen), lone surrogates, private use, unassigned, line breaks
@@ -107,48 +132,75 @@ def _types(value) -> list[str] | None:
 
 
 def set_group(conn, user: dict | None, payload: dict, who: str | None) -> dict:
-    """POST /api/workspace/type-groups {name, types?, new_name?}: the group `name` holds exactly `types` of what the writer may see (each moved out of any
-    other group; one of theirs it held and `types` leaves out comes out; an empty list ends it for them), then, with `new_name`, the group is called that.
-    A type kept from the writer stays as it was, unless the group it is in is renamed. Each move is a line of the type's log; a rename is one line of the
-    group's (`typegroup:<new name>`), so a writer leaves nothing in the log of a type kept from them. Renaming onto another group the writer sees is
-    refused; onto one they see none of (to them, no group), it joins it. Returns the listing as the writer sees it."""
+    """POST /api/workspace/type-groups: {name, types} makes a new group of those types; {group, types?, new_name?} changes the group of that id: it holds
+    exactly `types` of what the writer may see (one of theirs it held and `types` leaves out comes out; an empty list ends it for them), then is called
+    `new_name`. A type put in a group is moved out of any other. A type kept from the writer stays as it was, and a group they see none of is not there
+    for them: addressed by id it is refused as one that does not exist, and its name is free for them, so a new group or a rename of that name is a group
+    of its own, never joined to it. A name the writer sees on another group is refused (409). Each move is a line of the type's log; a rename is one line
+    of the group's (`typegroup:<id>`), so a writer leaves nothing in the log of a type kept from them. A group left with no type is gone. Returns the
+    listing as the writer sees it."""
     if not isinstance(payload, dict):
         raise GroupRefused(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
     extra = sorted(set(payload) - FIELDS)
     if extra:
         raise GroupRefused(tr(f'没有这些字段：{"、".join(extra)}', f'No field {", ".join(extra)}'))
-    name = _name(payload.get('name'), 'name')
+    if (payload.get('group') is None) == (payload.get('name') is None):
+        raise GroupRefused(tr('要写 group（已有分组的编号）或 name（新分组的名字），二者选一', 'Write group (the id of an existing group) or name (a new group\'s), one of them'))
     types = _types(payload.get('types'))
     new_name = None if payload.get('new_name') is None else _name(payload.get('new_name'), 'new_name')
-    if types is None and new_name is None:
-        raise GroupRefused(tr('要写 types（这个分组有哪些对象类型），或者 new_name（新的名字）', 'Write types (the object types in the group) or new_name (its new name)'))
+    if payload.get('name') is not None:
+        name = _name(payload.get('name'), 'name')
+        if new_name is not None or not types:
+            raise GroupRefused(tr('新分组要写它的对象类型（types，至少一个），不写 new_name', 'A new group takes its object types (types, at least one) and no new_name'))
+        wanted = None
+    else:
+        wanted = payload.get('group') if isinstance(payload.get('group'), int) and not isinstance(payload.get('group'), bool) else None
+        if wanted is None:
+            raise GroupRefused(tr('group 要写分组的编号（整数）', 'group must be the id of a group (a whole number)'))
+        if types is None and new_name is None:
+            raise GroupRefused(tr('要写 types（这个分组有哪些对象类型），或者 new_name（新的名字）', 'Write types (the object types in the group) or new_name (its new name)'))
     conn.execute('BEGIN IMMEDIATE')
     try:
-        conn.execute(TABLE)
+        for table in TYPE_GROUP_TABLES:
+            conn.execute(table)
         shown = set(listed(conn, user))
         for t in types or []:
             if t not in shown:   # one kept from the writer is refused as one that does not exist
                 raise GroupRefused(tr(f'没有对象类型“{t}”', f'There is no object type "{t}"'), 404)
-        stored = _stored(conn)
+        stored, names = _stored(conn), _names(conn)
+
+        def taken(text: str, groups: dict[str, int], but: int | None = None) -> bool:   # a name on a group the writer sees
+            return any(names[g] == text for t, g in groups.items() if t in shown and g != but)
+        if wanted is None:
+            if taken(name, stored):
+                raise GroupRefused(tr(f'已经有叫“{name}”的分组；要加对象类型，请改那个分组', f'There is already a group named "{name}"; to add object types, change that group'), 409)
+            target = conn.execute('INSERT INTO type_group(name) VALUES (?) RETURNING id', (name,)).fetchone()[0]
+            names[target] = name
+        else:
+            if not any(g == wanted and t in shown for t, g in stored.items()):   # one they see none of is the same as none
+                raise GroupRefused(tr('没有这个分组', 'There is no such group'), 404)
+            target = wanted
         after = dict(stored)
         if types is not None:
-            for t in [t for t, g in after.items() if g == name and t in shown and t not in types]:
+            for t in [t for t, g in after.items() if g == target and t in shown and t not in types]:
                 del after[t]
-            after.update({t: name for t in types})
-        renaming = new_name is not None and new_name != name and any(g == name and t in shown for t, g in after.items())   # a group they see none of is not theirs to rename
-        if renaming and any(g == new_name and t in shown for t, g in after.items()):
+            after.update({t: target for t in types})
+        renaming = new_name is not None and new_name != names[target] and any(g == target and t in shown for t, g in after.items())
+        if renaming and taken(new_name, after, but=target):
             raise GroupRefused(tr(f'已经有叫“{new_name}”的分组；要合在一起，请把对象类型移过去', f'There is already a group named "{new_name}"; to join them, move the object types into it'), 409)
         for t in sorted(set(stored) | set(after)):
             if stored.get(t) == after.get(t):
                 continue
             if t in after:
-                conn.execute('INSERT INTO type_group(type_id, name) VALUES (?, ?) ON CONFLICT(type_id) DO UPDATE SET name = excluded.name', (t, after[t]))
+                conn.execute('INSERT INTO type_group_member(type_id, group_id) VALUES (?, ?) ON CONFLICT(type_id) DO UPDATE SET group_id = excluded.group_id', (t, after[t]))
             else:
-                conn.execute('DELETE FROM type_group WHERE type_id = ?', (t,))
-            log_line(conn, who or 'local', type_id(t), 'group_changed', before={'group': stored.get(t)}, after={'group': after.get(t)})
+                conn.execute('DELETE FROM type_group_member WHERE type_id = ?', (t,))
+            log_line(conn, who or 'local', type_id(t), 'group_changed', before={'group': names.get(stored.get(t)), 'group_id': stored.get(t)},
+                     after={'group': names.get(after.get(t)), 'group_id': after.get(t)})
         if renaming:
-            conn.execute('UPDATE type_group SET name = ? WHERE name = ?', (new_name, name))
-            log_line(conn, who or 'local', f'typegroup:{new_name}', 'group_renamed', before={'name': name}, after={'name': new_name})
+            conn.execute('UPDATE type_group SET name = ? WHERE id = ?', (new_name, target))
+            log_line(conn, who or 'local', f'typegroup:{target}', 'group_renamed', before={'name': names[target]}, after={'name': new_name})
+        conn.execute('DELETE FROM type_group WHERE id NOT IN (SELECT group_id FROM type_group_member)')   # a group with no type is gone
         body = _listing(conn, user)
     except BaseException:
         conn.execute('ROLLBACK')
