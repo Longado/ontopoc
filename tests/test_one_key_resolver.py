@@ -6,7 +6,8 @@ Each surface below is asked the same question for every case of the table, as th
   objects by key      ONE, LIST and COUNT of OntoPoc Query; the explorer's "=" filter on the key; the agent's read of a derived property for one object
                       (the MCP tool read_derived_property); an action submitted on a key; an update-by-key upload (planned, not written)
   relation walks      the key is the text a row of another table carries: the explorer's "go to the related objects", the GRAPH of OntoPoc Query, the
-                      relation check a person confirms against, and a confirmed derived statistic over the relation (read as the agent reads it)
+                      relation check a person confirms against, a confirmed derived statistic over the relation (read as the agent reads it), and a chain's
+                      edit step (V2: the objects it reaches through the relation, as the submitted request keeps them)
 
 The verdict of a surface on a case is the stored keys it reached (COUNT, and the relation check, can only say how many). The test asserts every surface gives
 the same verdict: the same row, or the same refusal. It does not say which spelling policy is right, only that there is one.
@@ -100,6 +101,8 @@ READINGS = [{'id': f'r{i:02d}', 'part': CASE[name][1]['id'], 'w': str(2 ** (i - 
 READING_OF = {name: r['id'] for name, r in zip(WALKED, READINGS)}
 
 NOT_ASKED = 'not asked'   # the surface cannot be handed this case at all (said where it is returned)
+CHAIN = {'name': 'regrade parts', 'type': 'readings', 'kind': 'chain', 'description': 'reset a reading, regrade the parts it measures',
+         'steps': [{'op': 'set', 'properties': ['w']}, {'op': 'edit', 'relation': 'measures', 'properties': ['grade']}]}
 
 # --- known disagreements -------------------------------------------------------------------------------------------------------------------------------------
 # case -> what was seen. Filled from the matrix this test prints with ONTOPOC_KEY_MATRIX=1. None are left: every surface resolves a supplied key as
@@ -185,6 +188,11 @@ class Matrix(SigningTestCase):
         self.assertEqual(status, 200, body)
         line = next(d for d in bob.get('/api/workspace/types/parts/derived')[1]['derived'] if d['id'] == 'reading_bits')
         status, body = bob.post('/api/workspace/types/derived/confirm', {'type': 'parts', 'english_name': 'reading_bits', 'version': line['version'], 'seen': line['seen']})
+        self.assertEqual(status, 200, body)
+        status, body = ann.post('/api/workspace/actions', CHAIN)   # its set step makes every submit a request, so one that reaches no part is still asked
+        self.assertEqual(status, 200, body)
+        shown = bob.get('/api/workspace/actions/' + CHAIN['name'].replace(' ', '%20'))[1]
+        status, body = bob.post('/api/workspace/actions/confirm', {'id': CHAIN['name'], 'version': shown['version']})
         self.assertEqual(status, 200, body)
         dana_id = next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == 'dana')
         status, body = admin.post('/api/workspace/row-rules', {'type': 'parts', 'rules': [{'column': 'team', 'value': 'west', 'user_ids': [dana_id]}]})
@@ -316,7 +324,20 @@ class Matrix(SigningTestCase):
         bit = int(next(r['w'] for r in READINGS if r['id'] == READING_OF[case]))
         return tuple(sorted((part,) for part, total in ctx['bits'].items() if total & bit))
 
-    WALK_SURFACES = {'explorer related objects': walk_explorer, 'query GRAPH edge': walk_graph, 'relation check': walk_check, 'derived statistic walk': walk_statistic}
+    def walk_chain(self, ctx, case):
+        """A chain on the reading, its second step editing the parts it measures: the parts the submitted request names (it keeps the plan the approval runs)."""
+        if CASE[case][1]['id'] == 'HID-9':
+            return NOT_ASKED   # a step reaching a row kept from the runner refuses the whole chain (V2, all or nothing), in words that name no row: tests/test_action_chains.py
+        dana = ctx['dana']
+        status, body = dana.post('/api/workspace/actions/submit', {'action': CHAIN['name'], 'key': {'id': READING_OF[case]}, 'params': {'1:w': '0', '2:grade': 'h'}, 'reason': 'key table'})
+        if status != 200:
+            return f'refused {status}'
+        records = dana.get('/api/workspace/actions/' + CHAIN['name'].replace(' ', '%20'))[1]['records']
+        record = next(r for r in records if r['id'] == body['record'])
+        return tuple(sorted((o['key']['id'],) for o in record['steps'][1]['objects']))
+
+    WALK_SURFACES = {'explorer related objects': walk_explorer, 'query GRAPH edge': walk_graph, 'relation check': walk_check, 'derived statistic walk': walk_statistic,
+                     'chain step walk': walk_chain}
 
     # --- the matrix, worked out once ---------------------------------------------------------------------------------------------------------------------------
 
@@ -471,7 +492,7 @@ VALUES = 'compares the values of a property (a condition, a filter, a choice), n
 RESOLVER_SITES: dict[str, str] = {
     'agent_access.read_derived': 'surface: agent derived read',
     'explorer._matches': 'surface: explorer = filter',
-    'explorer._key': 'surface: explorer related objects',   # a row's key on a relation's columns, every pair: _pivot reads it (and _reach, a chart grouped through a relation, which the table asks only through the pivot)
+    'explorer._key': 'surface: explorer related objects, chain step walk',   # a row's key on a relation's columns, every pair: _pivot reads it (and _reach, a chart grouped through a relation, which the table asks only through the pivot); a chain's edit step walks its relation through it too (object_actions.plan_step)
     'object_actions._find': 'surface: action submit',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store._key_of': 'surface: update-by-key upload, action submit',
@@ -508,7 +529,9 @@ RESOLVER_SITES: dict[str, str] = {
     'notices._aggregate': 'NOT COVERED: finds the changed object again in its current data to read its aggregate for a notice condition; needs written records',
     'notices._matching': 'matches a person attribute to a value, not an object key',
     'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
-    'object_actions._moved': VALUES,
+    'object_actions._moved': VALUES, 'object_actions._changed': VALUES + " (whether a chain step's new values differ from the objects' current ones)",
+    'object_actions.chain_readable': 'NOT COVERED: finds the objects a kept chain record names again, by the keys kept on its steps (rows_with_key, as an action '
+                                     'submit resolves), to decide who may read the record, its log lines and its notice; needs written records',
     'object_views.kept_positions': VALUES + ' (the rows a named view keeps)',
     'answer_checks.column_values': VALUES, 'answer_checks._left_in': VALUES, 'answer_checks.choose_rows': VALUES,
     # filter_conditions and upstream_problems read a filter's values through it, an identity field's key among them

@@ -56,6 +56,8 @@ def submittable(conn, user: dict | None, sc: dict) -> list[dict]:
         row = element_row(conn, element_id)
         content = _content(row)
         submitters = content.get('submitters') or []
+        if kind_of(content) == 'chain':   # one draft is one change of one object: a chain is submitted by a person at the page
+            continue
         if content['type'] in sc['types'] and action_visible(conn, row, user) and (not submitters or (user is not None and user['id'] in submitters)):
             out.append(row)
     return out
