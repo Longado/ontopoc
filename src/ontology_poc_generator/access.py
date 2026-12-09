@@ -32,6 +32,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/ask/[0-9]+/download', 'viewer'),
     ('GET', r'/api/workspace/(datasets|types|relations)(/.+)?', 'viewer'),   # what a person sees of types and relations is filtered by who they are (type_access); a dataset's rows (?format=csv or xlsx) are refused to a viewer and to whom it is hidden (dataset_hidden)
     ('GET', r'/api/workspace/graph/(relations|lineage)', 'viewer'),   # the drawings leave out what this person may not see, like the pages they are made of (ontology_graph)
+    ('GET', r'/api/workspace/type-groups', 'viewer'),   # groups on object types, only the types the reader may see; a group grants nothing (type_groups)
+    ('POST', r'/api/workspace/type-groups', 'builder'),   # a group set, its types moved in, renamed: a line of each type's log; only types the writer may see (type_groups)
     ('GET', r'/api/workspace/(tasks|relation-form|queue(/group)?)', 'builder'),   # the task list quotes keys and the reasons the model's suggestions were dropped, which carry values
     ('GET', r'/api/workspace/actions(/.+)?', 'builder'),   # actions are for builders: a viewer runs and reads none (object_actions.action_visible)
     ('GET', r'/api/workspace/agent-requests(/[^/]+)?', 'viewer'),   # agents' action requests: every call for a builder or an admin at the page, a token's own calls only, a viewer's own; values kept from the reader left out (agent_requests)

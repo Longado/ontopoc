@@ -16,6 +16,7 @@ from __future__ import annotations
 from ontology_poc_generator.lang import TrMap, tr
 import json
 
+from ontology_poc_generator import type_groups
 from ontology_poc_generator.derived_properties import derived_visible
 from ontology_poc_generator.object_actions import action_visible
 from ontology_poc_generator.object_relations import _relation_visible, cardinality_false, check_relation, name_from
@@ -201,9 +202,14 @@ def _edge(conn, row: dict, user: dict | None) -> dict:
 
 # --- the relation graph --------------------------------------------------------------------------------------------------------------------------
 
-def relation_graph(conn, user: dict | None) -> dict:
+def relation_graph(conn, user: dict | None, group: str | None = None) -> dict:
     """{nodes: the types this person may see, edges: the relations between them (a relation whose type they may not see is not there)}. An edge says how many
-    rows of the many side find the one side ('连上 N / M 行'), and whether the declared cardinality holds on the data now."""
+    rows of the many side find the one side ('连上 N / M 行'), and whether the declared cardinality holds on the data now.
+
+    With `group` (type_groups), the map of that group: its types this person may see, the types one of their relations reaches (its neighbours), and the
+    relations that touch the group; each node says whether it is in the group (`in_group`), and `group` counts both. A group they see none of is drawn
+    empty, as one that does not exist. Everything else is drawn as on the whole map, but for `hidden_types`, the whole map's count of types kept from the
+    reader: it is left out, so that nothing on a group's map moves with a type the reader may not see."""
     nodes = _type_nodes(conn, user)
     shown = {n['id'] for n in nodes}
     edges = []
@@ -211,7 +217,13 @@ def relation_graph(conn, user: dict | None) -> dict:
         row = element_row(conn, element_id)
         if _relation_visible(conn, row, user) and {type_id(_content(row)[e]) for e in ('from', 'to')} <= shown:
             edges.append(_edge(conn, row, user))
-    return {'nodes': nodes, 'edges': edges, 'rows_limited': any(n['rows_limited'] for n in nodes), 'hidden_types': hidden_type_count(conn, user)}
+    if group is None:
+        return {'nodes': nodes, 'edges': edges, 'rows_limited': any(n['rows_limited'] for n in nodes), 'hidden_types': hidden_type_count(conn, user)}
+    inside = {type_id(t) for t in type_groups.members(conn, user, group)} & shown
+    edges = [e for e in edges if e['from'] in inside or e['to'] in inside]
+    near = {end for e in edges for end in (e['from'], e['to'])} - inside
+    nodes = [{**n, 'in_group': n['id'] in inside} for n in nodes if n['id'] in inside or n['id'] in near]
+    return {'nodes': nodes, 'edges': edges, 'rows_limited': any(n['rows_limited'] for n in nodes), 'group': {'name': group, 'types': len(inside), 'neighbours': len(near)}}
 
 
 # --- the lineage graph ---------------------------------------------------------------------------------------------------------------------------
