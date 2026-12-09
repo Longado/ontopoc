@@ -537,9 +537,12 @@ def _store(conn, values: dict) -> dict:
         return dict(zip([c[0] for c in found.description], found.fetchone()))
 
 
-def _run(conn, user: dict | None, content: dict, kind: str, version: int | None, profile: str | None = None, rerun: dict | None = None) -> dict:
+def _run(conn, user: dict | None, content: dict, kind: str, version: int | None, profile: str | None = None, rerun: dict | None = None,
+         granted: bool = False) -> dict:
     """Read the inputs as this person may, run the code in the sandbox, keep the record: {'record', 'table'} (the table only when the run gave one). Refused
-    before anything runs (an input not there or not confirmed, a re-run whose input moved, the sandbox not available here); a run that fails is kept failed."""
+    before anything runs (an input not there or not confirmed, a re-run whose input moved, the sandbox not available here); a run that fails is kept failed.
+    `granted`: the code is a published version the caller was checked to may run (a call, a re-run of a published version's record): only then is a token
+    gated like its person. A trial's code (never published) is never granted."""
     started = time.monotonic()
     with _reading(conn):
         tables, reads = {}, []
@@ -564,7 +567,7 @@ def _run(conn, user: dict | None, content: dict, kind: str, version: int | None,
               'token_id': None if user is None else user.get('token_id'), 'profile': profile, 'at': now_text(), 'model_calls': 0, 'model_written': int(marked),
               'rerun_of': None if rerun is None else rerun['id']}
     try:
-        got = pipeline_python.run_table(conn, user, tables, content['code'], content['columns'], granted=kind != 'debug')
+        got = pipeline_python.run_table(conn, user, tables, content['code'], content['columns'], granted=granted)
     except pipeline_python.PythonStepFailed as exc:
         detail = exc.detail or {}
         row = _store(conn, {**values, 'ms': round((time.monotonic() - started) * 1000), 'status': 'failed', 'rows_out': None, 'output_sha256': None,
@@ -602,7 +605,7 @@ def call(conn, user: dict | None, payload: dict) -> dict:
     with _reading(conn):
         row, out = _callable(conn, user, payload.get('function'))
         profile = _granted(conn, user, out['content']['english_name'], payload.get('profile'))
-    return _run(conn, user, out['content'], 'call', out['version'], profile)
+    return _run(conn, user, out['content'], 'call', out['version'], profile, granted=True)
 
 
 def _record_row(conn, user: dict | None, given) -> dict:
@@ -633,19 +636,34 @@ def record(conn, user: dict | None, given) -> dict:
 
 def rerun(conn, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/functions/rerun {record, profile?}: the record's own definition run again over its inputs as they are now, for the person who made
-    it; refused (409, naming the input) when an input reads anything else than the record read. The new record says whether the output bytes are identical."""
+    it; refused (409, naming the input) when an input reads anything else than the record read. The new record says whether the output bytes are identical.
+    A record is a trial by its code, not its kind: code that is no published version (a debug run, a re-run of one) is re-run by a builder at the page only,
+    never with a token. A token re-runs only records of the version published now, through a profile that grants it; a person any of their own."""
     extra = sorted(set(payload) - {'record', 'profile'})
     if extra:
         _refuse(f'重跑没有这些字段：{"、".join(extra)}', f'A re-run has no field {", ".join(extra)}')
     with _reading(conn):
         then = _record_row(conn, user, payload.get('record'))
         content = json.loads(then['definition_json'])
-        if then['kind'] == 'debug':
+        versions = _published_versions(conn, function_id(content['english_name']))
+        trial = then['function_version'] is None or versions.get(then['function_version']) != then['code_sha256']
+        if trial:   # code nobody published (a debug run, or a re-run of one): by its code, whatever the record's kind; a builder at the page only
             _person_writes(user, ('重跑试运行', 'Re-running a trial'))
+            profile = None
         else:
-            _callable(conn, user, content['english_name'])
-        profile = _granted(conn, user, content['english_name'], payload.get('profile')) if then['kind'] != 'debug' else None
-    return _run(conn, user, content, 'rerun', then['function_version'], profile, then)
+            _, out = _callable(conn, user, content['english_name'])
+            if _token(user) and then['function_version'] != out['version']:
+                _refuse(f'这条记录是第 {then["function_version"]} 版的，现在发布的是第 {out["version"]} 版：令牌只能重跑现在发布的版本的记录，旧版本的记录由本人登录页面来重跑',
+                        f'This record ran version {then["function_version"]}, and version {out["version"]} is published now: a token re-runs only records of the version published now; a person signed in to the page re-runs an older one',
+                        409, 'superseded')
+            profile = _granted(conn, user, content['english_name'], payload.get('profile'))
+    return _run(conn, user, content, 'rerun', then['function_version'], profile, then, granted=not trial)
+
+
+def _published_versions(conn, element: str) -> dict[int, str]:
+    """{published version: its code's SHA-256}, for every version ever published (the n-th confirmation is version n)."""
+    rows = conn.execute('SELECT content_json FROM confirmation WHERE element_id = ? ORDER BY id', (element,)).fetchall()
+    return {n: _code_sha256(json.loads(text)) for n, (text,) in enumerate(rows, 1) if text}
 
 
 # --- an agent profile's grant ---------------------------------------------------------------------------------------------------------------------------

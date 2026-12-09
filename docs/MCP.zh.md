@@ -67,7 +67,7 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<令牌> ONTOPOC_TOOLSET=read PYTHON
 
 搭建者在页面上写一个 Python 表函数（`POST /api/workspace/functions`）：`code` 定义 `process(tables)`，`inputs` 写它读的 1 到 3 个已确认定义（`type`、`view`、写文档编号的 `rule_items`，或写 `{type, column}` 的 `meanings`），`columns` 写输出的列。它和管道里的 Python 步骤在同一个沙箱里跑，上限也一样（不联网，有 CPU、时间和内存上限，只有标准库），且只在管理员打开 Python 开关时能跑。`POST /api/workspace/functions/debug` 试运行草稿。由没写过、没改过它的另一位发布（`/confirm`）；令牌不能写、试运行或发布函数。调用总是运行最后发布的版本，所以改动在再次发布前不影响调用方。
 
-调用按调用人此刻能读的内容读每个输入：行规则和隐藏的列都生效，现在没确认的输入按名字拒绝。每次运行都留一条记录（`GET /api/workspace/functions/runs/<id>`，运行的人或管理员可读）：代码哈希、每个输入的版本、行数和行哈希、按谁的视角读、用时、`model_calls: 0` 和输出哈希。`POST /api/workspace/functions/rerun {record}` 用记录里的代码再跑一遍，说明输出字节是否 `identical`；有输入读到的行变了，就按名字拒绝。输出是代码算出的，不是模型写的：只有输入的列是模型写的，输出才标成模型写的，而且每一列都标。
+调用按调用人此刻能读的内容读每个输入：行规则和隐藏的列都生效，现在没确认的输入按名字拒绝。每次运行都留一条记录（`GET /api/workspace/functions/runs/<id>`，运行的人或管理员可读）：代码哈希、每个输入的版本、行数和行哈希、按谁的视角读、用时、`model_calls: 0` 和输出哈希。`POST /api/workspace/functions/rerun {record}` 用记录里的代码再跑一遍，说明输出字节是否 `identical`；有输入读到的行变了，就按名字拒绝。没发布过的代码的记录（试运行，或它的重跑）只能由本人在页面上重跑；令牌只能重跑现在发布的版本的记录。输出是代码算出的，不是模型写的：只有输入的列是模型写的，输出才标成模型写的，而且每一列都标。
 
 ## 行为请求
 
