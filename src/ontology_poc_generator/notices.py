@@ -291,6 +291,13 @@ def aggregate_of(conn, english: str, aggregate: dict, row: dict) -> tuple[object
     return value, problem
 
 
+def _every_row(conn, dataset: dict) -> list[tuple[int, dict]]:
+    """Every row of a dataset with its row number, as a notice's run reads the team's data (whose work it runs in, an approver a rule limits included): who a
+    relation reaches (deliver) and an aggregate condition (_aggregate). What came of it goes only to who reads every row it read (counts_readable,
+    _aggregates_readable)."""
+    return reader_rows.everything(conn, dataset, 'integrity')
+
+
 def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, str | None, dict | None]:
     """(the aggregate over the relation for this object of `english`, why it could not be worked out, the doubled-sum flag of the statistic or None). Worked out
     by the derived statistics' walk (derived_properties.evaluate, over every row: a notice condition is about the data, and who may hear of it is decided per
@@ -319,7 +326,7 @@ def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, 
     owner = _content(element_row(conn, type_id(english)))
     mine = current_dataset(conn, owner['dataset'])
     wanted = _key_of(row, owner['key'])
-    at = [n for n, r in reader_rows.everything(conn, mine, 'integrity') if _key_of(r, owner['key']) == wanted] if mine else []   # by row number, as `result` is keyed
+    at = [n for n, r in _every_row(conn, mine) if _key_of(r, owner['key']) == wanted] if mine else []   # by row number, as `result` is keyed
     if len(at) != 1:
         return None, tr('在现在的数据里找不到这个对象', 'This object cannot be found in the data now'), None
     return result['values'].get(at[0]), None, doubled_over(result.get('doubled_rows'), [at[0]])
@@ -418,7 +425,7 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
                 if dataset is None:
                     continue
                 link = _canonical(row.get(ends[0]))
-                every = dataset_records(conn, dataset, reader_rows.whole_marker(dataset, 'integrity'))   # who it reaches is found over every row, each judged by their own rule below; the count goes only to who reads them all (counts_readable)
+                every = [rec for _, rec in _every_row(conn, dataset)]   # who it reaches is found over every row, each judged by their own rule below; the count goes only to who reads them all (counts_readable)
                 for there in (rec for rec in every if link not in (None, '') and _canonical(rec.get(ends[2])) == link):   # every object it points to
                     for p in _matching(people, r['user_attr'], there.get(r['column'])):
                         limit = restriction(conn, other['element_id'], p)   # found through the other type: only by a row and a column of it they may read
