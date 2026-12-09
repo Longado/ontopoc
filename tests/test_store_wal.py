@@ -148,6 +148,7 @@ class SQLiteItNeeds(unittest.TestCase):
                 conn.execute(sql).fetchall()
             except sqlite3.Error as exc:
                 self.fail(f'SQLite {version} cannot run {sql}: {exc}')
+        self.assertEqual(conn.execute("SELECT instr(?, char(0)), instr(?, char(0))", ('ab\x00c', 'abc')).fetchone(), (3, 0), f'SQLite {version} does not find a NUL inside a text')
         # a NUL inside a text goes through JSON both ways whole (dataset_records, the explorer's key lists)
         both = conn.execute("SELECT json_extract(value, '$[0]'), json_group_array(json(json_array(?))) FROM json_each(?)", ('a\x00b', '[["a\\u0000b"]]')).fetchone()
         self.assertEqual((both[0], json.loads(both[1])), ('a\x00b', [['a\x00b']]), f'SQLite {version} cuts a text at a NUL in JSON')
