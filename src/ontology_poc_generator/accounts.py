@@ -518,28 +518,41 @@ def start_session(conn, user_id: int, now: datetime | None = None) -> str:
     return token
 
 
-def _bookkeeping(conn, sql: str, params: tuple) -> bool:
+def _bookkeeping(conn, sql: str, params: tuple, record: bool = False) -> bool:
     """A write the sign-in check makes on the side (a session's last-seen time, a token's last use, an ended session's removal), made only when it
     costs the request nothing. It runs on its own, never inside a caller's transaction (it would turn the caller's reads into a write that holds
     the lock until the caller commits, and would be kept or taken back with the caller's work). It waits at most TOUCH_WAIT for the write lock,
-    with this connection's busy wait set back afterwards; when another connection is writing it is skipped and the request goes on. Nothing is left
-    half done: no transaction stays open. True when it was written."""
+    with this connection's busy wait set back afterwards; when another connection is writing it is skipped and the request goes on. On a
+    connection that opens transactions itself (an isolation level other than None) the one it opens for this write is committed. Nothing is left
+    half done: no transaction stays open. True when it was written.
+
+    With `record` (a token's first use: the admin's agent page calls a token with none "unused") it is not bookkeeping: it waits the
+    connection's own busy wait, as it always did, and raises when it still cannot be written, so a token is never let in with no trace of its
+    use. Inside a caller's transaction it is written there, as it always was."""
     if conn.in_transaction:
+        if record:
+            conn.execute(sql, params)
+            return True
         return False
     before = int(conn.execute('PRAGMA busy_timeout').fetchone()[0])
-    conn.execute(f'PRAGMA busy_timeout = {int(TOUCH_WAIT * 1000)}')
+    if not record:
+        conn.execute(f'PRAGMA busy_timeout = {int(TOUCH_WAIT * 1000)}')
     try:
         conn.execute(sql, params)
+        if conn.in_transaction:   # opened for this write by the connection itself: it is this write's own
+            conn.execute('COMMIT')
         return True
     except sqlite3.OperationalError as exc:
         code = getattr(exc, 'sqlite_errorcode', None)
-        if (code & 0xff if code is not None else None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if record or (code & 0xff if code is not None else None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         return False
     finally:
-        if conn.in_transaction:   # SQLite takes back a write statement that could not commit; this makes sure
-            conn.execute('ROLLBACK')
-        conn.execute(f'PRAGMA busy_timeout = {before}')
+        try:
+            if conn.in_transaction:   # a write or COMMIT that failed inside a transaction the connection opened for it
+                conn.execute('ROLLBACK')
+        finally:
+            conn.execute(f'PRAGMA busy_timeout = {before}')
 
 
 def session_user(conn, token: str | None, now: datetime | None = None) -> dict | None:
@@ -655,7 +668,8 @@ def revoke_any_token(conn, admin: dict, token_id) -> None:
 def token_user(conn, token: str | None, now: datetime | None = None) -> dict | None:
     """The owner of an API token, if it is not revoked, has not ended and the owner is not disabled. The token has the owner's role, whatever it is now; the person
     comes back with the token's own `token_scope`, `token_id` and `token_label`: the gate reads the first two, the log the label (a write made with a token says so).
-    Writing its last use is bookkeeping (_bookkeeping): skipped while another connection writes; revocation and the end are checked on every call."""
+    Writing its last use is bookkeeping (_bookkeeping): skipped while another connection writes; its first use is not, and waits to be written (or
+    the request fails). Revocation and the end are checked on every call."""
     if not token or not token.startswith(TOKEN_PREFIX):
         return None
     now = now or _now()
@@ -664,7 +678,7 @@ def token_user(conn, token: str | None, now: datetime | None = None) -> dict | N
     if row is None or (row[3] and now >= datetime.fromisoformat(row[3])):
         return None
     if row[1] is None or now - datetime.fromisoformat(row[1]) >= TOUCH_EVERY:
-        _bookkeeping(conn, 'UPDATE api_token SET last_used_at = ? WHERE id = ?', (_stamp(now), row[0]))
+        _bookkeeping(conn, 'UPDATE api_token SET last_used_at = ? WHERE id = ?', (_stamp(now), row[0]), record=row[1] is None)
     return {**_public(row[5:]), 'token_id': row[0], 'token_scope': row[2] or 'all', 'token_label': row[4] or ''}
 
 
