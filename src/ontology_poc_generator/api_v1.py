@@ -12,7 +12,8 @@ it adds:
   - pages of up to 1,000 by row number, not by OFFSET, with sealed page tokens (source_vault, its own subkey) pinned to the definitions, the dataset versions,
     the row rule and the columns kept from the reader: a token continues exactly where its page ended, or is refused (409 set_moved, 400 bad_page_token);
   - a rate per token, or per person without one: ONTOPOC_API_RATE a second (default 10), bursts of ONTOPOC_API_BURST (default 20), in memory, on /api/v1
-    only; past it, 429 rate_limited with Retry-After. The heavy-work gate is the explorer's own, not added to.
+    only; past it, 429 rate_limited with Retry-After. Heavy work is the explorer's rule: an aggregate, and a page of more than one explorer page (50 rows),
+    take a slot of heavy_work (503 busy with Retry-After when none comes); a page of at most 50 rows does not.
 
 Tokens and scopes are as on every other route; nothing here confirms or approves (an action request waits for a person)."""
 from __future__ import annotations

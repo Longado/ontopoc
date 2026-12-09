@@ -58,7 +58,7 @@ definition edited or sent back, a row rule, a hidden column), the next page is r
 ## Limits
 
 10 requests a second per token (or per person without one), bursts of 20; past it, 429 `rate_limited` with `Retry-After`. An operator changes them with
-`ONTOPOC_API_RATE` and `ONTOPOC_API_BURST`. Aggregates, and any other read of a whole table, also wait for the service's heavy-work slots; when all are taken, 503 `busy`
+`ONTOPOC_API_RATE` and `ONTOPOC_API_BURST`. Aggregates, pages of more than 50 objects, and any other read of a whole table, also wait for the service's heavy-work slots; when all are taken, 503 `busy`
 with `Retry-After`.
 
 ## The Python client

@@ -1139,7 +1139,11 @@ def page_after(conn, user: dict | None, query: dict, after: int | None, size: in
     """One page of the rows a normalised query picks, after the row numbered `after` (None: from the first), in row-number order: a seek, not an OFFSET, and
     no place numbering, so a page costs the same wherever it lies. {'columns', 'rows' (as the explorer table shows them), 'last' (the row number to go on
     after) or None at the end, 'total' (when `count`), 'rows_limited', and what provenance gives}. `check(provenance)` runs before any row is read and may
-    refuse; `confirmed_columns_only` leaves out the derived properties not confirmed. A selection only Python can test reads every row it picks, as select does."""
+    refuse; `confirmed_columns_only` leaves out the derived properties not confirmed. A selection only Python can test reads every row it picks, as select does.
+
+    Heavy work, the explorer table's rule: a page of at most OBJECT_PAGE rows (the table's own page, which it reads with no slot) reads in the request; a larger
+    page (up to the 1,000 /api/v1 allows) hands Python more rows than a page, so it takes a slot of heavy_work first (need: 503 busy when none comes), as a
+    read of every row does."""
     got = _select(conn, user, query)
     frame, sel = got['frame'], got['sel']
     fields = [f for f in frame['fields'] if not (confirmed_columns_only and f['derived'] and not f['confirmed'])]
@@ -1152,12 +1156,16 @@ def page_after(conn, user: dict | None, query: dict, after: int | None, size: in
     if sel['post']:
         rows = [r for r in _fetch(conn, sel) if after is None or r['rid'] > after][:size + 1]
     else:
+        if size > OBJECT_PAGE:
+            heavy_work.need()
         where, params = _condition(sel)
-        if after is not None:
-            where, params = f'{where} AND {s["rid"]} > ?', [*params, after]
-        got_rows = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE {where} ORDER BY {s["rid"]} LIMIT {int(size) + 1}',
-                                params).fetchall()
+        seek = f' AND {s["rid"]} > ?'
+        got_rows = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE {where}{seek if after is not None else ""} '
+                                f'ORDER BY {s["rid"]} LIMIT {int(size)}', [*params, *([after] if after is not None else [])]).fetchall()
         rows = [_row(frame, rid=g[0], pos=None, n=None, rec=dict(zip(s['columns'], g[1:]))) for g in got_rows]
+        if len(rows) == size:   # whether a row follows: its row number alone, so a page hands Python no more than its own rows
+            following = conn.execute(f'SELECT {s["rid"]} FROM {s["name"]} WHERE {where}{seek} ORDER BY {s["rid"]} LIMIT 1', [*params, rows[-1]['rid']]).fetchone()
+            rows += [{'rid': following[0]}] if following else []
     more = len(rows) > size
     rows = rows[:size]
     return {'columns': _columns(table), 'rows': [_display(table, r) for r in rows], 'last': rows[-1]['rid'] if more else None, 'total': total,

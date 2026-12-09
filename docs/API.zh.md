@@ -44,7 +44,7 @@
 
 ## 限制
 
-每个令牌（没有令牌时每个人）每秒 10 个请求，一次最多 20 个；超过返回 429 `rate_limited`，带 `Retry-After`。运维用 `ONTOPOC_API_RATE` 和 `ONTOPOC_API_BURST` 调整。汇总，以及其他要读整张表的请求，还要等服务的重活名额；名额都占满时返回 503 `busy`，带 `Retry-After`。
+每个令牌（没有令牌时每个人）每秒 10 个请求，一次最多 20 个；超过返回 429 `rate_limited`，带 `Retry-After`。运维用 `ONTOPOC_API_RATE` 和 `ONTOPOC_API_BURST` 调整。汇总、超过 50 个对象的一页，以及其他要读整张表的请求，还要等服务的重活名额；名额都占满时返回 503 `busy`，带 `Retry-After`。
 
 ## Python 客户端
 
