@@ -1,12 +1,13 @@
 """/api/v1: what is refused, to whom, and in which words (card object-set-api-sdk §2.2, §2.5, invariants 1, 8, 9).
 
-  - confirmed_only (the default) refuses a set that reads a definition not confirmed (a type, a view, a relation, a derived property) with 409 unconfirmed and
+  - confirmed_only (the default) refuses a set that reads a definition not confirmed (a type, a view, a relation, a derived property, a value meaning) with 409 unconfirmed and
     the standing that names it; a builder who passes false gets the explorer's grey answer;
   - a viewer gets one 404 for a type not confirmed and a type that is not there; a column kept from the reader reads as one that is not there;
   - no v1 route is a person's only, and none confirms or approves;
   - 10 requests a second per token or person, bursts of 20, on /api/v1 only: the 21st of a burst is 429 with Retry-After;
   - api_v1.py holds no SQL;
-  - heavy work as the explorer's: a plain page takes no slot, an aggregate takes one and is 503 busy when none comes;
+  - heavy work as the explorer's: a page of at most one explorer page (object_types.OBJECT_PAGE rows) takes no slot, a larger page and an aggregate take one and are
+    503 busy when none comes;
   - every refusal has the same code in both languages and a message in the language asked."""
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ import re
 from unittest import mock
 
 from ontology_poc_generator import access, api_v1, heavy_work
+from ontology_poc_generator.api_v1 import PAGE_MOST
+from ontology_poc_generator.object_types import OBJECT_PAGE
 from tests.api_v1_case import ApiCase
 from tests.test_derived_properties import GROSS
 from tests.test_object_types import VALID
@@ -127,16 +130,39 @@ class RouteTests(ApiCase):
                 self.assertEqual(self.v1(bob, 'GET', '/types/order')[0], 429)
 
 
+class MeaningTests(ApiCase):
+    def test_a_value_meaning_put_forward_again_is_refused_where_it_is_read_and_read_grey_on_request(self):
+        with self.service() as (base, out):
+            team = self.api_world(base)
+            ann, bob = team['ann'], team['bob']
+            grouped = {'object_set': {'object_type': 'order'}, 'fn': 'count', 'group_by': '状态码'}
+            before = self.v1(bob, 'POST', '/objects/aggregate', grouped, expect=200)[1]
+            self.assertTrue(before['standing']['confirmed'])
+            self.assertEqual(ann.post('/api/workspace/types/meanings', {'id': 'order', 'column': '状态码', 'values': [{'value': '1', 'label': '制造中'}]})[0], 200)
+            status, body = self.v1(bob, 'POST', '/objects/aggregate', grouped)
+            self.assertEqual((status, body['error']['code']), (409, 'unconfirmed'), body)
+            named = {d['id']: d['state'] for d in body['standing']['definitions'] if d['state'] != 'confirmed'}
+            self.assertNotEqual(named.get('enum:order:状态码', 'confirmed'), 'confirmed', body['standing'])   # the meaning, named (its type waits for another look beside it)
+            grey = self.v1(bob, 'POST', '/objects/aggregate', {**grouped, 'confirmed_only': False}, expect=200)[1]
+            self.assertFalse(grey['standing']['confirmed'])
+            self.assertEqual(grey['data']['groups'], self.chart(bob, {'type': 'order', 'filters': []}, {'kind': 'bar', 'group': '状态码', 'fn': 'count'})['groups'])
+            loaded = self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': 3})
+            self.assertEqual(loaded[0], 409, loaded[1])   # a page shows the codes' meanings too
+            self.assertEqual(self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': 3, 'confirmed_only': False})[0], 200)
+
+
 class HeavyWorkTests(ApiCase):
-    def test_a_plain_page_takes_no_slot_and_an_aggregate_waits_for_one(self):
+    def test_a_page_of_one_explorer_page_takes_no_slot_a_larger_one_and_an_aggregate_wait_for_one(self):
         with self.service() as (base, out):
             team = self.api_world(base)
             bob = team['bob']
             taken = []
             need = heavy_work.need
             with mock.patch.object(heavy_work, 'need', lambda: taken.append(1) or need()):
-                self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order', 'where': [{'property': '金额', 'op': 'gt', 'value': '1'}]}, 'page_size': 5}, expect=200)
+                self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order', 'where': [{'property': '金额', 'op': 'gt', 'value': '1'}]}, 'page_size': OBJECT_PAGE}, expect=200)
                 self.assertEqual(taken, [])
+                self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': OBJECT_PAGE + 1}, expect=200)
+                self.assertEqual(taken, [1])
                 self.v1(bob, 'POST', '/objects/aggregate', {'object_set': {'object_type': 'order'}, 'fn': 'count'}, expect=200)
                 self.assertTrue(taken)
             heavy_work.GATE = heavy_work.Gate(slots=1, queue=0, wait=0.05)
@@ -145,7 +171,9 @@ class HeavyWorkTests(ApiCase):
                 status, body = self.v1(bob, 'POST', '/objects/aggregate', {'object_set': {'object_type': 'order'}, 'fn': 'count'})
                 self.assertEqual((status, body['error']['code']), (503, 'busy'))
                 self.assertTrue(bob.last_headers.get('Retry-After'))
-                self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': 5}, expect=200)
+                self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': OBJECT_PAGE}, expect=200)
+                status, body = self.v1(bob, 'POST', '/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': PAGE_MOST})
+                self.assertEqual((status, body['error']['code']), (503, 'busy'))
 
     def test_a_column_a_model_wrote_comes_back_marked_and_its_groups_say_so(self):
         with self.service() as (base, out):
