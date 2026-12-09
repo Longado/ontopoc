@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { afterPreviewError, askFootKey, askNotes, changesExisting, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
+import { afterPreviewError, askFootKey, askNotes, changesExisting, pickHint, stageAll, stagedIds, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -85,6 +85,31 @@ test("above the old caps a refused preview becomes a question: no preview at thi
   assert.equal(afterPreviewError(over, Object.assign(new Error("超过 1,000,000 个单元格的文件不能按主键更新"), { code: 400 })), null);
   // a new dataset is not previewed at all (a CSV that changes nothing that exists)
   assert.equal(changesExisting(stagedPayload("", [file("新.csv")], ["id2"], [firstChoice("新.csv", NAMES)])), false);
+});
+
+test("an Excel file past Excel's own cap, more files than one upload takes, or more bytes than one person may stage, are refused before sending", () => {
+  const raised = 200 * 1024 * 1024;
+  assert.match(filesProblem([file("大.xlsx", 12 * 1024 * 1024)], raised), /大\.xlsx.*12\.0 MB.*10\.0 MB/);
+  assert.equal(filesProblem([file("大.csv", 12 * 1024 * 1024)], raised), "");
+  assert.match(filesProblem([file("a.csv"), file("b.csv"), file("c.csv")], raised, { files: 2 }), /最多 2 个文件/);
+  assert.match(filesProblem([file("a.csv", 6 * 1024 * 1024), file("b.csv", 6 * 1024 * 1024)], raised, { bytes: 10 * 1024 * 1024 }), /12\.0 MB.*10\.0 MB/);
+  assert.equal(filesProblem([file("a.csv"), file("b.csv")], raised, { files: 2, bytes: raised }), "");
+});
+
+test("the pick hint says the limit is each file's, and Excel's own when the limit was raised", () => {
+  assert.match(pickHint(10 * 1024 * 1024), /每个文件不超过 10\.0 MB/);
+  assert.doesNotMatch(pickHint(10 * 1024 * 1024), /合计/);
+  assert.match(pickHint(200 * 1024 * 1024), /200\.0 MB.*\.xlsx.*10\.0 MB/);
+});
+
+test("files are staged together; when one is refused the others are discarded and the refusal is said", async () => {
+  const discarded = [];
+  const stage = async (f) => (f.name === "bad.csv" ? Promise.reject(new Error("refused")) : { staged: `id-${f.name}` });
+  await assert.rejects(stageAll([file("a.csv"), file("bad.csv"), file("c.csv")], stage, async (ids) => discarded.push(...ids)), /refused/);
+  assert.deepEqual(discarded.sort(), ["id-a.csv", "id-c.csv"]);
+  assert.deepEqual(await stageAll([file("a.csv")], stage, async () => assert.fail("nothing to discard")), ["id-a.csv"]);
+  assert.deepEqual(stagedIds({ files: [{ staged: "x" }, { filename: "b.csv", content_base64: "" }] }), ["x"]);
+  assert.deepEqual(stagedIds(null), []);
 });
 
 test("two files writing the same dataset are refused", () => {
