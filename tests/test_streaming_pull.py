@@ -257,8 +257,10 @@ class IntactTests(Fixture):
 
     def test_an_overwrite_with_no_approved_action_reads_no_row_of_either_version(self):
         self.assertEqual(self.pull(Rows(MIXED, list(mixed(10))))['status'], 'success')
+        from ontology_poc_generator import reader_rows
         with mock.patch.object(workspace_sources, 'dataset_records', side_effect=AssertionError('read')), \
-                mock.patch.object(workspace_store, 'each_record', side_effect=AssertionError('read')):
+                mock.patch.object(workspace_store, 'each_record', side_effect=AssertionError('read')), \
+                mock.patch.object(reader_rows, 'rows', side_effect=AssertionError('read')):
             self.assertEqual(self.pull(Rows(MIXED, list(mixed(11))))['status'], 'success')
 
     def test_overwritten_by_upload_reads_neither_version_when_no_action_wrote_the_dataset(self):
