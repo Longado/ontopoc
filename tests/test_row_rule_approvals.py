@@ -274,7 +274,7 @@ class ApprovalTests(LeakCase):
     def test_a_limited_approver_is_not_told_how_many_were_reached_through_rows_they_cannot_read(self):
         """root (the admin) has region=south and an e-mail address. lim sets Rename customer to tell, through order_customer, the people whose region is an order's
         region, by e-mail, then renames C1 to C4 and approves each alone (two-person confirmation off). C2 and C3 have south orders lim cannot read, C1 and C4
-        none: how many e-mails were queued, in the approval's answer and on the action's runs, read alike to lim for all four. Ann, who reads every order, is
+        none: how many e-mails were queued, in the approval's answer and on the action's runs, and whether a run reached anyone (its outcome), read alike to lim for all four. Ann, who reads every order, is
         told the counts."""
         from tests.test_notify_more import Sink
         from tests.test_outside_mcp import SECRET
@@ -297,11 +297,12 @@ class ApprovalTests(LeakCase):
                 status, body = self.decide(lim, record, **EN)
                 self.assertEqual((status, body.get('state')), (200, 'approved'), body)
                 said[customer] = body.get('email_queued')
-            runs = lambda client: [r.get('counts') for r in client.get('/api/workspace/actions/' + quote(rename['name']))[1]['notify']['runs']]
+            runs = lambda client: [{k: v for k, v in r.items() if k not in ('id', 'at', 'record')} for r in client.get('/api/workspace/actions/' + quote(rename['name']))[1]['notify']['runs']]
             lims_runs, anns_runs = runs(lim), runs(ann)
         self.assertEqual(len(set(map(json.dumps, said.values()))), 1, said)   # alike, whatever lim's hidden orders are
-        self.assertEqual(len(set(map(json.dumps, lims_runs))), 1, lims_runs)
-        self.assertEqual(sorted(c['email_queued'] for c in anns_runs), [0, 0, 1, 1])   # the truth, to Ann
+        self.assertEqual(len(set(map(json.dumps, lims_runs))), 1, lims_runs)   # each run's outcome, reason and counts: whether anyone was reached says it too
+        self.assertEqual(sorted(r['counts']['email_queued'] for r in anns_runs), [0, 0, 1, 1])   # the truth, to Ann
+        self.assertEqual(sorted(r['outcome'] for r in anns_runs), ['nobody', 'nobody', 'sent', 'sent'])
 
     def test_an_aggregate_notice_condition_is_worked_out_on_the_teams_data_when_a_limited_approver_approves(self):
         """The 25th listed site (reader_probe.WHOLE_DATA_SITES: notices._aggregate): Set amount tells Ann when the order's customer count is above 0. lim, whom a
