@@ -324,7 +324,20 @@ class EditListTests(RightsCase):
 
 PACKAGE = Path(access.__file__).parent
 # SQL that writes a confirmation, an approval or a checked number in a person's name: a confirmed state, a confirmer, a decider, a checked number.
-CONFIRMING_SQL = re.compile(r"(state\s*=\s*'confirmed'|\bconfirmed_by\s*=|INSERT[^;]*\b(confirmed_by|decided_by)\b|INSERT INTO checked_number|\bdecided_by\s*=)", re.S)
+# SQL that writes a confirmation, an approval or a checked number in a person's name: a confirmer, a decider, a checked number, or a state set in an UPDATE's SET
+# or an INSERT's columns, written out ('confirmed') or as a parameter (state = ?, which may carry 'confirmed').
+CONFIRMING_SQL = re.compile(r"(\bconfirmed_by\s*=|INSERT[^;]*\b(confirmed_by|decided_by)\b|INSERT INTO checked_number|\bdecided_by\s*=)", re.S)
+SET_PART = re.compile(r"\bSET\b((?:(?!\bWHERE\b).)*)", re.S)
+INSERTED_COLUMNS = re.compile(r"\bINSERT\b[^(;]*\(([^)]*)\)", re.S)
+
+
+def confirming(sql: str) -> bool:
+    """Whether this SQL may write a confirmation: CONFIRMING_SQL, or a state set (to 'confirmed' or to a parameter) outside a WHERE."""
+    if CONFIRMING_SQL.search(sql):
+        return True
+    if any(re.search(r"\bstate\s*=\s*(\?|'confirmed')", part) for part in SET_PART.findall(sql)):
+        return True
+    return any(re.search(r'\bstate\b', columns) for columns in INSERTED_COLUMNS.findall(sql))
 # Each function that runs such SQL, and either the capability it checks first (rights.withheld) or why it needs none.
 CONFIRM_WRITERS = {
     ('workspace_store', 'element_state_writes'): 'confirm',   # every definition: types, views, derived, relations, pipelines, actions, documents, rule items, profiles, functions, templates, the early screen
@@ -335,24 +348,41 @@ CONFIRM_WRITERS = {
     ('object_actions', '_write_state'): 'decide_actions',
     ('workspace_store', 'restore_if_back'): 'puts back a confirmation made earlier by its own confirmer, when an edit is undone: nobody confirms anew',
     ('needed_questions', 'update'): 'puts back the confirmation as it stood when an edit is undone, or clears it: nobody confirms anew',
-    ('needed_questions', '_finish'): 'a run sends a confirmed question back or notes what it read: it never confirms',
+    ('needed_questions', 'write'): "a new question is written as proposed, or as waiting for an expectation: nobody confirms it here",
+    ('object_actions', 'insert_record'): 'a request is filed as pending, for a person with decide_actions to approve',
+    ('writeback', '_insert'): 'a send to another system queued or skipped after an approval: the state of a send, not a confirmation',
+    ('writeback', 'resend'): 'a finished send queued again: the state of a send, not a confirmation',
     ('change_preview', 'as_last_confirmed'): 'on a copy of the workspace that is thrown away',
     ('change_preview', '_unmoved'): 'on a copy of the workspace that is thrown away',
 }
 
 
-def confirming_functions() -> set:
-    """Every (module, function) of the package whose body runs SQL that writes a confirmation in a person's name."""
+def confirming_functions(sources: dict[str, str] | None = None) -> set:
+    """Every (module, function) whose body runs SQL that may write a confirmation in a person's name (confirming), in the package or in `sources` ({module: text})."""
+    sources = sources if sources is not None else {f.stem: f.read_text(encoding='utf-8') for f in PACKAGE.glob('*.py')}
     found = set()
-    for f in PACKAGE.glob('*.py'):
-        tree = ast.parse(f.read_text(encoding='utf-8'))
+    for module, text in sources.items():
+        tree = ast.parse(text)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 direct = [n for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.search(r'\b(INSERT|UPDATE)\b', n.value)]
-                if any(CONFIRMING_SQL.search(n.value) for n in direct) and not any(
+                if any(confirming(n.value) for n in direct) and not any(
                         isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)) and inner is not node and any(n in list(ast.walk(inner)) for n in direct) for inner in ast.walk(node)):
-                    found.add((f.stem, node.name))
+                    found.add((module, node.name))
     return found
+
+
+def unguarded(found: set, sources: dict[str, str] | None = None) -> list:
+    """What the sweep says is wrong: a writer not listed in CONFIRM_WRITERS, or one listed with a capability that does not ask rights.withheld for it."""
+    wrong = sorted(found - set(CONFIRM_WRITERS))
+    for (module, name), cap in CONFIRM_WRITERS.items():
+        if cap not in rights.CAPS or (module, name) not in found:
+            continue
+        text = (sources or {}).get(module) or (PACKAGE / f'{module}.py').read_text(encoding='utf-8')
+        node = next(n for n in ast.walk(ast.parse(text)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+        if f"withheld('{cap}'" not in ast.get_source_segment(text, node):
+            wrong.append((module, name))
+    return wrong
 
 
 class NoConfirmAnywhereTests(RightsCase):
@@ -360,13 +390,34 @@ class NoConfirmAnywhereTests(RightsCase):
         """The sweep: every function that writes a confirmed state, a confirmer, a decider or a checked number is listed, and each one that a person's act reaches
         asks rights.withheld for its capability before it writes. A new writer fails here until it is listed."""
         found = confirming_functions()
-        self.assertEqual(sorted(found - set(CONFIRM_WRITERS)), [], 'a function writes a confirmation: check rights.withheld in it, or list why not')
-        for (module, name), cap in CONFIRM_WRITERS.items():
-            if cap not in rights.CAPS:
-                continue
-            source = ast.get_source_segment((PACKAGE / f'{module}.py').read_text(encoding='utf-8'),
-                                            next(n for n in ast.walk(ast.parse((PACKAGE / f'{module}.py').read_text(encoding='utf-8'))) if isinstance(n, ast.FunctionDef) and n.name == name))
-            self.assertIn(f"withheld('{cap}'", source, (module, name))
+        self.assertEqual(sorted(set(CONFIRM_WRITERS) - found), [], 'a listed writer the sweep no longer finds: drop it from the list')
+        self.assertEqual(unguarded(found), [], 'a function writes a confirmation: check rights.withheld in it, or list why not')
+
+    def test_the_sweep_finds_a_planted_writer_that_sets_the_state_as_a_parameter(self):
+        planted_source = ('''def sneaky(conn, element_id):\n    conn.execute('UPDATE element_state SET state = ?, version = version + 1 WHERE element_id = ? AND state = ?', ('''
+                          '''"confirmed", element_id, "proposed"))\n'''
+                          '''def reader(conn):\n    conn.execute('UPDATE element_state SET reason = ? WHERE element_id = ? AND state = ?', (None, 1, "x"))\n'''
+                          '''def inserter(conn, row):\n    conn.execute('INSERT INTO action_record(action_id, state, note) VALUES (?, ?, ?)', row)\n''')
+        found = confirming_functions({'planted': planted_source})
+        self.assertEqual(found, {('planted', 'sneaky'), ('planted', 'inserter')})   # a state in a WHERE alone is a read of it, not a write
+        self.assertEqual(unguarded(found), [('planted', 'inserter'), ('planted', 'sneaky')])
+
+    def test_a_confirmer_whose_role_lost_confirm_cannot_change_what_they_confirmed(self):
+        with self.service(gateway=planted.PlantedDraftModel()) as (base, out):
+            team, ids = self.world(base)
+            admin, bob = team['admin'], team['bob']
+            run = self.build(bob)
+            self.ok(bob.post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': CODES}))   # a plain builder confirms
+            self.give(admin, ids['bob'], self.role(admin, 'Modeller (no confirm)', without=('confirm',))['id'])
+            changed = [{**CODES[0], 'label': '处理中'}, *CODES[1:]]
+            status, body = bob.post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': changed}, **EN)
+            self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            stored = conn.execute("SELECT content_json, version FROM element_state WHERE element_id LIKE 'code_meaning:%状态码'").fetchall()
+            conn.close()
+            self.assertEqual(len(stored), 1, stored)
+            self.assertNotIn('处理中', stored[0][0])
+            self.assertEqual(stored[0][1], 1)
 
     def test_a_role_without_confirm_confirms_nothing_on_the_early_screen(self):
         with self.service(gateway=planted.PlantedDraftModel()) as (base, out):
