@@ -9,6 +9,7 @@ the Python engine.
   - The values: NULL, '', spaces, NUL inside a value, control characters, '\\r', full-width and Arabic-Indic digits, numeric strings in every spelling
     (7, 007, 7.0, 1e3, -0, 1_000, inf, nan, 20 digits), letters whose case folds oddly, unicode, values that tie, a row taken out of the middle of a table.
   - Keys of two columns (a cell is named by a link's tag and w), blank keys, a value 3,000 characters long, values that differ only in case or spacing.
+  - Per-row formulas on thing (FORMULAS): conditions, groups and measures over them (G6 step 2: worked out in SQLite now, a regexp_extract in Python).
   - The questions: a generated structured query (start, where with equals, not equals, meanings and ranges, via, group_by over the type's fields and over
     walks, share, sum and average, top and order), asked as a Q&A question (a scripted model writes it) and as OntoPoc Query text (to_text of it), by
     every person. Then the same again as SQLite before 3.44 is asked (no ORDER BY inside an aggregate: query_sql.ORDERED), on tables that are empty, and on
@@ -29,7 +30,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import accounts, query_sql, workspace_questions as wq
+from ontology_poc_generator import accounts, derived_properties, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
 
 FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
@@ -65,6 +66,12 @@ LINKS = [{'id': f'l{i:03d}', 'thing': f't{i % 60:02d}', 'w': str(i), 'tag': 'a'}
 CELLS = [{'tag': 'a', 'w': str(i), 'label': f'c{i}', 'size': str(i * 2)} for i in range(40)]   # keyed on two columns, which links name both of
 TAGS = ['a', 'A', 'b', ' a', 'a ', '', None, 'B', HUGE]
 BOUNDS = ['2000', '0', '-0', '1e3', '12', '0.5', '7', '1999.9999999999', '-2000', '3.14159', '20.5']
+# per-row formulas on thing (G6 step 2): every form of the card's table, an unrounded division and a value 6-place rounding changes (24000 * 1.13), a result
+# that is not a number (÷0, power past the float range), yes/no, text and a regexp_extract, which stays on Python. num and txt are kept from some people: for
+# them a formula on either is no property at all
+FORMULAS = {'doubled': 'num * 2', 'flag': 'if(num > 7, 1, 0)', 'third': 'round(num / 3, 2)', 'raw_third': 'num / 3', 'ratio': 'num / (num - 7)', 'huge': 'power(num, 60)',
+            'over5': 'num > 5', 'taxed': 'num * 1.13', 'tag': "concat(team, '-', k)", 'days': "date_diff('day', day, day)", 'digits': "regexp_extract(txt, '[0-9]+')"}
+NUMERIC_FORMULAS = ['doubled', 'flag', 'third', 'raw_third', 'ratio', 'huge', 'taxed', 'days']
 
 
 class ScriptedModel:
@@ -101,6 +108,15 @@ WALKS = {'link': [['link_thing'], ['link_thing', 'thing_place'], ['link_cell']],
 TO = {'link_thing': {'link': 'thing', 'thing': 'link'}, 'thing_place': {'thing': 'place', 'place': 'thing'}, 'link_cell': {'link': 'cell', 'cell': 'link'}}
 
 
+def fields_of(t: str) -> list[str]:
+    """A type's fields a question may name: its columns, and on thing its formulas (each as likely as all the columns together)."""
+    return FIELDS[t] + (list(FORMULAS) if t == 'thing' else [])
+
+
+def numeric_of(t: str) -> list[str]:
+    return NUMERIC[t] + (NUMERIC_FORMULAS if t == 'thing' else [])
+
+
 def walked_type(start: str, via: list[str]) -> str:
     at = start
     for rel in via:
@@ -119,6 +135,13 @@ class Questions:
             for f in FIELDS[t]:
                 stored = [v for (v,) in conn.execute(f'SELECT DISTINCT CAST({_quote(f)} AS BLOB) FROM {_quote(tables[ds])}') if v is not None]
                 self.values[(t, f)] = [v for v in map(self.text, stored) if v is not None]
+        for f in FORMULAS:   # a formula's values as everyone with every column reads them
+            content = json.loads(conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (f'derived:thing:{f}',)).fetchone()[0])
+            try:
+                got = derived_properties.evaluate(conn, content, None)
+            except sqlite3.Error:
+                got = {}
+            self.values[('thing', f)] = sorted({derived_properties.text_of(v, content['output_type']) for v in (got.get('values') or {}).values()} - {None}, key=str)
 
     @staticmethod
     def text(stored: bytes):
@@ -135,8 +158,8 @@ class Questions:
 
     def condition(self, t):
         r = self.rnd
-        f = r.choice(FIELDS[t])
-        if f in NUMERIC[t] and r.random() < 0.6:
+        f = r.choice(fields_of(t))
+        if f in numeric_of(t) and r.random() < 0.6:
             kinds = r.sample(['more_than', 'at_least', 'less_than', 'at_most'], r.choice([1, 1, 2]))
             bounds = sorted((r.choice(BOUNDS) for _ in kinds), key=float)
             if len(kinds) == 2:
@@ -159,9 +182,9 @@ class Questions:
             for _ in range(r.choice([1, 1, 2])):
                 if WALKS[t] and r.random() < 0.45:
                     via = r.choice(WALKS[t])
-                    dims.append({'via': via, 'field': r.choice(FIELDS[walked_type(t, via)])})
+                    dims.append({'via': via, 'field': r.choice(fields_of(walked_type(t, via)))})
                 else:
-                    dims.append({'via': [], 'field': r.choice(FIELDS[t])})
+                    dims.append({'via': [], 'field': r.choice(fields_of(t))})
             q['group_by'] = dims
             if r.random() < 0.4:
                 q['top'] = r.choice([1, 2, 3, 5])
@@ -173,8 +196,8 @@ class Questions:
             c = self.condition(t)
             if 'equals' in c:
                 q['share'] = c
-        if NUMERIC[t] and r.random() < 0.45:
-            q['measure'] = {'field': r.choice(NUMERIC[t]), 'op': r.choice(['sum', 'average'])}
+        if numeric_of(t) and r.random() < 0.45:
+            q['measure'] = {'field': r.choice(numeric_of(t)), 'op': r.choice(['sum', 'average'])}
         return q
 
     def item(self, q: dict) -> dict:
@@ -230,6 +253,13 @@ class QueryWorld(SigningTestCase):
         self.relate(ann, bob, {'english_name': 'link_thing', 'name': 'link of thing', 'from': 'link', 'to': 'thing', 'cardinality': 'many_to_one', 'from_column': 'thing', 'to_column': 'id'})
         self.relate(ann, bob, {'english_name': 'link_cell', 'name': 'link in cell', 'from': 'link', 'to': 'cell', 'cardinality': 'many_to_one', 'from_column': ['tag', 'w'], 'to_column': ['tag', 'w']})
         self.relate(ann, bob, {'english_name': 'thing_place', 'name': 'thing at place', 'from': 'thing', 'to': 'place', 'cardinality': 'many_to_one', 'from_column': 'team', 'to_column': 'name'})
+        for name, expression in FORMULAS.items():
+            payload = {'type': 'thing', 'english_name': name, 'name': name, 'kind': 'function', 'expression': expression}
+            status, body = ann.post('/api/workspace/types/derived', payload)
+            self.assertEqual(status, 200, (name, body))
+            line = next(d for d in bob.get('/api/workspace/types/thing/derived')[1]['derived'] if d['id'] == name)
+            status, body = bob.post('/api/workspace/types/derived/confirm', {'type': 'thing', 'english_name': name, 'version': line['version'], 'seen': line['seen']})
+            self.assertEqual(status, 200, (name, body))
         ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
         rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]}]
         self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': rules})[0], 200)
@@ -333,6 +363,8 @@ class QueryWorld(SigningTestCase):
         without a number, an average that is not whole, the classes of the groups' values, and which fallback to the Python engine it took; what the answer
         holds is a class for each engine (query_sql or the Python engine), since a bug in one shows only in the answers it works out."""
         found = {f'start:{q["start"]}', f'conditions:{min(len(q["where"]), 2)}'}
+        named = [w['field'] for w in q['where']] + [d['field'] for d in q.get('group_by') or []] + [m['field'] for m in (q.get('measure'),) if m]
+        found.update(f'formula:{f}' for f in named if f in FORMULAS)
         for w in q['where']:
             for k, v in w.items():
                 if k != 'field':
@@ -438,6 +470,9 @@ class QueryWorld(SigningTestCase):
                 self.made_values(conn, 1209)
                 self.ask_all(conn, ids, Questions(conn, 20261209), how_many('QUERIES', 90, 30), stats)
                 in_sql = sum(query_sql.counts()['in_sql'].values())
+                main = query_sql.counts()['fallbacks']   # the world SQLite reads whole (no BLOB, no key repeated): a formula falls back only for what the card lists
+                self.assertEqual(sorted(k for k in main if k.endswith(': a derived property')), [])
+                self.assertTrue(any(k.endswith('regexp_extract in a derived function') for k in main), main)
                 seen = []   # SQLite before 3.44 has no ORDER BY inside an aggregate: the same answers without it
                 conn.set_trace_callback(seen.append)
                 try:
