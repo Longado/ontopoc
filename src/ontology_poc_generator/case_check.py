@@ -9,22 +9,27 @@ fails it (the precision fix: on an independent case set, tests/test_check_precis
 cries wolf misleads as surely as one that hides a defect):
   version            the case names the version of the document's text the rule items stand on: error                                 wrong_version
   requirements       every requirement id names a rule item in a form, and the steps decide whether it holds; a case that expects what a
-                     cited item gives (and no other rule gives) has steps that make it hold: error. Undecided only because the steps
-                     never mention a value it reads (left as the bench leaves it): note                                              requirement_not_exercised
+                     cited item gives (and no other rule gives) has steps that make it hold: error. Undecided because the steps never
+                     mention a value it reads (left as the bench leaves it), or write a level where it reads a change (the most the
+                     plain grammar can say of "no edge", D27): note                                                                   requirement_not_exercised
   readable           every step and expected cell is in the grammar (what cannot be read cannot be checked): error                  unreadable
   values_seen        an expected value no rule gives and no passed run of the case's context observed (below), where the walk leaves the
                      term at another value or the term is an input: error. A step value no passed run gave, or an expected value a rule
                      gives that no such run observed yet, is coverage: note (a boundary is new by design); so is one resting on the
                      case's reading where the walk does not go against it (the value the steps left, which no rule changes; one a cited
                      item left undecided may give; one of a term a latch governs; an output nothing in the case sets), unless a passed
-                     run of that context observed the term at another value: an error naming the run                                value_never_seen
+                     run of that context with the case's setup (its start state, and the levels both give in the same class of
+                     the confirmed rules' conditions: _shares) observed the term at another value: an error naming the run. With no
+                     such run the reading cannot be checked: the case needs a look                                                  value_never_seen
   negatives_fail     a cited item that never holds here, in a case that does not expect what it gives, has one condition that, changed
                      alone at some step to the use check's positive (rule_levels), makes it hold: otherwise the case would pass whether
-                     or not that condition is built: error                                                                           negative_cannot_fail
+                     or not that condition is built: error. One that a change leaves undecided on what the case never says (leak_alarm,
+                     a time held, a value before a change) cannot be told either way: a note naming it                            negative_cannot_fail
   positives_fail     every cited item that holds here can fail the case. The steps are walked again without it: an expected value it gives
                      that is still there, set by no rule (what the steps gave, or what the output rests at in the state the case starts
                      in: passed runs show it there, no rule giving it), was "already held before the trigger"; a case whose expected
-                     values all come out the same without it passes whether or not it is built: error                               positive_cannot_fail
+                     values all come out the same without it passes whether or not it is built: a look (D37: the adjudicators split
+                     on this class, so the case needs a look, with the reason, never fails on it)                               positive_cannot_fail
   effects_asserted   every result that stands at the end (what an event rule or a transition set, what a state rule that holds in the end
                      state sets) is among the expected cells: error when no case of the set asserts it where the item fired the same way
                      (the same top-level conditions held; in the same state, for an item the case cites that has a start state or a
@@ -55,8 +60,9 @@ value observed only there is a default. A default is never counted as evidence, 
 defaults heads the result. A run on no executed records (only the case drafter's, for a set drafted from the clauses alone) has no evidence at all: every
 value is rule or default, and it is kept with no records dataset. With no passed run at all, two checks cannot be made: what an output rests at before the
 trigger (positives_fail learns it from the runs) and whether a run goes against a value the case reads (values_seen). A case whose verdict rests on either
-is needs_runs, "needs a look: no run evidence", never passes, and is counted apart (review of 9d59915f: C15 and C46 passed with no runs and fail with them);
-a positive it cannot show can fail is not counted as covered.
+is needs_runs, "needs a look", never passes, and is counted apart (review of 9d59915f: C15 and C46 passed with no runs); a positive it cannot show can fail
+is not counted as covered. So is a case on a check of a class the adjudicators split on (D37: an error class whose errors on independent adjudicated sets
+are not majority real reports its cases as needing a look, with the class's reason): positives_fail, with records too (C15 and C46).
 
 What a run scores, each with its denominator, so that a case set cannot look good by being small: the errors and the notes, by kind, over the cases; the
 omissions, the required checks the confirmed rule items imply (one positive per item, one negative per condition whose use check found one, and the order of an
@@ -90,11 +96,11 @@ CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail'
 KINDS = {'version': 'wrong_version', 'requirements': 'requirement_not_exercised', 'readable': 'unreadable', 'values_seen': 'value_never_seen',
          'negatives_fail': 'negative_cannot_fail', 'positives_fail': 'positive_cannot_fail', 'effects_asserted': 'effect_not_asserted',
          'order_checked': 'order_not_checked', 'agrees': 'contradicts_rule', 'purpose_terms': 'purpose_terms_differ', 'no_default': 'rests_on_default'}
-SEVERITIES = ('error', 'note')   # a case fails on an error; a note is shown and never fails it
+SEVERITIES = ('error', 'look', 'note')   # a case fails on an error; a look makes it need a look (D37); a note is shown and never fails it
 SOURCES = ('rule', 'evidence', 'default')   # strongest first; evidence is shown as "seen in a passed run"
 ANY_STATE = '*'   # where an effect is excused by another case: the same conditions held, in any state (an item the case does not cite)
 NO_LEVEL = 'none'   # a verdict that rests on no rule item: below drafted, never "confirmed"
-VERDICTS = ('passes', 'fails', 'needs_look', 'needs_runs')   # needs_runs: needs a look, no run evidence (a check that needs a passed run could not be made)
+VERDICTS = ('passes', 'fails', 'needs_look', 'needs_runs')   # needs_runs: needs a look, each reason in no_runs (a check only a passed run could settle; D37)
 GRAMMARS = {plain.NAME: plain}
 MAX_CASES = 500
 MAX_RECORDS = 5000
@@ -230,6 +236,18 @@ def _atom_truths(model, world: dict, still: frozenset = frozenset()) -> list:
             truths.append(None)
         else:
             truths.append(model.holds(atom, world))
+    return truths
+
+
+def _flip_truths(model, world: dict, still: frozenset) -> list:
+    """_atom_truths, where an edge whose value now (or before) is said and is not the edge's is false whatever the other side: "start_cmd=0" cannot have
+    changed from 0 to 1 (D07, a planted negative, stays one that cannot fail). Read only by negatives_fail."""
+    truths = _atom_truths(model, world, still)
+    for n, atom in enumerate(model.atoms):
+        if truths[n] is None and atom['form'] == 'edge':
+            now, before = world.get(atom['term']), world.get(atom['term'] + '@before')
+            if (now is not None and not model._same(atom['term'], now, atom['to'])) or (before is not None and 'from' in atom and not model._same(atom['term'], before, atom['from'])):
+                truths[n] = False
     return truths
 
 
@@ -546,7 +564,7 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
             continue
         world = _world(r['steps'], terms)
         seen |= {(k[:-len('@before')] if k.endswith('@before') else k, v) for k, v in world[0].items()}
-        run = {'id': r['id'], 'edges': _trigger(world), 'world': world, 'observed': set(), 'timed': {}}
+        run = {'id': r['id'], 'edges': _trigger(world), 'world': world, 'setup': _setup(r['steps'], terms), 'observed': set(), 'timed': {}}
         for cell in r['observed']:
             pair = (cell['term'], terms.value(cell['term'], cell['value']))
             seen.add(pair)
@@ -566,7 +584,8 @@ def judge(cases: list[dict], records: list[dict], items: dict[str, dict], vocabu
         if item['clause']:
             by_clause.setdefault(_fold(item['clause']), []).append(item_id)
     resting = _resting(records, terms, items, models)
-    found = [_judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting, evidence) for case in cases]
+    classes = _level_classes(items, models)
+    found = [_judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting, evidence, classes) for case in cases]
     asserted: dict[tuple, list[str]] = {}   # (item, term, value, where it fired) -> the cases that assert that result where it stands at the end
     for verdict, part in zip((f[0] for f in found), (f[1] for f in found)):
         for key in part['asserted']:
@@ -631,6 +650,45 @@ def _trigger(world: tuple) -> frozenset:
     return frozenset((t, a, b) for t, a, b, _ in world[2])
 
 
+def _setup(steps: list[dict], terms: _Terms) -> tuple:
+    """(the start state, {term: value} for the levels the steps give, the last of each): the start state and the preconditions as the plain grammar writes
+    them ("term=value", with or without "for N s", a level; "term=a->b" an edge, the trigger). The start state is the state term's first value (an edge's
+    value before). What a run must share with a case to go against a value it expects (_shares)."""
+    state_term = terms.states['terms'][0] if len(terms.states['terms']) == 1 else None
+    start = next(((terms.value(s['term'], s['from']) if 'from' in s else terms.value(s['term'], s['value'])) for s in steps if s.get('term') == state_term), None)
+    return start, {s['term']: terms.value(s['term'], s['value']) for s in steps if 'term' in s and 'from' not in s and s['term'] != state_term}
+
+
+def _level_classes(items: dict, models: dict) -> dict:
+    """{term: [(model, condition)]}: every condition on one term alone (a value, a value set, a threshold; inside a duration too) of the confirmed rule items.
+    The truths of these over a level are its class: the values the rules tell apart (8.5 and 8.6 bar are both above R4.1's 8 and below R11.1's 9)."""
+    out: dict = {}
+    for item_id, model in models.items():
+        if not items[item_id].get('confirmed'):
+            continue
+        for atom in model.atoms:
+            for c in _walk(atom):
+                if c.get('form') in ('value', 'value_set', 'threshold') and c.get('term'):
+                    out.setdefault(c['term'], []).append((model, c))
+    return out
+
+
+def _shares(case_setup: tuple, run_setup: tuple, classes: dict) -> bool:
+    """Whether a run has the case's setup (review of 99af8df8: exact matching let any added or nudged level escape the run). Its class, by the conditions the
+    confirmed rule items put on one term alone (_level_classes): the same start state; every level both give with the same truth for each such condition (the
+    same side of every threshold, in or out of every value set); and a level only one side gives makes none of them true (it can make no rule act). So
+    tank_level=50 added to T15's steps still meets T15, and 8.6 bar for its 8.5 does; leak_sensor=0 in Flushing does not meet T22's leak_sensor=1 (R6.3),
+    nor does a case that leaves dose_mode unsaid meet T24's dose_mode=6 (R2.3). A term no such condition reads is left out."""
+    if case_setup[0] != run_setup[0]:
+        return False
+    for term in set(case_setup[1]) | set(run_setup[1]):
+        a, b = case_setup[1].get(term), run_setup[1].get(term)
+        truths = [[m.holds(c, {term: v}) for m, c in classes.get(term, [])] for v in (a, b) if v is not None]
+        if (len(truths) == 2 and truths[0] != truths[1]) or (len(truths) == 1 and any(truths[0])):
+            return False
+    return True
+
+
 def _context(world: tuple, cited: list, models: dict) -> tuple:
     """The value of every condition of the cited items (a release: those of the item it names too) over the world the steps make: True, False, or None
     where the steps leave it unsaid. What a run must share with a case, with its trigger, for what it observed to count as "seen in a passed run" for it."""
@@ -648,13 +706,16 @@ def _context(world: tuple, cited: list, models: dict) -> tuple:
     return tuple(out)
 
 
-def _evidence(case_world: tuple, cited: list, models: dict, runs: list[dict]) -> tuple[dict, dict]:
+def _evidence(case_world: tuple, cited: list, models: dict, runs: list[dict], setup: tuple | None = None, classes: dict | None = None) -> tuple[dict, dict, dict, bool]:
     """What the passed runs observed that counts for this case: ({(term, value): [runs]} from runs with the case's trigger and the same values for the
     conditions of the items it cites; {(term, value): (the fastest it was observed, [runs])} from runs with its trigger: a reaction time needs the edge it
-    is measured from, so a case with no edge has none)."""
+    is measured from, so a case with no edge has none; {(term, value): [runs]} from those of the first that also share the case's setup (`setup`,
+    _setup, matched by _shares): the only runs that can go against a value the case expects; and whether any run shares it at all)."""
     edges, context = _trigger(case_world), _context(case_world, cited, models)
     observed: dict = {}
     timed: dict = {}
+    shared: dict = {}
+    met = False
     for run in runs:
         if run['edges'] != edges:
             continue
@@ -663,9 +724,13 @@ def _evidence(case_world: tuple, cited: list, models: dict, runs: list[dict]) ->
                 best = timed.get(pair)
                 timed[pair] = (ms, [run['id']]) if best is None or ms < best[0] else (ms, best[1] + [run['id']]) if ms == best[0] else best
         if _context(run['world'], cited, models) == context:
+            same = setup is not None and _shares(setup, run['setup'], classes or {})
+            met = met or same
             for pair in run['observed']:
                 observed.setdefault(pair, []).append(run['id'])
-    return observed, timed
+                if same:
+                    shared.setdefault(pair, []).append(run['id'])
+    return observed, timed, shared, met
 
 
 def _met(trace: _Trace, cell: dict, pair: tuple, start, resting: dict | None) -> bool:
@@ -699,11 +764,11 @@ def _tally(verdicts: list[dict]) -> dict:
     return out
 
 
-def _check(name: str, errors: bool, notes: bool, facts: dict) -> dict:
-    return {'check': name, 'ok': not errors, 'severity': 'error' if errors else 'note' if notes else None, 'facts': facts}
+def _check(name: str, errors: bool, notes: bool, facts: dict, look: bool = False) -> dict:
+    return {'check': name, 'ok': not errors, 'severity': 'error' if errors else 'look' if look else 'note' if notes else None, 'facts': facts}
 
 
-def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting=None, evidence=True):
+def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, version, resting=None, evidence=True, classes=None):
     """One case's verdict, before the effects it leaves out are held against the rest of the set (_finish). With no `evidence` (no passed run at all), what
     only a run could settle is listed in the verdict's no_runs, and the case needs a look rather than passing: an expected value a cited item gives on an
     output that, without the item, nothing sets (what it rests at before the trigger is learnt from the runs: positives_fail), and a value that rests on the
@@ -716,7 +781,9 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
         if not found:
             unknown.append(given)
         cited += [i for i in found if i not in cited]
-    observed, timed = _evidence(_world(case['steps'], terms), cited, models, runs)   # seen in a passed run of this case's trigger and conditions
+    # seen in a passed run of this case's trigger and conditions; `shared`: of those, the runs from the case's start state and preconditions too
+    setup = _setup(case['steps'], terms)
+    observed, timed, shared, met = _evidence(_world(case['steps'], terms), cited, models, runs, setup, classes)
     state_term = terms.states['terms'][0] if len(terms.states['terms']) == 1 else None
     expected: dict[str, list[str]] = {}
     for c in case['expected']:
@@ -787,19 +854,17 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
             model = models[i]
             world = _fill(model, *trace.world())
             unsaid = list(dict.fromkeys(v for n in range(len(model.atoms)) for v in model.vars[n] if world.get(v) is None))
-            # a level written where the item needs a change ("start_cmd=1", nothing before it) is ambiguous on a bench: an error. A value the steps never
-            # mention rests on what the bench leaves it at: a note
-            level = 'error' if any(v.endswith('@before') and v[:-len('@before')] in step_given for v in unsaid) else 'note'
-            undecided.append({'item': items[i]['clause'] or i, 'unsaid': unsaid, 'level': level})
-            if level == 'error':
-                erring.add(i)
+            # a note, whatever is unsaid: a value the steps never mention rests on what the bench leaves it at, and a level written where the item reads a
+            # change ("start_cmd=0 for 5 s", nothing before it) is as much as the plain grammar can say of "no edge" (D26: TC-R1.1-03, Q AI-002 clean). An
+            # error is only what the author could fix in the case's own grammar (D27)
+            undecided.append({'item': items[i]['clause'] or i, 'unsaid': unsaid})
             continue
         claims = [(t, v) for t, v in _values_of(items[i]['content'], models[i])
                   if v in expected.get(t, []) and step_given.get(t) != v and not any(j != i for j, _ in given.get((t, v), []))]   # another rule gives it: no claim on i
         if claims:
             unheld.append({'item': items[i]['clause'] or i, 'value': terms.shown(*claims[0])})
             erring.add(i)
-    checks.append(_check('requirements', not case['requirements'] or unknown or no_form or unheld or any(u['level'] == 'error' for u in undecided), bool(undecided),
+    checks.append(_check('requirements', not case['requirements'] or unknown or no_form or unheld, bool(undecided),
                          {'unknown': unknown, 'no_form': [items[i]['clause'] or i for i in no_form], 'undecided': undecided, 'unheld': unheld,
                           'none': not case['requirements']}))
     checks.append(_check('readable', bool(case['problems']), False, {'parts': case['problems']}))
@@ -820,15 +885,18 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
             else 'unset' if p[0] not in trace.vals else None for p in cell_pairs
             if p not in given and p not in latched and (terms.is_state(p[0]) or (terms.vocabulary.get(p[0]) or {}).get('kind') == 'output')}
     read = {p: why for p, why in read.items() if why}
-    # a passed run with these steps (the case's trigger and the cited items' conditions) that observed the term at another value goes against the reading:
-    # an error naming the run, never a note (T25 saw the valve at 1 after a reset from Fault: a case expecting 0 there is wrong, or the run is)
-    against = {p: [(q[1], runs) for q, runs in observed.items() if q[0] == p[0] and q[1] != p[1]] for p in unseen_cells}
+    # a passed run with these steps (the case's trigger, the cited items' conditions, and its start state and preconditions: _setup) that observed the term
+    # at another value goes against the reading: an error naming the run, never a note (T25 saw the valve at 1 after a reset from Fault: a case expecting 0
+    # there is wrong, or the run is). A run from another start state is no evidence against it (D26: T15 in Dosing against a case in Standby)
+    against = {p: [(q[1], runs) for q, runs in shared.items() if q[0] == p[0] and q[1] != p[1]] for p in unseen_cells}
     against = {p: other for p, other in against.items() if other}
     read = {p: why for p, why in read.items() if p not in against}
     bare = [p for p in unseen_cells if p not in ruled and p not in read]
     readings = [{'value': terms.shown(*p), 'why': read[p], 'by': [items[i]['clause'] or i for i in doubted.get(p, [])] if read[p] == 'undecided' else []}
                 for p in unseen_cells if p in read]
-    no_runs = [] if evidence else [{'check': 'values_seen', 'cell': r['value'], 'why': r['why']} for r in readings]   # no run to go against the reading
+    # no run to go against the reading: with no passed run at all, or none with this case's setup (review of 99af8df8: the check cannot be made, so the case
+    # needs a look, never passes)
+    no_runs = [] if evidence and met else [{'check': 'values_seen', 'cell': r['value'], 'why': r['why'], **({'setup': True} if evidence else {})} for r in readings]
     checks.append(_check('values_seen', bool(bare), bool(unseen_steps or ruled or readings),
                          {'steps': [terms.shown(*p) for p in unseen_steps], 'expected': [terms.shown(*p) for p in bare],
                           'expected_given': [terms.shown(*p) for p in ruled], 'expected_read': readings,
@@ -837,7 +905,7 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
     # negatives that can fail: a cited item that never holds, in a case that does not expect what it gives; one condition changed alone, at some step, makes it
     # hold. Any item whose result term the case asserts with another value covers the negatives it isolates.
     covers = set()
-    stuck = []
+    stuck, unsure_negatives = [], []
     for item_id, model in models.items():
         if item_id in trace.ever:
             if item_id in cited:
@@ -849,25 +917,40 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
         contrasted = any(t in expected and v not in expected[t] for t, v in results)
         if item_id not in cited and not contrasted:
             continue
-        isolates = []
+        isolates, unsaid = [], None   # unsaid: the fewest terms left unsaid where a condition changed alone leaves the item undecided
         for c in checks_of[item_id]['conditions']:
             if 'positive' not in c:
                 continue
+            flipped = {v: c['positive'][v] for v in c['reads']}
+            at_last = {**_fill(model, *trace.world()), **flipped}   # the terms the case has given or set by its end
             for frame in trace.frames:
-                world = _fill(model, *frame)
-                if _truth(model, {**world, **{v: c['positive'][v] for v in c['reads']}}, still - set(_edge_terms(c, model))) is True:
+                world = {**_fill(model, *frame), **flipped}
+                truths = _flip_truths(model, world, still - set(_edge_terms(c, model)))
+                truth = model.decide(model.tree, truths)
+                if truth is True:
                     isolates.append(c['key'])
                     break
+                left = list(dict.fromkeys(v for n, t in enumerate(truths) if t is None for v in model.vars[n] if world.get(v) is None))
+                # undecided only on what the case never says: not a term a later step gives (D06's flow sensor), but a value before a change, a time held,
+                # or a term nothing in the case gives or sets
+                if truth is None and not any(at_last.get(v) is not None for v in left if v in model.vocabulary):
+                    unsaid = left if unsaid is None or len(left) < len(unsaid) else unsaid
         covers |= {(item_id, k) for k in isolates}
         if item_id in cited and not isolates:
+            if unsaid is not None:
+                # undecided is not "cannot fail": changed alone, a condition leaves the item resting on a term the steps never give (leak_alarm, which only
+                # R5.1 sets; how long the run command has been 0). A note naming it (D26: TC-R8.2-06, J AI-039 clean); only a negative every change
+                # leaves false is an error
+                unsure_negatives.append({'item': items[item_id]['clause'] or item_id, 'unsaid': unsaid})
+                continue
             stuck.append(items[item_id]['clause'] or item_id)
             erring.add(item_id)
-    checks.append(_check('negatives_fail', bool(stuck), False, {'items': stuck}))
+    checks.append(_check('negatives_fail', bool(stuck), bool(unsure_negatives), {'items': stuck, 'undecided': unsure_negatives}))
     # positives that can fail: a cited item that holds here must be able to fail the case. The steps are walked again without it: an expected value it
     # gives that is then still there, set by no rule (the value it held before: what the steps gave, or what the output rests at in the state the case starts
     # in, passed runs showing it there with no rule giving it), cannot fail; nor can a case where another rule changed back everything the item set (R9.2
     # reopening the valve R9.1 closed) and every expected value comes out the same without it
-    start = next(((terms.value(s['term'], s['from']) if 'from' in s else terms.value(s['term'], s['value'])) for s in case['steps'] if s.get('term') == state_term), None)
+    start = setup[0]
     held_here = [i for i in cited if i in models and (i in trace.ever or at_end.get(i) is True)]
     unfailing, idle, unsure = [], [], set()
     if held_here:
@@ -878,20 +961,25 @@ def _judge_one(case, terms, items, models, checks_of, by_clause, seen, runs, ver
             undone = trace.wrote.get(i) and all(trace.vals.get(t) != v and trace.by_rule.get(t) for t, v in trace.wrote[i])
             if undone and all(now) and all(then):
                 idle.append(items[i]['clause'] or i)
-                erring.add(i)
+                no_runs.append({'check': 'positives_fail', 'why': 'undone', 'item': items[i]['clause'] or i})
+                unsure.add(i)
                 continue
             for c, p, a, b in zip(case['expected'], cell_pairs, now, then):
                 if a and b and not without.by_rule.get(p[0]) and any(j == i for j, _ in given.get(p, [])):
                     rests_at = (resting or {}).get((start, p[0])) if p[0] not in without.vals else None
                     unfailing.append({'cell': c['text'], 'item': items[i]['clause'] or i, 'state': terms.shown(state_term, start) if rests_at else None,
                                       'runs': rests_at[1][:3] if rests_at else []})
-                    erring.add(i)
+                    no_runs.append({'check': 'positives_fail', 'why': 'may_not_fail', 'cell': c['text'], 'value': terms.shown(*p),
+                                    'item': items[i]['clause'] or i, **unfailing[-1]})
+                    unsure.add(i)
                 elif (a and not b and not evidence and p[0] not in without.vals and 'within_ms' not in c and start is not None
                       and (terms.vocabulary.get(p[0]) or {}).get('kind') == 'output' and any(j == i for j, _ in given.get(p, []))):
                     # without the item nothing sets the output: whether it already rests at this value in the start state only a passed run can show
                     no_runs.append({'check': 'positives_fail', 'cell': c['text'], 'item': items[i]['clause'] or i, 'state': terms.shown(state_term, start)})
                     unsure.add(i)
-    checks.append(_check('positives_fail', bool(unfailing or idle), False, {'cells': unfailing, 'items': idle}))
+    # D37: the adjudicators split on this class (D26: 15 real against 13 and 16 clean), so it is never an error: the case needs a look, with the reason
+    # (no_runs), counted apart from passes and fails. The author can still fix it in the case's own grammar (D27)
+    checks.append(_check('positives_fail', False, False, {'cells': unfailing, 'items': idle}, look=bool(unfailing or idle)))
     # effects asserted, and values that agree with the rules
     missing, conflicts, contradicts = [], [], []
     # an event that undid another rule's write here: a conflict to look at, naming both, whatever the case asserts; the value it undid is not a contradiction
@@ -1158,10 +1246,16 @@ def says(check: dict) -> str:
                             f'not yet given in a passed run: {_list(f["steps"])} (steps; coverage, not a defect: a boundary value is new by design)'))
         return _joined(parts)
     if name == 'negatives_fail':
-        if ok:
+        if level is None:
             return tr('每个反例都只让一个条件不成立，能失败', 'Each negative makes one condition false alone, so it can fail')
-        return tr(f'{_list(f["items"])} 在这里不成立，但只改其中任何一个条件都不会让它成立：这个用例无论那个条件做没做都会通过',
-                  f'{_list(f["items"])} does not hold here, and no one of its conditions changed alone makes it hold: the case passes whether or not that condition is built')
+        parts = []
+        if f['items']:
+            parts.append(tr(f'{_list(f["items"])} 在这里不成立，但只改其中任何一个条件都不会让它成立：这个用例无论那个条件做没做都会通过',
+                            f'{_list(f["items"])} does not hold here, and no one of its conditions changed alone makes it hold: the case passes whether or not that condition is built'))
+        for u in f.get('undecided', []):
+            parts.append(tr(f'看不出 {u["item"]} 的反例能不能失败：只改它的一个条件，它还要看步骤没给的值（没说：{_list(_unsaid(v) for v in u["unsaid"])}）（提示，不是缺陷）',
+                            f'cannot tell whether this negative of {u["item"]} can fail: with one of its conditions changed alone, it still reads what the steps leave unsaid ({_list(_unsaid(v) for v in u["unsaid"])}) (a note, not a defect)'))
+        return _joined(parts)
     if name == 'positives_fail':
         if ok:
             return tr('引用的每条在这里成立的规则，少了它用例就会失败', 'Without any cited rule item that holds here, the case would fail')
@@ -1395,11 +1489,24 @@ def _added(conn, document: str, basis: dict, confirmed_only: bool = False) -> li
 
 
 def _no_runs_says(n: dict) -> str:
-    """What a check that needed a passed run could not settle, in one sentence."""
+    """Why a case needs a look, in one sentence: what a check that needed a passed run could not settle, or (D37) a positive the adjudicators split on."""
+    if n.get('why') == 'may_not_fail':
+        term, _, value = n['value'].partition('=')
+        where_zh = f'在 {n["state"]} 里本来就是 {value}' if n['state'] else f'在触发之前就已经是 {value}'
+        where_en = f'already rests at {value} in {n["state"]}' if n['state'] else f'is already {value} before the trigger'
+        runs = f'；{_list(n["runs"])}' if n['runs'] else ''
+        return tr(f'这个用例可能不会失败：{term} {where_zh}（{n["item"]}{runs}）', f'this case may not be able to fail: {term} {where_en} ({n["item"]}{runs.replace("；", "; ")})')
+    if n.get('why') == 'undone':
+        return tr(f'这个用例可能不会失败：{n["item"]} 给出的值后来都被别的规则改回去了，少了它每个预期值都不变',
+                  f'this case may not be able to fail: other rules change back what {n["item"]} sets, and every expected value comes out the same without it')
     if n['check'] == 'positives_fail':
         return tr(f'没有运行证据：{n["cell"]} 由 {n["item"]} 给出，但没有通过的运行说明它在 {n["state"]} 里触发之前是什么值，所以不知道没有 {n["item"]} 时这条用例会不会失败',
                   f'no run evidence: {n["item"]} gives {n["cell"]}, but no passed run shows what it is in {n["state"]} before the trigger, so whether the case '
                   f'could fail without {n["item"]} is unknown')
+    if n.get('setup'):
+        return tr(f'没有这个设置的通过的运行：{n["cell"]} 靠用例自己的读法；起始状态、前提、触发和条件都和它相同的通过的运行一个也没有，没法说明它不对',
+                  f'no passed run with this setup: {n["cell"]} rests on the case\'s reading, and no passed run with its start state, preconditions, trigger and '
+                  f'conditions could show it wrong')
     return tr(f'没有运行证据：{n["cell"]} 靠用例自己的读法，没有通过的运行能说明它不对', f'no run evidence: {n["cell"]} rests on the case\'s reading, and no passed run '
               f'could show it wrong')
 
