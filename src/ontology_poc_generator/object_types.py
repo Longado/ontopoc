@@ -1714,11 +1714,11 @@ def _action_line_readable(conn, element: str, after: dict, user: dict | None) ->
     row cannot be found is not shown to them."""
     rec = after.get('record')
     if rec is not None:
-        found = conn.execute('SELECT type_id, key_json, op, steps_json FROM action_record WHERE id = ?', (rec,)).fetchone()
+        found = conn.execute('SELECT type_id, key_json, op, steps_json, state FROM action_record WHERE id = ?', (rec,)).fetchone()
         tid, key = (found[0], json.loads(found[1])) if found else (None, None)
-        if found is not None and found[2] == 'chain':   # a chain's lines quote every object its steps reach
+        if found is not None and found[2] == 'chain':   # a chain's lines quote every object its steps reach (a created one, until approved, as it would be)
             from ontology_poc_generator.object_actions import chain_readable   # object_actions reads this module
-            if not found[3] or not chain_readable(conn, json.loads(found[3])['steps'], user):
+            if not found[3] or not chain_readable(conn, json.loads(found[3])['steps'], user, found[4] == 'approved'):
                 return False
     else:
         action = element_row(conn, element)
@@ -1743,6 +1743,8 @@ def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:
     for at, who, element, change, before, after, via_token in conn.execute(
             f'SELECT time, who, element_id, change, before_json, after_json, via_token FROM log WHERE element_id IN ({",".join("?" * len(ids))}) ORDER BY time DESC, rowid DESC', ids):
         after = json.loads(after) if after else {}
+        if after.get('admins_only') and not (user is None or user['role'] == 'admin'):   # an approval held for its submitter (object_actions._held): an admin's to read
+            continue
         if element not in kept_from:   # a meaning, view, relation, derived property or action that reads a column kept from this person: none of its lines
             kept_from[element] = element.startswith((ENUM_PREFIX, VIEW_PREFIX, RELATION_PREFIX, DERIVED_PREFIX, ACTION_PREFIX)) and reads_hidden(conn, element, user)
         if kept_from[element] or (change in ('values_privacy_changed', 'column_access_changed') and after.get('column') in hidden(element)):

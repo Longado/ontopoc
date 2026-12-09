@@ -866,7 +866,7 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
     if not _may_read(conn, type_row, _subject(op, current, key, before, after), user):
         return None
     steps = json.loads(rec['steps_json'])['steps'] if op == 'chain' and rec.get('steps_json') else None
-    if op == 'chain' and (steps is None or not chain_readable(conn, steps, user)):   # it quotes every object its steps reach
+    if op == 'chain' and (steps is None or not chain_readable(conn, steps, user, rec['state'] == 'approved')):   # it quotes every object its steps reach
         return None
     hidden = hidden_columns(conn, type_row['element_id'], user) if user is not None else set()
     before, after = ({c: v for c, v in _of_type(t, d).items() if c not in hidden} for d in (before, after))
@@ -1093,11 +1093,12 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
 # --- running a chain ----------------------------------------------------------------------------------------------------------------------------------
 
 class ChainStop(Exception):
-    """A step of a chain cannot run: str() says which and why, `status` and `check` as SubmitRefused's, `step` its number (0: the object the chain is on)."""
+    """A step of a chain cannot run: str() says which and why, `status` and `check` as SubmitRefused's, `step` its number (0: the object the chain is on);
+    `taken`, for a created key that is taken: (the type's row, the row that holds the key, the object in words)."""
 
     def __init__(self, message: str, status: int = 409, check: str = 'step', step: int = 0):
         super().__init__(message)
-        self.status, self.check, self.step = status, check, step
+        self.status, self.check, self.step, self.taken = status, check, step, None
 
 
 def _unreadable() -> str:
@@ -1166,8 +1167,10 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
         except TypeRefused as exc:
             raise stop(str(exc), exc.status, 'key_taken') from None
         if taken is not None and (everyone or _may_read(conn, other_row, taken, user)):
-            raise stop(tr(f'{_object_text(other, key)} 已经有了：新建不会改写已有的对象', f'{_object_text(other, key)} already exists: create does not overwrite an existing object')
-                       if _may_read(conn, other_row, taken, user) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
+            no = stop(tr(f'{_object_text(other, key)} 已经有了：新建不会改写已有的对象', f'{_object_text(other, key)} already exists: create does not overwrite an existing object')
+                      if _may_read(conn, other_row, taken, user) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
+            no.taken = (other_row, taken, _object_text(other, key))   # the approval asks whether that row is kept from the submitter (_decide_chain)
+            raise no
         objects, writes, changes = [{'key': key, 'before': {}, 'after': {c: new.get(c) for c in written}}], [new], True
     else:
         if op == 'set':
@@ -1220,9 +1223,10 @@ def _plan_text(conn, plan: dict) -> str:
     return tr(f'{plan["step"]}. {name} {plan["count"]} 个，改成 {pairs}', f'{plan["step"]}. {plan["count"]} {name}: set {pairs}')
 
 
-def chain_readable(conn, steps: list[dict], user: dict | None) -> bool:
+def chain_readable(conn, steps: list[dict], user: dict | None, written: bool = True) -> bool:
     """Whether this person may read every object a chain's steps name (as they are now; a created one not there yet, as it would be): a request, and every log
-    line about it, quotes them."""
+    line about it, quotes them. `written` False: the chain was not approved, so a create step names the row it would add, whatever row its key names now (it
+    may be one kept from the reader), as a create not written yet does (record_view)."""
     for step in steps:
         row = element_row(conn, step['type_id'])
         if row is None or not _visible(conn, row, user):
@@ -1234,7 +1238,7 @@ def chain_readable(conn, steps: list[dict], user: dict | None) -> bool:
         dataset = current_dataset(conn, t['dataset'])
         records = dataset_records(conn, dataset, reader_rows.whole_marker(dataset, 'integrity')) if dataset else []   # each object found by its key over every row, then judged by the person's rule
         for o in step['objects']:
-            found = rows_with_key(records, t['key'], o['key'])
+            found = rows_with_key(records, t['key'], o['key']) if written or step['op'] != 'create' else []
             if not keeps(found[0] if len(found) == 1 else {**o['before'], **o['after'], **o['key']}, limit):
                 return False
     return True
@@ -1329,6 +1333,8 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
             at = i
             plan = plan_step(conn, content, t, root, i, step, params, user, was[i - 1]['version'], everyone=True)
             if _keys(plan['objects']) != _keys(was[i - 1].get('objects') or []):   # rows the request did not show (kept from its submitter): never written on its approval
+                if _keys(_seen_by_submitter(conn, rec, plan)) == _keys(was[i - 1].get('objects') or []):   # only rows kept from the submitter differ: held (O5)
+                    raise ChainStop(tr(f'第 {i} 步碰到提交人看不到的行，提交时没有列出它们', f'Step {i}: it reaches rows the submitter cannot read, which the request did not list'), check='held', step=i)
                 raise ChainStop(tr(f'第 {i} 步：它现在碰到的对象和提交时列出的不一样', f'Step {i}: the objects it reaches now are not the ones the request listed'), check='moved', step=i)
             done.append(_write_step(conn, content, action, rec, plan, who))
             root = _advanced(root, done[-1])
@@ -1349,6 +1355,10 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         conn.execute('ROLLBACK')
         if stop.check == 'step_access':   # this approver may not read what the step reaches: refused to them; another builder may approve it
             refuse(str(stop), 403)
+        if stop.check == 'held':
+            _held(conn, rec, who, user, str(stop))
+        if stop.check == 'key_taken' and stop.taken is not None and _kept_from_submitter(conn, rec, stop.taken[0], stop.taken[1]):
+            _held(conn, rec, who, user, tr(f'第 {stop.step} 步要新建的 {stop.taken[2]} 的主键被一行提交人看不到的数据占着', f'Step {stop.step}: the key of {stop.taken[2]} to create is held by a row the submitter cannot read'))
         why = tr(f'{stop}；整条链都没有写入', f'{stop}; nothing in the chain was written')
         _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
         return {'state': 'needs_look', 'why': why}
@@ -1369,6 +1379,55 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
     versions = {p['dataset']: p['version'] for p in done if p['written']}
     problems = [recheck_after_write(conn, name, who or tr('未署名', 'unsigned')) for name in versions]   # as after an upload, once the versions stand
     return {'state': 'approved', 'version': version, 'dataset': rec['dataset'], 'versions': versions, 'recheck_error': next((p for p in problems if p), None), 'email_queued': queued}
+
+
+def _kept_from_submitter(conn, rec: dict, type_row: dict, row: dict) -> bool:
+    """Whether the person who submitted `rec` may not read this row now: the local no-sign-in person reads every row, and an account that is gone reads none."""
+    if rec['submitted_by_user_id'] is None:
+        return False
+    submitter = get_user(conn, rec['submitted_by_user_id'])
+    return submitter is None or not _may_read(conn, type_row, row, submitter)
+
+
+def _seen_by_submitter(conn, rec: dict, plan: dict) -> list[dict]:
+    """The objects a step planned at the approval reaches that the submitter of `rec` may read now: what their request could have listed."""
+    type_row = element_row(conn, plan['type_id'])
+    records = dataset_records(conn, current_dataset(conn, plan['dataset']))
+    seen = []
+    for o in plan['objects']:
+        found = rows_with_key(records, plan['key_columns'], o['key'])
+        if not found or not _kept_from_submitter(conn, rec, type_row, found[0]):
+            seen.append(o)
+    return seen
+
+
+def _held(conn, rec: dict, who: str | None, user: dict | None, why: str):
+    """O5: the approval found the key of a create held, or a chain reaching rows, that the submitter cannot read. Whatever the request then turned into would tell
+    them so (a unique key held by a row they cannot see is the covert channel row-level security leaves), so nothing moves: the approver is told the truth
+    (409), one line only admins read is written, and the request waits until the approver rejects it; the submitter reads that rejection, with its note, as
+    any other."""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        log_line(conn, who or tr('未署名', 'unsigned'), rec['action_id'], 'action_held', after={
+            'record': rec['id'], 'admins_only': True, 'submitted_by': rec['submitted_by'], 'why': why,
+            'text': tr(f'{who} 要批准 #{rec["id"]}（{rec["submitted_by"]} 提交），但{why}：没有写入，等批准的人驳回', f'{who} tried to approve #{rec["id"]} (submitted by {rec["submitted_by"]}), but {why}: nothing was written, and it waits for the approver to reject it')})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    raise TypeRefused(tr(f'{why}：没有写入，这条提交仍在等待。请驳回它，提交人读到的只有你写的说明', f'{why}: nothing was written and the request still waits. Reject it; your note is all the submitter reads'), 409)
+
+
+def _checked_over_every_row(conn, rec: dict, content: dict) -> list[str]:
+    """The types (element ids) whose every row approving `rec` reads to decide it: a create's (is its key free?), and every type a chain reaches (which objects
+    does each step reach, is a created key free?). An edit and a delete stand on the one row they name, which the approver must read."""
+    op = _op(rec)
+    if op == 'create':
+        return [rec['type_id']]
+    if op != 'chain':
+        return []
+    targets = [step_target(conn, content, step) for step in content.get('steps') or []]
+    return list(dict.fromkeys([rec['type_id'], *(type_id(target[0]) for target in targets if target)]))
 
 
 def submit(conn, payload: dict, who: str | None, user: dict | None) -> dict:
@@ -1415,7 +1474,10 @@ def _moved(conn, t: dict, columns, then: dict, now: dict, word: str) -> list[str
 def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     """{id, decision: 'approve' | 'reject', note?}: another builder (the submitter only when two-person confirmation is off) approves or rejects a pending record.
     Approving writes a new version of the dataset with the action on it, unless the data moved since the submit (an edit: the dataset or the object's values; a create:
-    the key was taken; a delete: the object is gone or holds other values): then the record goes to needs_look and nothing is written. Refusals are logged."""
+    the key was taken; a delete: the object is gone or holds other values): then the record goes to needs_look and nothing is written. Refusals are logged.
+    Approving a create, a chain or an undo that creates reads every row of the types it is checked over (_checked_over_every_row): a person a row rule limits on
+    one of them may not (O6), refused before any row is read. A create key held, or a chain reaching rows, that the submitter cannot read is told to the
+    approver only, and the record waits for their rejection (_held, O5)."""
     rec = _record(conn, payload.get('id'), user)
     expire_old(conn)
     rec = _record(conn, payload.get('id'), user)
@@ -1437,6 +1499,9 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         refuse(tr('这条是你自己提交的，要另一位建设者来批准或驳回；想收回可以撤回', 'You submitted this yourself, so another builder must approve or reject it. To take it back, withdraw it'), 403)
     if user is not None and rec['submitted_by_user_id'] == user['id'] and agent_of(conn, rec['id']) is not None:   # whatever the two-person switch says
         refuse(tr('这条是智能体用你的令牌提交的，要另一位建设者来批准或驳回；想收回可以撤回', 'An agent submitted this with your token, so another builder must approve or reject it. To take it back, withdraw it'), 403)
+    if decision == 'approve' and any(restriction(conn, element_id, user) is not None for element_id in _checked_over_every_row(conn, rec, content)):   # O6: before any row is read
+        refuse(tr('行规则只让你看到这里的一部分行：新建、链和会新建对象的撤销要对照全部的行来批准，要由不受行规则限制的建设者或管理员批准；你可以驳回',
+                  'A row rule lets you read only some of the rows here: a create, a chain or an undo that creates is approved against every row, so a builder or an admin no row rule limits must approve it. You may reject it'), 403)
     type_row = element_row(conn, rec['type_id'])
     t = _content(type_row)
     dataset = current_dataset(conn, rec['dataset'])
@@ -1477,11 +1542,9 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             moved += _moved(conn, t, before, before, found, tr('提交时', 'when submitted'))
     elif op == 'create':
         if found is not None:
-            submitter = get_user(conn, rec['submitted_by_user_id']) if rec['submitted_by_user_id'] is not None else None
-            if rec['submitted_by_user_id'] is None or (submitter is not None and _may_read(conn, type_row, found, submitter)):
-                moved.append(tr(f'{shown} 提交后已经有了：新建不会改写它', f'{shown} exists now, since the submission: create does not overwrite it'))
-            else:   # the row holding the key is kept from the submitter: it may have been there before, and the words do not say when
-                moved.append(tr(f'{shown} 已经有了：新建不会改写它', f'{shown} exists now: create does not overwrite it'))
+            if _kept_from_submitter(conn, rec, type_row, found):   # O5: told to the approver only; the request waits for their rejection
+                _held(conn, rec, who, user, tr(f'{shown} 的主键被一行提交人看不到的数据占着', f'{shown}: its key is held by a row the submitter cannot read'))
+            moved.append(tr(f'{shown} 提交后已经有了：新建不会改写它', f'{shown} exists now, since the submission: create does not overwrite it'))
     elif found is None:
         moved.append(tr(f'{shown} 已经不在数据里了', f'{shown} is no longer in the data'))
     else:
@@ -1577,7 +1640,7 @@ def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | Non
     that fails, else {'record', 'log'}: the pending request an undo inserts and what its log line says. A person's undo (undo) and an agent's (agent_requests)
     both make it. A row this person may not read is not there for them, as at the submit (check_submit), whatever the request did: the undo of a delete whose
     key only such a row holds goes on as one on a free key (it waits for review, and the approval finds the key taken), and the undo of an edit or a create
-    whose row is now such a row answers as one whose row is gone."""
+    whose row is now such a row answers as one whose row is gone. The approval of the former finds the key held and is held for its submitter (decide, O5)."""
 
     def refuse(message, status=409, check=''):
         raise SubmitRefused(message, status, check)
