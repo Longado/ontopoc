@@ -196,14 +196,16 @@ class CitationTests(Case):
         self.assertEqual(made, self.latest_set(headers=EN)['set'])   # stored as returned
 
     def test_a_correct_case_whose_clauses_name_other_terms_carries_no_citation_error(self):
-        """The review's failing input: R2.2 names only the state Dosing, R1.1 and R1.2 name start_cmd and Priming/Dosing; the case check passes the case."""
+        """The review's failing input: R2.2 names only the state Dosing, R1.1 and R1.2 name start_cmd and Priming/Dosing; the case check finds no error
+        in it. It needs a look rather than passing: its pump_run_cmd=1 rests on R2.2, which its steps leave undecided, and no passed run has its setup
+        (review of 99af8df8)."""
         r22 = case('Dose mode 3 runs the pump in Dosing', ['R2.2'], 'equivalence_class',
                    [step('dose_mode', '3', ['R2.2']), edge('start_cmd', '0', '1', ['R1.1']), step('flow_rate', '8', ['R1.2'], **{'for': {'value': 3, 'unit': 's'}})],
                    [expect('pump_run_cmd', '1', 'clause', ['R2.2'])])
         self.begin({'R2.2': [r22]})
         made = self.draft(['R1.1', 'R1.2', 'R2.2'], headers=EN)['set']
         drafted = by_purpose(made, r22['purpose'])
-        self.assertEqual((drafted['errors'], drafted['verdict']), ([], 'passes'))
+        self.assertEqual((drafted['errors'], drafted['verdict']), ([], 'needs_runs'))
         self.assertEqual(made['citation_failures'], 0)
         # W4: each cited clause names a term of the steps that cite it, once names are normalised ("the flow rate", "dose modes") and a short
         # vocabulary description counts as a name ("the pump run command"): R2.2, R1.1 and R1.2 each support their steps, so no note is left
@@ -719,6 +721,23 @@ class CheckAndQueueTests(Case):
         self.assertTrue(omitted)   # and so is what no drafted case covers
         self.assertIn('R1.2', {c for q in omitted for c in q['clauses']})
         self.assertTrue(all(q['statement']['en'] and q['statement']['zh'] for q in mine))
+
+
+    def test_a_drafted_case_that_needs_a_look_lands_in_the_queue(self):
+        """Review of 99af8df8: C15's case (R3.2 opening the valve in Dosing, where the runs show it at 1 already) was an error and a question; since D37 it
+        needs a look, and is still a question: exactly what a person should look at."""
+        c15 = case('Refill request below 15 % opens the valve', ['R3.2'], 'boundary',
+                   [step('pump_state', 'Dosing', ['R3.2']), step('dose_mode', '3', ['dose_mode']), edge('tank_level', '20', '12', ['R3.2'])],
+                   [expect('inlet_valve_cmd', '1', 'clause', ['R3.2']), expect('pump_run_cmd', '1', 'clause', ['R3.2'])])
+        self.begin({'R3.2': [c15]})
+        made = self.draft(['R3.2'], headers=EN)['set']
+        drafted = by_purpose(made, c15['purpose'])
+        self.assertEqual(drafted['verdict'], 'needs_runs')
+        queue = self.ok(self.bob.get(f'{QUEUE_URL}?document={url_quote(self.doc["id"], safe="")}', headers=EN))
+        looks = [q for q in queue['questions'] if q['source'] == 'case_check' and q.get('check') == 'drafted_case_look']
+        self.assertEqual([q['cases'] for q in looks], [[drafted['id']]])
+        self.assertIn('may not be able to fail', looks[0]['statement']['en'])
+        self.assertTrue(looks[0]['statement']['zh'])
 
 
 class CoverageTests(Case):
