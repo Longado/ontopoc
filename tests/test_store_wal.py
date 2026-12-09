@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ontology_poc_generator.workspace_store import import_records, open_workspace
+from ontology_poc_generator.workspace_store import dataset_records, import_records, open_workspace
 
 
 class WriteAheadLog(unittest.TestCase):
@@ -74,6 +74,61 @@ class WriteAheadLog(unittest.TestCase):
         old.close()
         self.assertEqual(self.open().execute('PRAGMA journal_mode').fetchone()[0], 'wal')
         self.assertFalse(os.path.exists(str(self.path) + '-journal'))
+
+
+
+class RowsInFewSteps(unittest.TestCase):
+    """dataset_records hands Python a dataset in a few large values, not one SQLite step per row: under the GIL every step lets go of it and takes it
+    back, and 10 threads reading 100,000 rows each that way took 29 s against 2.4 s (G6.2). The rows are the ones a step per row reads."""
+
+    class Counting:
+        def __init__(self, conn):
+            self.conn, self.fetched = conn, 0
+
+        @property
+        def in_transaction(self):
+            return self.conn.in_transaction
+
+        def execute(self, *args):
+            cursor = self.conn.execute(*args)
+            outer = self
+
+            class Rows:
+                description = cursor.description
+
+                def __iter__(self):
+                    for row in cursor:
+                        outer.fetched += 1
+                        yield row
+
+                def fetchone(self):
+                    outer.fetched += 1
+                    return cursor.fetchone()
+
+                def fetchall(self):
+                    got = cursor.fetchall()
+                    outer.fetched += len(got)
+                    return got
+            return Rows()
+
+    def test_a_large_dataset_comes_back_in_few_steps_with_every_value_as_stored(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        conn = open_workspace(Path(tmp.name) / 'workspace.sqlite')
+        self.addCleanup(conn.close)
+        odd = ['', ' ', None, 'a"b', 'back\\slash', 'line\nbreak', 'tab\t', '\u0001', '日本', '1e3', '007', '-0', 'ﬀ', '\U0001f600', 'null', '[1]', 'x' * 3000]
+        records = [{'id': str(i), 'v': odd[i % len(odd)], 'w': odd[(i * 7) % len(odd)], 'rowid': str(-i)} for i in range(12001)]
+        import_records(conn, 'big', records, 'test', 'sha-1')
+        dataset = dict(zip(('id', 'table_name'), conn.execute('SELECT id, table_name FROM dataset').fetchone()))
+        name = '"' + dataset['table_name'].replace('"', '""') + '"'
+        conn.execute(f'DELETE FROM {name} WHERE id IN (?, ?)', ('5', '9000'))   # rows taken out: the order is still the stored one
+        counting = self.Counting(conn)
+        got = dataset_records(counting, dataset)
+        cursor = conn.execute(f'SELECT * FROM {name} ORDER BY _rowid_')
+        names = [c[0] for c in cursor.description]
+        self.assertEqual(got, [dict(zip(names, row)) for row in cursor])
+        self.assertEqual(len(got), 11999)
+        self.assertLess(counting.fetched, 20)
 
 
 if __name__ == '__main__':
