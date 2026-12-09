@@ -1164,15 +1164,18 @@ def _check_tables(tables) -> list[tuple[str, list]]:
     return out
 
 
-def run_table(conn, user: dict | None, tables: dict, code: str, columns: list[dict], limits: dict | None = None) -> dict:
+def run_table(conn, user: dict | None, tables: dict, code: str, columns: list[dict], limits: dict | None = None, *, granted: bool = False) -> dict:
     """Table-mode code run over tables held in memory ({name: [{column: value}, ...]}, up to TABLE_LIMITS['inputs']), for a caller that is not a pipeline. The
     same gate as a step (the admin's switch, the runtime and self-test, a person and never a token or nobody), the same sandbox, limits and output checks;
     `limits` may only lower rows_in, input_mib and rows_out. Writes nothing: {'rows': [{column: value as a dataset keeps it}], 'record': the run record}.
     ValueError before anything runs; PythonStepFailed (a ValueError, its message ours, the guest's words in `detail`) when the run fails.
 
+    `granted`: the caller has already checked that a token may run this code (published_functions: a published function, through a confirmed agent profile
+    that names it): the token is then gated like its person. Nothing else changes: the admin's switch, the runtime and the self-test still decide.
+
     It holds every row it returns in memory, as Python objects: about 277 MiB for a 48 MiB output. So its own rows_out is RUN_TABLE_ROWS_OUT (20,000), not a
     step's 200,000; a future caller that needs more must stream the rows (an on_row like prepare_table's) or keep rows_out low, never raise it."""
-    state = gate(conn, user)
+    state = gate(conn, {**user, 'token_id': None} if granted and user is not None else user)
     if not state['enabled']:
         raise ValueError(tr(f'这里不能运行 Python 步骤：{state["reason"]}', f'Python steps cannot run here: {state["reason"]}'))
     caps = _tightened(limits)
