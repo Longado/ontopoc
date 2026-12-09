@@ -1,6 +1,8 @@
 """The explorer as it read rows before G6.2 (origin/main 0c46b163, with the row-rule fixes of #205/#206: no `outside` marker, standing per reader): every row of the type loaded into Python, then filtered, counted and grouped there. Kept
 only as the oracle of tests.test_store_queries, which asks it and the explorer the same questions and requires the same answers. Not imported by the
-product. Below the module docstring, the text is the module as it was."""
+product. Below the module docstring, the text is the module as it was, but for one fix (G6 step 2): a derived property's values are kept by row number, and
+each row now carries its number ('rid') to read them by, where it read them by its place ('pos'), which is another number once a row number is missing; a
+view's kept rows are row numbers too (object_views.view_summary)."""
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
@@ -59,9 +61,9 @@ def _load(conn, user: dict | None, english: str) -> dict:
     if gone:
         raise TypeRefused(tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}'), 409)
     limit = restriction(conn, row['element_id'], user)
-    kept = [(i, {c: v for c, v in r.items() if c not in hidden} if hidden else r) for i, r in enumerate(dataset_records(conn, dataset), 1) if keeps(r, limit)]
+    kept = [(i, rid, {c: v for c, v in r.items() if c not in hidden} if hidden else r) for i, (rid, r) in enumerate(dataset_records(conn, dataset, numbered=True), 1) if keeps(r, limit)]
     derived = confirmed_columns(conn, english, user)
-    rows = [{'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived}} for n, (pos, rec) in enumerate(kept, 1)]
+    rows = [{'n': n, 'pos': pos, 'rid': rid, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(rid) for d in derived}} for n, (pos, rid, rec) in enumerate(kept, 1)]
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
                'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True, 'model_written': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
                **({'doubled_rows': d['doubled_rows']} if d.get('doubled_rows') else {})} for d in derived]
@@ -240,7 +242,7 @@ def select(conn, user: dict | None, query: dict) -> dict:
         if summary['problems']:
             raise TypeRefused(tr(f'视图“{query["view"]}”现在读不了：{summary["problems"][0]}', f'The view "{query["view"]}" cannot be read now: {summary["problems"][0]}'), 409)
         keep = set(summary['positions'])
-        rows = [r for r in rows if r['pos'] in keep]
+        rows = [r for r in rows if r['rid'] in keep]
         used.append(vrow['element_id'])
     walk = None
     if query['pivot']:
@@ -353,7 +355,7 @@ def _doubled_groups(rows: list[dict], group: dict, measure: dict) -> dict:
     """{a group's key: the doubled-sum flag over its own rows} for the groups that count an object twice."""
     members: dict = {}
     for r in rows:
-        members.setdefault(_row_text(_value(r, group)), []).append(r['pos'])
+        members.setdefault(_row_text(_value(r, group)), []).append(r['rid'])
     return {k: d for k, owners in members.items() if (d := doubled_over(measure['doubled_rows'], owners))}
 
 
@@ -647,7 +649,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
         raise TypeRefused(fan_refusal(measure['name'], pipeline, chart['fn'] if kind in ('number', 'bar', 'pie') else 'table'))
     adds = measure is not None and measure.get('doubled_rows') and (kind == 'table' or (kind in ('number', 'bar', 'pie') and chart['fn'] in DOUBLED_FNS))   # adding up values that may share objects
     by_group = _doubled_groups(rows, group, measure) if adds and group is not None else None   # each bar over its own rows
-    doubled = doubled_over(measure['doubled_rows'], [r['pos'] for r in rows]) if adds and group is None else None   # one value over the rows charted
+    doubled = doubled_over(measure['doubled_rows'], [r['rid'] for r in rows]) if adds and group is None else None   # one value over the rows charted
     out = {'query': query, 'chart': chart, 'rows': len(got['rows']), 'standing': None, 'group': group and group['name'], 'measure': measure and measure['name'],   # the standing: once the flag is counted (_flagged)
            'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': got['pivot']} if 'pivot' in got else {}),
            **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {}),   # a category or number the model gave each row
