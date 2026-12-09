@@ -37,7 +37,8 @@ test("key columns are toggled without mutating, and a new target clears them", (
 test("files are checked for type and total size before sending", () => {
   assert.equal(filesProblem([file("a.xlsx"), file("b.csv")]), "");
   assert.match(filesProblem([file("a.pdf")]), /只收 .xlsx 和 .csv/);
-  assert.match(filesProblem([file("a.xlsx", 6 * 1024 * 1024), file("b.xlsx", 6 * 1024 * 1024)]), /上限 10.0 MB/);
+  assert.equal(filesProblem([file("a.xlsx", 6 * 1024 * 1024), file("b.xlsx", 6 * 1024 * 1024)]), "");   // the limit is each file's, as the service applies it
+  assert.match(filesProblem([file("a.xlsx", 1024), file("大.csv", 11 * 1024 * 1024)]), /大\.csv.*11\.0 MB.*上限 10\.0 MB/);
   assert.equal(filesProblem([]), "先选择文件");
   assert.equal(stem("订单.2026.xlsx"), "订单.2026");
 });
