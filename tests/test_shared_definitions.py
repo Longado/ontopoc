@@ -394,6 +394,115 @@ class SharedDefinitionTests(SharedCase):
             self.assertEqual(self.state(out, 'objtype:pack')[0], 'checked')
 
 
+
+class ReviewFindingTests(SharedCase):
+    """The review of 9d075e63: its repros, one test each."""
+
+    def derive(self, maker, confirmer, type_name, english_name, expression, expect=200):
+        """A function derived property put forward by `maker` and confirmed by `confirmer` (expect: the confirmation's status)."""
+        status, body = maker.post('/api/workspace/types/derived', {'type': type_name, 'english_name': english_name, 'name': english_name, 'kind': 'function', 'expression': expression})
+        self.assertEqual(status, 200, body)
+        return self.confirm_derived(confirmer, type_name, english_name, expect)
+
+    def confirm_derived(self, client, type_name, english_name, expect=200):
+        line = next(d for d in client.get(f'/api/workspace/types/{type_name}/derived')[1]['derived'] if d['id'] == english_name)
+        status, body = client.post('/api/workspace/types/derived/confirm', {'type': type_name, 'english_name': english_name, 'version': line['version'], 'seen': line['seen']}, headers=EN)
+        self.assertEqual(status, expect, body)
+        return body
+
+    def test_a_question_through_a_derived_property_refuses_while_the_definition_under_its_input_waits(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.settled(team)
+            ann = team['ann']
+            self.derive(ann, self.bob, 'pack', 'Double', 'voltage_v * 2')
+            shown = self.shared(ann, 'valuetype:Voltage')
+            self.assertEqual(ann.post(f'{SHARED}/update', {'id': 'valuetype:Voltage', 'version': shown['version'], 'description': 'Measured at rest'})[0], 200)
+            for text in ('SELECT sum(p.voltage_v) FROM (p:pack)', 'SELECT sum(p.Double) FROM (p:pack)'):
+                status, answer = self.bob.post('/api/workspace/query', {'text': text}, headers=EN)
+                self.assertEqual((status, answer['status']), (200, 'refused'), (text, answer))
+                self.assertIn('Voltage', answer['reason'])
+                self.assertNotIn('answer', answer)
+            self.confirm_shared(self.bob, 'valuetype:Voltage')
+            status, answer = self.bob.post('/api/workspace/query', {'text': 'SELECT sum(p.Double) FROM (p:pack)'}, headers=EN)
+            self.assertEqual(answer['status'], 'answered', answer)
+
+    def test_a_formula_confirmed_before_its_columns_had_units_is_checked_again_when_they_get_them(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.settled(team, with_types=False)
+            ann = team['ann']
+            plain = {**CELL, 'properties': [{'column': c} for c in ('voltage_v', 'duration_ms', 'wait_s', 'note')]}
+            self.assertEqual(ann.post('/api/workspace/types', plain)[0], 200)
+            self.confirm_type(self.bob, 'cell')
+            self.derive(ann, self.bob, 'cell', 'total', 'duration_ms + wait_s')   # no unit on either side yet
+            page = self.page(ann, 'cell')
+            status, body = ann.post('/api/workspace/types/update', {**CELL, 'id': 'cell', 'version': page['version']})   # adopts Millis and Seconds
+            self.assertEqual(status, 200, body)
+            self.confirm_type(self.bob, 'cell')
+            self.assertEqual(self.state(out, 'derived:cell:total')[0], 'needs_look')
+            refused = self.confirm_derived(self.bob, 'cell', 'total', 409)
+            self.assertIn('"ms"', refused['error'])
+            self.assertIn('"s"', refused['error'])
+
+    def test_a_unit_changed_under_a_confirmed_formula_sends_it_back_and_its_confirmation_is_refused(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, self.bob = team['ann'], team['bob']
+            for payload in (MILLIS, {**MILLIS, 'english_name': 'Waits', 'name': 'Wait in ms'}):
+                made = self.define(ann, payload)
+                self.confirm_shared(self.bob, made['id'])
+            self.assertEqual(ann.post('/api/workspace/types', {**CELL, 'properties': [{'column': 'voltage_v'}, {'column': 'duration_ms', 'value_type': 'Millis'},
+                                                                                      {'column': 'wait_s', 'value_type': 'Waits'}, {'column': 'note'}]})[0], 200)
+            self.confirm_type(self.bob, 'cell')
+            self.derive(ann, self.bob, 'cell', 'total', 'duration_ms + wait_s')   # ms and ms
+            shown = self.shared(ann, 'valuetype:Waits')
+            status, body = ann.post(f'{SHARED}/update', {'id': 'valuetype:Waits', 'version': shown['version'], 'unit': 's'})
+            self.assertEqual((status, body['edit']), (200, 'value'), body)
+            self.assertEqual(self.state(out, 'derived:cell:total')[0], 'needs_look')
+            self.confirm_shared(self.bob, 'valuetype:Waits')
+            self.confirm_type(self.bob, 'cell')
+            refused = self.confirm_derived(self.bob, 'cell', 'total', 409)
+            self.assertIn('"ms"', refused['error'])
+            self.assertIn('"s"', refused['error'])
+
+    def test_a_type_names_no_waiting_definition_of_a_column_kept_from_the_reader(self):
+        with self.service() as (base, out):
+            team = self.team(base, 'carl')
+            admin, ann, carl, self.bob = team['admin'], team['ann'], team['carl'], team['bob']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            self.define(ann, {'kind': 'value_type', 'english_name': 'SecretMarginPct', 'name': 'Margin', 'base': 'integer', 'unit': '%'})   # waits
+            self.assertEqual(ann.post('/api/workspace/types', {**LOT, 'properties': [{'column': 'size', 'value_type': 'SecretMarginPct'}]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'lot', 'column': 'size', 'visible_to': [ids['ann'], ids['bob']]})[0], 200)
+            self.assertEqual(self.page(self.bob, 'lot')['shared_blocking'], ['valuetype:SecretMarginPct'])
+            page = self.page(carl, 'lot')
+            self.assertNotIn('SecretMarginPct', str(page))
+            self.assertNotIn('shared_blocking', page)   # as for a type that uses none
+
+    def test_a_builder_who_cannot_confirm_reads_one_neutral_reason_whatever_keeps_him_out(self):
+        with self.service() as (base, out):
+            team = self.team(base, 'lena', 'carl')
+            self.settled(team)
+            admin, ann, lena, carl = team['admin'], team['ann'], team['lena'], team['carl']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'cell', 'rules': [{'column': 'note', 'value': 'ok', 'user_ids': [ids['lena']]},
+                                                                                       {'column': '', 'value': '', 'user_ids': [ids['ann'], ids['bob'], ids['carl']]}]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'pack', 'visible_to': [ids['ann'], ids['bob'], ids['lena']]})[0], 200)
+            shown = self.shared(ann, 'valuetype:Voltage')
+            self.assertEqual(ann.post(f'{SHARED}/update', {'id': 'valuetype:Voltage', 'version': shown['version'], 'description': 'Measured at rest'})[0], 200)
+            said = []
+            for person in (carl, lena):   # carl: a using type is kept from him; lena: a row rule limits her on one he may see
+                status, view = person.get(f'{SHARED}/valuetype:Voltage', headers=EN)
+                self.assertEqual(status, 200, view)
+                self.assertFalse(view['can_confirm'])
+                status, refused = person.post(f'{SHARED}/confirm', {'id': 'valuetype:Voltage', 'version': view['version']}, headers=EN)
+                self.assertEqual(status, 403, refused)
+                said.append((view['cannot_confirm'], refused['error']))
+            self.assertEqual(said[0], said[1])
+            self.assertEqual(said[0], ('Needs someone who can open every type that uses it.',) * 2)
+            self.assertTrue(self.shared(self.bob, 'valuetype:Voltage')['can_confirm'])
+            self.assertNotIn('cannot_confirm', self.shared(self.bob, 'valuetype:Voltage'))
+
 @unittest.skipIf(pyshacl is None, 'rdflib and pyshacl come with the check extra')
 class SharedExportTests(SharedCase):
     def files(self, out, username):
