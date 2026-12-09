@@ -118,7 +118,7 @@ def _frame(conn, user: dict | None, english: str) -> dict:
                        'meaning': {'state': held['state'] if held else None, 'element': held['element_id']} if p['enum'] else None, **({'model_written': True} if p['column'] in model else {})})
     return {'row': row, 'content': content, 'dataset': dataset, 'limit': limit, 'fields': fields, 'by_key': {f['key']: f for f in fields}, 'derived': derived,
             'sql': {'name': name, 'rid': rid, 'columns': [c for c in stored if c not in hidden], 'rule': rule, 'in_place': not total or (low == 1 and high == total),
-                    'places': reader_rows.whole_marker(dataset, 'integrity')}}
+                    'places': reader_rows.whole_marker(dataset, 'integrity'), 'distinct': {c: d['distinct'] for c, d in cols.items()}}}
 
 
 @_one_read
@@ -218,9 +218,39 @@ def _by_size(text: str) -> tuple:
     return (number is None, number if number is not None else 0, text)
 
 
+def _option_pass(conn, frame: dict) -> dict[str, list | None]:
+    """The options of every stored field whose import profile says at most OPTION_LIMIT values, read in one statement over the rows this person may read
+    ({column: the values, or None when there are more than OPTION_LIMIT}). The profile ("column".distinct_count: the distinct stored values of the whole
+    table, written with the version by workspace_store.import_records, which every writer goes through) only chooses the fields: one this statement finds
+    more values in gets None, as _options gives it. A field holding a value read as NaN is left out: _options reads it in the order of its rows. Counted
+    (query_sql: field_list), as is each field read on its own."""
+    from ontology_poc_generator import query_sql   # query_sql reads the workspace's modules this one is read by
+    s = frame['sql']
+    few = [f['column'] for f in frame['fields'] if not f['derived'] and not f.get('ai_text') and f['column'] in s['columns']
+           and s['distinct'].get(f['column'], OPTION_LIMIT + 1) <= OPTION_LIMIT]
+    if not few:
+        return {}
+    texts = [row_text(_quote(c)) for c in few]
+    arrays = ', '.join(f'json_group_array(DISTINCT {t}) FILTER (WHERE {t} IS NOT NULL)' for t in texts)
+    got = conn.execute(f'SELECT {arrays} FROM {s["name"]} WHERE ({s["rule"][0]})', s['rule'][1]).fetchone()
+    out = {}
+    for column, array in zip(few, got):
+        seen = json.loads(array) if array else []
+        if len(seen) <= OPTION_LIMIT and any(math.isnan(n) for v in seen if (n := _number(v)) is not None):
+            query_sql.fell_back('field_list', 'a value read as NaN, listed in the order of the rows')
+            continue
+        out[column] = seen if len(seen) <= OPTION_LIMIT else None
+    query_sql._ran('field_list')
+    return out
+
+
 def _options(conn, frame: dict, field: dict) -> list[dict] | None:
     """The values a filter on this field can be picked from, read from the rows this person may read (so a limited person is not told what the whole data holds):
-    None when there are more than OPTION_LIMIT of them. They are sorted from the order they first come in, which decides where a value read as NaN goes."""
+    None when there are more than OPTION_LIMIT of them. They are sorted from the order they first come in, which decides where a value read as NaN goes.
+    A field _option_pass read (frame['options']) is taken from it."""
+    read = (frame.get('options') or {}).get(field['column'], ...) if not field['derived'] else ...
+    if read is not ...:
+        return None if read is None else [{'value': v, 'label': field['labels'].get(v)} for v in sorted(read, key=_by_size)]
     if field['derived']:   # worked out in Python: read on the rows this person may read
         seen = list(dict.fromkeys(v for r in _fetch(conn, _picking(frame), columns=[]) if (v := _row_text(_value(r, field))) is not None))
     else:
@@ -647,6 +677,7 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
 def explore_meta(conn, user: dict | None, english: str) -> dict:
     """What the explorer offers on a type: its fields (with the values a filter can be picked from), the views, and the relations a pivot can go through."""
     table = _frame(conn, user, english)
+    table['options'] = _option_pass(conn, table)   # the fields with few values, in one statement
     row = table['row']
     return {'type': _type_line(conn, user, row), 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows': _count(conn, _picking(table)),
             'rows_limited': table['limit'] is not None, 'fields': [_field_view(conn, table, f) for f in table['fields']],

@@ -9,6 +9,7 @@ a dbt import writes no rows), at the moment each version is written."""
 from __future__ import annotations
 
 import json
+import sqlite3
 import unittest
 from unittest import mock
 
@@ -68,6 +69,14 @@ class WriterBound(unittest.TestCase):
         self.assertFalse(any(o.startswith(('pipeline:', 'action:', 'source:')) or o == 'dbt' for o in got.origins), got.origins)
 
 
+def outcome(read):
+    """What a reading gives, or the error it stops on: a stored value that is not UTF-8 stops either reading (which column is met first may differ)."""
+    try:
+        return read()
+    except sqlite3.OperationalError as exc:
+        return {'error': str(exc).split(' column ')[0]}
+
+
 class FieldList(world.QueryWorld):
     test_query_and_qa_answer_as_the_python_engine_does = None
 
@@ -86,7 +95,8 @@ class FieldList(world.QueryWorld):
             conn = open_workspace(out / 'workspace.sqlite')
             try:
                 askers = [None, *(accounts.get_user(conn, ids[u]) for u in ('ann', 'rita', 'esme', 'hank', 'vic'))]
-                table = conn.execute("SELECT d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id WHERE d.name = 'things'").fetchone()[0]
+                table, dataset_id = conn.execute("SELECT d.table_name, d.id FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id WHERE d.name = 'things'").fetchone()
+                profile = dict(conn.execute('SELECT name, distinct_count FROM "column" WHERE dataset_id = ?', (dataset_id,)).fetchall())
                 for state in ('as uploaded', 'stale profile', 'odd'):
                     if state == 'stale profile':   # values written in place: the profile no longer bounds them (no writer does this; the answer holds all the same)
                         self.made_values(conn, 1209)
@@ -96,15 +106,18 @@ class FieldList(world.QueryWorld):
                         seen = []
                         conn.set_trace_callback(seen.append)
                         try:
-                            meta = explorer.explore_meta(conn, user, 'thing')
+                            with mock.patch.object(explorer, 'list_views', lambda *a: []):   # a view's check on the team's data stops on a value that is not UTF-8 itself
+                                meta = outcome(lambda: explorer.explore_meta(conn, user, 'thing'))
                         finally:
                             conn.set_trace_callback(None)
-                        got = {f['key']: f['options'] for f in meta['fields']}
-                        self.assertEqual(json.dumps(got, ensure_ascii=False), json.dumps(self.options_each(conn, user, 'thing'), ensure_ascii=False),
-                                         (state, user and user['username']))
-                        if state == 'as uploaded':
+                        each = outcome(lambda: self.options_each(conn, user, 'thing'))
+                        got = meta if 'error' in meta else {f['key']: f['options'] for f in meta['fields']}
+                        self.assertEqual(json.dumps(got, ensure_ascii=False), json.dumps(each, ensure_ascii=False), (state, user and user['username']))
+                        if state == 'as uploaded':   # one statement for the fields the profile says have few values, one each for the others
+                            many = [f['key'] for f in meta['fields'] if not f['derived'] and profile[f['key']] > explorer.OPTION_LIMIT]
                             reads = [s for s in seen if table in s and 'DISTINCT' in s and 'MIN(' not in s]
-                            self.assertEqual(len(reads), 1, (user and user['username'], reads))
+                            self.assertEqual(len(reads), 1 + len(many), (user and user['username'], many, [r[:80] for r in reads]))
+                            self.assertLess(len(many), len([f for f in meta['fields'] if not f['derived']]) - 1)
             finally:
                 conn.close()
 
