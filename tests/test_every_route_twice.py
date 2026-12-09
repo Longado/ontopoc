@@ -73,6 +73,8 @@ FOLLOW_QUESTION = 'And of those, how many are there?'   # a follow-up (W5): aske
 DOC_QUESTION = 'Is a paid order shipped within five working days, is the list price of an order reviewed, and may a delivered order be returned within thirty days?'
 # The fake model declines this one (no query), so the refusal, which names waiting documents to those who may read them, is compared too.
 DECLINE_QUESTION = 'May a delivered order be returned within thirty days?'
+# The fake model answers this one with a list of the orders (V3): its table is downloaded as CSV and .xlsx, every row the reader may read.
+LIST_QUESTION = 'Which orders are there?'
 # Rule items (rule_items): a small vocabulary over the order words, one confirmed item citing the visible document in every state, and in the doc variant one
 # citing the builders-only document, which the viewer must not see a trace of.
 ORDER_TERMS = 'term,kind,values,unit\nstatus,input,paid|cancelled|delivered,\nshipped,output,0|1,\nrefunded,output,0|1,\nlist_price,input,0..100000,\nreviewed,output,0|1,\n'
@@ -151,6 +153,8 @@ CALLS = [
     ('GET', '/api/workspace/types/order/derived/gross/log', None),
     ('GET', '/api/workspace/types/secret', None),
     ('GET', '/api/workspace/types/secret/objects', None),
+    ('GET', '/api/workspace/types/order/download', None),   # a type's rows as .xlsx with its provenance sheet: the reader's rows and columns only (downloads)
+    ('GET', '/api/workspace/types/secret/download', None),
     ('GET', '/api/workspace/relations', None),
     ('GET', '/api/workspace/relations/order_customer', None),
     ('GET', '/api/workspace/relations/order_customer/log', None),
@@ -251,6 +255,9 @@ CALLS = [
     ('GET', '/api/workspace/ask/threads/1', None),   # vera's thread: her turn (asked before the row rule) re-checked for her and worked out again for lena, never the stored count
     ('GET', '/api/workspace/ask/threads/{t}', None),
     ('GET', '/api/workspace/checked/question/{q}', None),
+    ('POST', '/api/workspace/ask', {'question': LIST_QUESTION}),   # a list of the orders the reader may read, kept with its id (V3)
+    ('GET', '/api/workspace/ask/{q}/download?format=csv', None),   # its table, every row: a GET that writes nothing (downloads)
+    ('GET', '/api/workspace/ask/{q}/download?format=xlsx', None),   # ...and as .xlsx with its provenance sheet
     ('POST', '/api/workspace/query', {'text': 'SELECT count(o) FROM (o:order)'}),
     ('POST', '/api/workspace/query', {'text': 'SELECT LIST o FROM (o:order)'}),
     ('POST', '/api/workspace/query', {'text': 'SELECT c.customer_id, count(o) FROM (o:order)-[:order_customer]->(c:customer) GROUP BY c.customer_id'}),
@@ -523,7 +530,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # The GET dispatchers under the role table's wildcard patterns, and how many branches each has on its path or query (counted from the source by BRANCH). A
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
-DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 8, 'pipelines_get': 7, 'ask_get': 5, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
+DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 9, 'pipelines_get': 7, 'ask_get': 6, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3, 'functions_route': 3}
@@ -585,7 +592,8 @@ class RecordingModel:
             asked = json.loads(user_prompt).get('asked')
         except (ValueError, AttributeError):
             asked = None
-        item = {'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION else COUNT
+        item = ({'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION
+                else {**COUNT, 'query': {**COUNT['query'], 'list': {}}} if asked == LIST_QUESTION else COUNT)
         if system_prompt.startswith(STEPS_SYSTEM_PROMPT[:200]):   # a plan in steps (a shared thread is asked so): the same count, as one step
             return ModelCompletion('test', 'test-model', json.dumps({'reasoning': 'test', 'steps': [{'purpose': 'count', 'query': 'SELECT count(o) FROM (o:order)'}]}))
         return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, **item}]}, ensure_ascii=False))

@@ -26,6 +26,10 @@ ROUTES: list[tuple[str, str, str]] = [
     ('GET', r'/api/workspace/readiness', SESSION),   # what this server is set up for: per capability a boolean and a reason code; the setting's name to an admin only (readiness)
     ('POST', r'/api/auth/tokens(/revoke)?', SESSION),
     # read
+    # downloads with provenance (downloads, V3): a type's rows as .xlsx, a kept answer's table as CSV or .xlsx; GETs that write nothing (one read, rolled back),
+    # holding only the rows and columns the reader (or the person a token acts as) may read, with a provenance sheet naming them; past MAX_ROWS refused (413)
+    ('GET', r'/api/workspace/types/[^/]+/download', 'viewer'),
+    ('GET', r'/api/workspace/ask/[0-9]+/download', 'viewer'),
     ('GET', r'/api/workspace/(datasets|types|relations)(/.+)?', 'viewer'),   # what a person sees of types and relations is filtered by who they are (type_access); a dataset's rows (?format=csv or xlsx) are refused to a viewer and to whom it is hidden (dataset_hidden)
     ('GET', r'/api/workspace/graph/(relations|lineage)', 'viewer'),   # the drawings leave out what this person may not see, like the pages they are made of (ontology_graph)
     ('GET', r'/api/workspace/(tasks|relation-form|queue(/group)?)', 'builder'),   # the task list quotes keys and the reasons the model's suggestions were dropped, which carry values

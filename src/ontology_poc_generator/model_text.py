@@ -378,18 +378,25 @@ def file_payload(content_type: str, body: bytes, headers: dict | None = None):
     is read as {drafted_by_model: true, file: ...}: the file says it is the model's, and only its contents are cleared by that (LABELS). A CSV or a workbook whose
     headers carry MODEL_WRITTEN_HEADER is read as a table {columns: its first row, rows, model_written: the columns named}: only those columns' cells are cleared.
     A drafted set in a lab's template is read cell by cell (_template_cells): only the cells its provenance sheet says the drafter wrote, in a column its
-    MODEL_WRITTEN_HEADER names, are cleared."""
+    MODEL_WRITTEN_HEADER names, are cleared. A workbook read as a table, and a download with provenance (downloads: its provenance sheet), is read every
+    sheet cell by cell: the first as the table, the others under sheets (nothing in them cleared), and the file's other parts under parts."""
     headers = headers or {}
     named = headers.get(MODEL_WRITTEN_HEADER)
-    if named and not headers.get(DRAFTED_HEADER) and (content_type.startswith('text/csv') or content_type == _XLSX):
+    workbook = content_type == _XLSX and not headers.get(DRAFTED_HEADER) and (named or _with_provenance(body))
+    if workbook or (named and not headers.get(DRAFTED_HEADER) and content_type.startswith('text/csv')):
         from urllib.parse import unquote
-        if content_type == _XLSX:
+        out = {}
+        if workbook:
             from openpyxl import load_workbook
-            sheet = load_workbook(io.BytesIO(body), read_only=True).worksheets[0]
-            table = [['' if v is None else str(v) for v in row] for row in sheet.iter_rows(values_only=True)]
+            book = load_workbook(io.BytesIO(body), read_only=True)
+            sheets = {ws.title: [['' if v is None else str(v) for v in row] for row in ws.iter_rows(values_only=True)] for ws in book.worksheets}
+            table = next(iter(sheets.values()), [])
+            with zipfile.ZipFile(io.BytesIO(body)) as z:
+                parts = {n: _TAG.sub('\n', z.read(n).decode('utf-8', 'replace')) for n in z.namelist() if not _CELL_PARTS.fullmatch(n)}
+            out = {'sheets': dict(list(sheets.items())[1:]), 'parts': parts}
         else:
             table = [list(row) for row in csv.reader(io.StringIO(body.decode('utf-8-sig', 'replace')))]
-        return {'columns': table[0] if table else [], 'rows': table[1:], 'model_written': json.loads(unquote(named))}
+        return {'columns': table[0] if table else [], 'rows': table[1:], 'model_written': json.loads(unquote(named)) if named else [], **out}
     if content_type.startswith('application/zip') or content_type == _XLSX:
         with zipfile.ZipFile(io.BytesIO(body)) as z:
             read = {n: z.read(n).decode('utf-8', 'replace') for n in z.namelist()}
@@ -401,6 +408,17 @@ def file_payload(content_type: str, body: bytes, headers: dict | None = None):
     if not headers.get(DRAFTED_HEADER):
         return read
     return (content_type == _XLSX and _template_cells(body, read, named)) or {'drafted_by_model': True, 'file': read}
+
+
+def _with_provenance(body: bytes) -> bool:
+    """Whether a workbook is a download with provenance (downloads.PROVENANCE_SHEETS names its last sheet)."""
+    from ontology_poc_generator.downloads import PROVENANCE_SHEETS   # tests only: the download's own sheet
+    try:
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            listed = z.read('xl/workbook.xml').decode('utf-8', 'replace')
+    except (zipfile.BadZipFile, KeyError):
+        return False
+    return any(f'name="{name}"' in listed for name in PROVENANCE_SHEETS)
 
 
 def _template_cells(body: bytes, read: dict, named: str | None) -> dict | None:

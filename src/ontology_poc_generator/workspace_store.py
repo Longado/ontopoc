@@ -1250,9 +1250,14 @@ def _set_current(conn, who: str, dataset: dict) -> None:
 
 def dataset_records(conn, dataset: dict) -> list[dict]:
     """Every row of one stored dataset version, in the order it was stored, as {column: text or None}."""
+    return list(each_record(conn, dataset))
+
+
+def each_record(conn, dataset: dict):
+    """dataset_records one row at a time, for a reader that keeps only some or writes each out (a download: object_types.type_objects)."""
     cursor = conn.execute(f'SELECT * FROM {_quote(dataset["table_name"])} ORDER BY {table_row(conn, _quote(dataset["table_name"]))}')   # rowid, or its other name (sql_names)
     names = [c[0] for c in cursor.description]
-    return [dict(zip(names, row)) for row in cursor]
+    return (dict(zip(names, row)) for row in cursor)
 
 
 def _canonical(value):

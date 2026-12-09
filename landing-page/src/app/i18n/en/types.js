@@ -52,6 +52,7 @@ export default {
   "page.whyLook": "Why it needs another look",
   "page.waitingNote": "Its properties and objects are not shown until it is confirmed.",
   "page.edit": "Edit",
+  "page.download": "Download Excel (with provenance)",
   "page.addAction": "+ Action",
   "page.addActionTitle": "This type has no actions yet: add the first one here (it writes data only after approval)",
   "page.confirm": "Confirm this object type",

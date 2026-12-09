@@ -586,7 +586,7 @@ def _put(cell, value) -> None:
     cell.value = value
 
 
-def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, found: list[dict]) -> list[tuple]:
+def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, found: list[dict], reader: str) -> list[tuple]:
     links = sum(k['count'] for k in found if k['kind'] == 'external_links')
     d = the_set['defaults']
     values = ', '.join(f'{v["value"]} × {v["count"]}' for v in d.get('by_value') or [])
@@ -608,7 +608,8 @@ def _note(the_set: dict, set_id: int, content: dict, row: dict, formulas: int, f
             (tr('约定', 'Convention'), tr(f'{content["english_name"]}，第 {row["version"]} 版，{row["confirmed_by"]} 确认', f'{content["english_name"]}, version {row["version"]}, confirmed by {row["confirmed_by"]}')),
             (tr('公式', 'Formulas'), tr(f'{formulas} 个换成保存的值或去掉；去掉 {links} 个外部链接',
                                       f'{formulas} replaced by their saved value or removed; {links} external link{"" if links == 1 else "s"} removed')),
-            (tr('没有带上', 'Left out'), '; '.join(_left_out_said(found)) or tr('没有', 'nothing'))]
+            (tr('没有带上', 'Left out'), '; '.join(_left_out_said(found)) or tr('没有', 'nothing')),
+            (tr('读者', 'Reader'), reader)]   # who read it, as every download with provenance names them (downloads.reader_name)
 
 
 # A number format a value cell may keep: digits, separators, percent, exponent and date or time parts only. One with literal text ("=x", \x), sections (;;;
@@ -661,6 +662,11 @@ def _whitelisted(source, saved, out, last: int | None, header: int | None) -> li
     return replaced
 
 
+def without_names(part: bytes) -> bytes:
+    """xl/workbook.xml without the empty <definedNames /> openpyxl always writes (_bare; a download's workbook: downloads)."""
+    return part.replace(b'<definedNames />', b'').replace(b'<definedNames/>', b'')
+
+
 def _bare(data: bytes) -> bytes:
     """The saved file without the empty <definedNames /> openpyxl always writes: the export carries no defined name, and holds no element for one."""
     packed = io.BytesIO()
@@ -668,12 +674,12 @@ def _bare(data: bytes) -> bytes:
         for item in made.infolist():
             part = made.read(item)
             if item.filename == 'xl/workbook.xml':
-                part = part.replace(b'<definedNames />', b'').replace(b'<definedNames/>', b'')
+                part = without_names(part)
             kept.writestr(item, part)
     return packed.getvalue()
 
 
-def _workbook(data: bytes, content: dict, row: dict, the_set: dict, set_id: int) -> bytes:
+def _workbook(data: bytes, content: dict, row: dict, the_set: dict, set_id: int, reader: str) -> bytes:
     """A new workbook from the whitelist (the module's note): nothing of the template is carried that is not named there."""
     import openpyxl
     source = openpyxl.load_workbook(io.BytesIO(data))   # read only: values, looks, sizes; nothing in it is run
@@ -703,7 +709,7 @@ def _workbook(data: bytes, content: dict, row: dict, the_set: dict, set_id: int)
             _put(cell, value)
             provenance.append([sheet['name'], cell.coordinate, case['id'], column['header'], _said(source_of), detail])
     provenance += replaced + [[None, None, None, None, _said('left_out'), said] for said in _left_out_said(found)]
-    for title, lines in ((NOTE_SHEET, _note(the_set, set_id, content, row, len(replaced), found)), (PROVENANCE_SHEET, provenance)):
+    for title, lines in ((NOTE_SHEET, _note(the_set, set_id, content, row, len(replaced), found, reader)), (PROVENANCE_SHEET, provenance)):
         added = book.create_sheet(title)
         for r, line in enumerate(lines, 1):
             for c, value in enumerate(line, 1):
@@ -735,7 +741,8 @@ def export(conn, user: dict | None, set_id, template) -> tuple[str, bytes, dict]
         _refuse('模板文件不在了，请重新上传', 'The template file is missing; upload it again', 409)
     name = re.sub(r'[^A-Za-z0-9_.-]+', '-', f'{content["english_name"]}-{the_set.get("dataset") or set_id}')
     model = model_columns(content)
-    return (drafted_file_name(name, the_set.get('origin'), bool(model), 'xlsx'), _workbook(found[0], content, row, the_set, int(set_id)),
+    from ontology_poc_generator.downloads import reader_name   # downloads is built on this module's writer
+    return (drafted_file_name(name, the_set.get('origin'), bool(model), 'xlsx'), _workbook(found[0], content, row, the_set, int(set_id), reader_name(user)),
             drafted_headers(the_set.get('origin'), model))
 
 

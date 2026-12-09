@@ -152,6 +152,8 @@ export default {
   "steps.carriedDropped_other": "这条对话里有 {n} 个前面的问题没有带进这次回答。{reasons}",
   "card.broken": "这条回答在这里显示不了。",
   "card.basis": "查看依据",
+  "card.download.csv": "下载 CSV",
+  "card.download.xlsx": "下载 Excel（含出处）",
   "saved.missing": "没有这条问题",
   "history.aria": "我问过的问题",
   "history.title": "我问过的",

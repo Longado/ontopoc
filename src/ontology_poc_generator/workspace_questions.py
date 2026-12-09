@@ -1039,8 +1039,14 @@ def _columns_of(sc: dict, start: str, named: list[str]) -> list[str]:
     return list(dict.fromkeys([*key, *rest]))
 
 
+EVERY_ROW = 'every row'   # a page no request can name (the routes take digits): every object of a list at once, for a download of its table (downloads)
+
+
 def _page_of(rows: list, size: int, page) -> tuple[list, int, int]:
-    """(the rows of the page, the page, the number of pages): a page past the last is the last, one before the first the first, as the objects tab pages."""
+    """(the rows of the page, the page, the number of pages): a page past the last is the last, one before the first the first, as the objects tab pages.
+    EVERY_ROW: all of them, as one page."""
+    if page == EVERY_ROW:
+        return rows, 1, 1
     pages = max(1, -(-len(rows) // size))
     page = min(max(page if isinstance(page, int) and not isinstance(page, bool) else 1, 1), pages)
     return rows[(page - 1) * size:page * size], page, pages
