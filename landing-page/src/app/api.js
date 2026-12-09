@@ -18,7 +18,7 @@ async function request(path, options = {}) {
   if (response.status === 401 && path !== "/api/auth/login") onSignedOut();   // the session ended (or never was): back to the sign-in form
   if (!response.ok) {
     throw Object.assign(new Error(body?.error || (getLocale() === "zh" ? `服务返回了 ${response.status}` : `The service answered ${response.status}`)), {
-      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python, next: body?.next,
+      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python, next: body?.next, previewUnavailable: body?.preview_unavailable,
     });
   }
   return body;

@@ -135,6 +135,8 @@ export default {
   "upl.renamedHeaders": "Headers stored under another name: {headers} (names that differ only in case count as one, and one of rowid, _rowid_ and oid is kept for the row's number; an update by key matches the file's headers the same way)",
   "upl.renamedOne": "\"{written}\" as \"{stored}\"",
   "upl.askFootFormulas": "Continuing writes a new version with what was read as above",
+  "upl.askFootUnavailable": "Continuing writes a new version without a preview",
+  "upl.noPreviewText": "What this upload sends back to Needs review and which board numbers it changes are not worked out before it is written.",
   "formula.asTextCount_one": "{count} formula cell had no saved result and was read as its formula text",
   "formula.asTextCount_other": "{count} formula cells had no saved result and were read as their formula text",
   "preview.csvNote": "Text starting with = + - @ gets a leading ' in the download",

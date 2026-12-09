@@ -6,7 +6,7 @@ import { ImpactList } from "./ImpactList.jsx";
 import { impactMatters } from "./impactModel.js";
 import { Select } from "./Select.jsx";
 import { diffRowLines, diffText, formulaLines, headerLines } from "./versionText.js";
-import { ACCEPT, MAX_TOTAL, afterUpload, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, stagedPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
+import { ACCEPT, MAX_TOTAL, afterPreviewError, afterUpload, askFootKey, askNotes, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, stagedPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
 
 const WHO_KEY = "ontopoc.who";
 
@@ -147,7 +147,17 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       const payload = reviewedPayload ?? stagedPayload(who, files, (await Promise.all(files.map(stageFile))).map((s) => s.staged), choices);   // each file sent as itself first
       if (!isCurrent()) return;
       if (!reviewedPayload && (changesExisting(payload) || hasExcel(files))) {   // an Excel file is tried on a copy too: its formula notes come before the write
-        const found = await previewUpload(payload);
+        let found;
+        try {
+          found = await previewUpload(payload);
+        } catch (e) {
+          const ask = afterPreviewError(payload, e);   // above the size a preview is tried at: say so, and ask before writing
+          if (!ask) throw e;
+          if (!isCurrent()) return;
+          setReview(ask);
+          setPhase("ask");
+          return;
+        }
         if (!isCurrent()) return;
         const notes = previewFormulaLines(found.read_changes);
         if (found.moved.length || impactMatters(found.boards) || notes.length) {
@@ -180,6 +190,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       <h2>{presetTarget ? t("data.upl.titleVersion", { name: presetTarget }) : t("data.upl.title")}</h2>
       {phase === "ask" && (
         <>
+          {askNotes(review).map((line, i) => <p key={line} className={i === 0 ? "warn" : "muted"}>{line}</p>)}
           {formulaNotes.length > 0 && (
             <>
               <p><strong>{t("data.upl.formulaTitle")}</strong></p>
@@ -225,7 +236,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       </div>
       {phase === "ask" ? (
         <div className="actions">
-          <span className="muted">{t(moved.length ? "data.upl.askFoot" : boards && impactMatters(boards) ? "data.upl.askFootBoards" : "data.upl.askFootFormulas")}</span>
+          <span className="muted">{t(askFootKey(review))}</span>
           <button className="plain" onClick={edited}>{t("data.upl.back")}</button>
           <button className="primary" onClick={() => send(review.payload)}>{t("data.upl.continue")}</button>
         </div>

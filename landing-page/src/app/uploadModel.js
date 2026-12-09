@@ -1,5 +1,6 @@
 import { t } from "./i18n/index.js";
 import { formulaLines } from "./versionText.js";
+import { impactMatters } from "./impactModel.js";
 
 // The upload dialog's decisions, before anything is sent. A file whose name is already a dataset is never guessed about:
 // the person says whether it makes a new dataset, updates one by key, or overwrites one.
@@ -138,4 +139,25 @@ export function resultLine(r) {
   }
   if (r.mode === "overwrite") return t("data.upl.r.overwrite", { name: r.name, count: r.rows, version: r.version, same });
   return t("data.upl.r.new", { name: r.name, count: r.rows });
+}
+
+/** What to ask when the preview was refused because a file is above the size it can be tried at (the service marks it previewUnavailable): the upload can still
+ * be made, after the person reads that nothing was worked out first. Any other refusal is null: it stays an error on the pick step (an update by key at that size). */
+export function afterPreviewError(payload, error) {
+  if (!error?.previewUnavailable) return null;
+  return { payload, moved: [], boards: null, formulaNotes: [], unavailable: error.message };
+}
+
+/** The lines above the question when no preview could be made: the service's words, what is not worked out, and the overwrite warning for a file that replaces a dataset. */
+export function askNotes(review) {
+  if (!review?.unavailable) return [];
+  const overwrites = review.payload.files.some((f) => f.mode === "overwrite");
+  return [review.unavailable, t("data.upl.noPreviewText"), ...(overwrites ? [t("data.upl.overwriteHint")] : [])];
+}
+
+/** The key of the line beside the way on: what continuing does. */
+export function askFootKey(review) {
+  if (review?.unavailable) return "data.upl.askFootUnavailable";
+  if (review?.moved?.length) return "data.upl.askFoot";
+  return review?.boards && impactMatters(review.boards) ? "data.upl.askFootBoards" : "data.upl.askFootFormulas";
 }

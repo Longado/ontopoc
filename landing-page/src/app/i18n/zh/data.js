@@ -135,6 +135,8 @@ export default {
   "upl.renamedHeaders": "表头换了名字存下：{headers}（只差大小写的名字算同一个，rowid、_rowid_、oid 三个要留一个给行号；按主键更新时，文件里的表头也这样对上）",
   "upl.renamedOne": "“{written}”存为“{stored}”",
   "upl.askFootFormulas": "继续就按上面读到的内容写入新版本",
+  "upl.askFootUnavailable": "继续就不经预览直接写入新版本",
+  "upl.noPreviewText": "这次上传会让哪些定义回到待复核、看板上哪些数字会变，写入前都不会先算出来。",
   "formula.asTextCount_one": "{count} 个公式格子没有存下计算结果，按公式原文读入",
   "formula.asTextCount_other": "{count} 个公式格子没有存下计算结果，按公式原文读入",
   "preview.csvNote": "以 = + - @ 开头的文字，下载时前面会多一个 '",
