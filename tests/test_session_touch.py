@@ -209,6 +209,42 @@ class SessionTouchTests(TouchTestCase):
                 self.assertEqual(conn.execute('SELECT last_used_at FROM api_token').fetchone()[0], _stamp(later))
 
 
+    def test_an_error_other_than_busy_is_raised_and_leaves_the_connection_as_it_was(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                path, conn, admin = self.workspace(mode)
+                token = accounts.start_session(conn, admin['id'], T0)
+                read_only = sqlite3.connect(f'file:{path}?mode=ro', uri=True, isolation_level=None)
+                self.addCleanup(read_only.close)
+                read_only.execute(f'PRAGMA busy_timeout = {OWN_WAIT_MS}')
+                with self.assertRaises(sqlite3.OperationalError) as caught:
+                    accounts.session_user(read_only, token, T0 + timedelta(minutes=5))
+                self.assertEqual(caught.exception.sqlite_errorcode & 0xff, sqlite3.SQLITE_READONLY)
+                self.after_touch(read_only)
+
+    def test_a_touch_that_fails_inside_a_transaction_the_connection_opened_for_it_is_taken_back(self):
+        """Python's default isolation level opens a transaction before the write; a busy write leaves it open, and the touch rolls it back."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                path, conn, admin = self.workspace(mode)
+                token = accounts.start_session(conn, admin['id'], T0)
+                legacy = sqlite3.connect(str(path), timeout=OWN_WAIT_MS / 1000)   # isolation_level ''
+                self.addCleanup(legacy.close)
+                with write_lock(path):
+                    self.assertEqual(accounts.session_user(legacy, token, T0 + timedelta(minutes=5))['username'], 'root')
+                    self.after_touch(legacy)
+                self.assertTrue(can_take_write_lock(path))
+                self.assertEqual(self.seen(conn, token), (_stamp(T0),))
+
+    def test_a_session_always_has_a_last_seen_time(self):
+        """Unlike a token's last use, there is no first touch to record: start_session sets last-seen and the column cannot be empty."""
+        path, conn, admin = self.workspace('delete')
+        token = accounts.start_session(conn, admin['id'], T0)
+        self.assertEqual(self.seen(conn, token), (_stamp(T0),))
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute('UPDATE session SET last_seen_at = NULL')
+
+
 class Raw:
     """A request whose dropped connection is an answer (None), not an exception."""
     def __init__(self, port):
@@ -236,11 +272,15 @@ class Raw:
 class ServiceTouchTests(TouchTestCase):
     @contextmanager
     def service(self, mode):
-        real = sqlite3.connect
+        class FastSqlite:
+            """sqlite3 as workspace_store sees it, with the workspace's own busy wait patched down from 30 s; nothing else in the process is changed."""
+            def __getattr__(self, name):
+                return getattr(sqlite3, name)
 
-        def connect(*args, **kwargs):   # the service's own busy wait, patched down from 30 s for this test
-            kwargs['timeout'] = OWN_WAIT_MS / 1000
-            return real(*args, **kwargs)
+            @staticmethod
+            def connect(*args, **kwargs):
+                kwargs['timeout'] = OWN_WAIT_MS / 1000
+                return sqlite3.connect(*args, **kwargs)
         out = self.folder / mode
         out.mkdir()
         path = out / 'workspace.sqlite'
@@ -248,7 +288,7 @@ class ServiceTouchTests(TouchTestCase):
         self.assertEqual(conn.execute(f'PRAGMA journal_mode = {mode}').fetchone()[0], mode)
         accounts.create_user(conn, 'root', 'Admin', 'admin', GOOD, 'host', must_change=False)
         conn.close()
-        with mock.patch.object(workspace_store.sqlite3, 'connect', connect):
+        with mock.patch.object(workspace_store, 'sqlite3', FastSqlite()):
             server = ontology_server.make_server(port=0, output_dir=out)
             thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
             thread.start()
