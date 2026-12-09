@@ -26,7 +26,8 @@ number in the refusal to delete (its users must all be gone first). No count ove
 
 One bit is given on purpose (the Leader's ruling on the review of 9d075e63): whether this builder could confirm it, which asks about every using type, those kept
 from them included. A builder who could not reads can_confirm false with one neutral reason, the same words whatever keeps them out (a type kept from them, or a
-row rule or column limit on one they see): cannot_confirm_text. The refusal to delete already gives as much (its count of the others)."""
+row rule or column limit on one they see): cannot_confirm_text. Who else could confirm it and what holds it are shown only beside a button that works, and
+counts are given type by type, so nothing else in the response differs by cause. The refusal to delete already gives as much (its count of the others)."""
 from __future__ import annotations
 
 from ontology_poc_generator import other_names, value_types
@@ -266,10 +267,11 @@ def _seen_types(conn, user: dict | None, uses: list[dict]) -> list[str]:
     return list(dict.fromkeys(u['type'] for u in _shown_uses(conn, user, uses)))
 
 
-def judges_seen(conn, user: dict | None, uses: list[dict]) -> bool:
-    """Whether this person reads the counts, the confirm button and what an edit would reach: clear on every using type they may see. What they read depends only
-    on the types they may see, so a type kept from them changes nothing in it; the confirmation itself also asks for the others (may_judge)."""
-    return _clear_on(conn, user, _seen_types(conn, user, uses))
+def _clear_uses(conn, user: dict | None, shown: list[dict]) -> list[dict]:
+    """The uses whose rows a count may quote to this person: on a type they may see and are clear on (no row rule, no column limit). Decided type by type, so
+    whether one type is counted depends on that type alone: never on another using type, kept from them or limited for them."""
+    clear = {t: _clear_on(conn, user, [t]) for t in dict.fromkeys(u['type'] for u in shown)}
+    return [u for u in shown if clear[u['type']]]
 
 
 def confirmer_names(conn, row: dict, user: dict | None, uses: list[dict] | None = None) -> list[str]:
@@ -280,8 +282,8 @@ def confirmer_names(conn, row: dict, user: dict | None, uses: list[dict] | None 
 
 
 def cannot_confirm_text() -> str:
-    """The one reason a builder reads for not being able to confirm (or preview) it, the same whatever keeps them out: a type kept from them, or a row rule or
-    column limit on one they may see."""
+    """The one reason a builder reads for not being able to confirm it, the same whatever keeps them out: a type kept from them, or a row rule or column limit
+    on one they may see."""
     return tr('要由能打开每一个用到它的类型的人来确认。', 'Needs someone who can open every type that uses it.')
 
 
@@ -315,11 +317,10 @@ def _counts(conn, uses: list[dict], override: dict | None = None) -> list[dict]:
 
 
 def view(conn, user: dict | None, row: dict, counted: bool = False) -> dict:
-    """One definition as this person reads it. `counted`: with the rule counts on every using type, for a reader who may judge it."""
+    """One definition as this person reads it. `counted`: with the rule counts of each using type a builder may see and is clear on (_clear_uses)."""
     content, element_id = _content(row), row['element_id']
     prefix = _prefix(element_id)
     uses = _uses(conn, element_id)
-    judge = judges_seen(conn, user, uses)
     shown = _shown_uses(conn, user, uses)
     body = {'id': element_id, 'kind': 'value_type' if prefix == VALUE_TYPE_PREFIX else 'shared_property', 'english_name': content['english_name'], 'name': content['name'],
             'description': content['description'], **({'other_names': other_names.of(content)} if other_names.of(content) else {}),
@@ -338,11 +339,12 @@ def view(conn, user: dict | None, row: dict, counted: bool = False) -> dict:
         full = may_judge(conn, row, user)   # every using type, those kept from this reader included: the one bit the module docstring says is given
         body.update(can_confirm=bool(full and (user is None or may_confirm(conn, row, user.get('id'))) and not waits), waiting_for=waits,
                     **({} if full else {'cannot_confirm': cannot_confirm_text()}))
-        if judge:   # who else could, as far as the types this reader may see go
+        if full:   # who else could, and what holds it: only beside a button that works, so the shape is the same whatever keeps a reader out
             others = confirmer_names(conn, row, user, uses)
             body.update(who_can_confirm=others, held=held_note(conn, row, others))
-    if counted and judge:
-        body['counts'] = _counts(conn, shown)
+    clear = _clear_uses(conn, user, shown) if counted and _builder(user) else []
+    if clear:
+        body['counts'] = _counts(conn, clear)
     return body
 
 
@@ -457,18 +459,16 @@ def delete(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 def reach(conn, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/shared/reach {id, ...the fields an edit would change}: what saving it would do, nothing written. {'edit': value, wording or none, 'used_by',
     'confirmed' (using types confirmed now), 'would_go_back' (those a value edit sends back), 'counts' (a value edit: each using type's inherited rules counted as they
-    would be)}. Only for a reader who may judge it; anyone else is refused (403) without a type named or counted."""
+    would be)}. Any builder: the uses are those they may see, and a count is given for each type they are clear on (_clear_uses), so nothing in it depends
+    on a type kept from them or on why they could not confirm it."""
     with _Reading(conn):
         row = _row(conn, user, payload.get('id'))
-        uses = _uses(conn, row['element_id'])
-        if not judges_seen(conn, user, uses):
-            raise _not_yours()
-        uses = _shown_uses(conn, user, uses)   # a type kept from this reader is not named or counted
+        uses = _shown_uses(conn, user, _uses(conn, row['element_id']))   # a type kept from this reader is not named or counted
         prefix, old = _prefix(row['element_id']), _content(row)
         new = _check(conn, {k: v for k, v in payload.items() if k != 'version'}, prefix, old)
         kind = edit_kind(prefix, old, new)
         confirmed = sorted({u['type'] for u in uses if u['row']['state'] == 'confirmed'})
         return {'edit': kind or 'none', 'used_by': [{'type': u['type'], 'column': u['column'], 'via': u['via'], 'state': u['row']['state']} for u in uses],
                 'confirmed': len(confirmed), 'would_go_back': len(confirmed) if kind == 'value' else 0,
-                'counts': _counts(conn, uses, {row['element_id']: new}) if kind == 'value' else []}
+                'counts': _counts(conn, _clear_uses(conn, user, uses), {row['element_id']: new}) if kind == 'value' else []}
 
