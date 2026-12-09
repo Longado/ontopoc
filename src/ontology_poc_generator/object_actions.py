@@ -1355,7 +1355,8 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         deliver(conn, action, rec['id'], root_now, lambda: tr(f'“{content["name"]}”：{shown}，{tr("；", "; ").join(_plan_text(conn, p) for p in done)}（{rec["submitted_by"]} 提交，{who} 批准）',
                                                               f'"{content["name"]}": {shown}, {"; ".join(_plan_text(conn, p) for p in done)} (submitted by {rec["submitted_by"]}, approved by {who})'), user,
                 columns=_named_columns(content, t, root_now), readable=lambda person: chain_readable(conn, done, person))   # it quotes every step: only to who may read them all
-        queued = email_queued(conn, rec['id']) if counts_readable(conn, t['english_name'], spec_of(conn, action['element_id']), user) else None
+        mailed = email_queued(conn, rec['id'])   # the sender is woken for these whoever approved
+        queued = mailed if counts_readable(conn, t['english_name'], spec_of(conn, action['element_id']), user) else None   # told only to who reads what it was worked out over
         conn.execute('COMMIT')
     except ChainStop as stop:
         conn.execute('ROLLBACK')
@@ -1380,7 +1381,7 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         conn.execute('ROLLBACK')
         raise
     from ontology_poc_generator import notice_email
-    if queued:   # sent by the service's sender, after the commit and outside the lock
+    if mailed:   # sent by the service's sender, after the commit and outside the lock
         notice_email.wake(conn)
     versions = {p['dataset']: p['version'] for p in done if p['written']}
     problems = [recheck_after_write(conn, name, who or tr('未署名', 'unsigned')) for name in versions]   # as after an upload, once the versions stand
@@ -1614,7 +1615,8 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         deliver(conn, action, rec['id'], row_now, lambda: tr(f'“{content["name"]}”：{what_text()}（{rec["submitted_by"]} 提交，{who} 批准）', f'"{content["name"]}": {what_text()} (submitted by {rec["submitted_by"]}, approved by {who})'), user,
                 columns=_named_columns(content, t, row_now if op != 'delete' else found))
         # how many e-mails went to the sender, told to an approver who may read the notice's conditions (the number says whether they held)
-        queued = email_queued(conn, rec['id']) if counts_readable(conn, english, spec_of(conn, action['element_id']), user) else None
+        mailed = email_queued(conn, rec['id'])   # the sender is woken for these whoever approved
+        queued = mailed if counts_readable(conn, english, spec_of(conn, action['element_id']), user) else None   # told only to who reads what it was worked out over
         conn.execute('COMMIT')
     except TypeRefused:   # the record was decided by someone else in between
         conn.execute('ROLLBACK')
@@ -1628,7 +1630,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         conn.execute('ROLLBACK')
         raise
     from ontology_poc_generator import notice_email
-    if queued:   # sent by the service's sender, never from this request or under its lock: the approval does not wait on a mail server
+    if mailed:   # sent by the service's sender, never from this request or under its lock: the approval does not wait on a mail server
         notice_email.wake(conn)
     problem = recheck_after_write(conn, dataset['name'], who or tr('未署名', 'unsigned'))   # as after an upload, once the version stands
     return {'state': 'approved', 'version': version, 'dataset': dataset['name'], 'recheck_error': problem, 'email_queued': queued}

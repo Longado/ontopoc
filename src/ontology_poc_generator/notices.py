@@ -511,6 +511,9 @@ def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: in
     return reached
 
 
+REACHED = ('sent', 'nobody')   # a run's outcomes that say whether anyone was reached (close_run); the others say whether a condition held
+
+
 def run_counts(conn, run_id: int) -> dict:
     counts = {'in_app_sent': 0, 'email_sent': 0, 'email_failed': 0, 'email_queued': 0, **{f'skipped_{r}': 0 for r in SKIP_REASONS}}
     for channel, outcome, reason, n in conn.execute('SELECT channel, outcome, reason, COUNT(*) FROM notify_delivery WHERE run_id = ? GROUP BY channel, outcome, reason', (run_id,)):
@@ -544,7 +547,8 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
         if _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
             doubled = (json.loads(detail) if detail else {}).get('doubled') or []
             seen = [f for f in doubled if user is None or _aggregates_readable(conn, english, [{'aggregate': {'relation': f['relation'], 'column': f['column']}}], user)]   # what it says of the far rows: to whoever may read them all
-            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': outcome, 'reason': reason, **({'counts': run_counts(conn, run_id)} if told else {}),
+            shown = outcome if told or outcome not in REACHED else None   # sent or nobody says whether anyone was reached: as the counts, only to who reads what they were found over
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id)} if told else {}),
                         **({'doubled': seen} if seen else {})})
     return out
 
