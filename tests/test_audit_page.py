@@ -263,7 +263,9 @@ class ChainCheckTests(AuditCase):
             self.assertEqual(admin.get(VERIFY)[1]['first_break'], None)
             with sqlite3.connect(out / 'workspace.sqlite') as conn:
                 deleted = conn.execute("SELECT element_id, after_json FROM log WHERE change = 'deleted'").fetchone()
-                self.assertEqual(json.loads(deleted[1]), {'renamed_from': 'dataset:spare'})
+                renamed = [r for (r,) in conn.execute("SELECT rowid FROM log WHERE element_id = ? AND change <> 'deleted' ORDER BY rowid", (deleted[0],))]
+                self.assertTrue(renamed)
+                self.assertEqual(json.loads(deleted[1]), {'renamed_from': 'dataset:spare', 'lines': len(renamed), 'first': renamed[0], 'last': renamed[-1]})
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM log WHERE element_id = 'dataset:spare'").fetchone()[0], 1)   # the new one starts clean
 
     def test_a_line_renamed_to_another_datasets_deleted_id_breaks(self):
@@ -277,6 +279,104 @@ class ChainCheckTests(AuditCase):
                 target = conn.execute("SELECT rowid FROM log WHERE element_id = 'dataset:things' ORDER BY rowid LIMIT 1").fetchone()[0]
                 conn.execute('UPDATE log SET element_id = ? WHERE rowid = ?', (gone, target))
             self.assertEqual(team['admin'].get(VERIFY)[1]['first_break'], target)
+
+
+    def deleted_and_made_again(self, team, out):
+        ann = team['ann']
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table_csv('spare.csv', THINGS)]})[0], 200)
+        self.assertEqual(ann.post('/api/workspace/datasets/delete', {'name': 'spare'})[0], 200)
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table_csv('spare.csv', THINGS)]})[0], 200)
+        self.assertEqual(team['admin'].get(VERIFY)[1]['first_break'], None)
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        self.addCleanup(conn.close)
+        return conn, conn.execute("SELECT element_id FROM log WHERE change = 'deleted'").fetchone()[0]
+
+    def test_a_renamed_line_put_back_under_its_old_id_breaks(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            conn, gone = self.deleted_and_made_again(team, out)
+            target = conn.execute("SELECT rowid FROM log WHERE element_id = ? AND change <> 'deleted' ORDER BY rowid LIMIT 1", (gone,)).fetchone()[0]
+            with conn:
+                conn.execute("UPDATE log SET element_id = 'dataset:spare' WHERE rowid = ?", (target,))
+            self.assertEqual(team['admin'].get(VERIFY)[1]['first_break'], target)
+
+    def test_a_line_written_after_the_removal_renamed_into_it_breaks(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            conn, gone = self.deleted_and_made_again(team, out)
+            target = conn.execute("SELECT rowid FROM log WHERE element_id = 'dataset:spare'").fetchone()[0]
+            with conn:
+                conn.execute('UPDATE log SET element_id = ? WHERE rowid = ?', (gone, target))
+            self.assertEqual(team['admin'].get(VERIFY)[1]['first_break'], target)
+
+    def test_a_renamed_line_removed_with_the_chain_relinked_is_still_found(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            conn, gone = self.deleted_and_made_again(team, out)
+            deleted = conn.execute("SELECT rowid FROM log WHERE change = 'deleted'").fetchone()[0]
+            with conn:   # the last renamed line taken out, and every later hash worked out again: only the removal's count and range can tell
+                last = conn.execute("SELECT MAX(rowid) FROM log WHERE element_id = ? AND change <> 'deleted'", (gone,)).fetchone()[0]
+                conn.execute('DELETE FROM log WHERE rowid = ?', (last,))
+                renamed = json.loads(conn.execute("SELECT after_json FROM log WHERE change = 'deleted'").fetchone()[0])
+                previous = conn.execute('SELECT hash FROM log WHERE rowid < ? ORDER BY rowid DESC LIMIT 1', (last,)).fetchone()[0]
+                for row in conn.execute(f'SELECT rowid, {", ".join(audit_log.BODY)} FROM log WHERE rowid > ? ORDER BY rowid', (last,)).fetchall():
+                    values = list(row[1:])
+                    if values[2] == gone and values[3] != 'deleted':
+                        values[2] = renamed['renamed_from']
+                    previous = audit_log.link(previous, values)
+                    conn.execute('UPDATE log SET hash = ? WHERE rowid = ?', (previous, row[0]))
+            self.assertEqual(team['admin'].get(VERIFY)[1]['first_break'], deleted)
+
+
+class ScanTests(unittest.TestCase):
+    """The listing as the module answers it, on a log most of which a builder may not read: what SQL hands to Python, the order of the pages, the slot."""
+    ANN = {'id': 2, 'role': 'builder', 'display_name': 'Ann'}
+    TIME = '2026-12-01T10:00:00+00:00'
+
+    def setUp(self):
+        from ontology_poc_generator.workspace_store import open_workspace
+        self.conn = open_workspace(':memory:')
+        self.addCleanup(self.conn.close)
+        for i in range(400):   # the admins' lines (an element no page opens, not hers), and hers
+            audit_log.log_chain.append(self.conn, self.TIME, 'Root', f'setting:s{i}', 'setting_changed', None, None, 1, via_token=None, token=None, ip=None)
+        self.mine = [audit_log.log_chain.append(self.conn, self.TIME, 'Ann', f'note:{i}', 'noted', None, None, 2, via_token=None, token=None, ip=None) for i in range(150)]
+
+    def joined(self, user, between=None):
+        lines, after = [], None
+        while True:
+            body = audit_log.listing(self.conn, user, {'after': [after]} if after else {})
+            lines += body['lines']
+            after = body['more']
+            if between:
+                between()
+                between = None
+            if not after:
+                return lines
+
+    def test_sql_hands_python_only_the_lines_a_builder_may_read(self):
+        with mock.patch.object(audit_log, '_line', wraps=audit_log._line) as seen:
+            lines = self.joined(self.ANN)
+        self.assertEqual(len(lines), 150)
+        self.assertLessEqual(seen.call_count, 150 + 2)
+
+    def test_pages_follow_a_stable_key_when_lines_of_the_same_second_arrive_between_them(self):
+        def more():
+            for i in range(5):
+                audit_log.log_chain.append(self.conn, self.TIME, 'Ann', f'note:late{i}', 'noted', None, None, 2, via_token=None, token=None, ip=None)
+        lines = self.joined(self.ANN, between=more)
+        named = [line['element_id'] for line in lines]
+        self.assertEqual(len(named), len(set(named)))
+        self.assertEqual(set(named), {f'note:{i}' for i in range(150)})
+
+    def test_a_long_scan_and_an_export_take_a_heavy_work_slot(self):
+        with mock.patch.object(audit_log.heavy_work, 'need') as need:
+            audit_log.listing(self.conn, None, {})
+            self.assertEqual(need.call_count, 0)
+            with mock.patch.object(audit_log, 'SCAN_BOUND', 50):
+                audit_log.listing(self.conn, None, {})
+            self.assertEqual(need.call_count, 1)
+            audit_log.export(self.conn, self.ANN, {})
+            self.assertEqual(need.call_count, 2)
 
 
 class RendererTests(AuditCase):
@@ -308,7 +408,7 @@ class LimitedBuilderTests(undo.UndoTests):   # its world and helpers; only the t
 
 
 def load_tests(loader, standard, pattern):
-    own = (ListingTests, AddressTests, ExportTests, ChainCheckTests, RendererTests)
+    own = (ListingTests, AddressTests, ExportTests, ChainCheckTests, ScanTests, RendererTests)
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in own)
     suite.addTest(LimitedBuilderTests('test_a_limited_builder_never_sees_an_action_line_about_a_hidden_row'))
     return suite

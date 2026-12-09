@@ -118,13 +118,9 @@ class ChainTests(ChainCase):
         self.assertEqual(self.conn.execute('SELECT COUNT(DISTINCT hash) FROM log').fetchone()[0], 1000)
 
     def test_ip_erasure_keeps_the_chain(self):
+        old = [log_chain.append(self.conn, '2020-01-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7, token=3, ip='203.0.113.9') for _ in range(2)]
         set_actor(TOKEN_ACTOR, '203.0.113.9')
-        self.lines(4)
-        old = self.rowids()[:2]
-        self.conn.executemany("UPDATE log SET time = '2020-01-01T00:00:00+00:00' WHERE rowid = ?", [(r,) for r in old])   # by hand: the chain breaks there
-        self.conn.execute('UPDATE log SET hash = NULL')
-        self.conn.close()
-        self.conn = open_workspace(self.path)   # sealed again as at an upgrade, so the old times are part of the chain
+        self.lines(2)
         erased = audit_log.erase_addresses(self.conn, now=datetime(2026, 12, 1, tzinfo=timezone.utc), days=180)
         self.assertEqual(erased, 2)
         self.assertEqual([r for (r,) in self.conn.execute('SELECT ip FROM log WHERE rowid IN (?, ?)', old)], [None, None])
@@ -172,10 +168,66 @@ class UpgradeTests(unittest.TestCase):
             finally:
                 again.close()
 
-    def test_an_empty_log_writes_no_start_line(self):
+    def test_a_new_file_starts_its_chain_with_one_line_and_a_second_open_adds_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'workspace.sqlite'
+            for _ in range(2):
+                conn = open_workspace(path)
+                try:
+                    lines = conn.execute('SELECT element_id, change, after_json FROM log').fetchall()
+                    self.assertEqual([(e, c, json.loads(a)) for e, c, a in lines], [('audit', 'audit_chain_started', {'sealed': 0})])
+                finally:
+                    conn.close()
+
+    def test_nulling_every_hash_is_not_sealed_again_but_found(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'workspace.sqlite'
+            conn = open_workspace(path)
+            for i in range(3):
+                log_line(conn, 'Ann', 'objtype:t', 'edited', after={'name': f'T {i}'})
+            first = conn.execute('SELECT MIN(rowid), COUNT(*) FROM log').fetchone()
+            conn.execute('UPDATE log SET hash = NULL')
+            conn.close()
+            conn = open_workspace(path)
+            try:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM log WHERE change = 'audit_chain_started'").fetchone()[0], 1)
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM log WHERE hash IS NULL').fetchone()[0], first[1])
+                got = audit_log.verify(conn)
+                self.assertEqual((got['first_break'], got['breaks']), (first[0], first[1]))
+            finally:
+                conn.close()
+
+    def test_a_second_start_line_is_a_break_though_it_is_chained(self):
         conn = open_workspace(':memory:')
-        self.assertEqual(conn.execute('SELECT COUNT(*) FROM log').fetchone()[0], 0)
-        conn.close()
+        try:
+            log_line(conn, 'Ann', 'objtype:t', 'edited', after={'name': 'T'})
+            extra = log_chain.append(conn, '2026-12-01T00:00:00+00:00', 'OntoPoc', 'audit', 'audit_chain_started', None, json.dumps({'sealed': 0}), None,
+                                     via_token=None, token=None, ip=None)
+            got = audit_log.verify(conn)
+            self.assertEqual((got['first_break'], got['breaks']), (extra, 1))
+        finally:
+            conn.close()
+
+    def test_an_old_failed_sign_ins_address_moves_where_erasure_reaches_it_before_sealing(self):
+        old = self.OLD + ("INSERT INTO log VALUES ('2026-10-04T00:00:00+00:00', '(sign-in)', 'login', 'login_failed', NULL, "
+                          "'{\"name\": \"(unknown name)\", \"client\": \"198.51.100.23\"}', NULL, NULL);")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'workspace.sqlite'
+            raw = sqlite3.connect(path)
+            raw.executescript(old)
+            raw.close()
+            conn = open_workspace(path)
+            try:
+                after, ip, salt, digest = conn.execute("SELECT after_json, ip, ip_salt, ip_digest FROM log WHERE change = 'login_failed'").fetchone()
+                self.assertEqual((json.loads(after), ip), ({'name': '(unknown name)'}, '198.51.100.23'))
+                self.assertEqual(digest, log_chain.address_digest(salt, ip))
+                self.assertIsNone(audit_log.verify(conn)['first_break'])
+                self.assertEqual(audit_log.erase_addresses(conn, now=datetime(2027, 6, 1, tzinfo=timezone.utc), days=180), 1)
+                row = conn.execute("SELECT * FROM log WHERE change = 'login_failed'").fetchone()
+                self.assertFalse([v for v in row if isinstance(v, str) and '198.51.100.23' in v])
+                self.assertIsNone(audit_log.verify(conn)['first_break'])
+            finally:
+                conn.close()
 
 
 class WritersTests(ChainCase):
