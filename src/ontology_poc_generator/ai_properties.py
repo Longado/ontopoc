@@ -200,7 +200,8 @@ def _calls_ahead(conn, content: dict) -> dict:
     """{'to_ask', 'to_retry'}: the model calls a recompute would make now, and the more a retry of the failed rows would; said before the press. None when it
     could not run (the data or a column it reads is gone, or one is marked "don't send")."""
     try:
-        plain, retried = _plan(conn, content, False), _plan(conn, content, True)
+        plain = _plan(conn, content, False)
+        retried = _plan(conn, content, True, plain['rows'])   # the rows read once
     except TypeRefused:
         return {'to_ask': None, 'to_retry': None}
     return {'to_ask': len(plain['todo']), 'to_retry': len(retried['todo']) - len(plain['todo'])}
@@ -243,7 +244,11 @@ def _rows(conn, dataset: dict, fields: list[str]) -> list[tuple[int, dict]]:
     """Every row, by row number: the team's recompute, its review and its sample (refused to a row-limited person: _action), and the calls a recompute would
     make, said on the card before the press (reader_rows 'write': the cost of the team's write, a count of calls and no cell)."""
     heavy_work.need()   # every row: during a request, in a slot of heavy_work
-    return [(n, {f: _text(r.get(f)) for f in fields}) for n, r in reader_rows.everything(conn, dataset, 'write')]
+    table = _q(dataset['table_name'])
+    row = table_row(conn, table)   # rowid, or its other name when a column is called rowid (sql_names)
+    chosen = ', '.join([_q(f) for f in fields] or ['NULL'])   # only the prompt's columns: the rest is never read
+    return [(r[0], {f: _text(v) for f, v in zip(fields, r[1:])})
+            for r in conn.execute(f'SELECT {row}, {chosen} FROM {table} {reader_rows.whole_marker(dataset, "write")} ORDER BY {row}')]
 
 
 def draw_rows(conn, content: dict, payload: dict) -> dict:
@@ -324,14 +329,14 @@ def review(conn, content: dict, service: LlmService | None, who: str | None, use
     return {**result, 'review': review_state(conn, element, step, content['model'])}
 
 
-def _plan(conn, content: dict, retry: bool) -> dict:
+def _plan(conn, content: dict, retry: bool, rows: list | None = None) -> dict:
     """What a recompute would do on the current data version: the rows it reaches (those with no value under this definition, and with `retry` the failed ones not yet
     asked MAX_TRIES times), the requests it would send for their different contents (none for content with a kept answer, or too long to send), and the rest."""
     dataset, _, fields = _ready(conn, content, None, calls=False)
     element, key = element_of(content), contract(content)
     eff = effective(step_of(content))
     parts, _ = compile_prompt(eff['prompt'], fields)
-    rows = _rows(conn, dataset, fields)
+    rows = _rows(conn, dataset, fields) if rows is None else rows   # `rows`: an earlier plan's, on the same version in the same read
     have = {r: (s, t) for r, s, t in conn.execute('SELECT row_id, status, tries FROM ai_value WHERE element_id = ? AND dataset_id = ? AND contract = ?',
                                                    (element, dataset['id'], key))} if has_values_table(conn) else {}
     reached = [(rid, values) for rid, values in rows if rid not in have or (retry and have[rid][0] == 'failed' and have[rid][1] < MAX_TRIES)]
