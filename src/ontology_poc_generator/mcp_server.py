@@ -616,6 +616,22 @@ def read_derived_property(s, a):
     return s.request('/api/workspace/agent/derived', body)
 
 
+def list_functions(s, a):
+    return s.request('/api/workspace/functions')
+
+
+def call_function(s, a):
+    body = {'function': _text(a.get('function'), 'function')}
+    if a.get('profile') is not None:
+        body['profile'] = _text(a.get('profile'), 'profile')
+    try:
+        return s.request('/api/workspace/functions/call', body)
+    except ToolError as exc:   # a refusal says its reason code (no_grant, unconfirmed, not_published, sandbox): an answer, not a crash
+        if not isinstance(exc.body, dict) or not exc.body.get('code'):
+            raise
+        return {'status': 'refused', 'code': exc.body['code'], 'reason': str(exc)}
+
+
 AGENT_REQUESTS = '/api/workspace/agent-requests'
 
 
@@ -826,12 +842,21 @@ TOOLS = [
           {'action': {'type': 'string', 'description': '行为的名字'}, 'key': {'type': 'object', 'description': '主键列 → 取值，例如 {"订单号": "DD20260004"}'},
            'params': {'type': 'object', 'description': '行为要写的属性 → 新值；删除行为不写'}, 'reason': {'type': 'string', 'maxLength': 300, 'description': '为什么要这样改（删除必须写）'},
            'profile': {'type': 'string', 'description': '经哪个已确认的智能体配置请求（英文名）；不写就不经配置'}}, ('action', 'key')),
+    _tool(list_functions, '团队已发布的函数：每个的名字、说明、输入（读哪些已确认的对象类型、视图、规则条目或代码含义）、输出的列和发布的版本。只列令牌的主人能读到全部输入的、已经发布的函数。'
+          '令牌要通过一个写明了这个函数的已确认智能体配置才能调用它（智能体配置的 functions）。只是读，可以重试。'),
+    _tool(call_function, '调用一个已发布的函数：搭建者写的 Python 代码，在沙箱里（不联网、有时间和内存上限）按令牌的主人能看的行和列读它的输入，算出一张表。不调用模型。'
+          '每次调用都留一条运行记录：返回的 record 里有记录编号（id）、函数的版本、代码的哈希、每个输入的版本和行数、用时和 model_calls: 0；table 是算出的表（columns、rows）。'
+          '列带 model_written: true 时，那一列由模型写的输入算来，要照样告诉人。被拒绝时返回 {status: refused, code, reason}：code 是 no_grant（要给 profile，且它要写明这个函数）、'
+          'unconfirmed（有输入没确认，reason 写明是哪个）、not_published、no_function 或 sandbox；reason 原样转告人。',
+          {'function': {'type': 'string', 'description': '函数的英文名，来自 list_functions'},
+           'profile': {'type': 'string', 'description': '经哪个已确认的智能体配置调用（英文名）；令牌调用时必填，配置要写明这个函数'}}, ('function',)),
     _tool(action_request_status, '这个令牌自己的行为请求和它们现在的状态：给 id（request_action 返回的 request）只看那一条，不给就是最近的全部。'
           'state 是 waiting（等人批准）、approved（已写入，approver 是批准人）、rejected、withdrawn、expired、needs_look（数据变了没写入）或 refused（code、reason 是拒绝的原因）。'
           '只看得到自己令牌的请求；你看不到的行和列，值不给。只是读，可以重试。',
           {'id': {'type': 'integer', 'minimum': 1, 'description': '请求的编号，来自 request_action；不写就是全部'}}),
 ]
-READ_TOOLS = ('describe_definitions', 'ask', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill', 'list_threads', 'read_thread')   # what an outside agent is given (a token and no ONTOPOC_TOOLSET, or ONTOPOC_TOOLSET=read): no uploading, no confirming, no writing
+READ_TOOLS = ('describe_definitions', 'ask', 'ontopoc_query', 'list_unconfirmed', 'read_derived_property', 'definition_standing', 'use_live_skill', 'list_threads', 'read_thread',
+              'list_functions', 'call_function')   # what an outside agent is given (a token and no ONTOPOC_TOOLSET, or ONTOPOC_TOOLSET=read): no uploading, no confirming, no writing
 # where each tool works, first in its description, so look-alike tools are told apart (Glama, 2026-11-17): the team's confirmed definitions, one build run (saved_as), or the service
 SCOPE_TEAM, SCOPE_RUN, SCOPE_SERVICE = '【团队已确认的定义】', '【一次建模运行 saved_as】', '【本机服务】'
 AGENT_ACTION_TOOLS = ('request_action', 'action_request_status')   # an agent's action requests on the team workspace (agent_requests), on its confirmed actions: a token of scope all only
@@ -880,6 +905,7 @@ ANNOTATIONS = {
     'read_derived_property': ('Read a confirmed derived property', _READS), 'use_live_skill': ("Check a live skill's definitions", _READS),
     'list_threads': ("This token's team threads", _READS), 'read_thread': ('A team thread, as the token may see it', _READS),
     'request_action': ('Request an action for a person to approve', _ADDS), 'action_request_status': ('Your action requests and their state', _READS),
+    'list_functions': ('Published functions you may call', _READS), 'call_function': ('Call a published function', _ADDS),
 }
 MODEL_TOOLS = ('ask', 'build_ontology', 'ask_question', 'draft_form', 'find_name_variants')   # a call sends data to the service's model
 for _t in TOOLS:

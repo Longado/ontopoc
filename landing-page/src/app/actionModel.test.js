@@ -87,6 +87,7 @@ test("a create or a delete record reads as what it does, an edit as before → a
   assert.equal(recordChangeText({ kind: "delete", change_text: "删除：金额 1", before_text: "金额 1", after_text: "（删除）" }), "删除：金额 1");
   assert.equal(recordChangeText({ kind: "edit", before_text: "状态码 生产中", after_text: "状态码 已交付" }), "状态码 生产中 → 状态码 已交付");
   assert.equal(recordChangeText({ before_text: "a", after_text: "b" }), "a → b");
+  assert.equal(recordChangeText({ kind: "chain", change_text: "1. 订单 1 个，改成 交付天数 40；2. 售后工单 2 个，改成 处理状态 已关闭", before_text: "交付天数 36", after_text: "交付天数 40" }), "1. 订单 1 个，改成 交付天数 40；2. 售后工单 2 个，改成 处理状态 已关闭");
 });
 
 test("a notice recipient from the form is whole or nothing", () => {

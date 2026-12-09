@@ -1332,16 +1332,24 @@ def _types_read(row: dict) -> list[str]:
         return [type_id(t) for t in content['types']]
     if row['element_id'].startswith(PROFILE_PREFIX):   # an agent profile (agent_profiles): the types its scope names
         return [type_id(t) for t in content['scope']['types']]
+    if row['element_id'].startswith('function:'):   # a published function (published_functions): the types its inputs read
+        return list(dict.fromkeys(type_id(t) for t in _function_types(content)))
     if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map
         return [type_id(content['vocabulary']), *([type_id(content['states']['type'])] if content.get('states') else [])]
     return ([type_id(content[e]) for e in ('from', 'to')] if row['element_id'].startswith(RELATION_PREFIX) else [type_id(content['type'])] if row['element_id'].startswith((ENUM_PREFIX, VIEW_PREFIX, ACTION_PREFIX))
             else [row['element_id']])
 
 
+def _function_types(content: dict) -> list[str]:
+    """The English names of the object types a function's inputs name: a type, a meaning's type (a view's type is checked where the function reads it)."""
+    return [spec['type'] if 'type' in spec else spec['meanings']['type'] for spec in content.get('inputs') or [] if 'type' in spec or 'meanings' in spec]
+
+
 def limited_on(conn, row: dict, person: dict | None) -> bool:
     """Whether a row rule limits this person to some of the rows of what the element is about: they do not see all the data, and what confirming a type, its
-    meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts, nor does an agent profile."""
-    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX)) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
+    meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts, nor does an agent profile
+    or a function (published_functions: its runs read what each person may read)."""
+    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX, 'function:')) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row))   # a column kept from them: not all the data either
 
 
 def hidden_reason() -> str:
@@ -1674,8 +1682,12 @@ def _action_line_readable(conn, element: str, after: dict, user: dict | None) ->
     row cannot be found is not shown to them."""
     rec = after.get('record')
     if rec is not None:
-        found = conn.execute('SELECT type_id, key_json FROM action_record WHERE id = ?', (rec,)).fetchone()
+        found = conn.execute('SELECT type_id, key_json, op, steps_json FROM action_record WHERE id = ?', (rec,)).fetchone()
         tid, key = (found[0], json.loads(found[1])) if found else (None, None)
+        if found is not None and found[2] == 'chain':   # a chain's lines quote every object its steps reach
+            from ontology_poc_generator.object_actions import chain_readable   # object_actions reads this module
+            if not found[3] or not chain_readable(conn, json.loads(found[3])['steps'], user):
+                return False
     else:
         action = element_row(conn, element)
         tid, key = (type_id(_content(action)['type']) if action else None), (after.get('attempt') or {}).get('key')
