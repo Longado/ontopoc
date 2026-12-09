@@ -10,7 +10,11 @@ read transaction stays open while the model is asked.
 Second review: one person (through the page or a token of theirs) may have only ONTOPOC_HEAVY_PER_PERSON answers worked out or waiting at once (default 4),
 past which they are told so with 503 and Retry-After while others go on. An ask refused for want of a slot after the model has answered is counted: the
 model was asked. A board whose card finds no slot says so with 503, to its author and to anyone else. The fallbacks to the Python engine, the SQLite
-version's ordering and the gate's settings are on the readiness answer for an admin, and a fallback is logged as a warning."""
+version's ordering and the gate's settings are on the readiness answer for an admin, and a fallback is logged as a warning.
+
+Third review: every other read of a whole table during a request takes the same slot when it reads (heavy_work.need), keeps it until the request has its
+answer, and gives it back before a model is asked; a read with no slot coming is a 503 with Retry-After on whichever route it reached. A thread holding the
+upload lock reads without one, so a write never waits for a slot while it holds the lock."""
 from __future__ import annotations
 
 import sqlite3
@@ -22,6 +26,7 @@ from unittest import mock
 from ontology_poc_generator import accounts, heavy_work, query_sql, workspace_questions as wq
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_board_query import WHO, BoardCase, card, spec
+from tests.test_object_types import shifted_orders_csv
 from tests.test_workspace_questions import CANCELLED, QUESTION, AskModel, QuestionTests, cancelled
 
 QUERY = 'SELECT count(o) FROM (o:订单) WHERE o.状态码 = 2'
@@ -291,9 +296,92 @@ class OneReadPerAnswer(QuestionTests):
                 conn.close()
 
 
+class OneSlotPerRequest(unittest.TestCase):
+    def setUp(self):
+        heavy_work.GATE = self.gate = heavy_work.Gate(slots=1, queue=0, wait=0.1)
+        self.addCleanup(setattr, heavy_work, 'GATE', None)
+
+    def test_a_read_during_a_request_takes_one_slot_and_keeps_it_until_the_request_ends(self):
+        heavy_work.need()   # not serving a request: nothing is taken
+        self.assertEqual(self.gate.running(), 0)
+        with heavy_work.request(lambda: ('user:7',)):
+            self.assertEqual(self.gate.running(), 0)   # nothing read yet
+            heavy_work.need()
+            self.assertEqual((self.gate.running(), self.gate._mine), (1, {'user:7': 1}))
+            heavy_work.need()   # a second read keeps it
+            with wq._heavy({'id': 7}):   # so does an answer inside the request: one slot, never a second waited for
+                self.assertEqual(self.gate.running(), 1)
+            self.assertEqual(self.gate.running(), 1)   # still the request's
+        self.assertEqual((self.gate.running(), self.gate._mine), (0, {}))
+
+    def test_with_no_slot_coming_a_read_is_too_busy_which_no_ordinary_handler_takes_for_a_failure(self):
+        self.gate.enter()
+        with heavy_work.request(lambda: ()):
+            with self.assertRaises(heavy_work.TooBusy) as caught:
+                try:
+                    heavy_work.need()
+                except Exception:   # a route's own "something went wrong" does not swallow it
+                    self.fail('TooBusy was taken for an ordinary failure')
+        self.assertEqual((caught.exception.status, caught.exception.wait), (503, 1))
+        self.assertIn('同时', str(caught.exception))
+        self.gate.leave()
+
+    def test_the_slot_a_read_took_is_given_back_before_a_model_is_asked_and_an_answers_is_not(self):
+        later = wq._Later(lambda: [1])
+        with heavy_work.request(lambda: ()):
+            heavy_work.need()
+            list(later)
+            heavy_work.before_model()
+            self.assertEqual(self.gate.running(), 0)
+            self.assertIsNone(later._got)   # what was read in it is let go
+            with wq._heavy():
+                heavy_work.before_model()
+                self.assertEqual(self.gate.running(), 1)
+            self.assertEqual(self.gate.running(), 0)
+
+    def test_under_the_upload_lock_a_read_takes_no_slot_and_never_waits_for_one(self):
+        lock = heavy_work.Serial()
+        self.gate.enter()   # every slot taken
+        with heavy_work.request(lambda: ()):
+            with lock:
+                self.assertTrue(heavy_work.holding())
+                heavy_work.need()   # would be TooBusy outside the lock
+                with wq._heavy():
+                    self.assertEqual(self.gate.running(), 1)
+            self.assertFalse(heavy_work.holding())
+            self.assertRaises(heavy_work.TooBusy, heavy_work.need)
+        self.gate.leave()
+        self.assertFalse(lock.locked())
+
+
+class BusyReads(BoardCase):
+    def test_a_list_read_with_no_slot_is_503_with_retry_after_and_an_upload_does_not_wait(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            bob, ann = team['bob'], team['ann']
+            heavy_work.GATE = gate = heavy_work.Gate(slots=1, queue=0, wait=0.2)
+            self.addCleanup(setattr, heavy_work, 'GATE', None)
+            gate.enter()
+            for path, payload in (('/api/workspace/explore/table', {'query': {'type': 'order', 'view': '有效订单'}, 'page': 1}),
+                                  ('/api/workspace/explore/chart', {'query': {'type': 'order', 'view': '有效订单'}, 'chart': {'kind': 'bar', 'group': '状态码', 'fn': 'count'}})):
+                status, body = bob.post(path, payload)
+                self.assertEqual(status, 503, (path, body))
+                self.assertIn('同时', body['error'])
+                self.assertGreaterEqual(int(bob.last_headers['Retry-After']), 1)
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [shifted_orders_csv()]})[0], 200)   # reads the old rows under the upload lock
+            self.assertEqual(gate.running(), 1)
+            gate.leave()
+            status, body = bob.post('/api/workspace/explore/table', {'query': {'type': 'order', 'view': '有效订单'}, 'page': 1})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(gate.running(), 0)   # given back when the request ended
+
+
 def load_tests(loader, standard, pattern):   # BusyService and OneReadPerAnswer borrow QuestionTests' world, not its tests
     suite = unittest.TestSuite()
     suite.addTests(loader.loadTestsFromTestCase(GateTests))
+    suite.addTests(loader.loadTestsFromTestCase(OneSlotPerRequest))
+    suite.addTest(BusyReads('test_a_list_read_with_no_slot_is_503_with_retry_after_and_an_upload_does_not_wait'))
     suite.addTest(BusyService('test_a_query_and_a_question_over_the_limit_are_refused_with_retry_after_in_the_askers_language'))
     suite.addTest(FairAndCounted('test_one_person_over_their_share_is_refused_in_their_language_and_the_others_go_on'))
     suite.addTest(FairAndCounted('test_an_ask_refused_for_a_slot_after_the_model_answered_is_counted'))
