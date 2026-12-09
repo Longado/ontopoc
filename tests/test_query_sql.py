@@ -23,6 +23,8 @@ With ONTOPOC_DIFF_FULL=1 (the differential job of .github/workflows/tests.yml, o
 third of them, each part of the world still asked (the full world took 37 s of 1,245 s of the suite on 2026-12-09)."""
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import os
 import random
@@ -92,6 +94,25 @@ class ScriptedModel:
         asked = json.loads(user_prompt)['asked']
         item = json.loads(asked)
         return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, 'reasoning': 'r', **item}]}, ensure_ascii=False))
+
+
+@contextlib.contextmanager
+def formulas_read_once(conn):
+    """derived_properties.evaluate on the test's connection, kept while nothing is written: the Python engine (the oracle) works every formula of a type out
+    each time it reads the type's rows, the same values for every question asked of one world (a write or another connection's commit makes a new key).
+    Only the Python engine reads them: query_sql works the formulas out in SQLite, so the comparison is still between the two engines."""
+    real, kept = derived_properties.evaluate, {}
+
+    def evaluate(c, content, user=None, *args, **kwargs):
+        if c is not conn or args or kwargs:
+            return real(c, content, user, *args, **kwargs)
+        key = (json.dumps(content, sort_keys=True, default=str), json.dumps(user, sort_keys=True, default=str), conn.total_changes,
+               conn.execute('PRAGMA data_version').fetchone()[0])
+        if key not in kept:
+            kept[key] = real(c, content, user)
+        return copy.deepcopy(kept[key])
+    with mock.patch.object(derived_properties, 'evaluate', evaluate), mock.patch.object(wq, 'evaluate_derived', evaluate):
+        yield
 
 
 def outcome(fn, *args):
@@ -453,6 +474,10 @@ class QueryWorld(SigningTestCase):
 
     def ask_all(self, conn, ids, questions, n: tuple[int, int] | None, stats: dict):
         """`questions`: a Questions (n of them generated, picked by pick) or a list of structured queries, all asked."""
+        with formulas_read_once(conn):
+            self._ask_all(conn, ids, questions, n, stats)
+
+    def _ask_all(self, conn, ids, questions, n, stats):
         askers = [None, *(accounts.get_user(conn, ids[u]) for u in ('root', 'ann', 'rita', 'esme', 'wes', 'alba', 'hank', 'vic'))]
         model = ScriptedModel()
         for q in (questions if isinstance(questions, list) else self.pick(conn, questions, n)):
