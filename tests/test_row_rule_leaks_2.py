@@ -191,6 +191,33 @@ class WriteTests(LeakCase):
             decided = {k: team['ann'].post('/api/workspace/actions/decide', {'id': said[k][1]['record'], 'decision': 'approve'}) for k in ('O3', 'O9')}
             self.assertEqual((decided['O3'][1].get('state'), decided['O9'][1].get('state')), ('needs_look', 'approved'), decided)
 
+    def test_lims_own_requests_on_a_hidden_key_and_a_free_key_read_the_same_in_the_record_view_the_queue_and_withdraw(self):
+        params = {'customer_id': 'C4', 'region': 'north', 'amount': '10', 'status': '0', 'placed': '2026-02-01'}
+        as_o9 = lambda body, ids: json.dumps(body, ensure_ascii=False, sort_keys=True).replace('O3', 'O9').replace(f'#{ids[0]}', '#R').replace(f'#{ids[1]}', '#R')
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim = team['lim']
+            self.action(team, NEW_ORDER)
+            said = {k: lim.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': k}, 'params': params}) for k in ('O3', 'O9')}
+            self.assertEqual([said[k][0] for k in ('O3', 'O9')], [200, 200], said)
+            ids = [said[k][1]['record'] for k in ('O3', 'O9')]
+            records = {r['id']: r for r in lim.get('/api/workspace/actions/' + quote(NEW_ORDER['name']))[1]['records']}
+            self.assertEqual(sorted(records), sorted(ids))
+            self.assertEqual(as_o9(without(records[ids[0]], 'id', 'submitted_at'), ids), as_o9(without(records[ids[1]], 'id', 'submitted_at'), ids))
+            queue = {i['record']: i for i in lim.get('/api/workspace/queue')[1]['items'] if i['kind'] == 'approval'}
+            self.assertEqual(sorted(queue), sorted(ids))
+            self.assertEqual(as_o9(without(queue[ids[0]], 'element', 'record', 'written_at'), ids), as_o9(without(queue[ids[1]], 'element', 'record', 'written_at'), ids))
+            withdrawn = [lim.post('/api/workspace/actions/withdraw', {'id': i}) for i in ids]
+            self.assertEqual(withdrawn[0], withdrawn[1])
+            self.assertEqual(withdrawn[0][0], 200, withdrawn)
+            # the reviewer who reads every order sees the collision: approving lim's O3 request sends it to needs another look
+            again = lim.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O3'}, 'params': params})[1]['record']
+            seen = {r['id']: r for r in team['ann'].get('/api/workspace/actions/' + quote(NEW_ORDER['name']))[1]['records']}
+            self.assertIn(again, seen)
+            decided = team['ann'].post('/api/workspace/actions/decide', {'id': again, 'decision': 'approve'})
+            self.assertEqual(decided[1].get('state'), 'needs_look', decided)
+            self.assertIn('O3', decided[1]['why'])
+
     def test_a_chain_from_an_owner_whose_related_rows_are_all_hidden_plans_as_one_with_none(self):
         params = {'1:name': 'Closed', '2:status': '2'}
         with self.service() as (base, out):
