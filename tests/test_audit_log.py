@@ -41,13 +41,13 @@ class ChainTests(ChainCase):
     def test_an_untouched_log_verifies_and_names_its_head(self):
         self.lines(6)
         got = self.check()
-        self.assertEqual((got['lines'], got['first_break'], got['breaks'], got['sealed_at_upgrade']), (6, None, 0, 0))
+        self.assertEqual((got['lines'], got['first_break'], got['breaks'], got['sealed_at_upgrade']), (1 + 6, None, 0, 0))   # the file's start line, and six
         self.assertEqual(got['head'], self.conn.execute('SELECT hash FROM log ORDER BY rowid DESC LIMIT 1').fetchone()[0])
 
     def test_every_line_keeps_the_token_id_and_a_token_calls_address_salted(self):
         set_actor(TOKEN_ACTOR, '203.0.113.9')
         log_line(self.conn, 'Ann', 'objtype:t', 'edited', after={'name': 'T'})
-        user_id, token_id, via, ip, salt, digest = self.conn.execute('SELECT user_id, token_id, via_token, ip, ip_salt, ip_digest FROM log').fetchone()
+        user_id, token_id, via, ip, salt, digest = self.conn.execute("SELECT user_id, token_id, via_token, ip, ip_salt, ip_digest FROM log WHERE change = 'edited'").fetchone()
         self.assertEqual((user_id, token_id, via, ip), (7, 3, 'desk agent', '203.0.113.9'))
         self.assertEqual(len(salt), 32)
         self.assertEqual(digest, log_chain.address_digest(salt, ip))
@@ -82,7 +82,7 @@ class ChainTests(ChainCase):
         ids = self.rowids()
         self.conn.execute('DELETE FROM log WHERE rowid = ?', (ids[2],))
         got = self.check()
-        self.assertEqual((got['first_break'], got['breaks'], got['lines']), (ids[3], 1, 4))
+        self.assertEqual((got['first_break'], got['breaks'], got['lines']), (ids[3], 1, len(ids) - 1))
 
     def test_later_breaks_are_counted_too(self):
         self.lines(6)
@@ -114,8 +114,8 @@ class ChainTests(ChainCase):
         for t in threads:
             t.join()
         got = self.check()
-        self.assertEqual((got['lines'], got['first_break']), (1000, None))
-        self.assertEqual(self.conn.execute('SELECT COUNT(DISTINCT hash) FROM log').fetchone()[0], 1000)
+        self.assertEqual((got['lines'], got['first_break']), (1 + 1000, None))
+        self.assertEqual(self.conn.execute('SELECT COUNT(DISTINCT hash) FROM log').fetchone()[0], 1 + 1000)
 
     def test_ip_erasure_keeps_the_chain(self):
         old = [log_chain.append(self.conn, '2020-01-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7, token=3, ip='203.0.113.9') for _ in range(2)]
