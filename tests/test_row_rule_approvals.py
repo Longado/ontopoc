@@ -66,9 +66,13 @@ class ApprovalTests(LeakCase):
                 'notices': timeless(lim.get('/api/workspace/notices'))}
 
     def held_lines(self, client):
-        status, body = client.get('/api/workspace/types/order/log')
-        self.assertEqual(status, 200, body)
-        return [e for e in body['log'] if e['change'] == HELD]
+        """The held lines this person reads on the logs of the orders and the customers (a chain's lines are on the type it starts from)."""
+        lines = []
+        for t in ('order', 'customer'):
+            status, body = client.get(f'/api/workspace/types/{t}/log')
+            self.assertEqual(status, 200, body)
+            lines += [e for e in body['log'] if e['change'] == HELD]
+        return lines
 
     def state(self, team, action, record):
         return next(r['state'] for r in team['admin'].get('/api/workspace/actions/' + quote(action['name']))[1]['records'] if r['id'] == record)
