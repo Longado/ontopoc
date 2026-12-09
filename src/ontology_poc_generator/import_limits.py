@@ -3,13 +3,14 @@ at first use (as heavy_work reads its own). Unset, each is today's constant in t
 still moves it:
 
     ONTOPOC_UPLOAD_MAX_BYTES    one table file staged for a workspace upload, in bytes (company_sources.MAX_BYTES, 10 MiB)
-    ONTOPOC_UPLOAD_MAX_CELLS    cells read from one CSV file staged for a workspace upload (company_sources.MAX_CELLS, 1,000,000); an Excel file stays at
+    ONTOPOC_UPLOAD_MAX_CELLS    cells below the header of one CSV file for a workspace upload (company_sources.MAX_CELLS, 1,000,000); a file read whole is
+                                also held, as always, to MAX_CELLS cells on every line, its header included; an Excel file stays at
                                 company_sources.MAX_CELLS whatever this says, because openpyxl holds what it reads
     ONTOPOC_PULL_MAX_ROWS       rows one pull from a database may bring (source_connect.MAX_PULL_ROWS, 500,000)
     ONTOPOC_PULL_MAX_BYTES      the payload one pull may bring, in bytes (source_connect.MAX_PULL_BYTES, 200 MiB)
     ONTOPOC_STATEMENT_SECONDS   how long a database source's statement may run (source_connect.STATEMENT_SECONDS, 60)
-    ONTOPOC_IMPORT_COPY_ROWS    rows a staged import copies into the workspace per write transaction (COPY_ROWS here, 0: the whole table in one); a smaller
-                                number lets other writes in between a large copy's pieces
+    ONTOPOC_IMPORT_COPY_ROWS    rows a staged import copies into the workspace per write transaction (COPY_ROWS here, 100,000; 0: the whole table in one); a
+                                smaller number lets other writes in between a large copy's pieces
     ONTOPOC_STAGED_FILES        table files one person may have staged and not yet uploaded, and so the files one upload may carry (STAGED_FILES here,
                                 100); past it a new one is refused in words until some are used, discarded or an hour old
     ONTOPOC_STAGED_BYTES        the bytes of those files together (unset: ONTOPOC_STAGED_FILES files at ONTOPOC_UPLOAD_MAX_BYTES each, so an upload the
@@ -28,7 +29,7 @@ import os
 import threading
 
 LOG = logging.getLogger(__name__)
-COPY_ROWS = 0   # ONTOPOC_IMPORT_COPY_ROWS unset: a staged import is copied in one write transaction
+COPY_ROWS = 100_000   # ONTOPOC_IMPORT_COPY_ROWS unset: measured, a concurrent write's worst wait behind a 2,000,000-row copy 3.98 s in pieces, 6.07 s whole
 STAGED_FILES = 100   # ONTOPOC_STAGED_FILES unset
 STAGED_BYTES = 0   # ONTOPOC_STAGED_BYTES unset: worked out from the other two (staged_bytes)
 DISK_RESERVE_BYTES = 1024 ** 3   # ONTOPOC_DISK_RESERVE_BYTES unset
