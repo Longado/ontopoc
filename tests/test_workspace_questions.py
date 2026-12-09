@@ -103,6 +103,18 @@ class QuestionTests(SigningTestCase):
             self.assertEqual([d['name'] for d in scope['left_out']], ['订单'])
             self.assertEqual([h['question'] for h in scope['history']], [QUESTION, QUESTION])
 
+    def test_a_question_builds_the_graph_of_its_rows_once(self):
+        from unittest import mock
+        from ontology_poc_generator import ontology_questions, public_ontology, workspace_questions
+        built = []
+        counted = lambda *a, **k: built.append(1) or public_ontology.build_graph(*a, **k)
+        with self.service(gateway=AskModel(cancelled())) as (base, out), mock.patch.object(workspace_questions, 'build_graph', counted), mock.patch.object(ontology_questions, 'build_graph', counted):
+            team = self.team(base)
+            self.confirmed_orders(team)
+            status, body = self.ask(team['ann'])
+            self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', CANCELLED), body)
+            self.assertEqual(len(built), 1)   # the answerer's graph is the one ask_questions walks
+
     def confirm_view(self, client, type_name, name):
         shown = next(v for v in client.get(f'/api/workspace/types/{type_name}/views')[1]['views'] if v['name'] == name)
         status, body = client.post('/api/workspace/types/views/confirm', {'id': name, 'version': shown['version'], 'seen': shown['seen']})
