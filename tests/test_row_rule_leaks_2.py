@@ -218,6 +218,22 @@ class WriteTests(LeakCase):
             self.assertEqual(decided[1].get('state'), 'needs_look', decided)
             self.assertIn('O3', decided[1]['why'])
 
+    def test_an_approval_that_finds_a_create_key_taken_keeps_its_words_unless_the_row_is_kept_from_the_submitter(self):
+        params = {'customer_id': 'C4', 'region': 'north', 'amount': '10', 'status': '0', 'placed': '2026-02-01'}
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, ann, admin = team['lim'], team['ann'], team['admin']   # Ann and admin read every order (Bob, whom the rule does not name, reads none)
+            self.action(team, NEW_ORDER)
+            submit = lambda who, key: who.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': key}, 'params': params})[1]['record']
+            # no rule keeps the row from admin: taken since the submission, in the words it always had
+            first, second = submit(ann, 'X1'), submit(admin, 'X1')
+            self.assertEqual(admin.post('/api/workspace/actions/decide', {'id': first, 'decision': 'approve'})[1].get('state'), 'approved')
+            decided = ann.post('/api/workspace/actions/decide', {'id': second, 'decision': 'approve'})[1]
+            self.assertEqual(decided, {'state': 'needs_look', 'why': '数据在提交后变了：Order X1 提交后已经有了：新建不会改写它'})
+            # the row holding the key is kept from lim: words that do not say it came after the submission
+            decided = ann.post('/api/workspace/actions/decide', {'id': submit(lim, 'O3'), 'decision': 'approve'})[1]
+            self.assertEqual(decided, {'state': 'needs_look', 'why': '数据在提交后变了：Order O3 已经有了：新建不会改写它'})
+
     def test_a_chain_from_an_owner_whose_related_rows_are_all_hidden_plans_as_one_with_none(self):
         params = {'1:name': 'Closed', '2:status': '2'}
         with self.service() as (base, out):
