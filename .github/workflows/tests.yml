@@ -44,14 +44,34 @@ jobs:
           key: python-wasi-${{ steps.pin.outputs.sha }}
       - name: Install the pinned runtime (checked by SHA-256)
         run: python -m ontology_poc_generator.pipeline_python install
+      - name: Private place for the compiled module
+        # The sandbox refuses a compiled-module folder with a group- or other-writable parent (shared_place). The runner owns $HOME, so tighten it here;
+        # the product's check stays as it is.
+        run: |
+          mkdir -p "$HOME/.cache"
+          chmod go-w "$HOME" "$HOME/.cache"
+          echo "ONTOPOC_PYTHON_COMPILED=$HOME/.cache/ontopoc/python-wasi-compiled" >> "$GITHUB_ENV"
       - name: Guard, the sandbox must be available
         run: |
-          python -c "
-          import sys
+          python - <<'PY'
+          import os, subprocess, sys
           from ontology_poc_generator import pipeline_python as p
           a = p.availability()
           print(a)
-          sys.exit(0 if a['available'] else 'sandbox not available: %s' % a['reason'])"
+          if not a['available']:
+              root = p.compiled_root()
+              print('compiled_root:', root)
+              for parent in [root, *root.parents]:
+                  subprocess.run(['ls', '-ld', str(parent)])
+              try:
+                  p.module_for_run()
+                  print('module_for_run: ok')
+              except p.ModuleProblem as exc:
+                  print('module_for_run ModuleProblem:', exc.code)
+              except Exception as exc:
+                  print('module_for_run', type(exc).__name__, exc)
+              sys.exit('sandbox not available: %s' % a['reason'])
+          PY
       - run: python -m unittest -v tests.test_pipeline_python tests.test_readiness tests.test_published_functions
 
   page:

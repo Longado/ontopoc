@@ -92,6 +92,8 @@ The CPU limit (5 s) is counted in wasmtime fuel at a rate measured per architect
 
 Set `ONTOPOC_PYTHON_RUNTIME` to keep the runtime elsewhere (it must be the same for `install` and the service). With no network, pass the release zip: `... pipeline_python install python-3.15.2-wasi_sdk-33.zip`. The Docker image includes them only when built with `--build-arg PYTHON_STEP=1`. Limits, what is recorded and the threat model are in [design/PYTHON-STEP.md](design/PYTHON-STEP.md).
 
+On a Linux host where the home or `~/.cache` folder is group- or other-writable, the sandbox refuses to run (`shared_place`, shown as `bad_module`): set `ONTOPOC_PYTHON_COMPILED` to a private folder whose parents only the service user can write.
+
 ## 4. Data and backups
 
 Two things in the data folder must be backed up together:
