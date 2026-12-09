@@ -7,11 +7,13 @@
     total = orders.aggregate("sum", measure="amount", group_by="region")
 
 Every answer says which definitions it stood on (`standing`) and which dataset versions it read (`datasets`). A refusal raises Refused, or one of its kinds:
-Unconfirmed (the set reads a definition not confirmed), SetMoved (the data or a definition moved under a set being paged: start again), RateLimited. A busy or
+Unconfirmed (the set reads a definition not confirmed), SetMoved (the data or a definition moved under a set being paged: start again), RateLimited,
+Unreachable (no answer: the connection failed, broke or timed out). A busy or
 rate-limited answer is retried at most three times, after its Retry-After. No redirect is followed: the token goes only to the address given, and over plain
 http only to this machine."""
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import time
@@ -49,6 +51,10 @@ class SetMoved(Refused):
 
 class RateLimited(Refused):
     """More requests than the rate (429), still after the retries."""
+
+
+class Unreachable(Refused):
+    """No answer came: the service could not be reached, the connection broke or timed out (status 0, code unreachable)."""
 
 
 KINDS = {'unconfirmed': Unconfirmed, 'set_moved': SetMoved, 'rate_limited': RateLimited}
@@ -246,6 +252,9 @@ class Client:
             except urllib.error.HTTPError as exc:
                 status, text = exc.code, exc.read().decode('utf-8', 'replace')
                 wait = exc.headers.get('Retry-After')
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:   # refused, reset, timed out, cut short
+                reason = getattr(exc, 'reason', exc)
+                raise Unreachable(0, 'unreachable', f'no answer from {self.base}: {type(reason).__name__}') from None
             if status in (429, 503) and attempt < RETRIES:
                 self._sleep(float(wait) if wait and wait.replace('.', '', 1).isdigit() else 1.0)
                 continue
