@@ -441,33 +441,8 @@ MCP_EXEMPT = {}   # tool name -> why it is not run twice. None so far.
 #   (and, by the same object_actions._find, a submit on it) answers 409 "more than one row holds the key", so she learns which of her keys a hidden row holds,
 #   where base* (the same type state) answers with her row.
 AMBIGUOUS_WHY = 'ambiguous key: a key lena reads, repeated by a hidden row, is refused as held twice (object_actions._find counts rows she cannot read)'
-GAP_WHY = 'gap: a row place read as a row number serves a hidden row once the orders table has a row number gap (reader_rows fix, scale-step2)'
-O5_WHY = 'O5: an approval reaching a row the submitter cannot read moves the record to needs another look, with a reason the submitter reads'
 KNOWN_LEAKS = [
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/types/order/objects', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.rows[0][0]'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/types/order/objects?page=2', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.rows[0][0]'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/types/order/derived', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.derived[0].trial.examples (length)', '$.derived[0].trial.examples[0].object', '$.derived[0].trial.examples[0].value', '$.derived[0].trial.examples[1].object', '$.derived[0].trial.examples[1].value', '$.derived[0].trial.examples[2].object', '$.derived[0].trial.examples[2].value', '$.derived[0].trial.lines[0].text', '$.derived[0].trial.sample.inputs[0].value', '$.derived[0].trial.sample.result'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/types/customer/objects', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.rows[14][0]'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/types/customer/derived', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.derived[0].trial.lines[2].text'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/types/order/download', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.xl/worksheets/sheet1.xml'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/relations', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.relations[0].numbers.matched'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/relations/order_customer', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.check.empty', '$.check.numbers.matched', '$.check.signature[1]', '$.lines (length)', '$.lines[0].ok', '$.lines[0].text', '$.lines[1].ok', '$.lines[1].text'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/graph/relations', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.edges[0].connected'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/graph/lineage', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.nodes[11].connected'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/explore/order', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.fields[0].options (length)'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/explore/order/object/1', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.row[0]'}}},
-    {'variant': 'value_alone', 'route': 'POST /api/workspace/explore/table', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.rows[0][0]', '$.rows[14][0]'}}},
-    {'variant': 'value_alone', 'route': 'GET /api/workspace/pages/{page}', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.components[2].result.rows[0][0]'}}},
-    {'variant': 'value_alone', 'route': 'POST /api/workspace/agent/derived', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.objects[0].value', '$.objects[14].value'}}},
-    {'variant': 'value_alone', 'route': 'POST /api/workspace/explore/chart', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.value'}}},
-    {'variant': 'value_alone', 'route': 'POST /api/workspace/query', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.answer.measure.value'}}},
-    {'variant': 'value_alone', 'route': 'mcp read_derived_property', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.result.content[0].text<json>.objects[14].value', '$.result.structuredContent.objects[14].value'}}},
-    {'variant': 'value_alone', 'route': 'trace derived trial lone', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.lines[2].text'}}},
-    {'variant': 'value_alone', 'route': 'trace relation preview', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.empty', '$.matched'}}},
-    {'variant': 'value_alone', 'route': 'trace relation', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.numbers.matched'}}},
-    {'variant': 'value_alone', 'route': 'trace queue', 'item': 'gap', 'why': GAP_WHY, 'paths': {'lena': {'$.items[6].lines (length)', '$.items[6].lines[0].ok', '$.items[6].lines[0].text', '$.items[6].lines[1].ok', '$.items[6].lines[1].text'}}},
     {'variant': 'key_repeat', 'route': 'trace writeback preview O0081', 'item': 'ambiguous key', 'why': AMBIGUOUS_WHY, 'paths': {'lena': {'status'}}},
-    {'variant': 'owner_alone', 'route': 'trace records Close customer', 'item': 'O5', 'why': O5_WHY, 'paths': {'lena': {'$.log (length)', '$.log[1].change', '$.log[1].text', '$.log[1].who', '$.log[2].change', '$.log[2].from', '$.log[2].record', '$.log[2].text', '$.log[2].to', '$.log[2].who', '$.log[3].change', '$.log[3].from', '$.log[3].to', '$.log[3].who'}}},
 ]
 
 # Allowed on purpose (Leader ruling), with the reason: one path of one route, in the listed variants only, and only while both values are whole numbers. Every other
@@ -988,7 +963,7 @@ CLOSE = {'name': 'Close customer', 'type': 'customer', 'kind': 'chain', 'descrip
          'steps': [{'op': 'set', 'properties': ['name']}, {'op': 'edit', 'relation': 'order_customer', 'properties': ['status_code']}]}
 TRACE_ACTIONS = (NEW_ORDER, DROP, SET_AMOUNT, CLOSE)
 OUTSIDE_TOOL = 'depot:depot_note'
-OUTSIDE_ARGUMENTS = {'amount': PROBE_AMOUNT, 'customer': LONE['customer_id'], 'code': PROBE_CODE}   # the probe values, sent to the outside tool
+OUTSIDE_ARGUMENTS = {'amount': PROBE_AMOUNT, 'line': LONE['customer_id'], 'code': PROBE_CODE}   # the probe values, sent to the outside tool
 OUTSIDE_PROFILE = {'english_name': 'outside', 'name': 'Depot desk', 'instructions': 'Ask the depot first.',
                    'scope': {'types': ['order', 'customer'], 'relations': [], 'views': [], 'measures': []},
                    'style': {'language': 'en', 'brevity': 'short', 'units': 'EUR'}, 'skills': ['ask_steps'], 'tools': [OUTSIDE_TOOL]}
@@ -1183,7 +1158,7 @@ GUESSED = {'english_name': 'order_lone', 'name': 'Order of the lone customer', '
 PROBE_VIEW = {'name': 'Probe orders', 'type': 'order', 'filters': [{'column': 'status_code', 'op': 'is', 'label': 'Delivered'}]}
 PROBE_DERIVED = {'type': 'customer', 'english_name': 'probe_count', 'name': 'Probe count', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': 'amount'},
                  'fn': 'max', 'conditions': [{'column': 'status_code', 'op': 'is', 'label': 'Delivered'}]}
-OUTSIDE_QUESTION = f'How many orders does {LONE["customer_id"]} have, and is there an order of {PROBE_AMOUNT}?'
+OUTSIDE_QUESTION = f'How many orders does {LONE["customer_id"]} have, and is there an order with amount {PROBE_AMOUNT} and code {PROBE_CODE}?'   # every argument, name and value, in the asker's own words or the tool's schema (O4)
 
 
 def early_arguments(tool: dict) -> dict:
