@@ -294,6 +294,15 @@ def without_code(steps: list[dict]) -> list[dict]:
 
 # --- the runtime: where it is, installing it, checking it ---------------------------------------------------------------------------------------------
 
+def _missing_folders(path: Path) -> list[Path]:
+    """The folders of `path` that are not there yet, the top one first (/ always is)."""
+    missing = []
+    while not os.path.lexists(path):
+        missing.insert(0, path)
+        path = path.parent
+    return missing
+
+
 def runtime_dir() -> Path:
     base = os.environ.get('ONTOPOC_PYTHON_RUNTIME') or str(Path.home() / '.cache' / 'ontopoc' / 'python-wasi')
     return Path(base) / RUNTIME['name']
@@ -344,7 +353,11 @@ def install(target: Path | None = None, source: str | None = None) -> Path:
         return target
     except RuntimeBroken:
         pass
-    target.parent.mkdir(parents=True, exist_ok=True)
+    for folder in _missing_folders(target.parent):   # 0755 whatever the umask: the compiled modules' folder may sit in these (no group write above it)
+        try:
+            os.mkdir(folder, 0o755)
+        except FileExistsError:
+            pass
     work = Path(tempfile.mkdtemp(prefix='.install-', dir=target.parent))
     try:
         archive = work / 'runtime.zip'
@@ -424,13 +437,10 @@ def _make_private(folder: Path) -> None:
 
 def _private_root() -> Path:
     root = Path(os.path.abspath(compiled_root()))
-    missing, here = [], root
-    while not os.path.lexists(here):   # up to the deepest folder that is there (/ always is)
-        missing.append(here)
-        here = here.parent
-    if _open_to_others(missing[-1] if missing else root) is not None:   # that folder and all above it, as they are now
+    missing = _missing_folders(root)
+    if _open_to_others(missing[0] if missing else root) is not None:   # the deepest folder that is there and all above it, as they are now
         raise ModuleProblem('shared_place')
-    for folder in reversed(missing):
+    for folder in missing:
         _make_private(folder)
     st = os.lstat(root)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
