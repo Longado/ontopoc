@@ -49,12 +49,13 @@ ORDERED = sqlite3.sqlite_version_info >= (3, 44, 0)   # SQLite takes ORDER BY in
 # value goes out with its row (json_array(r, x)) and Python puts them in the rows' order (_in_order, _ordered): the same values in the same order either way
 WARN_EVERY = 100   # a fallback is logged as a warning the first time for its reason, then every WARN_EVERY-th time (each is counted: counts())
 FALLBACKS: dict[tuple[str, str], int] = {}   # (what was asked, why it went back to Python) -> how many times, since the process started
+REFUSED: dict[tuple[str, str], int] = {}   # (what was asked, why the question was refused here) -> how many times: no engine answered it
 IN_SQL: dict[str, int] = {}   # what was asked -> how many times it was worked out here
 KEY_CHECKS: dict[tuple, tuple[bool, bool]] = {}   # (workspace file, dataset version, table, its last row, key, the limit's key, readable key columns) -> (each key
 # on one row, every row keyed). A dataset version's table is never changed once imported (an import makes a new version), so the answer holds while the version
 # does. Keyed on the limit (reader_rows.Limit.key), not the person: shared by everyone under one rule, never between two limits
 _COUNTS = threading.Lock()
-STATEMENT_SECONDS = 60   # the longest one answer's statements may run here (SQLite's progress handler): past it, the Python engine answers, counted
+STATEMENT_SECONDS = 60   # the longest one reading's statements may run here (SQLite's progress handler): past it, the question is refused, counted
 PROGRESS_STEPS = 1000   # SQLite's steps between two looks at the clock
 
 
@@ -65,15 +66,23 @@ def fell_back(what: str, why: str) -> None:
         LOG.warning('query_sql: %s worked out in Python (%d times since start): %s', what, n, why)
 
 
+def _refused(what: str, why: str) -> None:
+    with _COUNTS:
+        n = REFUSED[(what, why)] = REFUSED.get((what, why), 0) + 1
+    if n == 1 or n % WARN_EVERY == 0:
+        LOG.warning('query_sql: %s refused (%d times since start): %s', what, n, why)
+
+
 def _ran(what: str) -> None:
     with _COUNTS:
         IN_SQL[what] = IN_SQL.get(what, 0) + 1
 
 
 def counts() -> dict:
-    """{'in_sql': {...}, 'fallbacks': {'what: why': n}}: a copy, for a test or a status line."""
+    """{'in_sql': {...}, 'fallbacks': {'what: why': n}, 'refused': {'what: why': n}}: a copy, for a test or a status line."""
     with _COUNTS:
-        return {'in_sql': dict(IN_SQL), 'fallbacks': {f'{w}: {y}': n for (w, y), n in FALLBACKS.items()}}
+        return {'in_sql': dict(IN_SQL), 'fallbacks': {f'{w}: {y}': n for (w, y), n in FALLBACKS.items()},
+                'refused': {f'{w}: {y}': n for (w, y), n in REFUSED.items()}}
 
 
 def status() -> dict:
@@ -261,12 +270,12 @@ class Rows:
             if isinstance(exc, sqlite3.OperationalError) and 'interrupted' in str(exc):
                 if outer is not None:   # the deadline of the work this answer is part of (pipelines.deadline): it says so in its own words
                     raise
-                fell_back(what, 'a statement past its time limit')
+                _refused(what, 'refused: statement past its time limit')
                 # refused, not handed to the Python engine: it has no deadline of its own and would take longer still
                 from ontology_poc_generator.workspace_questions import QaRefused   # workspace_questions reads this module
-                raise QaRefused(tr(f'这道题在数据库里算了超过 {STATEMENT_SECONDS} 秒，已经停下。加个过滤条件、用一个视图或行规则缩小范围，或者问得简单一些',
-                                   f'This question ran for more than {STATEMENT_SECONDS} seconds in the database and was stopped. Narrow it with a filter, a view or '
-                                   f'a row rule, or ask a simpler question'), 409) from None
+                raise QaRefused(tr(f'这道题在数据库里算了超过 {STATEMENT_SECONDS} 秒，已经停下。把问题问窄一些（少分几组、多加一个筛选条件），或者请管理员帮忙',
+                                   f'This question ran for more than {STATEMENT_SECONDS} seconds in the database and was stopped. Ask a narrower question (fewer '
+                                   f'groups, one more filter), or ask an admin for help'), 409) from None
             if isinstance(exc, sqlite3.OperationalError) and 'decode to UTF-8' in str(exc):
                 fell_back(what, 'a stored value that is not UTF-8 text')   # read into Python, it is refused there as it always was
                 return None
