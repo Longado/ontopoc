@@ -241,6 +241,35 @@ class ApprovalTests(LeakCase):
         self.assertEqual(held['states'], ['rejected', 'pending'])
         self.assertIn(NOTE, text(held['rejected']))
 
+    def key_choices(self, held: bool):
+        """With a south row hidden from lim repeating O4 (lim's, `held`) or O5 (itself hidden), lim checks order_id as a key on the orders (the wizard's key
+        check) and puts forward a second type over the orders keyed on it; Ann, who reads every order, does the same. What each is told."""
+        said = {}
+        second = {'english_name': 'order_copy', 'name': 'Order copy', 'dataset': 'orders', 'key': ['order_id'], 'properties': [{'column': 'order_id'}, {'column': 'amount'}]}
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, ann = team['lim'], team['ann']
+            repeated = next(r for r in ORDERS if r['order_id'] == ('O4' if held else 'O5'))
+            self.orders(team, ORDERS + [{**repeated, 'customer_id': 'C2', 'region': 'south', 'amount': '70'}])
+            for who in ('lim', 'ann'):
+                said[who, 'preview'] = team[who].post('/api/workspace/types/key-check', {'dataset': 'orders', 'key': ['order_id']}, **EN)
+                said[who, 'preview zh'] = team[who].post('/api/workspace/types/key-check', {'dataset': 'orders', 'key': ['order_id']})
+                said[who, 'put forward'] = team[who].post('/api/workspace/types', second, **EN)
+        return said
+
+    def test_a_limited_builder_never_checks_a_key_over_rows_they_cannot_read(self):
+        """Leader's ruling: a builder a rule limits checks a key over their rows only, as the write-back preview reads them. On a dataset a row-ruled type reads,
+        the dataset itself is not there for them (type_access.dataset_hidden: it holds the rows a rule keeps from them), so the wizard's key check and a type put
+        forward over it are refused as for a dataset that does not exist, alike whatever the hidden rows hold. Ann, who reads every order, is told the truth."""
+        held, free = self.key_choices(True), self.key_choices(False)
+        for step in ('preview', 'preview zh', 'put forward'):
+            self.assertEqual(text(held['lim', step]), text(free['lim', step]), step)
+            self.assertEqual(held['lim', step][0], 404, held['lim', step])
+        self.assertEqual(held['lim', 'preview'][1], {'error': 'There is no dataset named "orders"'})
+        for said, key in ((held, 'O4'), (free, 'O5')):
+            status, body = said['ann', 'preview']
+            self.assertEqual((status, [r['key'] for r in body['key_check']['repeated']]), (400, [[key]]), body)
+
     # --- O1 -------------------------------------------------------------------------------------------------------------------------------------------
 
     def test_no_route_lets_a_row_limited_person_write_a_row_they_cannot_read(self):
