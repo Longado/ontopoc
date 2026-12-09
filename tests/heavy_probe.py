@@ -101,11 +101,16 @@ def _holds_through_the_model() -> bool:
     return r is not None and not r.done and r.held and r.thread is not threading.current_thread()
 
 
+STATEMENT_HOOKS: list = []   # called with (cursor, sql) before every statement a probed connection runs: the reader probe (tests/reader_probe.py)
+
+
 class _Counting(sqlite3.Cursor):
     """Counts the rows a statement on a dataset's table hands to Python (a JSON array of rows counts each row in it) and tells `seen` once it is done."""
     seen = None
 
     def execute(self, sql, *args):
+        for hook in STATEMENT_HOOKS:
+            hook(self, sql)
         self.dataset, self.rows = (DATASET_TABLE.search(sql).group(0) if DATASET_TABLE.search(sql) else None), 0
         self.grouped, self.told = 'json_group_array' in sql, False
         return super().execute(sql, *args)
@@ -157,6 +162,7 @@ def _probing(connect, seen):
     def opened(*args, **kwargs):
         kwargs.setdefault('factory', Connection)
         return connect(*args, **kwargs)
+    opened.probing = True   # the reader probe adds its hook to this one instead of wrapping connect again
     return opened
 
 
