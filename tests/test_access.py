@@ -546,6 +546,8 @@ NEW_ROUTES = {
     ('POST', r'/api/workspace/type-groups'): ('builder', 'admin'),
     ('GET', r'/api/workspace/shared(/[^/]+)?'): ('viewer', 'builder', 'admin'),
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?'): ('builder', 'admin'),
+    ('GET', r'/api/workspace/audit(/export)?'): ('viewer', 'builder', 'admin'),   # the workspace log, each reader's own share of it (audit_log)
+    ('GET', r'/api/workspace/audit/verify'): ('admin',),   # the chain check reads every line
 }
 
 

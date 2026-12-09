@@ -279,5 +279,6 @@ class OlderFileTests(GateTestCase):
             old.close()
             conn = open_workspace(path)
             self.assertEqual(conn.execute('SELECT confirmed_by, version, confirmed_by_user_id, proposed_by FROM element_state').fetchall(), [('王工', 3, None, None)])
-            self.assertEqual(conn.execute('SELECT who, user_id FROM log').fetchall(), [('王工', None)])   # history stays as typed, with no account
+            self.assertEqual(conn.execute("SELECT who, user_id FROM log WHERE change <> 'audit_chain_started'").fetchall(), [('王工', None)])   # history stays as typed, with no account
+            self.assertEqual(conn.execute("SELECT change, after_json FROM log WHERE rowid = 2").fetchone(), ('audit_chain_started', '{"sealed": 1}'))   # sealed at the first open (log_chain)
             conn.close()
