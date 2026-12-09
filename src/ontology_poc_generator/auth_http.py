@@ -445,7 +445,8 @@ class Gate:
             h.reply(200, said)
         elif path in ('/api/users/update', '/api/users/disable', '/api/users/reset-password'):
             with transaction(conn):
-                h.reply(200, {'user': self._change(conn, user, path, payload)})
+                changed = self._change(conn, user, path, payload)
+            h.reply(200, {'user': changed})   # after COMMIT: the client's next request, on any connection, sees the change
         else:
             h.reply(404, {'error': tr('没有这个接口', 'There is no such endpoint')})
 
