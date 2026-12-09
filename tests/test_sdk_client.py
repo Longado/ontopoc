@@ -123,6 +123,15 @@ class SdkTests(ApiCase):
             self.assertEqual(no.exception.status, 302)
             self.assertEqual(seen, [])
 
+    def test_a_token_goes_over_plain_http_only_to_this_machine(self):
+        for base in ('http://ontopoc.example.com', 'http://10.0.0.5:8767', 'http://127.0.0.1.example.com', 'ftp://127.0.0.1', 'http://localhost.example.com:1',
+                     'ontopoc.example.com', 'http://[::ffff:10.0.0.5]:1'):
+            with self.assertRaises(ValueError, msg=base):
+                Client(base, token='secret-token-value')
+        for base in ('https://ontopoc.example.com', 'http://127.0.0.1:8767', 'http://127.1.2.3', 'http://localhost:8767', 'http://LOCALHOST', 'http://[::1]:8767'):
+            Client(base, token='secret-token-value')
+        Client('http://ontopoc.example.com')   # no token, nothing to keep
+
     def test_the_quickstart_prints_the_golden(self):
         with self.service() as (base, out):
             team = self.api_world(base)

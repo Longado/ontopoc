@@ -124,10 +124,77 @@ class RouteTests(ApiCase):
                 for i in range(20):
                     self.assertEqual(self.v1(token, 'GET', '/types/order')[0], 200, i)
                 self.assertEqual(self.v1(token, 'GET', '/types/order')[0], 429)
-                self.assertEqual(self.v1(team['lena'], 'GET', '/types/order')[0], 200)   # a token's bucket is not its person's
+                self.assertEqual(self.v1(team['lena'], 'GET', '/types/order')[0], 429)   # every call of a token is its person's too
                 now[0] += 0.1   # one more a tenth of a second later
                 self.assertEqual(self.v1(bob, 'GET', '/types/order')[0], 200)
                 self.assertEqual(self.v1(bob, 'GET', '/types/order')[0], 429)
+
+
+    def test_more_tokens_give_one_person_no_more_than_one_persons_rate(self):
+        with self.service(real_limits=True) as (base, out):
+            team = self.api_world(base)
+            tokens = [self.token(team, base, 'vera') for _ in range(5)]
+            now = [1000.0]
+            with mock.patch.object(api_v1, '_clock', lambda: now[0]):
+                answered = [self.v1(tokens[i % 5], 'GET', '/types/order')[0] for i in range(200)]
+                self.assertEqual(answered.count(200), api_v1.BURST, answered)
+                self.assertEqual(self.v1(team['vera'], 'GET', '/types/order')[0], 429)
+                self.assertEqual(self.v1(team['bob'], 'GET', '/types/order')[0], 200)   # another person's own
+                now[0] += 1.0   # a second later: the rate's worth again, across her tokens
+                answered = [self.v1(tokens[i % 5], 'GET', '/types/order')[0] for i in range(40)]
+                self.assertEqual(answered.count(200), int(api_v1.RATE), answered)
+
+
+class MalformedTests(ApiCase):
+    """Whatever a body holds, every v1 route answers it with a refusal of the 4xx kind in the envelope: never a dropped connection, never a 500."""
+
+    JUNK = (None, True, 0, -1, 1.5, 10 ** 30, '', 'x' * 5000, [], [None], ['x'], {}, {'a': {'b': [1, {'c': None}]}}, list(range(5000)))
+
+    def bodies(self):
+        set_ = {'object_type': 'order'}
+        yield from (None, [], 'x', 1, [set_])
+        for name in ('object_set', 'page_size', 'page_token', 'confirmed_only'):
+            for junk in self.JUNK:
+                yield '/objects/load', {'object_set': set_, name: junk}
+        for name in ('object_set', 'fn', 'measure', 'group_by', 'top', 'order', 'stats', 'confirmed_only'):
+            for junk in self.JUNK:
+                yield '/objects/aggregate', {'object_set': set_, name: junk}
+        for name in ('object_type', 'view', 'where', 'search', 'linked'):
+            for junk in self.JUNK:
+                yield '/objects/load', {'object_set': {**set_, name: junk}}
+                yield '/objects/aggregate', {'object_set': {**set_, name: junk}, 'group_by': '状态码'}
+        for junk in self.JUNK:
+            yield '/objects/load', {'object_set': {**set_, 'where': [junk]}}
+            yield '/objects/load', {'object_set': {**set_, 'where': [{'property': junk, 'op': 'eq', 'value': '1'}]}}
+            yield '/objects/load', {'object_set': {**set_, 'where': [{'property': '金额', 'op': junk, 'value': '1'}]}}
+            yield '/objects/load', {'object_set': {**set_, 'where': [{'property': '金额', 'op': 'gt', 'value': junk}]}}
+            yield '/objects/load', {'object_set': {'linked': {'link': junk, 'object_set': set_}}}
+            yield '/objects/load', {'object_set': {'linked': {'link': 'order_customer', 'side': junk, 'object_set': set_}}}
+            yield '/objects/load', {'object_set': {'linked': {'link': 'order_customer', 'object_set': junk}}}
+            yield '/objects/aggregate', {'object_set': set_, 'group_by': {'link': junk, 'property': '客户编号'}}
+            yield '/objects/aggregate', {'object_set': set_, 'group_by': {'link': 'order_customer', 'property': junk, 'extra': 1}}
+            yield '/functions/call', {'function': junk}
+            yield '/functions/call', {'function': 'valid_amounts', 'profile': junk}
+            yield '/actions/request', {'action': junk, 'key': {'订单号': 'x'}}
+            yield '/actions/request', {'action': 'expedite', 'key': junk, 'params': junk, 'reason': junk, 'profile': junk}
+
+    def test_every_malformed_body_and_path_is_refused_with_a_4xx(self):
+        with self.service() as (base, out):
+            team = self.api_world(base)
+            readers = (team['bob'], team['lena_token'])
+            for reader in readers:
+                for item in self.bodies():
+                    path, body = item if isinstance(item, tuple) else ('/objects/load', item)
+                    status, said = self.v1(reader, 'POST', path, body)
+                    if status == 200:
+                        continue   # junk a route reads as nothing (a null search, an empty where)
+                    self.assertTrue(400 <= status < 500, (path, body if len(str(body)) < 300 else str(body)[:300], status, said))
+                    self.assertRegex(said['error']['code'], r'^[a-z_]+$', said)
+                for path in ('/types/' + 'x' * 5000, '/types/%00', '/types/%E4%B8', '/types/order?confirmed_only=' + 'x' * 3000, '/functions/runs/' + '9' * 40,
+                             '/functions/runs/-1', '/actions/requests/' + '9' * 40, '/actions/requests/x', '/nothing', '/types/', '/types/a/b'):
+                    status, said = self.v1(reader, 'GET', path)
+                    self.assertTrue(400 <= status < 500, (path[:80], status, said))
+                    self.assertIn('error', said)
 
 
 class MeaningTests(ApiCase):
