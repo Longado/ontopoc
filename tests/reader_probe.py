@@ -9,6 +9,8 @@ for its maker), every dataset table a statement reads (each ds_N after FROM or J
     theirs. row_rules.without_rules(person), None and every row's key fail. A marker for another recipient (narrower for none of the person's clauses)
     is allowed only at a listed site;
   - /*whole:<purpose>:ds_N*/, allowed only at a site of WHOLE_DATA_SITES, each listed with its one reason.
+A table nothing of which is kept from the person (no row rule reaches its dataset for them, no column of it is kept from them) needs no marker: every row
+of it is one of their own, so what is read there tells them of nothing hidden; the moment a rule or a kept column reaches it, it does.
 Outside anyone's work (a thread nobody's request or schedule started), a read must carry a whole marker. A test's own calls (the main thread and the
 threads a test started, heavy_probe._a_tests_own) are not checked, nor schema reads (PRAGMA) and writes into a table.
 
@@ -35,22 +37,47 @@ MODULES = (*heavy_probe.ROUTES, 'tests.test_row_rule_leaks_undo', 'tests.test_ac
 TABLE = re.compile(r'\bds_\d+\b')
 MARKER = re.compile(r'/\*(reader|whole):([0-9a-z]+):(ds_\d+)\*/')
 READ = re.compile(r'\b(?:FROM|JOIN)\s+(?:/\*(?:reader|whole):[0-9a-z]+:ds_\d+\*/\s*)*"?(ds_\d+)"?', re.IGNORECASE)
+PLACES = 'the row numbers of every row and no cell (COUNT, MIN, MAX, ROW_NUMBER of the row number): a row\'s place among all rows is its address, the same for everyone'
+RELATION_CHECK = 'the relation check kept for the team (check_relation with record): its counts set the relation\'s standing; the asker is answered over their own rows (_as_read)'
+DERIVED_CHECK = 'a derived property\'s standing on the team\'s data (evaluate with no reader: recheck_dependents after a write, a view\'s formulas); a reader\'s values are worked out over their rows'
 WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     # (the service's function that read, purpose): why every row is read there while a limited person's work runs. 'recipient': a reader's rows of another person.
+    ('explorer._frame', 'integrity'): PLACES,
+    ('explorer._numbers_of', 'integrity'): PLACES,
+    ('explorer._rows_at', 'integrity'): PLACES,
+    ('object_actions._find', 'integrity'): 'the row that holds a key, over every row: whether a key is taken is the team\'s fact; who may be told is decided after (_may_read, O5, O7)',
+    ('object_actions._allowed_values', 'integrity'): 'an approval checks a value exists in its source column over every row (everyone=True); the submitter\'s choices are read over their rows',
+    ('rule_items._vocabulary_of', 'integrity'): 'a rule item\'s standing on the team\'s vocabulary (_basis, whole=True); a proposer\'s terms are read over their rows',
+    ('object_relations._rows', 'integrity'): RELATION_CHECK,
+    ('relation_checks._side_numbers', 'integrity'): RELATION_CHECK,
+    ('object_relations._unmatched_sample', 'integrity'): RELATION_CHECK,
+    ('object_relations._check_relation', 'integrity'): RELATION_CHECK,
+    ('object_relations._pairing', 'integrity'): 'a relation\'s standing after a write, kept for the team (relation_problems): which pairs the confirmed relation joins on every row',
+    ('derived_properties._tables', 'integrity'): DERIVED_CHECK,
+    ('derived_properties._orphans', 'integrity'): DERIVED_CHECK,
+    ('derived_properties._evaluate_statistic', 'integrity'): DERIVED_CHECK,
+    ('ai_properties._rows', 'write'): 'the team\'s recompute of an AI property over every row, its review and its sample (refused to a row-limited person); the card says how many calls it would make, a count and no cell',
+    ('object_actions.plan_step', 'write'): 'the approval of a chain plans its step over every row it will write (everyone=True) and stops on one the request did not show; the submit reads the runner\'s rows',
+    ('workspace_store.import_records', 'write'): 'the version a write makes (an upload, an action\'s write), read in that write: its row count and its columns\' numbers',
+    ('workspace_store.check_key', 'integrity'): 'a type\'s key checked over every row for its standing (_type_problems): the key every action and relation resolves on is the team\'s',
+    ('workspace_store.check_key', 'write'): 'the key of the version an upload writes, checked in that write',
+    ('object_actions.decide', 'write'): 'an approved delete writes the version without the row: every other row is written back',
+    ('object_actions.chain_readable', 'integrity'): 'whether a person may read every object a chain reaches: each found by its key over every row, then judged by their own rule',
+    ('object_views.view_summary', 'integrity'): 'a view\'s definition checked on the team\'s data (the rows it keeps, by row number); a reader is told only its rows among theirs (list_views, explorer._select)',
 }
-SKIP = ('reader_rows.py', 'workspace_store.py')   # the primitive and the store's readers: a site is the function above them
+STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)
 
 
 def _site(stack) -> str:
     """The service's function a read was made for: just above the outermost reader_rows frame when one is on the stack, else the innermost function of
-    the service outside the store's readers."""
+    the service outside the store's readers (STORE_READERS)."""
     frames = [f for f in stack if '/ontology_poc_generator/' in f.filename]
     inner = [i for i, f in enumerate(frames) if f.filename.endswith('/reader_rows.py')]
     if inner:
         above = frames[:inner[0]]
         return f'{above[-1].filename.rsplit("/", 1)[1][:-3]}.{above[-1].name}' if above else '?'
     for f in reversed(frames):
-        if not f.filename.endswith(SKIP):
+        if not (f.filename.endswith('/workspace_store.py') and f.name in STORE_READERS):
             return f'{f.filename.rsplit("/", 1)[1][:-3]}.{f.name}'
     return '?'
 
@@ -80,6 +107,7 @@ class Probe:
         self.found_list: list = []
         self.seen_up_to = 0
         self.statements = 0   # statements on a dataset table checked (in someone's limited work, or nobody's)
+        self.open_reads = 0   # of them, reads of a table nothing of which is kept from the person (no marker needed)
         self.sites: collections.Counter = collections.Counter()
         self.whole: collections.Counter = collections.Counter()
         self._patches: list = []
@@ -137,6 +165,10 @@ class Probe:
                 self.sites[site] += 1
             for table in sorted(read):
                 kinds = marks.get(table) or []
+                if not kinds and acting and self._whole_for(conn, table, user):   # nothing of this table is kept from them: what they read is their own rows
+                    with self.lock:
+                        self.open_reads += 1
+                    continue
                 if not kinds:
                     said.append(f'{table} read unmarked at {site} ({"nobody" if not acting else user.get("display_name")}): {_where()}')
                     continue
@@ -159,6 +191,15 @@ class Probe:
                     self.found_list.extend(said)
         finally:
             self.busy.on = False
+
+    def _whole_for(self, conn, table: str, user) -> bool:
+        """No row and no column of this table is kept from the person: every row is their own (a dataset no row rule or kept column reaches)."""
+        from ontology_poc_generator import reader_rows
+        found = conn.execute('SELECT name FROM dataset WHERE table_name = ?', (table,)).fetchone()
+        if found is None:
+            return False
+        clauses, removed = reader_rows.own_limit(conn, found[0], user)
+        return clauses is None and not removed
 
     def _narrow(self, conn, table: str, key: str, user) -> bool:
         from ontology_poc_generator import reader_rows
@@ -190,7 +231,7 @@ class ReaderProbeFailure(AssertionError):
 
 
 LAST: list = []
-TOTALS = {'statements': 0, 'sites': collections.Counter(), 'whole': collections.Counter()}
+TOTALS = {'statements': 0, 'open_reads': 0, 'sites': collections.Counter(), 'whole': collections.Counter()}
 
 
 def class_started(cls, result) -> None:
@@ -211,6 +252,7 @@ def class_ended(result) -> None:
     LAST.append(probe)
     del LAST[:-64]
     TOTALS['statements'] += probe.statements
+    TOTALS['open_reads'] += probe.open_reads
     TOTALS['sites'].update(probe.sites)
     TOTALS['whole'].update(probe.whole)
     said = probe.found()
