@@ -70,6 +70,64 @@ class ProbeCoverageTests(unittest.TestCase):
             self.assertTrue(reason.strip(), site)
 
 
+def calls_of(sources: dict, producer: str) -> set[str]:
+    """The service's functions (module.top-level function) that call `producer` (module.function), from {module: source}: by its bare name in its own module
+    or where it is imported by name, and as module.function where the module is imported."""
+    import ast
+    module, name = producer.split('.')
+    found = set()
+    for here, text in sources.items():
+        tree = ast.parse(text)
+        bare = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and (n.module or '').endswith(module) for a in n.names if a.name == name}
+        bare |= {name} if here == module else set()
+        modules = {a.asname or a.name.rsplit('.', 1)[-1] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == 'ontology_poc_generator'
+                   for a in n.names if a.name == module} | {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names if a.name.endswith(f'.{module}')}
+
+        def visit(node, top):
+            for child in ast.iter_child_nodes(node):
+                inside = top or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)
+                if isinstance(child, ast.Call):
+                    f = child.func
+                    if (isinstance(f, ast.Name) and f.id in bare) or (isinstance(f, ast.Attribute) and f.attr == name and isinstance(f.value, ast.Name) and f.value.id in modules):
+                        found.add(f'{here}.{inside}')
+                visit(child, inside)
+        visit(tree, None)
+    return found
+
+
+class AllRowFactTests(unittest.TestCase):
+    """reader_probe.ALL_ROW_FACTS: every function of the service that calls a function working out a fact over every row is classed, and nothing else is listed."""
+    SRC = heavy_probe.SRC
+    _read: dict = {}
+
+    def sources(self) -> dict:
+        if not self._read:
+            type(self)._read = {p.stem: p.read_text(encoding='utf-8') for p in sorted(self.SRC.glob('*.py'))}
+        return self._read
+
+    def test_every_caller_of_an_all_row_fact_is_classed_and_every_listed_caller_calls_it(self):
+        sources = self.sources()
+        for producer, callers in reader_probe.ALL_ROW_FACTS.items():
+            self.assertEqual(calls_of(sources, producer), set(callers), producer)
+            for caller, (kind, reason) in callers.items():
+                self.assertIn(kind, (reader_probe.PER_READER, reader_probe.ROOT_ONLY, reader_probe.GUARDED, reader_probe.OPEN), caller)
+                self.assertTrue(reason.strip(), caller)
+
+    def test_the_known_open_ones_do_not_grow(self):
+        opened = [c for callers in reader_probe.ALL_ROW_FACTS.values() for c, (kind, _) in callers.items() if kind == reader_probe.OPEN]
+        self.assertLessEqual(len(opened), reader_probe.OPEN_AT_MOST, opened)
+
+    def test_a_new_caller_or_one_that_counts_over_every_row_again_is_caught(self):
+        sources = self.sources()
+        planted = {**sources, 'planted': 'from ontology_poc_generator.object_relations import shared_pairs\n\ndef told(conn, c):\n    return shared_pairs(conn, c, None)\n'}
+        self.assertIn('planted.told', calls_of(planted, 'object_relations.shared_pairs'))
+        also = {**sources, 'planted': 'from ontology_poc_generator import object_views\n\ndef shown(conn, c):\n    return object_views.view_summary(conn, c)\n'}
+        self.assertIn('planted.shown', calls_of(also, 'object_views.view_summary'))
+        # the walk-pairs leak: scope decided on a count over every row (shared_pairs without the reader). Its call must stay the per-reader one.
+        scope = sources['workspace_questions']
+        self.assertIn('shared_pairs(conn, content, reader)', scope)
+
+
 class PlantedReadTests(unittest.TestCase):
     """A probe of its own, on a workspace of its own: lena reads only team west of the things."""
 

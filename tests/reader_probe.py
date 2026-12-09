@@ -69,6 +69,48 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     ('notices._every_row', 'integrity'): 'a notice\'s run on the team\'s data: who a relation reaches (deliver) and an aggregate condition (_aggregate, by row number, as the statistic is keyed); how many it reached and whether a condition held go only to who reads every row read (counts_readable, _aggregates_readable)',
     ('object_views.view_summary', 'integrity'): 'a view\'s definition checked on the team\'s data (the rows it keeps, by row number); a reader is told only its rows among theirs (list_views, explorer._select)',
 }
+# --- facts about every row that reach a reader without a read in their work -----------------------------------------------------------------------------
+# The probe sees a statement on a dataset's table in a limited person's work. A fact worked out over every row and then kept (a view's kept rows, a pipeline
+# run's fan marks) or decided on (a count against a cap) reaches that person with no such statement, or through one only a test that puts them in front of
+# it makes. Each function of the service that works one out is listed with every function that calls it (tests/test_reader_rows_gate.py holds the list
+# to the source: a new caller fails until it is classed), and how what it says reaches a row-limited person:
+#   PER_READER  it is worked out over the person's own rows there (and the read carries their marker, which the probe checks)
+#   ROOT_ONLY   only a person no row rule limits gets there (an admin's route, a dataset hidden from everyone else)
+#   GUARDED     a row-limited person is refused, or told no figure of it (restriction, limited_on, refuse_if_limited, a row-ruled input refused)
+#   OPEN        it reaches them unguarded: a known leak, kept here so it is seen (OPEN_AT_MOST)
+PER_READER, ROOT_ONLY, GUARDED, OPEN = 'per reader', 'root only', 'guarded', 'OPEN'
+LATEST = 'a view\'s latest rule picks the latest row of each key over every row: a later row the person may not read takes out the one they may'
+FAN = 'measured over every output row of a pipeline run (workspace_pipelines, column_fan); said on a type a row rule may limit, with no guard'
+ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
+    'object_relations.shared_pairs': {
+        'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
+    },
+    'object_views.view_summary': {
+        'object_views.list_views': (OPEN, f'{LATEST}; the count is the person\'s rows among the positions'),
+        'explorer._select': (OPEN, f'{LATEST}; the explorer keeps the person\'s rows among the positions'),
+        'object_views.create_view': (GUARDED, 'kept for the team; a person a row rule limits is told no count (restriction)'),
+        'object_views.update_view': (GUARDED, 'kept for the team; the response holds no count'),
+        'object_views.confirm_view': (GUARDED, 'refuse_if_limited'),
+        'object_views.view_problems': (GUARDED, 'a confirmed view\'s reason after a dataset moved, read through reason_for (limited_on)'),
+        'object_views.new_value_reason': (GUARDED, 'the same reason, through reason_for (limited_on)'),
+        'object_views._keep_out': (GUARDED, 'writes the changed view for the team; the response holds no count'),
+        'review_queue._item': (GUARDED, 'limited_by_rule: the limited note, no count, no seen, no new values'),
+        'workspace_pipelines.resolve_inputs': (GUARDED, 'a view on a row-ruled dataset is refused as a pipeline input'),
+    },
+    'workspace_store.fan_marks': {
+        'object_types.type_detail': (OPEN, FAN),
+        'explorer._fan_notes': (OPEN, FAN),
+        'review_queue._type_lines': (OPEN, FAN),
+        'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset, or one a pipeline wrote from rows kept from the person, is hidden from all but admins (dataset_hidden)'),
+    },
+    'workspace_store.fan_origins': {
+        'workspace_store.fan_pipelines': (OPEN, f'{FAN}; it refuses a sum or an average in Q&A (workspace_questions._fanned)'),
+        'workspace_pipelines.build_context': (GUARDED, 'a pipeline\'s own context; a row-ruled dataset is refused as its input'),
+    },
+}
+OPEN_AT_MOST = 6   # the OPEN entries above: a new one is a new leak, not a new entry
+
+
 STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)
 
 
