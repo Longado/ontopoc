@@ -511,6 +511,8 @@ class QueryWorld(SigningTestCase):
                     stats[new[0]] = stats.get(new[0], 0) + 1
                     if new[0] == 'ok':
                         stats['answered'] += '"status": "answered"' in new[1]
+                        for said in ('"overlap"', '"merged"', '"without_value_examples"'):   # the many-to-many evidence, compared as the rest is
+                            stats[said] = stats.get(said, 0) + (said in new[1])
                     if new != old:
                         self.fail(f'{how} as {user and user["username"]}: {args[1]}\nsql:    {new}\npython: {old}')
 
@@ -871,6 +873,7 @@ class ManyToManyWorld(QueryWorld):
         walked = counts['fallbacks'].get('run_query: a many-to-many walk', 0)
         self.assertGreater(counts['in_sql'].get('run_query', 0), 2 * walked, counts)   # the walks of one group or a count are worked out in SQLite
         self.assertGreater(stats['answered'], 20)
+        self.assertTrue(stats['"overlap"'] and stats['"merged"'] and stats['"without_value_examples"'], stats)
 
     def test_more_pairs_than_a_question_may_read_are_refused_as_the_python_engine_refuses_them(self):
         with self.service() as (base, out):
@@ -882,7 +885,8 @@ class ManyToManyWorld(QueryWorld):
                                     'definitions_used': []})
                 why = 'run_query: more pairs than a question may read'
                 before = query_sql.counts()['fallbacks'].get(why, 0)
-                with mock.patch.object(wq, 'MAX_SHARED_PAIRS', 3):
+                # the relation's stored check made no more pairs than a question may read (_walk_problem); the rows read now make more
+                with mock.patch.object(wq, 'MAX_SHARED_PAIRS', 3), mock.patch.object(wq, '_walk_problem', lambda sc, c: None):
                     got = outcome(lambda: wq.ask(conn, ScriptedModel(), None, asked, keep=False))
                     query_sql.ON = False
                     try:
@@ -890,6 +894,7 @@ class ManyToManyWorld(QueryWorld):
                     finally:
                         query_sql.ON = True
                 self.assertEqual(got, python)
+                self.assertEqual((got[0], got[2]), ('refused', 409))
                 self.assertIn('3', got[1])
                 self.assertEqual(query_sql.counts()['fallbacks'].get(why, 0), before + 1)
             finally:

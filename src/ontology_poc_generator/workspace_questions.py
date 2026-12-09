@@ -600,7 +600,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
         formulas[f'{source}.{content["name"]}'] = formula   # its SQL, for query_sql: or why it is worked out here
     object_types = [{'key': k, 'label': t['content']['name'], 'populated_from': [{'source': alias[t['dataset']['name']], 'identity': {c: c for c in t['content']['key']}}],
                      'attributes': [*({'source': alias[t['dataset']['name']], 'path': p['column']} for p in t['content']['properties']), *extra.get(k, [])]} for k, t in sc['types'].items()]
-    relations, unusable = [], []
+    relations, unusable, pair_specs = [], [], {}
     for k, r in sc['relations'].items():
         c = r['content']
         if _walk_problem(sc, c):
@@ -614,6 +614,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
             relations.append({**said, 'source': alias[name], 'cardinality': 'many_to_many',
                               **{f'{e}_identity': dict(zip(key_columns(c, e), link_columns(c, e))) for e in ('from', 'to')}})
         elif c['cardinality'] == 'many_to_many':   # on a shared key: the pairs it relates, as a table of their own (no more than a question may read: _walk_problem)
+            pair_specs[k] = {'from': c['from'], 'to': c['to'], 'from_cols': key_columns(c, 'from'), 'to_cols': key_columns(c, 'to'), 'cap': MAX_SHARED_PAIRS}   # query_sql
             source = f'pairs__{k}'
             rows[source] = _Later(lambda c=c: _pairs_read(sc, c, rows, alias))
             relations.append({**said, 'source': source, 'cardinality': 'many_to_many',
@@ -631,7 +632,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
     model = sorted({f'{alias[t["dataset"]["name"]]}.{c}' for t in sc['types'].values() for c in t['model_written']}
                    | {field for field, d in derived_attrs.items() if sc['derived'][d['element']]['content'].get('kind') == 'ai'})   # fields whose values a model wrote: a group by one says so
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs, formulas, _view_specs(sc, alias)), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs, formulas, _view_specs(sc, alias), pair_specs), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
                        **({'model_written': model} if model else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}
