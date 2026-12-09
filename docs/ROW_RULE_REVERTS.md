@@ -15,7 +15,7 @@ Result: 13 of 13 make at least one test fail. D-2 (`test_every_route_twice`) was
 | `878d0837` | #205 | by hand: the reader no longer passed to the standing | 2 assertions |
 | `55077264` | #205 | by hand: the AI card counts every row; the meanings refusal removed | 4 assertions |
 | `3b2a44cd` | #206 | clean, keeping `row_ruled_on` (later code uses it) | 2 assertions |
-| `bb5c54a6` | #206 | by hand: O4's allowlist replaced by the old blocklist at that call | 2 assertions, 2 probe |
+| `bb5c54a6` | #206 | by hand: O4's allowlist replaced by the old blocklist at that call; after the O4 split (`8ee13277`), the strict rule off and the hidden-row skip removed from `kept_values` | 2 assertions, 2 probe; after the split 11 failures in 4 modules, 4 of them the probe |
 | `5e99ed9d` | #206 | by hand: the vocabulary reads every row, unmarked | 1 assertion, 1 probe |
 | `642be4b9` | #206 | by hand, submit side only (O5 stands on the approval side) | 11 assertions, 2 probe |
 | `9f53d8e9` | #206 | clean | 2 assertions |
