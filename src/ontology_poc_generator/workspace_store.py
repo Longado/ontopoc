@@ -198,8 +198,7 @@ def open_workspace(path) -> sqlite3.Connection:
                           ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
-    if 'custom_role_id' not in {r[1] for r in conn.execute('PRAGMA table_info(user)')}:   # a custom role (rights) narrowing the person's role, which user.role keeps
-        conn.execute('ALTER TABLE user ADD COLUMN custom_role_id INTEGER')
+    _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
@@ -209,6 +208,23 @@ def open_workspace(path) -> sqlite3.Connection:
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
     return conn
+
+
+def _add_column_once(conn, table: str, column: str, declared: str) -> None:
+    """A column a file made before it existed lacks, added once however many open the file at the same moment: looked for without a lock (opening takes
+    none when nothing is missing), then looked for again under the write lock, so a second opener that saw it missing finds it added and leaves it."""
+    def missing() -> bool:
+        return column not in {r[1] for r in conn.execute(f'PRAGMA table_info({_quote(table)})')}
+    if not missing():
+        return
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        if missing():
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {declared}')   # names of this module, never user text: the table's SQL reads as the other migrations write it
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
 
 
 def _write_ahead(conn) -> None:
