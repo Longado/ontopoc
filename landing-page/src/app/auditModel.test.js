@@ -119,3 +119,10 @@ test("every signed-in role finds the audit log in the sidebar and may open it; n
   }
   assert.ok(!navFor(null).flatMap((g) => g.items).some((i) => i.key === "audit"));
 });
+
+test("a line's time is shown in UTC and says so, as the date filters read UTC", () => {
+  setLocale("en");
+  const v = lineView({ ...LINE, at: "2026-12-09T23:15:00+00:00" });
+  assert.match(v.when, /11:15:00\sPM|23:15:00/);
+  assert.match(v.when, /UTC/);
+});
