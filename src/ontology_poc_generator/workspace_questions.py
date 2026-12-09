@@ -39,9 +39,9 @@ from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.reader_rows import reader_of
-from ontology_poc_generator.row_rules import describe as describe_limit, keeps, limit_as_list, positions as row_positions, restriction
+from ontology_poc_generator.row_rules import describe as describe_limit, limit_as_list, restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns, hidden_values, reads_hidden, visible_type_ids
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, fan_pipelines, key_form, model_written_columns, not_measured, shown_pipeline
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, fan_pipelines, key_form, model_written_columns, not_measured, shown_pipeline
 from ontology_poc_generator.lang import english, tr
 
 MAX_QUESTION = 300
@@ -1246,16 +1246,16 @@ def _lookup(conn, sc: dict, parts: dict, query: dict, used, page, views: list | 
     q = lambda n: '"' + n.replace('"', '""') + '"'
     form = key_form(conn)   # the key as every surface resolves it (workspace_store.rows_with_key): 1.5 finds 1.50, 7.0 finds 7
     row = table_row(conn, q(t['dataset']['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
-    cursor = conn.execute(f'SELECT {row}, * FROM {q(t["dataset"]["table_name"])} WHERE {" AND ".join(f"{form}({q(c)}) IS ?" for c in key)} ORDER BY {row}',
-                          [_canonical(given[c]) for c in key])
+    table = q(t['dataset']['table_name'])
+    rule, params = reader_rows.where(conn, t['dataset'], sc['reader'] if 'reader' in sc else reader_of(conn, sc['user']), [c[1] for c in conn.execute(f'PRAGMA main.table_info({table})')], q)
+    cursor = conn.execute(f'SELECT {row}, * FROM {table} WHERE {rule} AND {" AND ".join(f"{form}({q(c)}) IS ?" for c in key)} ORDER BY {row}',
+                          [*params, *(_canonical(given[c]) for c in key)])   # the rows this person reads (reader_rows) that hold the key
     names = [d[0] for d in cursor.description]
     found = [(r[0], dict(zip(names[1:], r[1:]))) for r in cursor.fetchall()]
-    found = [(i, r) for i, r in found if keeps(r, t['limit'])]
-    if views and found:   # only the rows every view keeps, of the rows this person may read (the positions the views give are of those rows)
-        readable = [i for i, _ in _readable_rows(conn, sc, t['dataset']['name'], t['dataset'])]
+    if views and found:   # only the rows every view keeps, of the rows this person may read (the positions the views give are of those rows, in their order)
+        readable = [i for i, _ in _readable_rows(conn, sc, t['dataset']['name'], t['dataset'])]   # row numbers
         kept = set.intersection(*({readable[p - 1] for p in v['positions']} for v in views))
-        rowids = [r for (r,) in conn.execute(f'SELECT {row} FROM {q(t["dataset"]["table_name"])} ORDER BY {row}')]   # a position in the dataset is its place in rowid order
-        found = [(i, r) for i, r in found if rowids.index(i) + 1 in kept]
+        found = [(i, r) for i, r in found if i in kept]
     said = tr('，'.join(f'{c} = {given[c]}' for c in key), ', '.join(f'{c} = {given[c]}' for c in key))
     within = tr('、', ', ').join(v['name'] for v in views)
     path = tr(f'按主键找{name}：{said}' + (f'（只在视图「{within}」里找）' if views else ''), f'{name} by its key: {said}' + (f' (only in the view "{within}")' if views else ''))

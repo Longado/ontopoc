@@ -28,13 +28,13 @@ from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
 from ontology_poc_generator.draft_receipts import spend as spend_receipt
 from ontology_poc_generator.code_meanings import check_enum, merge_enum
-from ontology_poc_generator import other_names
-from ontology_poc_generator.row_rules import keeps, positions, restriction
+from ontology_poc_generator import other_names, reader_rows
+from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.type_access import can_access, column_allowed, dataset_hidden, hidden_columns, hidden_values, reads_hidden, visible_to
 from ontology_poc_generator.value_rules import EXAMPLES, REASON_EXAMPLES, RuleRefused, broken_text, columns_of, must_hold, note as rules_note, read_rules, run as run_rules, says as rule_says
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
-    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _describe, _key_of, _quote, check_key, current_dataset, dataset_records, each_record, element_state_writes, fan_marks, log_line,
+    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _describe, _key_of, _quote, check_key, current_dataset, each_record, element_state_writes, fan_marks, log_line,
     may_confirm, model_written_columns, next_record, now_text, record_result, restore_if_back, tracked)
 
 TYPE_PREFIX = 'objtype:'
@@ -653,7 +653,7 @@ def _type_problems(conn, content: dict, record: bool = True, ahead: dict | None 
         return [tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}')], None, None
     problems = [tr(f'“{p["column"]}”现在的内容是{TYPE_NAME[cols[p["column"]]["type"]]}，装不进{TYPE_NAME[p["type"]]}', f'"{p["column"]}" now holds {TYPE_NAME[cols[p["column"]]["type"]]} values, which do not fit {TYPE_NAME[p["type"]]}')
                 for p in content['properties'] if p['type'] not in FITS[cols[p['column']]['type']]]
-    key_check = check_key(conn, dataset['id'], content['key'], record)
+    key_check = check_key(conn, dataset['id'], content['key'], record, purpose='integrity')   # the type's standing: its key over every row
     if key_check['status'] != 'passed' and not key_check['rows_checked']:
         problems.append(tr(f'主键“{" + ".join(content["key"])}”没法检查：{no_rows_text(dataset["name"])}', f'The key "{" + ".join(content["key"])}" cannot be checked: {no_rows_text(dataset["name"])}'))
     elif key_check['status'] != 'passed':
@@ -923,10 +923,10 @@ def _rules_readout(conn, element_id: str, content: dict, dataset: dict | None, u
         return [{**r, 'says': rule_says(r, names), 'broken': f['broken'], 'examples': f['examples']} for r, f in zip(rules, ahead['found']['rules'])]
     only = None
     if limit is not None:   # a row rule names this person: only their rows are counted, through a temporary list of them
-        row = table_row(conn, _quote(dataset['table_name']))   # rowid, or its other name when a column is called rowid (sql_names)
-        cursor = conn.execute(f'SELECT {row}, * FROM {_quote(dataset["table_name"])} ORDER BY {row}')
-        names_now = [c[0] for c in cursor.description][1:]
-        kept = [(r[0],) for r in cursor if keeps(dict(zip(names_now, r[1:])), limit)]
+        table = _quote(dataset['table_name'])
+        row = table_row(conn, table)   # rowid, or its other name when a column is called rowid (sql_names)
+        rule, params = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), [c[1] for c in conn.execute(f'PRAGMA main.table_info({table})')], _quote)
+        kept = conn.execute(f'SELECT {row} FROM {table} WHERE {rule} ORDER BY {row}', params).fetchall()
         only = 'value_rule_rows'
         conn.execute(f'DROP TABLE IF EXISTS temp.{only}')
         conn.execute(f'CREATE TEMP TABLE {only} (r INTEGER PRIMARY KEY)')
@@ -1523,7 +1523,7 @@ def _waiting_line(conn, row: dict, user: dict | None) -> dict:
 def visible_rows(conn, row: dict, dataset: dict, user: dict | None) -> int:
     """How many rows of the type this person sees: all of the dataset's, or the ones a row rule that names them keeps (row_rules)."""
     limit = restriction(conn, row['element_id'], user)
-    return dataset['rows_stored'] if limit is None else len(positions(dataset_records(conn, dataset), limit))
+    return dataset['rows_stored'] if limit is None else len(reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user)))
 
 
 def list_types(conn, user: dict | None) -> list[dict]:
@@ -1586,7 +1586,7 @@ def _columns_read(conn, row: dict, dataset: dict | None, cols: dict, user: dict 
     limit = restriction(conn, row['element_id'], user)
     if limit is None or dataset is None:
         return cols
-    mine = [r for r in dataset_records(conn, dataset) if keeps(r, limit)]
+    mine = [r for _, r in reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))]   # without the columns kept from them, which the page leaves out
     out = {}
     for name in cols:
         said = _describe([r.get(name) for r in mine])
@@ -1647,10 +1647,12 @@ def type_objects(conn, english_name: str, page: int | None, user: dict | None, b
     if gone:   # an unknown column in double quotes would be read by SQLite as the text of its name
         raise TypeRefused(tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}'), 409)
     limit = restriction(conn, type_id(english_name), user)
+    reading = reader_rows.reader_of(conn, user).limit(conn, dataset['name'])   # the rows this person reads (reader_rows), under their marker
+    mark = reader_rows.reader_marker(dataset, reading)
     q = lambda name: '"' + name.replace('"', '""') + '"'
     every = page is None
     row = table_row(conn, q(dataset['table_name']))
-    select = f'SELECT {row}, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} ORDER BY {row}'
+    select = f'SELECT {row}, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} {mark} ORDER BY {row}'
     if limit is None:
         total = dataset['rows_stored']
         if bound is not None:
@@ -1662,13 +1664,15 @@ def type_objects(conn, english_name: str, page: int | None, user: dict | None, b
         else:
             shown = [(r[0], r[1:]) for r in conn.execute(select + f' LIMIT {OBJECT_PAGE} OFFSET {(page - 1) * OBJECT_PAGE}')]
     elif every:   # every row the rule keeps: counted in one pass, then read again as the file is written (the same snapshot: downloads.read_once)
-        total = sum(1 for r in each_record(conn, dataset) if keeps(r, limit))
+        rule, params = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), list(present), q)   # by row number, as the derived values are keyed
+        total = conn.execute(f'SELECT COUNT(*) FROM {q(dataset["table_name"])} WHERE {rule}', params).fetchone()[0]
         if bound is not None:
             bound(total)
         pages = page = 1
-        shown = _later(lambda: ((i, [r.get(p['column']) for p in detail['properties']]) for i, r in enumerate(each_record(conn, dataset), 1) if keeps(r, limit)))
+        mine = f'SELECT {row}, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} WHERE {rule} ORDER BY {row}'
+        shown = _later(lambda: ((r[0], r[1:]) for r in conn.execute(mine, params)))
     else:   # a row rule names this person (or none does): only the rows it keeps, paged here
-        kept = [(i, r) for i, r in enumerate(dataset_records(conn, dataset), 1) if keeps(r, limit)]
+        kept = reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, user))
         total = len(kept)
         if bound is not None:
             bound(total)
@@ -1727,7 +1731,8 @@ def _action_line_readable(conn, element: str, after: dict, user: dict | None) ->
     if dataset is None or not isinstance(key, dict) or set(key) != set(t['key']) or not all(isinstance(v, (str, int, float)) and not isinstance(v, bool) for v in key.values()):
         return False
     wanted = tuple(_canonical(str(key[c])) for c in t['key'])
-    return any(keeps(r, limit) for r in dataset_records(conn, dataset) if _key_of(r, t['key']) == wanted)
+    reading = reader_rows.reader_of(conn, user).limit(conn, dataset['name'])   # the rows this person reads (reader_rows), their key columns included
+    return any(keeps(r, reading.clauses) for r in each_record(conn, dataset, reader_rows.reader_marker(dataset, reading)) if _key_of(r, t['key']) == wanted)
 
 
 def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:

@@ -33,7 +33,8 @@ from ontology_poc_generator.pipeline_expr import NUMBER_TYPES
 from ontology_poc_generator.pipeline_funcs import register
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, _aggregate_sql, aggregation_options
 from ontology_poc_generator.row_rules import restriction
-from ontology_poc_generator.row_sql import NAME_IS, canonical_sql, contains, number_cmp, register as register_readings, row_text, rule_sql
+from ontology_poc_generator import reader_rows
+from ontology_poc_generator.row_sql import NAME_IS, canonical_sql, contains, number_cmp, register as register_readings, row_text
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.workspace_store import REPEAT_SAFE, fan_note, _canonical, _quote, current_dataset, fan_marks, fan_pipelines, fan_refusal, model_written_columns, not_measured, not_measured_refusal, shown_pipeline
@@ -100,10 +101,11 @@ def _frame(conn, user: dict | None, english: str) -> dict:
     limit = restriction(conn, row['element_id'], user)
     register_readings(conn)   # the few values SQL reads in Python (row_sql)
     name = _quote(dataset['table_name'])
-    stored = [d[0] for d in conn.execute(f'SELECT * FROM {name} LIMIT 0').description]
+    stored = [c[1] for c in conn.execute(f'PRAGMA main.table_info({name})').fetchall()]
     rid = table_row(conn, name)   # rowid, or its other name (sql_names)
-    rule = rule_sql(limit, set(stored), _quote)
-    total, low, high = conn.execute(f'SELECT COUNT(*), MIN({rid}), MAX({rid}) FROM {name}').fetchone()
+    rule = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), stored, _quote)   # the rows this person reads, under their marker
+    # whether a row's place is its row number: the row numbers of every row, no cell of any (a place is a row's address, the same for everyone)
+    total, low, high = conn.execute(f'SELECT COUNT(*), MIN({rid}), MAX({rid}) FROM {name} {reader_rows.whole_marker(dataset, "integrity")}').fetchone()
     derived = confirmed_columns(conn, english, user)
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
                'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True, 'model_written': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
@@ -115,7 +117,8 @@ def _frame(conn, user: dict | None, english: str) -> dict:
                        'confirmed': True, 'says': None, 'element': None, 'labels': meaning_labels(conn, english, p['column']) if p['enum'] else {},
                        'meaning': {'state': held['state'] if held else None, 'element': held['element_id']} if p['enum'] else None, **({'model_written': True} if p['column'] in model else {})})
     return {'row': row, 'content': content, 'dataset': dataset, 'limit': limit, 'fields': fields, 'by_key': {f['key']: f for f in fields}, 'derived': derived,
-            'sql': {'name': name, 'rid': rid, 'columns': [c for c in stored if c not in hidden], 'rule': rule, 'in_place': not total or (low == 1 and high == total)}}
+            'sql': {'name': name, 'rid': rid, 'columns': [c for c in stored if c not in hidden], 'rule': rule, 'in_place': not total or (low == 1 and high == total),
+                    'places': reader_rows.whole_marker(dataset, 'integrity')}}
 
 
 @_one_read
@@ -125,9 +128,11 @@ def _load(conn, user: dict | None, english: str) -> dict:
     return {**frame, 'rows': _fetch(conn, _picking(frame))}
 
 
-def _row(frame: dict, pos: int, n: int, rec: dict) -> dict:
+def _row(frame: dict, pos: int, n: int, rec: dict, rid: int) -> dict:
+    """A row as a page reads it: `pos` its place among every row, `n` among this person's, and its derived values, looked up by its row number `rid` (by which
+    derived_properties keys them: a place is the number of another row once the table has a gap)."""
     derived = frame['derived']
-    return {'n': n, 'pos': pos, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(pos) for d in derived}}
+    return {'n': n, 'pos': pos, 'rid': rid, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(rid) for d in derived}}
 
 
 def _picking(frame: dict) -> dict:
@@ -143,7 +148,8 @@ def _numbering(frame: dict, which: str) -> str:
     """SQL of (r: a row's number, k: its 'pos' or its 'n'), for a table whose row numbers are not its places or a person a row rule limits."""
     s = frame['sql']
     where = f' WHERE {s["rule"][0]}' if which == 'n' else ''
-    return f'SELECT {s["rid"]} AS r, ROW_NUMBER() OVER (ORDER BY {s["rid"]}) AS k FROM {s["name"]}{where}'
+    whole = '' if which == 'n' else f' {s["places"]}'   # a 'pos' is a place among every row: their row numbers, no cell
+    return f'SELECT {s["rid"]} AS r, ROW_NUMBER() OVER (ORDER BY {s["rid"]}) AS k FROM {s["name"]}{whole}{where}'
 
 
 def _same(frame: dict, which: str) -> bool:
@@ -185,7 +191,7 @@ def _fetch(conn, sel: dict, offset: int | None = None, limit: int | None = None,
     got = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in columns)} FROM {s["name"]} WHERE {where} ORDER BY {s["rid"]}{page}', params).fetchall()
     rids = [g[0] for g in got]
     pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
-    rows = [_row(frame, pos[g[0]], num[g[0]], dict(zip(columns, g[1:]))) for g in got]
+    rows = [_row(frame, pos[g[0]], num[g[0]], dict(zip(columns, g[1:])), g[0]) for g in got]
     if sel['post']:
         rows = [r for r in rows if all(test(r) for test in sel['post'])]
         if limit is not None:
@@ -415,7 +421,7 @@ def _select(conn, user: dict | None, query: dict) -> dict:
         summary = view_summary(conn, _content(vrow))
         if summary['problems']:
             raise TypeRefused(tr(f'视图“{query["view"]}”现在读不了：{summary["problems"][0]}', f'The view "{query["view"]}" cannot be read now: {summary["problems"][0]}'), 409)
-        _keep_rows(sel, _rows_at(conn, frame, 'pos', summary['positions']))
+        _keep_rows(sel, summary['positions'])   # row numbers (object_views.view_summary)
         used.append(vrow['element_id'])
     walk = None
     if query['pivot']:
@@ -568,7 +574,7 @@ def _doubled_groups(rows: list[dict], group: dict, measure: dict) -> dict:
     """{a group's key: the doubled-sum flag over its own rows} for the groups that count an object twice."""
     members: dict = {}
     for r in rows:
-        members.setdefault(_row_text(_value(r, group)), []).append(r['pos'])
+        members.setdefault(_row_text(_value(r, group)), []).append(r['rid'])   # by row number, as derived_properties keys its doubled rows
     return {k: d for k, owners in members.items() if (d := doubled_over(measure['doubled_rows'], owners))}
 
 
@@ -913,7 +919,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
                 unplaced.append({**r, 'via': {reached['link']['key']: ' + '.join('' if r['rec'].get(c) is None else str(r['rec'].get(c)) for c in reached['here'])}} if reached['link']['via'] else r)
         rows = placed
     by_group = _doubled_groups(rows, group, measure) if adds and group is not None else None   # each bar over its own rows
-    doubled = doubled_over(measure['doubled_rows'], [r['pos'] for r in rows]) if adds and group is None else None   # one value over the rows charted
+    doubled = doubled_over(measure['doubled_rows'], [r['rid'] for r in rows]) if adds and group is None else None   # one value over the rows charted
     out = {'query': query, 'chart': chart, 'rows': total, 'standing': None, 'group': group and group['name'], 'measure': measure and measure['name'],   # the standing: once the flag is counted (_flagged)
            'fn': chart['fn'], 'rows_limited': table['limit'] is not None, **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {}),
            **({'ai_generated': ai} if (ai := [f['name'] for f in (group, measure) if f is not None and f.get('ai_generated')]) else {}),   # a category or number the model gave each row

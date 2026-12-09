@@ -32,14 +32,14 @@ from __future__ import annotations
 
 import json
 
-from ontology_poc_generator import model_text, notice_email
+from ontology_poc_generator import model_text, notice_email, reader_rows
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
 from ontology_poc_generator.accounts import MAX_ATTR_NAME, list_users
 from ontology_poc_generator.object_types import (ACTION_PREFIX, CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, PIPELINE_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX,
                                                  TypeRefused, _content, _label, _state_view, _visible, confirmer_people, element_row, limited_on, type_id, whole_type_row)
 from ontology_poc_generator.row_rules import keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns, reads_hidden
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, log_line, now_text
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_records, each_record, log_line, now_text
 
 MAX_RECIPIENTS = 5
 MAX_NOTICE_CONDITIONS = 5
@@ -319,7 +319,7 @@ def _aggregate(conn, english: str, aggregate: dict, row: dict) -> tuple[object, 
     owner = _content(element_row(conn, type_id(english)))
     mine = current_dataset(conn, owner['dataset'])
     wanted = _key_of(row, owner['key'])
-    at = [i for i, r in enumerate(dataset_records(conn, mine), 1) if _key_of(r, owner['key']) == wanted] if mine else []
+    at = [n for n, r in reader_rows.everything(conn, mine, 'integrity') if _key_of(r, owner['key']) == wanted] if mine else []   # by row number, as `result` is keyed
     if len(at) != 1:
         return None, tr('在现在的数据里找不到这个对象', 'This object cannot be found in the data now'), None
     return result['values'].get(at[0]), None, doubled_over(result.get('doubled_rows'), [at[0]])
@@ -616,7 +616,8 @@ def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None 
         limit = restriction(conn, type_row['element_id'], user)
         dataset = current_dataset(conn, rec[2]) if limit is not None else None
         key = _content(type_row)['key']
-        kept = {tuple(_canonical(r.get(c)) for c in key) for r in dataset_records(conn, dataset) if keeps(r, limit)} if dataset else set()
+        reading = reader_rows.reader_of(conn, user).limit(conn, dataset['name']) if dataset else None   # the rows this person reads (reader_rows), key columns included
+        kept = {tuple(_canonical(r.get(c)) for c in key) for r in each_record(conn, dataset, reader_rows.reader_marker(dataset, reading)) if keeps(r, reading.clauses)} if dataset else set()
         cache[type_row['element_id']] = (limit, key, kept)
     limit, key, kept = cache[type_row['element_id']]
     if limit is None:
