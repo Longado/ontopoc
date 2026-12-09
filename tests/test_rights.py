@@ -481,7 +481,7 @@ class ListUpkeepTests(RightsCase):
     def test_a_role_a_list_names_is_not_deleted_and_a_list_naming_a_gone_role_still_saves(self):
         with self.service() as (base, out):
             team, ids = self.world(base)
-            admin, ann, carl = team['admin'], team['ann'], team['carl']
+            admin, ann = team['admin'], team['ann']
             desk = self.role(admin, 'Catalog desk')
             key = f'role:{desk["id"]}'
             self.editors(ann, 'type', 'article', roles=[key])
