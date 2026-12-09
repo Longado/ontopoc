@@ -13,14 +13,41 @@ const suffix = (filename) => (filename.match(/\.[^.]+$/)?.[0] || "").toLowerCase
 
 export const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-/** "" when these files can be sent, else why not. `max`: the most one file may hold, as the service says it (readiness limits.upload_max_bytes). */
-export function filesProblem(files, max = MAX_TOTAL) {
+/** "" when these files can be sent, else why not. `max`: the most one file may hold, as the service says it (readiness limits.upload_max_bytes); an .xlsx file
+ * stays at Excel's own cap (MAX_TOTAL), as the service holds it. `quota`: {files, bytes}, what one person may have staged at once (readiness staged_files,
+ * staged_bytes); each file of an upload is staged first, so one upload holds no more. */
+export function filesProblem(files, max = MAX_TOTAL, quota = {}) {
   if (!files.length) return t("data.upl.chooseFile");
   for (const file of files) {
     if (![".xlsx", ".csv"].includes(suffix(file.name))) return t("data.upl.onlyTypes", { file: file.name });
   }
+  const excel = files.find((f) => suffix(f.name) === ".xlsx" && f.size > MAX_TOTAL);
+  if (excel) return t("data.upl.excelTooBig", { file: excel.name, size: sizeText(excel.size), max: sizeText(MAX_TOTAL) });
   const over = files.find((f) => f.size > max);   // each file is staged on its own, and the service holds each to the limit
-  return over ? t("data.upl.fileTooBig", { file: over.name, size: sizeText(over.size), max: sizeText(max) }) : "";
+  if (over) return t("data.upl.fileTooBig", { file: over.name, size: sizeText(over.size), max: sizeText(max) });
+  if (quota.files && files.length > quota.files) return t("data.upl.tooManyFiles", { max: quota.files, count: files.length });
+  const total = files.reduce((n, f) => n + f.size, 0);
+  return quota.bytes && total > quota.bytes ? t("data.upl.tooMuchStaged", { total: sizeText(total), max: sizeText(quota.bytes) }) : "";
+}
+
+/** The line under the file picker: the limit each file is held to, and Excel's own when the limit was raised above it. */
+export const pickHint = (max = MAX_TOTAL) =>
+  max > MAX_TOTAL ? t("data.upl.pickHintExcel", { max: sizeText(max), excel: sizeText(MAX_TOTAL) }) : t("data.upl.pickHint", { max: sizeText(max) });
+
+/** The ids of the staged files an upload names. */
+export const stagedIds = (payload) => (payload?.files ?? []).map((f) => f.staged).filter(Boolean);
+
+/** Every file staged (stage(file) → {staged}), their ids in order. When any is refused, those that were staged are discarded (discard(ids)), so nothing is left
+ * waiting on the service, and the first refusal is thrown. */
+export async function stageAll(files, stage, discard) {
+  const done = await Promise.allSettled(files.map((f) => stage(f)));
+  const failed = done.find((d) => d.status === "rejected");
+  if (failed) {
+    const ids = done.filter((d) => d.status === "fulfilled").map((d) => d.value.staged);
+    if (ids.length) await discard(ids).catch(() => {});
+    throw failed.reason;
+  }
+  return done.map((d) => d.value.staged);
 }
 
 /**
@@ -57,8 +84,8 @@ export function choiceProblem(filename, choice, datasetNames) {
 }
 
 /** The first problem across all files, or "" — including two files that would write the same dataset. */
-export function uploadProblem(files, choices, datasetNames, max = MAX_TOTAL) {
-  const whole = filesProblem(files, max);
+export function uploadProblem(files, choices, datasetNames, max = MAX_TOTAL, quota = {}) {
+  const whole = filesProblem(files, max, quota);
   if (whole) return whole;
   for (let i = 0; i < files.length; i += 1) {
     const why = choiceProblem(files[i].name, choices[i], datasetNames);

@@ -97,6 +97,10 @@ export const previewUpload = (payload) =>
 export const stageFile = (file) =>
   request("/api/workspace/datasets/stage", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(file.name) }, body: file });
 
+/** The asker's own staged files among `ids` removed (an upload the page let go): {discarded}. */
+export const discardStaged = (ids) =>
+  request("/api/workspace/datasets/stage/discard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ staged: ids }) });
+
 export const uploadDatasets = (payload) =>
   request("/api/workspace/datasets/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then((b) => b.results);
 
