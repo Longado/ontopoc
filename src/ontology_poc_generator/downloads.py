@@ -13,9 +13,9 @@ when, the data versions read, the row rule that limited the rows, the agent prof
 how many rows the file holds and which columns hold what a model wrote. A CSV is the table alone.
 
 The workbook is written as the case template's export writes its cells (case_template._put: text always as text, a value beginning with = + - or @ marked
-with Excel's text prefix, characters a workbook cannot hold left out; no formula, no defined name: _bare), in write-only mode so a big type streams to the
+with Excel's text prefix, characters a workbook cannot hold left out; no formula, no defined name: without_names), in write-only mode so a big type streams to the
 file. A CSV cell follows the dataset CSV's rule (workspace_datasets._csv_cell: = + - @, a tab or a CR at the start gets a ' in front; a plain number is left
-alone). The same snapshot gives the same bytes (workspace_datasets.fixed_times). A column whose cells a model wrote is named in X-OntoPoc-Model-Written-Columns
+alone). The same snapshot gives the same bytes (workspace_datasets.restamp). A column whose cells a model wrote is named in X-OntoPoc-Model-Written-Columns
 and the file name says AI-written (workspace_datasets.drafted_headers, drafted_file_name), column by column, never the whole file: check D-1 reads the
 download sheet by sheet, cell by cell (model_text.file_payload).
 
@@ -25,19 +25,20 @@ from __future__ import annotations
 
 import csv
 import io
+import tempfile
 
 from ontology_poc_generator.accounts import ROLE_LABEL
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
-from ontology_poc_generator.case_template import _bare, _put
+from ontology_poc_generator.case_template import _put, without_names
 from ontology_poc_generator.derived_properties import derived_id, time_limit
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, dataset_columns, element_row, enum_id, type_detail, type_id, type_objects
 from ontology_poc_generator.row_rules import describe, restriction
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, _csv_cell, _sheet_name, _xlsx_value, drafted_file_name, drafted_headers, fixed_times, workbook_stamp
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, _csv_cell, _sheet_name, _xlsx_value, drafted_file_name, drafted_headers, restamp, workbook_stamp
 from ontology_poc_generator.workspace_questions import EVERY_ROW, _kind_and_name, _kind_word, _state_words, reopen
 from ontology_poc_generator.workspace_store import current_dataset
 
-MAX_ROWS = 100_000   # rows one download holds at most: an .xlsx of this many rows of a dozen columns is some tens of MB, built in memory in one request
+MAX_ROWS = 100_000   # rows one download holds at most: 100,000 rows of 21 columns are a 9.5 MB .xlsx, written as read (about 8 MB more memory, measured 2026-12-08)
 FORMATS = ('csv', 'xlsx')
 PROVENANCE_SHEETS = ('OntoPoc 出处', 'OntoPoc provenance')   # the provenance sheet's name in Chinese and in English (model_text.file_payload reads both)
 
@@ -110,9 +111,11 @@ def _csv(table: dict) -> bytes:
     return out.getvalue().encode('utf-8-sig')
 
 
-def _workbook(title: str, table: dict, lines: list[list], stamp) -> bytes:
+def _workbook(title: str, table: dict, lines: list[list], stamp):
     """The table on its own sheet (header: the column names; each cell by its column's type, _xlsx_value) and the provenance sheet, written cell by cell
-    through case_template._put, streamed (write-only); no defined name (_bare); the times `stamp`'s (fixed_times)."""
+    through case_template._put, as an open temporary file: the rows are written as they are read (write-only, which writes every text inline, with no
+    shared-string table to hold), and the saved file is copied once, in pieces, with no defined name (without_names) and the times `stamp`'s (restamp).
+    Nothing the size of the file is held in memory."""
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     book = Workbook(write_only=True)
@@ -134,12 +137,19 @@ def _workbook(title: str, table: dict, lines: list[list], stamp) -> bytes:
     for line in [_head(), *lines]:
         said.append(cells(said, line))
     book.properties.created = stamp
-    made = io.BytesIO()
-    book.save(made)
-    return fixed_times(_bare(made.getvalue()), stamp)
+    out = tempfile.TemporaryFile()   # the file as it is sent (ontology_server's reply_file reads it in pieces and closes it)
+    try:
+        with tempfile.TemporaryFile() as made:
+            book.save(made)
+            restamp(made, out, stamp, {'xl/workbook.xml': without_names})
+    except BaseException:
+        out.close()
+        raise
+    return out
 
 
-def _file(fmt: str, stem: str, title: str, table: dict, lines: list[list], stamp) -> tuple[bytes, str, str, dict]:
+def _file(fmt: str, stem: str, title: str, table: dict, lines: list[list], stamp) -> tuple:
+    """(the file: bytes for a CSV, an open temporary file for an .xlsx; content type; file name; headers)."""
     model = [c['name'] for c in table['columns'] if c['model_written']]
     name, headers = drafted_file_name(stem, None, bool(model), fmt), drafted_headers(None, model)   # by column: never the whole file as the model's
     if fmt == 'csv':
@@ -185,8 +195,8 @@ def answer_table(record: dict) -> dict | None:
     return {'columns': [group, *rest][:width], 'rows': rows, 'count': len(rows), 'total_groups': answer.get('total_groups', len(rows))}
 
 
-def answer_file(conn, user: dict | None, question_id: int, fmt) -> tuple[bytes, str, str, dict]:
-    """(bytes, content type, file name, headers) of a kept answer's table, the reader's own answer reopened now (workspace_questions.reopen: 404 for an answer
+def answer_file(conn, user: dict | None, question_id: int, fmt) -> tuple:
+    """(file, content type, file name, headers: _file) of a kept answer's table, the reader's own answer reopened now (workspace_questions.reopen: 404 for an answer
     that is not theirs). Called inside read_once."""
     if fmt not in FORMATS:
         raise DownloadRefused(tr('format 写 csv 或 xlsx', 'format is csv or xlsx'), 400)
@@ -225,8 +235,8 @@ def _element_line(conn, element_id: str) -> list | None:
                              **({'confirmed_line': confirmed_words(row['confirmed_by'], None, True)} if own else {})})
 
 
-def type_file(conn, english_name, user: dict | None) -> tuple[bytes, str, str, dict]:
-    """(bytes, content type, file name, headers) of a type's rows as its objects tab reads them for this person, every page (object_types.type_objects),
+def type_file(conn, english_name, user: dict | None) -> tuple:
+    """(file, content type, file name, headers: _file) of a type's rows as its objects tab reads them for this person, every page (object_types.type_objects),
     refused past MAX_ROWS before a row is read. Called inside read_once."""
     english_name = str(english_name)
     with time_limit(conn):

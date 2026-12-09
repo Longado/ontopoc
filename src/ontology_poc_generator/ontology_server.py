@@ -14,6 +14,7 @@ import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import socket
 import sqlite3
 import sys
@@ -78,7 +79,7 @@ from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator import downloads
-from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, upload as upload_datasets, xlsx_changes
+from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
 from ontology_poc_generator.sources_http import schedules_get, schedules_post, sources_get, sources_post
@@ -1241,18 +1242,30 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     z.writestr(file_name, text.encode('utf-8'))
             self.reply_file(packed.getvalue(), 'application/zip', f"{name.split('.')[0]}-{zip_name}.zip")
 
-        def reply_file(self, body: bytes, content_type: str, filename: str, headers: dict | None = None):
-            if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) member by member, a CSV cell by cell (model_text.file_payload)
-                model_text.check('http', f"{self.command} {urlsplit(self.path).path}", model_text.file_payload(content_type, body, headers))
-            self.send_response(200)
-            self.send_header('Content-Type', content_type)
-            self.send_header('Content-Length', str(len(body)))
-            self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{url_quote(filename)}")
-            self.send_header('Cache-Control', 'no-store')
-            for key, value in (headers or {}).items():
-                self.send_header(key, value)
-            self.end_headers()
-            self.wfile.write(body)
+        def reply_file(self, body, content_type: str, filename: str, headers: dict | None = None):
+            """A file to download: `body` bytes, or an open binary file (a big download written to a temporary file: downloads), sent in pieces and closed.
+            The file name without control or format characters (plain_name: a U+202E would turn it around)."""
+            try:
+                size = len(body) if isinstance(body, (bytes, bytearray)) else body.seek(0, io.SEEK_END)
+                if model_text.ENABLED:   # tests only: a zip (an .xlsx is one) member by member, a CSV cell by cell (model_text.file_payload)
+                    whole = body if isinstance(body, (bytes, bytearray)) else (body.seek(0), body.read())[1]
+                    model_text.check('http', f"{self.command} {urlsplit(self.path).path}", model_text.file_payload(content_type, whole, headers))
+                self.send_response(200)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Content-Length', str(size))
+                self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{url_quote(plain_name(filename))}")
+                self.send_header('Cache-Control', 'no-store')
+                for key, value in (headers or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                if isinstance(body, (bytes, bytearray)):
+                    self.wfile.write(body)
+                else:
+                    body.seek(0)
+                    shutil.copyfileobj(body, self.wfile, 1 << 20)
+            finally:
+                if not isinstance(body, (bytes, bytearray)):
+                    body.close()
 
         def local_request(self):
             try:

@@ -662,6 +662,11 @@ def _whitelisted(source, saved, out, last: int | None, header: int | None) -> li
     return replaced
 
 
+def without_names(part: bytes) -> bytes:
+    """xl/workbook.xml without the empty <definedNames /> openpyxl always writes (_bare; a download's workbook: downloads)."""
+    return part.replace(b'<definedNames />', b'').replace(b'<definedNames/>', b'')
+
+
 def _bare(data: bytes) -> bytes:
     """The saved file without the empty <definedNames /> openpyxl always writes: the export carries no defined name, and holds no element for one."""
     packed = io.BytesIO()
@@ -669,7 +674,7 @@ def _bare(data: bytes) -> bytes:
         for item in made.infolist():
             part = made.read(item)
             if item.filename == 'xl/workbook.xml':
-                part = part.replace(b'<definedNames />', b'').replace(b'<definedNames/>', b'')
+                part = without_names(part)
             kept.writestr(item, part)
     return packed.getvalue()
 

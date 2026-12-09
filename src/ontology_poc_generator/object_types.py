@@ -22,6 +22,7 @@ import json
 import re
 import sys
 import threading
+import unicodedata
 
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
@@ -33,7 +34,7 @@ from ontology_poc_generator.type_access import can_access, column_allowed, datas
 from ontology_poc_generator.value_rules import EXAMPLES, REASON_EXAMPLES, RuleRefused, broken_text, columns_of, must_hold, note as rules_note, read_rules, run as run_rules, says as rule_says
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.workspace_store import (
-    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, element_state_writes, fan_marks, log_line,
+    SelfConfirmation, barred, sample_people, fan_note, StaleElement, _canonical, _key_of, _quote, check_key, current_dataset, dataset_records, each_record, element_state_writes, fan_marks, log_line,
     may_confirm, model_written_columns, next_record, now_text, record_result, restore_if_back, tracked)
 
 TYPE_PREFIX = 'objtype:'
@@ -90,10 +91,23 @@ def dataset_columns(conn, dataset_id: int) -> dict[str, dict]:
                 'SELECT name, inferred_type, distinct_count, missing_count, value_counts_json FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset_id,))}
 
 
+def has_control(text: str) -> bool:
+    """Whether a name holds a control character (Unicode Cc; a tab is let through): one breaks the sheet title of a download and garbles its file name, so
+    a new name with one is refused (_text, and a dataset's name: workspace_datasets._name). A name stored before is read as it is: a download leaves the
+    character out of its file name and sheet title (workspace_datasets.plain_name)."""
+    return any(c != '\t' and unicodedata.category(c) == 'Cc' for c in text)
+
+
+def control_refusal(what: str) -> str:
+    return tr(f'{what}里有控制字符，请删掉', f'{what} holds a control character; take it out')
+
+
 def _text(value, what: str, limit: int, required: bool = True) -> str:
     text = value.strip() if isinstance(value, str) else ''
     if (required and not text) or len(text) > limit or '\n' in text:
         raise TypeRefused(tr(f'{what}要写 1 到 {limit} 个字，不能换行', f'{what} must be 1 to {limit} characters, on one line') if required else tr(f'{what}最多 {limit} 个字，不能换行', f'{what} must be at most {limit} characters, on one line'))
+    if has_control(text):
+        raise TypeRefused(control_refusal(what))
     return text
 
 
@@ -1577,9 +1591,16 @@ def _conflicts(conn, element_id: str, content: dict, user: dict | None) -> list[
     return findings(conn, element_id, content, user)
 
 
+def _later(read):
+    """The rows read() gives, its query run only when the first is asked for: an open read of the table would stop what runs before then (the derived
+    properties drop the temporary tables they work in: derived_properties._tables)."""
+    yield from read()
+
+
 def type_objects(conn, english_name: str, page: int | None, user: dict | None, bound=None, detail: dict | None = None) -> dict:
     """The rows of the type's dataset (its current version) as objects: the key and the properties, one page, with how each code column's meanings stand.
-    page None: every row this person may read, as one page (a download: downloads.type_file), after `bound` was given their count and did not refuse it.
+    page None: every row this person may read, as one page (a download: downloads.type_file), after `bound` was given their count and did not refuse it;
+    'rows' is then read one at a time as the caller goes through it, once, inside the caller's read transaction.
     `detail`: type_detail's, when the caller read it already."""
     detail = detail or type_detail(conn, english_name, user)
     dataset = current_dataset(conn, detail['dataset'])
@@ -1592,28 +1613,36 @@ def type_objects(conn, english_name: str, page: int | None, user: dict | None, b
     limit = restriction(conn, type_id(english_name), user)
     q = lambda name: '"' + name.replace('"', '""') + '"'
     every = page is None
+    row = table_row(conn, q(dataset['table_name']))
+    select = f'SELECT {row}, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} ORDER BY {row}'
     if limit is None:
         total = dataset['rows_stored']
         if bound is not None:
             bound(total)
         pages = 1 if every else max(1, -(-total // OBJECT_PAGE))
         page = 1 if every else min(max(page, 1), pages)
-        row = table_row(conn, q(dataset['table_name']))
-        fetched = [list(r) for r in conn.execute(f'SELECT {row}, {", ".join(q(p["column"]) for p in detail["properties"])} FROM {q(dataset["table_name"])} '
-                                                 f'ORDER BY {row}' + ('' if every else f' LIMIT {OBJECT_PAGE} OFFSET {(page - 1) * OBJECT_PAGE}'))]
-        numbers, rows = [r[0] for r in fetched], [r[1:] for r in fetched]
+        if every:   # read as the file is written, one row at a time: (number, values)
+            shown = _later(lambda: ((r[0], r[1:]) for r in conn.execute(select)))
+        else:
+            shown = [(r[0], r[1:]) for r in conn.execute(select + f' LIMIT {OBJECT_PAGE} OFFSET {(page - 1) * OBJECT_PAGE}')]
+    elif every:   # every row the rule keeps: counted in one pass, then read again as the file is written (the same snapshot: downloads.read_once)
+        total = sum(1 for r in each_record(conn, dataset) if keeps(r, limit))
+        if bound is not None:
+            bound(total)
+        pages = page = 1
+        shown = _later(lambda: ((i, [r.get(p['column']) for p in detail['properties']]) for i, r in enumerate(each_record(conn, dataset), 1) if keeps(r, limit)))
     else:   # a row rule names this person (or none does): only the rows it keeps, paged here
         kept = [(i, r) for i, r in enumerate(dataset_records(conn, dataset), 1) if keeps(r, limit)]
         total = len(kept)
         if bound is not None:
             bound(total)
-        pages = 1 if every else max(1, -(-total // OBJECT_PAGE))
-        page = 1 if every else min(max(page, 1), pages)
-        shown = kept if every else kept[(page - 1) * OBJECT_PAGE:page * OBJECT_PAGE]
-        numbers, rows = [i for i, _ in shown], [[r.get(p['column']) for p in detail['properties']] for _, r in shown]
+        pages = max(1, -(-total // OBJECT_PAGE))
+        page = min(max(page, 1), pages)
+        shown = [(i, [r.get(p['column']) for p in detail['properties']]) for i, r in kept[(page - 1) * OBJECT_PAGE:page * OBJECT_PAGE]]
     from ontology_poc_generator.derived_properties import confirmed_columns   # derived_properties reads this module: imported here, where it is used
     derived = confirmed_columns(conn, english_name, user)   # their values come first, tagged 派生 (those not yet confirmed last, and only for builders), over the rows this person may read
-    rows = [[*(d['values'].get(n) for d in derived), *row] for n, row in zip(numbers, rows)]
+    rows = ([*(d['values'].get(n) for d in derived), *values] for n, values in shown)
+    rows = rows if every else list(rows)   # a download writes the rows as they are read, never holding them all
     enums = {p['column']: {'state': p['meanings']['state'], 'labels': {v['value']: v['label'] for v in p['meanings']['values'] if v['label']}}
              for p in detail['properties'] if p['meanings']}
     model = set(model_written_columns(conn, dataset['id']))   # columns of the dataset that hold what a model wrote: each cell of them is labelled (check D-1)
