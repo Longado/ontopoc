@@ -172,10 +172,11 @@ def view_summary(conn, content: dict) -> dict:
     if formulas:   # each row with the formulas' values beside its own, under names no column has (the values are by row number)
         records = [{**r, **{f'\x00{name}': values.get(n) for name, values in formulas.items()}} for n, r in numbered]
     labels = {f['column']: meaning_labels(conn, content['type'], f['column']) for f in content['filters']}
-    positions = [numbers[p - 1] for p in kept_positions(records, {n: c['type'] for n, c in cols.items()}, labels, content, {name: f'\x00{name}' for name in formulas})]
+    places = kept_positions(records, {n: c['type'] for n, c in cols.items()}, labels, content, {name: f'\x00{name}' for name in formulas})   # places in `records`
+    positions = [numbers[p - 1] for p in places]
     return {'problems': [], 'rows': len(positions), 'of': len(records), 'dataset': dataset['name'], 'version': dataset['version'], 'positions': positions,
             'codes': {c: cols[c]['counts'] or {} for c in dict.fromkeys(f['column'] for f in content['filters'])},
-            'signature': _signature(records, positions, content, _content(element_row(conn, type_id(content['type'])))['key'])}
+            'signature': _signature(records, places, content, _content(element_row(conn, type_id(content['type'])))['key'])}
 
 
 def _signature(records: list[dict], positions: list[int], content: dict, type_key: list[str]) -> str:
