@@ -110,8 +110,23 @@ class AllRowFactTests(unittest.TestCase):
         for producer, callers in reader_probe.ALL_ROW_FACTS.items():
             self.assertEqual(calls_of(sources, producer), set(callers), producer)
             for caller, (kind, reason) in callers.items():
-                self.assertIn(kind, (reader_probe.PER_READER, reader_probe.ROOT_ONLY, reader_probe.GUARDED, reader_probe.OPEN), caller)
+                self.assertIn(kind, (reader_probe.PER_READER, reader_probe.ROOT_ONLY, reader_probe.GUARDED, reader_probe.OPEN, reader_probe.NAMES, reader_probe.PATH), caller)
                 self.assertTrue(reason.strip(), caller)
+
+    def test_the_stored_column_profile_is_read_only_where_listed(self):
+        import ast
+        import re
+        named = re.compile(r'distinct_count|missing_count|value_counts_json|SELECT \* FROM "column"')
+        found = set()
+        for module, text in self.sources().items():
+            def visit(node, top):
+                for child in ast.iter_child_nodes(node):
+                    inside = top or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)
+                    if isinstance(child, ast.Constant) and isinstance(child.value, str) and named.search(child.value):
+                        found.add(f'{module}.{inside or "<module>"}')
+                    visit(child, inside)
+            visit(ast.parse(text), None)
+        self.assertEqual(found, set(reader_probe.PROFILE_SITES))
 
     def test_the_known_open_ones_do_not_grow(self):
         opened = [c for callers in reader_probe.ALL_ROW_FACTS.values() for c, (kind, _) in callers.items() if kind == reader_probe.OPEN]
