@@ -3,6 +3,7 @@ for byte, and covers the v1.0.0 baseline frozen at first ship (every path, opera
 operation is in the role table with its role, and the token lists hold exactly the v1 POSTs a read token may make or have logged."""
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 import re
@@ -41,6 +42,56 @@ def covers(old, new, at: str, problems: list) -> None:
         problems.append(f'{at}: {old!r} became {new!r}')
 
 
+def breaking_changes() -> dict:
+    """Changes to the golden that break a client of v1.0.0: each must be caught. name -> a function that changes a copy of the document."""
+    schemas = lambda d: d['components']['schemas']   # noqa: E731
+    load = lambda d: d['paths']['/api/v1/objects/load']['post']   # noqa: E731
+    described = lambda d: d['paths']['/api/v1/types/{type}']['get']['parameters']   # noqa: E731
+
+    def set_type_needed(d):
+        schemas(d)['ObjectSet']['required'] = ['object_type']
+
+    def group_by_string_dropped(d):
+        schemas(d)['AggregateRequest']['properties']['group_by']['oneOf'] = schemas(d)['AggregateRequest']['properties']['group_by']['oneOf'][1:]
+
+    def load_data_ref_changed(d):
+        load(d)['responses']['200']['content']['application/json']['schema']['allOf'][1]['properties']['data'] = {'$ref': '#/components/schemas/AggregateData'}
+
+    def confirmed_only_removed(d):
+        del schemas(d)['LoadRequest']['properties']['confirmed_only']
+
+    def confirmed_only_required(d):
+        schemas(d)['LoadRequest']['required'] = [*schemas(d)['LoadRequest']['required'], 'confirmed_only']
+
+    def query_flag_removed(d):
+        described(d)[:] = [p for p in described(d) if p['name'] != 'confirmed_only']
+
+    def query_flag_required(d):
+        next(p for p in described(d) if p['name'] == 'confirmed_only')['required'] = True
+
+    def enum_value_removed(d):
+        schemas(d)['Condition']['properties']['op']['enum'].remove('contains')
+
+    def enum_added_where_any_string_went(d):
+        schemas(d)['Condition']['properties']['property']['enum'] = ['x']
+
+    def all_of_narrowed(d):
+        load(d)['responses']['200']['content']['application/json']['schema']['allOf'].append({'required': ['x']})
+
+    def security_dropped(d):
+        d['security'] = d['security'][:1]
+
+    return {f.__name__: f for f in (set_type_needed, group_by_string_dropped, load_data_ref_changed, confirmed_only_removed, confirmed_only_required, query_flag_removed,
+                                    query_flag_required, enum_value_removed, enum_added_where_any_string_went, all_of_narrowed, security_dropped)}
+
+
+def problems_between(old: dict, new: dict) -> list:
+    problems: list = []
+    for part in ('paths', 'components', 'security'):
+        covers(old.get(part), new.get(part), part, problems)
+    return problems
+
+
 class OpenApiTests(unittest.TestCase):
     def test_the_generated_document_is_the_golden_byte_for_byte(self):
         doc = api_v1.openapi()
@@ -52,10 +103,26 @@ class OpenApiTests(unittest.TestCase):
         baseline, golden = json.loads(BASELINE.read_text(encoding='utf-8')), json.loads(GOLDEN.read_text(encoding='utf-8'))
         self.assertEqual(baseline['info']['version'], '1.0.0')
         self.assertEqual(golden['info']['version'].split('.')[0], '1')
-        problems: list = []
-        covers(baseline['paths'], golden['paths'], 'paths', problems)
-        covers(baseline['components'], golden['components'], 'components', problems)
-        self.assertEqual(problems, [])
+        self.assertEqual(problems_between(baseline, golden), [])
+
+    def test_the_check_catches_each_breaking_change_of_the_golden(self):
+        golden = json.loads(GOLDEN.read_text(encoding='utf-8'))
+        self.assertEqual(problems_between(golden, json.loads(GOLDEN.read_text(encoding='utf-8'))), [])
+        for name, change in breaking_changes().items():
+            changed = copy.deepcopy(golden)
+            change(changed)
+            self.assertNotEqual(changed, golden, name)
+            self.assertTrue(problems_between(golden, changed), name)
+
+    def test_the_check_lets_additions_through(self):
+        golden = json.loads(GOLDEN.read_text(encoding='utf-8'))
+        grown = copy.deepcopy(golden)
+        grown['components']['schemas']['LoadRequest']['properties']['sort'] = {'type': 'string'}   # a new optional field
+        grown['components']['schemas']['Condition']['properties']['op']['enum'].append('between')   # a new value
+        grown['components']['schemas']['AggregateRequest']['properties']['group_by']['oneOf'].append({'type': 'array'})   # a new form
+        grown['paths']['/api/v1/types/{type}']['get']['parameters'].append({'name': 'lang', 'in': 'query', 'required': False, 'schema': {'type': 'string'}})
+        grown['paths']['/api/v1/new'] = {'get': {'operationId': 'getNew'}}
+        self.assertEqual(problems_between(golden, grown), [])
 
     def test_the_check_catches_a_removed_field_and_a_new_required_one(self):
         old = {'paths': {'/a': {'post': {'operationId': 'a'}}}, 'components': {'schemas': {'S': {'type': 'object', 'properties': {'x': {}, 'y': {}}, 'required': ['x']}}}}
