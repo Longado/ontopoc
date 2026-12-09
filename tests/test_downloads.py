@@ -327,6 +327,55 @@ class SafetyTests(Downloads):
             self.assertEqual(first, again)
 
 
+class NameSafetyTests(Downloads):
+    """A name reaches a file name and a sheet title: a control character there breaks the workbook, and a bidi control (U+202E) makes the file name read
+    backwards. A new name with a control character (a tab is let through) is refused with a reason; a name already in the store is read with those
+    characters and every other Unicode format character (Cf) left out of the file name and the sheet title."""
+    BAD = '订\u0001单'
+
+    def test_a_name_with_a_control_character_is_refused_in_the_readers_language(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.setup(base, view=False)['ann']
+            payloads = {'type': {**NAMED, 'english_name': 'order2', 'name': self.BAD},
+                        'property': {**NAMED, 'english_name': 'order3', 'name': 'Orders 3', 'properties': [{**NAMED['properties'][0], 'name': 'Order\x7fnumber'}, *NAMED['properties'][1:]]}}
+            for what, payload in payloads.items():
+                with self.subTest(what=what):
+                    status, body = ann.post('/api/workspace/types', payload, headers={'Accept-Language': 'en'})
+                    self.assertEqual(status, 400, body)
+                    self.assertIn('control character', body['error'])
+            upload = {'files': [{**part('more.csv', ORDERS[:3]), 'name': self.BAD}]}
+            status, body = ann.post('/api/workspace/datasets/upload', upload, headers={'Accept-Language': 'en'})
+            self.assertEqual(status, 400, body)
+            self.assertIn('control character', body['error'])
+            for path, payload in (('/api/workspace/types', payloads['type']), ('/api/workspace/datasets/upload', upload)):
+                status, body = ann.post(path, payload, headers={'Accept-Language': 'zh'})
+                self.assertEqual(status, 400, body)
+                self.assertIn('控制字符', body['error'])
+            self.assertEqual(ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order4', 'name': 'Orders\t4'})[0], 200)   # a tab is let through
+
+    def test_a_stored_name_with_control_or_bidi_characters_downloads_with_them_left_out(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.ready(base, orders=ORDERS[:30])
+            conn = sqlite3.connect(out / 'workspace.sqlite')   # what an older version let in
+            with conn:
+                conn.execute("UPDATE element_state SET content_json = json_set(content_json, '$.name', ?) WHERE element_id = 'objtype:order'", ('订\u0001单\u202egpj.exe',))
+            conn.close()
+            for who in ('ann', 'vera'):
+                with self.subTest(who=who):
+                    status, headers, data = fetch(team[who], '/api/workspace/types/order/download')
+                    self.assertEqual(status, 200, data)
+                    name = unquote(headers['Content-Disposition'].split("filename*=UTF-8''", 1)[1])
+                    self.assertEqual(name, '订单gpj.exe-v1.xlsx')
+                    self.assertEqual(openpyxl.load_workbook(io.BytesIO(data)).sheetnames[0], '订单gpj.exe')
+
+    def test_every_download_names_its_file_and_sheet_through_one_helper(self):
+        from ontology_poc_generator import workspace_datasets
+        self.assertEqual(workspace_datasets.drafted_file_name('a\u202eb\x01c\u200bd\x7f', None, False, 'xlsx'), 'abcd.xlsx')
+        self.assertEqual(workspace_datasets.drafted_file_name('订\u202e单', None, True, 'csv'), workspace_datasets.drafted_file_name('订单', None, True, 'csv'))
+        self.assertEqual(workspace_datasets._sheet_name('订\x01单\u202e/x'), '订单_x')
+        self.assertEqual(workspace_datasets._sheet_name('\x01\u202e'), 'Sheet1')
+
+
 class ModelWrittenDownloadTests(DraftedCasesTravelTests):
     """Check D-1 reads these downloads cell by cell: a column of what the model wrote is named in X-OntoPoc-Model-Written-Columns and the file name, and no
     route lets a whole file through."""
