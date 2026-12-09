@@ -1,0 +1,255 @@
+"""More row-rule leaks, on the invented data of test_row_rule_leaks: five customers C1 to C5 and six orders; the builder lim reads only the north-region orders
+(O1, O2, O4). C1 has no order, both of C2's orders (O3, O6) are in the south. For lim a hidden row must read as one that is not there on every surface: C2 as C1,
+the key O3 as the key O9 no order holds. Admin (or Ann, who reads every order) sees what they saw before.
+
+1. A checked number on a shared board: a card over customers that reads a statistic of the orders is a card over rows a rule limits for lim, so lim's card
+   carries no check (the trusted value is a whole-data number), and lim cannot record one.
+2. Outside MCP: a value only hidden rows hold is not refused (kept_value) for lim while a value no row holds goes out; both go out. A value of a column marked
+   "don't send values" in rows lim reads is still refused, whoever asks.
+3. Rule items: the vocabulary a term is checked against, and its near matches, are the terms lim's rows hold.
+4. Writes: a create on a hidden key goes to review as one on a free key does; a chain from C2 plans over lim's rows as one from C1 does (and its approval stops
+   when it would reach rows the request did not show); an upload preview lists what moves for lim only from what lim reads.
+5. The question tally's checked answers count only answers lim could have read all of; a column's enum candidacy is worked out over lim's rows."""
+import csv
+import io
+import json
+import unittest
+from unittest import mock
+from urllib.parse import quote
+
+from tests.test_ask_in_steps import PlanModel
+from tests.test_object_relations import table_csv
+from tests.test_outside_mcp import ENV, FakeMcp, SECRET, calling
+from tests.test_row_rule_leaks import CUSTOMERS, ORDERS, LeakCase, as_c1
+from tests.test_rule_items import FIXTURE, SPEC, SPEC_NAME, STATE_MAP, part, passage_of
+from tests.test_workspace_questions import AskModel
+
+
+def load_tests(loader, standard, pattern):
+    return unittest.TestSuite(cls(name) for cls in (CheckedNumberTests, OutsideToolTests, RuleItemTests, WriteTests, TallyTests) for name in vars(cls)
+                              if name.startswith('test_'))
+
+
+def without(body: dict, *keys) -> dict:
+    return {k: v for k, v in body.items() if k not in keys}
+
+
+class CheckedNumberTests(LeakCase):
+    def test_a_checked_card_over_a_statistic_of_rows_a_rule_limits_carries_no_check_for_lim(self):
+        def card(c):
+            return {'id': c, 'title': 'Orders', 'query': {'type': 'customer', 'filters': [{'field': 'customer_id', 'op': 'eq', 'value': c}]},
+                    'chart': {'kind': 'number', 'measure': 'derived:order_count', 'fn': 'max'}}
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, admin = team['lim'], team['admin']
+            status, made = admin.post('/api/workspace/dashboards', {'name': 'Customers', 'spec': {'components': [card('C1'), card('C2')], 'filters': []}, 'scope': 'everyone'})
+            self.assertEqual(status, 200, made)
+            for c in ('C1', 'C2'):
+                status, body = admin.post('/api/workspace/checked', {'board': made['id'], 'component': c, 'note': 'finance report'})
+                self.assertEqual(status, 200, body)
+            data = lambda who: {c['id']: c for c in team[who].post('/api/workspace/dashboards/data', {'id': made['id']})[1]['components']}
+            shown = data('lim')
+            self.assertEqual(as_c1(without(shown['C2'], 'id')), as_c1(without(shown['C1'], 'id')))
+            self.assertNotIn('check', shown['C2'])
+            self.assertEqual(team['lim'].post('/api/workspace/dashboards/data', {'id': made['id']})[1]['headline']['checked']['total'], 0)
+            said = [lim.post('/api/workspace/checked', {'board': made['id'], 'component': c, 'note': 'mine'}) for c in ('C1', 'C2')]
+            self.assertEqual([s for s, _ in said], [400, 400], said)
+            self.assertEqual(as_c1(said[1][1]), as_c1(said[0][1]))
+            # admin reads every order: C2's check holds the whole-data number
+            truth = data('admin')
+            self.assertEqual((truth['C1']['check']['trusted'], truth['C2']['check']['trusted'], truth['C2']['check']['status']), (0, 2, 'same'))
+
+
+class OutsideToolTests(LeakCase):
+    def setUp(self):
+        super().setUp()
+        self.mcp = FakeMcp()
+        self.addCleanup(self.mcp.close)
+        env = mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{self.mcp.port}'})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tooled(self, team):
+        """The server registered and tested by the admin, a profile over customers and orders with its tool, put forward by Ann and confirmed by Bob."""
+        admin = team['admin']
+        status, body = admin.post('/api/workspace/mcp-servers', {'name': 'depot', 'url': self.mcp.base + '/mcp', 'transport': 'streamable', 'auth': 'bearer', 'secret': SECRET,
+                                                                 'timeout_seconds': 2, 'deadline_seconds': 5, 'max_bytes': 20000, 'read_only': ['depot_note']})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(admin.post('/api/workspace/mcp-servers/test', {'name': 'depot'})[1].get('status'), 'ok')
+        status, made = team['ann'].post('/api/workspace/profiles', {'english_name': 'desk', 'name': 'Desk', 'instructions': 'Answer about orders.', 'skills': ['ask_steps'],
+                                                                    'tools': ['depot:depot_note'], 'style': {'language': 'en', 'brevity': 'short', 'units': 'CNY'},
+                                                                    'scope': {'types': ['order', 'customer'], 'relations': ['order_customer'], 'views': [], 'measures': []}})
+        self.assertEqual(status, 200, made)
+        status, done = team['bob'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})
+        self.assertEqual(status, 200, done)
+        return done['id']
+
+    def test_a_value_only_hidden_rows_hold_goes_to_an_outside_tool_as_a_value_no_row_holds_does(self):
+        orders = {'reasoning': 'count the orders', 'steps': [{'purpose': 'orders', 'query': 'SELECT count(o) FROM (o:Order)'}]}
+        said = {}
+        for who, value in (('lim', 'O3'), ('lim', 'O9'), ('lim', 'Customer C2'), ('admin', 'Customer C2')):
+            model = PlanModel(calling(('depot:depot_note', {'line': value})), orders)
+            with self.service(gateway=model) as (base, out):
+                team = self.world(base)
+                profile = self.tooled(team)
+                if value.startswith('Customer'):   # the customers' names may not be sent, whoever asks
+                    self.assertEqual(team['admin'].post('/api/workspace/types/privacy', {'id': 'customer', 'column': 'name', 'hide_values': True})[0], 200)
+                status, body = team[who].post('/api/workspace/ask', {'question': 'How many orders?', 'profile': profile})
+                self.assertEqual(status, 200, body)
+                said[who, value] = body
+        call = lambda who, value: {k: v for k, v in said[who, value]['outside']['calls'][0].items() if k not in ('call', 'ms', 'bytes', 'text')}
+        self.assertEqual(json.dumps(call('lim', 'O3')), json.dumps(call('lim', 'O9')))
+        self.assertEqual(call('lim', 'O9')['code'], None)
+        self.assertEqual(json.dumps(without(said['lim', 'O3'], 'id', 'asked_at', 'outside')), json.dumps(without(said['lim', 'O9'], 'id', 'asked_at', 'outside')))
+        self.assertEqual((call('lim', 'Customer C2')['code'], call('admin', 'Customer C2')['code']), ('kept_value', 'kept_value'))
+
+
+VOCABULARY = list(csv.DictReader(io.StringIO((FIXTURE / 'vocabulary.csv').read_text(encoding='utf-8'))))
+
+
+def vocabulary_csv(rows) -> dict:
+    text = io.StringIO()
+    writer = csv.DictWriter(text, fieldnames=list(VOCABULARY[0]), lineterminator='\n')
+    writer.writeheader()
+    writer.writerows(rows)
+    return part('vocabulary.csv', text.getvalue())
+
+
+class RuleItemTests(LeakCase):
+    def dosing(self, base, rows):
+        """Ann's vocabulary of `rows` and state map, confirmed by Bob, the specification Ann uploaded and Bob confirmed; lim reads the input terms only."""
+        team = self.people(base, 'ann', 'bob', 'lim')
+        ann, bob, admin = team['ann'], team['bob'], team['admin']
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [vocabulary_csv(rows), part('pump-states.csv', (FIXTURE / 'pump-states.csv').read_text(encoding='utf-8'))]})[0], 200)
+        self.assertEqual(ann.post('/api/workspace/types', {'english_name': 'term', 'name': 'Term', 'dataset': 'vocabulary', 'key': ['term'],
+                                                           'properties': [{'column': c} for c in ('term', 'kind', 'values', 'unit', 'description')]})[0], 200)
+        self.assertEqual(ann.post('/api/workspace/types', {'english_name': 'pump_state_map', 'name': 'Pump state', 'dataset': 'pump-states', 'key': ['state_id'],
+                                                           'properties': [{'column': 'state_id'}, {'column': 'pump_state', 'enum': True}, {'column': 'description'}],
+                                                           'enums': {'pump_state': STATE_MAP}})[0], 200)
+        for name, column in (('term', None), ('pump_state_map', 'pump_state'), ('pump_state_map', None)):
+            shown = bob.get(f'/api/workspace/types/{name}')[1]
+            node = next(p for p in shown['properties'] if p['column'] == column)['meanings'] if column else shown
+            self.assertEqual(bob.post('/api/workspace/types/confirm', {'id': name, 'version': node['version'], 'seen': node['seen'], **({'column': column} if column else {})})[0], 200)
+        doc = ann.post('/api/workspace/documents/upload', part(SPEC_NAME, SPEC))[1]
+        doc = bob.post('/api/workspace/documents/confirm', {'id': doc['id'], 'version': doc['version']})[1]
+        ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'term', 'rules': [{'column': 'kind', 'value': 'input', 'user_ids': [ids['lim']]}]})[0], 200)
+        return team, doc
+
+    def test_a_term_only_hidden_rows_hold_is_refused_as_one_no_row_holds_and_never_named_as_a_near_match(self):
+        quote_ = 'When start_cmd changes from 0 to 1 while the pump is in Standby, the controller shall enter Priming'
+
+        def proposal(doc, team, term):
+            return {'document': doc['id'], 'passage': passage_of(team['ann'], doc, quote_), 'quote': quote_, 'suffix': 'a', 'vocabulary': 'term',
+                    'states': {'type': 'pump_state_map', 'column': 'pump_state'}, 'kind': 'event',
+                    'when': {'all': [{'form': 'edge', 'term': 'start_cmd', 'from': '0', 'to': '1'}]}, 'then': [{'form': 'set', 'term': term, 'to': '0'}]}
+        said = {}
+        for world, rows in (('hidden', VOCABULARY), ('absent', [r for r in VOCABULARY if r['kind'] == 'input'])):   # the output terms are in hidden rows, or nowhere
+            with self.service() as (base, out):
+                team, doc = self.dosing(base, rows)
+                for term in ('pump_run_cmd', 'pump_run_cmx', 'leak_alarmz'):   # a hidden term; one character from it; one character from two of them
+                    said[world, term] = team['lim'].post('/api/workspace/rule-items', proposal(doc, team, term))
+                if world == 'hidden':
+                    truth = team['ann'].post('/api/workspace/rule-items', proposal(doc, team, 'pump_run_cmx'))
+        for term in ('pump_run_cmd', 'pump_run_cmx', 'leak_alarmz'):
+            self.assertEqual(said['hidden', term][0], 400, said['hidden', term])
+            self.assertEqual(json.dumps(said['hidden', term], ensure_ascii=False), json.dumps(said['absent', term], ensure_ascii=False), term)
+            self.assertNotIn('pump_run_cmd', said['hidden', term][1]['error'].replace('“pump_run_cmd”不在', '').replace('"pump_run_cmd" is not', ''))
+        self.assertEqual(truth[0], 400)
+        self.assertIn('pump_run_cmd', truth[1]['error'])   # Ann reads every term: the near match is named
+
+
+NEW_ORDER = {'name': 'New order', 'type': 'order', 'kind': 'create', 'properties': ['customer_id', 'region', 'amount', 'status', 'placed'], 'description': 'An order taken by phone'}
+CLOSE = {'name': 'Close customer', 'type': 'customer', 'kind': 'chain', 'description': 'Rename the customer and cancel its orders',
+         'steps': [{'op': 'set', 'properties': ['name']}, {'op': 'edit', 'relation': 'order_customer', 'properties': ['status']}]}
+
+
+class WriteTests(LeakCase):
+    def action(self, team, action):
+        status, body = team['ann'].post('/api/workspace/actions', action)
+        self.assertEqual(status, 200, body)
+        shown = team['bob'].get('/api/workspace/actions/' + quote(action['name']))[1]
+        status, body = team['bob'].post('/api/workspace/actions/confirm', {'id': action['name'], 'version': shown['version']})
+        self.assertEqual(status, 200, body)
+
+    def test_a_create_on_a_key_only_hidden_rows_hold_goes_to_review_as_one_on_a_free_key(self):
+        params = {'customer_id': 'C4', 'region': 'north', 'amount': '10', 'status': '0', 'placed': '2026-02-01'}
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, admin = team['lim'], team['admin']
+            self.action(team, NEW_ORDER)
+            said = {k: lim.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': k}, 'params': params}) for k in ('O3', 'O9')}
+            self.assertEqual([said[k][0] for k in ('O3', 'O9')], [200, 200], said)
+            self.assertEqual(without(said['O3'][1], 'record'), without(said['O9'][1], 'record'))
+            # a key lim reads is taken, as before; one admin reads is taken for admin
+            self.assertEqual(lim.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O1'}, 'params': params})[0], 409)
+            self.assertEqual(admin.post('/api/workspace/actions/submit', {'action': NEW_ORDER['name'], 'key': {'order_id': 'O3'}, 'params': params})[0], 409)
+            # the review: the free key is written, the taken one is not (it goes to needs another look)
+            decided = {k: team['ann'].post('/api/workspace/actions/decide', {'id': said[k][1]['record'], 'decision': 'approve'}) for k in ('O3', 'O9')}
+            self.assertEqual((decided['O3'][1].get('state'), decided['O9'][1].get('state')), ('needs_look', 'approved'), decided)
+
+    def test_a_chain_from_an_owner_whose_related_rows_are_all_hidden_plans_as_one_with_none(self):
+        params = {'1:name': 'Closed', '2:status': '2'}
+        with self.service() as (base, out):
+            team = self.world(base)
+            lim, admin = team['lim'], team['admin']
+            self.action(team, CLOSE)
+            said = {c: lim.post('/api/workspace/actions/submit', {'action': CLOSE['name'], 'key': {'customer_id': c}, 'params': params, 'reason': 'closing'}) for c in ('C1', 'C2')}
+            self.assertEqual([said[c][0] for c in ('C1', 'C2')], [200, 200], said)
+            self.assertEqual(as_c1(without(said['C2'][1], 'record')), as_c1(without(said['C1'][1], 'record')))
+            # admin reads every order: C2's chain reaches its two orders
+            status, own = admin.post('/api/workspace/actions/submit', {'action': CLOSE['name'], 'key': {'customer_id': 'C2'}, 'params': params, 'reason': 'closing'})
+            self.assertEqual(status, 200, own)
+            # approving lim's request does not write orders lim's request never showed: it goes to needs another look
+            decided = team['ann'].post('/api/workspace/actions/decide', {'id': said['C2'][1]['record'], 'decision': 'approve'})
+            self.assertEqual(decided[1].get('state'), 'needs_look', decided)
+            self.assertEqual(team['ann'].post('/api/workspace/actions/decide', {'id': said['C1'][1]['record'], 'decision': 'approve'})[1].get('state'), 'approved')
+
+    def test_an_upload_preview_lists_for_lim_what_moves_only_from_rows_lim_reads(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            said = {}
+            for who in ('lim', 'admin'):
+                for c in ('C1', 'C2'):
+                    rows = [r for r in CUSTOMERS if r['customer_id'] != c]
+                    status, body = team[who].post('/api/workspace/datasets/upload/preview', {'files': [table_csv('customers.csv', rows, target='customers', mode='overwrite')]})
+                    self.assertEqual(status, 200, body)
+                    said[who, c] = body
+            self.assertEqual(as_c1(said["lim", "C2"]), as_c1(said["lim", "C1"]))
+            self.assertEqual(said['admin', 'C1']['moved'], [])
+            self.assertIn('relation:order_customer', [m['element'] for m in said['admin', 'C2']['moved']])   # admin reads every order: dropping C2 leaves two without a customer
+
+
+class TallyTests(LeakCase):
+    def test_the_question_tally_counts_checked_answers_lim_could_read_all_of(self):
+        model = AskModel({})
+        said = {}
+        for world in ('moved', 'still'):
+            with self.service(gateway=model) as (base, out):
+                team = self.world(base, model)
+                ann, admin = team['ann'], team['admin']
+                model.item = {'reasoning': 'orders', 'query': {'start': 'order', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}, 'definitions_used': []}
+                status, asked = ann.post('/api/workspace/ask', {'question': 'How many orders?'})
+                self.assertEqual((status, asked.get('status')), (200, 'answered'), asked)
+                status, made = ann.post('/api/workspace/checked', {'question': asked['id'], 'note': 'ops weekly'})
+                self.assertEqual(status, 200, made)
+                more = [*ORDERS, {'order_id': 'O7', 'customer_id': 'C2', 'region': 'south', 'amount': '50', 'status': '0', 'placed': '2026-01-07'}] if world == 'moved' else ORDERS
+                self.assertEqual(admin.post('/api/workspace/datasets/upload', {'files': [table_csv('orders.csv', more, target='orders', mode='overwrite')]})[0], 200)
+                said[world] = {who: team[who].get('/api/workspace/ask/tally')[1]['checked'] for who in ('lim', 'admin')}
+        self.assertEqual(said['moved']['lim'], said['still']['lim'])
+        self.assertEqual((said['moved']['admin']['moved'], said['still']['admin']['same']), (1, 1))   # a hidden order more: Ann's count moved
+
+    def test_whether_a_column_reads_as_a_code_column_is_worked_out_over_lims_rows(self):
+        many = [*ORDERS, *({'order_id': f'S{i}', 'customer_id': 'C2', 'region': 'south', 'amount': str(1000 + i), 'status': '0', 'placed': '2026-02-01'} for i in range(30))]
+        said = {}
+        for world, rows in (('hidden', many), ('absent', ORDERS)):   # thirty more amounts in hidden rows, or none
+            with self.service() as (base, out):
+                team = self.world(base)
+                self.assertEqual(team['admin'].post('/api/workspace/datasets/upload', {'files': [table_csv('orders.csv', rows, target='orders', mode='overwrite')]})[0], 200)
+                said[world] = {who: {c['name']: c for c in team[who].get('/api/workspace/types/order')[1]['columns']} for who in ('lim', 'admin')}
+        self.assertEqual(said['hidden']['lim'], said['absent']['lim'])
+        self.assertEqual((said['hidden']['admin']['amount']['enum_candidate'], said['absent']['admin']['amount']['enum_candidate']), (False, True))
+
+
+if __name__ == '__main__':
+    unittest.main()
