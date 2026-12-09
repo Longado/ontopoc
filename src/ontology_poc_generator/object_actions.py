@@ -1154,28 +1154,37 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
             raise stop(tr('新对象的主键有空值', 'the new object has an empty key'), 400, 'value')
         if limit is not None and not keeps(new, limit):
             raise stop(_unreadable(), 403, 'step_access')
-        taken = rows_with_key(dataset_records(conn, dataset), other['key'], key)
-        if taken:
+        try:   # the key resolved as an action submit resolves it (_find): two rows holding it are refused, never one of them picked
+            taken = _find(conn, other, dataset, key)
+        except TypeRefused as exc:
+            raise stop(str(exc), exc.status, 'key_taken') from None
+        if taken is not None:
             raise stop(tr(f'{_object_text(other, key)} 已经有了：新建不会改写已有的对象', f'{_object_text(other, key)} already exists: create does not overwrite an existing object')
-                       if all(_may_read(conn, other_row, r, user) for r in taken) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
+                       if _may_read(conn, other_row, taken, user) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
         objects, writes, changes = [{'key': key, 'before': {}, 'after': {c: new.get(c) for c in written}}], [new], True
     else:
         if op == 'set':
             rows = [root]
-        else:
-            link = [_canonical(root.get(c)) for c in here]
-            rows = [] if any(v in (None, '') for v in link) else [r for r in dataset_records(conn, dataset) if [_canonical(r.get(c)) for c in there] == link]
+        else:   # the objects the relation reaches, matched as the explorer's related objects are (explorer._key: each column trimmed, a number in its plain form)
+            from ontology_poc_generator.explorer import _key as relation_key   # the explorer reads this module's neighbours: imported where it is used
+            link = relation_key(root, here)
+            rows = [] if link is None else [r for r in dataset_records(conn, dataset) if relation_key(r, there) == link]
         if any(not keeps(r, limit) or not keeps({**r, **values}, limit) for r in rows):
             raise stop(_unreadable(), 403, 'step_access')
         if len(rows) > MAX_CHAIN_OBJECTS:
             raise stop(tr(f'它找到的对象超过 {MAX_CHAIN_OBJECTS} 个，一条链一步不改这么多', f'it reaches more than {MAX_CHAIN_OBJECTS} objects, more than one step of a chain changes'), check='too_many')
         objects = [{'key': {c: r[c] for c in other['key']}, 'before': {c: r.get(c) for c in written}, 'after': {c: values[c] for c in written}} for r in rows]
         writes = [{**{c: r[c] for c in other['key']}, **values} for r in rows]
-        changes = any(_canonical(o['before'][c]) != _canonical(o['after'][c]) for o in objects for c in written)
+        changes = _changed(objects, written)
     marked = set(model_written_columns(conn, current_dataset(conn, t['dataset'])['id'])) if copy else set()
     return {'step': i, 'op': op, 'type': english, 'type_id': other_row['element_id'], **({'relation': step['relation']} if op != 'set' else {}), 'dataset': dataset['name'],
             'version': dataset['version'], 'key_columns': other['key'], 'count': len(objects), 'objects': objects, 'changes': changes,
             'model_written': [c for c, source in copy.items() if source in marked], '_rows': writes}
+
+
+def _changed(objects: list[dict], written: list[str]) -> bool:
+    """Whether a step's new values differ from any object's current ones, compared as values are everywhere (1 and 1.0 are one value)."""
+    return any(_canonical(o['before'][c]) != _canonical(o['after'][c]) for o in objects for c in written)
 
 
 def _advanced(root: dict, plan: dict) -> dict:
