@@ -67,6 +67,7 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     ('object_actions.chain_readable', 'integrity'): 'whether a person may read every object a chain reaches: each found by its key over every row, then judged by their own rule',
     ('object_actions._seen_by_submitter', 'integrity'): 'which objects an approval\'s step reaches that the submitter may read (O5): each found by its key over every row, then judged by their rule',
     ('notices.deliver', 'integrity'): 'who a notice reaches through a relation, found over every row there and each person judged by their own rule; the approver is told how many only when they read every row there (counts_readable)',
+    ('notices._aggregate', 'integrity'): 'an aggregate notice condition is about the data (evaluate over every row); the object is found again by its key among every row, by row number, as the statistic is keyed; whether it held is said only to who reads every row it read (_aggregates_readable)',
     ('object_views.view_summary', 'integrity'): 'a view\'s definition checked on the team\'s data (the rows it keeps, by row number); a reader is told only its rows among theirs (list_views, explorer._select)',
 }
 STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)
