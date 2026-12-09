@@ -101,7 +101,7 @@ CPU 限额（5 秒）用 wasmtime 的燃料计，每秒多少燃料按架构（`
 | `workspace.sqlite` | 全部数据集、定义、确认记录、回答、日志，以及账号的密码哈希和登录会话 |
 | `sources.key` | 封存数据源密码的钥匙。没有它，数据源的密码读不出来，要重新填 |
 
-两样文件只给运行服务的那个系统账号读写（服务启动时会收紧权限）。备份同样要放在只有自己能读的地方：拷走 `workspace.sqlite` 等于把密码哈希交了出去。备份时先停服务，或用 `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`。
+两样文件只给运行服务的那个系统账号读写（服务启动时会收紧权限）。备份同样要放在只有自己能读的地方：拷走 `workspace.sqlite` 等于把密码哈希交了出去。备份时先停服务，或用 `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`。这个文件用 SQLite 的预写日志（WAL）模式：服务运行时，最近的提交可能还在旁边的 `workspace.sqlite-wal` 里，运行中只拷 `workspace.sqlite` 一个文件会漏掉它们；`.backup` 两个都读。数据目录要放在本机磁盘上：日志要用共享内存，网络文件系统给不了。
 
 ## 5. 权限要注意的地方
 

@@ -101,7 +101,7 @@ Two things in the data folder must be backed up together:
 | `workspace.sqlite` | All datasets, definitions, confirmation records, answers and logs, plus the accounts' password hashes and sign-in sessions |
 | `sources.key` | The key that seals the source passwords. Without it, the source passwords cannot be read and must be entered again |
 
-Only the system account that runs the service may read and write these two files (the service tightens their permissions when it starts). Keep backups somewhere only you can read too: copying `workspace.sqlite` hands over the password hashes. Stop the service before backing up, or use `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`.
+Only the system account that runs the service may read and write these two files (the service tightens their permissions when it starts). Keep backups somewhere only you can read too: copying `workspace.sqlite` hands over the password hashes. Stop the service before backing up, or use `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`. The file is in SQLite's write-ahead-log mode: while the service runs, recent commits can sit in `workspace.sqlite-wal` beside it, so a plain copy of `workspace.sqlite` alone, taken while it runs, can miss them; `.backup` reads both. Keep the data folder on a local disk: the log needs shared memory, which a network file system does not give.
 
 ## 5. What to watch in permissions
 

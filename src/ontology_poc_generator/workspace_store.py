@@ -182,6 +182,8 @@ def open_workspace(path) -> sqlite3.Connection:
     if str(path) != ':memory:' and not os.path.exists(path):
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))   # made private from the start, not after a moment at the umask's mode
     conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
+    if str(path) != ':memory:':
+        _write_ahead(conn)
     conn.executescript(SCHEMA + ACCOUNTS_SCHEMA)
     if str(path) != ':memory:':
         os.chmod(path, 0o600)   # the file holds password hashes and sessions: this account only
@@ -203,6 +205,21 @@ def open_workspace(path) -> sqlite3.Connection:
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
     return conn
+
+
+def _write_ahead(conn) -> None:
+    """The file in write-ahead-log mode (kept in the file once set): a reader works on the version committed when it began and never holds up a commit, and a
+    commit never holds up a reader; writers still go one at a time (BEGIN IMMEDIATE). synchronous stays FULL, SQLite's default: every commit is on disk before
+    it is answered, as it was in rollback mode, because a commit here is a person's confirmation, signature or sent action that the log must keep through a
+    power cut; commits are few, so the one sync each costs is not what a page waits on. The file is then three: workspace.sqlite with -wal and -shm beside it
+    while it is open (made with its 0600 mode), folded back into the one file when the last connection closes. A copy is made with SQLite's backup (as
+    upload_preview and change_preview do), never by copying workspace.sqlite alone. When another connection holds the file and the switch cannot be made now,
+    the next open makes it."""
+    try:
+        conn.execute('PRAGMA journal_mode = WAL')
+    except sqlite3.OperationalError:   # busy past the timeout while the file is switched: it opens as it is
+        pass
+    conn.execute('PRAGMA synchronous = FULL')
 
 
 def _never_reuse_ids(conn) -> None:
