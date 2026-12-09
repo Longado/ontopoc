@@ -205,7 +205,7 @@ class ApprovalTests(LeakCase):
         said = {}
         with Receiver() as hook, mock.patch.dict(os.environ, {HOOK_ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
             team = self.world(base)
-            lim, ann, admin = team['lim'], team['ann'], team['admin']
+            lim, ann = team['lim'], team['ann']
             self.action(team, SET_AMOUNT)
             shown = ann.get('/api/workspace/actions/' + quote(SET_AMOUNT['name']))[1]
             wb = {'method': 'POST', 'url': hook.url + '/hooks/orders', 'headers': [], 'query': [], 'tries': 1, 'backoff_seconds': 0, 'timeout_seconds': 2,
@@ -248,7 +248,6 @@ class ApprovalTests(LeakCase):
         second = {'english_name': 'order_copy', 'name': 'Order copy', 'dataset': 'orders', 'key': ['order_id'], 'properties': [{'column': 'order_id'}, {'column': 'amount'}]}
         with self.service() as (base, out):
             team = self.world(base)
-            lim, ann = team['lim'], team['ann']
             repeated = next(r for r in ORDERS if r['order_id'] == ('O4' if held else 'O5'))
             self.orders(team, ORDERS + [{**repeated, 'customer_id': 'C2', 'region': 'south', 'amount': '70'}])
             for who in ('lim', 'ann'):
