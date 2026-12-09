@@ -13,9 +13,10 @@ path.
 
 Each world prints how many questions it asked (ONTOPOC_DIFF_VERBOSE=1).
 
-The worlds ask every question with ONTOPOC_DIFF_FULL=1 (the differential job of .github/workflows/tests.yml runs them so on every change). In the default
-suite each world asks the first question of each kind for each person and then one in STRIDE, a different one for each person and kind (the full worlds took
-262 s of 1,245 s of the suite on 2026-12-09)."""
+The worlds ask every question with ONTOPOC_DIFF_FULL=1 (the differential job of .github/workflows/tests.yml). The default suite asks a stratified sample
+(Differential.taken): every shape of question once (type, field, operator, chart and the classes of its values: NULL, BLOB, NUL, control characters, wide
+digits, case, spaces...), every kind of question for every person, and one in STRIDE of the rest (the full worlds took 262 s of 1,245 s of the suite on
+2026-12-09)."""
 from __future__ import annotations
 
 import json
@@ -151,26 +152,87 @@ class ReadingsAgree(unittest.TestCase):
 
 
 FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
-STRIDE = 1 if FULL else int(os.environ.get('ONTOPOC_DIFF_STRIDE', 10))
+STRIDE = 1 if FULL else int(os.environ.get('ONTOPOC_DIFF_STRIDE', 20))
 LEAST = 5000 if FULL else 5000 // STRIDE   # questions a world asks at least
+
+
+def value_classes(v) -> tuple:
+    """The classes of a value the two readings may part on: NULL, a BLOB, empty, blank, NUL, other control characters, spaces at an edge, digits that are not
+    ASCII, letters that are not ASCII, a case that folds otherwise than it lowers (ß, the Kelvin sign), capitals, a long value, a number; a page or row number
+    by its size."""
+    if v is None:
+        return ('null',)
+    if isinstance(v, bytes):
+        return ('blob',)
+    if isinstance(v, bool):
+        return (str(v),)
+    if isinstance(v, (int, float)):
+        return ('number<=0',) if v <= 0 else ('number',) if v < 100 else ('number_big',)
+    s = str(v)
+    if s == '':
+        return ('empty',)
+    found = set()
+    if not s.strip():
+        found.add('blank')
+    if '\x00' in s:
+        found.add('nul')
+    if any((ord(c) < 32 or 0x7f <= ord(c) < 0xa0) and c != '\x00' for c in s):
+        found.add('control')
+    if s != s.strip():
+        found.add('edge_space')
+    if any(c.isdigit() and not c.isascii() for c in s):
+        found.add('wide_digit')
+    if any(c.isalpha() and not c.isascii() for c in s):
+        found.add('non_ascii_letter')
+    if s.casefold() != s.lower():
+        found.add('folds_otherwise')
+    if any(c.isupper() for c in s):
+        found.add('capital')
+    if len(s) > 100:
+        found.add('long')
+    try:
+        float(s.strip())
+        found.add('number')
+    except ValueError:
+        pass
+    return tuple(sorted(found)) or ('text',)
+
+
+NAMED = {'type', 'field', 'relation', 'group', 'measure', 'op', 'kind', 'fn', 'side', 'order', 'top', 'bins', 'id', 'other'}   # kept as they are in a shape
+
+
+def shape(x):
+    """A question's shape: its settings as they are (type, field, relation, group, measure, operator, chart), its values by class (value_classes), a list of
+    rows by its length; two questions of one shape ask the same of the code, on values of the same classes."""
+    if isinstance(x, dict):
+        return tuple(sorted((k, v if k in NAMED and not isinstance(v, (dict, list)) else shape(v)) for k, v in x.items()))
+    if isinstance(x, list):
+        return ('list', min(len(x), 3), *sorted({shape(v) for v in x}, key=repr)[:3])
+    return value_classes(x)
 
 
 class Differential:
     """Asks a world's explorer questions of the explorer and of the oracle, as every person of the world."""
     asked = 0
 
-    def taken(self, what: str) -> bool:
-        """Whether this question is asked: all of them with ONTOPOC_DIFF_FULL=1; else the first of its kind (its words without a chart's settings, which
-        name the person) and then one in STRIDE, starting at a place of its own for each kind and person."""
+    def taken(self, what: str, args: tuple) -> bool:
+        """Whether this question is asked: all of them with ONTOPOC_DIFF_FULL=1. Else, stratified: the first question of each shape in the world (its words
+        without the person, and shape(): the type, field, operator, chart settings and the classes of its values), so every class of value, operator, chart
+        and relation is asked of the world; the first of each kind for each person, so every person (row rules, hidden columns, a viewer, no sign-in) is
+        asked every kind; and then one in STRIDE, starting at a place of its own for each kind and person. The same questions on every run."""
         if STRIDE == 1:
             return True
         kind = what.split(' {', 1)[0]
+        stratum = (kind.split(' ', 1)[-1], *(a if isinstance(a, str) else shape(a) for a in args[2:]))   # a type's name as it is
         seen = self.__dict__.setdefault('_seen', {})
+        strata = self.__dict__.setdefault('_strata', set())
         n = seen[kind] = seen.get(kind, -1) + 1
-        return n == 0 or (n + zlib.crc32(kind.encode())) % STRIDE == 0
+        first = stratum not in strata
+        strata.add(stratum)
+        return first or n == 0 or (n + zlib.crc32(kind.encode())) % STRIDE == 0
 
     def same(self, what, new_fn, old_fn, *args):
-        if not self.taken(what):
+        if not self.taken(what, args):
             return
         new, old = outcome(new_fn, *args), outcome(old_fn, *args)
         self.asked += 1

@@ -35,12 +35,18 @@ from ontology_poc_generator.recognition import ModelCompletion
 FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
 
 
-def how_many(name: str, full: int, default: int) -> int:
-    """Questions a part of the world asks: its own setting (ONTOPOC_DIFF_<name>), else all of them with ONTOPOC_DIFF_FULL=1, else the default suite's."""
-    return int(os.environ.get(f'ONTOPOC_DIFF_{name}', full if FULL else default))
+def how_many(name: str, full: int, default: int) -> tuple[int, int]:
+    """(questions generated, questions asked) of a part of the world: its own setting (ONTOPOC_DIFF_<name>) for both; else with ONTOPOC_DIFF_FULL=1 all of
+    them, and in the default suite a stratified `default` of the `full` (QueryWorld.pick)."""
+    if os.environ.get(f'ONTOPOC_DIFF_{name}'):
+        n = int(os.environ[f'ONTOPOC_DIFF_{name}'])
+        return n, n
+    return full, full if FULL else default
+
+
 from ontology_poc_generator.workspace_store import _quote, open_workspace
 from tests import test_row_rule_leaks as leaks   # the module, not its classes: their tests run in their own module
-from tests.test_store_queries import BLOBS, ODD   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
+from tests.test_store_queries import BLOBS, ODD, value_classes   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
 
@@ -177,6 +183,20 @@ class Questions:
         return {'query': q, 'definitions_used': used}
 
 
+def _answers(said) -> list:
+    """The answers in what ask returned: every dict that has a status and an answer, however deep."""
+    found = []
+    if isinstance(said, dict):
+        if 'status' in said and 'answer' in said:
+            found.append(said)
+        for v in said.values():
+            found += _answers(v)
+    elif isinstance(said, list):
+        for v in said:
+            found += _answers(v)
+    return found
+
+
 class QueryWorld(SigningTestCase):
     def confirm(self, client, name, enums=()):
         for column in (*enums, None):
@@ -256,11 +276,79 @@ class QueryWorld(SigningTestCase):
         conn.execute('COMMIT')
         query_sql.KEY_CHECKS.clear()   # the tables were changed in place, which no import does: what was learnt of their keys is forgotten
 
-    def ask_all(self, conn, ids, questions: Questions, n: int, stats: dict):
+    def features(self, conn, questions: Questions, q: dict) -> set:
+        """The classes a question falls in: its shape (start, conditions and their values' classes, walks, groups over the type or a walk, top, order, share,
+        sum or average) and what its answer holds, asked once as the local person with query_sql on: the outcome, groups that tie (and ties whose order the
+        letters' case decides: 'B' before 'a' by code, after it by case), ties past the top, groups cut off, objects without a value (NULL groups), groups
+        without a number, an average that is not whole, the classes of the groups' values, and which fallback to the Python engine it took; what the answer
+        holds is a class for each engine (query_sql or the Python engine), since a bug in one shows only in the answers it works out."""
+        found = {f'start:{q["start"]}', f'conditions:{min(len(q["where"]), 2)}'}
+        for w in q['where']:
+            for k, v in w.items():
+                if k != 'field':
+                    found.add(f'condition:{k}')
+                    found.update(f'condition_value:{c}' for c in value_classes(v))
+        found.update({f'via:{len(q["via"])}'} if q['via'] else set())
+        measure, share = q.get('measure'), q.get('share')
+        what = 'measure' if measure else 'share' if share else 'count'
+        for d in q.get('group_by') or []:
+            found.add(f'group:{len(q["group_by"])}:{"walk" + str(len(d["via"])) if d["via"] else "own"}:{what}')
+        found.update(f'{k}:{q[k]}' for k in ('top', 'order') if k in q)
+        found.update({f'measure:{measure["op"]}'} if measure else set())
+        found.update({'share'} if share else set())
+        before, in_sql = dict(query_sql.counts()['fallbacks']), query_sql.counts()['in_sql'].get('run_query', 0)
+        query_sql.ON = True
+        said = outcome(lambda: wq.ask(conn, ScriptedModel(), None, json.dumps(questions.item(q), ensure_ascii=False), keep=False))
+        found.update(f'fallback:{k}' for k, n in query_sql.counts()['fallbacks'].items() if n > before.get(k, 0))
+        found.add(f'outcome:{said[0]}')
+        what += ':sql' if query_sql.counts()['in_sql'].get('run_query', 0) > in_sql else ':python'   # which engine worked the answer out: a class of its own
+        for answer in _answers(json.loads(said[1]) if said[0] == 'ok' else None):
+            found.add(f'status:{answer.get("status")}')
+            body = answer.get('answer') if isinstance(answer.get('answer'), dict) else {}
+            groups = body.get('groups') or []
+            found.add(f'groups:{min(len(groups), 2)}:{what}')
+            for (a, x, *_), (b, y, *_) in zip(groups, groups[1:]):
+                if x == y:
+                    found.add(f'tie:{what}')
+                    if isinstance(a, str) and isinstance(b, str) and (a < b) != (a.lower() < b.lower()):
+                        found.add(f'tie_by_case:{what}')
+            for k in ('tied_beyond_top', 'without_value', 'unread_groups', 'without_value_examples'):
+                if body.get(k):
+                    found.add(f'{k}:{what}')
+            if body.get('total_groups', 0) > len(groups):
+                found.add(f'groups_cut:{what}')
+            values = [g[1] for g in groups if len(g) > 1] + [m.get('value') for m in (body.get('measure'),) if isinstance(m, dict)]
+            if measure and any(isinstance(v, float) and not v.is_integer() for v in values):
+                found.add(f'{measure["op"]}_not_whole:{what}')
+            found.update(f'group_value:{c}' for g in groups for c in value_classes(g[0]))
+        return found
+
+    def pick(self, conn, questions: Questions, n: tuple[int, int]) -> list[dict]:
+        """`n` = (generated, asked): the generated questions, or a stratified sample of them: greedily, the question that adds the most classes not yet
+        asked (features), the earliest on a tie, until every class any of them falls in is asked; then the rest in turn up to the number asked. The same
+        questions on every run."""
+        made = [questions.query() for _ in range(n[0])]
+        if n[1] >= n[0]:
+            return made
+        classes = [self.features(conn, questions, q) for q in made]
+        chosen, covered = [], set()
+        while True:
+            gain = [(len(c - covered), -i) for i, c in enumerate(classes) if i not in chosen]
+            best = max(gain, default=(0, 0))
+            if best[0] == 0:
+                break
+            chosen.append(-best[1])
+            covered |= classes[-best[1]]
+        rest = [i for i in range(len(made)) if i not in chosen]
+        chosen += rest[:max(0, n[1] - len(chosen))]
+        if os.environ.get('ONTOPOC_DIFF_VERBOSE'):
+            print(f'{len(chosen)} of {len(made)} questions asked, {len(covered)} classes')
+        return [made[i] for i in sorted(chosen)]
+
+    def ask_all(self, conn, ids, questions: Questions, n: tuple[int, int], stats: dict):
         askers = [None, *(accounts.get_user(conn, ids[u]) for u in ('root', 'ann', 'rita', 'esme', 'wes', 'alba', 'hank', 'vic'))]
         model = ScriptedModel()
-        for _ in range(n):
-            q = questions.query()
+        for q in self.pick(conn, questions, n):
             asked = json.dumps(questions.item(q), ensure_ascii=False)
             for user in askers:
                 for how in ('ask', 'text'):
