@@ -58,7 +58,7 @@ from ontology_poc_generator.derived_measures import to_number
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.other_names import fold
 from ontology_poc_generator.named_views import query_tables, query_types
-from ontology_poc_generator.ontology_questions import RANGES, _conditions, _fields, _identity_fields, _matcher, _resolve_field, _shape_limit, _types, clean_used
+from ontology_poc_generator.ontology_questions import RANGES, ROWS_IN_SQL, _conditions, _fields, _identity_fields, _matcher, _resolve_field, _shape_limit, _types, clean_used
 from ontology_poc_generator.public_ontology import build_graph, key_matcher, normalize_proposal, normalize_value
 from ontology_poc_generator.repeated_keys import rule_key
 from ontology_poc_generator.workspace_store import describes_rows
@@ -157,6 +157,10 @@ def column_values(bundle: dict, meanings: dict | None, ontology: dict, graph: di
     the query reads it: what a filter that leaves codes out lets through. The query leaves out an object when any of its values is left out, so a column
     in which some object holds more than one value (two rows of one key, a column of rows of another table) is not given: an object that holds a kept
     code and a left-out one would be dropped though its meaning is kept."""
+    in_sql = bundle.get(ROWS_IN_SQL)   # the workspace's rows, read where they are stored (query_sql): the same values, or None to read them on the graph
+    got = in_sql.held(ontology, bundle, meanings) if in_sql is not None else None
+    if got is not None:
+        return got
     types = _types(normalize_proposal(ontology))
     graph = graph or build_graph(ontology, bundle)
     values, _, _ = _matcher(types, bundle, graph)
@@ -237,6 +241,10 @@ def picks_objects(query: dict, ontology: dict, bundle: dict, graph: dict) -> boo
     where, why = _conditions(types, start, query['where'], bundle.get('meanings'), lambda k: k)
     if measured is None or why:
         return False
+    in_sql = bundle.get(ROWS_IN_SQL)
+    got = in_sql.picks(types, bundle, start, where, measured) if in_sql is not None else None
+    if got is not None:
+        return got
     values, has, _ = _matcher(types, bundle, graph)
     left_out = [i for i in graph['sources_of'] if i[0] == start and not all(has(i, w) != w.get('not', False) for w in where)]
     read = [to_number(v) for i in left_out for v in values(i, measured) if str(v).strip()]

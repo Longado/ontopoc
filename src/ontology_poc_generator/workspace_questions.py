@@ -12,14 +12,16 @@ them) and the dataset versions it read; reopened later it says whether a dataset
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 import json
 import re
+import threading
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
-from ontology_poc_generator import action_drafts, document_answers, other_names
+from ontology_poc_generator import action_drafts, document_answers, other_names, query_sql
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, text_of
@@ -31,7 +33,7 @@ from ontology_poc_generator.object_types import (
 from ontology_poc_generator.ontopoc_query import MAX_LIST, TODAY, QueryError, canonical as canonical_query, compile_query, is_graph, parse as parse_query, reads_today, to_text
 from ontology_poc_generator.object_views import describe, kept_positions, view_id, view_visible, view_waiting_for_viewer
 from ontology_poc_generator.agent_harness import ask_model
-from ontology_poc_generator.ontology_questions import RANGES, _catalog, _resolve_field, answer_query, ask_questions, clean_used, graph_objects
+from ontology_poc_generator.ontology_questions import RANGES, ROWS_IN_SQL, _catalog, _resolve_field, answer_query, ask_questions, clean_used, graph_objects
 from ontology_poc_generator.public_ontology import build_graph, normalize_proposal
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
@@ -443,6 +445,67 @@ def _unwalkable(sc: dict) -> list[dict]:
             for r in sc['relations'].values() if (why := _walk_problem(sc, r['content']))]
 
 
+class _Later(Sequence):
+    """A list read the first time something reads it: the rows of a dataset are read into Python only when an answer is worked out there (query_sql works
+    out the others in SQLite)."""
+
+    def __init__(self, read):
+        self._read, self._got, self._lock = read, None, threading.Lock()
+
+    def _rows(self) -> list:
+        with self._lock:
+            if self._got is None:
+                self._got, self._read = self._read(), None
+            return self._got
+
+    def __getitem__(self, i):
+        return self._rows()[i]
+
+    def __len__(self) -> int:
+        return len(self._rows())
+
+    def __iter__(self):
+        return iter(self._rows())
+
+
+class _GraphLater(Mapping):
+    """build_graph(ontology, bundle) made the first time something reads it."""
+
+    def __init__(self, ontology: dict, bundle: dict):
+        self._args, self._got, self._lock = (ontology, bundle), None, threading.Lock()
+
+    def _graph(self) -> dict:
+        with self._lock:
+            if self._got is None:
+                self._got = build_graph(*self._args)
+            return self._got
+
+    def __getitem__(self, key):
+        return self._graph()[key]
+
+    def __len__(self) -> int:
+        return len(self._graph())
+
+    def __iter__(self):
+        return iter(self._graph())
+
+
+class _ValuesLater:
+    """answer_checks.column_values worked out the first time the definition check reads it (only a filter that leaves codes out does)."""
+
+    def __init__(self, work):
+        self._work, self._got, self._lock = work, None, threading.Lock()
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get(self, field, default=None):
+        with self._lock:
+            if self._got is None:
+                self._got, self._work = self._work(), None
+        return self._got.get(field, default)
+
+
 def _inputs(conn, sc: dict, asked: str = '') -> dict:
     """The ontology, the rows and the meanings in the shape the engine reads: a dataset is a source (its name without dots, which the engine reads as the end of
     a table name), a type is read from its dataset by its key, a property is an attribute, a confirmed relation binds its one side by the key and the many
@@ -452,7 +515,7 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
     for t in sc['types'].values():
         name = t['dataset']['name']
         alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')
-    rows = {alias[name]: _readable_rows(conn, sc, name, d) for name, d in {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}.items()}
+    rows = {alias[name]: _Later(lambda name=name, d=d: _readable_rows(conn, sc, name, d)) for name, d in {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}.items()}   # read the first time something reads them in Python
     derived_attrs, extra = {}, {}
     for element_id, d in sc['derived'].items():   # a confirmed derived property is one more column of its type's rows, worked out over the rows this person may read
         content, owner = d['content'], sc['types'][d['content']['type']]
@@ -478,7 +541,7 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
         if c['cardinality'] == 'many_to_many' and r.get('link'):   # each row of the link table names one object at each end
             name = r['link']['name']
             alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')
-            rows.setdefault(alias[name], _readable_rows(conn, sc, name, r['link']))
+            rows.setdefault(alias[name], _Later(lambda name=name, link=r['link']: _readable_rows(conn, sc, name, link)))
             relations.append({**said, 'source': alias[name], 'cardinality': 'many_to_many',
                               **{f'{e}_identity': dict(zip(key_columns(c, e), link_columns(c, e))) for e in ('from', 'to')}})
         elif c['cardinality'] == 'many_to_many':   # on a shared key: the pairs it relates, as a table of their own
@@ -493,7 +556,7 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
         else:
             many, one = _ends(c)
             relations.append({**said, 'source': alias[sc['types'][c[many]]['dataset']['name']], f'{one}_identity': dict(zip(key_columns(c, one), key_columns(c, many)))})
-    sources = {source: {'records': [r for _, r in kept], 'requests': []} for source, kept in rows.items()}
+    sources = {source: {'records': _Later(lambda kept=kept: [r for _, r in kept]), 'requests': []} for source, kept in rows.items()}
     # 'exact_codes': a confirmed code is matched as a key is (public_ontology.workspace_key: A and a are two codes), not folded as a run's draft is.
     # by_type: each type's own meanings, as two types reading one table may confirm different dictionaries for one column
     by_type = {k: {f'{alias[t["dataset"]["name"]]}.{c}': {'labels': m['labels'], 'exact_codes': True}
@@ -503,7 +566,7 @@ def _inputs(conn, sc: dict, asked: str = '') -> dict:
     model = sorted({f'{alias[t["dataset"]["name"]]}.{c}' for t in sc['types'].values() for c in t['model_written']}
                    | {field for field, d in derived_attrs.items() if sc['derived'][d['element']]['content'].get('kind') == 'ai'})   # fields whose values a model wrote: a group by one says so
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
                        **({'model_written': model} if model else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}
@@ -819,14 +882,25 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
     With ROW_ANSWERS a query may also ask for objects: 'list' is the objects a count of the same query counts, checked and chosen exactly as that count (page
     `page` of them); 'lookup' is one object by its key (_lookup, read from `conn`); and a range bound may be today (_with_today)."""
     ontology, bundle = parts['ontology'], parts['bundle']
-    graph = build_graph(ontology, bundle)
+    graph = _GraphLater(ontology, bundle)   # built only when an answer is worked out on it (query_sql works out the others in SQLite)
     applied = []   # the views the last answer was worked out from, kept for the definitions it stood on
     ran = [None]   # the query the last answer ran, as a query text says it (answer.ran())
-    held = column_values(bundle, bundle['meanings'], ontology, graph)   # what a filter that leaves codes out lets through
+    held = _ValuesLater(lambda: column_values(bundle, bundle['meanings'], ontology, graph))   # what a filter that leaves codes out lets through
 
     def answer(query, asked, used=None, check=True, told=None, instead=None, page=1, today_word=True, within=None, capture=None):
         """`within` (a step of a plan in steps, ask_steps.held_graph): the nodes its list conditions hold, each with the earlier step's objects;
-        `capture` (a dict): given the start objects the answer counts ('objects') and the graph they were read on ('graph')."""
+        `capture` (a dict): given the start objects the answer counts ('objects') and the graph they were read on ('graph'). Everything one answer reads, in
+        SQLite (query_sql) or as rows read into Python, is read in one read transaction."""
+        own = conn is not None and not conn.in_transaction
+        if own:
+            conn.execute('BEGIN')
+        try:
+            return answered(query, asked, used, check, told, instead, page, today_word, within, capture)
+        finally:
+            if own and conn.in_transaction:
+                conn.execute('COMMIT')
+
+    def answered(query, asked, used, check, told, instead, page, today_word, within, capture):
         listing, today = None, None
         if instead is None:
             ran[0] = query
@@ -870,12 +944,18 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
             return {**refusal(checked['unmet']), 'understood': checked['understood']}
         read_views = checked['apply'] if instead is None else instead   # `instead`: other views than the ones checked, for a number beside the answer
         reading, reading_graph = scoped, graph
+        if read_views or within:   # other rows than every row this person may read: worked out on the graph of those rows, not in SQLite
+            reading = {k: v for k, v in scoped.items() if k != ROWS_IN_SQL}
+            if not read_views:
+                query_sql.fell_back('run_query', 'a step of a plan in steps')
+            else:
+                query_sql.fell_back('run_query', 'a view')
         if read_views:   # the rows the views keep, in every table they are about (a row all of them keep)
             kept = {}
             for v in read_views:
                 kept[v['source']] = set(v['positions']) if v['source'] not in kept else kept[v['source']] & set(v['positions'])
             chosen = choose_rows(ontology, bundle, kept)
-            reading = {**scoped, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
+            reading = {**reading, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
             reading_graph = build_graph(ontology, reading)
         if within:   # a step of a plan in steps: the nodes its list conditions hold, held to an earlier step's objects
             from ontology_poc_generator.ask_steps import held_graph   # ask_steps reads this module
