@@ -105,7 +105,7 @@ class _NotHere(Exception):
 def _key(e: str) -> str:
     """public_ontology.workspace_key on a stored value: its canonical form (NULL or '' is no key). row_sql.canonical_sql reads a value holding a NUL, or one
     that is not text, by Python's _canonical."""
-    return once(e, canonical_sql)
+    return once(e, lambda e: canonical_sql(e))   # a call of the resolver primitive, as tests.test_one_key_resolver reads it
 
 
 def _spelling(e: str) -> str:
