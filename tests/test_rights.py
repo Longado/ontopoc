@@ -413,7 +413,7 @@ class NoConfirmAnywhereTests(RightsCase):
             status, body = bob.post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': changed}, **EN)
             self.assertEqual((status, body.get('code')), (403, 'role'), body)
             conn = sqlite3.connect(out / 'workspace.sqlite')
-            stored = conn.execute("SELECT content_json, version FROM element_state WHERE element_id LIKE 'code_meaning:%状态码'").fetchall()
+            stored = conn.execute("SELECT content_json, version FROM element_state WHERE element_id LIKE 'property:%:订单.状态码'").fetchall()
             conn.close()
             self.assertEqual(len(stored), 1, stored)
             self.assertNotIn('处理中', stored[0][0])
