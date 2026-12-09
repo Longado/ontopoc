@@ -59,7 +59,13 @@ def outcome(fn, *args):
     except wq.QaRefused as exc:
         return ('refused', str(exc), getattr(exc, 'status', None))
     except (ValueError, KeyError, TypeError, sqlite3.Error) as exc:
-        return ('error', type(exc).__name__, str(exc))
+        if os.environ.get('ONTOPOC_DIFF_TRACE'):
+            import traceback
+            traceback.print_exc()
+        said = str(exc)
+        if said.startswith('Could not decode to UTF-8'):   # which undecodable cell is met first depends on which table is read first: the refusal is the same
+            said = 'Could not decode to UTF-8'
+        return ('error', type(exc).__name__, said)
 
 
 FIELDS = {'place': ['name', 'size'], 'thing': ['id', 'team', 'num', 'txt', 'k', 'day'], 'thing2': ['id', 'team', 'k'], 'link': ['id', 'thing', 'w', 'tag']}
@@ -190,7 +196,7 @@ class QueryWorld(SigningTestCase):
         self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'link', 'column': 'thing', 'visible_to': [ids['ann'], ids['bob'], ids['rita'], ids['vic']]})[0], 200)
         return ids
 
-    def made_values(self, conn, seed, repeat_keys=False, empty=False, odd_bytes=False):
+    def made_values(self, conn, seed, repeat_keys=False, empty=False, odd_bytes=None):
         """The stored rows replaced by values the two engines must agree on, and a row taken out of the middle of each table."""
         rnd = random.Random(seed)
         tables = dict(conn.execute('SELECT d.name, d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id'))
@@ -210,10 +216,12 @@ class QueryWorld(SigningTestCase):
         for i in range(len(LINKS)):
             conn.execute(f'UPDATE {_quote(tables["links"])} SET thing = ?, w = ?, tag = ? WHERE rowid = ?',
                          (rnd.choice(spellings), rnd.choice(NUMBERS), rnd.choice(['a', 'a', 'b', 'A', ' a', None]), i + 1))
-        if odd_bytes:   # a BLOB, and text that is not UTF-8 (a lone surrogate's bytes), in a key, a group, a measure and a filtered column
+        if odd_bytes:   # BLOBs, and with 'and text' text that is not UTF-8 (a lone surrogate's bytes), in a key, a group, a measure and a filtered column
             for table, column, rowid in (('things', 'txt', 3), ('things', 'team', 4), ('links', 'w', 6), ('links', 'tag', 7), ('links', 'thing', 8), ('things', 'id', 9)):
                 conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (b'\xff7', rowid))
-                conn.execute(f"UPDATE {_quote(tables[table])} SET {_quote(column)} = CAST(x'eda080' AS TEXT) WHERE rowid = ?", (rowid + 20,))
+                conn.execute(f'UPDATE {_quote(tables[table])} SET {_quote(column)} = ? WHERE rowid = ?', (b'7', rowid + 10))
+                if odd_bytes == 'and text':
+                    conn.execute(f"UPDATE {_quote(tables[table])} SET {_quote(column)} = CAST(x'eda080' AS TEXT) WHERE rowid = ?", (rowid + 20,))
         conn.execute(f'DELETE FROM {_quote(tables["things"])} WHERE rowid = 5')
         conn.execute(f'DELETE FROM {_quote(tables["links"])} WHERE rowid = 1')
         conn.execute('COMMIT')
@@ -264,8 +272,10 @@ class QueryWorld(SigningTestCase):
                 in_sql = sum(query_sql.counts()['in_sql'].values())
                 self.made_values(conn, 1210, repeat_keys=True)
                 self.ask_all(conn, ids, Questions(conn, 20261210), 15, stats)
-                self.made_values(conn, 1212, odd_bytes=True)
-                self.ask_all(conn, ids, Questions(conn, 20261212), int(os.environ.get('ONTOPOC_DIFF_ODD', 10)), stats)
+                self.made_values(conn, 1212, odd_bytes='blobs')
+                self.ask_all(conn, ids, Questions(conn, 20261212), int(os.environ.get('ONTOPOC_DIFF_ODD', 15)), stats)
+                self.made_values(conn, 1213, odd_bytes='and text')
+                self.ask_all(conn, ids, Questions(conn, 20261213), 8, stats)
                 self.made_values(conn, 1211, empty=True)
                 self.ask_all(conn, ids, Questions(conn, 20261211), 15, stats)
             finally:
