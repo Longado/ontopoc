@@ -374,19 +374,28 @@ class NoConfirmAnywhereTests(RightsCase):
             admin, bob = team['admin'], team['bob']
             self.give(admin, ids['bob'], self.role(admin, 'Modeller (no confirm)', without=('confirm',))['id'])
             run = self.build(bob)
+            mine = "SELECT element_id FROM element_state WHERE state = 'confirmed' AND (confirmed_by = 'Bob' OR element_id LIKE '%有效订单%')"
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            before = conn.execute(mine).fetchall()
+            conn.close()
             status, body = bob.post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': CODES}, **EN)
             self.assertEqual((status, body.get('code')), (403, 'role'), body)
             self.assertEqual(body['error'], 'Your role, Modeller (no confirm), does not include confirming.')
+            self.ok(team['carl'].post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': CODES}))   # a builder still does, so the view below has its meanings
             status, body = bob.post('/api/ontology/views', {'saved_as': run['saved_as'], 'name': '有效订单', 'kind': 'filter', 'base': '订单', 'column': '状态码', 'op': 'is_not',
                                                            'label': '已取消'})
+            self.assertEqual(status, 200, body)   # putting a view forward is not confirming it
+            waiting = {v['name']: v for v in body['proposed_views']}['有效订单']
+            self.give(admin, ids['carl'], self.role(admin, 'Reviewer (no confirm)', without=('confirm',))['id'])
+            status, body = team['carl'].post('/api/ontology/views', {'saved_as': run['saved_as'], 'confirm': '有效订单', 'version': waiting['version']}, **EN)
             self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            self.assertEqual(body['error'], 'Your role, Reviewer (no confirm), does not include confirming.')
             conn = sqlite3.connect(out / 'workspace.sqlite')
-            confirmed = conn.execute("SELECT element_id FROM element_state WHERE state = 'confirmed' AND confirmed_by = 'Bob'").fetchall()
+            confirmed = conn.execute(mine).fetchall()
             conn.close()
-            self.assertEqual(confirmed, [])
-            self.ok(team['carl'].post('/api/ontology/code-meanings', {'saved_as': run['saved_as'], 'id': 'code_meaning:订单.状态码', 'values': CODES}))   # a builder still does
+            self.assertEqual(confirmed, before)   # the types Bob confirmed while the world was made, nothing since
 
-    def test_a_role_without_decide_actions_files_no_agent_request_and_the_ai_routes_follow_the_list(self):
+    def test_a_role_without_edit_actions_files_no_agent_request_and_the_ai_routes_follow_the_list(self):
         self.assertEqual(access.route_cap('POST', '/api/workspace/agent-requests'), 'edit_actions')
         with self.service() as (base, out):
             team, ids = self.world(base)
