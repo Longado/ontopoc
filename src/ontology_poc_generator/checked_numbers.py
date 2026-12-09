@@ -355,9 +355,10 @@ def question_check(conn, user: dict | None, question_id: int) -> dict:
     return {'check': _view(conn, row, now, why, True)}
 
 
-def answers_tally(conn) -> dict:
+def answers_tally(conn, reader: dict | None = None) -> dict:
     """The latest TALLY_WORKED_OUT checked answers, each worked out again as its asker: the counts of the four marks and one line, which says when older checks were
-    left out ('all' is how many answers carry a check). No question and no source: the tally names nobody's."""
+    left out ('all' is how many answers carry a check). No question and no source: the tally names nobody's. To a `reader` a row rule limits, an answer that
+    reads a type limited for them (its own, or one a definition it stands on reads) is not counted: whether it still matches depends on rows they may not read."""
     from ontology_poc_generator.accounts import get_user
     checks = _all_question_checks(conn)
     statuses = []
@@ -365,8 +366,11 @@ def answers_tally(conn) -> dict:
         found = conn.execute('SELECT user_id, question, answer_json FROM qa_question WHERE id = ?', (row['question_id'],)).fetchone()
         if found is None:
             continue
+        stored = json.loads(found[2])
+        if _answer_limited(conn, reader, stored):
+            continue
         asker = get_user(conn, found[0]) if found[0] is not None else None
-        now, _ = _answer_now(_rerun(conn, asker, row['question_id'], json.loads(found[2]), found[1])) if asker is not None or found[0] is None else (None, None)
+        now, _ = _answer_now(_rerun(conn, asker, row['question_id'], stored, found[1])) if asker is not None or found[0] is None else (None, None)
         statuses.append(_status(row['trusted'], row['computed'], now))
     out = {**_summary(statuses, '回答', 'answers'), 'all': len(checks)}
     if len(checks) > len(statuses) and statuses:
@@ -374,6 +378,13 @@ def answers_tally(conn) -> dict:
         out['text'] = tr(f'只重算了最近核对的 {len(statuses)} 个（共 {len(checks)} 个回答核对过）：{c["same"]} 一致、{c["moved"]} 变了、{c["refused"]} 拒答、{c["differs"]} 不一致',
                          f'Only the {len(statuses)} most recently checked of {len(checks)} checked answers were worked out again: {c["same"]} match, {c["moved"]} moved, {c["refused"]} refused, {c["differs"]} differ')
     return out
+
+
+def _answer_limited(conn, reader: dict | None, stored: dict) -> bool:
+    """Whether a row rule limits the reader on what a saved answer read: its start type, the types it lists, or a type a definition it stands on reads."""
+    query = stored.get('query') if isinstance(stored.get('query'), dict) else {}
+    types = [query.get('start'), *(t.get('id') for t in stored.get('types') or [] if isinstance(t, dict))]
+    return row_ruled_on(conn, reader, types, [d.get('id') for d in stored.get('definitions') or [] if isinstance(d, dict)])
 
 
 def _all_question_checks(conn) -> list[dict]:
