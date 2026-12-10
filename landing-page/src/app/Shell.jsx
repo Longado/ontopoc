@@ -6,6 +6,7 @@ import { BoardPage, BoardsPage } from "./BoardsPage.jsx";
 import { AppPageEditor, AppPageView, AppPagesList } from "./AppPages.jsx";
 import { WORKSPACE_CHANGED, getCaseSet, getDatasets, getNeeded, getNotices, getQuestions, getQueueCount } from "./api.js";
 import { NoticesPage } from "./NoticesPage.jsx";
+import { AuditPage } from "./AuditPage.jsx";
 import { useAuth } from "./Auth.jsx";
 import { askOff } from "./demoModel.js";
 import { useDemoAsk } from "./useDemoAsk.js";
@@ -333,6 +334,7 @@ const VIEWS = {
   permissions: () => <PermissionsPage />,
   account: () => <AccountPage />,
   notices: () => <NoticesPage />,
+  audit: () => <AuditPage />,
   watches: (route) => <WatchesPage route={route} />,
   watch: (route) => <WatchesPage route={route} />,
   planned: (route) => <Planned route={route} />,

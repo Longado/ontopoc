@@ -16,7 +16,10 @@ from __future__ import annotations
 
 from ontology_poc_generator import heavy_work
 from ontology_poc_generator.lang import TrMap, tr
+import contextlib
+from contextvars import ContextVar
 import functools
+import hashlib
 import json
 import math
 import sqlite3
@@ -408,6 +411,20 @@ def _search_sql(fields: list[dict], word: str) -> tuple[str, list] | None:
     return ' OR '.join(parts) or '0', params
 
 
+_SEARCHING: ContextVar = ContextVar('ontopoc_explorer_searching', default=None)
+
+
+@contextlib.contextmanager
+def searching(confirmed_only: bool):
+    """Around a read for /api/v1: a search reads only the confirmed fields (confirmed_only), or every field it reads with its derived properties counted
+    among what the answer stands on. Outside it (the pages), a search reads every field as it always has."""
+    reset = _SEARCHING.set('confirmed' if confirmed_only else 'all')
+    try:
+        yield
+    finally:
+        _SEARCHING.reset(reset)
+
+
 def _select(conn, user: dict | None, query: dict) -> dict:
     """What a normalised query picks, over what this person may read: {'frame', 'sel' (see _picking), 'used' (the definitions it stands on: element ids), 'fields'
     (the fields its filters read), 'walk' (a pivot's, for _pivot_counts)}. A view keeps its rows, a pivot takes the rows of the other type that the source rows
@@ -437,11 +454,17 @@ def _select(conn, user: dict | None, query: dict) -> dict:
         else:
             sel['where'].append(found)
     if query.get('search'):
-        found = _search_sql(frame['fields'], query['search'])
+        searched = frame['fields']
+        mode = _SEARCHING.get()
+        if mode == 'confirmed':
+            searched = [f for f in searched if not (f['derived'] and not f['confirmed'])]
+        found = _search_sql(searched, query['search'])
         if found is None:
-            sel['post'].append(lambda r: _holds_word(r, frame['fields'], query['search']))
+            sel['post'].append(lambda r: _holds_word(r, searched, query['search']))
         else:
             sel['where'].append(found)
+        if mode is not None:   # the derived properties a search reads are definitions the answer stands on (api_v1); the pages' own answers stay as they were
+            used += [f['element'] for f in searched if f['derived'] and not f.get('ai_text')]
     used += [f['element'] for f in fields if f['derived']]
     return {'frame': frame, 'sel': sel, 'used': used, 'fields': fields, 'walk': walk}
 
@@ -721,7 +744,7 @@ def normalize_chart(raw) -> dict:
         raise TypeRefused(tr(f'直方图的分段数要在 2 到 {MAX_BINS} 之间', f'A histogram needs 2 to {MAX_BINS} bins'))
     if out['top'] is not None and (not isinstance(out['top'], int) or isinstance(out['top'], bool) or not 1 <= out['top'] <= MAX_GROUPS):
         raise TypeRefused(tr(f'只看前几组最少 1、最多 {MAX_GROUPS}', f'The top-groups limit is at least 1 and at most {MAX_GROUPS}'))
-    if out['order'] is not None and out['order'] not in ORDERS:
+    if out['order'] is not None and (not isinstance(out['order'], str) or out['order'] not in ORDERS):   # a list or an object is not a key of ORDERS
         raise TypeRefused(tr(f'排序要写 {tr("、", ", ").join(f"{k}（{v}）" for k, v in ORDERS.items())}', f'The order must be one of: {", ".join(f"{k} ({v})" for k, v in ORDERS.items())}'))
     return out
 
@@ -868,7 +891,7 @@ def _histogram(texts: list, bins: int) -> dict:
 
 
 @_one_read
-def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
+def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list | None = None) -> dict:
     """A chart of what a query selects. kind: number (one value: the aggregation of the measure over the rows), bar and pie (the aggregation of the measure for each
     group), histogram (a number column in equal-width bins), table (the statistics of a number column, for each group or for all). The result carries what it was
     worked out on (rows), the standing (grey and why) and, for a group, what it counted but did not draw: the groups past the cap or the top N, named with their rows
@@ -896,6 +919,8 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart) -> dict:
     if group is not None and group['code'] and group['meaning'] and group['meaning']['element']:
         used.append(group['meaning']['element'])
         meaning = group['meaning']['state'] == 'confirmed'
+    if used_out is not None:   # the definitions it stands on, for a caller that says them with their versions (api_v1); the answer is the same
+        used_out.extend(used)
     kind = chart['kind']
     distorted = kind in ('table', 'histogram') or (kind in ('number', 'bar', 'pie') and chart['fn'] not in REPEAT_SAFE)   # a statistics table carries a sum; a histogram counts the copies
     unmeasured = not_measured(conn, table['dataset']['id']) if distorted and measure is not None else None
@@ -1059,3 +1084,154 @@ def explore_object(conn, user: dict | None, english: str, n) -> dict:
                         'rows_limited': other['limit'] is not None})
     return {'type': _type_line(conn, user, table['row']), 'n': n, 'key': key, 'text': text, 'columns': _columns(table), 'row': _display(table, found), 'enums': _enums(table),
             'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'related': related, 'standing': _standing(conn, [table['row']['element_id']], (), user)}
+
+
+# --- /api/v1: a page after a row number, and what an answer stood on -------------------------------------------------------------------------------------
+#
+# api_v1 holds no SQL and reads no row: it asks these, inside one read transaction (one_read), so the rows, the total, the standing, the versions and the pins
+# of a page are of one moment of the file.
+
+@contextlib.contextmanager
+def one_read(conn):
+    """The reads inside as one read transaction, as _one_read gives a single question; inside a caller's transaction, that one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute('BEGIN')
+    try:
+        yield
+    finally:
+        if conn.in_transaction:
+            conn.execute('COMMIT')
+
+
+def hop(conn, user: dict | None, relation, source_type: str, side: str | None, target: str | None) -> tuple[str, str]:
+    """(which end of the relation the source set is on, the type at the other end) for one hop from a set of `source_type`. The end is worked out when the
+    relation joins two types and must be given when it joins a type to itself. A relation this person may not see answers what was given (the explorer then
+    refuses it with its own words, as one that is not there)."""
+    row = element_row(conn, relation_id(relation)) if isinstance(relation, str) and relation else None
+    if row is None or not _relation_visible(conn, row, user):
+        return side or 'from', target or source_type
+    rc = _content(row)
+    if rc['from'] == rc['to'] and side is None:
+        raise TypeRefused(tr(f'关系“{rc["name"]}”连着同一个对象类型的两端：要写明起点在哪一端（side：from 或 to）',
+                             f'The relation "{rc["name"]}" joins a type to itself: say which end the set starts from (side: from or to)'))
+    if side is None:
+        side = 'to' if rc['to'] == source_type and rc['from'] != source_type else 'from'
+    return side, target or rc['to' if side == 'from' else 'from']
+
+
+def _datasets_derived_read(conn, elements) -> list[str]:
+    """The names of the datasets the derived properties among `elements` read, and those of the derived properties they read in turn (element_dep, which
+    a derived property's definition writes: every type's dataset on its path and every link table)."""
+    todo = [e for e in dict.fromkeys(elements) if isinstance(e, str) and e.startswith('derived:')]
+    seen, names = set(todo), []
+    while todo:
+        for (depends,) in conn.execute('SELECT depends_on FROM element_dep WHERE element_id = ? ORDER BY depends_on', (todo.pop(),)).fetchall():
+            if depends.startswith('dataset:'):
+                names.append(depends[len('dataset:'):])
+            elif depends.startswith('derived:') and depends not in seen:
+                seen.add(depends)
+                todo.append(depends)
+    return list(dict.fromkeys(names))
+
+
+def provenance(conn, user: dict | None, used: list[str], read: tuple = ()) -> dict:
+    """What an answer stood on, read in the caller's transaction: {'confirmed', 'why', 'definitions' (each definition it stands on, as caliber says it to this
+    reader, with its version), 'datasets' ({name: version} of every dataset read: each type's, a link table's), 'pins' (a SHA-256 of the definitions' ids,
+    versions and states, the dataset versions read, the derived properties `read` beside them, and, for each type, the row rule and the columns kept from this
+    reader: what a page token is held to)}."""
+    lines = lines_of(conn, used, user)
+    definitions, pinned = [], []
+    for line in lines:
+        row = element_row(conn, line['id'])
+        definitions.append({'id': line['id'], 'kind': line['kind'], 'name': line['name'], 'state': line['state'], 'version': row['version'] if row else None,
+                            'confirmed_by': line['by'], 'confirmed_on': line['on'], **({'self_confirmed': True} if line.get('self_confirmed') else {}), 'reason': line['reason']})
+        pinned.append([line['id'], row['version'] if row else None, line['state']])
+    for element in dict.fromkeys(read):
+        row = element_row(conn, element)
+        pinned.append([element, row['version'] if row else None, row['state'] if row else None])
+    datasets, versions, readers = {}, {}, []
+    for element in dict.fromkeys(used):
+        row = element_row(conn, element)
+        if row is None or not row['content_json']:
+            continue
+        content = _content(row)
+        named = []
+        if element.startswith(type_id('')):
+            named.append(content['dataset'])
+            readers.append([element, restriction(conn, element, user), sorted(hidden_columns(conn, element, user))])
+        elif element.startswith(RELATION_PREFIX) and content.get('link'):
+            named.append(content['link']['dataset'])
+        for name in named:
+            dataset = current_dataset(conn, name)
+            if dataset is not None:
+                datasets[name], versions[name] = dataset['version'], dataset['id']
+    for name in _datasets_derived_read(conn, [*used, *read]):   # the other data a derived property reads (a count over another type's rows, a link table)
+        dataset = current_dataset(conn, name)
+        if dataset is not None and name not in datasets:
+            datasets[name], versions[name] = dataset['version'], dataset['id']
+    pins = hashlib.sha256(json.dumps([pinned, sorted(versions.items()), readers], ensure_ascii=False, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+    return {'confirmed': all(l['confirmed'] for l in lines), 'why': root_reason(conn, lines, user), 'definitions': definitions, 'datasets': datasets, 'pins': pins}
+
+
+@_one_read
+def page_after(conn, user: dict | None, query: dict, after: int | None, size: int, count: bool = True, check=None, confirmed_columns_only: bool = False) -> dict:
+    """One page of the rows a normalised query picks, after the row numbered `after` (None: from the first), in row-number order: a seek, not an OFFSET, and
+    no place numbering, so a page costs the same wherever it lies. {'columns', 'rows' (as the explorer table shows them), 'last' (the row number to go on
+    after) or None at the end, 'total' (when `count`), 'rows_limited', and what provenance gives}. `check(provenance)` runs before any row is read and may
+    refuse; `confirmed_columns_only` leaves out the derived properties not confirmed. A selection only Python can test reads every row it picks, as select does.
+
+    Heavy work, the explorer table's rule: a page of at most OBJECT_PAGE rows (the table's own page, which it reads with no slot) reads in the request; a larger
+    page (up to the 1,000 /api/v1 allows) hands Python more rows than a page, so it takes a slot of heavy_work first (need: 503 busy when none comes), as a
+    read of every row does."""
+    with searching(confirmed_columns_only):
+        got = _select(conn, user, query)
+    frame, sel = got['frame'], got['sel']
+    fields = [f for f in frame['fields'] if not (confirmed_columns_only and f['derived'] and not f['confirmed'])]
+    table = {**frame, 'fields': fields}
+    said = provenance(conn, user, got['used'], [f['element'] for f in fields if f['derived']])
+    if check is not None:
+        check(said)
+    total = _count(conn, sel) if count else None
+    s = frame['sql']
+    if sel['post']:
+        rows = [r for r in _fetch(conn, sel) if after is None or r['rid'] > after][:size + 1]
+    else:
+        if size > OBJECT_PAGE:
+            heavy_work.need()
+        where, params = _condition(sel)
+        seek = f' AND {s["rid"]} > ?'
+        got_rows = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE {where}{seek if after is not None else ""} '
+                                f'ORDER BY {s["rid"]} LIMIT {int(size)}', [*params, *([after] if after is not None else [])]).fetchall()
+        rows = [_row(frame, rid=g[0], pos=None, n=None, rec=dict(zip(s['columns'], g[1:]))) for g in got_rows]
+        if len(rows) == size:   # whether a row follows: its row number alone, so a page hands Python no more than its own rows
+            following = conn.execute(f'SELECT {s["rid"]} FROM {s["name"]} WHERE {where}{seek} ORDER BY {s["rid"]} LIMIT 1', [*params, rows[-1]['rid']]).fetchone()
+            rows += [{'rid': following[0]}] if following else []
+    more = len(rows) > size
+    rows = rows[:size]
+    return {'columns': _columns(table), 'rows': [_display(table, r) for r in rows], 'last': rows[-1]['rid'] if more else None, 'total': total,
+            'rows_limited': frame['limit'] is not None, 'enums': _enums(table), **said}
+
+
+@_one_read
+def aggregate(conn, user: dict | None, raw_query, raw_chart, check=None, confirmed_only: bool = True) -> dict:
+    """explore_chart's answer and what it stood on (provenance), read at one moment; `check(provenance)` may refuse it. A search reads only confirmed fields
+    under `confirmed_only` (searching)."""
+    used: list = []
+    with searching(confirmed_only):
+        body = explore_chart(conn, user, raw_query, raw_chart, used_out=used)
+    said = provenance(conn, user, used)
+    if check is not None:
+        check(said)
+    return {'chart': body, **said}
+
+
+@_one_read
+def describe(conn, user: dict | None, english: str, check=None) -> dict:
+    """explore_meta's answer and what it stands on (the type), read at one moment; `check(provenance)` may refuse it."""
+    meta = explore_meta(conn, user, english)
+    said = provenance(conn, user, [type_id(english)])
+    if check is not None:
+        check(said)
+    return {'meta': meta, **said}

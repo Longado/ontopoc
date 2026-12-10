@@ -24,8 +24,8 @@ from ontology_poc_generator import model_text
 from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql, value_types
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
-from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, standing as derived_standing, text_of
-from ontology_poc_generator.named_views import name_views, query_types
+from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, standing_and_sql as derived_standing_and_sql, text_of
+from ontology_poc_generator.named_views import name_views, query_tables, query_types
 from ontology_poc_generator.object_relations import CARDINALITY, _relation_visible, cardinality_false, check_relation, columns_text, key_columns, link_columns, relation_id, shared_pairs
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _confirmers, _content, _visible, _waiting_line, dataset_columns, element_row, enum_id, reason_for,
@@ -657,10 +657,10 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
         name = t['dataset']['name']
         alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')
     rows = {alias[name]: _Later(lambda name=name, d=d: _readable_rows(conn, sc, name, d)) for name, d in {t['dataset']['name']: t['dataset'] for t in sc['types'].values()}.items()}   # read the first time something reads them in Python
-    derived_attrs, extra = {}, {}
+    derived_attrs, extra, formulas = {}, {}, {}
     for element_id, d in sc['derived'].items():   # a confirmed derived property is one more column of its type's rows, worked out over the rows this person may read
         content, owner = d['content'], sc['types'][d['content']['type']]
-        result = derived_standing(conn, content, sc['user'])   # what evaluate_derived would refuse it for: its values are worked out when the rows are read
+        result, formula = derived_standing_and_sql(conn, content, sc['user'])   # what evaluate_derived would refuse it for (its values are worked out when the rows are read), and its SQL
         if result['problems']:
             continue
         source = alias[owner['dataset']['name']]
@@ -670,6 +670,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
                                                         'source': alias[sc['types'][content['types'][-1]]['dataset']['name']], 'conditions': content['conditions'],
                                                         **({'ai_text': True} if content.get('kind') == 'ai' and content['output']['kind'] == 'text' else {})}   # the table its rows are counted from, and by which conditions (answer_checks)
         derived_attrs[f'{source}.{content["name"]}'].update(**_each_row_once(conn, sc, content), waiting=_waiting_views(conn, sc, content), fn=content['fn'])   # whether it can stand for a view's rows (answer_checks)
+        formulas[f'{source}.{content["name"]}'] = formula   # its SQL, for query_sql: or why it is worked out here
     object_types = [{'key': k, 'label': t['content']['name'], 'populated_from': [{'source': alias[t['dataset']['name']], 'identity': {c: c for c in t['content']['key']}}],
                      'attributes': [*({'source': alias[t['dataset']['name']], 'path': p['column']} for p in t['content']['properties']), *extra.get(k, [])]} for k, t in sc['types'].items()]
     relations, unusable = [], []
@@ -703,7 +704,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
     model = sorted({f'{alias[t["dataset"]["name"]]}.{c}' for t in sc['types'].values() for c in t['model_written']}
                    | {field for field, d in derived_attrs.items() if sc['derived'][d['element']]['content'].get('kind') == 'ai'})   # fields whose values a model wrote: a group by one says so
     return {'ontology': {'object_types': object_types, 'relations': relations, 'ignored_fields': [], 'open_questions': []}, 'alias': alias, 'unusable': unusable, 'derived': derived_attrs,
-            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
+            'bundle': {'decision': '', 'exact_keys': True, 'sources': sources, ROWS_IN_SQL: query_sql.Rows(conn, sc, alias, derived_attrs, formulas, _view_specs(sc, alias)), 'meanings': meanings, 'meanings_by_type': by_type, **({'fan': fan} if fan else {}), **({'unmeasured': unmeasured} if unmeasured else {}),
                        **({'model_written': model} if model else {})},
             'views': _engine_views(conn, sc, alias, sources, derived_attrs),
             'also': _also(sc, alias, _muted(conn, sc['user'], asked))}
@@ -831,6 +832,21 @@ def _readable_rows(conn, sc: dict, name: str, dataset: dict) -> list[tuple[int, 
     them (the rows are limited here, before anything is counted, grouped or joined; two types on one dataset keep the rows both allow), and the columns kept
     from the person leave them here, before anything reads them."""
     return reader_rows.rows(conn, dataset, sc['reader'] if 'reader' in sc else reader_of(conn, sc['user']))
+
+
+def _view_specs(sc: dict, alias: dict) -> dict:
+    """{a confirmed view's name: what query_sql.Rows.within writes its condition from}: its filters with the labels of the confirmed meanings they name (as
+    _engine_views reads them), the "table.column" of each per-row formula it compares, and whether it keeps the latest row per key."""
+    out = {}
+    for name, v in sc['views'].items():
+        content, t = v['content'], sc['types'][v['content']['type']]
+        source = alias[t['dataset']['name']]
+        meanings = sc['meanings'].get(content['type']) or {}   # a meaning of a column this person cannot read is none in scope: None, refused by Rows.within
+        derived = {d['property']: sc['derived'].get(derived_id(content['type'], d['property'])) for d in content.get('derived') or []}   # one they cannot read: None
+        out[name] = {'filters': content['filters'], 'labels': {f['column']: (meanings.get(f['column']) or {}).get('labels') for f in content['filters']},
+                     'derived': content.get('derived') or [], 'latest': bool(content.get('latest')),
+                     'formulas': {p: d and f'{source}.{d["content"]["name"]}' for p, d in derived.items()}}
+    return out
 
 
 def _engine_views(conn, sc: dict, alias: dict, sources: dict, derived_attrs: dict | None = None) -> list[dict]:
@@ -1087,27 +1103,35 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
         if checked['unmet']:
             return {**refusal(checked['unmet']), 'understood': checked['understood']}
         read_views = checked['apply'] if instead is None else instead   # `instead`: other views than the ones checked, for a number beside the answer
-        reading, reading_graph = scoped, graph
-        if read_views or within:   # other rows than every row this person may read: worked out on the graph of those rows, not in SQLite
+        reading, reading_graph, narrowed = scoped, graph, None
+        if within:   # the objects of an earlier step: worked out on the graph of those rows, not in SQLite
             reading = {k: v for k, v in scoped.items() if k != ROWS_IN_SQL}
-            if not read_views:
-                query_sql.fell_back('run_query', 'a step of a plan in steps')
-            else:
-                query_sql.fell_back('run_query', 'a view')
-        if read_views:   # the rows the views keep, in every table they are about (a row all of them keep)
-            kept = {}
-            for v in read_views:
-                kept[v['source']] = set(v['positions']) if v['source'] not in kept else kept[v['source']] & set(v['positions'])
-            chosen = choose_rows(ontology, bundle, kept)
-            reading = {**reading, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': r} for t, r in chosen.items()}}}
-            reading_graph = build_graph(ontology, reading)
+            query_sql.fell_back('run_query', 'a step of a plan in steps')
+        elif read_views and scoped.get(ROWS_IN_SQL) is not None:   # the views' conditions join the row rules in SQLite (or say why they cannot: counted there)
+            narrowed = scoped[ROWS_IN_SQL].within(read_views)
+            reading = {**scoped, ROWS_IN_SQL: narrowed}
+        if read_views:   # the rows the views keep, in every table they are about (a row all of them keep): read, and the graph built, only by an answer worked out in Python
+            def chosen(_got=[]):
+                if not _got:
+                    kept = {}
+                    for v in read_views:
+                        kept[v['source']] = set(v['positions']) if v['source'] not in kept else kept[v['source']] & set(v['positions'])
+                    _got.append(choose_rows(ontology, bundle, kept))
+                return _got[0]
+            # a type of the workspace is read from one table (_inputs): choose_rows changes the tables the views are about, and no other
+            reading = {**reading, 'sources': {**bundle['sources'], **{t: {**bundle['sources'][t], 'records': _Later(lambda t=t: chosen()[t])} for t in {v['source'] for v in read_views}}}}
+            reading_graph = _GraphLater(ontology, reading)
         if within:   # a step of a plan in steps: the nodes its list conditions hold, held to an earlier step's objects
             from ontology_poc_generator.ask_steps import held_graph   # ask_steps reads this module
             reading_graph = held_graph(reading_graph, query, within)
         if instead is None:
             applied[:] = checked['apply']
         objects = [] if listing is not None or capture is not None else None   # a list: the objects the count below counts, in the order the data has them
-        now = name_views(with_relation_gaps(answer_query(ontology, reading, query, asked, reading_graph, objects=objects, also=_said_by(parts, query)), query, ontology, relations), query, ontology, read_views, None)
+        found = answer_query(ontology, reading, query, asked, reading_graph, objects=objects, also=_said_by(parts, query))
+        if narrowed is not None and isinstance(query, dict):   # each view's number of rows, counted in SQLite (the Python engine's len(positions) when it cannot)
+            tables = query_tables(ontology, query)
+            read_views = [{**v, 'rows': n} if v['source'] in tables and (n := narrowed.view_rows(v['name'])) is not None else v for v in read_views]
+        now = name_views(with_relation_gaps(found, query, ontology, relations), query, ontology, read_views, None)
         if capture is not None:
             capture.update(objects=list(objects), graph=reading_graph)
         by = {v['name']: v['confirmed_by'] for v in read_views}

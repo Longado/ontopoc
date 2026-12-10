@@ -65,12 +65,40 @@ def blank(value):
 RIGHTS_TABLES = ('asset_editors', 'role_def')   # custom roles and edit lists (rights.py): in every file since that card, empty while nobody uses them; main's has neither
 
 
+CHAIN_COLUMNS = ('token_id', 'ip', 'ip_salt', 'ip_digest', 'hash')   # the log's chain (V6, log_chain): derived from each line, and its address
+NEW_LINES = ('board_created', 'board_changed', 'board_deleted', 'page_created', 'page_changed', 'page_deleted', 'number_checked', 'case_check_run',
+             'question_ruled', 'question_owner', 'assistant_turn', 'assistant_outcome', 'assistant_turn_deleted', 'pull_failed')   # writes main kept no line of
+
+
 def without_rights(case: unittest.TestCase, tables: dict) -> dict:
-    """`tables` (a stored() dump) as main's file would hold it: the rights tables are checked to be there and empty, then taken out. Every other table is
-    compared as it is."""
+    """`tables` (a stored() dump) as main's file would hold it: the rights tables are checked to be there and empty, then taken out; the log as main kept
+    it (as_main_log). Every other table is compared as it is."""
     for name in RIGHTS_TABLES:
         case.assertEqual(tables.pop(name), [], name)
+    if 'log' in tables:
+        tables['log'] = as_main_log(case, tables['log'])
     return tables
+
+
+def as_main_log(case: unittest.TestCase, rows: list[dict]) -> list[dict]:
+    """The log as main kept it, after checking that what V6 changed is exactly this: one start line first (audit_chain_started, sealed 0); on every line the
+    chain's columns, a hash on each, an address (with its salt and digest) only on a sign-in; lines of the writes main logged nothing of (NEW_LINES); and
+    an account's line naming the account that wrote it (user_id, None only for the first admin made on the machine). Those are taken out or set back."""
+    case.assertEqual([(r['element_id'], r['change'], r['after_json']) for r in rows[:1]], [('audit', 'audit_chain_started', {'sealed': 0})])
+    kept = []
+    for r in rows[1:]:
+        case.assertEqual(len(r['hash'] or ''), 64, r)
+        case.assertEqual(r['ip'] is not None, r['change'] == 'login', r)
+        case.assertEqual(r['ip_digest'] is not None, r['ip'] is not None, r)
+        case.assertNotEqual((r['element_id'], r['change']), ('audit', 'audit_chain_started'), r)
+        if r['change'] in NEW_LINES:
+            continue
+        line = {k: v for k, v in r.items() if k not in CHAIN_COLUMNS}
+        if (line['element_id'] or '').startswith('user:'):
+            case.assertEqual(line['user_id'] is None, line['who'] == 'host', line)
+            line['user_id'] = None
+        kept.append(line)
+    return kept
 
 
 def stored(out: Path) -> dict:

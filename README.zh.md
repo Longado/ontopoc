@@ -140,6 +140,8 @@ claude mcp add ontopoc -- env ONTOPOC_TOKEN=<你的令牌> ONTOPOC_TOOLSET=read 
 
 凡是用到没确认的定义的，一律拒答，拒答原样连同原因转给智能体。请一直设着 `ONTOPOC_TOOLSET=read`：不设时，范围是“全部”的令牌还会带出早期界面的写入类工具。Claude Desktop、Cursor 等客户端：“AI 工具接入”页给出一段 JSON。完整清单见 [docs/MCP.zh.md](docs/MCP.zh.md)。
 
+团队自己的代码通过 `/api/v1` 读同一份已确认的本体（OpenAPI 3.1，`sdk/python` 里有一个小的 Python 客户端）：见 [docs/API.zh.md](docs/API.zh.md)。
+
 ## 它做什么
 
 - 账号，三种角色：管理员、建设者、查看者。

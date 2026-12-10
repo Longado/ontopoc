@@ -9,6 +9,8 @@ the Python engine.
   - The values: NULL, '', spaces, NUL inside a value, control characters, '\\r', full-width and Arabic-Indic digits, numeric strings in every spelling
     (7, 007, 7.0, 1e3, -0, 1_000, inf, nan, 20 digits), letters whose case folds oddly, unicode, values that tie, a row taken out of the middle of a table.
   - Keys of two columns (a cell is named by a link's tag and w), blank keys, a value 3,000 characters long, values that differ only in case or spacing.
+  - Per-row formulas on thing (FORMULAS): conditions, groups and measures over them (G6 step 2: worked out in SQLite now, a regexp_extract in Python).
+  - Views on thing (VIEWS), one or two chosen for a question on thing or thing2: code filters, derived conditions, both, and latest per key (Python).
   - The questions: a generated structured query (start, where with equals, not equals, meanings and ranges, via, group_by over the type's fields and over
     walks, share, sum and average, top and order), asked as a Q&A question (a scripted model writes it) and as OntoPoc Query text (to_text of it), by
     every person. Then the same again as SQLite before 3.44 is asked (no ORDER BY inside an aggregate: query_sql.ORDERED), on tables that are empty, and on
@@ -21,6 +23,8 @@ With ONTOPOC_DIFF_FULL=1 (the differential job of .github/workflows/tests.yml, o
 third of them, each part of the world still asked (the full world took 37 s of 1,245 s of the suite on 2026-12-09)."""
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import os
 import random
@@ -29,7 +33,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import accounts, query_sql, workspace_questions as wq
+from ontology_poc_generator import accounts, derived_properties, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
 
 FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
@@ -65,6 +69,22 @@ LINKS = [{'id': f'l{i:03d}', 'thing': f't{i % 60:02d}', 'w': str(i), 'tag': 'a'}
 CELLS = [{'tag': 'a', 'w': str(i), 'label': f'c{i}', 'size': str(i * 2)} for i in range(40)]   # keyed on two columns, which links name both of
 TAGS = ['a', 'A', 'b', ' a', 'a ', '', None, 'B', HUGE]
 BOUNDS = ['2000', '0', '-0', '1e3', '12', '0.5', '7', '1999.9999999999', '-2000', '3.14159', '20.5']
+# per-row formulas on thing (G6 step 2): every form of the card's table, an unrounded division and a value 6-place rounding changes (24000 * 1.13), a result
+# that is not a number (÷0, power past the float range), yes/no, text and a regexp_extract, which stays on Python. num and txt are kept from some people: for
+# them a formula on either is no property at all
+FORMULAS = {'doubled': 'num * 2', 'flag': 'if(num > 7, 1, 0)', 'third': 'round(num / 3, 2)', 'raw_third': 'num / 3', 'ratio': 'num / (num - 7)', 'huge': 'power(num, 60)',
+            'over5': 'num > 5', 'taxed': 'num * 1.13', 'tag': "concat(team, '-', k)", 'days': "date_diff('day', day, day)", 'digits': "regexp_extract(txt, '[0-9]+')"}
+NUMERIC_FORMULAS = ['doubled', 'flag', 'third', 'raw_third', 'ratio', 'huge', 'taxed', 'days']
+# views on thing (G6 step 2: row conditions in SQLite now, latest per key in Python): a code is / is not, derived conditions (a bound, yes/no, an unrounded value
+# equal to a rounded number), two derived conditions and a filter, and latest per key
+VIEWS = [{'name': 'KOne', 'type': 'thing', 'filters': [{'column': 'k', 'op': 'is', 'label': 'one Kelvin'}]},
+         {'name': 'KNotZero', 'type': 'thing', 'filters': [{'column': 'k', 'op': 'is_not', 'label': 'zero'}]},
+         {'name': 'BigDoubled', 'type': 'thing', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 20}]},
+         {'name': 'Over5', 'type': 'thing', 'filters': [], 'derived': [{'property': 'over5', 'op': 'equals', 'value': 1}]},
+         {'name': 'Third', 'type': 'thing', 'filters': [], 'derived': [{'property': 'raw_third', 'op': 'equals', 'value': 0.333333}]},
+         {'name': 'Mixed', 'type': 'thing', 'filters': [{'column': 'k', 'op': 'is_not', 'label': 'straße'}],
+          'derived': [{'property': 'taxed', 'op': 'less_than', 'value': 30}, {'property': 'flag', 'op': 'at_most', 'value': 0}]},
+         {'name': 'LatestByTeam', 'type': 'thing', 'filters': [], 'latest': {'key': ['team'], 'order': 'num'}}]
 
 
 class ScriptedModel:
@@ -74,6 +94,25 @@ class ScriptedModel:
         asked = json.loads(user_prompt)['asked']
         item = json.loads(asked)
         return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, 'reasoning': 'r', **item}]}, ensure_ascii=False))
+
+
+@contextlib.contextmanager
+def formulas_read_once(conn):
+    """derived_properties.evaluate on the test's connection, kept while nothing is written: the Python engine (the oracle) works every formula of a type out
+    each time it reads the type's rows, the same values for every question asked of one world (a write or another connection's commit makes a new key).
+    Only the Python engine reads them: query_sql works the formulas out in SQLite, so the comparison is still between the two engines."""
+    real, kept = derived_properties.evaluate, {}
+
+    def evaluate(c, content, user=None, *args, **kwargs):
+        if c is not conn or args or kwargs:
+            return real(c, content, user, *args, **kwargs)
+        key = (json.dumps(content, sort_keys=True, default=str), json.dumps(user, sort_keys=True, default=str), conn.total_changes,
+               conn.execute('PRAGMA data_version').fetchone()[0])
+        if key not in kept:
+            kept[key] = real(c, content, user)
+        return copy.deepcopy(kept[key])
+    with mock.patch.object(derived_properties, 'evaluate', evaluate), mock.patch.object(wq, 'evaluate_derived', evaluate):
+        yield
 
 
 def outcome(fn, *args):
@@ -101,6 +140,15 @@ WALKS = {'link': [['link_thing'], ['link_thing', 'thing_place'], ['link_cell']],
 TO = {'link_thing': {'link': 'thing', 'thing': 'link'}, 'thing_place': {'thing': 'place', 'place': 'thing'}, 'link_cell': {'link': 'cell', 'cell': 'link'}}
 
 
+def fields_of(t: str) -> list[str]:
+    """A type's fields a question may name: its columns, and on thing its formulas (each as likely as all the columns together)."""
+    return FIELDS[t] + (list(FORMULAS) if t == 'thing' else [])
+
+
+def numeric_of(t: str) -> list[str]:
+    return NUMERIC[t] + (NUMERIC_FORMULAS if t == 'thing' else [])
+
+
 def walked_type(start: str, via: list[str]) -> str:
     at = start
     for rel in via:
@@ -119,6 +167,13 @@ class Questions:
             for f in FIELDS[t]:
                 stored = [v for (v,) in conn.execute(f'SELECT DISTINCT CAST({_quote(f)} AS BLOB) FROM {_quote(tables[ds])}') if v is not None]
                 self.values[(t, f)] = [v for v in map(self.text, stored) if v is not None]
+        for f in FORMULAS:   # a formula's values as everyone with every column reads them
+            content = json.loads(conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (f'derived:thing:{f}',)).fetchone()[0])
+            try:
+                got = derived_properties.evaluate(conn, content, None)
+            except sqlite3.Error:
+                got = {}
+            self.values[('thing', f)] = sorted({derived_properties.text_of(v, content['output_type']) for v in (got.get('values') or {}).values()} - {None}, key=str)
 
     @staticmethod
     def text(stored: bytes):
@@ -135,8 +190,8 @@ class Questions:
 
     def condition(self, t):
         r = self.rnd
-        f = r.choice(FIELDS[t])
-        if f in NUMERIC[t] and r.random() < 0.6:
+        f = r.choice(fields_of(t))
+        if f in numeric_of(t) and r.random() < 0.6:
             kinds = r.sample(['more_than', 'at_least', 'less_than', 'at_most'], r.choice([1, 1, 2]))
             bounds = sorted((r.choice(BOUNDS) for _ in kinds), key=float)
             if len(kinds) == 2:
@@ -159,9 +214,9 @@ class Questions:
             for _ in range(r.choice([1, 1, 2])):
                 if WALKS[t] and r.random() < 0.45:
                     via = r.choice(WALKS[t])
-                    dims.append({'via': via, 'field': r.choice(FIELDS[walked_type(t, via)])})
+                    dims.append({'via': via, 'field': r.choice(fields_of(walked_type(t, via)))})
                 else:
-                    dims.append({'via': [], 'field': r.choice(FIELDS[t])})
+                    dims.append({'via': [], 'field': r.choice(fields_of(t))})
             q['group_by'] = dims
             if r.random() < 0.4:
                 q['top'] = r.choice([1, 2, 3, 5])
@@ -173,14 +228,19 @@ class Questions:
             c = self.condition(t)
             if 'equals' in c:
                 q['share'] = c
-        if NUMERIC[t] and r.random() < 0.45:
-            q['measure'] = {'field': r.choice(NUMERIC[t]), 'op': r.choice(['sum', 'average'])}
+        if numeric_of(t) and r.random() < 0.45:
+            q['measure'] = {'field': r.choice(numeric_of(t)), 'op': r.choice(['sum', 'average'])}
+        if t in ('thing', 'thing2') and r.random() < 0.4:   # its rows chosen by one view or two (a view on thing read on thing2 too: they share the table)
+            q['views'] = r.sample([v['name'] for v in VIEWS], r.choice([1, 1, 2]))
         return q
 
     def item(self, q: dict) -> dict:
+        """What the scripted model writes: the query, and the definitions it read (the meanings its conditions name, the views it was given: q['views'], which
+        the query as text writes o IN VIEW)."""
         used = [{'id': f'things.k={w[k]}', 'direction': 'exclude' if k == 'not_equals' else 'include', 'basis': 'b'}
                 for w in q['where'] for k in ('equals', 'not_equals') if w['field'] == 'k' and k in w and w[k] in ('zero', 'one Kelvin', 'straße')]
-        return {'query': q, 'definitions_used': used}
+        used += [{'id': v, 'direction': 'include', 'basis': 'b'} for v in q.get('views') or []]
+        return {'query': {k: v for k, v in q.items() if k != 'views'}, 'definitions_used': used}
 
 
 def _answers(said) -> list:
@@ -230,6 +290,19 @@ class QueryWorld(SigningTestCase):
         self.relate(ann, bob, {'english_name': 'link_thing', 'name': 'link of thing', 'from': 'link', 'to': 'thing', 'cardinality': 'many_to_one', 'from_column': 'thing', 'to_column': 'id'})
         self.relate(ann, bob, {'english_name': 'link_cell', 'name': 'link in cell', 'from': 'link', 'to': 'cell', 'cardinality': 'many_to_one', 'from_column': ['tag', 'w'], 'to_column': ['tag', 'w']})
         self.relate(ann, bob, {'english_name': 'thing_place', 'name': 'thing at place', 'from': 'thing', 'to': 'place', 'cardinality': 'many_to_one', 'from_column': 'team', 'to_column': 'name'})
+        for name, expression in FORMULAS.items():
+            payload = {'type': 'thing', 'english_name': name, 'name': name, 'kind': 'function', 'expression': expression}
+            status, body = ann.post('/api/workspace/types/derived', payload)
+            self.assertEqual(status, 200, (name, body))
+            line = next(d for d in bob.get('/api/workspace/types/thing/derived')[1]['derived'] if d['id'] == name)
+            status, body = bob.post('/api/workspace/types/derived/confirm', {'type': 'thing', 'english_name': name, 'version': line['version'], 'seen': line['seen']})
+            self.assertEqual(status, 200, (name, body))
+        for view in VIEWS:
+            status, body = ann.post('/api/workspace/types/views', view)
+            self.assertEqual(status, 200, (view['name'], body))
+            shown = next(v for v in bob.get('/api/workspace/types/thing/views')[1]['views'] if v['name'] == view['name'])
+            status, body = bob.post('/api/workspace/types/views/confirm', {'id': view['name'], 'version': shown['version'], 'seen': shown['seen']})
+            self.assertEqual(status, 200, (view['name'], body))
         ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
         rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]}]
         self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': rules})[0], 200)
@@ -333,6 +406,10 @@ class QueryWorld(SigningTestCase):
         without a number, an average that is not whole, the classes of the groups' values, and which fallback to the Python engine it took; what the answer
         holds is a class for each engine (query_sql or the Python engine), since a bug in one shows only in the answers it works out."""
         found = {f'start:{q["start"]}', f'conditions:{min(len(q["where"]), 2)}'}
+        named = [w['field'] for w in q['where']] + [d['field'] for d in q.get('group_by') or []] + [m['field'] for m in (q.get('measure'),) if m]
+        found.update(f'formula:{f}' for f in named if f in FORMULAS)
+        found.update(f'view:{v}' for v in q.get('views') or [])
+        found.update({f'views:{len(q["views"])}:{q["start"]}'} if q.get('views') else set())
         for w in q['where']:
             for k, v in w.items():
                 if k != 'field':
@@ -397,6 +474,10 @@ class QueryWorld(SigningTestCase):
 
     def ask_all(self, conn, ids, questions, n: tuple[int, int] | None, stats: dict):
         """`questions`: a Questions (n of them generated, picked by pick) or a list of structured queries, all asked."""
+        with formulas_read_once(conn):
+            self._ask_all(conn, ids, questions, n, stats)
+
+    def _ask_all(self, conn, ids, questions, n, stats):
         askers = [None, *(accounts.get_user(conn, ids[u]) for u in ('root', 'ann', 'rita', 'esme', 'wes', 'alba', 'hank', 'vic'))]
         model = ScriptedModel()
         for q in (questions if isinstance(questions, list) else self.pick(conn, questions, n)):
@@ -438,6 +519,10 @@ class QueryWorld(SigningTestCase):
                 self.made_values(conn, 1209)
                 self.ask_all(conn, ids, Questions(conn, 20261209), how_many('QUERIES', 90, 30), stats)
                 in_sql = sum(query_sql.counts()['in_sql'].values())
+                main = query_sql.counts()['fallbacks']   # the world SQLite reads whole (no BLOB, no key repeated): a formula falls back only for what the card lists
+                self.assertEqual(sorted(k for k in main if k.endswith(': a derived property')), [])
+                self.assertEqual(sorted(k for k in main if k.endswith(': a view')), [])   # a view is a row condition now; latest per key stays on Python
+                self.assertTrue(any(k.endswith('a view with latest per key') for k in main), main)
                 seen = []   # SQLite before 3.44 has no ORDER BY inside an aggregate: the same answers without it
                 conn.set_trace_callback(seen.append)
                 try:
@@ -471,6 +556,49 @@ class QueryWorld(SigningTestCase):
         self.assertGreater(stats['answered'], least[1])
         self.assertGreater(in_sql, least[2])   # most of the first world's answers are worked out in SQLite
         self.assertTrue(any('repeats' in k for k in counts['fallbacks']), counts['fallbacks'])
+
+
+class ShapesInSql(QueryWorld):
+    test_query_and_qa_answer_as_the_python_engine_does = None   # QueryWorld's own test runs once, there
+
+    def test_a_regexp_extract_formula_is_worked_out_in_python_and_counted(self):
+        with self.service() as (base, out):
+            self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                q = {'start': 'thing', 'where': [], 'via': [], 'group_by': [{'via': [], 'field': 'digits'}], 'share': None, 'measure': None}
+                before = query_sql.counts()['fallbacks'].get('run_query: regexp_extract in a derived function', 0)
+                wq.ask(conn, ScriptedModel(), None, json.dumps({'query': q, 'definitions_used': []}), keep=False)
+                self.assertEqual(query_sql.counts()['fallbacks'].get('run_query: regexp_extract in a derived function', 0), before + 1)
+            finally:
+                conn.close()
+
+    def test_a_view_answered_in_sqlite_reads_no_row_into_python(self):
+        """A question whose rows a filter or derived view chooses is answered in SQLite without the rows, the chosen rows or the graph read into Python
+        (workspace_questions._readable_rows never runs), and the view's row count in the evidence is the Python engine's. Latest per key still reads them."""
+        with self.service() as (base, out):
+            ids = self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                reads, real = [], wq._readable_rows
+                plain = {'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+                with mock.patch.object(wq, '_readable_rows', lambda *a: reads.append(a[2]) or real(*a)), mock.patch.object(wq, 'ADD_BESIDE', False):
+                    for user in (None, accounts.get_user(conn, ids['rita'])):
+                        for view in ('KOne', 'Mixed', 'Over5'):
+                            for q in ({**plain, 'start': 'thing'}, {**plain, 'start': 'thing', 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'num', 'op': 'sum'}}):
+                                asked = json.dumps({'query': q, 'definitions_used': [{'id': view, 'direction': 'include', 'basis': 'b'}]})
+                                before = query_sql.counts()['in_sql'].get('run_query', 0)
+                                got = wq.ask(conn, ScriptedModel(), user, asked, keep=False)
+                                self.assertEqual(query_sql.counts()['in_sql'].get('run_query', 0), before + 1, (view, q))
+                                self.assertEqual(reads, [], (view, q))
+                                said = [v for a in _answers(got) for v in (a.get('evidence') or {}).get('views', [])]
+                                self.assertEqual([v['name'] for v in said], [view])
+                    wq.ask(conn, ScriptedModel(), None, json.dumps({'query': {**plain, 'start': 'thing'}, 'definitions_used': [{'id': 'LatestByTeam', 'direction': 'include', 'basis': 'b'}]}), keep=False)
+                    self.assertTrue(reads)
+            finally:
+                conn.close()
 
 
 def leak_questions() -> list[dict]:
@@ -558,6 +686,121 @@ class UnreadableBytes(unittest.TestCase):
                 except sqlite3.Error:
                     continue   # refused: the Python engine answers instead (query_sql._ask)
                 self.assertEqual(len(got), 5)
+
+
+class ViewsOutOfScope(unittest.TestCase):
+    """A view whose filter names a meaning this person cannot read (none in their scope), or whose formula is not in their scope, is refused by
+    Rows.within, so every answer read through it is the Python engine's, counted; it never raises."""
+
+    def test_a_view_on_a_meaning_or_a_formula_out_of_scope_is_refused_not_raised(self):
+        sc = {'views': {'v': {'content': {'type': 'thing', 'filters': [{'column': 'secret', 'op': 'is', 'label': 'L'}],
+                                          'derived': [{'property': 'p', 'op': 'more_than', 'value': 1}], 'latest': None}}},
+              'types': {'thing': {'dataset': {'name': 'things'}}}, 'meanings': {'thing': {}}, 'derived': {}}
+        specs = wq._view_specs(sc, {'things': 'things'})
+        self.assertIsNone(specs['v']['labels']['secret'])
+        self.assertIsNone(specs['v']['formulas']['p'])
+        rows = object.__new__(query_sql.Rows)
+        rows.views, rows.derived, rows.refused, rows._unique, rows.chosen = specs, set(), None, {}, {}
+        rows.tables = {'things': {'name': 'ds_1', 'columns': {'secret'}, 'rule': ('1', []), 'limit_key': 'k'}}
+        self.assertEqual(rows.within([{'name': 'v', 'source': 'things'}]).refused, 'a view on a meaning this person cannot read')
+        specs['v']['labels']['secret'], specs['v']['filters'] = {'a': 'L'}, []
+        self.assertEqual(rows.within([{'name': 'v', 'source': 'things'}]).refused, 'a view whose formula is worked out in Python')
+
+
+class FormulaSqlSize(unittest.TestCase):
+    """A per-row formula's SQL is written once into each reading of it (text_sql, and each reading query_sql writes over a value: _holds, _compare,
+    _unreadable, _spelling, _normal, _key): SQLite works a written expression out again at each place it is written, so a formula written n times over
+    is worked out n times on every row. The statement grows as the formula does, never as a multiple of a multiple of it."""
+
+    def test_each_reading_holds_the_formula_once_and_grows_linearly_with_it(self):
+        from ontology_poc_generator.derived_properties import text_sql
+        sizes = []
+        for n in (40, 80):
+            formula = '(' + ' + '.join(f'"num" * {i}' for i in range(n)) + ')'
+            for output in ('decimal', 'integer', 'boolean', 'text'):
+                e = f"NULLIF({text_sql({'sql': formula, 'output': output, 'callbacks': False})}, '')"
+                self.assertEqual(e.count(formula), 1, output)
+                readings = [query_sql._holds(e, 'more_than', 5.0)[0], query_sql._compare(e, 'more_than', 5.0)[0], query_sql._unreadable(e), query_sql._spelling(e),
+                            query_sql._normal(e), query_sql._key(e)]
+                for sql in readings:
+                    self.assertEqual(sql.count(formula), 1, (output, sql[:200]))
+                if output == 'decimal':
+                    sizes.append((len(formula), sum(map(len, readings))))
+        (f1, r1), (f2, r2) = sizes
+        self.assertLess(r2 - r1, 7 * (f2 - f1))   # six readings: the formula once in each, and a fixed text around it
+
+
+class StatementDeadline(QueryWorld):
+    test_query_and_qa_answer_as_the_python_engine_does = None
+
+    def test_a_statement_past_its_time_is_worked_out_in_python_and_counted(self):
+        """query_sql's statements run under a deadline (STATEMENT_SECONDS, SQLite's progress handler): one past it is stopped, counted as a fallback, and the
+        Python engine answers; the connection is left without the handler."""
+        with self.service() as (base, out):
+            self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                q = {'start': 'thing', 'where': [], 'via': [], 'group_by': [{'via': [], 'field': 'team'}], 'share': None, 'measure': {'field': 'num', 'op': 'sum'}}
+                asked = json.dumps({'query': q, 'definitions_used': []})
+                query_sql.ON = False
+                try:
+                    python = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+                finally:
+                    query_sql.ON = True
+                why = 'run_query: a statement past its time limit'
+                before = query_sql.counts()['fallbacks'].get(why, 0)
+                with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1):
+                    late = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+                self.assertGreater(query_sql.counts()['fallbacks'].get(why, 0), before)
+                self.assertEqual(_answers(late), _answers(python))
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM element_state').fetchone()[0] >= 0, True)   # the connection still reads: no handler left on it
+            finally:
+                conn.close()
+
+
+class FormulaStatements(QueryWorld):
+    test_query_and_qa_answer_as_the_python_engine_does = None
+
+    def test_a_formula_is_written_a_few_times_per_statement_and_only_under_the_readers_rule(self):
+        """Every statement a question through a derived view, a formula condition, a formula group or a formula measure runs holds each formula's SQL a few
+        times (once per reading of it), and for a person a row rule limits every one of them sits under `CASE WHEN <their rule> THEN`: SQLite never works
+        a formula out on a row kept from them, whatever order it reads the WHERE in."""
+        with self.service() as (base, out):
+            ids = self.build(base)
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.made_values(conn, 1209)
+                seen, formulas, real = [], set(), query_sql.Rows._formula
+
+                def recorded(rows, table, field):
+                    d = rows.formulas.get(field)
+                    if isinstance(d, dict):
+                        formulas.add(d['sql'])
+                    return real(rows, table, field)
+                plain = {'start': 'thing', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+                asks = [({**plain}, 'BigDoubled'), ({**plain, 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'doubled', 'op': 'sum'}}, 'BigDoubled'),
+                        ({**plain, 'where': [{'field': 'doubled', 'at_least': 5}]}, None), ({**plain, 'group_by': [{'via': [], 'field': 'third'}]}, None)]
+                for user in (None, accounts.get_user(conn, ids['rita'])):
+                    del seen[:]
+                    conn.set_trace_callback(seen.append)
+                    try:
+                        with mock.patch.object(query_sql.Rows, '_formula', recorded), mock.patch.object(wq, 'ADD_BESIDE', False):
+                            for q, view in asks:
+                                used = [{'id': view, 'direction': 'include', 'basis': 'b'}] if view else []
+                                wq.ask(conn, ScriptedModel(), user, json.dumps({'query': q, 'definitions_used': used}), keep=False)
+                    finally:
+                        conn.set_trace_callback(None)
+                    self.assertTrue(formulas)
+                    read = [sql for sql in seen if any(f in sql for f in formulas)]
+                    self.assertTrue(read)
+                    for sql in read:
+                        for f in formulas:
+                            self.assertLessEqual(sql.count(f), 6, (user and user['username'], sql[:300]))
+                            if user is not None:
+                                self.assertLessEqual(sql.count(f), sql.count('(CASE WHEN /*reader:'), sql[:300])
+            finally:
+                conn.close()
 
 
 if __name__ == '__main__':

@@ -1756,7 +1756,7 @@ def type_log(conn, english_name: str, user: dict | None) -> list[dict]:
     return [{**e, 'change': e['change'].split(':', 1)[0], 'text': e['text'].split(':', 1)[0]} if e['element'] == 'dataset' and e['change'].startswith('import v') else e for e in entries]
 
 
-def _action_line_readable(conn, element: str, after: dict, user: dict | None) -> bool:
+def _action_line_readable(conn, element: str, after: dict, user: dict | None, cache: dict | None = None) -> bool:
     """Whether this person may read a log line of an action: it quotes the object it is about (its key, before and after values, the reason), so a person a row
     rule limits reads it only when the row is one they may read. The row is the record's, or for an attempt with no record the one its key names; a line whose
     row cannot be found is not shown to them."""
@@ -1780,7 +1780,12 @@ def _action_line_readable(conn, element: str, after: dict, user: dict | None) ->
         return False
     wanted = tuple(_canonical(str(key[c])) for c in t['key'])
     reading = reader_rows.reader_of(conn, user).limit(conn, dataset['name'])   # the rows this person reads (reader_rows), their key columns included
-    return any(keeps(r, reading.clauses) for r in each_record(conn, dataset, reader_rows.reader_marker(dataset, reading)) if _key_of(r, t['key']) == wanted)
+    rows = lambda: each_record(conn, dataset, reader_rows.reader_marker(dataset, reading))
+    if cache is None:
+        return any(keeps(r, reading.clauses) for r in rows() if _key_of(r, t['key']) == wanted)
+    if tid not in cache:   # one read of the reader's rows of the type per listing: the keys they hold
+        cache[tid] = {_key_of(r, t['key']) for r in rows() if keeps(r, reading.clauses)}
+    return wanted in cache[tid]
 
 
 def _group_text(before: str | None, after: str | None) -> str:
@@ -1789,48 +1794,57 @@ def _group_text(before: str | None, after: str | None) -> str:
     return tr(f'分组：{before or none} → {after or none}', f'Group: {before or none} → {after or none}')
 
 
-def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:
-    """The log lines about these elements, newest first (the caller has checked that this person may read them). A line of an action about a row a row rule keeps
-    from `user` is left out altogether. `with_token` is the label of the token a line was written with ('' for one without a label), None when a person did it."""
-    out, limited, kept_from, hidden_of = [], {}, {}, {}
+def line_view(conn, line: tuple, user: dict | None, caches: dict) -> dict | None:
+    """One log line about an element (time, who, element_id, change, before_json, after_json, via_token) as the element pages show it to `user`, or None when it
+    is not theirs to read: a line of an element that reads a column kept from them, a column's access or privacy change on a column hidden from them, an action
+    line about a row a row rule keeps from them. A reason that quotes counts of the whole data is swapped for hidden_reason(). The caller has checked that this
+    person may read the element (the element pages; audit_log.ELEMENT_READERS). `caches`: one dict per listing, shared by its lines."""
+    at, who, element, change, before, after, via_token = line
+    limited, kept_from, hidden_of = caches.setdefault('limited', {}), caches.setdefault('kept_from', {}), caches.setdefault('hidden_of', {})
     hidden = lambda element: hidden_of.setdefault(element, hidden_columns(conn, element, user))
-    for at, who, element, change, before, after, via_token in conn.execute(
-            f'SELECT time, who, element_id, change, before_json, after_json, via_token FROM log WHERE element_id IN ({",".join("?" * len(ids))}) ORDER BY time DESC, rowid DESC', ids):
-        after = json.loads(after) if after else {}
-        if after.get('admins_only') and not (user is None or user['role'] == 'admin'):   # an approval held for its submitter (object_actions._held): an admin's to read
-            continue
-        if element not in kept_from:   # a meaning, view, relation, derived property or action that reads a column kept from this person: none of its lines
-            kept_from[element] = element.startswith((ENUM_PREFIX, VIEW_PREFIX, RELATION_PREFIX, DERIVED_PREFIX, ACTION_PREFIX)) and reads_hidden(conn, element, user)
-        if kept_from[element] or (change in ('values_privacy_changed', 'column_access_changed') and after.get('column') in hidden(element)):
-            continue
-        if change == 'needs_look' and after.get('cites'):   # a move a citation caused: the reason that names the document, to whoever may read it
-            from ontology_poc_generator.cited_rules import may_read_cited   # cited_rules reads this module
-            if may_read_cited(conn, user, after['cites']):
-                after = {**after, 'reason': after['cited_reason']}
-        if change == 'needs_look' and after.get('reason'):   # a reason that quotes counts of the whole data
-            if element not in limited:
-                held = element_row(conn, element)
-                limited[element] = held is not None and held['content_json'] is not None and limited_on(conn, held, user)
-            if limited[element]:
-                after = {**after, 'reason': hidden_reason()}
-        if change.startswith('action_') and not _action_line_readable(conn, element, after, user):
-            continue
-        if change == 'notify_changed' and after.get('conditions'):   # a condition reading a column or rows kept from this person: the line without it
-            from ontology_poc_generator.notices import notify_line_readable   # notices reads this module
-            if not notify_line_readable(conn, element, after, user):
-                after = {**after, 'summary': tr('改了批准后通知谁和何时通知（有一个你看不到的条件）', "Changed who is notified after approval and when (with a condition you can't see)")}
-        kind = ('dataset' if element.startswith('dataset:') else 'meaning' if element.startswith(ENUM_PREFIX) else 'relation' if element.startswith(RELATION_PREFIX)
-                else 'view' if element.startswith(VIEW_PREFIX) else 'derived' if element.startswith(DERIVED_PREFIX) else 'action' if element.startswith(ACTION_PREFIX) else 'pipeline' if element.startswith(PIPELINE_PREFIX) else 'type')
-        out.append({'at': at, 'who': who, 'with_token': via_token, 'element': kind, 'column': element.split(':', 2)[2] if kind == 'meaning' else None, 'change': change,
-                    'record': after.get('record') if change.startswith('action_') else None,
-                    'from': (json.loads(before) if before else {}).get('state'), 'to': after.get('state'), 'reason': after.get('reason'),
-                    'caused_by': after.get('caused_by'), 'self_confirmed': bool(after.get('self_confirmed')),
-                    'visible_to': after.get('visible_to') if change == 'access_changed' else None,
-                    'text': after.get('name') if change == 'edited' else (after.get('reverse_name') or tr('（没有）', '(none)')) if change == 'reverse_named' else change if kind == 'dataset' else tr('、', ', ').join(c for c in after['columns'] if c not in hidden(element)) or tr('你看不到的列', 'columns you cannot see') if change == 'meanings_retired'
-                    else after.get('text') if change.startswith('action_') or change == 'confirmed_together' else after.get('summary') if change in ('row_rules_changed', 'notify_changed')
-                    else tr(f'{after["column"]}：{"不再" if after["hide_values"] else "重新"}把取值发给模型', f'{after["column"]}: values are {"no longer" if after["hide_values"] else "again"} sent to the model') if change == 'values_privacy_changed'
-                    else tr(f'{after["column"]}：{"所有人都能看" if after["visible_to"] == "everyone" else "只给 " + tr("、", ", ").join(after["visible_to"]) + " 看（还有管理员）" if after["visible_to"] else "只有管理员能看"}', f'{after["column"]}: {"everyone can see it" if after["visible_to"] == "everyone" else "only " + ", ".join(after["visible_to"]) + " (and admins) can see it" if after["visible_to"] else "only admins can see it"}') if change == 'column_access_changed'
-                    else tr(f'第 {after["run"]} 次运行，写了 {tr("、", ", ").join(after["outputs"]) or "没有数据集"}', f'Run {after["run"]} wrote {", ".join(after["outputs"]) or "no datasets"}') if change == 'run'
-                    else tr(f'第 {after["run"]} 次运行失败：{after["error"]}', f'Run {after["run"]} failed: {after["error"]}') if change == 'run_failed'
-                    else _group_text((json.loads(before) if before else {}).get('group'), after.get('group')) if change == 'group_changed' else None})
-    return out
+    after = json.loads(after) if after else {}
+    if after.get('admins_only') and not (user is None or user['role'] == 'admin'):   # an approval held for its submitter (object_actions._held): an admin's to read
+        return None
+    if element not in kept_from:   # a meaning, view, relation, derived property or action that reads a column kept from this person: none of its lines
+        kept_from[element] = element.startswith((ENUM_PREFIX, VIEW_PREFIX, RELATION_PREFIX, DERIVED_PREFIX, ACTION_PREFIX)) and reads_hidden(conn, element, user)
+    if kept_from[element] or (change in ('values_privacy_changed', 'column_access_changed') and after.get('column') in hidden(element)):
+        return None
+    if change == 'needs_look' and after.get('cites'):   # a move a citation caused: the reason that names the document, to whoever may read it
+        from ontology_poc_generator.cited_rules import may_read_cited   # cited_rules reads this module
+        if may_read_cited(conn, user, after['cites']):
+            after = {**after, 'reason': after['cited_reason']}
+    if change == 'needs_look' and after.get('reason'):   # a reason that quotes counts of the whole data
+        if element not in limited:
+            held = element_row(conn, element)
+            limited[element] = held is not None and held['content_json'] is not None and limited_on(conn, held, user)
+        if limited[element]:
+            after = {**after, 'reason': hidden_reason()}
+    if change.startswith('action_') and not _action_line_readable(conn, element, after, user, caches.setdefault('actions', {})):
+        return None
+    if change == 'notify_changed' and after.get('conditions'):   # a condition reading a column or rows kept from this person: the line without it
+        from ontology_poc_generator.notices import notify_line_readable   # notices reads this module
+        if not notify_line_readable(conn, element, after, user):
+            after = {**after, 'summary': tr('改了批准后通知谁和何时通知（有一个你看不到的条件）', "Changed who is notified after approval and when (with a condition you can't see)")}
+    kind = ('dataset' if element.startswith('dataset:') else 'meaning' if element.startswith(ENUM_PREFIX) else 'relation' if element.startswith(RELATION_PREFIX)
+            else 'view' if element.startswith(VIEW_PREFIX) else 'derived' if element.startswith(DERIVED_PREFIX) else 'action' if element.startswith(ACTION_PREFIX) else 'pipeline' if element.startswith(PIPELINE_PREFIX) else 'type')
+    return {'at': at, 'who': who, 'with_token': via_token, 'element': kind, 'column': element.split(':', 2)[2] if kind == 'meaning' else None, 'change': change,
+            'record': after.get('record') if change.startswith('action_') else None,
+            'from': (json.loads(before) if before else {}).get('state'), 'to': after.get('state'), 'reason': after.get('reason'),
+            'caused_by': after.get('caused_by'), 'self_confirmed': bool(after.get('self_confirmed')),
+            'visible_to': after.get('visible_to') if change == 'access_changed' else None,
+            'text': after.get('name') if change == 'edited' else (after.get('reverse_name') or tr('（没有）', '(none)')) if change == 'reverse_named' else change if kind == 'dataset' else tr('、', ', ').join(c for c in after['columns'] if c not in hidden(element)) or tr('你看不到的列', 'columns you cannot see') if change == 'meanings_retired'
+            else after.get('text') if change.startswith('action_') or change == 'confirmed_together' else after.get('summary') if change in ('row_rules_changed', 'notify_changed')
+            else tr(f'{after["column"]}：{"不再" if after["hide_values"] else "重新"}把取值发给模型', f'{after["column"]}: values are {"no longer" if after["hide_values"] else "again"} sent to the model') if change == 'values_privacy_changed'
+            else tr(f'{after["column"]}：{"所有人都能看" if after["visible_to"] == "everyone" else "只给 " + tr("、", ", ").join(after["visible_to"]) + " 看（还有管理员）" if after["visible_to"] else "只有管理员能看"}', f'{after["column"]}: {"everyone can see it" if after["visible_to"] == "everyone" else "only " + ", ".join(after["visible_to"]) + " (and admins) can see it" if after["visible_to"] else "only admins can see it"}') if change == 'column_access_changed'
+            else tr(f'第 {after["run"]} 次运行，写了 {tr("、", ", ").join(after["outputs"]) or "没有数据集"}', f'Run {after["run"]} wrote {", ".join(after["outputs"]) or "no datasets"}') if change == 'run'
+            else tr(f'第 {after["run"]} 次运行失败：{after["error"]}', f'Run {after["run"]} failed: {after["error"]}') if change == 'run_failed'
+            else _group_text((json.loads(before) if before else {}).get('group'), after.get('group')) if change == 'group_changed' else None}
+
+
+def log_entries(conn, ids: list[str], user: dict | None = None) -> list[dict]:
+    """The log lines about these elements, newest first (the caller has checked that this person may read them), each as line_view shows it; a line it leaves
+    out is not there. `with_token` is the label of the token a line was written with ('' for one without a label), None when a person did it."""
+    caches = {}
+    out = (line_view(conn, line, user, caches) for line in conn.execute(
+        f'SELECT time, who, element_id, change, before_json, after_json, via_token FROM log WHERE element_id IN ({",".join("?" * len(ids))}) ORDER BY time DESC, rowid DESC', ids))
+    return [line for line in out if line is not None]
