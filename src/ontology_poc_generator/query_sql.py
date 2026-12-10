@@ -218,7 +218,7 @@ class Rows:
         self.views = views or {}   # a confirmed view's name -> {'filters', 'labels': {column: {code: label}}, 'formulas': {property: "table.column"}, 'latest'}
         self.refused = None   # why a reader within() views works nothing out here (every answer is then the Python engine's, counted)
         self.chosen = {}   # within(): a view's name -> (its table's alias, its condition, the parameters)
-        self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params), 'limit_key'}
+        self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params), 'limit_key', 'limited', 'reader_rule', 'guard' (_guard)}
         reader = sc['reader'] if 'reader' in sc else reader_rows.reader_of(conn, sc['user'])
         self._unique = {}
         self.where = next((f for _, n, f in conn.execute('PRAGMA database_list') if n == 'main'), '') or ''   # the workspace file ('' in memory: never kept)
@@ -237,8 +237,8 @@ class Rows:
                                         'text': bool(stored) and all((c[2] or '').upper() == 'TEXT' for c in found),
                                         'rule': reader_rows.where(conn, held[0]['dataset'], reader, stored, _quote),
                                         'limit_key': reader.limit(conn, name).key}
-            limit, rule = reader.limit(conn, name), self.tables[alias[name]]['rule']
-            self.tables[alias[name]]['guard'] = None if limit.clauses is None else (inline(conn, *rule) or False)   # the rule with its values written in
+            self.tables[alias[name]]['limited'] = reader.limit(conn, name).clauses is not None   # its guard (_guard) is worked out when a formula on it is read
+            self.tables[alias[name]]['reader_rule'] = self.tables[alias[name]]['rule']   # the reader's own rule: within() narrows 'rule' by a view, never this
         register(conn)
 
     @contextmanager
@@ -496,12 +496,21 @@ class Rows:
             raise _NotHere(d if isinstance(d, str) else 'a derived property')
         if any(c not in table['columns'] for c in d['fields']):   # never in scope (scope: derived_visible); refused all the same
             raise _NotHere('a derived property reading a column this person cannot read')
-        if table['guard'] is None:   # every row is the reader's
+        guard = self._guard(table)
+        if guard is None:   # every row is the reader's
             return f"NULLIF({text_sql(d)}, '')"
-        if table['guard'] is False:
+        if guard is False:
             raise _NotHere('a row rule SQLite would read otherwise')
         # under the reader's rule, written in: whatever order SQLite reads a WHERE in, a formula is never worked out on a row kept from them
-        return f"NULLIF((CASE WHEN {table['guard']} THEN {text_sql(d)} END), '')"
+        return f"NULLIF((CASE WHEN {guard} THEN {text_sql(d)} END), '')"
+
+    def _guard(self, table: dict):
+        """The reader's own rule on `table` with its values written in (row_sql.inline of 'reader_rule', never of a view's narrowed 'rule'), worked out the
+        first time a formula on the table is read and kept for the question: None when a row rule limits none of its rows, False when the rule has no such
+        text."""
+        if 'guard' not in table:
+            table['guard'] = (inline(self.conn, *table['reader_rule']) or False) if table['limited'] else None
+        return table['guard']
 
     def _condition(self, info: dict, w: dict, normalizer) -> tuple[str, list]:
         """has(object, w) of ontology_questions._matcher, without `not`, as 1 or 0."""
