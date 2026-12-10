@@ -256,10 +256,11 @@ class BatchTests(BatchCase):
             self.assertEqual((status, undo['state'], undo['undo_of'], undo['count']), (200, 'pending', made['id'], 3), undo)
             self.assertEqual(self.decide(admin, undo['id'])[1]['state'], 'approved')
             self.assertEqual(self.orders(out), (version + 2, before))
-            status, dropped = self.batch(ann, {'type': 'order', 'filters': [{'field': 'region', 'op': 'eq', 'value': 'south'}]}, action=DROP)
-            self.assertEqual((status, dropped['count']), (200, 3), dropped)
+            # two orders whose status others hold too (dropping every order of one status sends its meanings back, as one delete at a time would)
+            status, dropped = self.batch(ann, {'type': 'order', 'filters': [{'field': 'amount', 'op': 'le', 'value': '150'}]}, action=DROP)
+            self.assertEqual((status, dropped['count']), (200, 2), dropped)
             self.assertEqual(self.decide(admin, dropped['id'])[1]['state'], 'approved')
-            self.assertEqual(sorted(self.orders(out)[1]), ['O1', 'O2', 'O4'])
+            self.assertEqual(sorted(self.orders(out)[1]), ['O3', 'O4', 'O5', 'O6'])
             status, back = ann.post(BATCH + '/undo', {'id': dropped['id'], 'reason': 'not twice after all'}, **EN)
             self.assertEqual(status, 200, back)
             self.assertEqual(self.decide(admin, back['id'])[1]['state'], 'approved')
@@ -270,7 +271,9 @@ class BatchRowRuleTests(BatchCase):
     def lims_batch(self, hidden: bool):
         """lim submits a batch over every order she reads (all: three north orders), admin approves it; what lim reads, in a world with the south orders and in
         one without them."""
-        rows = [{**r, 'amount': '901'} if r['order_id'] == 'O3' else r for r in ORDERS] if hidden else [r for r in ORDERS if r['region'] == 'north']   # a second version in both
+        # a second version in both, O2 cancelled in both (so every status keeps an order without the south ones, and its meanings stand)
+        rows = [{**r, 'status': '2'} if r['order_id'] == 'O2' else {**r, 'amount': '901'} if r['order_id'] == 'O3' else r for r in ORDERS]
+        rows = rows if hidden else [r for r in rows if r['region'] == 'north']
         with self.service() as (base, out):
             team = self.ready(base, rows)
             lim, admin = team['lim'], team['admin']
