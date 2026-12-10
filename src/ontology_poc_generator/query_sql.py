@@ -78,6 +78,30 @@ def _ran(what: str) -> None:
         IN_SQL[what] = IN_SQL.get(what, 0) + 1
 
 
+def time_limit_words() -> str:
+    """What a reading stopped at STATEMENT_SECONDS is refused with (409), in Query and in the explorer alike: what to narrow, never how many rows."""
+    return tr(f'这道题在数据库里算了超过 {STATEMENT_SECONDS} 秒，已经停下。把问题问窄一些（少分几组、多加一个筛选条件），或者请管理员帮忙',
+              f'This question ran for more than {STATEMENT_SECONDS} seconds in the database and was stopped. Ask a narrower question (fewer '
+              f'groups, one more filter), or ask an admin for help')
+
+
+@contextmanager
+def statement_deadline(conn):
+    """Every statement inside runs until STATEMENT_SECONDS from now (SQLite's progress handler on this connection, taken off after); SQLite then stops it
+    ('interrupted'). Inside the deadline of a pipelines.deadline block, that one holds instead (yields its Lease), and its handler is left as it is."""
+    from ontology_poc_generator.pipelines import _LEASE   # pipelines reads the workspace's modules this one is read by
+    outer = _LEASE.get()
+    if outer is not None:
+        yield outer
+        return
+    end = time.monotonic() + STATEMENT_SECONDS
+    conn.set_progress_handler(lambda: 1 if time.monotonic() > end else 0, PROGRESS_STEPS)
+    try:
+        yield None
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
 def counts() -> dict:
     """{'in_sql': {...}, 'fallbacks': {'what: why': n}, 'refused': {'what: why': n}}: a copy, for a test or a status line."""
     with _COUNTS:
@@ -273,9 +297,7 @@ class Rows:
                 _refused(what, 'refused: statement past its time limit')
                 # refused, not handed to the Python engine: it has no deadline of its own and would take longer still
                 from ontology_poc_generator.workspace_questions import QaRefused   # workspace_questions reads this module
-                raise QaRefused(tr(f'这道题在数据库里算了超过 {STATEMENT_SECONDS} 秒，已经停下。把问题问窄一些（少分几组、多加一个筛选条件），或者请管理员帮忙',
-                                   f'This question ran for more than {STATEMENT_SECONDS} seconds in the database and was stopped. Ask a narrower question (fewer '
-                                   f'groups, one more filter), or ask an admin for help'), 409) from None
+                raise QaRefused(time_limit_words(), 409) from None
             if isinstance(exc, sqlite3.OperationalError) and 'decode to UTF-8' in str(exc):
                 fell_back(what, 'a stored value that is not UTF-8 text')   # read into Python, it is refused there as it always was
                 return None
@@ -289,21 +311,9 @@ class Rows:
         _ran(what)
         return got
 
-    @contextmanager
     def _deadline(self):
-        """Every statement inside runs until STATEMENT_SECONDS from now (SQLite's progress handler on this connection, taken off after). Inside the deadline
-        of a pipelines.deadline block, that one holds instead (yields its Lease), and its handler is left as it is."""
-        from ontology_poc_generator.pipelines import _LEASE   # pipelines reads the workspace's modules this one is read by
-        outer = _LEASE.get()
-        if outer is not None:
-            yield outer
-            return
-        end = time.monotonic() + STATEMENT_SECONDS
-        self.conn.set_progress_handler(lambda: 1 if time.monotonic() > end else 0, PROGRESS_STEPS)
-        try:
-            yield None
-        finally:
-            self.conn.set_progress_handler(None, 0)
+        """statement_deadline on this reader's connection."""
+        return statement_deadline(self.conn)
 
     # --- views: rows chosen by a condition -------------------------------------------------------------------------------------------------------------
 
