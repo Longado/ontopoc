@@ -59,6 +59,11 @@ def _unsigned(who):
     return who or tr('未署名', 'unsigned')
 
 
+def objects_en(n: int) -> str:
+    """A count of objects in English: "1 object", "3 objects" (Chinese counts them as 个 alike)."""
+    return f'{n} object' if n == 1 else f'{n} objects'
+
+
 def _key_tuple(t: dict, key: dict) -> tuple:
     return tuple(_canonical(None if key.get(c) is None else str(key[c])) for c in t['key'])
 
@@ -261,7 +266,7 @@ def _refused(conn, who, element_id: str, message: str, attempt: dict, failed: li
     failed and how many, never how many the set held: a reader a row rule limits reads it only when it names every failed object and each is one of theirs
     (line_readable), and the set's other objects may be rows kept from them."""
     listed = failed[:MAX_LISTED]
-    said = tr(f'{len(failed)} 个对象没有通过检查，什么都没有提交', f'{len(failed)} objects did not pass their checks, so nothing was submitted')
+    said = tr(f'{len(failed)} 个对象没有通过检查，什么都没有提交', f'{objects_en(len(failed))} did not pass the checks, so nothing was submitted')
     conn.execute('BEGIN IMMEDIATE')
     try:
         log_line(conn, _unsigned(who), element_id, 'action_refused', after={'record': None, 'keys': [f['key'] for f in listed], 'failed': listed, 'failed_count': len(failed),
@@ -358,7 +363,7 @@ def submit(conn, payload, who: str | None, user: dict | None, inside=None) -> di
                 conn.execute('UPDATE action_record SET batch_id = ? WHERE id = ?', (batch_id, record))
             said = tr(f'，跳过 {len(failed)} 个', f', {len(failed)} skipped') if failed else ''
             _line(conn, who, {'id': batch_id, 'action_id': row['element_id']}, 'action_batch_submitted',
-                  tr(f'{_unsigned(who)} 提交批量 #{batch_id}“{content["name"]}”：{len(planned)} 个对象{said}', f'{_unsigned(who)} submitted batch #{batch_id} "{content["name"]}": {len(planned)} objects{said}')
+                  tr(f'{_unsigned(who)} 提交批量 #{batch_id}“{content["name"]}”：{len(planned)} 个对象{said}', f'{_unsigned(who)} submitted batch #{batch_id} "{content["name"]}": {objects_en(len(planned))}{said}')
                   + (tr(f'（{reason}）', f' ({reason})') if reason else ''),
                   mode=mode, set=query, versions=versions, count=len(planned), skipped=skipped, dataset_version=dataset['version'],
                   **({'idempotency': hashlib.sha256(key.encode()).hexdigest()[:16]} if key is not None else {}))
@@ -379,10 +384,10 @@ def submit(conn, payload, who: str | None, user: dict | None, inside=None) -> di
     if what == 'pending':
         raise BatchRefused(tr(f'你已经有 {value} 个批量在等批准，最多 {MAX_PENDING} 个：等人处理了再提交', f'You already have {value} batches waiting for approval, and at most {MAX_PENDING} may wait: submit again once a person has dealt with some'), 409, 'pending_batches')
     if what == 'too_many':
-        raise BatchRefused(tr(f'这个对象集有 {value} 个以上的对象，一个批量最多 {most} 个：请缩小对象集', f'This object set holds more than {value} objects, and a batch takes at most {most}: narrow the set'), 413, 'too_many')
+        raise BatchRefused(tr(f'这个对象集有 {value} 个以上的对象，一个批量最多 {most} 个：请缩小对象集', f'This object set holds more than {objects_en(value)}, and a batch takes at most {most}: narrow the set'), 413, 'too_many')
     if what == 'empty':
         raise BatchRefused(tr('这个对象集里没有对象', 'This object set holds no objects'), 400, 'empty')
-    message = tr(f'{len(failed)} 个对象没有通过检查（共 {value} 个），什么都没有提交', f'{len(failed)} of the {value} objects did not pass their checks, so nothing was submitted')
+    message = tr(f'{len(failed)} 个对象没有通过检查（共 {value} 个），什么都没有提交', f'{len(failed)} of {objects_en(value)} did not pass the checks, so nothing was submitted')
     _refused(conn, who, row['element_id'], message, attempt, failed, 409, 'checks')
 
 
@@ -467,7 +472,7 @@ def decide(conn, payload, who: str | None, user: dict | None) -> dict:
     if decision == 'reject':
         _set_all(conn, batch, children, 'rejected', who, user, note, None, 'action_rejected',
                  lambda c: tr(f'{who} 驳回了 #{c["id"]}（{c["submitted_by"]} 提交）：{shown(c)}', f'{who} rejected #{c["id"]} (submitted by {c["submitted_by"]}): {shown(c)}') + (tr(f'，{note}', f', {note}') if note else ''),
-                 tr(f'{_unsigned(who)} 驳回了批量 #{batch["id"]}（{batch["submitted_by"]} 提交）：{batch["count"]} 个对象', f'{_unsigned(who)} rejected batch #{batch["id"]} (submitted by {batch["submitted_by"]}): {batch["count"]} objects') + (tr(f'，{note}', f', {note}') if note else ''))
+                 tr(f'{_unsigned(who)} 驳回了批量 #{batch["id"]}（{batch["submitted_by"]} 提交）：{batch["count"]} 个对象', f'{_unsigned(who)} rejected batch #{batch["id"]} (submitted by {batch["submitted_by"]}): {objects_en(batch["count"])}') + (tr(f'，{note}', f', {note}') if note else ''))
         return _read_back(conn, batch['id'], user)
     if action['state'] != 'confirmed':
         refuse(tr(f'这个行为现在{oa.STATE_WORDS.get(action["state"], action["state"])}，不能批准：先让它回到已确认', f'This action {oa.STATE_WORDS.get(action["state"], action["state"])}, so this cannot be approved: get it confirmed again first'))
@@ -565,7 +570,7 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
                         (who, (user or {}).get('id'), now_text(), note, version, batch['id'])).rowcount != 1:
             raise TypeRefused(tr('这个批量在你看过之后被处理了，请刷新', 'This batch was handled after you looked. Refresh'), 409)
         _line(conn, who, batch, 'action_batch_approved', tr(f'{signer} 批准了批量 #{batch["id"]}（{batch["submitted_by"]} 提交）：{len(planned)} 个对象；{dataset["name"]} 有了第 {version} 版',
-                                                            f'{signer} approved batch #{batch["id"]} (submitted by {batch["submitted_by"]}): {len(planned)} objects; {dataset["name"]} now has version {version}'),
+                                                            f'{signer} approved batch #{batch["id"]} (submitted by {batch["submitted_by"]}): {objects_en(len(planned))}; {dataset["name"]} now has version {version}'),
               count=len(planned), decided_by=who, version=version)
         conn.execute('COMMIT')
     except _Moved as exc:
@@ -677,7 +682,7 @@ def undo(conn, payload, who: str | None, user: dict | None) -> dict:
                 record = oa.insert_record(conn, p['record'], who, user, {**p['log'], 'batch': batch_id})
                 conn.execute('UPDATE action_record SET batch_id = ? WHERE id = ?', (batch_id, record))
             _line(conn, who, {'id': batch_id, 'action_id': batch['action_id']}, 'action_batch_submitted',
-                  tr(f'{_unsigned(who)} 提交撤销批量 #{batch["id"]}：{len(planned)} 个对象', f'{_unsigned(who)} submitted an undo of batch #{batch["id"]}: {len(planned)} objects'),
+                  tr(f'{_unsigned(who)} 提交撤销批量 #{batch["id"]}：{len(planned)} 个对象', f'{_unsigned(who)} submitted an undo of batch #{batch["id"]}: {objects_en(len(planned))}'),
                   mode='all', undo_of=batch['id'], count=len(planned), skipped={}, dataset_version=dataset['version'])
             conn.execute('COMMIT')
             return _read_back(conn, batch_id, user)
@@ -685,5 +690,5 @@ def undo(conn, payload, who: str | None, user: dict | None) -> dict:
         if conn.in_transaction:
             conn.execute('ROLLBACK')
         raise
-    message = tr(f'{len(failed)} 个对象不能直接撤销（共 {len(children)} 个），什么都没有提交', f'{len(failed)} of the {len(children)} objects cannot be undone directly, so nothing was submitted')
+    message = tr(f'{len(failed)} 个对象不能直接撤销（共 {len(children)} 个），什么都没有提交', f'{len(failed)} of {objects_en(len(children))} cannot be undone directly, so nothing was submitted')
     _refused(conn, who, batch['action_id'], message, {'op': 'undo', 'batch': batch['id']}, failed, 409, 'checks')
