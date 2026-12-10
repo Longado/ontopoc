@@ -152,7 +152,7 @@ def cleanup(conn, now: datetime | float | None = None) -> int:
                 conn.execute('DELETE FROM qa_thread WHERE user_id = ?', (uid,))
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dashboard_last'").fetchone():
                 conn.execute('DELETE FROM dashboard_last WHERE reader = ?', (uid,))   # a later account can be given this id: it must not find this guest's board results
-            conn.execute('DELETE FROM log WHERE user_id = ? OR element_id = ?', (uid, f'user:{uid}'))
+            # the guest's log lines stay (the log is chained, audit_log): the audit page names them a removed account; the id is never given out again (_never_reuse_ids)
             conn.execute('DELETE FROM demo_guest WHERE user_id = ?', (uid,))
             conn.execute('DELETE FROM user WHERE id = ?', (uid,))
         conn.execute('DELETE FROM demo_guest WHERE user_id NOT IN (SELECT id FROM user)')

@@ -11,6 +11,8 @@ Everything here takes a workspace connection and returns plain dicts; HTTP lives
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator import log_chain
+from ontology_poc_generator.actor import current_actor
 import argparse
 import getpass
 import hashlib
@@ -295,9 +297,16 @@ def _printable(text: str) -> str:
     return ''.join(c for c in text if c.isprintable())
 
 
-def _log(conn, who: str, element: str, change: str, detail: dict | None = None) -> None:
-    conn.execute('INSERT INTO log(time, who, element_id, change, before_json, after_json) VALUES (?, ?, ?, ?, NULL, ?)',
-                 (_stamp(_now()), who[:64], element, change, json.dumps(detail, ensure_ascii=False) if detail else None))
+_ACTOR = object()
+
+
+def _log(conn, who: str, element: str, change: str, detail: dict | None = None, user_id=_ACTOR, ip=log_chain.FROM_ACTOR) -> None:
+    """A line of the workspace log about an account, chained like every other (log_chain). user_id: the account that did it, by default the actor's (an admin
+    at the users page; None on the host, where nobody signed in); a sign-in names its own, and its address (ip)."""
+    if user_id is _ACTOR:
+        actor = current_actor()
+        user_id = actor['id'] if actor else None
+    log_chain.append(conn, _stamp(_now()), who[:64], element, change, None, json.dumps(detail, ensure_ascii=False) if detail else None, user_id, ip=ip)
 
 
 def get_user(conn, user_id: int) -> dict | None:
@@ -381,7 +390,7 @@ def authenticate(conn, limiter: LoginLimiter, username, password, client: str) -
         raise
     if row and good and stored and not row[4]:
         limiter.refund(conn, name, client)
-        _log(conn, row[1], f'user:{row[0]}', 'login')
+        _log(conn, row[1], f'user:{row[0]}', 'login', user_id=row[0], ip=_printable(client))
         conn.execute('UPDATE user SET last_login_at = ? WHERE id = ?', (_stamp(_now()), row[0]))
         if needs_rehash(stored):
             conn.execute('UPDATE user SET password_hash = ? WHERE id = ?', (hash_password(password), row[0]))
@@ -389,7 +398,7 @@ def authenticate(conn, limiter: LoginLimiter, username, password, client: str) -
     if row and good and stored and row[4]:
         limiter.refund(conn, name, client)   # the password was right: not a failed try, and the person is told why they cannot come in
         raise AccountError(disabled_failure(), 403)
-    _log(conn, '(sign-in)', 'login', 'login_failed', {'name': _printable(typed) if row else '(unknown name)', 'client': _printable(client)})   # what a stranger typed is data, not a signature; a name no account has is not kept: it may be a password typed into the wrong box
+    _log(conn, '(sign-in)', 'login', 'login_failed', {'name': _printable(typed) if row else '(unknown name)'}, user_id=None, ip=_printable(client))   # what a stranger typed is data, not a signature; a name no account has is not kept: it may be a password typed into the wrong box; the address in its own column, which retention reaches (audit_log)
     raise AccountError(generic_failure(), 401)
 
 

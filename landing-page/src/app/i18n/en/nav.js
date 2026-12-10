@@ -5,6 +5,7 @@ export default {
   "boards": "Boards",
   "pages": "Pages",
   "watches": "Watches",
+  "audit": "Audit log",
   "notices": "Notifications",
   "group.data": "Data",
   "group.data.hint": "Definitions are built on these tables; every upload or pull is a new version",

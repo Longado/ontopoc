@@ -28,7 +28,7 @@ from ontology_poc_generator.caliber import lines_of, root_reason
 from ontology_poc_generator.dashboards import DashboardRefused, _found, _is_admin, _owns, evaluate
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row, row_ruled_on, type_id
-from ontology_poc_generator.workspace_store import current_dataset
+from ontology_poc_generator.workspace_store import current_dataset, log_write
 from ontology_poc_generator.rights import withheld
 
 MAX_NOTE = 120
@@ -202,9 +202,21 @@ def _insert(conn, user: dict | None, where: dict, trusted, computed, note: str, 
     row = {'dashboard_id': where.get('dashboard_id'), 'component_id': where.get('component_id'), 'component_json': where.get('component_json'), 'question_id': where.get('question_id'),
            'trusted': float(trusted), 'computed': float(computed), 'note': note, 'by_user_id': user['id'] if user else None,
            'by_name': user['display_name'] if user else tr('本机', 'local'), 'at': _now(), 'datasets': datasets, 'definitions': definitions}
-    conn.execute(f'INSERT INTO checked_number({COLUMNS.replace("id, ", "", 1)}) VALUES ({", ".join("?" * 12)})',
-                 (row['dashboard_id'], row['component_id'], row['component_json'], row['question_id'], row['trusted'], row['computed'], row['note'], row['by_user_id'], row['by_name'],
-                  row['at'], json.dumps(datasets, ensure_ascii=False), json.dumps(definitions, ensure_ascii=False)))
+    began = not conn.in_transaction
+    if began:
+        conn.execute('BEGIN IMMEDIATE')
+    try:
+        conn.execute(f'INSERT INTO checked_number({COLUMNS.replace("id, ", "", 1)}) VALUES ({", ".join("?" * 12)})',
+                     (row['dashboard_id'], row['component_id'], row['component_json'], row['question_id'], row['trusted'], row['computed'], row['note'], row['by_user_id'], row['by_name'],
+                      row['at'], json.dumps(datasets, ensure_ascii=False), json.dumps(definitions, ensure_ascii=False)))
+        where_id = f'board:{row["dashboard_id"]}:{row["component_id"]}' if row['question_id'] is None else f'question:{row["question_id"]}'
+        log_write(conn, row['by_name'], f'checked:{where_id}', 'number_checked', {'trusted': row['trusted'], 'computed': row['computed'], 'note': note})   # the audit page (audit_log)
+        if began:
+            conn.execute('COMMIT')
+    except BaseException:
+        if began:
+            conn.execute('ROLLBACK')
+        raise
     return row
 
 

@@ -556,6 +556,8 @@ NEW_ROUTES = {
     ('POST', r'/api/v1/actions/request'): ('viewer', 'builder', 'admin'),
     ('GET', r'/api/v1/actions/requests(/[^/]+)?'): ('viewer', 'builder', 'admin'),
     ('GET', r'/api/v1/openapi\.json'): ('viewer', 'builder', 'admin'),
+    ('GET', r'/api/workspace/audit(/export)?'): ('viewer', 'builder', 'admin'),   # the workspace log, each reader's own share of it (audit_log)
+    ('GET', r'/api/workspace/audit/verify'): ('admin',),   # the chain check reads every line
 }
 
 
