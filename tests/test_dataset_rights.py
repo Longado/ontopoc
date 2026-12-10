@@ -4,14 +4,19 @@ A builder kept off a type's edit list used to be able to overwrite the type's da
 writing a dataset (upload, overwrite, update by key, pull, refresh, a pipeline's output, delete) needs rights.may to edit every type the dataset backs; a dataset
 that backs no type keeps the builder's rule. Making or changing a schedule that writes such a dataset needs the same right, and a scheduled run is checked
 against its maker when it runs: refused, logged and shown on the schedule. Walked through the real service with a fake database and invented orders."""
+import ast
 import base64
 import csv
 import io
+import re
 import sqlite3
+import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from ontology_poc_generator import accounts, rights
 from ontology_poc_generator.workspace_store import open_workspace
+from tests import test_case_drafter as drafting   # the module, so its test classes are not collected a second time here
 from tests.test_sources import COLUMNS, ORDER_TYPE, FakeDb, SourceCase, orders
 
 EN = {'headers': {'Accept-Language': 'en'}}
@@ -209,11 +214,173 @@ class ScheduleRightsTests(DatasetRightsCase):
             self.assertEqual(self.ok(bob.post('/api/workspace/pipelines/run', {'id': 'order_copy'}))['status'], 'success')   # on the list
 
 
+class SecondRoundTests(DatasetRightsCase):
+    """The security review of ceb9e6cc: two people off a type's list rewrite its rows through a pipeline or an approved action; a refusal that names a dataset
+    kept from the writer; a right taken away while a run computes."""
+    ACTION = {'name': 'set amount', 'type': 'order', 'properties': ['金额'], 'description': 'the amount the customer agreed'}
+
+    def copy_world(self, base):
+        """Ann's pipeline order_copy, run once and confirmed by Bob; the type Order copy on its output, whose list names nobody but Ann (and admins)."""
+        team, ids = self.world(base, listed=False)
+        ann, bob = team['ann'], team['bob']
+        self.ok(ann.post('/api/workspace/pipelines', {'name': 'order_copy', 'description': 'orders as they are', 'spec': COPY_SPEC}))
+        self.assertEqual(self.ok(ann.post('/api/workspace/pipelines/run', {'id': 'order_copy'}))['status'], 'success')
+        shown = self.ok(bob.get('/api/workspace/pipelines/order_copy'))
+        self.ok(bob.post('/api/workspace/pipelines/confirm', {'id': 'order_copy', 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}}))
+        self.ok(ann.post('/api/workspace/types', COPY_TYPE))
+        self.listing(ann, 'order_copy', people=[])
+        return team, ids
+
+    def test_an_off_list_pair_cannot_edit_and_confirm_a_pipeline_that_writes_a_listed_types_rows(self):
+        copied = 'The dataset "order_copy" holds the rows of the type "Order copy". Only Ann (owner) and admins edit this type.'
+        with self.service() as (base, out):
+            team, ids = self.copy_world(base)
+            ann, bob, carl, admin = team['ann'], team['bob'], team['carl'], team['admin']
+            shown = self.ok(carl.get('/api/workspace/pipelines/order_copy'))
+            self.refused(carl.post('/api/workspace/pipelines/update', {'id': 'order_copy', 'version': shown['version'], 'description': 'only one order'}, **EN), text=copied)
+            self.ok(ann.post('/api/workspace/pipelines/update', {'id': 'order_copy', 'version': shown['version'], 'description': 'orders, copied'}))   # the owner
+            shown = self.ok(bob.get('/api/workspace/pipelines/order_copy'))
+            confirm = {'id': 'order_copy', 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}}
+            self.refused(bob.post('/api/workspace/pipelines/confirm', confirm, **EN), text=copied)
+            self.refused(carl.post('/api/workspace/pipelines/confirm', confirm, **EN), text=copied)
+            self.ok(admin.post('/api/workspace/pipelines/confirm', confirm))
+            self.listing(ann, 'order', people=[ids['bob']])   # a new pipeline that takes over Order's dataset: refused to Carl too
+            take = {'name': 'take_orders', 'description': 'notes over orders', 'spec': {'steps': [{'id': 'n', 'type': 'input', 'dataset': 'notes'},
+                                                                                                     {'id': 'out', 'type': 'output', 'from': 'n', 'name': '订单', 'mode': 'new_version'}]}}
+            self.refused(carl.post('/api/workspace/pipelines', take, **EN), text=REFUSED)
+
+    def test_an_approver_off_the_list_cannot_approve_an_action_that_writes_the_types_rows(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)   # Order's list: Bob
+            ann, bob, carl = team['ann'], team['bob'], team['carl']
+            for column in ('状态码', None):
+                status, body = self.confirm(bob, column)
+                self.assertEqual(status, 200, body)
+            self.ok(ann.post('/api/workspace/actions', self.ACTION))
+            shown = self.ok(bob.get('/api/workspace/actions/set%20amount'))
+            self.ok(bob.post('/api/workspace/actions/confirm', {'id': self.ACTION['name'], 'version': shown['version']}))
+            submit = {'action': self.ACTION['name'], 'key': {'订单号': 'A000'}, 'params': {'金额': '999.50'}, 'reason': 'agreed'}
+            record = self.ok(carl.post('/api/workspace/actions/submit', submit))['record']   # the submitter: as today
+            before = self.versions(out)
+            self.assertEqual(carl.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'})[0], 403)   # his own: the two-person rule, as before
+            mine = self.ok(bob.post('/api/workspace/actions/submit', submit))['record']
+            self.refused(carl.post('/api/workspace/actions/decide', {'id': mine, 'decision': 'approve'}, **EN), text=REFUSED)
+            self.assertEqual(self.versions(out), before)
+            self.assertEqual(self.ok(ann.post('/api/workspace/actions/decide', {'id': mine, 'decision': 'approve'}))['state'], 'approved')   # the owner
+
+    def test_a_refusal_names_no_dataset_kept_from_the_writer_and_reads_the_same_without_it(self):
+        with self.service() as (base, out):
+            self.db = FakeDb({'orders': (COLUMNS, orders()), 'secret': (['code', 'v'], [('S1', 'x'), ('S2', 'y')])})
+            team, ids = self.world(base, listed=False)
+            admin, ann, carl = team['admin'], team['ann'], team['carl']
+            self.ok(admin.post('/api/workspace/sources/pull', {'source': '订单库', 'table': 'secret', 'name': '机密'}))
+            self.ok(admin.post('/api/workspace/types', {'english_name': 'secret_thing', 'name': 'Secret thing', 'dataset': '机密', 'key': ['code'],
+                                                         'properties': [{'column': 'code'}, {'column': 'v'}]}))
+            self.ok(admin.post('/api/workspace/permissions', {'type': 'secret_thing', 'visible_to': [ids['ann']]}))
+            self.listing(admin, 'secret_thing', people=[])
+            made = self.ok(carl.post('/api/workspace/schedules', ScheduleRightsTests.SOURCE_SCHEDULE))   # what he may write he may schedule; 机密 is not his to see
+            self.listing(ann, 'order', people=[ids['bob']])
+            for body in ({**ScheduleRightsTests.SOURCE_SCHEDULE, 'name': 'orders daily'}, {'id': made['id'], 'minute': 5}):
+                status, said = carl.post('/api/workspace/schedules' + ('/update' if 'id' in body else ''), body, **EN)
+                self.assertEqual((status, said.get('code'), said.get('error')), (403, 'list', REFUSED), said)   # as in a workspace without 机密
+                self.assertNotIn('机密', said['error'])
+
+    def test_a_right_taken_away_while_the_run_computes_stops_its_write(self):
+        from unittest import mock
+        from ontology_poc_generator import workspace_pipelines
+        with self.service() as (base, out):
+            team, ids = self.world(base, listed=False)
+            ann, carl = team['ann'], team['carl']
+            self.ok(ann.post('/api/workspace/pipelines', {'name': 'order_copy', 'description': 'orders as they are', 'spec': COPY_SPEC}))
+            self.assertEqual(self.ok(ann.post('/api/workspace/pipelines/run', {'id': 'order_copy'}))['status'], 'success')
+            self.ok(ann.post('/api/workspace/types', COPY_TYPE))
+            before = self.versions(out, 'order_copy')
+            real = workspace_pipelines._execute
+
+            def revoked(*args, **kwargs):   # Ann takes Carl off while his run computes: after the check before the run, before its write
+                done = real(*args, **kwargs)
+                conn = open_workspace(out / 'workspace.sqlite')
+                try:
+                    rights._store(conn, 'type', 'order_copy', {'people': [], 'roles': []}, 'Ann')
+                finally:
+                    conn.close()
+                return done
+
+            self.db = FakeDb({'orders': (COLUMNS, orders(codes=(1,) * 12))})
+            self.ok(ann.post('/api/workspace/sources/refresh', {'dataset': '订单'}))
+            with mock.patch.object(workspace_pipelines, '_execute', revoked):
+                run = self.ok(carl.post('/api/workspace/pipelines/run', {'id': 'order_copy'}, **EN))
+            self.assertEqual(run['status'], 'failed', run)
+            self.assertIn('Only Ann (owner) and admins edit this type.', run['error'])
+            self.assertEqual(self.versions(out, 'order_copy'), before)
+
+
+class CaseDraftRightsTests(drafting.Case):
+    """The case drafter writes a new current version of drafted-cases-<document>: a type on that set follows its list there too."""
+
+    def test_a_drafter_off_the_list_of_a_type_on_the_set_drafts_nothing_into_it(self):
+        model = self.begin({'R1.1': [drafting.R11_POSITIVE]})
+        made = self.draft(['R1.1'])['set']
+        name = made['dataset']
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'drafted_case', 'name': 'Drafted case', 'dataset': name, 'key': ['id'],
+                                                       'properties': [{'column': 'id'}, {'column': 'purpose'}]}))
+        version = self.ok(self.ann.get('/api/workspace/editors?kind=type&id=drafted_case'))['version']
+        bob = next(u['id'] for u in self.admin.get('/api/users')[1]['users'] if u['username'] == 'bob')
+        self.ok(self.ann.post('/api/workspace/editors', {'kind': 'type', 'id': 'drafted_case', 'version': version, 'people': [bob]}))
+        calls = model.calls
+        said = self.draft(['R1.1'], who=self.carl, status=403, headers=drafting.EN)
+        self.assertEqual(said.get('code'), 'list', said)
+        self.assertIn('Only Ann (owner), Bob and admins edit this type.', said['error'])
+        self.assertEqual(model.calls, calls)   # refused before the model is asked
+        self.assertEqual(self.ok(self.ann.get(f'/api/workspace/datasets/{name}'))['current_version'], 1)
+
+
+WRITERS = ('import_records', 'apply_upload', '_set_current')   # the calls that store a dataset version and make it current
+CURRENT_SQL = re.compile(r'(INSERT|REPLACE|UPDATE|DELETE)\b[^;]*\bcurrent_dataset\b', re.IGNORECASE | re.DOTALL)   # SQL that changes which version is current
+PRIMITIVES = {   # the writers themselves, and the migration: what calls them is what the sweep holds to a check
+    'workspace_store.import_records': 'stores a version; its callers are listed',
+    'workspace_store.apply_upload': 'stores a planned upload through import_records; its callers are listed',
+    'workspace_store._set_current': 'import_records making an earlier version with the same content current again',
+    'workspace_store.open_workspace': 'a file made before current_dataset: the latest version of each name, once, on opening',
+}
+
+
+def dataset_writers() -> set[str]:
+    """module.function of every place in the product that calls a writer or changes current_dataset (the innermost function around it)."""
+    found = set()
+    for path in sorted((Path(rights.__file__).parent).glob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+
+        def visit(node, where):
+            for child in ast.iter_child_nodes(node):
+                inner = f'{path.stem}.{child.name}' if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
+                if isinstance(child, ast.Call):
+                    name = child.func.attr if isinstance(child.func, ast.Attribute) else getattr(child.func, 'id', None)
+                    if name in WRITERS and where:
+                        found.add(where)
+                if isinstance(child, ast.Constant) and isinstance(child.value, str) and CURRENT_SQL.search(child.value) and where:
+                    found.add(where)
+                visit(child, inner)
+        visit(tree, None)
+    return found
+
+
+class WriterSweepTests(unittest.TestCase):
+    def test_every_writer_of_a_current_dataset_version_is_held_to_the_rights_or_named_as_not_covered(self):
+        """A new place that stores a dataset version (or changes which is current) fails here until it is listed in rights.DATASET_WRITERS, with the check
+        that holds it to may_write_dataset, or in rights.NOT_COVERED, with why not."""
+        found = dataset_writers() - set(PRIMITIVES)
+        listed = set(rights.DATASET_WRITERS) | {k for k in rights.NOT_COVERED if '.' in k}
+        self.assertEqual(sorted(found - listed), [], 'a writer with no rights check and no NOT_COVERED entry')
+        self.assertEqual(sorted(listed - found), [], 'a listed writer that is no longer there')
+        self.assertLessEqual(set(PRIMITIVES), dataset_writers())
+
+
 class NotCoveredTests(DatasetRightsCase):
     def test_what_has_no_edit_list_yet_is_named_and_not_fixed_silently(self):
-        """Groups on types and shared definitions have no edit list yet; the rows an approved action writes follow the action's own rules. Named, so taking one
-        on is a decision someone makes, with this test changed beside it."""
-        self.assertEqual(set(rights.NOT_COVERED), {'type_group', 'shared_definition', 'action_rows'})
+        """Groups on types and shared definitions have no edit list yet; the early screen's build stores its tables without moving a current version. Named,
+        so taking one on is a decision someone makes, with this test changed beside it."""
+        self.assertEqual(set(rights.NOT_COVERED), {'type_group', 'shared_definition', 'workspace_store.check_bundle'})
         self.assertFalse(set(rights.NOT_COVERED) & set(rights.KINDS))
         with self.service() as (base, out):
             team, ids = self.world(base)
