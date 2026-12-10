@@ -77,6 +77,16 @@ class T(unittest.TestCase):
         time.sleep(0.3)
         self.assertNotEqual(os.path.realpath(here), os.path.realpath(os.environ.get('RUNNER_SYSTEM_TMP', '/nonexistent')))
 """
+STAMPS = """
+import os, time, unittest
+class T(unittest.TestCase):
+    def test_stamp(self):
+        with open(os.environ['STAMPS'], 'a') as f:
+            f.write(f'{{__name__}} start {{time.time()}}\\n')
+        time.sleep({sleep})
+        with open(os.environ['STAMPS'], 'a') as f:
+            f.write(f'{{__name__}} end {{time.time()}}\\n')
+"""
 LOAD_TESTS = """
 import unittest
 class T(unittest.TestCase):
@@ -100,9 +110,10 @@ def made_up_suite(root: Path, modules: dict, package: bool = True) -> Path:
     return tests
 
 
-def run(tests: Path, *args: str) -> subprocess.CompletedProcess:
+def run(tests: Path, *args: str, **extra: str) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k != 'MADE_UP_SUITE_PACKAGE'}
     env['RUNNER_SYSTEM_TMP'] = tempfile.gettempdir()
+    env.update(extra)
     return subprocess.run([sys.executable, str(RUNNER), '--tests', str(tests), *args], cwd=tests.parent, env=env,
                           capture_output=True, text=True, timeout=120)
 
@@ -174,6 +185,30 @@ class RunnerTests(unittest.TestCase):
         tests = made_up_suite(self.root, {'test_a': PASSING})
         done = run(tests, '-j', '1', '-v')
         self.assertIn('test_one (test_a.T.test_one) ... ok', done.stdout)
+
+    def test_a_module_named_alone_runs_after_the_parallel_phase_with_nothing_beside_it(self):
+        tests = made_up_suite(self.root, {'test_a': STAMPS.format(sleep=0.6), 'test_b': STAMPS.format(sleep=0.6),
+                                          'test_c': STAMPS.format(sleep=0.6), 'test_slow_alone': STAMPS.format(sleep=0.2)})
+        stamps = self.root / 'stamps'
+        done = run(tests, '-j', '4', '--alone', 'test_slow_alone', STAMPS=str(stamps))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        seen = [line.split() for line in stamps.read_text().splitlines()]
+        alone_start = min(float(t) for name, what, t in seen if name == 'test_slow_alone' and what == 'start')
+        others_end = max(float(t) for name, what, t in seen if name != 'test_slow_alone' and what == 'end')
+        self.assertGreater(alone_start, others_end)
+        self.assertRegex(done.stdout, r'(?m)^Alone after the parallel phase \(1 module\): [\d.]+s$')
+        self.assertRegex(done.stdout, r'(?m)^Ran 4 tests in [\d.]+s$')
+
+    def test_the_pattern_worker_module_runs_alone_with_a_reason(self):
+        sys.path.insert(0, str(RUNNER.parent))
+        try:
+            import parallel_unittest
+        finally:
+            sys.path.remove(str(RUNNER.parent))
+        self.assertIn('test_pipeline_operators_more', parallel_unittest.ALONE)
+        for name, reason in parallel_unittest.ALONE.items():
+            self.assertTrue((ROOT / 'tests' / f'{name}.py').is_file(), name)
+            self.assertGreater(len(reason), 20, name)
 
     def test_longest_known_modules_start_first_and_unknown_ones_early(self):
         sys.path.insert(0, str(RUNNER.parent))
