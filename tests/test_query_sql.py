@@ -33,7 +33,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import accounts, derived_properties, query_sql, workspace_questions as wq
+from ontology_poc_generator import accounts, derived_properties, pipeline_regex, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
 
 FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
@@ -53,6 +53,18 @@ from tests import test_row_rule_leaks as leaks   # the module, not its classes: 
 from tests.test_store_queries import BLOBS, ODD, value_classes   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
+
+# regexp_extract runs in a worker whose start-up counts inside the step's budget (pipeline_regex); no test here is about that budget, so it is
+# generous, and a busy machine (the suite on every CPU, scripts/parallel_unittest.py) does not fail a differential on a slow start.
+# tests.test_pipeline_operators_more holds the budget itself to its real values.
+INCIDENTAL_PATTERN_BUDGET = 30.0
+
+
+def setUpModule():
+    patch = mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', INCIDENTAL_PATTERN_BUDGET)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
 
 HUGE = 'K' * 3000   # a value far longer than any other: a key, a group, a condition
 KEYS = ['t01', 't02', 'T03', ' t04', 't05 ', '7', '8', '9.000', '6.0\x00', '5\x00', '4\x00x', '010', 'x　', 'Kelvin K', '１２', 'a\x00b', 'straße', 'İd', '日本', 'ǅ1', '-0', '1e3', '2000', 'x|7|north', 'q|T01',
