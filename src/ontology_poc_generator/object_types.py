@@ -1727,9 +1727,25 @@ def type_objects(conn, english_name: str, page: int | None, user: dict | None, b
         pages = max(1, -(-total // OBJECT_PAGE))
         page = min(max(page, 1), pages)
         shown = [(i, [r.get(p['column']) for p in detail['properties']]) for i, r in kept[(page - 1) * OBJECT_PAGE:page * OBJECT_PAGE]]
-    from ontology_poc_generator.derived_properties import confirmed_columns   # derived_properties reads this module: imported here, where it is used
-    derived = confirmed_columns(conn, english_name, user)   # their values come first, tagged 派生 (those not yet confirmed last, and only for builders), over the rows this person may read
-    rows = ([*(d['values'].get(n) for d in derived), *values] for n, values in shown)
+    from ontology_poc_generator import derived_properties, query_sql   # both read this module: imported here, where they are used
+    if every or not query_sql.ON:
+        derived = derived_properties.confirmed_columns(conn, english_name, user)   # their values come first, tagged 派生 (those not yet confirmed last, and only for builders), over the rows this person may read
+        rows = ([*(d['values'].get(n) for d in derived), *values] for n, values in shown)
+    else:   # a page: a per-row formula worked out on the page's rows only, in one statement under the reader's rule (derived_columns, column_sql)
+        from ontology_poc_generator.row_sql import inline   # as above
+        guard = {}
+        rule, params = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), list(present), q)   # the rows this person reads, under their marker
+        held = lambda: guard.setdefault('sql', (inline(conn, rule, params) or False) if reading.clauses is not None else None)   # once a formula needs it
+        derived = derived_properties.derived_columns(conn, english_name, user, held, {p['column'] for p in detail['properties']})
+        formulas = [d for d in derived if 'sql' in d]
+        worked = {}
+        if formulas and shown:
+            derived_properties.register_text(conn)
+            columns = ', '.join(derived_properties.column_sql(d, guard.get('sql')) for d in formulas)
+            for r in conn.execute(f'SELECT {row}, {columns} FROM {q(dataset["table_name"])} WHERE ({rule}) AND {row} IN (SELECT value FROM json_each(?))',
+                                  [*params, json.dumps([n for n, _ in shown])]):
+                worked[r[0]] = dict(zip((d['id'] for d in formulas), r[1:]))
+        rows = [[*((worked.get(n) or {}).get(d['id']) if 'sql' in d else d['values'].get(n) for d in derived), *values] for n, values in shown]
     rows = rows if every else list(rows)   # a download writes the rows as they are read, never holding them all
     enums = {p['column']: {'state': p['meanings']['state'], 'labels': {v['value']: v['label'] for v in p['meanings']['values'] if v['label']}}
              for p in detail['properties'] if p['meanings']}
