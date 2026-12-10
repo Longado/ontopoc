@@ -134,6 +134,18 @@ class OrderTests(LeakCase):
                 conn.close()
             self.assertEqual(len(lines), 4)
 
+    def test_a_notice_keeps_its_property_conditions_and_takes_no_order(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann = team['ann']
+            notify = {'action': SET_AMOUNT['name'], 'recipients': [{'kind': 'people', 'user_ids': [1]}], 'channel': 'in_app'}
+            status, body = ann.post('/api/workspace/actions/notify', {**notify, 'conditions': [{'column': 'region', 'op': 'eq', 'value': 'south'}]}, **EN)
+            self.assertEqual(status, 200, body)
+            said = ann.get('/api/workspace/actions/' + quote(SET_AMOUNT['name']), **EN)[1]['notify']['conditions']
+            self.assertEqual(said, [{'column': 'region', 'op': 'eq', 'value': 'south'}])
+            status, body = ann.post('/api/workspace/actions/notify', {**notify, 'conditions': [{'op': 'after', 'action': SHIP['name']}]}, **EN)
+            self.assertEqual(status, 400, body)   # the order between actions is the action's, not its notice's
+
     def test_the_order_is_checked_again_inside_the_approval_write_and_a_moved_one_writes_nothing(self):
         with self.service() as (base, out):
             team = self.ready(base)

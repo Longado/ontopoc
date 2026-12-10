@@ -3,7 +3,7 @@
 A builder picks objects in the explorer (an explorer query), presses an action and submits a batch: the set is read at the submit as the submitter's rows
 (reader_rows), frozen into one ordinary child record per object, every object checked as a single submit checks it. Mode 'all' refuses the submit when any
 object fails a check (listing up to 20 objects with their codes); mode 'each' puts in the ones that pass and lists the rest. Another builder approves it once:
-one new dataset version in one write, all or nothing, a state and a log line per child, one notice. A moved version (or definition, or order) sends the whole
+one new dataset version in one write, all or nothing, a state, a log line and a notice per child (as its own approval would tell it). A moved version (or definition, or order) sends the whole
 batch and every child to needs another look, and nothing is written. Withdraw and expiry act on the whole batch; a child is decided only through its batch.
 An undo batch reverses every child. A batch of one gives the single submit's record, lines and version.
 
@@ -24,7 +24,7 @@ from tests.test_row_rule_leaks_undo import DROP, EN, SET_AMOUNT, text, timeless
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(cls(name) for cls in (BatchTests, BatchRowRuleTests) for name in vars(cls) if name.startswith('test_'))
+    return unittest.TestSuite(cls(name) for cls in (BatchTests, BatchNoticeTests, BatchRowRuleTests) for name in vars(cls) if name.startswith('test_'))
 
 
 BATCH = '/api/workspace/actions/batch'
@@ -265,6 +265,37 @@ class BatchTests(BatchCase):
             self.assertEqual(status, 200, back)
             self.assertEqual(self.decide(admin, back['id'])[1]['state'], 'approved')
             self.assertEqual(self.orders(out)[1], before)
+
+
+class BatchNoticeTests(BatchCase):
+    def told(self, batch: bool, condition: dict) -> list:
+        """Ann, lim and bob are told of an approved Set amount when `condition` holds; ann submits it over every order (one batch, or one record per order) and
+        admin approves. What each of them is told, as (person, action, text)."""
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, admin = team['ann'], team['admin']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            status, body = ann.post('/api/workspace/actions/notify', {'action': SET_AMOUNT['name'], 'recipients': [{'kind': 'people', 'user_ids': [ids[n] for n in ('ann', 'lim', 'bob')]}],
+                                                                       'channel': 'in_app', 'conditions': [condition]}, **EN)
+            self.assertEqual(status, 200, body)
+            if batch:
+                status, made = self.batch(ann, EVERY)
+                self.assertEqual(self.decide(admin, made['id'])[1]['state'], 'approved')
+            else:
+                for o in ORDERS:
+                    status, made = ann.post('/api/workspace/actions/submit', {'action': SET_AMOUNT['name'], 'key': {'order_id': o['order_id']}, 'params': {'amount': '500'}, 'reason': 'repriced'}, **EN)
+                    self.assertEqual(status, 200, made)
+                    self.assertEqual(admin.post('/api/workspace/actions/decide', {'id': made['record'], 'decision': 'approve'}, **EN)[1]['state'], 'approved')
+            return sorted((name, n['action'], n['text']) for name in ('ann', 'lim', 'bob') for n in team[name].get('/api/workspace/notices', **EN)[1]['notices'])
+
+    def test_each_object_of_a_batch_is_told_as_its_own_approval_would_tell_it_its_condition_read_on_its_own_row(self):
+        for condition, expected in (({'column': 'region', 'op': 'eq', 'value': 'south'}, {'ann': 3}),   # the first object (O1) is north: the others still count
+                                    ({'column': 'region', 'op': 'eq', 'value': 'north'}, {'ann': 3, 'lim': 3})):   # lim is told of the north ones she reads
+            with self.subTest(condition=condition['value']):
+                told = self.told(True, condition)
+                self.assertEqual(told, self.told(False, condition))
+                self.assertEqual({n: sum(1 for who, _, _ in told if who == n) for n in expected}, expected)
+                self.assertNotIn('bob', {who for who, _, _ in told})   # he reads no order
 
 
 class BatchRowRuleTests(BatchCase):
