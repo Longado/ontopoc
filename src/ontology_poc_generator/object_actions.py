@@ -1747,21 +1747,67 @@ def withdraw(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 
 # --- an upload that would write over what an action wrote ------------------------------------------------------------------------------------------------
 
-def overwritten_by_upload(conn, name: str, current: list[dict], incoming: list[dict]) -> list[dict]:
+def existing_rows(conn, dataset: dict, user: dict | None):
+    """The rows of the version an upload or a pull writes over, as `user` reads them, one at a time in one read transaction: their row rule in SQL
+    (reader_rows.where, its marker included), the columns kept from them not selected. The one read of a dataset's existing rows in an import whose result
+    its person is shown (overwritten_by_upload's warning); never the whole version in Python."""
+    from ontology_poc_generator import heavy_work, reader_rows
+    from ontology_poc_generator.workspace_store import _quote, table_row
+    reader = reader_rows.reader_of(conn, user)
+    heavy_work.need()   # as the store's readers do
+    table = _quote(dataset['table_name'])
+    began = not conn.in_transaction
+    if began:
+        conn.execute('BEGIN')   # the limit and the rows from one snapshot
+    try:
+        limit = reader.limit(conn, dataset['name'])
+        stored = [c[1] for c in conn.execute(f'PRAGMA table_info({table})')]
+        kept = [c for c in stored if c not in limit.removed]
+        listed = ', '.join(_quote(c) for c in kept) or '1'
+        if limit.clauses is None:
+            sql, params = f'SELECT {listed} FROM {reader_rows.reader_marker(dataset, limit)}{table} ORDER BY {table_row(conn, table)}', []
+        else:
+            rule, params = reader_rows.where(conn, dataset, reader, stored, _quote)
+            sql = f'SELECT {listed} FROM {table} WHERE {rule} ORDER BY {table_row(conn, table)}'
+        for row in conn.execute(sql, params):
+            yield dict(zip(kept, row))
+    finally:
+        if began:
+            conn.execute('COMMIT')
+
+
+def overwritten_by_upload(conn, name: str, current, incoming, user: dict | None = None) -> list[dict]:
     """The rows an action wrote into this dataset that the version `incoming` would change back or drop: [{'key', 'columns', 'action', 'record', 'approved_by'}].
-    A warning for the upload's answer; it does not block. `current` and `incoming` are the rows of the current version and of the one about to be written."""
+    A warning for the upload's answer, to `user`; it does not block. `current` is the current version (its rows read by existing_rows, as `user` reads them) or its rows; `incoming` the
+    rows of the one about to be written, or a function that returns them one at a time. Neither is read unless an approved action wrote this dataset, and
+    each is read once."""
     done = _records(conn, "state = 'approved' AND dataset = ?", (name,))
     if not done:
         return []
-    out, seen = [], set()
+    keyed = []
     for rec in done:   # newest first: a later action on the same cell is the one to name
         t = _content(element_row(conn, rec['type_id'])) if element_row(conn, rec['type_id']) else None
         if t is None:
             continue
         key = json.loads(rec['key_json'])
-        wanted = tuple(_canonical(str(key[c])) for c in t['key'])
-        was = next((r for r in current if _key_of(r, t['key']) == wanted), None)
-        now = next((r for r in incoming if _key_of(r, t['key']) == wanted), None)
+        keyed.append((rec, t, key, tuple(t['key']), tuple(_canonical(str(key[c])) for c in t['key'])))
+    wanted: dict[tuple, set] = {}
+    for _, _, _, columns, k in keyed:
+        wanted.setdefault(columns, set()).add(k)
+
+    def first_with_keys(rows) -> dict[tuple, dict]:   # {(key columns, key): the first row with that key}, for the keys wanted, in one pass
+        found: dict[tuple, dict] = {}
+        for r in rows:
+            for columns, keys in wanted.items():
+                key = _key_of(r, list(columns))
+                if key in keys and (columns, key) not in found:
+                    found[(columns, key)] = r
+        return found
+    was_rows = first_with_keys(existing_rows(conn, current, user) if isinstance(current, dict) else current() if callable(current) else current)
+    now_rows = first_with_keys(incoming() if callable(incoming) else incoming)
+    out, seen = [], set()
+    for rec, t, key, key_columns, wanted_key in keyed:
+        was, now = was_rows.get((key_columns, wanted_key)), now_rows.get((key_columns, wanted_key))
         if was is None:
             continue
         columns = [c for c, v in json.loads(rec['after_json']).items() if (rec['id'], c) not in seen and _canonical(was.get(c)) == _canonical(v)

@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { fileToBase64, getDataset, getDatasets, previewUpload, uploadDatasets } from "./api.js";
+import { discardStaged, getDataset, getDatasets, getReadiness, previewUpload, stageFile, uploadDatasets } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { t, useT } from "./i18n/index.js";
 import { ImpactList } from "./ImpactList.jsx";
 import { impactMatters } from "./impactModel.js";
 import { Select } from "./Select.jsx";
 import { diffRowLines, diffText, formulaLines, headerLines } from "./versionText.js";
-import { ACCEPT, afterUpload, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
+import { ACCEPT, MAX_TOTAL, afterPreviewError, afterUpload, askFootKey, askNotes, pickHint, stageAll, stagedIds, uploadLimits, updateWays, waysFor, changesExisting, hasExcel, previewFormulaLines, firstChoice, movedLines, sizeText, stagedPayload, uploadProblem, withKeyColumn, withKind, withTarget, resultLine } from "./uploadModel.js";
 
 const WHO_KEY = "ontopoc.who";
 
@@ -94,10 +94,17 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
   const [error, setError] = useState("");
   const [refused, setRefused] = useState({});   // the service's problem with each file, by its position
   const [loaded, setLoaded] = useState(false);
+  const [maxBytes, setMaxBytes] = useState(MAX_TOTAL);   // the most one file may hold, as the service says it
+  const [quota, setQuota] = useState({});   // the files and bytes one person may have staged at once, so the most one upload holds
 
   useEffect(() => {
     ref.current.showModal();
     getDatasets().then((list) => setNames(list.map((d) => d.name)), (e) => setError(e.message)).finally(() => setLoaded(true));
+    getReadiness().then((r) => {
+      const limits = uploadLimits(r);   // an admin's answer gives each as {value, default, setting}
+      setMaxBytes(limits.maxBytes);
+      setQuota(limits.quota);
+    }, () => {});
   }, []);
 
   // the key-column choices come from the target dataset's own columns
@@ -109,7 +116,12 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     }
   }, [wanted.join("\u0000")]);
 
+  const letGo = (payload) => {   // staged files this dialog will not upload: the service removes them now, not in an hour
+    const ids = stagedIds(payload);
+    if (ids.length) discardStaged(ids).catch(() => {});
+  };
   const edited = () => {
+    if (review) letGo(review.payload);   // back from the question, or a change to what is chosen
     revision.current += 1;
     setReview(null);
     setPhase("pick");
@@ -130,8 +142,9 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
   useEffect(() => {
     ref.current?.querySelector(".file.refused")?.scrollIntoView({ block: "nearest" });   // the refused file may be below the fold
   }, [refused]);
-  const problem = loaded ? uploadProblem(files, choices, names) : "";
+  const problem = loaded ? uploadProblem(files, choices, names, maxBytes, quota) : "";
   const close = () => {
+    if (review) letGo(review.payload);
     ref.current.close();
     onClose();
   };
@@ -141,14 +154,37 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
     const isCurrent = () => ref.current?.open && revision.current === started;
     if (!reviewedPayload) setPhase("checking");
     setError("");
+    let payload = null;
+    let kept = false;   // the question holds the staged files until Continue, Back or close
     try {
-      const payload = reviewedPayload ?? uploadPayload(who, files, await Promise.all(files.map(fileToBase64)), choices);
-      if (!isCurrent()) return;
+      payload = reviewedPayload ?? stagedPayload(who, files, await stageAll(files, stageFile, discardStaged), choices);   // each file sent as itself first
+      if (!isCurrent()) {
+        letGo(payload);
+        return;
+      }
       if (!reviewedPayload && (changesExisting(payload) || hasExcel(files))) {   // an Excel file is tried on a copy too: its formula notes come before the write
-        const found = await previewUpload(payload);
-        if (!isCurrent()) return;
+        let found;
+        try {
+          found = await previewUpload(payload);
+        } catch (e) {
+          const ask = afterPreviewError(payload, e);   // above the size a preview is tried at: say so, and ask before writing
+          if (!ask) throw e;
+          if (!isCurrent()) {
+            letGo(payload);
+            return;
+          }
+          kept = true;
+          setReview(ask);
+          setPhase("ask");
+          return;
+        }
+        if (!isCurrent()) {
+          letGo(payload);
+          return;
+        }
         const notes = previewFormulaLines(found.read_changes);
         if (found.moved.length || impactMatters(found.boards) || notes.length) {
+          kept = true;
           setReview({ payload, moved: found.moved, boards: found.boards, formulaNotes: notes });
           setPhase("ask");
           return;
@@ -163,6 +199,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       setPhase("done");
       onDone();   // the list behind the dialog is up to date before the person has pressed anything
     } catch (e) {
+      if (!kept) letGo(payload);   // refused: what was staged for it is not left waiting
       if (!isCurrent()) return;
       setReview(null);
       setError(e.message);
@@ -178,6 +215,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       <h2>{presetTarget ? t("data.upl.titleVersion", { name: presetTarget }) : t("data.upl.title")}</h2>
       {phase === "ask" && (
         <>
+          {askNotes(review).map((line, i) => <p key={line} className={i === 0 ? "warn" : "muted"}>{line}</p>)}
           {formulaNotes.length > 0 && (
             <>
               <p><strong>{t("data.upl.formulaTitle")}</strong></p>
@@ -205,7 +243,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
           )}
           <div className="pick">
             <button className="secondary" onClick={() => input.current.click()} disabled={!loaded}>{t("data.upl.chooseFiles")}</button>
-            <span className="muted">{t("data.upl.pickHint")}</span>
+            <span className="muted">{pickHint(maxBytes)}</span>
             <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
           </div>
           {files.map((f, i) => (
@@ -223,7 +261,7 @@ export function UploadDialog({ presetTarget, onClose, onDone }) {
       </div>
       {phase === "ask" ? (
         <div className="actions">
-          <span className="muted">{t(moved.length ? "data.upl.askFoot" : boards && impactMatters(boards) ? "data.upl.askFootBoards" : "data.upl.askFootFormulas")}</span>
+          <span className="muted">{t(askFootKey(review))}</span>
           <button className="plain" onClick={edited}>{t("data.upl.back")}</button>
           <button className="primary" onClick={() => send(review.payload)}>{t("data.upl.continue")}</button>
         </div>

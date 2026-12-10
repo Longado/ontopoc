@@ -6,6 +6,7 @@ or database). Each POST that writes (POST_CLASSES' WRITES, its previews and tria
 the actor's account id, and with a token also the token's id and the caller's address; every write pattern must be reached by such a call. NOT_LOGGED
 names the routes that write and leave no line, KEEPS_NOTHING the ones that change nothing, each with its reason."""
 import functools
+import json
 import os
 import re
 import sqlite3
@@ -172,6 +173,10 @@ def extra_writes(team, ids):
     shown = must(admin.get('/api/workspace/pipelines/customer_copy'), 'pipeline')
     must(admin.post('/api/workspace/pipelines/confirm', {'id': 'customer_copy', 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}}), 'confirm pipeline')
     must(admin.post('/api/workspace/schedules', {'name': 'Nightly copy', 'kind': 'pipeline', 'target': 'customer_copy', 'cadence': 'daily', 'time': '02:00', 'tz': 'UTC'}), 'schedule')
+    for _ in range(2):   # a table file staged (its line), and the next one discarded by the page (its own line)
+        status, said = d2.raw(ann, 'POST', '/api/workspace/datasets/stage', d2.NOTES, headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'notes-staged.csv'})
+        assert status == 200, said
+    must(ann.post('/api/workspace/datasets/stage/discard', {'staged': [json.loads(said)['staged']]}), 'discard staged')
 
 
 class EveryWriteLogsTests(unittest.TestCase):

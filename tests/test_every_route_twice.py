@@ -125,6 +125,7 @@ LIVE_PACK = '/api/workspace/agent/skill?mode=live'
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)?'), '<time>', 'a wall-clock time: the two states are built some seconds apart'),
+    (re.compile(r'"staged": "[0-9a-f]{32}"'), '"staged": "<id>"', 'a staged file\'s id: random each time a file is staged'),
     (re.compile(r'"next_page_token": "[A-Za-z0-9+/=]+"'), '"next_page_token": "<sealed>"',
      'an /api/v1 page token: sealed with a fresh nonce under the key of each state\'s own data folder, so its bytes differ every time; its length is fixed (padded)'),
 ]
@@ -423,6 +424,8 @@ POST_CLASSES = {
     '/api/workspace/questions-queue/rule': TRACE + '; ' + WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': TRACE + '; ' + WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': TRACE + '; ' + WRITES + '; upload/preview ' + DRAFT,
+    '/api/workspace/datasets/stage': TRACE + '; ' + WRITES + ' (a file kept on disk for the person who sent it, until their upload names it or an hour passes: workspace_datasets.stage_file)',
+    '/api/workspace/datasets/stage/discard': TRACE + '; ' + WRITES + ' (removes the asker\'s own staged files the page no longer needs: workspace_datasets.discard_staged)',
     '/api/workspace/datasets/own': TRACE + '; ' + WRITES + ' (the uploader of a version asks to own the model-written words of columns they changed: a request, logged, D-1)',
     '/api/workspace/datasets/own/confirm': TRACE + '; ' + WRITES + ' (another person confirms that request: the mark comes off those columns and the log keeps who asked and who confirmed, D-1)',
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
@@ -1288,6 +1291,8 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('upload preview', lena, 'POST', '/api/workspace/datasets/upload/preview', {'files': [csv_part('customers.csv', ''.join(
         [','.join(rows[0]) + '\n'] + [','.join(r.values()) + '\n' for r in rows if r['customer_id'] != LONE['customer_id']]), target='customers', mode='overwrite')]})
     t('upload', lena, 'POST', '/api/workspace/datasets/upload', {'files': [csv_part('notes.csv', NOTES)]})
+    _, staged = t('stage', lena, 'POST', '/api/workspace/datasets/stage', NOTES, headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'notes-again.csv'})
+    t('stage discard', lena, 'POST', '/api/workspace/datasets/stage/discard', {'staged': [staged.get('staged') if isinstance(staged, dict) else '']})
     t('own words', lena, 'POST', '/api/workspace/datasets/own', {'name': 'notes', 'version': 1, 'columns': ['text']})
     t('own words confirm', lena, 'POST', '/api/workspace/datasets/own/confirm', {'name': 'notes', 'version': 1})
     # types: a type of her own, the meanings with the probe code, the checks and drafts

@@ -59,7 +59,7 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/queue/group', 'builder'), ('POST', '/api/workspace/queue/confirm-group', 'builder'),
                 ('GET', '/api/workspace/relation-form', 'builder'), ('POST', '/api/workspace/relations/confirm', 'builder'), ('POST', '/api/workspace/queue/send-back', 'builder'),
                 ('GET', '/api/workspace/permissions', 'admin'), ('POST', '/api/workspace/permissions', 'admin'),
-                ('POST', '/api/workspace/datasets/upload', 'builder'), ('POST', '/api/workspace/datasets/delete', 'builder'), ('POST', '/api/workspace/datasets/own', 'builder'), ('POST', '/api/workspace/datasets/own/confirm', 'builder'), ('POST', '/api/ontology/build', UNLIMITED),
+                ('POST', '/api/workspace/datasets/upload', 'builder'), ('POST', '/api/workspace/datasets/stage', 'builder'), ('POST', '/api/workspace/datasets/stage/discard', 'builder'), ('POST', '/api/workspace/datasets/delete', 'builder'), ('POST', '/api/workspace/datasets/own', 'builder'), ('POST', '/api/workspace/datasets/own/confirm', 'builder'), ('POST', '/api/ontology/build', UNLIMITED),
                 ('POST', '/api/ontology/confirm', UNLIMITED), ('POST', '/api/ontology/code-meanings/withdraw', UNLIMITED), ('POST', '/api/ontology/pipelines/run', UNLIMITED),
                 ('POST', '/api/ontology/review/confirm', UNLIMITED), ('POST', '/api/ontology/requery', UNLIMITED), ('POST', '/api/ontology/library/import', 'builder'),
                 ('GET', '/api/workspace/pipelines', 'builder'), ('GET', '/api/workspace/pipelines/options', 'builder'), ('GET', '/api/workspace/pipelines/x/runs/2', 'builder'),
@@ -546,6 +546,8 @@ NEW_ROUTES = {
     ('POST', r'/api/workspace/type-groups'): ('builder', 'admin'),
     ('GET', r'/api/workspace/shared(/[^/]+)?'): ('viewer', 'builder', 'admin'),
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?'): ('builder', 'admin'),
+    ('POST', r'/api/workspace/datasets/stage/discard'): ('builder', 'admin'),   # streaming import: staged files, as the upload that names them
+    ('POST', r'/api/workspace/datasets/stage'): ('builder', 'admin'),
     # /api/v1 (api_v1): reads for everyone signed in; the action request reaches a viewer, whose handler refuses them with its code (BELOW_RANK)
     ('GET', r'/api/v1/ontology'): ('viewer', 'builder', 'admin'),
     ('GET', r'/api/v1/types/[^/]+'): ('viewer', 'builder', 'admin'),

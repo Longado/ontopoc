@@ -374,7 +374,10 @@ def _allow_needs_look(conn) -> None:
 
 
 def records_sha256(records: list[dict]) -> str:
-    """Fingerprint of a table's content, so the same rows imported twice are recognised as the same version."""
+    """Fingerprint of a table's content, so the same rows imported twice are recognised as the same version. Rows held in a staging file
+    (import_staging.Staged) carry the same fingerprint, worked out as they were staged."""
+    if getattr(records, 'staged', False):
+        return records.sha256
     return hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -408,6 +411,58 @@ def _parses(parse, value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+class _TypeGuess:
+    """infer_type worked out a distinct value at a time, for a column read a group at a time (describe_groups): each test of infer_type is kept as a flag
+    that a value can only turn off; the lowered values are kept while there are at most two of them (a boolean pair is two)."""
+
+    def __init__(self):
+        self.any, self.lowered = False, set()
+        self.integer = self.decimal = self.month = self.date = self.datetime = True
+
+    def add(self, v: str) -> None:
+        self.any = True
+        if self.lowered is not None:
+            self.lowered.add(v.lower())
+            if len(self.lowered) > 2:
+                self.lowered = None
+        if self.integer and not (_INTEGER.fullmatch(v) and not _LEADING_ZERO.match(v)):
+            self.integer = False
+        if self.decimal and not ((_INTEGER.fullmatch(v) or _DECIMAL.fullmatch(v)) and not _LEADING_ZERO.match(v)):
+            self.decimal = False
+        if self.month and not _MONTH.fullmatch(v):
+            self.month = False
+        if self.date and not (_ISO_DATE.fullmatch(v) and _parses(date.fromisoformat, v)):
+            self.date = False
+        if self.datetime and not (_ISO_DATETIME.fullmatch(v) and _parses(datetime.fromisoformat, v) or _ISO_DATE.fullmatch(v) and _parses(date.fromisoformat, v)):
+            self.datetime = False
+
+    def result(self) -> str:
+        if not self.any:
+            return 'text'
+        if self.lowered is not None and self.lowered in _BOOLEAN_PAIRS:
+            return 'boolean'
+        for kind in ('integer', 'decimal', 'month', 'date', 'datetime'):
+            if getattr(self, kind):
+                return kind
+        return 'text'
+
+
+def describe_groups(groups, rows: int) -> dict:
+    """What _describe says of a column of `rows` rows, from its values grouped: (value, how many rows hold it, the first row holding it) for each value
+    that is not NULL, in any order, read one at a time (a GROUP BY's cursor). The value counts are ordered as _describe orders them: most rows first, a tie
+    in the order the values first appear."""
+    guess, distinct, present, counted = _TypeGuess(), 0, 0, []
+    for value, n, first in groups:
+        guess.add(value)
+        distinct += 1
+        present += n
+        if distinct <= VALUE_COUNT_LIMIT:
+            counted.append((first, value, n))
+    counts = {value: n for _, value, n in sorted(counted)} if distinct <= VALUE_COUNT_LIMIT else None
+    return {'inferred_type': guess.result(), 'distinct_count': distinct, 'missing_count': rows - present,
+            'value_counts_json': json.dumps(dict(sorted(counts.items(), key=lambda kv: -kv[1])), ensure_ascii=False) if counts is not None else None}
 
 
 def _describe(values: list[str | None]) -> dict:
@@ -1283,7 +1338,9 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
     how many of them the reader left out and why ({'blank': 2, 'title': 1}); without them the records are all there was.
     mode ('new', 'update_by_key', 'overwrite') and changes ({'changed', 'added', 'unchanged', ...}) are kept on the version beside who.
     Raises RowCountMismatch, writing nothing, when the rows do not add up or what was stored is not what was received."""
-    heavy_work.need()   # the stored rows are read back column by column: during a request, in a slot (under the upload lock: one at a time already)
+    staged = records if getattr(records, 'staged', False) else None   # rows in a staging file (import_staging.Staged): copied from it, described already
+    if staged is None:
+        heavy_work.need()   # the stored rows are read back column by column: during a request, in a slot (under the upload lock: one at a time already)
     dropped = {k: n for k, n in (dropped or {}).items() if n}
     expected = len(records)
     rows_in = expected + sum(dropped.values()) if rows_in is None else rows_in
@@ -1294,12 +1351,12 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
         if not (keeps_current and current_dataset(conn, name)):
             _set_current(conn, who, existing)
         return {**existing, 'reused': True}
-    names = _unique_names(records)
+    names = staged.names if staged is not None else _unique_names(records)
     if not names:
         raise ValueError(f'{name}: no columns to store')
     if mode is None and keeps_current and not current_dataset(conn, name):
         mode = 'new'   # the first version of a name, made by the old screen: a new dataset like any other, so it shows in Tasks
-    originals = list(dict.fromkeys(k for r in records for k in r))
+    originals = None if staged is not None else list(dict.fromkeys(k for r in records for k in r))
     outer = conn.in_transaction   # a caller that writes more with the version (an approved action) holds the transaction: it commits or rolls back with them
     if not outer:
         conn.execute('BEGIN IMMEDIATE')   # the write lock now: a transaction that reads first and writes later is refused at once, not waited for, when another holds it
@@ -1310,9 +1367,12 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
                                   (name, version, origin, file_sha256, rows_in, _now(), json.dumps(dropped) if dropped else None, who, mode,
                                    None if changes is None else json.dumps(changes, ensure_ascii=False), actor_id_for(who))).lastrowid
         table = f'ds_{dataset_id}'
-        conn.execute(f'CREATE TABLE {_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in names)})')
-        conn.executemany(f'INSERT INTO {_quote(table)} VALUES ({", ".join("?" * len(names))})',
-                         ([r.get(n) for n in originals] for r in records))
+        if staged is not None:
+            staged.fill(conn, table)
+        else:
+            conn.execute(f'CREATE TABLE {_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in names)})')
+            conn.executemany(f'INSERT INTO {_quote(table)} VALUES ({", ".join("?" * len(names))})',
+                             ([r.get(n) for n in originals] for r in records))
         from ontology_poc_generator.reader_rows import whole_marker   # reader_rows reads through this module
         written = f'{_quote(table)} {whole_marker({"table_name": table}, "write")}'   # the version this write makes, every row of it: its count and its columns' numbers
         rows_stored = conn.execute(f'SELECT COUNT(*) FROM {written}').fetchone()[0]
@@ -1320,7 +1380,7 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
             raise RowCountMismatch(tr(f'{name}：读到 {expected} 行，只存入 {rows_stored} 行，已取消导入', f'{name}: {expected} rows were read but only {rows_stored} stored, so the import was cancelled'))
         conn.execute('UPDATE dataset SET rows_stored = ?, table_name = ? WHERE id = ?', (rows_stored, table, dataset_id))
         for position, column in enumerate(names):
-            d = _describe([row[0] for row in conn.execute(f'SELECT {_quote(column)} FROM {written}')])
+            d = staged.described[position] if staged is not None else _describe([row[0] for row in conn.execute(f'SELECT {_quote(column)} FROM {written}')])
             conn.execute('INSERT INTO "column" VALUES (?, ?, ?, ?, ?, ?, ?)',
                          (dataset_id, column, position, d['inferred_type'], d['distinct_count'], d['missing_count'], d['value_counts_json']))
         if not (keeps_current and conn.execute('SELECT 1 FROM current_dataset WHERE name = ?', (name,)).fetchone()):

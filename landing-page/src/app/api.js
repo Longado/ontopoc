@@ -19,7 +19,7 @@ async function request(path, options = {}) {
   if (response.status === 401 && path !== "/api/auth/login") onSignedOut();   // the session ended (or never was): back to the sign-in form
   if (!response.ok) {
     throw Object.assign(new Error(body?.error || (getLocale() === "zh" ? `服务返回了 ${response.status}` : `The service answered ${response.status}`)), {
-      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python, next: body?.next,
+      code: response.status, files: body?.files, readers: body?.readers, setup: body?.setup, mustChange: body?.must_change, keyCheck: body?.key_check, offer: body?.offer, python: body?.python, next: body?.next, previewUnavailable: body?.preview_unavailable,
     });
   }
   return body;
@@ -101,6 +101,14 @@ export const confirmOwnWords = (name, version) =>
 /** What an upload would send back to "needs another look", worked out on a copy: {moved: [{element, kind, title, reason}], datasets, boards (the board cards it moves, as previewImpact)}. Nothing is written. */
 export const previewUpload = (payload) =>
   request("/api/workspace/datasets/upload/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+
+/** One table file sent as itself (the browser streams it), kept by the service for this person until an upload names it: {staged, filename, bytes}. */
+export const stageFile = (file) =>
+  request("/api/workspace/datasets/stage", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(file.name) }, body: file });
+
+/** The asker's own staged files among `ids` removed (an upload the page let go): {discarded}. */
+export const discardStaged = (ids) =>
+  request("/api/workspace/datasets/stage/discard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ staged: ids }) });
 
 export const uploadDatasets = (payload) =>
   request("/api/workspace/datasets/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then((b) => b.results);
