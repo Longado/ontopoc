@@ -63,6 +63,8 @@ def blank(value):
 
 
 RIGHTS_TABLES = ('asset_editors', 'role_def')   # custom roles and edit lists (rights.py): in every file since that card, empty while nobody uses them; main's has neither
+BATCH_TABLES = ('action_batch',)   # actions over object sets (action_batches): in every file since that card, empty while nobody runs one
+BATCH_COLUMNS = {'action_record': 'batch_id'}   # the batch a record is a child of: NULL on every record no batch made
 
 
 CHAIN_COLUMNS = ('token_id', 'ip', 'ip_salt', 'ip_digest', 'hash')   # the log's chain (V6, log_chain): derived from each line, and its address
@@ -71,10 +73,13 @@ NEW_LINES = ('board_created', 'board_changed', 'board_deleted', 'page_created', 
 
 
 def without_rights(case: unittest.TestCase, tables: dict) -> dict:
-    """`tables` (a stored() dump) as main's file would hold it: the rights tables are checked to be there and empty, then taken out; the log as main kept
-    it (as_main_log). Every other table is compared as it is."""
-    for name in RIGHTS_TABLES:
+    """`tables` (a stored() dump) as main's file would hold it: the rights tables and the batch table are checked to be there and empty, then taken out, and
+    the batch column of the action records to be NULL on every row, then taken out; the log as main kept it (as_main_log). Every other table is compared as it is."""
+    for name in (*RIGHTS_TABLES, *BATCH_TABLES):
         case.assertEqual(tables.pop(name), [], name)
+    for name, column in BATCH_COLUMNS.items():
+        for row in tables.get(name, []):
+            case.assertIsNone(row.pop(column), (name, column))
     if 'log' in tables:
         tables['log'] = as_main_log(case, tables['log'])
     return tables
@@ -225,7 +230,7 @@ class UnmarkedTests(FanSumTests):
         - column_fan_measured, one row per version a pipeline wrote whose copies were measured (here the one version each walk's pipeline wrote);
         - in the first walk, the mark on `customer`: a text column of the orders' side, which the join copies (O1 is on two lines). The mark is kept for
           every type, so that no cast or numeric reading escapes it; it shows no note (pages are main's, compared above), and nothing here aggregates it.
-        - the rights tables, there and empty (without_rights).
+        - the rights tables and the batch table, there and empty, and no record a child of a batch (without_rights).
         - column_fan_side and fan_copy, what the mark is over some rows (a reader a row rule limits): in the first walk the orders' side of `customer`, measured
           row by row, and the two lines of O1, which share their source row; empty in the second.
         Nothing else may differ: every answer, refusal, page and every other row is main's."""

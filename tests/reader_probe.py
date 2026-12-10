@@ -65,8 +65,6 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     ('workspace_store.check_key', 'write'): 'the key of the version an upload writes, checked in that write',
     ('object_actions.decide', 'write'): 'an approved delete writes the version without the row: every other row is written back',
     ('object_actions.chain_readable', 'integrity'): 'whether a person may read every object a chain reaches: each found by its key over every row, then judged by their own rule',
-    ('object_actions.key_index', 'integrity'): 'the rows _find searches, read once for a batch over an object set (action_batches): each kept key found over every row at '
-                                               'the approval, and whether a person may read every object of a batch, each then judged by their own rule (_may_read, O5)',
     ('object_actions._seen_by_submitter', 'integrity'): 'which objects an approval\'s step reaches that the submitter may read (O5): each found by its key over every row, then judged by their rule',
     ('notices._every_row', 'integrity'): 'a notice\'s run on the team\'s data: who a relation reaches (deliver) and an aggregate condition (_aggregate, by row number, as the statistic is keyed); how many it reached and whether a condition held go only to who reads every row read (counts_readable, _aggregates_readable)',
     ('object_views.view_summary', 'integrity'): 'a view\'s definition checked on the team\'s data (the rows it keeps, by row number); a reader is told only its rows among theirs (list_views, explorer._select)',
@@ -209,8 +207,9 @@ ALL_ROW_FORMS = {   # producer: (its parameters with their defaults, as the sour
     'workspace_store.fan_origins': ({'conn': None, 'dataset_id': None, 'reader': None}, lambda a: a['reader'] is None, lambda conn, a: _dataset_named(conn, a['dataset_id'])),
     'derived_properties.open_new_values': ({'conn': None, 'row': None}, lambda a: True,   # on every derived line it is called for, whatever the property's state
                                            lambda conn, a: _type_dataset(conn, (json.loads(a['row']['content_json']).get('types') or [None])[-1])),
-    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False},
-                             lambda a: a['reader'] is False and not a['every'], lambda conn, a: (a['dataset'] or {}).get('name')),
+    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False, 'index': None,
+                              'grouped': False},
+                             lambda a: a['reader'] is False and not a['every'] and a['index'] is None, lambda conn, a: (a['dataset'] or {}).get('name')),   # an index: read by key_index
 }
 READER_PATHS: dict[tuple[str, str], tuple[str, object]] = {   # (producer, caller anywhere above it): (why it is per reader there, a test on the caller's locals or None)
     ('object_views.view_summary', 'object_views.list_views'): ('the view\'s counts a person reads: over their rows (the latest rule)', None),
