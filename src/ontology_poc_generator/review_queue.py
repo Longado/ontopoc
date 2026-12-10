@@ -184,6 +184,8 @@ def queue(conn, user: dict | None, light: bool = False) -> dict:
         elif not light and _item(conn, row, without_rules(user), light=True):
             ruled_out += 1
     items += [approval_item(r, conn, user) for r in open_records(conn, user)]   # the submissions waiting for a second person: a card each
+    from ontology_poc_generator.action_batches import open_batches   # it reads object_actions, as this module does
+    items += [batch_item(b) for b in open_batches(conn, user)]   # a batch waits as one card, its children under it
     items += conflict_items(conn, user, light)   # two rules that disagree (cited_rules): a finding each, confirmable once a "known" note waits that this person did not write
     items.sort(key=lambda i: (not i['can_confirm'], ORDER[i['state']], i['element']))
     unchecked = sum(1 for i in items if i.get('rules_unchecked'))
@@ -223,6 +225,21 @@ def approval_item(rec: dict, conn=None, user: dict | None = None) -> dict:
             'state': rec['state'], 'can_confirm': rec['can_decide'] and rec['state'] == 'pending', 'can_withdraw': rec['can_withdraw'], 'confirmers': [], 'proposed_by': rec['submitted_by'],
             'written_at': rec['submitted_at'], 'reason': rec['why'], 'model_draft': False, 'meanings_blocking': [], 'waiting_on': [],
             **({'agent': rec['agent']} if rec.get('agent') else {})}   # requested by an agent: its token, the token's person and the profile (agent_requests)
+
+
+def batch_item(b: dict) -> dict:
+    """A batch waiting for a second person (action_batches): one card, the objects it changes under it. Approve and reject are the batch's own requests."""
+    lines = [{'ok': True, 'text': tr(f'{b["submitted_by"]} 想对 {b["count"]} 个对象运行“{b["action"]}”（一次批准，全部写入或全部不写）', f'{b["submitted_by"]} wants to run "{b["action"]}" on {b["count"]} objects (one approval; all are written or none)')}]
+    if b['reason']:
+        lines.append({'ok': True, 'text': tr(f'理由：{b["reason"]}', f'Reason: {b["reason"]}')})
+    if b['state'] == 'needs_look':
+        lines.insert(0, {'ok': False, 'text': b['why'] or tr('数据在提交后变了', 'The data changed after the submission')})
+    elif b['stale']:
+        lines.append({'ok': False, 'text': tr(f'{b["dataset"]} 提交时是第 {b["dataset_version"]} 版，现在是第 {b["dataset_now"]} 版：批准时会发现数据变了，不会写入', f'{b["dataset"]} was version {b["dataset_version"]} when submitted and is now version {b["dataset_now"]}: approving will find that the data changed, and nothing will be written')})
+    return {'element': f'batch:{b["id"]}', 'kind': 'batch_approval', 'batch': b['id'], 'dataset': b['dataset'], 'title': tr(f'{b["action"]}：{b["count"]} 个对象', f'{b["action"]}: {b["count"]} objects'),
+            'id': b['type'], 'objects': b['objects'], 'lines': lines, 'version': 0, 'state': b['state'], 'can_confirm': b['can_decide'] and b['state'] == 'pending',
+            'can_withdraw': b['can_withdraw'], 'confirmers': [], 'proposed_by': b['submitted_by'], 'written_at': b['submitted_at'], 'reason': b['why'], 'model_draft': False,
+            'meanings_blocking': [], 'waiting_on': []}
 
 
 def _parse(element: str) -> tuple[str, dict]:

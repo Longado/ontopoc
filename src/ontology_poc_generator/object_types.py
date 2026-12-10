@@ -1761,6 +1761,9 @@ def _action_line_readable(conn, element: str, after: dict, user: dict | None, ca
     rule limits reads it only when the row is one they may read. The row is the record's, or for an attempt with no record the one its key names; a line whose
     row cannot be found is not shown to them."""
     rec = after.get('record')
+    if rec is None and (after.get('batch') is not None or after.get('keys') is not None):   # a batch's own line, or a refused batch's: for who reads every object it names
+        from ontology_poc_generator.action_batches import line_readable   # it reads this module
+        return line_readable(conn, element, after, user)
     if rec is not None:
         found = conn.execute('SELECT type_id, key_json, op, steps_json, state FROM action_record WHERE id = ?', (rec,)).fetchone()
         tid, key = (found[0], json.loads(found[1])) if found else (None, None)

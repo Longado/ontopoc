@@ -68,7 +68,7 @@ from ontology_poc_generator.ontology_reference import compare_definition, local_
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
-from ontology_poc_generator import api_v1
+from ontology_poc_generator import action_batches, api_v1
 from ontology_poc_generator import audit_log, published_functions, rights, type_groups
 from ontology_poc_generator import shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
@@ -1655,7 +1655,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 try:
                     with runs_lock:   # the lock an upload takes (see types_post)
                         handlers = {'': create_action, '/update': update_action, '/confirm': confirm_action, '/submit': submit_action, '/decide': decide_record, '/withdraw': withdraw_record, '/undo': undo_record,
-                                    '/notify': set_notify}
+                                    '/notify': set_notify, '/batch': action_batches.submit, '/batch/decide': action_batches.decide, '/batch/withdraw': action_batches.withdraw,
+                                    '/batch/undo': action_batches.undo}
                         if route not in handlers:
                             self.reply(404, {'error': lang.unknown_endpoint()})
                             return
@@ -1664,6 +1665,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             body = {'record': made['record'], 'state': 'pending', 'request': made['request']}
                         elif route == '/undo' and self.user.get('token_id') is not None:   # so is its undo: the only other route a token makes a pending record by
                             body = agent_requests.undo(conn, payload, who, self.user)
+                        elif route in ('/batch', '/batch/undo') and self.user.get('token_id') is not None:   # a token's batch is an agent's request too (agent_requests.submit_batch); it undoes none
+                            body = agent_requests.submit_batch(conn, payload, who, self.user, undo=route == '/batch/undo')
                         else:
                             body = handlers[route](conn, payload, who, self.user)
                 finally:
@@ -1680,7 +1683,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
-            if route == '/decide' and body.get('state') == 'approved':
+            if route in ('/decide', '/batch/decide') and body.get('state') == 'approved':
                 writeback.wake(output_dir / 'workspace.sqlite')   # an approved write may have queued a write-back: the sender sends it, not this request
             self.reply(200, body)
 
