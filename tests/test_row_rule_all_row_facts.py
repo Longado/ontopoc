@@ -128,6 +128,26 @@ class LatestOrderTests(ChainTests):
         self.assertTrue(any('排不出先后' in p for p in admin_line['problems']), admin_line)
 
 
+    def test_a_reader_with_no_rows_or_no_value_in_the_order_column_reads_the_latest_view_as_on_main(self):
+        """Correctness review of 769b26de: the rule names only Ann, so Bob reads no commitment; then it names Bob too, for the one commitment with no version.
+        Neither time has he a value the order column could fail to be put in order by: no problem, and the explorer answers (on main: 0 of 0 and a 200)."""
+        said = {}
+        for hidden in ('21', 'v21'):
+            with self.service() as (base, out):
+                team = self.world(base, hidden)
+                admin, bob = team['admin'], team['bob']
+                none = self.seen(bob)
+                rules = [{'column': '承诺数量', 'value': '6', 'user_ids': [ids_of(admin)['ann']]}, {'column': '承诺数量', 'value': '77', 'user_ids': [ids_of(admin)['bob']]}]
+                self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'commit', 'rules': rules})[0], 200)
+                add_rows(out, '订单承诺', [{'订单号': ORDER_ID, '承诺版本': None, '承诺数量': '77'}])   # his one commitment, with no version
+                said[hidden] = (none, self.seen(bob))
+        self.assertEqual(said['v21'], said['21'])
+        for seen in said['21']:
+            line = json.loads(seen[0])
+            self.assertEqual(line['problems'], [], seen)
+            self.assertEqual(json.loads(seen[1])[0], 200, seen[1])
+        self.assertEqual((json.loads(said['21'][0][0])['rows'], json.loads(said['21'][0][0])['of']), (0, 0))
+
     def test_saving_a_latest_view_still_checks_the_order_column_over_every_row(self):
         """Pinned as it is (reader_probe OPEN: object_views.check_definition): the save-time type check reads the whole version's profile, so a hidden v21
         refuses Ann's latest view (400) where 21 lets it be saved. The fix is a design choice, on its own card."""
@@ -162,8 +182,10 @@ class NewValueTests(PilotFoundation):
         for status in ('6', '3'):
             with self.service() as (base, out):
                 team = self.world(base, status)
-                lines[status] = {who: self.line(team[who]) for who in ('rita', 'admin')}
+                lines[status] = {who: self.line(team[who]) for who in ('rita', 'bob', 'admin')}   # the rule names only rita: bob reads no order
         self.assertEqual(timeless(lines['6']['rita']), timeless(lines['3']['rita']))
+        self.assertEqual(timeless(lines['6']['bob']), timeless(lines['3']['bob']))
+        self.assertEqual((lines['6']['bob']['new_values'], lines['6']['bob']['anchored']), ([], None))
         self.assertEqual((lines['6']['rita']['new_values'], lines['6']['rita']['anchored']), ([], None))
         # admin reads every order: the new value, its row and the anchors, as on main
         self.assertEqual(lines['6']['admin']['new_values'], [{'column': 'status_code', 'value': '6', 'label': '', 'rows': 1}, {'column': 'status_code', 'value': '7', 'label': '', 'rows': 1}])
@@ -182,6 +204,9 @@ class FanTests(MarkingTests):
             said = {'type': rita.get('/api/workspace/types/order_line'), 'explore': rita.get('/api/workspace/explore/order_line'),
                     'sum': rita.post('/api/workspace/query', {'text': 'SELECT sum(l.amount) FROM (l:订单行)'})}
             said['admin'] = {'type': admin.get('/api/workspace/types/order_line')[1], 'sum': admin.post('/api/workspace/query', {'text': 'SELECT sum(l.amount) FROM (l:订单行)'})}
+            bob = team['bob']   # the rule names only rita: bob reads no line, so none a join repeated
+            said['bob'] = {'type': bob.get('/api/workspace/types/order_line'), 'explore': bob.get('/api/workspace/explore/order_line'),
+                           'sum': bob.post('/api/workspace/query', {'text': 'SELECT sum(l.amount) FROM (l:订单行)'})}
             return said
 
     def test_a_reader_none_of_whose_rows_a_join_repeated_reads_no_mark_and_may_add_them_up(self):
@@ -191,6 +216,8 @@ class FanTests(MarkingTests):
         for what in ('type', 'explore', 'sum'):
             self.assertEqual(timeless(c1[what]), timeless(c2[what]), what)
         self.assertEqual(c1['sum'][0], 200, c1['sum'])
+        self.assertEqual(timeless(c1['bob']), timeless(c2['bob']))   # a reader with no rows: as if no other row were there
+        self.assertEqual(([p.get('fan') for p in c1['bob']['type'][1]['properties'] if p['column'] == 'amount'], c1['bob']['sum'][0]), ([None], 200), c1['bob'])
         # admin reads every line: O1's amount is on two of them, so the mark stays and the sum is refused, as on main
         self.assertEqual([p.get('fan') for p in c1['admin']['type']['properties'] if p['column'] == 'amount'], ['含重复计算：关联后一行变多行'])
         self.assertEqual(c1['admin']['sum'][0], 400)
@@ -219,6 +246,12 @@ class CreateKeyTests(ChainTests):
             # admin's own submit reads every row, as on main: the key two rows hold is refused
             mine = admin.post('/api/workspace/actions/submit', {'action': CHAIN['name'], 'key': {'订单号': ORDER_ID}, 'params': {**PARAMS, '3:承诺版本': '7', '3:承诺数量': '6'}, 'reason': 'x'})
             self.assertEqual(mine[0], 409, mine)
+            # the rule names only Ann: Bob reads no commitment, so whatever key he gives, the object he would create is not one he may read (403, as on main)
+            bobs = {v: team['bob'].post('/api/workspace/actions/submit', {'action': CHAIN['name'], 'key': {'订单号': ORDER_ID}, 'params': {**PARAMS, '3:承诺版本': v, '3:承诺数量': '6'}, 'reason': 'x'})
+                    for v in ('7', '8', '9')}
+            self.assertEqual({v: s for v, (s, _) in bobs.items()}, {'7': 403, '8': 403, '9': 403}, bobs)
+            self.assertEqual(text(bobs['7'][1]), text(bobs['9'][1]))
+            self.assertEqual(text(bobs['8'][1]), text(bobs['9'][1]))
 
 
 if __name__ == '__main__':
