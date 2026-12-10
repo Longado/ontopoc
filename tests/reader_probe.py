@@ -65,6 +65,8 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     ('workspace_store.check_key', 'write'): 'the key of the version an upload writes, checked in that write',
     ('object_actions.decide', 'write'): 'an approved delete writes the version without the row: every other row is written back',
     ('object_actions.chain_readable', 'integrity'): 'whether a person may read every object a chain reaches: each found by its key over every row, then judged by their own rule',
+    ('object_actions.key_index', 'integrity'): 'the rows _find searches, read once for a batch over an object set (action_batches): each kept key found over every row at '
+                                               'the approval, and whether a person may read every object of a batch, each then judged by their own rule (_may_read, O5)',
     ('object_actions._seen_by_submitter', 'integrity'): 'which objects an approval\'s step reaches that the submitter may read (O5): each found by its key over every row, then judged by their rule',
     ('notices._every_row', 'integrity'): 'a notice\'s run on the team\'s data: who a relation reaches (deliver) and an aggregate condition (_aggregate, by row number, as the statistic is keyed); how many it reached and whether a condition held go only to who reads every row read (counts_readable, _aggregates_readable)',
     ('object_views.view_summary', 'integrity'): 'a view\'s definition checked on the team\'s data (the rows it keeps, by row number); a reader is told only its rows among theirs (list_views, explorer._select)',

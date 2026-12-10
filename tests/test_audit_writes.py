@@ -44,6 +44,9 @@ ELSEWHERE = (   # module tests that drive the writes the D-2 world does not, thr
     'tests.test_sources.SourceServerTests.test_a_source_with_a_dataset_cannot_be_deleted_until_the_dataset_is_gone_and_its_schedules_go_with_it',
     'tests.test_sources.SourceServerTests.test_the_password_is_in_no_page_error_log_or_file',   # a pull that fails
     'tests.test_ontology_library.OntologyLibraryTests.test_import_preserves_namespaces_types_units_enums_and_unknown_cardinality',
+    'tests.test_action_batch.BatchTests.test_an_undo_batch_reverses_every_child_under_one_approval_and_a_delete_batch_comes_back',   # actions/batch, /decide, /undo
+    'tests.test_action_batch.BatchTests.test_a_child_is_decided_and_withdrawn_only_through_its_batch_and_withdraw_and_expiry_act_on_the_whole_batch',   # /withdraw
+    'tests.test_agent_batch_requests.TokenBatchTests.test_a_token_requests_an_edit_batch_that_waits_as_one_request_and_its_owner_cannot_approve_it',   # a token's batch
 )
 
 

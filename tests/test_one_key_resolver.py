@@ -500,6 +500,13 @@ RESOLVER_SITES: dict[str, str] = {
                         'the other end; the table asks the relation walk through the pivot, and tests.test_store_queries holds the chart to its Python reading',
     'explorer._key': 'surface: explorer related objects, chain step walk',   # a row's key on a relation's columns, every pair: _pivot reads it (and _reach, a chart grouped through a relation, which the table asks only through the pivot); a chain's edit step walks its relation through it too (object_actions.plan_step)
     'object_actions._find': 'surface: action submit',
+    'object_actions.key_index': 'NOT COVERED: the rows _find searches, read once and grouped by _key_of (as rows_with_key matches) for a batch over an object set; '
+                                'tests.test_action_batch holds a batch of one to the single submit and approval',
+    'object_actions._approved_on': 'NOT COVERED: an approved record of another action on the same object (the order between actions), its kept key against the row by '
+                                   '_key_of; needs written records',
+    'action_batches._key_tuple': 'NOT COVERED: a batch child\'s kept key in the plain form key_index groups by; needs written records',
+    'action_batches._approve': 'NOT COVERED: finds the object of each kept child record of a batch again at approval (key_index, as object_actions.decide finds one); '
+                               'needs written records',
     'workspace_questions._lookup': 'surface: query ONE',
     'workspace_store._key_of': 'surface: update-by-key upload, action submit',
     'workspace_store.merge_by_key': 'surface: update-by-key upload',

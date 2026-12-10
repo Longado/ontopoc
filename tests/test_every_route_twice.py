@@ -432,6 +432,7 @@ POST_CLASSES = {
     '/api/workspace/relations(/(update|confirm|preview))?': TRACE + '; ' + WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': TRACE + '; ' + WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': TRACE + '; ' + WRITES,
+    '/api/workspace/actions/batch(/(decide|withdraw|undo))?': TRACE + '; ' + WRITES + ' (one action over an object set, read as her rows: a batch of pending records, decided, withdrawn and undone as a whole: action_batches)',
     '/api/workspace/agent-requests': TRACE + '; ' + WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
     '/api/v1/objects/load': RUN_TWICE, '/api/v1/objects/aggregate': RUN_TWICE, '/api/v1/functions/call': RUN_TWICE + ' (each call keeps a run record of its own)',
     '/api/v1/actions/request': TRACE + '; ' + WRITES + ' (the agent request route\'s own submit: a pending record and a line of the append-only log, refused or not)',
@@ -1380,6 +1381,21 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     review('agent undo edit', t('agent undo edit', None, 'POST', '/api/workspace/actions/undo', {'id': edit.get('record'), 'reason': 'wrong price', 'profile': 'desk'}, token=token)[1])
     for action in TRACE_ACTIONS:
         view_of(action['name'])
+    # a batch (action_batches): Set amount over her orders but the one a hidden row repeats in key_repeat, in each mode, its replay, her own approval refused,
+    # bob's; the undo of it, withdrawn; her token's batch of one order, which bob rejects
+    batch = {'action': SET_AMOUNT['name'], 'object_set': {'type': 'order', 'filters': [{'field': 'order_id', 'op': 'ne', 'value': REPEAT_KEY}]}, 'params': {'amount': '1750'},
+             'reason': 'repriced', 'mode': 'each', 'idempotency_key': 'trace'}
+    _, batched = t('batch', lena, 'POST', '/api/workspace/actions/batch', batch)
+    batched = batched if isinstance(batched, dict) else {}
+    t('batch replay', lena, 'POST', '/api/workspace/actions/batch', batch)
+    t('batch decide own', lena, 'POST', '/api/workspace/actions/batch/decide', {'id': batched.get('id'), 'decision': 'approve'})
+    raw(bob, 'POST', '/api/workspace/actions/batch/decide', {'id': batched.get('id'), 'decision': 'approve'})
+    _, unbatched = t('batch undo', lena, 'POST', '/api/workspace/actions/batch/undo', {'id': batched.get('id'), 'reason': 'back again'})
+    t('batch undo withdraw', lena, 'POST', '/api/workspace/actions/batch/withdraw', {'id': (unbatched if isinstance(unbatched, dict) else {}).get('id')})
+    _, agent_batch = t('batch token', None, 'POST', '/api/workspace/actions/batch', {**batch, 'object_set': {'type': 'order', 'filters': [{'field': 'order_id', 'op': 'eq', 'value': EDITED}]},
+                                                                                   'params': {'amount': '1800'}, 'mode': 'all', 'idempotency_key': None, 'profile': 'desk'}, token=token)
+    raw(bob, 'POST', '/api/workspace/actions/batch/decide', {'id': (agent_batch if isinstance(agent_batch, dict) else {}).get('id'), 'decision': 'reject', 'note': REVIEW_NOTE})
+    view_of(SET_AMOUNT['name'])
     # her token: an agent's request to create, and the MCP tools that write, with the probe values; an outside tool through the fake server
     t('agent request', None, 'POST', '/api/workspace/agent-requests', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent', 'profile': 'desk'}, token=token)
     t('agent request v1', None, 'POST', '/api/v1/actions/request', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent v1', 'profile': 'desk'}, token=token)
