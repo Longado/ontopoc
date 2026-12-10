@@ -1329,7 +1329,7 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
         _, opened = t(f'chain create {key}', lena, 'POST', '/api/workspace/actions/submit', {'action': OPEN_ORDER['name'], 'key': {'customer_id': 'C012'},
                                                                                            'params': {**OPEN_PARAMS, '1:order_id': key}, 'reason': 'opened'})
         t(f'chain create {key} withdraw', lena, 'POST', '/api/workspace/actions/withdraw', {'id': opened.get('record') if isinstance(opened, dict) else 0})
-    renamed =must(bob.post('/api/workspace/actions/submit', {'action': RENAME['name'], 'key': {'customer_id': LONE['customer_id']}, 'params': {'name': 'Renamed by bob'}}), 'rename')
+    renamed = must(bob.post('/api/workspace/actions/submit', {'action': RENAME['name'], 'key': {'customer_id': LONE['customer_id']}, 'params': {'name': 'Renamed by bob'}}), 'rename')
     t('decide via notice', lena, 'POST', '/api/workspace/actions/decide', {'id': renamed['record'], 'decision': 'approve'})   # who it reached: over every order
     view_of(RENAME['name'])
     for action in TRACE_ACTIONS:
