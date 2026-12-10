@@ -138,9 +138,11 @@ def _read_problems(conn, content: dict, reader: reader_rows.Reader | None = None
     numbered, empty = None, set()
     if reader is not None:
         numbered = reader_rows.rows(conn, dataset, reader)
+        # each cell as text, as the explorer reads it (str: a cell SQLite holds as a BLOB comes back as bytes, which _describe cannot count or type)
+        held = {name: [None if (v := r.get(name)) is None else v if isinstance(v, str) else str(v) for _, r in numbered] for name in cols}
         cols = {name: (lambda said: {'type': said['inferred_type'], 'counts': json.loads(said['value_counts_json']) if said['value_counts_json'] else None})(
-            _describe([r.get(name) for _, r in numbered])) for name in cols}
-        empty = {name for name in cols if all(r.get(name) is None or str(r.get(name)).strip() == '' for _, r in numbered)}   # no value of theirs to put in order: none fails to
+            _describe(held[name])) for name in cols}
+        empty = {name for name in cols if all(v is None or v.strip() == '' for v in held[name])}   # no value of theirs to put in order: none fails to
     for f in content['filters']:
         if f['label'] not in meaning_labels(conn, content['type'], f['column']).values():
             problems.append(tr(f'“{f["label"]}”现在不是“{f["column"]}”已写的含义', f'"{f["label"]}" is no longer one of the meanings written for "{f["column"]}"'))
