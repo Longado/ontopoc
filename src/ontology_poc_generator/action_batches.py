@@ -119,8 +119,42 @@ def line_readable(conn, element: str, after: dict, user: dict | None) -> bool:
     if action is None:
         return False
     keys = after.get('keys') or []
-    return isinstance(keys, list) and all(isinstance(k, dict) for k in keys) and objects_readable(
+    if not isinstance(keys, list) or not all(isinstance(k, dict) for k in keys):
+        return False
+    if after.get('failed_count', len(keys)) != len(keys) and restriction(conn, oa.type_id(_content(action)['type']), user) is not None:   # objects it does not name
+        return False
+    return objects_readable(
         conn, element_row(conn, oa.type_id(_content(action)['type'])), [{'key': k, 'before': {}, 'after': {}} for k in keys], user)
+
+
+def set_readable(conn, query, user: dict | None) -> bool:
+    """Whether this person may read a stored object set as its submitter wrote it: every column its filters and its search read, its view, its pivot's
+    relation and start, and row numbers (the submitter's numbering) only when no row rule limits them on the type. Anyone else is shown the objects alone."""
+    from ontology_poc_generator import explorer   # the explorer reads this module's neighbours
+    if user is None or user.get('role') == 'admin':
+        return True
+    if not isinstance(query, dict) or not isinstance(query.get('type'), str):
+        return False
+    type_row = element_row(conn, oa.type_id(query['type']))
+    if type_row is None or not _visible(conn, type_row, user):
+        return False
+    hidden = hidden_columns(conn, type_row['element_id'], user)
+    columns = {p['column'] for p in _content(type_row)['properties']}
+    if any(not isinstance(f, dict) or f.get('field') not in columns or f.get('field') in hidden for f in query.get('filters') or []):
+        return False
+    if query.get('search') and hidden:   # a word may match a column kept from them
+        return False
+    if query.get('rows') is not None and restriction(conn, type_row['element_id'], user) is not None:
+        return False
+    if query.get('view'):
+        found = element_row(conn, explorer.view_id(query['view']))
+        if found is None or not explorer.view_visible(conn, found, user):
+            return False
+    pivot = query.get('pivot')
+    if pivot:
+        found = element_row(conn, explorer.relation_id(pivot.get('relation')))
+        return found is not None and explorer._relation_visible(conn, found, user) and set_readable(conn, pivot.get('source'), user)
+    return True
 
 
 def view(conn, batch: dict, user: dict | None, children: list[dict] | None = None) -> dict:
@@ -135,8 +169,10 @@ def view(conn, batch: dict, user: dict | None, children: list[dict] | None = Non
     same_person = user is not None and batch['submitted_by_user_id'] is not None and user['id'] == batch['submitted_by_user_id']
     by_token = batch['token_id'] is not None
     pending = batch['state'] == 'pending'
+    stored = json.loads(batch['set_json'])
+    shown = {'set': stored, 'set_versions': json.loads(batch['set_versions_json'])} if set_readable(conn, stored, user) else {}   # else the objects alone
     return {'id': batch['id'], 'action': _content(action)['name'], 'type': t['english_name'], 'type_name': t['name'], 'kind': batch['op'], 'mode': batch['mode'],
-            'state': batch['state'], 'count': batch['count'], 'set': json.loads(batch['set_json']), 'set_versions': json.loads(batch['set_versions_json']),
+            'state': batch['state'], 'count': batch['count'], **shown,
             'params': json.loads(batch['params_json']), 'reason': batch['reason'],
             'objects': [{'record': c['id'], 'key': json.loads(c['key_json']), 'state': c['state'], 'before': cut(json.loads(c['before_json'])), 'after': cut(json.loads(c['after_json']))} for c in children],
             'skipped': json.loads(batch['skipped_json']), 'dataset': batch['dataset'], 'dataset_version': batch['dataset_version'],
@@ -221,12 +257,16 @@ def _insert_batch(conn, fields: dict) -> int:
 
 
 def _refused(conn, who, element_id: str, message: str, attempt: dict, failed: list[dict], status: int, code: str):
-    """The refused batch on the action's log (one line, naming up to MAX_LISTED objects with their codes), then the refusal."""
+    """The refused batch on the action's log (one line, naming up to MAX_LISTED objects with their codes), then the refusal. The line names the objects that
+    failed and how many, never how many the set held: a reader a row rule limits reads it only when it names every failed object and each is one of theirs
+    (line_readable), and the set's other objects may be rows kept from them."""
     listed = failed[:MAX_LISTED]
+    said = tr(f'{len(failed)} 个对象没有通过检查，什么都没有提交', f'{len(failed)} objects did not pass their checks, so nothing was submitted')
     conn.execute('BEGIN IMMEDIATE')
     try:
-        log_line(conn, _unsigned(who), element_id, 'action_refused', after={'record': None, 'keys': [f['key'] for f in listed], 'failed': listed, 'reason': message, 'attempt': attempt,
-                                                                            'text': tr(f'{_unsigned(who)} 的批量提交被拒：{message}', f'{_unsigned(who)}: batch submit refused: {message}')})
+        log_line(conn, _unsigned(who), element_id, 'action_refused', after={'record': None, 'keys': [f['key'] for f in listed], 'failed': listed, 'failed_count': len(failed),
+                                                                            'reason': said, 'attempt': attempt,
+                                                                            'text': tr(f'{_unsigned(who)} 的批量提交被拒：{said}', f'{_unsigned(who)}: batch submit refused: {said}')})
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')
@@ -241,7 +281,7 @@ def _request_hash(content: dict, query: dict, params, reason: str, mode: str) ->
 def submit(conn, payload, who: str | None, user: dict | None, inside=None) -> dict:
     """POST /api/workspace/actions/batch: see the module's words. The batch as read back, with replayed: true for a replay. `inside(conn, batch_id)`: run in the
     submit's write once the batch is in it (an agent's request keeps its line there, and may stop the write by raising: agent_requests.submit_batch)."""
-    from ontology_poc_generator.explorer import normalize_query, select   # the explorer reads this module's neighbours
+    from ontology_poc_generator.explorer import normalize_query, select_some   # the explorer reads this module's neighbours
     payload = payload if isinstance(payload, dict) else {}
     row = oa._action_row(conn, payload.get('action'), user)
     content = _content(row)
@@ -275,11 +315,17 @@ def submit(conn, payload, who: str | None, user: dict | None, inside=None) -> di
             if waiting >= MAX_PENDING:
                 done = ('pending', waiting)
         if done is None:
-            got = select(conn, user, query)   # the submitter's rows (reader_rows): a row kept from them is not in their set
             t = _content(element_row(conn, oa.type_id(content['type'])))
-            keys = list({_key_tuple(t, r['rec']): {c: r['rec'].get(c) for c in t['key']} for r in got['rows']}.values())   # one object per key, as every key is resolved
+            seen: dict = {}
+
+            def enough(rows):   # one object per key, as every key is resolved: read up to the first key past the cap, no further
+                r = rows[-1]['rec']
+                seen.setdefault(_key_tuple(t, r), {c: r.get(c) for c in t['key']})
+                return len(seen) > most
+            got = select_some(conn, user, query, enough)   # the submitter's rows (reader_rows): a row kept from them is not in their set
+            keys = list(seen.values())
             if len(keys) > most:
-                done = ('too_many', len(keys))
+                done = ('too_many', most)
             elif not keys:
                 done = ('empty', 0)
         if done is None:
@@ -327,13 +373,13 @@ def submit(conn, payload, who: str | None, user: dict | None, inside=None) -> di
         raise
     what, value = done
     if what == 'replay':
-        return _read_back(conn, value[0], user, replayed=True)
+        return _read_back_if_readable(conn, value[0], user, replayed=True)
     if what == 'conflict':
         raise BatchRefused(tr('这个 idempotency_key 已经用在另一个请求上：同一个键只能重放同一个请求', 'This idempotency_key was already used for another request: a key replays only the same request'), 409, 'idempotency_conflict')
     if what == 'pending':
         raise BatchRefused(tr(f'你已经有 {value} 个批量在等批准，最多 {MAX_PENDING} 个：等人处理了再提交', f'You already have {value} batches waiting for approval, and at most {MAX_PENDING} may wait: submit again once a person has dealt with some'), 409, 'pending_batches')
     if what == 'too_many':
-        raise BatchRefused(tr(f'这个对象集有 {value} 个对象，一个批量最多 {most} 个：请缩小对象集', f'This object set holds {value} objects, and a batch takes at most {most}: narrow the set'), 413, 'too_many')
+        raise BatchRefused(tr(f'这个对象集有 {value} 个以上的对象，一个批量最多 {most} 个：请缩小对象集', f'This object set holds more than {value} objects, and a batch takes at most {most}: narrow the set'), 413, 'too_many')
     if what == 'empty':
         raise BatchRefused(tr('这个对象集里没有对象', 'This object set holds no objects'), 400, 'empty')
     message = tr(f'{len(failed)} 个对象没有通过检查（共 {value} 个），什么都没有提交', f'{len(failed)} of the {value} objects did not pass their checks, so nothing was submitted')
@@ -564,7 +610,15 @@ def withdraw(conn, payload, who: str | None, user: dict | None) -> dict:
         raise TypeRefused(tr('这个批量已经处理过了', 'This batch has already been handled'), 409)
     _set_all(conn, batch, _children(conn, batch['id']), 'withdrawn', who, user, None, None, 'action_withdrawn', lambda c: tr(f'{who} 撤回了 #{c["id"]}', f'{who} withdrew #{c["id"]}'),
              tr(f'{_unsigned(who)} 撤回了批量 #{batch["id"]}', f'{_unsigned(who)} withdrew batch #{batch["id"]}'))
-    return _read_back(conn, batch['id'], user)
+    return _read_back_if_readable(conn, batch['id'], user)
+
+
+def _read_back_if_readable(conn, batch_id: int, user: dict | None, **more) -> dict:
+    """The batch as read back to who may still read every object of it; to its submitter whose row rule has narrowed since, its id and state alone."""
+    batch = _row(conn, batch_id)
+    if _readable(conn, batch, user):
+        return {**view(conn, batch, user), **more}
+    return {'id': batch['id'], 'state': batch['state'], **more}
 
 
 def expire_old(conn, cutoff: str) -> None:

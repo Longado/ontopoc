@@ -23,6 +23,8 @@ them (and then no free text that might quote one)."""
 from __future__ import annotations
 
 import json
+import math
+import re
 
 from ontology_poc_generator.lang import tr
 
@@ -43,7 +45,7 @@ STATEMENTS = (
     '''CREATE TABLE IF NOT EXISTS agent_request (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, op TEXT NOT NULL CHECK (op IN ('submit', 'undo')), token_id INTEGER, token_label TEXT, user_id INTEGER, who TEXT,
         profile TEXT, profile_name TEXT, profile_version INTEGER, action TEXT, action_id TEXT, type_id TEXT, inputs_json TEXT NOT NULL,
-        outcome TEXT NOT NULL CHECK (outcome IN ('waiting', 'refused')), code TEXT, reason TEXT, status INTEGER, record_id INTEGER)''',
+        outcome TEXT NOT NULL CHECK (outcome IN ('waiting', 'refused', 'replayed')), code TEXT, reason TEXT, status INTEGER, record_id INTEGER)''',
     'CREATE INDEX IF NOT EXISTS agent_request_token ON agent_request(token_id, id)',
     'CREATE INDEX IF NOT EXISTS agent_request_record ON agent_request(record_id)',
     "CREATE TRIGGER IF NOT EXISTS agent_request_no_update BEFORE UPDATE ON agent_request BEGIN SELECT RAISE(ABORT, 'agent_request is append-only'); END",
@@ -60,11 +62,33 @@ class RequestRefused(Exception):
         self.status, self.code, self.request = status, code, request
 
 
+OUTCOMES_BEFORE = "outcome IN ('waiting', 'refused')"   # the outcomes a table made before a batch's replay was kept (outcome replayed)
+
+
 def _tables(conn) -> None:
+    """The log's table, made or brought up to date inside the caller's write."""
+    found = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_request'").fetchone()
+    if found is not None and OUTCOMES_BEFORE in found[0]:
+        _allow_replayed(conn, found[0])
     for statement in STATEMENTS:
         conn.execute(statement)
     if 'batch_id' not in {r[1] for r in conn.execute('PRAGMA table_info(agent_request)')}:   # the batch a request made (action_batches), on a line kept before batches too
         conn.execute('ALTER TABLE agent_request ADD COLUMN batch_id INTEGER')
+
+
+def _allow_replayed(conn, sql: str) -> None:
+    """A table made before outcome replayed: rebuilt with it, every line and id kept (the id counter too), the triggers and indexes made again after."""
+    from ontology_poc_generator.workspace_store import _plain_rename
+    columns = ', '.join(r[1] for r in conn.execute('PRAGMA table_info(agent_request)'))
+    counter = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'agent_request'), 0), COALESCE((SELECT MAX(id) FROM agent_request), 0))").fetchone()[0]
+    rebuilt = sql.replace(OUTCOMES_BEFORE, "outcome IN ('waiting', 'refused', 'replayed')", 1)
+    with _plain_rename(conn):
+        conn.execute(re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?agent_request"?', 'CREATE TABLE agent_request_rebuilt', rebuilt, count=1))
+        conn.execute(f'INSERT INTO agent_request_rebuilt({columns}) SELECT {columns} FROM agent_request')
+        conn.execute('DROP TABLE agent_request')   # its triggers and indexes with it: STATEMENTS makes them again
+        conn.execute('ALTER TABLE agent_request_rebuilt RENAME TO agent_request')
+    conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('agent_request', 'agent_request_rebuilt')")
+    conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('agent_request', ?)", (counter,))
 
 
 def _made(conn) -> bool:
@@ -250,10 +274,12 @@ class _OverLimit(Exception):
     """Inside a batch's write: this token has as many requests waiting as it may (str(): why)."""
 
 
-def submit_batch(conn, payload, who: str | None, user: dict | None, undo: bool = False) -> dict:
+def submit_batch(conn, payload, who: str | None, user: dict | None, undo: bool = False, limits=None) -> dict:
     """POST /api/workspace/actions/batch {action, object_set, params, reason?, mode?, idempotency_key?, profile?} with a token: a batch of an edit action over at
     most action_batches.MAX_TOKEN_BATCH objects, for a person to approve; one waiting request of the token, kept like every other call. An undo of a batch
-    (batch_undo) and a batch of anything but an edit (batch_kind) are a person's at the page. {request, batch fields...}; else RequestRefused with its code."""
+    (batch_undo) and a batch of anything but an edit (batch_kind) are a person's at the page. Every call, refused or not, is charged to the token's and its
+    person's rate (`limits`: api_v1.RateLimit, the one /api/v1 charges): past it, rate_limit before the set is read. A replay is kept as a line of its own
+    (outcome replayed). {request, batch fields...}; else RequestRefused with its code."""
     from ontology_poc_generator import action_batches, object_actions
     from ontology_poc_generator.object_types import TypeRefused, _content, element_row, type_id
     from ontology_poc_generator.type_access import hidden_columns
@@ -264,6 +290,12 @@ def submit_batch(conn, payload, who: str | None, user: dict | None, undo: bool =
               'mode': _scalar(payload.get('mode'))}
     fields = _fields('submit', payload, who, user, action=name, inputs=inputs)
     refuse = lambda code, status, message: _refuse(conn, fields, code, status, message)
+    if limits is not None:
+        from ontology_poc_generator.api_v1 import _askers   # api_v1 reads this module
+        wait = limits.take(*_askers(user))
+        if wait:
+            retry = max(1, math.ceil(wait))
+            refuse('rate_limit', 429, tr(f'请求太快了，请 {retry} 秒后再试', f'Too many requests. Try again in {retry} seconds'))
     if undo:
         refuse('batch_undo', 403, tr('令牌不能撤销批量：要由人在页面上提交撤销', 'A token cannot undo a batch: a person submits the undo at the page'))
     profile = _caller(conn, fields, payload, user, ('提交批量请求', 'submits a batch', 'request a batch'))
@@ -294,7 +326,20 @@ def submit_batch(conn, payload, who: str | None, user: dict | None, undo: bool =
         refuse(exc.code or 'refused', exc.status, str(exc))
     except TypeRefused as exc:   # the set or the action as the explorer and the action's page read them
         refuse('object_set' if exc.status == 400 else 'no_action', exc.status, str(exc))
-    return made   # a replay (replayed: true) writes nothing new: the request it made the first time stands
+    if not made.get('replayed'):
+        return made
+    conn.execute('BEGIN IMMEDIATE')   # a replay writes no batch: the line that says it was asked again, and the action's log line
+    try:
+        request = _keep(conn, fields, 'replayed', batch=made['id'])
+        from ontology_poc_generator.workspace_store import log_line
+        signer = who or tr('未署名', 'unsigned')
+        log_line(conn, signer, fields['action_id'], 'action_batch_replayed', after={'batch': made['id'], 'request': request, 'text': tr(
+            f'{signer} 重放了批量 #{made["id"]} 的请求：没有写入新的东西', f'{signer} replayed the request of batch #{made["id"]}: nothing new was written')})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    return {**made, 'request': request}
 
 
 def undo(conn, payload, who: str | None, user: dict | None) -> dict:
@@ -414,8 +459,18 @@ def _view(conn, line: dict, user: dict | None) -> dict:
             shown['undo_of'] = inputs['undo_of']
     else:
         shown = inputs
+    if isinstance(shown, dict) and shown.get('object_set') is not None:   # a batch's set: as its page shows it, to who may read every column, view and relation it names
+        from ontology_poc_generator.action_batches import set_readable   # action_batches reads this module
+        try:
+            asked = json.loads(shown['object_set'])
+        except ValueError:
+            asked = None
+        if not set_readable(conn, asked, user):
+            shown = {k: v for k, v in shown.items() if k != 'object_set'}
     quiet = (every and line['type_id'] is not None) or bool(columns)   # a refusal before any action was known says no value: it is shown
-    state = 'refused' if line['outcome'] == 'refused' else ('waiting' if rec is None or rec[0] == 'pending' else rec[0])
+    batch = conn.execute('SELECT state FROM action_batch WHERE id = ?', (line['batch_id'],)).fetchone() if line.get('batch_id') else None   # a batch's line: the batch's state
+    now = rec[0] if rec is not None else batch[0] if batch is not None else None
+    state = 'refused' if line['outcome'] == 'refused' else ('waiting' if now is None or now == 'pending' else now)
     return {'id': line['id'], 'at': line['at'], 'op': line['op'], 'who': line['who'], 'token': None if line['token_id'] is None else {'id': line['token_id'], 'label': line['token_label']},
             'profile': None if line['profile'] is None else {'id': line['profile'], 'name': line['profile_name'], 'version': line['profile_version']},
             'action': line['action'], 'action_gone': line['action_id'] is not None and element_row(conn, line['action_id']) is None,

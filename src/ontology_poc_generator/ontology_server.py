@@ -1666,7 +1666,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         elif route == '/undo' and self.user.get('token_id') is not None:   # so is its undo: the only other route a token makes a pending record by
                             body = agent_requests.undo(conn, payload, who, self.user)
                         elif route in ('/batch', '/batch/undo') and self.user.get('token_id') is not None:   # a token's batch is an agent's request too (agent_requests.submit_batch); it undoes none
-                            body = agent_requests.submit_batch(conn, payload, who, self.user, undo=route == '/batch/undo')
+                            body = agent_requests.submit_batch(conn, payload, who, self.user, undo=route == '/batch/undo', limits=api['limits'])   # charged as /api/v1 calls are
                         else:
                             body = handlers[route](conn, payload, who, self.user)
                 finally:

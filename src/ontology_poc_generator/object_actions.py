@@ -856,28 +856,30 @@ def _record(conn, record_id, user: dict | None) -> dict:
 
 
 def key_index(conn, type_content: dict, dataset: dict, reader=False) -> dict:
-    """The rows _find searches for `reader`, read once and grouped by their key in its plain form (_key_of, as rows_with_key matches): for a caller that looks up
-    many keys on one version (a batch, action_batches)."""
-    limited = reader is not False and reader_rows.reader_of(conn, reader).limit(conn, dataset['name']).clauses is not None
-    records = reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, reader)) if limited else reader_rows.everything(conn, dataset, 'integrity')
-    out: dict = {}
-    for _, r in records:
-        out.setdefault(_key_of(r, type_content['key']), []).append(r)
-    return out
+    """The rows _find searches for `reader`, read once and grouped by their key (_find's grouped form): for a caller that looks up many keys on one version
+    (a batch, action_batches), passed back to _find as its `index`."""
+    return _find(conn, type_content, dataset, None, reader=reader, grouped=True)
 
 
-def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missing: bool = False, reader=False, every: bool = False, index: dict | None = None):
+def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missing: bool = False, reader=False, every: bool = False, index: dict | None = None,
+          grouped: bool = False):
     """The row of the dataset with this key (matched in its plain form: workspace_store.rows_with_key), or None. When more than one row holds the key (3 and
     3.00, in a version written after the key check passed) no row is chosen: TypeRefused (409), so an action never lands on a row other than the one named.
     The refusal names neither the rows nor how many: it can come before the check of whether this person may read them (the type's own key check says
     which keys repeat, to whoever may see it). `ambiguous_as_missing`: None instead, for a page that only shows a record. `reader`: the person whose rows
     are searched when a row rule limits them on the dataset (a preview, a submit, a page: a row they may not read is not there for them, so neither is a
-    repeat it makes; the approval reads every row and stops it, decide); False, every row. `every`: the list of every row holding the key. `index`: key_index of the same dataset for the same reader, read once by the caller."""
+    repeat it makes; the approval reads every row and stops it, decide); False, every row. `every`: the list of every row holding the key. `index`: key_index of the same dataset for the same reader, read once by the caller. `grouped`: no key looked up, the rows searched
+    grouped by their key in its plain form (_key_of, as rows_with_key matches): {key tuple: [rows]}, the `index` of later calls."""
     if index is not None:
         found = list(index.get(tuple(_canonical(None if key.get(c) is None else str(key[c])) for c in type_content['key']), []))
     else:
         limited = reader is not False and reader_rows.reader_of(conn, reader).limit(conn, dataset['name']).clauses is not None
         records = reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, reader)) if limited else reader_rows.everything(conn, dataset, 'integrity')   # every row: a key taken is the team's fact; who may be told is decided after
+        if grouped:
+            out: dict = {}
+            for _, r in records:
+                out.setdefault(_key_of(r, type_content['key']), []).append(r)
+            return out
         found = rows_with_key([r for _, r in records], type_content['key'], key)
     if every:
         return found
