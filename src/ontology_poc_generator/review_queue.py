@@ -114,7 +114,7 @@ def _item(conn, row: dict, user: dict | None, light: bool = False) -> dict | Non
             shown = derived_trial(conn, content, user)
             base['lines'] = [{'ok': True, 'text': describe_derived(conn, content)}, *shown['lines'],
                              *[{'ok': w['state'] == 'confirmed', 'text': tr(f'“{w["name"]}”{"已确认" if w["state"] == "confirmed" else "还没有确认"}', f'"{w["name"]}" is {"confirmed" if w["state"] == "confirmed" else "not confirmed yet"}')} for w in view['waiting_on']]]
-            view['seen'] = shown['seen']
+            view['seen'] = shown.get('seen')   # a trial with a problem has nothing to confirm against
             view['new_values'] = [] if view['limited_by_rule'] else derived_new_values(conn, row)
     elif element_id.startswith(PIPELINE_PREFIX):
         if not pipeline_visible(conn, row, user):
