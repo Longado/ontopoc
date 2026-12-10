@@ -978,6 +978,30 @@ def _reads(sc: dict, parts: dict, query, used: list, spec) -> tuple[list[str], l
     return read, walked, fields
 
 
+def walked_types(conn, element_ids) -> list[str]:
+    """The English names of every type whose rows these definitions read: a type itself, a derived property's path (its 'types'), a view's type, and through
+    them the derived properties a view's conditions or a property's own definition name, recursively. Read from the definitions as they are on file."""
+    out, todo, seen = [], list(element_ids), set()
+    while todo:
+        element_id = todo.pop(0)
+        if element_id in seen:
+            continue
+        seen.add(element_id)
+        if element_id.startswith(TYPE_PREFIX):
+            out.append(element_id[len(TYPE_PREFIX):])
+            continue
+        row = element_row(conn, element_id) if element_id.startswith((DERIVED_PREFIX, VIEW_PREFIX)) else None
+        if row is None or not row['content_json']:
+            continue
+        content = _content(row)
+        if element_id.startswith(DERIVED_PREFIX):
+            out += content.get('types') or [content['type']]
+        else:
+            out.append(content['type'])
+        todo += [derived_id(content['type'], d['property']) for d in content.get('derived') or [] if isinstance(d, dict) and d.get('property')]
+    return list(dict.fromkeys(out))
+
+
 def _used_definitions(conn, sc: dict, parts: dict, read: list[str], walked: list[str], fields: set, views: list[dict]) -> tuple[list[dict], list[dict], dict]:
     """(the definitions the answer stood on with their version and who confirmed them, the types it read, {dataset: version} it read): the types, the
     relations, the views whose rows it read, and the meanings of the code columns the answer used."""
@@ -1891,14 +1915,21 @@ def _limit_list(limit) -> list | None:
     return limit_as_list(limit)
 
 
-def _rules_read(sc: dict, result: dict) -> dict:
-    """The row rules each type an answer read was under when it was worked out, so that reopening it can tell when they have changed."""
-    return {t['id']: _limit_list(sc['types'][t['id']]['limit']) for t in result.get('types', []) if t['id'] in sc['types']}
+def _rows_read(conn, sc: dict, result: dict) -> list[str]:
+    """The types an answer read rows of: those it names (result['types']) and those the definitions it stood on read, a derived property's path (walked_types)
+    included. Kept with it for reopening only: what the answer says it read stays as it was."""
+    ids = [t['id'] for t in result.get('types', [])] + walked_types(conn, [d['id'] for d in result.get('definitions') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)])
+    return [k for k in dict.fromkeys(ids) if k in sc['types']]
 
 
-def _hidden_read(sc: dict, result: dict) -> dict:
-    """{type id: the columns kept from the asker then}, for the types an answer read: a column kept from them later withholds it."""
-    return {t['id']: sorted(sc['types'][t['id']]['hidden']) for t in result.get('types', []) if t['id'] in sc['types']}
+def _rules_read(conn, sc: dict, result: dict) -> dict:
+    """The row rules each type an answer read rows of was under when it was worked out, so that reopening it can tell when they have changed."""
+    return {k: _limit_list(sc['types'][k]['limit']) for k in _rows_read(conn, sc, result)}
+
+
+def _hidden_read(conn, sc: dict, result: dict) -> dict:
+    """{type id: the columns kept from the asker then}, for the types an answer read rows of: a column kept from them later withholds it."""
+    return {k: sorted(sc['types'][k]['hidden']) for k in _rows_read(conn, sc, result)}
 
 
 def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None, link=None, thread=None) -> dict:
@@ -1981,7 +2012,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         model_text.check('record', 'qa_question', {'question': question, 'answer': _without_rows(result)})
     def insert() -> int:
         return conn.execute('INSERT INTO qa_question(user_id, asked_by, question, asked_at, status, answer_json, definitions_json, dataset_versions_json, types_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                            (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(sc, result), 'hidden_columns': _hidden_read(sc, result)}, ensure_ascii=False),
+                            (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(conn, sc, result), 'hidden_columns': _hidden_read(conn, sc, result)}, ensure_ascii=False),
                              json.dumps(result['definitions'], ensure_ascii=False), json.dumps(result['datasets'], ensure_ascii=False), json.dumps(result['types'], ensure_ascii=False))).lastrowid
     if through is not None:   # the link checked again under the write lock: revoked or expired since the ask began, nothing is kept or returned
         question_id = profile_links.kept(conn, user, link, lambda: (insert(), chosen['said']['version']))
@@ -2202,9 +2233,17 @@ def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = T
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': types},
                 'reason': tr(f'这条回答用到的对象类型你现在看不到了：{"、".join(types)}，所以不再显示它。', f'You can no longer see the object types this answer used: {", ".join(types)}, so it is no longer shown.') if types else tr('这条回答说到的定义你现在看不到了，所以不再显示它。', 'You can no longer see a definition this answer mentions, so it is no longer shown.')}
     rules = record.pop('rules', {})
-    moved = [t['name'] for t in record['types'] if t['id'] in rules and _limit_list(restriction(conn, type_id(t['id']), user)) != rules[t['id']]] if owner else []
     hidden_then = record.pop('hidden_columns', {})
-    kept_now = [t['name'] for t in record['types'] if not hidden_columns(conn, type_id(t['id']), user) <= set(hidden_then.get(t['id'], []))]
+    names = {**{k: _content(row)['name'] for k in [*rules, *hidden_then] if (row := element_row(conn, type_id(k))) is not None and row['content_json']},
+             **{t['id']: t['name'] for t in record['types']}}   # the types it names first, as they were named; then those a derived property walked
+    moved = [names[k] for k in rules if k in names and _limit_list(restriction(conn, type_id(k), user)) != rules[k]] if owner else []
+    kept_now = [names[k] for k in dict.fromkeys([*(t['id'] for t in record['types']), *hidden_then]) if k in names and not hidden_columns(conn, type_id(k), user) <= set(hidden_then.get(k, []))]
+    # an answer kept before the types a derived property walks were kept with it: under what rule those rows were read is not known, so a person a row rule or a
+    # kept column now limits on one of them is not shown it (the figure may be of rows kept from them); a person no rule limits there reads nothing kept from them
+    unknown = {k: _content(row)['name'] for k in walked_types(conn, [d['id'] for d in record.get('definitions') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)])
+               if k not in rules and k not in hidden_then and (row := element_row(conn, type_id(k))) is not None and row['content_json']}
+    kept_now = list(dict.fromkeys([*kept_now, *(name for k, name in unknown.items() if hidden_columns(conn, type_id(k), user))]))
+    moved = list(dict.fromkeys([*moved, *(name for k, name in unknown.items() if owner and restriction(conn, type_id(k), user) is not None)]))
     if kept_now:   # a column read then may now be kept from this person: the answer may hold its values
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': kept_now},
                 'reason': tr(f'“{"、".join(kept_now)}”有属性后来不让你看了，这条回答可能用到它，所以不再显示，请重新问一次。', f'A property of "{", ".join(kept_now)}" is now kept from you and this answer may have used it, so it is no longer shown. Ask again.')}
