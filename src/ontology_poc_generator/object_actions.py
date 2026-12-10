@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from ontology_poc_generator.accounts import get_user, list_users, two_person
-from ontology_poc_generator import reader_rows
+from ontology_poc_generator import reader_rows, rights
 from ontology_poc_generator.agent_requests import agent_of
 from ontology_poc_generator.object_types import (
     edit_sends_back,
@@ -925,11 +925,12 @@ def expire_old(conn) -> None:
 
 # --- running an action ---------------------------------------------------------------------------------------------------------------------------------
 
-def _refuse(conn, who: str | None, element_id: str, message: str, attempt: dict, status: int = 409, change: str = 'action_refused', record: int | None = None):
-    """Write the refused attempt to the action's log (who, what was asked, why), then raise it."""
+def _refuse(conn, who: str | None, element_id: str, message: str, attempt: dict, status: int = 409, change: str = 'action_refused', record: int | None = None,
+            code: str | None = None):
+    """Write the refused attempt to the action's log (who, what was asked, why), then raise it; `code`: a rights refusal's reason code, said in the reply."""
     what = {'submit': tr('提交', 'submit'), 'approve': tr('批准', 'approve'), 'reject': tr('驳回', 'reject'), 'undo': tr('撤销', 'undo')}[attempt['op']]
     log_line(conn, who or tr('未署名', 'unsigned'), element_id, change, after={'record': record, 'text': tr(f'{who or "未署名"} 的{what}被拒：{message}', f'{who or "unsigned"}: {what} refused: {message}'), 'reason': message, 'attempt': attempt})
-    raise TypeRefused(message, status)
+    raise TypeRefused(message, status, {'code': code} if code else None)
 
 
 def _fits(kind: str, wanted: str) -> bool:
@@ -1489,6 +1490,12 @@ def _moved(conn, t: dict, columns, then: dict, now: dict, word: str) -> list[str
             for c in columns if _canonical(now.get(c)) != _canonical(then.get(c))]
 
 
+def _datasets_written(rec: dict) -> list[str]:
+    """The datasets an approval of this record writes: its type's, and for a chain every step's, as planned at the submit."""
+    planned = json.loads(rec.get('steps_json') or '{}') if rec.get('steps_json') else {}
+    return list(dict.fromkeys([rec['dataset'], *(s['dataset'] for s in planned.get('steps') or [] if isinstance(s, dict) and isinstance(s.get('dataset'), str))]))
+
+
 def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     """{id, decision: 'approve' | 'reject', note?}: another builder (the submitter only when two-person confirmation is off) approves or rejects a pending record.
     Approving writes a new version of the dataset with the action on it, unless the data moved since the submit (an edit: the dataset or the object's values; a create:
@@ -1540,6 +1547,10 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         _set_state(conn, rec, 'rejected', who, user, note, None, 'action_rejected',
                    tr(f'{who} 驳回了 #{rec["id"]}（{rec["submitted_by"]} 提交）：{shown}', f'{who} rejected #{rec["id"]} (submitted by {rec["submitted_by"]}): {shown}') + (tr(f'，{note}', f', {note}') if note else ''))
         return {'state': 'rejected'}
+    for name in _datasets_written(rec):   # the approver writes the rows: they must be allowed to edit every type on what the approval writes (rights.may_write_dataset)
+        verdict = rights.may_write_dataset(conn, user, name)
+        if not verdict.ok:
+            _refuse(conn, who, rec['action_id'], verdict.text, attempt, 403, record=rec['id'], code=verdict.code)
     if action['state'] != 'confirmed':
         refuse(tr(f'这个行为现在{STATE_WORDS.get(action["state"], action["state"])}，不能批准：先让它回到已确认', f'This action {STATE_WORDS.get(action["state"], action["state"])}, so this cannot be approved: get it confirmed again first'))
     if type_row['state'] != 'confirmed':

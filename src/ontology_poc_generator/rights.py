@@ -18,7 +18,7 @@ page shows in place of the Edit button and a refused POST answers with (EN and Z
 
 The rows behind a type follow its list too (may_write_dataset): writing a dataset (an upload, a pull or refresh, a pipeline's output, deleting it, a schedule
 that does one later, and each scheduled run, as its maker) needs the right to edit every type the dataset backs; one that backs no type keeps the builder's
-rule. Groups on types, shared definitions and the rows an approved action writes have no list of their own yet (NOT_COVERED).
+rule. Every writer of a dataset version is listed in DATASET_WRITERS; groups on types and shared definitions have no list of their own yet (NOT_COVERED).
 
 withheld() is the same question asked where a confirmation, an approval or a checked number is written (workspace_store.element_state_writes,
 object_types.write_confirmation, object_actions._write_state...), of the person acting in this thread: a route that carries a confirmation in its body
@@ -296,11 +296,24 @@ def may(conn, user: dict | None, cap: str, asset: tuple[str, object] | None = No
 # --- the rows behind a type -----------------------------------------------------------------------------------------------------------------------------
 
 # What no edit list covers yet: any builder whose role holds the capability decides it, as before the lists. Named so the gap is not silent; covering one is a
-# decision of its own (tests/test_dataset_rights.py names this set).
+# decision of its own (tests/test_dataset_rights.py names this set). A key with a dot is a writer of a dataset version the sweep there finds (DATASET_WRITERS).
 NOT_COVERED = {
     'type_group': 'groups on object types (type_groups): a builder with edit_types sets a group and moves into it any type they may see',
     'shared_definition': 'value types and shared properties (shared_definitions): a builder with edit_types writes, edits and deletes one',
-    'action_rows': "the rows an approved action writes into a type's dataset (object_actions): decided by the action's own confirmation and approval",
+    'workspace_store.check_bundle': "the early screen's build stores its tables with keeps_current: a name that has a current version keeps it, so no type's rows "
+                                    'change (a name with none gets one: no type reads it yet)',
+}
+
+# Every place in the product that stores a dataset version and makes it current, or removes one (module.function), and what holds it to may_write_dataset.
+# tests/test_dataset_rights.py finds each call of the writers and fails on one listed neither here nor in NOT_COVERED.
+DATASET_WRITERS = {
+    'workspace_datasets.upload': '_part_jobs: refuse_dataset for each name, before the file is planned (the preview runs the same upload on a copy)',
+    'workspace_datasets.delete_dataset': 'ontology_server.workspace_delete: may_write_dataset before the readers are named',
+    'workspace_sources.refresh_table': 'pull_table (and refresh_dataset through it) before the database is read; again under the lock; a schedule: _run_source',
+    'workspace_pipelines._write_outputs': 'run_now and fill_answers before the run; again after BEGIN IMMEDIATE; editing, confirming and making the pipeline too',
+    'object_actions.decide': 'the approver, on every dataset the approval writes (_datasets_written), before any row is written',
+    'object_actions._write_step': "a chain's step, written inside decide after its approver was checked on every step's dataset",
+    'case_drafter.draft': 'before the model is asked; again under the lock beside _name_free',
 }
 
 
@@ -324,7 +337,8 @@ def _dataset_text(conn, user: dict | None, name: str, english: str, verdict: Ver
 
 def may_write_dataset(conn, user: dict | None, name: str) -> Verdict:
     """Whether this person may write the dataset `name`: upload to it (a new version, overwrite, update by key), pull or refresh it, write it as a pipeline's
-    output, delete it, or make a schedule that does one of these later. They must be allowed to edit every type that reads it (may, edit_types, on each); the
+    output (or write, edit or confirm the pipeline that does), approve an action that writes it, draft a case set into it, delete it, or make a schedule that
+    does one of these later. They must be allowed to edit every type that reads it (may, edit_types, on each); the
     first refusal is the answer, with its code (base, role or list). A dataset no type reads keeps the builder's rule: the route's capability decides."""
     if user is None or user.get('role') == 'admin':
         return YES

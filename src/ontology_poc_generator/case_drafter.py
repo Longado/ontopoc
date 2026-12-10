@@ -52,7 +52,7 @@ from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from urllib.parse import quote
 
-from ontology_poc_generator import case_check, change_walk, document_answers, model_text, rule_items
+from ontology_poc_generator import case_check, change_walk, document_answers, model_text, rights, rule_items
 from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
@@ -1157,6 +1157,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     if 'term' in unsent:
         _refuse(f'词表“{vocabulary_name}”的 term 一列标了不发送给模型：不能起草', f'The term column of the vocabulary "{vocabulary_name}" is marked not to be sent to the model, so nothing can be drafted', 409)
     _name_free(conn, _dataset_name(doc), doc)   # before any model call
+    rights.refuse_dataset(conn, user, [_dataset_name(doc)])   # a type on the set follows its edit list there too (rights.may_write_dataset)
     records_set, record_columns, records, records_unsent = _records(conn, payload)
     withheld = records_set is not None and bool({record_columns['observed'], record_columns['outcome']} & records_unsent)
     version = document_answers.version_number(conn, doc['element_id'], _content(doc).get('sha256'))
@@ -1287,6 +1288,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                 rows = [{'id': c['id'], 'purpose': c['purpose'], 'requirements': '; '.join(c['clauses']), 'version': '' if version is None else str(version),
                          'steps': '; '.join(c['steps']), 'expected': '; '.join(x['cell'] for x in c['expected'])} for c in cases]
                 _name_free(conn, _dataset_name(doc), doc)   # again under the write lock: someone may have uploaded one while the model answered
+                rights.refuse_dataset(conn, user, [_dataset_name(doc)])   # and a list set while the model answered holds
                 dataset = import_records(conn, _dataset_name(doc), rows, origin, records_sha256(rows), who=who or 'system', reuse=False)
                 check_payload = {'document': doc['element_id'], 'cases': dataset['name'], **({'records': records_set['name']} if records_set else {}),
                                  **({'record_columns': payload['record_columns']} if payload.get('record_columns') is not None else {})}

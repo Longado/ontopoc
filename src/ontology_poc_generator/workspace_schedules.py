@@ -158,6 +158,12 @@ def _targets(conn, s: dict) -> list[str]:
     return [st['name'] for st in json.loads(row['content_json'])['spec']['steps'] if st['type'] == 'output'] if row else []
 
 
+def _writable(conn, s: dict, user: dict | None) -> list[str]:
+    """The datasets of _targets this person may see: the ones a rights refusal may name. One kept from them is not refreshed by a run as them either (_run_source
+    skips it, saying they cannot see it), so the refusal reads the same whether or not such a dataset exists."""
+    return [d for d in _targets(conn, s) if not dataset_hidden(conn, d, user)]
+
+
 def _mine(s: dict, user: dict | None) -> bool:
     return s['created_by_user_id'] == (user['id'] if user else None)
 
@@ -268,7 +274,7 @@ def create_schedule(conn, payload: dict, who: str | None, user: dict | None = No
     _token_refused(user, payload.get('kind'))
     fields = _fields(conn, payload, user)
     _token_refused(user, fields['kind'])
-    rights.refuse_dataset(conn, user, _targets(conn, fields))   # a pull or a run later writes these datasets: the right to write them now
+    rights.refuse_dataset(conn, user, _writable(conn, fields, user))   # a pull or a run later writes these datasets: the right to write them now
     if conn.execute('SELECT 1 FROM schedule WHERE name = ?', (fields['name'],)).fetchone():
         raise ValueError(tr(f'已经有叫“{fields["name"]}”的调度', f'A schedule named “{fields["name"]}” already exists'))
     now = now or datetime.now(timezone.utc)
@@ -309,7 +315,7 @@ def update_schedule(conn, payload: dict, who: str | None, user: dict | None = No
         if not isinstance(payload.get('enabled'), bool):
             raise ValueError(tr('enabled 要写成 true 或 false', 'enabled must be true or false'))
         if payload['enabled']:   # switching one on is making it write again; switching one off writes nothing
-            rights.refuse_dataset(conn, user, _targets(conn, old))
+            rights.refuse_dataset(conn, user, _writable(conn, old, user))
         conn.execute('UPDATE schedule SET enabled = ?, updated_at = ? WHERE id = ?', (int(payload['enabled']), now_text(), old['id']))
         log_write(conn, signer, f'schedule:{old["name"]}', 'enabled' if payload['enabled'] else 'disabled')
         return schedule_view(conn, _rows(conn, 'WHERE id = ?', (old['id'],))[0], user, now)
@@ -317,7 +323,7 @@ def update_schedule(conn, payload: dict, who: str | None, user: dict | None = No
                             'time': f'{old["hour"]:02d}:{old["minute"]:02d}' if old['hour'] is not None else None, 'weekday': old['weekday'], **payload}, user)
     if fields['name'] != old['name'] and conn.execute('SELECT 1 FROM schedule WHERE name = ?', (fields['name'],)).fetchone():
         raise ValueError(tr(f'已经有叫“{fields["name"]}”的调度', f'A schedule named “{fields["name"]}” already exists'))
-    rights.refuse_dataset(conn, user, _targets(conn, fields))
+    rights.refuse_dataset(conn, user, _writable(conn, fields, user))
     slot = slot_at_or_before({**fields, 'id': old['id']}, now)
     seen = _inputs_of(conn, fields)
     conn.execute('UPDATE schedule SET name = ?, kind = ?, target = ?, scope_json = ?, cadence = ?, minute = ?, hour = ?, weekday = ?, tz = ?, last_slot = ?, upstream_seen_json = ?, updated_at = ? WHERE id = ?',

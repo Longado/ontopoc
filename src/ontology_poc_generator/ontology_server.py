@@ -2294,6 +2294,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except (case_drafter.DraftRefused, case_check.CaseCheckRefused, case_template.TemplateRefused) as exc:
                 self.reply(exc.status, {'error': str(exc), **({'next': exc.next} if getattr(exc, 'next', None) else {})})   # next: where what is missing is made
                 return
+            except rights.RightsRefused as exc:   # a drafted set that backs a type this person may not edit (rights.may_write_dataset)
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
+                return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
                 return
