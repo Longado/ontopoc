@@ -885,7 +885,8 @@ class OneWorld(QueryWorld):
         self.assertNotIn('行规则', str(said.exception))
         self.assertEqual(sum(n for k, n in query_sql.counts()['fallbacks'].items() if 'time limit' in k), python_before)   # not a Python fallback
         self.assertEqual(late(), before + 1)
-        self.assertEqual(_answers(wq.ask(conn, ScriptedModel(), None, asked, keep=False)), _answers(python))   # no handler left on the connection
+        untimed = lambda said: [{k: v for k, v in a.items() if k not in ('asked_at', 'id', 'took_ms')} for a in _answers(said)]   # as outcome() compares them
+        self.assertEqual(untimed(wq.ask(conn, ScriptedModel(), None, asked, keep=False)), untimed(python))   # no handler left on the connection
 
     def test_a_view_answered_in_sqlite_reads_no_row_into_python(self):
         """A question whose rows a filter or derived view chooses is answered in SQLite without the rows, the chosen rows or the graph read into Python
