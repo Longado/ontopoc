@@ -253,20 +253,18 @@ class ThroughTheServiceTests(SigningTestCase):
     def test_a_run_whose_pattern_is_too_slow_fails_and_writes_nothing(self):
         from unittest import mock
         spec = {'steps': [{'id': 'in', 'type': 'input', 'dataset': 'cells'}, {'id': 't', 'type': 'transform', 'from': 'in', 'operators': [
-            {'op': 'calc', 'name': 'v', 'expression': "regexp_extract(s, '.*.*.*.*x')"}]}, {'id': 'out', 'type': 'output', 'from': 't', 'name': 'slow_cells'}]}
+            {'op': 'calc', 'name': 'v', 'expression': "regexp_extract(s, '.*.*.*x')"}]}, {'id': 'out', 'type': 'output', 'from': 't', 'name': 'slow_cells'}]}
         with self.service() as (base, out):
             ann = self.people(base, 'ann', 'bob')['ann']
-            # re takes over 60 s on 'y' * 999 with this pattern (measured 2026-12-09), over 20 times the run's budget below; the budget is 3 s, not 1, since
-            # it counts the worker's start-up, which took over 1 s with the suite running on every CPU (scripts/parallel_unittest.py)
             self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [table_csv('cells.csv', [{'s': 'ab'}, {'s': 'y' * 999}])]})[0], 200)
             self.assertEqual(ann.post(PIPELINES, {'name': '慢规则', 'description': '一条在数据上很慢的规则', 'spec': spec})[0], 200)
             preview = ann.post(f'{PIPELINES}/preview', {'id': '慢规则', 'node': 't'})
             self.assertEqual(preview[0], 409, preview)   # the preview budget, 2 s
             self.assertIn('每步限 2 秒', preview[1]['error'])
-            with mock.patch.object(pipeline_regex, 'BUDGET_RUN', 3.0):
+            with mock.patch.object(pipeline_regex, 'BUDGET_RUN', 1.0):
                 status, run = ann.post(f'{PIPELINES}/run', {'id': '慢规则'})
             self.assertEqual((status, run['status']), (200, 'failed'), run)
-            self.assertIn('每步限 3 秒', run['error'])
+            self.assertIn('每步限 1 秒', run['error'])
             self.assertIn('第 2 行', run['error'])
             self.assertEqual(ann.get(f'/api/workspace/datasets/{quote("slow_cells")}')[0], 404)
             self.assertEqual(workers(), [])
@@ -495,13 +493,11 @@ class PatternWorkerTests(Workspace):
     def test_a_slow_pattern_fails_the_step_naming_its_budget_and_row_and_leaves_no_worker(self):
         tables = store(self.conn, {'hostile': [{'s': 'a-1'}, {'s': 'α' * 999}, {'s': 'b-2'}]})
         started = time.monotonic()
-        # 'α' * 999 takes re 257 s against this pattern (measured 2026-12-09), over 80 times the budget; 3 s, not 1, since the budget counts the
-        # worker's start-up, which took over 1 s with the suite running on every CPU (scripts/parallel_unittest.py)
         with self.assertRaises(PipelineRunError) as caught:
-            self.run_ops([{'op': 'calc', 'name': 'v', 'expression': r"regexp_extract(s, '\w+α+\w+!')"}], 'hostile', tables=tables, ctx={**new_context(), 'pattern_budget': 3.0})
-        self.assertLess(time.monotonic() - started, 3.0 + 1.0 + 3.0)   # the budget, a second, and the worker's start
+            self.run_ops([{'op': 'calc', 'name': 'v', 'expression': r"regexp_extract(s, '\w+α+\w+!')"}], 'hostile', tables=tables, ctx={**new_context(), 'pattern_budget': 1.0})
+        self.assertLess(time.monotonic() - started, 1.0 + 1.0 + 3.0)   # the budget, a second, and the worker's start
         self.assertIn('步骤 t', str(caught.exception))
-        self.assertIn('每步限 3 秒', str(caught.exception))
+        self.assertIn('每步限 1 秒', str(caught.exception))
         self.assertIn('第 2 行', str(caught.exception))
         self.assertEqual(workers(), [])
         report = self.run_ops([{'op': 'calc', 'name': 'v', 'expression': r"regexp_extract(s, '[a-z]-(\d)')"}], 'hostile', tables=tables)['t']['operators'][0]
