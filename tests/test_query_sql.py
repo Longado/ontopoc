@@ -809,6 +809,35 @@ class OneWorld(QueryWorld):
                     if user is not None:
                         self.assertLessEqual(sql.count(f), sql.count('(CASE WHEN /*reader:'), sql[:300])
 
+    def test_the_readers_rule_is_written_in_only_for_a_question_that_reads_a_formula(self):
+        """The guard a formula sits under (the reader's rule with its values written in, row_sql.inline) is worked out only when a formula on a table a
+        row rule limits is read: a question on that table that reads no formula never writes the rule in; one that reads a formula still sits under it."""
+        conn, ids = self.conn, self.ids
+        rita = accounts.get_user(conn, ids['rita'])
+        plain = {'start': 'thing', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+        calls, real = [], query_sql.inline
+
+        def counted(*args):
+            calls.append(args[1])
+            return real(*args)
+        for q, reads_formula in (({**plain, 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'num', 'op': 'sum'}}, False),
+                                 ({**plain, 'where': [{'field': 'doubled', 'at_least': 5}]}, True)):
+            del calls[:]
+            seen = []
+            before = query_sql.counts()['in_sql'].get('run_query', 0)
+            conn.set_trace_callback(seen.append)
+            try:
+                with mock.patch.object(query_sql, 'inline', counted), mock.patch.object(wq, 'ADD_BESIDE', False):
+                    wq.ask(conn, ScriptedModel(), rita, json.dumps({'query': q, 'definitions_used': []}), keep=False)
+            finally:
+                conn.set_trace_callback(None)
+            self.assertEqual(query_sql.counts()['in_sql'].get('run_query', 0), before + 1, q)
+            if reads_formula:
+                self.assertTrue(calls, q)
+                self.assertTrue(any('* 2.0)' in sql and '(CASE WHEN /*reader:' in sql for sql in seen), q)
+            else:
+                self.assertEqual(calls, [], q)
+
     def test_a_formula_reached_across_the_walk_is_written_a_few_times_per_statement(self):
         conn, ids = self.conn, self.ids
         seen = []
