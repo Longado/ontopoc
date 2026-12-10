@@ -100,6 +100,31 @@ class StrayCopyTests(Workspaces, Big):
             self.assertEqual([n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'ontopoc_staged%'")], [])
 
 
+    def test_a_failed_copy_removes_its_staged_files_at_once_and_a_refused_plan_keeps_them(self):
+        """A write that fails after its plan was made (here the copy into the workspace) leaves no staged file for the hourly sweep: every staged file of that
+        upload is gone at once, the one written before it too. A plan refused before anything is written (a name taken, no way said) keeps them, to be named again."""
+        self.enter(self.big(ONTOPOC_IMPORT_COPY_ROWS='50'))
+        conn = self.workspace('failed')
+        folder = import_staging.directory_of(conn)
+        data = ('k,a\n' + ''.join(f'K{i},{i}\n' for i in range(300))).encode()
+        first, second = self.stage(conn, 'a.csv', data), self.stage(conn, 'b.csv', data)
+        real = import_staging.Staged.precopy
+        calls = []
+
+        def fail_second(staged, c):
+            calls.append(1)
+            if len(calls) == 2:
+                raise sqlite3.OperationalError('disk I/O error')
+            return real(staged, c)
+        with mock.patch.object(import_staging.Staged, 'precopy', fail_second), self.assertRaises(sqlite3.OperationalError):
+            workspace_datasets.upload(conn, [{'staged': first}, {'staged': second}], 'ann', None)
+        self.assertEqual(sorted(p.name for p in folder.iterdir() if p.suffix in ('.upload', '.json')), [])
+        kept = self.stage(conn, 'a.csv', data)
+        with self.assertRaises(ValueError):
+            workspace_datasets.upload(conn, [{'staged': kept, 'target': 'a'}], 'ann', None)   # 'a' exists and no way is said: refused before any write
+        self.assertTrue((folder / f'{kept}.upload').exists() and (folder / f'{kept}.json').exists())
+
+
 class StagedFileTests(Workspaces):
     def files(self, conn):
         return sorted(p.name for p in import_staging.directory_of(conn).glob('*.upload'))
@@ -266,6 +291,25 @@ class CellSettingTests(Workspaces, Big):
             said, _ = self.outcome(conn, [b64('t.csv', ('h,h\n' + 'a,b\n' * 6).encode())])   # 12 data cells, 14 lines' cells
             self.assertEqual(said[0], 'refused', said)
             self.assertIn('12', said[1])
+
+    def test_a_file_read_whole_past_the_old_cap_whose_data_cells_fit_the_setting_is_told_the_old_cap(self):
+        """At the setting's default (or below it) a file is read whole, held to company_sources.MAX_CELLS on every line, its header included, as main reads it.
+        When only the header takes it past that while its data cells fit the setting, the refusal says so, in each language."""
+        data = ('h1,h2\n' + 'a,b\n' * 6).encode()   # 12 data cells, 14 cells on every line
+        for language, words in (('en', ('12', 'header')), ('zh', ('12', '表头'))):
+            with self.subTest(language), mock.patch.object(company_sources, 'MAX_CELLS', 12), environment():
+                use(language)
+                conn = self.workspace(f'old-cap-{language}')
+                for part in ({'staged': self.stage(conn, 't.csv', data)}, b64('t.csv', data)):
+                    said, _ = self.outcome(conn, [part])
+                    self.assertEqual(said[0], 'refused', said)
+                    for word in words:
+                        self.assertIn(word, said[1])
+        use('zh')
+        with mock.patch.object(company_sources, 'MAX_CELLS', 12), environment():   # data cells past the setting too: the refusal as before
+            conn = self.workspace('both')
+            said, _ = self.outcome(conn, [b64('t.csv', ('h1,h2\n' + 'a,b\n' * 7).encode())])
+            self.assertEqual(said[1].count('表头'), 0, said)
 
     def test_a_base64_upload_past_the_old_cap_is_stored_when_the_setting_allows_it(self):
         self.enter(self.big())
