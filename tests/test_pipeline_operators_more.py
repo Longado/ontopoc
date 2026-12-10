@@ -320,7 +320,7 @@ class RegexCheckTests(unittest.TestCase):
 # pid once the worker is inside the slow cell (the worker marks the cell it is on), so a signal sent after that line always finds the server waiting on the worker.
 # Ctrl-C is a KeyboardInterrupt here as in a server started from a terminal: a test run started as a background job of a shell inherits SIGINT ignored.
 DRIVER = """
-import signal, sys, threading, time
+import os, signal, sys, threading, time
 from ontology_poc_generator.pipeline_regex import pattern_scope
 signal.signal(signal.SIGINT, signal.default_int_handler)
 where, budget = sys.argv[1], float(sys.argv[2])
@@ -332,7 +332,7 @@ def work():
         def inside(at=scope.at, pid=scope.process.pid):
             while at.value != 0:   # -1 between jobs; 0 once the worker is on the slow job's only cell
                 time.sleep(0.01)
-            print(pid, flush=True)
+            os.write(1, b'%d\\n' % pid)   # not print: a daemon thread inside sys.stdout's lock at exit aborts Python (a macOS crash report)
         threading.Thread(target=inside, daemon=True).start()
         scope.run([(r'\\w+α+\\w+!', 0, ['α' * 999])])
 
