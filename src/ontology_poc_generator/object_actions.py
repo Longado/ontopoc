@@ -1616,6 +1616,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         done = apply_upload(conn, plan, who or tr('未署名', 'unsigned'), origin=f'action:{content["name"]}')
         if not done['created']:
             raise ValueError(tr('写入没有改变任何数据', 'The write changed no data'))
+        carry_model_marks(conn, done['dataset'], [dataset], who or tr('未署名', 'unsigned'))   # a column that held what a model wrote still does (D-1), as after a chain step
         version = done['dataset']['version']
         from ontology_poc_generator.writeback import queue as queue_writeback   # in this write, so a write that fails queues nothing; sent after the commit (writeback.Sender)
         queue_writeback(conn, action, rec, row_now, version, who, user)
