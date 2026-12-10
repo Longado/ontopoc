@@ -5,13 +5,14 @@ Each module runs in a fresh Python process of its own, with its own empty temp f
 tests/, after the tests package is imported (as the serial run imports it before any test runs: check D-1 and the
 heavy-work and reader probes hook in there). At most N run at once (-j, default: the CPUs this process may use),
 longest first by tests/module_seconds.json (seconds each module took in CI; a module not listed is taken as 60 s, so
-a new one starts early), the next module starting as soon as a worker is free.
+a new one starts early), the next module starting as soon as a worker is free. The modules of ALONE run after that,
+one at a time with nothing beside them: their tests hold to wall-clock limits that a loaded machine can miss.
 
 Prints one line per module as it ends, and its whole output when it fails (with -v, always); then, as unittest does,
 each FAIL and ERROR with its traceback, `Ran N tests in Xs` and OK or FAILED with the counts. Exits 1 when any test
 fails or errors, a module does not import, or a module's process ends without reporting.
 
-Run: PYTHONPATH=src python scripts/parallel_unittest.py [-j N] [-v] [--write-seconds tests/module_seconds.json]"""
+Run: PYTHONPATH=src python scripts/parallel_unittest.py [-j N] [-v] [--alone MODULE ...] [--write-seconds tests/module_seconds.json]"""
 from __future__ import annotations
 
 import argparse
@@ -30,6 +31,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 UNKNOWN_SECONDS = 60.0
 SEP1, SEP2 = '=' * 70, '-' * 70
+
+# Modules that run alone, after the parallel phase: each with why it cannot share the machine.
+ALONE = {
+    'test_pipeline_operators_more': "its pattern-worker budgets (1 s, 0.5 s) count the worker's spawn, which took over 1 s with every CPU busy",
+}
 
 
 def plan(modules: list[str], seconds: dict[str, float], unknown: float = UNKNOWN_SECONDS) -> list[str]:
@@ -101,6 +107,8 @@ class Run:
         self.done = 0
         self.total = 0
         self.root = Path(tempfile.mkdtemp(prefix='put-'))
+        self.alone: list[str] = []
+        self.alone_took = 0.0
 
     def one(self, name: str) -> None:
         tmp = Path(tempfile.mkdtemp(prefix=f'{name[:24]}-', dir=self.root))
@@ -129,12 +137,16 @@ class Run:
                 print(output.rstrip('\n'), flush=True)
                 print(SEP2, flush=True)
 
-    def all(self, names: list[str]) -> float:
-        self.total = len(names)
+    def all(self, names: list[str], alone: list[str]) -> float:
+        self.total = len(names) + len(alone)
         started = time.monotonic()
         try:
             with ThreadPoolExecutor(max_workers=self.jobs) as pool:
                 list(pool.map(self.one, names))
+            self.alone_started = time.monotonic()
+            for name in alone:
+                self.one(name)
+            self.alone_took = time.monotonic() - self.alone_started
         finally:
             shutil.rmtree(self.root, ignore_errors=True)
         return time.monotonic() - started
@@ -155,7 +167,9 @@ class Run:
             print(f'  {s:7.1f}s  {name}')
         print(SEP2)
         print(f"Ran {total['run']} tests in {took:.3f}s")
-        print(f'({len(self.reports)} modules in parallel on {self.jobs} workers)')
+        print(f'({len(self.reports) - len(self.alone)} modules in parallel on {self.jobs} workers)')
+        n = len(self.alone)
+        print(f"Alone after the parallel phase ({n} module{'' if n == 1 else 's'}): {self.alone_took:.1f}s")
         ok = all(r['ok'] for r in reports)
         infos = [f'{label}={total[key]}' for key, label in (('failures', 'failures'), ('errors', 'errors'), ('skipped', 'skipped'),
                  ('expected_failures', 'expected failures'), ('unexpected_successes', 'unexpected successes'))
@@ -170,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('-v', '--verbose', action='store_true', help="print each module's whole output, not only when it fails")
     parser.add_argument('--tests', type=Path, default=ROOT / 'tests', help='the tests folder (default: tests/ of this repository)')
     parser.add_argument('--seconds', type=Path, default=None, help='seconds per module, for the order (default: <tests>/module_seconds.json)')
+    parser.add_argument('--alone', nargs='*', default=None, help='modules to run alone after the parallel phase (default: ALONE)')
     parser.add_argument('--write-seconds', type=Path, default=None, help="write this run's seconds per module here")
     parser.add_argument('--child', help=argparse.SUPPRESS)
     parser.add_argument('--result', type=Path, help=argparse.SUPPRESS)
@@ -182,9 +197,12 @@ def main(argv: list[str] | None = None) -> int:
         seconds = json.loads(seconds_path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         seconds = {}
-    names = plan(sorted(p.stem for p in tests.glob('test*.py') if p.stem.isidentifier()), seconds)
+    found = sorted(p.stem for p in tests.glob('test*.py') if p.stem.isidentifier())
+    alone = [name for name in (list(ALONE) if args.alone is None else args.alone) if name in found]
+    names = plan([name for name in found if name not in alone], seconds)
     run = Run(tests, max(1, args.jobs or cpus()), args.verbose)
-    took = run.all(names)
+    run.alone = alone
+    took = run.all(names, alone)
     if args.write_seconds:
         args.write_seconds.write_text(json.dumps(dict(sorted(run.seconds.items())), indent=0) + '\n', encoding='utf-8')
     return 0 if run.summary(took) else 1
