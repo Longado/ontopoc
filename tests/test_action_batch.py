@@ -113,6 +113,25 @@ class BatchTests(BatchCase):
         self.assertEqual({k: v for k, v in batch[4].items() if k not in ('batch', 'records')}, single[4])
         self.assertEqual(batch[4]['records'], 1)
 
+    def test_one_object_is_said_in_the_singular(self):
+        rows = [{**r, 'amount': '500'} if r['order_id'] == 'O1' else r for r in ORDERS]
+        with self.service() as (base, out):
+            team = self.ready(base, rows)
+            ann, admin = team['ann'], team['admin']
+            status, body = self.batch(ann, one('O1'))   # O1 already holds the amount
+            self.assertEqual((status, body['error']), (409, '1 of 1 object did not pass the checks, so nothing was submitted'))
+            status, made = self.batch(ann, one('O2'))
+            self.assertEqual(status, 200, made)
+            item = next(i for i in ann.get('/api/workspace/queue', **EN)[1]['items'] if i.get('batch') == made['id'])
+            self.assertEqual(item['title'], f'{SET_AMOUNT["name"]}: 1 object')
+            self.assertIn('on 1 object (', item['lines'][0]['text'])
+            self.assertEqual(self.decide(admin, made['id'])[1]['state'], 'approved')
+            said = [a['text'] for _, a in self.lines(out, 'action_refused', 'action_batch_submitted', 'action_batch_approved')]
+            self.assertIn('1 object did not pass the checks', said[0])
+            self.assertTrue(said[1].endswith(': 1 object (repriced)'), said[1])
+            self.assertIn(': 1 object; ', said[2])
+            self.assertFalse([t for t in said if '1 objects' in t], said)
+
     # --- the two modes, the caps -----------------------------------------------------------------------------------------------------------------------
 
     def test_all_refuses_listing_the_objects_and_their_codes_and_each_skips_them(self):
