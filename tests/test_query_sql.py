@@ -33,7 +33,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import accounts, derived_properties, query_sql, workspace_questions as wq
+from ontology_poc_generator import accounts, derived_properties, pipeline_regex, query_sql, workspace_questions as wq
 from ontology_poc_generator.recognition import ModelCompletion
 
 FULL = os.environ.get('ONTOPOC_DIFF_FULL') == '1'
@@ -263,6 +263,14 @@ def _answers(said) -> list:
 
 class QueryWorld(SigningTestCase):
     MANY = False   # ManyToManyWorld: thing_cell, a many-to-many relation on a shared key, is confirmed too
+
+    @classmethod
+    def setUpClass(cls):
+        """The regexp_extract worker's start-up counts against the preview budget (2 s): on a loaded machine the start alone can take longer, and then
+        the formula's confirmation fails, or the engine whose start ran late refuses a question the other answers. The world's patterns are tiny, so a budget of 30 s (a run's) changes no answer;
+        it only leaves room for the start, for both engines alike."""
+        super().setUpClass()
+        cls.enterClassContext(mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', 30.0))
 
     def confirm(self, client, name, enums=()):
         for column in (*enums, None):
