@@ -27,7 +27,7 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import recheck_after_write
 from ontology_poc_generator.source_connect import (
     DEFAULT_PORTS, generic_failure, KINDS, MAX_PULL_ROWS, TLS_MODES, SourceError, check_ca, connect, describe, records_of, screen_host)
-from ontology_poc_generator import source_connect, source_rest
+from ontology_poc_generator import rights, source_connect, source_rest
 from ontology_poc_generator.source_vault import seal, unseal
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
@@ -550,6 +550,7 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
             with lock:   # the lock an upload takes: the check of what reads the dataset and the write it stands on are not split by other new data
                 if dataset_hidden(conn, dataset, user):
                     raise ValueError(tr(f'没有叫“{dataset}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset named "{dataset}" to write to, and it cannot be created with this name'))
+                rights.refuse_dataset(conn, user, [dataset])   # again under the lock: an edit list set since the pull was asked for holds (a failed run that says why)
                 if _bound_elsewhere(conn, source['id'], table, dataset):
                     raise ValueError(_taken_text(dataset))
                 plan = _plan_for(conn, dataset, mode, key_columns, records)
@@ -600,7 +601,7 @@ def pull_table(conn, payload: dict, who: str | None, user: dict | None, lock) ->
     """{source, table, name?, mode?, key_columns?}: read a table of a source as a dataset (named like the table unless `name` says), the first time or again. The
     refresh mode (overwrite, or update_by_key with its key columns) is kept with the table and used by every later refresh. A name that is already a dataset needs
     its mode said, like an upload: what to do with a dataset that exists is never guessed. Refused in words, before anything is read or written, when the dataset is kept
-    from this person or already comes from another table. Returns the run, raw (visible_run before a person reads it)."""
+    from this person, backs a type they may not edit (rights.may_write_dataset: RightsRefused) or already comes from another table. Returns the run, raw (visible_run before a person reads it)."""
     try:
         source = _row(conn, payload.get('source'))
     except KeyError:
@@ -625,6 +626,7 @@ def pull_table(conn, payload: dict, who: str | None, user: dict | None, lock) ->
         raise ValueError(tr('数据集名字要写 1 到 100 个字', 'The dataset name must be 1 to 100 characters'))
     if dataset_hidden(conn, name, user):
         raise ValueError(tr(f'没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset named "{name}" to write to, and it cannot be created with this name'))
+    rights.refuse_dataset(conn, user, [name])   # the rows of a type follow its edit list: 403 with the code, before the database is read
     if _bound_elsewhere(conn, source['id'], table, name):
         raise ValueError(_taken_text(name))
     if not bound and current_dataset(conn, name) and not payload.get('mode'):

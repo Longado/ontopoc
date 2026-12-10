@@ -6,6 +6,7 @@ from __future__ import annotations
 from ontology_poc_generator.lang import tr, unknown_endpoint
 import re
 
+from ontology_poc_generator.rights import RightsRefused
 from ontology_poc_generator.source_connect import SourceError, kinds
 from ontology_poc_generator.workspace_schedules import (
     Forbidden, NeedsPerson, create_schedule, delete_schedule, list_schedules, schedule_runs, update_schedule)
@@ -55,6 +56,8 @@ def sources_post(conn, route: str, payload: dict, who: str | None, user: dict | 
             return 200, {'run': visible_run(conn, refresh_dataset(conn, payload, who, user, lock), user)}
     except KeyError:
         return 404, {'error': tr('没有这个数据源', 'There is no such source')}
+    except RightsRefused as exc:   # a dataset that backs a type this person may not edit (rights.may_write_dataset)
+        return exc.status, {'error': str(exc), 'code': exc.code}
     except SourceError as exc:   # the database's own words (no password in them) are an admin's; everyone else reads the general reason
         return 400, {'error': str(exc) if is_admin(user) else exc.public}
     except ValueError as exc:
@@ -88,6 +91,8 @@ def schedules_post(conn, route: str, payload: dict, who: str | None, user: dict 
         return 404, {'error': tr('没有这个调度', 'There is no such schedule')}
     except Forbidden as exc:
         return 403, {'error': str(exc)}
+    except RightsRefused as exc:   # it would write a dataset that backs a type this person may not edit (rights.may_write_dataset)
+        return exc.status, {'error': str(exc), 'code': exc.code}
     except NeedsPerson:
         from ontology_poc_generator.auth_http import person_only   # the gate's sentence for the source routes
         return 403, {'error': person_only('/api/workspace/sources'), 'needs_person': True}

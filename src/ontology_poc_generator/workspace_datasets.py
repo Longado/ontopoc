@@ -20,7 +20,7 @@ from pathlib import PurePath
 from urllib.parse import quote as url_quote
 import zipfile
 
-from ontology_poc_generator import log_chain
+from ontology_poc_generator import log_chain, rights
 from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.company_sources import TABLE_SUFFIXES, SourceFileError, _cell, load_table_file
 from ontology_poc_generator.object_actions import overwritten_by_upload
@@ -555,6 +555,7 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
             raise ValueError(tr(f'{label}：和“{taken[name]}”都要写入数据集“{name}”，一次上传里一个数据集只能写一次', f'{label}: it and "{taken[name]}" both write to the dataset "{name}", and one upload may write a dataset only once'))
         if dataset_hidden(conn, name, user):   # not theirs to see, so not theirs to write to; the name is not said to be taken either
             raise ValueError(tr(f'{label}：没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named "{name}" to write to, and it cannot be created with this name'))
+        rights.refuse_dataset(conn, user, [name])   # the rows of a type follow its edit list: 403 with the code, before the file is read into a plan
         try:
             plan = plan_upload(conn, name, source['records'], mode=mode, key_columns=part.get('key_columns'),
                                rows_in=source.get('rows_read'), dropped=source.get('dropped_rows'), diff=True, places=source.get('row_numbers'), sheet=sheet)
@@ -575,6 +576,8 @@ def _jobs(conn, parts: list, user: dict | None = None) -> list[dict]:
     for i, part in enumerate(parts):
         try:
             jobs += _part_jobs(conn, part, taken, user)
+        except rights.RightsRefused:   # not a problem of the file: the whole upload is refused, with the code (rights.may_write_dataset)
+            raise
         except ValueError as exc:
             label = PurePath(str(part.get('filename') or '')).name if isinstance(part, dict) else ''
             problems[i] = str(exc).removeprefix(tr(f'{label}：', f'{label}: '))
@@ -597,7 +600,7 @@ def _outcome(job: dict, done: dict) -> dict:
 def upload(conn, parts: list, who: str | None, user: dict | None = None) -> list[dict]:
     """Save the uploaded table files: a new dataset for each name not taken, a new version for each explicit update. Everything is
     checked first (ValueError in plain Chinese, nothing written); then each is written as one version. A dataset a type this person may not see reads
-    cannot be written to by them (dataset_hidden). Each outcome says `recheck_error` when the checks behind what reads the dataset could not run. What the
+    cannot be written to by them (dataset_hidden); one that backs a type they may not edit is refused whole, 403 with the code (rights.may_write_dataset). Each outcome says `recheck_error` when the checks behind what reads the dataset could not run. What the
     files send back to needs another look is told once for the whole upload (one_telling)."""
     if not parts:
         raise ValueError(tr('没有选择文件', 'No file was chosen'))

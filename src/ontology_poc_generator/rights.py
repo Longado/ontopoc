@@ -16,6 +16,10 @@ may() answers in this order: no sign-in or an admin, yes; a token never confirms
 `role`; no asset, yes; no list, the kind's default; the owner, or a person or role on the list, yes; else `list`. Each refusal carries the sentence the
 page shows in place of the Edit button and a refused POST answers with (EN and ZH).
 
+The rows behind a type follow its list too (may_write_dataset): writing a dataset (an upload, a pull or refresh, a pipeline's output, deleting it, a schedule
+that does one later, and each scheduled run, as its maker) needs the right to edit every type the dataset backs; one that backs no type keeps the builder's
+rule. Groups on types, shared definitions and the rows an approved action writes have no list of their own yet (NOT_COVERED).
+
 withheld() is the same question asked where a confirmation, an approval or a checked number is written (workspace_store.element_state_writes,
 object_types.write_confirmation, object_actions._write_state...), of the person acting in this thread: a route that carries a confirmation in its body
 (a view saved with `confirm`, code meanings) is refused there whatever path reached it. It refuses only what a custom role withdrew, so the built-in roles
@@ -287,6 +291,59 @@ def may(conn, user: dict | None, cap: str, asset: tuple[str, object] | None = No
     if (owner is not None and user.get('id') == owner) or _on_list(user, listed):
         return YES
     return Verdict(False, 'list', list_text(conn, kind, asset_id, listed))
+
+
+# --- the rows behind a type -----------------------------------------------------------------------------------------------------------------------------
+
+# What no edit list covers yet: any builder whose role holds the capability decides it, as before the lists. Named so the gap is not silent; covering one is a
+# decision of its own (tests/test_dataset_rights.py names this set).
+NOT_COVERED = {
+    'type_group': 'groups on object types (type_groups): a builder with edit_types sets a group and moves into it any type they may see',
+    'shared_definition': 'value types and shared properties (shared_definitions): a builder with edit_types writes, edits and deletes one',
+    'action_rows': "the rows an approved action writes into a type's dataset (object_actions): decided by the action's own confirmation and approval",
+}
+
+
+def types_backed(conn, name: str) -> list[str]:
+    """The English names of the types that read the dataset `name` (any state)."""
+    from ontology_poc_generator.object_types import TYPE_PREFIX
+    return [e[len(TYPE_PREFIX):] for (e,) in conn.execute("SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ? AND json_extract(content_json, '$.dataset') = ? "
+                                                         'ORDER BY element_id', (len(TYPE_PREFIX), TYPE_PREFIX, name))]
+
+
+def _dataset_text(conn, user: dict | None, name: str, english: str, verdict: Verdict) -> str:
+    """The refusal of a write to a dataset: the type it holds the rows of and why this person may not edit it, or, for a type they may not open, only that
+    there is one (neither its name nor its editors)."""
+    from ontology_poc_generator.object_types import _content, _visible, element_row, type_id
+    row = element_row(conn, type_id(english))
+    if row is None or not _visible(conn, row, user):
+        return tr(f'数据集“{name}”是一个你不能改的类型的数据。', f'The dataset "{name}" holds the rows of a type you may not edit.')
+    shown = _content(row).get('name') or english
+    return tr(f'数据集“{name}”是类型“{shown}”的数据。{verdict.text}', f'The dataset "{name}" holds the rows of the type "{shown}". {verdict.text}')
+
+
+def may_write_dataset(conn, user: dict | None, name: str) -> Verdict:
+    """Whether this person may write the dataset `name`: upload to it (a new version, overwrite, update by key), pull or refresh it, write it as a pipeline's
+    output, delete it, or make a schedule that does one of these later. They must be allowed to edit every type that reads it (may, edit_types, on each); the
+    first refusal is the answer, with its code (base, role or list). A dataset no type reads keeps the builder's rule: the route's capability decides."""
+    if user is None or user.get('role') == 'admin':
+        return YES
+    for english in types_backed(conn, name):
+        verdict = may(conn, user, 'edit_types', ('type', english))
+        if not verdict.ok:
+            return Verdict(False, verdict.code, _dataset_text(conn, user, name, english, verdict))
+    return YES
+
+
+def refuse_dataset(conn, user: dict | None, names, exc_type=None, **more) -> None:
+    """Raise RightsRefused (403, with the code), or exc_type(text, 403, ...) as refuse_unless builds it, when this person may not write one of the datasets
+    `names`."""
+    for name in names:
+        verdict = may_write_dataset(conn, user, name)
+        if not verdict.ok:
+            if exc_type is None:
+                raise RightsRefused(verdict.text, 403, verdict.code)
+            raise exc_type(verdict.text, 403, **{k: v(verdict.code) for k, v in more.items()})
 
 
 def listed_editor(conn, user: dict | None, kind: str, asset_id) -> bool:

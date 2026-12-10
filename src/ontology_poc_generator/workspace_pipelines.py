@@ -20,7 +20,7 @@ import hashlib
 import json
 import time
 
-from ontology_poc_generator import pipeline_llm, pipeline_python, pipeline_regex
+from ontology_poc_generator import pipeline_llm, pipeline_python, pipeline_regex, rights
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
 from ontology_poc_generator.draft_receipts import spend as spend_receipt
@@ -225,6 +225,13 @@ def _check_outputs(conn, spec: dict, own: str, user: dict | None) -> None:
         upstream = reads | {n for r in reads for n in _upstream(conn, r, set())}
         if name in upstream:
             raise TypeRefused(tr(f'输出“{name}”也是这条管道（或它上游的管道）要读的数据，会绕成一圈', f'The output "{name}" is also data this pipeline (or a pipeline upstream of it) reads, which would go in a circle'), 409)
+
+
+def _may_write_outputs(conn, spec: dict, user: dict | None) -> None:
+    """A run writes its outputs: refused (403, with the reason code) when one backs a type this person may not edit (rights.may_write_dataset). An output kept
+    from them is left to _check_outputs, which says it is not there. Writing the definition is not this: it writes no rows."""
+    names = [s['name'] for s in spec['steps'] if s['type'] == 'output' and not dataset_hidden(conn, s['name'], user)]
+    rights.refuse_dataset(conn, user, names, TypeRefused, detail=lambda code: {'code': code})
 
 
 # --- the definition a person writes -------------------------------------------------------------------------------------------------------------------
@@ -673,6 +680,7 @@ def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService
     asking = [s['id'] for s in content['spec']['steps'] if s['type'] == 'llm']
     if not asking:
         return {}
+    _may_write_outputs(conn, content['spec'], user)   # a run its outputs' edit lists refuse is not paid for either
     _check_outputs(conn, content['spec'], element_id, user)   # a run that cannot be written is not paid for
     resolved = resolve_inputs(conn, engine, content['spec'], user)
     try:
@@ -701,6 +709,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     python_drift(conn)
     row = _pipeline_row(conn, payload.get('id'), user)
     content, element_id = _content(row), row['element_id']
+    _may_write_outputs(conn, content['spec'], user)   # before the run is kept: refused, as an upload to the same dataset would be
     started, started_at = time.monotonic(), now_text()
     run_id = conn.execute('INSERT INTO pipeline_run(pipeline_id, definition_version, status, who, who_user_id, started_at) VALUES (?, ?, ?, ?, ?, ?)',
                           (element_id, content['definition_version'], 'running', who, actor_id_for(who), started_at)).lastrowid
