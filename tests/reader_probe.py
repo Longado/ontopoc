@@ -180,6 +180,43 @@ PROFILE_SITES: dict[str, tuple[str, str]] = {
 OPEN_AT_MOST = 0   # the OPEN entries above: none since codex/all-row-facts; a new one is a new leak, not a new entry
 
 
+# --- per-reader paths, held while the tests run ---------------------------------------------------------------------------------------------------------
+# The classes above say how a fact reaches a person; a few paths are checked as the tests run too, so that taking a fix back fails every probed test that walks
+# the path as a person a row rule limits, not only the test written for it. A producer runs in its all-row form (ALL_ROW_FORMS: whether its arguments ask for
+# every row, and the dataset it would read) in the work of a person a row rule limits on that dataset, with one of its listed callers above it on the stack
+# (READER_PATHS, with a test on that caller's locals when only some of its calls must be per reader): a finding, as an unmarked read is.
+def _type_dataset(conn, english: str | None) -> str | None:
+    found = conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (f'objtype:{english}',)).fetchone() if english else None
+    return json.loads(found[0]).get('dataset') if found else None
+
+
+def _dataset_named(conn, dataset_id) -> str | None:
+    found = conn.execute('SELECT name FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    return found[0] if found else None
+
+
+ALL_ROW_FORMS = {   # producer: (its parameters with their defaults, as the source writes them; whether these arguments ask for every row; the dataset it reads then)
+    'object_views.view_summary': ({'conn': None, 'content': None, 'reader': None}, lambda a: a['reader'] is None,
+                                  lambda conn, a: _type_dataset(conn, a['content'].get('type'))),
+    'workspace_store.fan_marks': ({'conn': None, 'dataset_id': None, 'reader': None}, lambda a: a['reader'] is None, lambda conn, a: _dataset_named(conn, a['dataset_id'])),
+    'workspace_store.fan_origins': ({'conn': None, 'dataset_id': None, 'reader': None}, lambda a: a['reader'] is None, lambda conn, a: _dataset_named(conn, a['dataset_id'])),
+    'derived_properties.open_new_values': ({'conn': None, 'row': None}, lambda a: True,   # on every derived line it is called for, whatever the property's state
+                                           lambda conn, a: _type_dataset(conn, (json.loads(a['row']['content_json']).get('types') or [None])[-1])),
+    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False},
+                             lambda a: a['reader'] is False and not a['every'], lambda conn, a: (a['dataset'] or {}).get('name')),
+}
+READER_PATHS: dict[tuple[str, str], tuple[str, object]] = {   # (producer, caller anywhere above it): (why it is per reader there, a test on the caller's locals or None)
+    ('object_views.view_summary', 'object_views.list_views'): ('the view\'s counts a person reads: over their rows (the latest rule)', None),
+    ('object_views.view_summary', 'explorer._select'): ('the view\'s rows a person reads: over their rows (the latest rule)', None),
+    ('workspace_store.fan_marks', 'object_types.type_detail'): ('the fan note on a type\'s page', None),
+    ('workspace_store.fan_marks', 'explorer._fan_notes'): ('the fan note on the explorer\'s table and chart', None),
+    ('workspace_store.fan_marks', 'review_queue._type_lines'): ('the fan note in the queue', None),
+    ('workspace_store.fan_origins', 'workspace_store.fan_pipelines'): ('what refuses a sum in Q&A and marks a derived function', None),
+    ('derived_properties.open_new_values', 'derived_properties._line'): ('new code values and their rows on the derived page: none for a limited reader', None),
+    ('object_actions._find', 'object_actions.plan_step'): ('a chain\'s create key at the submit: over the runner\'s rows (the approval reads every row)', lambda loc: not loc.get('everyone')),
+}
+
+
 STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)
 
 
@@ -233,6 +270,59 @@ class Probe:
             p = mock.patch.object(sqlite3, 'connect', heavy_probe._probing(sqlite3.connect, lambda cursor, rows: None))
             p.start()
             self._patches.append(p)
+        for producer in ALL_ROW_FORMS:
+            self._wrap(producer)
+
+    def _wrap(self, producer: str) -> None:
+        """Every name the service holds `producer` by, wrapped with _all_row (READER_PATHS) while the probe is on."""
+        import functools
+        import importlib
+        module, name = producer.split('.')
+        original = getattr(importlib.import_module(f'ontology_poc_generator.{module}'), name)   # perhaps the heavy-work probe's wrapper: hence the parameters listed
+
+        @functools.wraps(original)
+        def wrapped(*args, **kwargs):
+            self._all_row(producer, args, kwargs)
+            return original(*args, **kwargs)
+        for held in [m for n, m in list(sys.modules.items()) if n.startswith('ontology_poc_generator') and m is not None]:
+            for attr, value in list(vars(held).items()):
+                if value is original:
+                    p = mock.patch.object(held, attr, wrapped)
+                    p.start()
+                    self._patches.append(p)
+
+    def _all_row(self, producer: str, args, kwargs) -> None:
+        if getattr(self.busy, 'on', False):
+            return
+        from ontology_poc_generator import reader_rows
+        acting, user = reader_rows.acting()
+        if not acting or user is None or user.get('role') == 'admin':
+            return
+        here = threading.current_thread()
+        if here is threading.main_thread() or heavy_probe._a_tests_own(here):
+            return
+        params, whole, dataset_of = ALL_ROW_FORMS[producer]
+        arguments = {**params, **dict(zip(params, args)), **kwargs}
+        if not whole(arguments):
+            return
+        frame, callers = sys._getframe(2), []
+        while frame is not None:
+            if '/ontology_poc_generator/' in frame.f_code.co_filename:
+                callers.append((f'{frame.f_code.co_filename.rsplit("/", 1)[1][:-3]}.{frame.f_code.co_name}', frame.f_locals))
+            frame = frame.f_back
+        hit = [c for c, local in callers if (producer, c) in READER_PATHS and (READER_PATHS[producer, c][1] is None or READER_PATHS[producer, c][1](local))]
+        if not hit:
+            return
+        self.busy.on = True
+        try:
+            conn = arguments['conn']
+            name = dataset_of(conn, arguments)
+            if name is None or reader_rows.own_limit(conn, name, user)[0] is None:
+                return
+            with self.lock:
+                self.found_list.append(f'{producer} over every row of {name} for {user.get("display_name")}, under {hit[0]} (READER_PATHS: per reader there): {_where()}')
+        finally:
+            self.busy.on = False
 
     def stop(self) -> None:
         if self.check in heavy_probe.STATEMENT_HOOKS:
