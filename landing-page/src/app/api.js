@@ -1,5 +1,6 @@
 // The workspace service, one function per request. A refusal arrives as the service's own sentence, in the page's language (Accept-Language).
 import { getLocale } from "./i18n/index.js";
+import { VERIFY_PATH, listPath } from "./auditModel.js";
 
 // the page that holds the sign-in decides what a 401 means: it shows the sign-in form
 let onSignedOut = () => {};
@@ -128,6 +129,9 @@ export const getTypeUses = (id) => request(typePath(id, "/uses"));
 /** {nodes, edges, rows_limited}: the types and relations this person may see; the lineage adds datasets, views, actions and their own saved answers. */
 export const getRelationGraph = () => request("/api/workspace/graph/relations");
 export const getLineageGraph = () => request("/api/workspace/graph/lineage");
+// the workspace audit log (audit_log.py): {lines, more} a page at a time (pass `more` back as `after`), and the admin's chain check {lines, head, first_break, breaks, sealed_at_upgrade}
+export const getAuditLines = (filters, after = null) => request(listPath(filters, after));
+export const verifyAudit = () => request(VERIFY_PATH);
 /** {nodes (each with in_group), edges, group: {id, name, types, neighbours}}: one group (by id) and its neighbours, as this person may see them (type_groups). */
 export const getGroupGraph = (group) => request(`/api/workspace/graph/relations?group=${encodeURIComponent(group)}`);
 /** {groups: [{id, name, types, count}], ungrouped, note}: the groups on object types, only the types this person may see. A group grants nothing. */

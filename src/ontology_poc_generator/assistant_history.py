@@ -14,13 +14,14 @@ import json
 import re
 
 from ontology_poc_generator import model_text
+from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import TYPE_PREFIX, VIEW_PREFIX, element_row, type_id
 from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import dataset_hidden, hidden_columns
 from ontology_poc_generator.workspace_pipelines import pipeline_id, pipeline_visible
 from ontology_poc_generator.workspace_questions import HISTORY_LIMIT, QaRefused, _may_see, _mine
-from ontology_poc_generator.workspace_store import current_dataset
+from ontology_poc_generator.workspace_store import current_dataset, log_line
 
 MAX_MESSAGE = 4000
 MAX_CARD = 80000        # characters of the compact card; a bigger one is kept as a stub that says so
@@ -113,12 +114,25 @@ def record(conn, user: dict | None, mode, message, scope, card, outcome=None) ->
     named = _named(scope, kept)
     if model_text.ENABLED:   # tests only: a kept turn is read again later (model_text.py)
         model_text.check('record', 'assistant_turn', {'message': message, 'card': kept, 'outcome': _clean_outcome(outcome) if outcome else None})
+    with transaction(conn):   # the turn, the trim of the person's oldest and the log line stand together
+        made = _insert(conn, user, mode, message, scope, kept, named, outcome)
+        _logged(conn, user, made, 'assistant_turn', {'mode': mode})
+    return {'id': made}
+
+
+def _logged(conn, user: dict | None, turn_id: int, change: str, after: dict | None = None) -> None:
+    """The log's line for a turn: which turn and what happened to it, never its message or card (a turn is the person's own; the line is theirs and an admin's
+    to read on the audit page, as any line whose element no page opens)."""
+    log_line(conn, (user or {}).get('display_name') or tr('本机', 'This machine'), f'assistant:{turn_id}', change, after=after)
+
+
+def _insert(conn, user, mode, message, scope, kept, named, outcome) -> int:
     cursor = conn.execute('INSERT INTO assistant_turn(user_id, mode, message, scope_json, at, card_json, named_json, outcome_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                           (user['id'] if user else None, mode, message.strip()[:MAX_MESSAGE], json.dumps(scope, ensure_ascii=False), _now(), json.dumps(kept, ensure_ascii=False),
                            json.dumps(named, ensure_ascii=False), json.dumps(_clean_outcome(outcome), ensure_ascii=False) if outcome else None))
     where, args = _mine(user)
     conn.execute(f'DELETE FROM assistant_turn WHERE {where} AND id NOT IN (SELECT id FROM assistant_turn WHERE {where} ORDER BY id DESC LIMIT {HISTORY_LIMIT})', (*args, *args))
-    return {'id': cursor.lastrowid}
+    return cursor.lastrowid
 
 
 def _own(conn, user, turn_id) -> tuple:
@@ -131,18 +145,22 @@ def _own(conn, user, turn_id) -> tuple:
 
 def mark(conn, user: dict | None, turn_id: int, outcome) -> dict:
     """What happened to the card next: applied, saved as <name>, or not applied. Only the person's own turn; the last word stays."""
-    _own(conn, user, turn_id)
-    where, args = _mine(user)
-    if model_text.ENABLED:   # tests only: the kept turn is read again later (model_text.py)
-        model_text.check('record', 'assistant_turn', {'outcome': _clean_outcome(outcome)})
-    conn.execute(f'UPDATE assistant_turn SET outcome_json = ? WHERE id = ? AND {where}', (json.dumps(_clean_outcome(outcome), ensure_ascii=False), turn_id, *args))
+    with transaction(conn):
+        _own(conn, user, turn_id)
+        where, args = _mine(user)
+        if model_text.ENABLED:   # tests only: the kept turn is read again later (model_text.py)
+            model_text.check('record', 'assistant_turn', {'outcome': _clean_outcome(outcome)})
+        conn.execute(f'UPDATE assistant_turn SET outcome_json = ? WHERE id = ? AND {where}', (json.dumps(_clean_outcome(outcome), ensure_ascii=False), turn_id, *args))
+        _logged(conn, user, turn_id, 'assistant_outcome', {'state': outcome['state']})
     return {'id': turn_id}
 
 
 def delete(conn, user: dict | None, turn_id: int) -> dict:
-    _own(conn, user, turn_id)
-    where, args = _mine(user)
-    conn.execute(f'DELETE FROM assistant_turn WHERE id = ? AND {where}', (turn_id, *args))
+    with transaction(conn):
+        _own(conn, user, turn_id)
+        where, args = _mine(user)
+        conn.execute(f'DELETE FROM assistant_turn WHERE id = ? AND {where}', (turn_id, *args))
+        _logged(conn, user, turn_id, 'assistant_turn_deleted')
     return {'deleted': turn_id}
 
 

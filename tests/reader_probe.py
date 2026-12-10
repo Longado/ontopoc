@@ -69,6 +69,116 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
     ('notices._every_row', 'integrity'): 'a notice\'s run on the team\'s data: who a relation reaches (deliver) and an aggregate condition (_aggregate, by row number, as the statistic is keyed); how many it reached and whether a condition held go only to who reads every row read (counts_readable, _aggregates_readable)',
     ('object_views.view_summary', 'integrity'): 'a view\'s definition checked on the team\'s data (the rows it keeps, by row number); a reader is told only its rows among theirs (list_views, explorer._select)',
 }
+# --- facts about every row that reach a reader without a read in their work -----------------------------------------------------------------------------
+# The probe sees a statement on a dataset's table in a limited person's work. A fact worked out over every row and then kept (a view's kept rows, a pipeline
+# run's fan marks) or decided on (a count against a cap) reaches that person with no such statement, or through one only a test that puts them in front of
+# it makes. Each function of the service that works one out is listed with every function that calls it (tests/test_reader_rows_gate.py holds the list
+# to the source: a new caller fails until it is classed), and how what it says reaches a row-limited person:
+#   PER_READER  it is worked out over the person's own rows there (and the read carries their marker, which the probe checks)
+#   ROOT_ONLY   only a person no row rule limits gets there (an admin's route, a dataset hidden from everyone else)
+#   GUARDED     a row-limited person is refused, or told no figure of it (restriction, limited_on, refuse_if_limited, a row-ruled input refused)
+#   OPEN        it reaches them unguarded: a known leak, kept here so it is seen (OPEN_AT_MOST)
+#   NAMES       it reads only what the fact names (a column, its type), none of the figures
+#   PATH        it reads the figures only to choose what to do; no figure of them reaches anyone's output
+PER_READER, ROOT_ONLY, GUARDED, OPEN, NAMES, PATH = 'per reader', 'root only', 'guarded', 'OPEN', 'names', 'path'
+LATEST = 'a view\'s latest rule picks the latest row of each key over every row: a later row the person may not read takes out the one they may'
+FAN = 'measured over every output row of a pipeline run (workspace_pipelines, column_fan); said on a type a row rule may limit, with no guard'
+ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
+    'object_relations.shared_pairs': {
+        'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
+    },
+    'object_relations._pair_count': {
+        'object_relations.shared_pairs': (PER_READER, 'tables read under the reader\'s marker (reader_rows.where)'),
+        'object_relations._check_many': (GUARDED, 'the tables check_relation hands it: every row for the team\'s kept check (its numbers reach a limited person only '
+                                                   'through reason_for, or replaced by relation_detail / _as_read), a temporary copy of their rows when asked with a user'),
+    },
+    'object_views.view_summary': {
+        'object_views.list_views': (OPEN, f'{LATEST}; the count is the person\'s rows among the positions'),
+        'explorer._select': (OPEN, f'{LATEST}; the explorer keeps the person\'s rows among the positions'),
+        'object_views.create_view': (GUARDED, 'kept for the team; a person a row rule limits is told no count (restriction)'),
+        'object_views.update_view': (GUARDED, 'kept for the team; the response holds no count'),
+        'object_views.confirm_view': (GUARDED, 'refuse_if_limited'),
+        'object_views.view_problems': (GUARDED, 'a confirmed view\'s reason after a dataset moved, read through reason_for (limited_on)'),
+        'object_views.new_value_reason': (GUARDED, 'the same reason, through reason_for (limited_on)'),
+        'object_views._keep_out': (GUARDED, 'writes the changed view for the team; the response holds no count'),
+        'review_queue._item': (GUARDED, 'limited_by_rule: the limited note, no count, no seen, no new values'),
+        'workspace_pipelines.resolve_inputs': (GUARDED, 'a view on a row-ruled dataset is refused as a pipeline input'),
+    },
+    'workspace_store.fan_marks': {
+        'object_types.type_detail': (OPEN, FAN),
+        'explorer._fan_notes': (OPEN, FAN),
+        'review_queue._type_lines': (OPEN, FAN),
+        'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset, or one a pipeline wrote from rows kept from the person, is hidden from all but admins (dataset_hidden)'),
+    },
+    'workspace_store.fan_origins': {
+        'workspace_store.fan_pipelines': (OPEN, f'{FAN}; it refuses a sum or an average in Q&A (workspace_questions._fanned)'),
+        'workspace_pipelines.build_context': (GUARDED, 'a pipeline\'s own context; a row-ruled dataset is refused as its input'),
+    },
+    # the stored column profile (table "column": distinct_count, missing_count, value_counts_json), counted over every row of a version: it may choose a
+    # path, and no figure of it is shown to a row-limited person. NAMES: the caller reads only column names or the type each reads as.
+    'object_types.dataset_columns': {
+        'ai_properties._readable_rows': (NAMES, 'the columns a limited reader\'s rows are read with'),
+        'ai_properties._ready': (NAMES, 'inputs that are gone'),
+        'batch_confirm._meaning_values': (GUARDED, 'limited_on: no counts now or then for a limited person'),
+        'cited_rules.findings': (NAMES, 'whether a column is there; the overlap is counted over the reader\'s rows'),
+        'dbt_import._model': (ROOT_ONLY, 'its datasets are those dataset_hidden lets through: a row-ruled one is admins\' only'),
+        'dbt_import._relation': (NAMES, 'whether a column is there'),
+        'dbt_import._relation_jobs': (NAMES, 'whether a column is there'),
+        'derived_properties._chain': (NAMES, 'names and types'),
+        'derived_properties._condition_codes': (OPEN, 'new code values and their rows over every row reach list_derived (_line) when the trial has problems: '
+                                                      'trial then sets no limited_note, so open_new_values and the anchors are not withheld'),
+        'derived_properties._statistic_body': (NAMES, 'names and types'),
+        'derived_properties.check_definition': (NAMES, 'names and types'),
+        'derived_properties.check_expression': (NAMES, 'names and types'),
+        'derived_properties.check_names_free': (NAMES, 'names'),
+        'derived_properties.derived_form': (NAMES, 'names and types; the sample is read over the reader\'s rows'),
+        'derived_properties.derived_shape': (NAMES, 'names and types'),
+        'downloads.type_file': (NAMES, 'types'),
+        'explorer._frame': (NAMES, 'columns that are gone'),
+        'notices._aggregate': (NAMES, 'whether a column is there, and its type'),
+        'object_relations._check_many': (NAMES, 'whether the link columns are there'),
+        'object_relations._check_relation': (NAMES, 'whether the key and shown columns are there'),
+        'object_relations.link_datasets': (NAMES, 'names and types, of datasets dataset_hidden lets through'),
+        'object_relations.relation_columns': (NAMES, 'names and types'),
+        'object_type_suggest._described': (ROOT_ONLY, 'distinct and missing go into the model prompt only for a dataset _readable_dataset lets through (dataset_hidden)'),
+        'object_type_suggest._keep': (ROOT_ONLY, 'through check_definition (dataset_hidden); the counts only pick the code columns'),
+        'object_types._enum_now_problems': (ROOT_ONLY, 'only from confirm_element, after refuse_if_limited'),
+        'object_types._enum_problems': (GUARDED, 'values and rows go into a needs-look reason: reason_for, log_entries and may_see_definition (limited_on)'),
+        'object_types._new_codes': (GUARDED, 'new values and rows go into a view\'s reason: reason_for, log_entries and may_see_definition (limited_on)'),
+        'object_types._rules_readout': (NAMES, 'whether the columns are there; broken rows are counted over the reader\'s rows'),
+        'object_types._type_problems': (NAMES, 'presence and type'),
+        'object_types._whole_pass': (NAMES, 'presence'),
+        'object_types.check_definition': (PATH, 'the counts decide whether a column may be a code column; the refusal names no figure (and dataset_hidden first)'),
+        'object_types.confirm_element': (ROOT_ONLY, 'refuse_if_limited before any read'),
+        'object_types.create_type': (ROOT_ONLY, 'check_definition: dataset_hidden; the response holds no count'),
+        'object_types.key_preview': (NAMES, 'types; repeated keys come from check_key (dataset_hidden)'),
+        'object_types.propose_meanings': (ROOT_ONLY, '403 when a row rule limits the person, before the read'),
+        'object_types.type_detail': (GUARDED, '_meaning_view drops rows, values and seen under a row rule; enum_candidate is worked out over their rows (_columns_read)'),
+        'object_types.type_objects': (NAMES, 'presence'),
+        'object_types.update_type': (ROOT_ONLY, 'check_definition: dataset_hidden'),
+        'object_views._read_problems': (GUARDED, 'its columns reach view_summary\'s codes, shown only through list_views (restriction), the queue (limited_by_rule), confirm_view (refuse_if_limited) and reason_for'),
+        'object_views.check_definition': (NAMES, 'presence and type'),
+        'object_views.view_form': (NAMES, 'names and type'),
+        'review_queue._item': (GUARDED, 'limited_by_rule (limited_on): no seen counts, no meaning counts'),
+        'shared_definitions._counts': (NAMES, 'presence; rule counts come from _rule_pass'),
+        'type_meaning_draft.draft_type_meanings': (NAMES, 'presence, after refuse_if_limited'),
+        'workspace_pipelines.resolve_inputs': (NAMES, 'names and type; a row-ruled dataset is refused as an input'),
+        'workspace_questions._engine_views': (NAMES, 'types, for the view\'s kept positions over the reader\'s rows'),
+    },
+}
+# every function whose SQL or keys name the stored profile's columns (test_reader_rows_gate holds it to the source)
+PROFILE_SITES: dict[str, tuple[str, str]] = {
+    'workspace_store.<module>': ('schema', 'the CREATE TABLE'),
+    'workspace_store._describe': ('made', 'works the profile out over the rows it is given'),
+    'workspace_store.import_records': ('written', 'a version\'s profile written with it (every row: a write)'),
+    'object_types.dataset_columns': ('read', 'every caller is in ALL_ROW_FACTS[\'object_types.dataset_columns\']'),
+    'object_types._columns_read': (PER_READER, '_describe over the reader\'s rows for a person a row rule limits'),
+    'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset is admins\' only (dataset_hidden; tests.test_row_rule_leaks_2.ColumnProfileTests)'),
+    'workspace_datasets._near_key': (ROOT_ONLY, 'only from dataset_detail, after dataset_hidden'),
+}
+OPEN_AT_MOST = 7   # the OPEN entries above: a new one is a new leak, not a new entry
+
+
 STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)
 
 

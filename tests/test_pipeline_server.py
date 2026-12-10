@@ -491,6 +491,32 @@ class PipelineServerTests(SigningTestCase):
             self.assertEqual(self.readable(bob), (404, False))
             self.assertEqual(self.readable(ann), (200, True))
 
+    def test_a_pipeline_reads_the_rows_a_view_keeps_by_their_row_numbers_across_a_gap(self):
+        """A view gives the places (from 1) of the rows it keeps; the pipeline copies rows by row number. With the first order's row taken out of the table
+        (no import makes such a table: a row number is then not the row's place), the copy must still hold exactly the orders the view keeps."""
+        import sqlite3
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.confirmed_order_type(ann, bob)
+            self.assertEqual(ann.post('/api/workspace/types/views', {'name': '有效订单', 'type': 'order', 'filters': [{'column': '状态码', 'op': 'is_not', 'label': '已取消'}]})[0], 200)
+            shown = bob.get('/api/workspace/types/order/views')[1]['views'][0]
+            self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': '有效订单', 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+            conn = sqlite3.connect(out / 'workspace.sqlite', isolation_level=None)
+            table = conn.execute("SELECT d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id WHERE d.name = '订单'").fetchone()[0]
+            conn.execute(f'DELETE FROM "{table}" WHERE _rowid_ = 1')
+            conn.close()
+            spec = {'steps': [{'id': 'v', 'type': 'input', 'view': '有效订单'}, {'id': 'out', 'type': 'output', 'from': 'v', 'name': '订单副本', 'key': {'columns': ['订单号']}}]}
+            self.make(ann, spec, '看视图')
+            self.go(ann, '看视图')
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            try:
+                table = conn.execute("SELECT d.table_name FROM dataset d JOIN current_dataset c ON c.dataset_id = d.id WHERE d.name = '订单副本'").fetchone()[0]
+                copied = sorted(r for (r,) in conn.execute(f'SELECT "订单号" FROM "{table}"'))
+            finally:
+                conn.close()
+            self.assertEqual(copied, sorted(r['订单号'] for r in RECORDS['订单'][1:] if r['状态码'].strip() != '2'))
+
     # --- an unconfirmed pipeline taking over a dataset; several outputs written together ------------------------------------------------------------------
 
     TAKEOVER = {'steps': [{'id': 'o', 'type': 'input', 'dataset': '订单备份'}, {'id': 'out', 'type': 'output', 'from': 'o', 'name': '订单', 'mode': 'new_version', 'key': {'columns': ['订单号']}}]}

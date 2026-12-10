@@ -420,7 +420,7 @@ class ElementStateTests(unittest.TestCase):
                 self.assertEqual(rows['object_type:k:a']['version'], 1)
                 raise RuntimeError('the run file could not be written')
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM element_state').fetchone()[0], 0)
-        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM log').fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM log WHERE element_id IS NOT 'audit'").fetchone()[0], 0)   # the file's own start line aside (log_chain)
 
     def test_a_definition_is_kept_with_the_state_and_a_changed_one_is_the_next_version(self):
         enum = {'values': [{'value': '2', 'label': '已取消', 'description': ''}]}

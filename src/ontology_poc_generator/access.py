@@ -96,6 +96,8 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/functions/(call|rerun)', 'viewer', 'ask'),   # a published function run over what the caller may read, kept as a run record; a token only through a profile that grants it
     ('GET', r'/api/workspace/mcp-servers(/[^/]+)?', 'builder', None),   # outside MCP servers and their tools, for a builder to pick from; the connection details for an admin only (outside_mcp)
     ('POST', r'/api/workspace/mcp-servers(/(update|delete|test))?', 'admin', 'admin'),   # register, change, delete and test one: an admin at the page (SIGNED_IN_POSTS); test reaches the outside server
+    ('GET', r'/api/workspace/audit(/export)?', 'viewer', None),   # the workspace log: every line to an admin, a builder the elements they may open and their own, a viewer their own, a token its own; the export is the same lines as CSV (audit_log)
+    ('GET', r'/api/workspace/audit/verify', 'admin', None),   # the chain check over every line of the log (audit_log.verify)
     ('GET', r'/api/workspace/outside-calls', 'viewer', None),   # the log of outside tool calls: every line for a builder at the page (inputs of others' only to one no rule limits), a token's own, a viewer's own (outside_mcp)
     ('POST', r'/api/workspace/profiles/skills(/delete)?', 'builder', 'edit_profiles'),   # a SKILL.md folder imported onto a profile, replaced or deleted: an edit of it, by a person at the page (skill_import; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/profile-links', 'viewer', None),   # agent links: the ones that name the reader; for a builder every link, its readers and uses, never a secret (profile_links)
@@ -170,13 +172,23 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('GET', r'/api/workspace/checked/question/[0-9]+', 'builder', None),   # the check of one's own saved answer, worked out again: nobody else's question
     ('GET', r'/api/workspace/needed', 'builder', None),   # the team's questions we need, with their expectations and the last run's results; refused to a builder a rule limits (needed_questions)
     ('POST', r'/api/workspace/needed(/(update|delete|confirm|run))?', 'builder', by_path('edit_rules', {'/api/workspace/needed/confirm': 'confirm', '/api/workspace/needed/run': 'ask'})),   # write, confirm and run them: a person signed in only (SIGNED_IN_POSTS, PERSON_ONLY_POSTS)
+    # /api/v1 (api_v1): a versioned door for a team's own code, passing through to the explorer, published functions and agent requests; nothing of its own
+    ('GET', r'/api/v1/ontology', 'viewer', None),   # the definitions this reader may see, their versions, the published functions; for a builder also what is not confirmed and the actions
+    ('GET', r'/api/v1/types/[^/]+', 'viewer', None),   # one type as the explorer offers it (explore_meta)
+    ('POST', r'/api/v1/objects/load', 'viewer', None),   # a page of an object set (explorer.page_after): a read sent as a POST
+    ('POST', r'/api/v1/objects/aggregate', 'viewer', None),   # an aggregate of an object set (explore_chart): a read sent as a POST
+    ('POST', r'/api/v1/functions/call', 'viewer', 'ask'),   # as /api/workspace/functions/call: a published function over what the caller may read, kept as a run record
+    ('GET', r'/api/v1/functions/runs/[0-9]+', 'viewer', None),   # one's own run record (published_functions.record)
+    ('POST', r'/api/v1/actions/request', 'viewer', 'edit_actions'),   # as /api/workspace/agent-requests: a pending record a person approves; a viewer's token is refused there, with its code (BELOW_RANK)
+    ('GET', r'/api/v1/actions/requests(/[^/]+)?', 'viewer', None),   # the agent requests this reader may read, or one
+    ('GET', r'/api/v1/openapi\.json', 'viewer', None),   # the OpenAPI document of v1 (docs/api/openapi-v1.json)
 ]
 ROUTES: list[tuple[str, str, str]] = [(method, pattern, role) for method, pattern, role, _ in TABLE]   # the table without its capability column, as it always read
 _COMPILED = [(method, re.compile(pattern), role, cap) for method, pattern, role, cap in TABLE]
 
 # Routes a lower role reaches though their capability is not in its bundle: the handler refuses that role with its own reason (and keeps the call), as before.
 # The capability is a higher rank's (rights.BUILTIN): the gate refuses only what a custom role withdrew from it.
-BELOW_RANK = {r'/api/workspace/agent-requests': 'builder'}
+BELOW_RANK = {r'/api/workspace/agent-requests': 'builder', r'/api/v1/actions/request': 'builder'}
 
 # The POSTs that name no capability, and why: a custom role cannot withdraw them (it narrows what a person authors, not what they read or their own session).
 NO_CAP = {
@@ -188,6 +200,7 @@ NO_CAP = {
     r'/api/workspace/notices/read': "one's own notices marked read",
     r'/api/workspace/impact': 'worked out on a copy that is thrown away', r'/api/workspace/receipt': 'worked out on a copy that is thrown away',
     r'/api/workspace/editors': "decided on the asset: rights.may with the kind's edit capability",
+    r'/api/v1/objects/load': 'a read sent as a POST', r'/api/v1/objects/aggregate': 'a read sent as a POST',
 }
 
 
@@ -218,12 +231,13 @@ def caps_named(cap) -> set[str]:
 # an answer is kept with the question, as for a person at the page; an OntoPoc Query is not kept and asks no model, so it takes no ask budget).
 READ_TOKEN_POSTS = ('/api/workspace/ask', '/api/workspace/query', '/api/workspace/query/text', '/api/workspace/explore/table', '/api/workspace/explore/chart', '/api/workspace/dashboards/data', '/api/workspace/dashboards/preview',
                     '/api/workspace/agent/derived', '/api/workspace/agent/skill/live',
-                    '/api/workspace/functions/call', '/api/workspace/functions/rerun')   # a published function: code over what the token's person may read, no model, its run kept as a record
+                    '/api/workspace/functions/call', '/api/workspace/functions/rerun',   # a published function: code over what the token's person may read, no model, its run kept as a record
+                    '/api/v1/objects/load', '/api/v1/objects/aggregate', '/api/v1/functions/call')   # the same reads through /api/v1 (api_v1)
 
 
 # What a read token may call though it is refused there: an agent's action request, so the refusal is said with its reason code and kept in the log of agent
 # requests like every other call (agent_requests). Not a read: nothing reaches the queue from a read token.
-LOGGED_TOKEN_POSTS = ('/api/workspace/agent-requests',)
+LOGGED_TOKEN_POSTS = ('/api/workspace/agent-requests', '/api/v1/actions/request')
 
 
 def read_token_allows(method: str, path: str) -> bool:
