@@ -976,6 +976,17 @@ CLOSE = {'name': 'Close customer', 'type': 'customer', 'kind': 'chain', 'descrip
          'steps': [{'op': 'set', 'properties': ['name']}, {'op': 'edit', 'relation': 'order_customer', 'properties': ['status_code']}]}
 RENAME = {'name': 'Rename customer', 'type': 'customer', 'properties': ['name'], 'description': 'A customer renamed'}
 TRACE_ACTIONS = (NEW_ORDER, DROP, SET_AMOUNT, CLOSE)
+# Two more in every trace state (card all-row-facts): a chain whose one step creates an order of its customer, which lena submits on the key only a hidden row
+# holds (PROBE_KEY: value_alone) and on the key a hidden row repeats (REPEAT_KEY: key_repeat), and withdraws; and a derived property whose definition has a
+# problem (the relation it goes through was turned onto the customer type itself), whose condition reads the code column only a hidden row holds a value of
+# (PROBE_CODE: value_alone). Each submit and each read of it is the same in a variant and in the state it is compared with, and the reader probe is on.
+OPEN_ORDER = {'name': 'Open order', 'type': 'customer', 'kind': 'chain', 'description': 'An order opened from the customer',
+              'steps': [{'op': 'create', 'relation': 'order_customer', 'properties': ['order_id', 'order_date', 'amount', 'status_code']}]}
+OPEN_PARAMS = {'1:order_date': '2026-07-02', '1:amount': '90', '1:status_code': '1'}
+BUYER = {'english_name': 'order_buyer', 'name': 'Order bought by', 'from': 'order', 'to': 'customer', 'cardinality': 'many_to_one', 'from_column': 'customer_id', 'to_column': 'customer_id'}
+BUYER_TURNED = {'from': 'customer'}   # what ann changes it to once the property is put forward, and bob confirms: a relation of the customer type to itself
+OPEN_COUNT = {'type': 'customer', 'english_name': 'open_count', 'name': 'Open count', 'kind': 'statistic', 'path': [BUYER['english_name']], 'measure': {'column': None}, 'fn': 'count',
+              'conditions': [{'column': 'status_code', 'op': 'is_not', 'label': 'Paid'}]}
 OUTSIDE_TOOL = 'depot:depot_note'
 OUTSIDE_ARGUMENTS = {'amount': PROBE_AMOUNT, 'line': LONE['customer_id'], 'code': PROBE_CODE}   # the probe values, sent to the outside tool
 OUTSIDE_PROFILE = {'english_name': 'outside', 'name': 'Depot desk', 'instructions': 'Ask the depot first.',
@@ -1058,6 +1069,15 @@ def build_trace(team, variant: str, ids: dict, fake) -> None:
     must(admin.post('/api/workspace/row-rules', {'type': 'order_term', 'rules': [{'column': 'term', 'value': t, 'user_ids': readers} for t in VISIBLE_TERMS]}), 'term rule')
     for action in TRACE_ACTIONS:
         propose_and_confirm(ann, bob, action)
+    propose_and_confirm(ann, bob, OPEN_ORDER)
+    must(ann.post('/api/workspace/relations', BUYER), 'buyer relation')
+    buyer = must(bob.get('/api/workspace/relations/' + BUYER['english_name']), 'buyer relation page')
+    must(bob.post('/api/workspace/relations/confirm', {'id': BUYER['english_name'], 'version': buyer['version'], 'seen': buyer['check']['signature']}), 'confirm buyer relation')
+    must(ann.post('/api/workspace/types/derived', OPEN_COUNT), OPEN_COUNT['english_name'])
+    buyer = must(ann.get('/api/workspace/relations/' + BUYER['english_name']), 'buyer relation page')
+    must(ann.post('/api/workspace/relations/update', {**BUYER, **BUYER_TURNED, 'id': BUYER['english_name'], 'version': buyer['version']}), 'buyer relation turned')
+    buyer = must(bob.get('/api/workspace/relations/' + BUYER['english_name']), 'buyer relation page')
+    must(bob.post('/api/workspace/relations/confirm', {'id': BUYER['english_name'], 'version': buyer['version'], 'seen': buyer['check']['signature']}), 'confirm buyer relation turned')
     put_doc(ann, bob, *RULES_DOC)
     for action in (NEW_ORDER, DROP, SET_AMOUNT):   # every approved change of these tells lena and vera, in-app and by e-mail, when they may read the row
         must(ann.post('/api/workspace/actions/notify', {'action': action['name'], 'recipients': [{'kind': 'people', 'user_ids': readers}], 'channel': 'both'}), 'notify')
@@ -1305,7 +1325,11 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     _, chain = t('chain', lena, 'POST', '/api/workspace/actions/submit', {'action': CLOSE['name'], 'key': {'customer_id': LONE['customer_id']},
                                                                             'params': {'1:name': 'Closed', '2:status_code': '4'}, 'reason': 'closing'})
     review('chain', chain)
-    renamed = must(bob.post('/api/workspace/actions/submit', {'action': RENAME['name'], 'key': {'customer_id': LONE['customer_id']}, 'params': {'name': 'Renamed by bob'}}), 'rename')
+    for key in (PROBE_KEY, REPEAT_KEY):   # a chain's create step on a key hidden rows hold: over her rows at the submit, as if they were not there; withdrawn
+        _, opened = t(f'chain create {key}', lena, 'POST', '/api/workspace/actions/submit', {'action': OPEN_ORDER['name'], 'key': {'customer_id': 'C012'},
+                                                                                           'params': {**OPEN_PARAMS, '1:order_id': key}, 'reason': 'opened'})
+        t(f'chain create {key} withdraw', lena, 'POST', '/api/workspace/actions/withdraw', {'id': opened.get('record') if isinstance(opened, dict) else 0})
+    renamed =must(bob.post('/api/workspace/actions/submit', {'action': RENAME['name'], 'key': {'customer_id': LONE['customer_id']}, 'params': {'name': 'Renamed by bob'}}), 'rename')
     t('decide via notice', lena, 'POST', '/api/workspace/actions/decide', {'id': renamed['record'], 'decision': 'approve'})   # who it reached: over every order
     view_of(RENAME['name'])
     for action in TRACE_ACTIONS:

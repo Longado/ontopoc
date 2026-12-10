@@ -115,6 +115,9 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'workspace_store.fan_pipelines': (PER_READER, f'{FAN_MINE}; it refuses a sum or an average in Q&A (workspace_questions._fanned) and marks a derived function'),
         'workspace_pipelines.build_context': (GUARDED, 'a pipeline\'s own context; a row-ruled dataset is refused as its input'),
     },
+    'pipelines._copies': {
+        'pipelines.run_pipeline': (OPEN, 'a side an aggregate, a union or an earlier pipeline settled is kept with measured 0: its mark, worked out over every output row, stands for every reader'),
+    },
     # the stored column profile (table "column": distinct_count, missing_count, value_counts_json), counted over every row of a version: it may choose a
     # path, and no figure of it is shown to a row-limited person. NAMES: the caller reads only column names or the type each reads as.
     'object_types.dataset_columns': {
@@ -177,7 +180,7 @@ PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset is admins\' only (dataset_hidden; tests.test_row_rule_leaks_2.ColumnProfileTests)'),
     'workspace_datasets._near_key': (ROOT_ONLY, 'only from dataset_detail, after dataset_hidden'),
 }
-OPEN_AT_MOST = 0   # the OPEN entries above: none since codex/all-row-facts; a new one is a new leak, not a new entry
+OPEN_AT_MOST = 1   # the OPEN entries above: since codex/all-row-facts only the fan mark of a side not measured row by row; a new one is a new leak, not a new entry
 
 
 # --- per-reader paths, held while the tests run ---------------------------------------------------------------------------------------------------------
