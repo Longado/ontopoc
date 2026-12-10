@@ -9,6 +9,7 @@ what the limited person is told must be the same, byte for byte, in a world that
 4. A chain's create step looked its key up over every row at the submit: two hidden rows holding it refused (409) where one or none passed.
 
 Admin, who reads every row, is told what main tells."""
+import base64
 import json
 import re
 import unittest
@@ -22,7 +23,7 @@ from tests.test_object_types import LATEST_COMMIT
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(cls(name) for cls in (LatestTests, NewValueTests, FanTests, CreateKeyTests) for name in vars(cls) if name.startswith('test_'))
+    return unittest.TestSuite(cls(name) for cls in (LatestTests, LatestOrderTests, NewValueTests, FanTests, CreateKeyTests) for name in vars(cls) if name.startswith('test_'))
 
 
 def text(body) -> str:
@@ -84,6 +85,44 @@ class LatestTests(ChainTests):
             self.assertEqual(json.loads(admin_after[0])['rows'], json.loads(admin_before[0])['rows'])
             kept = lambda body: (lambda t: {r[[c['column'] for c in t['columns']].index('承诺版本')] for r in t['rows']})(json.loads(body)[1])
             self.assertEqual((kept(admin_before[1]), kept(admin_after[1])), ({'20'}, {'21'}))
+
+
+class LatestOrderTests(ChainTests):
+    """The security review of f9ab59c6: whether the latest rule's column can be put in order was read off the type the whole version's column profile gives
+    it. A hidden commitment version written v21 made it text, and Ann, who reads only the commitments of quantity 6 (all numbers), was told the view cannot
+    be read (and refused in the explorer); written 21, she was not."""
+
+    def world(self, base, hidden_version: str) -> dict:
+        team = self.ready(base)
+        ann, bob, admin = team['ann'], team['bob'], team['admin']
+        self.assertEqual(ann.post('/api/workspace/types/views', LATEST_COMMIT)[0], 200)
+        view = next(v for v in bob.get('/api/workspace/types/commit/views')[1]['views'] if v['name'] == LATEST_COMMIT['name'])
+        self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': LATEST_COMMIT['name'], 'version': view['version'], 'seen': view['seen']})[0], 200)
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'commit', 'rules': [{'column': '承诺数量', 'value': '6', 'user_ids': [ids_of(admin)['ann']]}]})[0], 200)
+        added = f'订单号,承诺版本,承诺数量,承诺交付日期\n{ORDER_ID},{hidden_version},99,2026-06-29\n'   # a commitment kept from Ann
+        status, body = admin.post('/api/workspace/datasets/upload', {'files': [{'filename': '订单承诺.csv', 'content_base64': base64.b64encode(added.encode('utf-8')).decode(),
+                                                                                'target': '订单承诺', 'mode': 'update_by_key', 'key_columns': ['订单号', '承诺版本']}]})
+        self.assertEqual(status, 200, body)
+        return team
+
+    def seen(self, client) -> tuple:
+        line = next(v for v in client.get('/api/workspace/types/commit/views')[1]['views'] if v['name'] == LATEST_COMMIT['name'])
+        table = client.post('/api/workspace/explore/table', {'query': {'type': 'commit', 'view': LATEST_COMMIT['name'], 'filters': []}, 'page': 1})
+        queued = [i['lines'] for i in client.get('/api/workspace/queue')[1]['items'] if i.get('view') == LATEST_COMMIT['name']]
+        return text({'problems': line['problems'], 'rows': line.get('rows'), 'of': line.get('of')}), text(table), text(queued)
+
+    def test_whether_the_order_column_can_be_put_in_order_is_decided_over_the_readers_rows(self):
+        said = {}
+        for hidden in ('21', 'v21'):
+            with self.service() as (base, out):
+                team = self.world(base, hidden)
+                said[hidden] = self.seen(team['ann'])
+                if hidden == 'v21':   # the team's data: admin reads every row, and is told the column cannot be put in order, as on main
+                    admin_line = json.loads(self.seen(team['admin'])[0])
+        self.assertEqual(said['v21'], said['21'])
+        line = json.loads(said['21'][0])
+        self.assertEqual((line['problems'], line['rows'], line['of']), ([], 5, 5))   # each of her five commitments is the latest of its order among them
+        self.assertTrue(any('排不出先后' in p for p in admin_line['problems']), admin_line)
 
 
 class NewValueTests(PilotFoundation):
