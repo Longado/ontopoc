@@ -108,10 +108,13 @@ class LatestOrderTests(ChainTests):
     def seen(self, client) -> tuple:
         line = next(v for v in client.get('/api/workspace/types/commit/views')[1]['views'] if v['name'] == LATEST_COMMIT['name'])
         table = client.post('/api/workspace/explore/table', {'query': {'type': 'commit', 'view': LATEST_COMMIT['name'], 'filters': []}, 'page': 1})
-        queued = [i['lines'] for i in client.get('/api/workspace/queue')[1]['items'] if i.get('view') == LATEST_COMMIT['name']]
-        return text({'problems': line['problems'], 'rows': line.get('rows'), 'of': line.get('of')}), text(table), text(queued)
+        state = re.compile(r'^\S+：原因里|还没有确认$|已确认$')   # what is said of the team's state: why it waits (its cause word) and what it waits on, declassified as above
+        queued = [[l for l in i['lines'] if not state.search(l['text'])] for i in client.get('/api/workspace/queue')[1]['items'] if i.get('view') == LATEST_COMMIT['name']]
+        status, body = table   # the standing of the definitions it reads is the team's state (D-2's declassified 'state': the v21 version sends the type to needs another look)
+        return text({'problems': line['problems'], 'rows': line.get('rows'), 'of': line.get('of')}), text([status, {k: v for k, v in body.items() if k != 'standing'}]), text(queued)
 
     def test_whether_the_order_column_can_be_put_in_order_is_decided_over_the_readers_rows(self):
+        self.maxDiff = None
         said = {}
         for hidden in ('21', 'v21'):
             with self.service() as (base, out):
