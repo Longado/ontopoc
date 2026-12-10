@@ -349,6 +349,8 @@ CONFIRM_WRITERS = {
     ('needed_questions', 'confirm'): 'confirm',
     ('checked_numbers', '_insert'): 'confirm',
     ('object_actions', '_write_state'): 'decide_actions',
+    ('action_batches', '_approve'): 'decide_actions',   # a batch's approval: the decider of the batch, its children through _write_state
+    ('action_batches', '_set_inside'): 'decide_actions',   # a batch rejected (or withdrawn, needing another look: no decision, nothing withheld)
     ('workspace_store', 'restore_if_back'): 'puts back a confirmation made earlier by its own confirmer, when an edit is undone: nobody confirms anew',
     ('needed_questions', 'update'): 'puts back the confirmation as it stood when an edit is undone, or clears it: nobody confirms anew',
     ('needed_questions', 'write'): "a new question is written as proposed, or as waiting for an expectation: nobody confirms it here",
