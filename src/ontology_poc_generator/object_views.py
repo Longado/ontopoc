@@ -37,7 +37,7 @@ from ontology_poc_generator.public_ontology import workspace_key
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import reads_hidden
-from ontology_poc_generator.workspace_store import current_dataset
+from ontology_poc_generator.workspace_store import _describe, current_dataset
 
 OPS = TrMap({'is': ('是', 'is'), 'is_not': ('不是', 'is not')})
 FORMULA_OPS = {'equals': '=', 'more_than': '>', 'at_least': '>=', 'less_than': '<', 'at_most': '<='}   # a per-row formula compared with a number
@@ -118,27 +118,34 @@ def kept_positions(records: list[dict], kinds: dict[str, str], labels: dict[str,
     return positions
 
 
-def _read_problems(conn, content: dict) -> tuple[list[str], dict | None, dict]:
-    """(what stops the definition being read now, in words; the current dataset; its columns)."""
+def _read_problems(conn, content: dict, reader: reader_rows.Reader | None = None) -> tuple[list[str], dict | None, dict, list | None]:
+    """(what stops the definition being read now, in words; the current dataset; its columns; with a reader, their numbered rows). Which columns there are and
+    which meanings are written are the team's; with a reader (a person a row rule limits) the type each column reads as, and the values it holds, are worked out
+    over their rows, as if no other row were there: whether the latest rule's column can be put in order depends on every value it holds."""
     type_row = element_row(conn, type_id(content['type']))
     if type_row is None:
-        return [tr(f'对象类型“{content["type"]}”已经不在了', f'The object type "{content["type"]}" is gone')], None, {}
+        return [tr(f'对象类型“{content["type"]}”已经不在了', f'The object type "{content["type"]}" is gone')], None, {}, None
     dataset = current_dataset(conn, _content(type_row)['dataset'])
     if dataset is None:
-        return [tr(f'数据集“{_content(type_row)["dataset"]}”已经不在了', f'The dataset "{_content(type_row)["dataset"]}" is gone')], None, {}
+        return [tr(f'数据集“{_content(type_row)["dataset"]}”已经不在了', f'The dataset "{_content(type_row)["dataset"]}" is gone')], None, {}, None
     cols = dataset_columns(conn, dataset['id'])
     problems = []
     latest = content.get('latest')
     named = [*(f['column'] for f in content['filters']), *((latest['key'] + [latest['order']]) if latest else [])]
     gone = [c for c in dict.fromkeys(named) if c not in cols]
     if gone:
-        return [tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}')], dataset, cols
+        return [tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}')], dataset, cols, None
+    numbered = None
+    if reader is not None:
+        numbered = reader_rows.rows(conn, dataset, reader)
+        cols = {name: (lambda said: {'type': said['inferred_type'], 'counts': json.loads(said['value_counts_json']) if said['value_counts_json'] else None})(
+            _describe([r.get(name) for _, r in numbered])) for name in cols}
     for f in content['filters']:
         if f['label'] not in meaning_labels(conn, content['type'], f['column']).values():
             problems.append(tr(f'“{f["label"]}”现在不是“{f["column"]}”已写的含义', f'"{f["label"]}" is no longer one of the meanings written for "{f["column"]}"'))
     if latest and not orderable(cols[latest['order']]['type']):
         problems.append(tr(f'“{latest["order"]}”现在的内容排不出先后（数字、年月、日期才可以）', f'"{latest["order"]}" now holds content that cannot be put in order (only numbers, months and dates can)'))
-    return problems, dataset, cols
+    return problems, dataset, cols, numbered
 
 
 def _formula_values(conn, content: dict) -> tuple[dict[str, dict], list[str]]:
@@ -163,11 +170,11 @@ def view_summary(conn, content: dict, reader: reader_rows.Reader | None = None) 
     'positions'}. 'positions' are the row numbers of the rows it keeps (a row's own number, never its place: they differ once the table has a gap). With no
     reader every row is read: the definition's check on the team's data (reader_rows.everything, integrity). With a reader (a person a row rule limits) only
     their rows are, as if no other row were there: the latest rule picks the latest of each key among them, so a later row kept from them takes nothing out."""
-    problems, dataset, cols = _read_problems(conn, content)
+    problems, dataset, cols, numbered = _read_problems(conn, content, reader)
     formulas, more = _formula_values(conn, content) if content.get('derived') else ({}, [])
     if problems or more:
         return {'problems': problems + more}
-    numbered = reader_rows.everything(conn, dataset, 'integrity') if reader is None else reader_rows.rows(conn, dataset, reader)
+    numbered = reader_rows.everything(conn, dataset, 'integrity') if reader is None else numbered
     numbers = [n for n, _ in numbered]
     records = [r for _, r in numbered]
     if formulas:   # each row with the formulas' values beside its own, under names no column has (the values are by row number)

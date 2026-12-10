@@ -97,7 +97,8 @@ def _item(conn, row: dict, user: dict | None, light: bool = False) -> dict | Non
         type_name = _content(element_row(conn, f'{TYPE_PREFIX}{content["type"]}'))['name']
         base = {'kind': 'view', 'title': tr(f'{content["name"]}（{type_name}的视图）', f'{content["name"]} (view of {type_name})'), 'id': content['type'], 'view': content['name'], 'lines': []}
         if not light:
-            summary = view_summary(conn, content)
+            limited = restriction(conn, f'{TYPE_PREFIX}{content["type"]}', user) is not None   # as list_views: over this person's rows, as if no other row were there
+            summary = view_summary(conn, content, reader_rows.reader_of(conn, user) if limited else None)
             base['lines'] = [{'ok': True, 'text': describe(content, type_name)},
                              *([{'ok': False, 'text': p} for p in summary['problems']]   # a summary that could not be made has no dataset or counts to quote
                                or [{'ok': True, 'text': limited_note() if view['limited_by_rule'] else tr(f'{summary["dataset"]} 第 {summary["version"]} 版的 {summary["of"]} 行里，视图留下 {summary["rows"]} 行', f'Of the {summary["of"]} rows in {summary["dataset"]} version {summary["version"]}, the view keeps {summary["rows"]}')}]),
