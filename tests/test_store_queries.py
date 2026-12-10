@@ -19,14 +19,17 @@ digits, case, spaces...), every kind of question for every person, and one in ST
 2026-12-09)."""
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import os
 import random
 import sqlite3
 import unittest
 import zlib
+from unittest import mock
 
-from ontology_poc_generator import accounts, explorer, row_rules, row_sql
+from ontology_poc_generator import accounts, derived_properties, explorer, row_rules, row_sql
 from ontology_poc_generator.object_types import TypeRefused
 from ontology_poc_generator.workspace_store import _canonical, _quote, open_workspace
 from tests import explorer_oracle as oracle
@@ -209,6 +212,27 @@ def shape(x):
     if isinstance(x, list):
         return ('list', min(len(x), 3), *sorted({shape(v) for v in x}, key=repr)[:3])
     return value_classes(x)
+
+
+@contextlib.contextmanager
+def formulas_read_once(conn, *also):
+    """derived_properties.evaluate on the test's connection (and on the names in `also`, (module, name)), kept while nothing is written: every reading works
+    every formula of a type out each time it reads the type's rows, the same values for every question asked of one world (a write or another connection's
+    commit makes a new key). Both readings of a differential reach it through the same evaluate, so keeping its result changes nothing they are compared on."""
+    real, kept = derived_properties.evaluate, {}
+
+    def evaluate(c, content, user=None, *args, **kwargs):
+        if c is not conn or args or kwargs:
+            return real(c, content, user, *args, **kwargs)
+        key = (json.dumps(content, sort_keys=True, default=str), json.dumps(user, sort_keys=True, default=str), conn.total_changes,
+               conn.execute('PRAGMA data_version').fetchone()[0])
+        if key not in kept:
+            kept[key] = real(c, content, user)
+        return copy.deepcopy(kept[key])
+    with contextlib.ExitStack() as stack:
+        for module, name in ((derived_properties, 'evaluate'), *also):
+            stack.enter_context(mock.patch.object(module, name, evaluate))
+        yield
 
 
 class Differential:
@@ -452,7 +476,8 @@ class MadeWorld(SigningTestCase, Differential):
                 accounts.set_attrs(conn, root, ids['esme'], {'region': 'east'})
                 accounts.set_attrs(conn, root, ids['wes'], {'region': ' west '})
                 self.made_values(conn)
-                self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
+                with formulas_read_once(conn):   # the made table's formulas, worked out once per person and state for both readings
+                    self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
             finally:
                 conn.close()
 
