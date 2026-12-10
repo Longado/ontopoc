@@ -765,7 +765,8 @@ class StatementDeadline(QueryWorld):
                 with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1):
                     late = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
                 self.assertGreater(query_sql.counts()['fallbacks'].get(why, 0), before)
-                self.assertEqual(_answers(late), _answers(python))
+                same = lambda said: [{k: v for k, v in a.items() if k not in ('asked_at', 'id', 'took_ms')} for a in _answers(said)]   # as outcome() compares
+                self.assertEqual(same(late), same(python))   # asked_at is to the second: the two asks can fall either side of one
                 self.assertEqual(conn.execute('SELECT COUNT(*) FROM element_state').fetchone()[0] >= 0, True)   # the connection still reads: no handler left on it
             finally:
                 conn.close()
