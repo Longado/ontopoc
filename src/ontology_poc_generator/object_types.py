@@ -1380,22 +1380,47 @@ def _types_read(row: dict, conn=None) -> list[str]:
         return list(dict.fromkeys(type_id(t) for t in _function_types(content)))
     if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map
         return [type_id(content['vocabulary']), *([type_id(content['states']['type'])] if content.get('states') else [])]
-    if row['element_id'].startswith('measure:') and content.get('type'):   # a measure (measures): its type, and the type each dimension one relation away reads
-        return list(dict.fromkeys([type_id(content['type']), *(type_id(t) for t in _measure_far_types(conn, content))]))
+    if row['element_id'].startswith('measure:') and content.get('type'):   # a measure (measures): every type its number is worked out over (_measure_types)
+        return [type_id(t) for t in _measure_types(conn, content)]
     return ([type_id(content[e]) for e in ('from', 'to')] if row['element_id'].startswith(RELATION_PREFIX) else [type_id(content['type'])] if row['element_id'].startswith((ENUM_PREFIX, VIEW_PREFIX, ACTION_PREFIX))
             else [row['element_id']])
 
 
-def _measure_far_types(conn, content: dict) -> list[str]:
-    """The English names of the types a measure's dimensions reach through a relation (read from `conn`; none without it)."""
-    out = []
-    for d in content.get('by') or [] if conn is not None else []:
+def _measure_types(conn, content: dict, seen: set | None = None) -> list[str]:
+    """The English names of every type a measure's number is worked out over (read from `conn`; its own type alone without it): its type; the type each
+    dimension reaches through a relation; the types its derived property's path walks; its view's type and the types the derived properties of the view's
+    conditions walk; and, through every chain, the same of the two measures of a ratio. A row rule on any of them limits a reader of its whole-data value."""
+    out = [content['type']]
+    if conn is None:
+        return out
+    seen = set() if seen is None else seen
+    def read(element_id):
+        if element_id in seen:
+            return None
+        seen.add(element_id)
+        row = element_row(conn, element_id)
+        return _content(row) if row is not None and row['content_json'] else None
+    def derived(type_english, english):
+        found = read(f'{DERIVED_PREFIX}{type_english}:{english}')
+        return list(found.get('types') or [found.get('type')]) if found else []
+    for d in content.get('by') or []:
         if d.get('via'):
-            row = element_row(conn, f'{RELATION_PREFIX}{d["via"][0]}')
-            if row is not None and row['content_json']:
-                r = _content(row)
+            r = read(f'{RELATION_PREFIX}{d["via"][0]}')
+            if r is not None:
                 out.append(r['to'] if r['from'] == content['type'] else r['from'])
-    return out
+    if content.get('derived'):
+        out += derived(content['type'], content['derived'])
+    if content.get('view'):
+        view = read(f'{VIEW_PREFIX}{content["view"]}')
+        if view is not None:
+            out.append(view['type'])
+            for d in view.get('derived') or []:
+                out += derived(view['type'], d['property'])
+    for part in (content.get('ratio') or {}).values():
+        found = read(part)
+        if found is not None and found.get('type'):
+            out += _measure_types(conn, found, seen)
+    return [t for t in dict.fromkeys(out) if t]
 
 
 def _function_types(content: dict) -> list[str]:

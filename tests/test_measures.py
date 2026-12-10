@@ -386,7 +386,8 @@ class DerivedPathTests(MeasureCase):
                 for m in measures:
                     body = must(team[who].get(f"{MEASURES}/measure:{m['english_name']}", headers=EN), m['english_name'])
                     body.get('confirmed', {}).pop('confirmed_at', None)
-                    self.assertNotIn('value', body.get('confirmed', {}), (who, m['english_name']))
+                    if m is not CUSTOMERS:   # a count of customers reads no order: its value is theirs to read, the same in both worlds
+                        self.assertNotIn('value', body.get('confirmed', {}), (who, m['english_name']))
                     out[(who, m['english_name'])] = json.dumps(body, sort_keys=True)
                     answer = self.query(team[who], f"SELECT measure({m['english_name']}) FROM (c:customer)", headers=EN)
                     out[(who, 'answer', m['english_name'])] = json.dumps(answer.get('answer'), sort_keys=True)
