@@ -34,7 +34,7 @@ from tests import heavy_probe
 MODULES = (*heavy_probe.ROUTES, 'tests.test_row_rule_leaks_undo', 'tests.test_action_choices', 'tests.test_action_drafts', 'tests.test_agent_action_requests',
            'tests.test_mcp_server', 'tests.test_mcp_ask_filter', 'tests.test_mcp_relations', 'tests.test_mcp_rules', 'tests.test_mcp_form', 'tests.test_mcp_open_items',
            'tests.test_mcp_wrong_hidden', 'tests.test_mcp_model_filters', 'tests.test_notices', 'tests.test_notify_more', 'tests.test_reader_rows',
-           'tests.test_row_rule_approvals', 'tests.test_row_rule_open_items')
+           'tests.test_row_rule_approvals', 'tests.test_row_rule_open_items', 'tests.test_row_rule_all_row_facts')
 TABLE = re.compile(r'\bds_\d+\b')
 MARKER = re.compile(r'/\*(reader|whole):([0-9a-z]+):(ds_\d+)\*/')
 READ = re.compile(r'\b(?:FROM|JOIN)\s+(?:/\*(?:reader|whole):[0-9a-z]+:ds_\d+\*/\s*)*"?(ds_\d+)"?', re.IGNORECASE)
