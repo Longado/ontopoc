@@ -435,7 +435,7 @@ def _select(conn, user: dict | None, query: dict) -> dict:
         vrow = element_row(conn, view_id(query['view']))
         if vrow is None or not view_visible(conn, vrow, user) or _content(vrow)['type'] != query['type']:
             raise TypeRefused(tr(f'这个对象类型没有叫“{query["view"]}”的视图', f'This object type has no view named "{query["view"]}"'), 404)
-        summary = view_summary(conn, _content(vrow))
+        summary = view_summary(conn, _content(vrow), reader_rows.reader_of(conn, user) if frame['limit'] is not None else None)   # a row rule limits the type: over this person's rows
         if summary['problems']:
             raise TypeRefused(tr(f'视图“{query["view"]}”现在读不了：{summary["problems"][0]}', f'The view "{query["view"]}" cannot be read now: {summary["problems"][0]}'), 409)
         _keep_rows(sel, summary['positions'])   # row numbers (object_views.view_summary)
@@ -620,10 +620,11 @@ def _doubled_note(name: str, doubled: dict) -> str:
     return tr(f'“{name}”经过多对多关系{names}，有的对象算进了不止一个值：把它加起来会重复算', f'"{name}" goes across the many-to-many relation {names} and some objects went into more than one value: adding it up counts them twice')
 
 
-def _fan_notes(conn, table: dict, fields: list) -> list[str]:
-    """For the columns of this type that a chart or table reads: the sentence about each that was worked out over a repeated join."""
+def _fan_notes(conn, table: dict, fields: list, user: dict | None) -> list[str]:
+    """For the columns of this type that a chart or table reads: the sentence about each that was worked out over a repeated join (over this person's rows,
+    when a row rule limits them)."""
     dataset = table['dataset']
-    fanned = fan_marks(conn, dataset['id'])
+    fanned = fan_marks(conn, dataset['id'], reader_rows.reader_of(conn, user))
     return [tr(f'“{f["name"]}”{fan_note()}', f'"{f["name"]}" {fan_note()}') for f in fields if f is not None and not f['derived'] and not f.get('via') and f.get('column') in fanned]
 
 
@@ -722,7 +723,7 @@ def explore_table(conn, user: dict | None, raw_query, page=1) -> dict:
     shown = _fetch(conn, sel, (page - 1) * OBJECT_PAGE, OBJECT_PAGE)
     return {'query': query, 'columns': _columns(table), 'rows': [_display(table, r) for r in shown], 'numbers': [r['n'] for r in shown], 'total': total, 'page': page, 'pages': pages,
             'limit': OBJECT_PAGE, 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows_limited': table['limit'] is not None,
-            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields']), user), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
+            'enums': _enums(table), 'standing': _standing(conn, got['used'], _fan_notes(conn, table, table['fields'], user), user), **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
 
 
 # --- charts --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -954,8 +955,8 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list 
             texts = [m for _, m in _pairs(rows, None, measure)]
         else:
             texts = [m for _, m in conn.execute(*_stored(sel, None, measure))]
-        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure]), user), **_histogram(texts, chart['bins'])}
-    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure]), measure, doubled, by_group, drawn, user)
+        return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure], user), user), **_histogram(texts, chart['bins'])}
+    finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure], user), measure, doubled, by_group, drawn, user)
     other = None   # the rows a group through a relation does not place
     if rows is not None:
         db, source = _memory(_pairs(rows, group, measure)), ('SELECT g, m FROM t', [])

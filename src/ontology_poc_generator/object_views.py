@@ -37,7 +37,7 @@ from ontology_poc_generator.public_ontology import workspace_key
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import reads_hidden
-from ontology_poc_generator.workspace_store import current_dataset
+from ontology_poc_generator.workspace_store import _describe, current_dataset
 
 OPS = TrMap({'is': ('是', 'is'), 'is_not': ('不是', 'is not')})
 FORMULA_OPS = {'equals': '=', 'more_than': '>', 'at_least': '>=', 'less_than': '<', 'at_most': '<='}   # a per-row formula compared with a number
@@ -118,27 +118,37 @@ def kept_positions(records: list[dict], kinds: dict[str, str], labels: dict[str,
     return positions
 
 
-def _read_problems(conn, content: dict) -> tuple[list[str], dict | None, dict]:
-    """(what stops the definition being read now, in words; the current dataset; its columns)."""
+def _read_problems(conn, content: dict, reader: reader_rows.Reader | None = None) -> tuple[list[str], dict | None, dict, list | None]:
+    """(what stops the definition being read now, in words; the current dataset; its columns; with a reader, their numbered rows). Which columns there are and
+    which meanings are written are the team's; with a reader (a person a row rule limits) the type each column reads as, and the values it holds, are worked out
+    over their rows, as if no other row were there: whether the latest rule's column can be put in order depends on every value it holds."""
     type_row = element_row(conn, type_id(content['type']))
     if type_row is None:
-        return [tr(f'对象类型“{content["type"]}”已经不在了', f'The object type "{content["type"]}" is gone')], None, {}
+        return [tr(f'对象类型“{content["type"]}”已经不在了', f'The object type "{content["type"]}" is gone')], None, {}, None
     dataset = current_dataset(conn, _content(type_row)['dataset'])
     if dataset is None:
-        return [tr(f'数据集“{_content(type_row)["dataset"]}”已经不在了', f'The dataset "{_content(type_row)["dataset"]}" is gone')], None, {}
+        return [tr(f'数据集“{_content(type_row)["dataset"]}”已经不在了', f'The dataset "{_content(type_row)["dataset"]}" is gone')], None, {}, None
     cols = dataset_columns(conn, dataset['id'])
     problems = []
     latest = content.get('latest')
     named = [*(f['column'] for f in content['filters']), *((latest['key'] + [latest['order']]) if latest else [])]
     gone = [c for c in dict.fromkeys(named) if c not in cols]
     if gone:
-        return [tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}')], dataset, cols
+        return [tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}')], dataset, cols, None
+    numbered, empty = None, set()
+    if reader is not None:
+        numbered = reader_rows.rows(conn, dataset, reader)
+        # each cell as text, as the explorer reads it (str: a cell SQLite holds as a BLOB comes back as bytes, which _describe cannot count or type)
+        held = {name: [None if (v := r.get(name)) is None else v if isinstance(v, str) else str(v) for _, r in numbered] for name in cols}
+        cols = {name: (lambda said: {'type': said['inferred_type'], 'counts': json.loads(said['value_counts_json']) if said['value_counts_json'] else None})(
+            _describe(held[name])) for name in cols}
+        empty = {name for name in cols if all(v is None or v.strip() == '' for v in held[name])}   # no value of theirs to put in order: none fails to
     for f in content['filters']:
         if f['label'] not in meaning_labels(conn, content['type'], f['column']).values():
             problems.append(tr(f'“{f["label"]}”现在不是“{f["column"]}”已写的含义', f'"{f["label"]}" is no longer one of the meanings written for "{f["column"]}"'))
-    if latest and not orderable(cols[latest['order']]['type']):
+    if latest and latest['order'] not in empty and not orderable(cols[latest['order']]['type']):
         problems.append(tr(f'“{latest["order"]}”现在的内容排不出先后（数字、年月、日期才可以）', f'"{latest["order"]}" now holds content that cannot be put in order (only numbers, months and dates can)'))
-    return problems, dataset, cols
+    return problems, dataset, cols, numbered
 
 
 def _formula_values(conn, content: dict) -> tuple[dict[str, dict], list[str]]:
@@ -158,15 +168,16 @@ def _formula_values(conn, content: dict) -> tuple[dict[str, dict], list[str]]:
     return values, problems
 
 
-def view_summary(conn, content: dict) -> dict:
+def view_summary(conn, content: dict, reader: reader_rows.Reader | None = None) -> dict:
     """The definition on the current data: {'problems': [...]} when it cannot be read, else {'problems': [], 'rows': kept, 'of': all, 'dataset', 'version',
-    'positions'}. 'positions' are the row numbers of the rows it keeps (a row's own number, never its place: they differ once the table has a gap). Every row
-    is read: the definition's check on the team's data (reader_rows.everything, integrity); a reader's counts are the intersection with their rows."""
-    problems, dataset, cols = _read_problems(conn, content)
+    'positions'}. 'positions' are the row numbers of the rows it keeps (a row's own number, never its place: they differ once the table has a gap). With no
+    reader every row is read: the definition's check on the team's data (reader_rows.everything, integrity). With a reader (a person a row rule limits) only
+    their rows are, as if no other row were there: the latest rule picks the latest of each key among them, so a later row kept from them takes nothing out."""
+    problems, dataset, cols, numbered = _read_problems(conn, content, reader)
     formulas, more = _formula_values(conn, content) if content.get('derived') else ({}, [])
     if problems or more:
         return {'problems': problems + more}
-    numbered = reader_rows.everything(conn, dataset, 'integrity')
+    numbered = reader_rows.everything(conn, dataset, 'integrity') if reader is None else numbered
     numbers = [n for n, _ in numbered]
     records = [r for _, r in numbered]
     if formulas:   # each row with the formulas' values beside its own, under names no column has (the values are by row number)
@@ -602,17 +613,17 @@ def list_views(conn, english_name: str, user: dict | None) -> list[dict]:
     """The views of one type this person may see, with how many rows each keeps on the data as it is now."""
     type_row = _type_row(conn, english_name, user)
     type_name = _content(type_row)['name']
+    limit = restriction(conn, type_row['element_id'], user)
+    reader = reader_rows.reader_of(conn, user) if limit is not None else None   # a row rule limits the type: each view is read over this person's rows
     out = []
     for element_id, in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objview:%' ORDER BY element_id").fetchall():
         row = element_row(conn, element_id)
         if _content(row)['type'] == english_name and view_visible(conn, row, user):
-            summary = view_summary(conn, _content(row))
+            summary = view_summary(conn, _content(row), reader)
             line = _line(conn, row, user, _public(summary), type_name)
-            limit = restriction(conn, type_row['element_id'], user)
             line['new_values'] = [] if limit is not None else open_new_values(conn, row, summary)   # a person a row rule limits cannot confirm, and the counts are of the whole data
-            if limit is not None and not summary['problems']:   # a row rule limits the type: the counts are of the rows this person may read
-                readable = {i for i, _ in reader_rows.rows(conn, current_dataset(conn, summary['dataset']), reader_rows.reader_of(conn, user))}
-                line['rows'], line['of'] = len(readable & set(summary['positions'])), len(readable)
+            if limit is not None and not summary['problems']:   # the counts are of the rows this person may read
+                line['rows'], line['of'] = summary['rows'], summary['of']
             out.append(line)
     return out
 

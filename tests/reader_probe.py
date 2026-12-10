@@ -34,7 +34,7 @@ from tests import heavy_probe
 MODULES = (*heavy_probe.ROUTES, 'tests.test_row_rule_leaks_undo', 'tests.test_action_choices', 'tests.test_action_drafts', 'tests.test_agent_action_requests',
            'tests.test_mcp_server', 'tests.test_mcp_ask_filter', 'tests.test_mcp_relations', 'tests.test_mcp_rules', 'tests.test_mcp_form', 'tests.test_mcp_open_items',
            'tests.test_mcp_wrong_hidden', 'tests.test_mcp_model_filters', 'tests.test_notices', 'tests.test_notify_more', 'tests.test_reader_rows',
-           'tests.test_row_rule_approvals', 'tests.test_row_rule_open_items')
+           'tests.test_row_rule_approvals', 'tests.test_row_rule_open_items', 'tests.test_row_rule_all_row_facts')
 TABLE = re.compile(r'\bds_\d+\b')
 MARKER = re.compile(r'/\*(reader|whole):([0-9a-z]+):(ds_\d+)\*/')
 READ = re.compile(r'\b(?:FROM|JOIN)\s+(?:/\*(?:reader|whole):[0-9a-z]+:ds_\d+\*/\s*)*"?(ds_\d+)"?', re.IGNORECASE)
@@ -81,8 +81,8 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
 #   NAMES       it reads only what the fact names (a column, its type), none of the figures
 #   PATH        it reads the figures only to choose what to do; no figure of them reaches anyone's output
 PER_READER, ROOT_ONLY, GUARDED, OPEN, NAMES, PATH = 'per reader', 'root only', 'guarded', 'OPEN', 'names', 'path'
-LATEST = 'a view\'s latest rule picks the latest row of each key over every row: a later row the person may not read takes out the one they may'
-FAN = 'measured over every output row of a pipeline run (workspace_pipelines, column_fan); said on a type a row rule may limit, with no guard'
+FAN_MINE = ('measured over every output row of a pipeline run (column_fan) for the team; for a person a row rule limits, with their reader, over their rows only '
+            '(column_fan_side, fan_copy: a source row on two of their rows)')
 ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
     'object_relations.shared_pairs': {
         'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
@@ -93,26 +93,30 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
                                                    'through reason_for, or replaced by relation_detail / _as_read), a temporary copy of their rows when asked with a user'),
     },
     'object_views.view_summary': {
-        'object_views.list_views': (OPEN, f'{LATEST}; the count is the person\'s rows among the positions'),
-        'explorer._select': (OPEN, f'{LATEST}; the explorer keeps the person\'s rows among the positions'),
+        'object_views.list_views': (PER_READER, 'a person a row rule limits: view_summary with their reader, so the latest rule picks among their rows only'),
+        'explorer._select': (PER_READER, 'a person a row rule limits: view_summary with their reader, so the latest rule picks among their rows only'),
         'object_views.create_view': (GUARDED, 'kept for the team; a person a row rule limits is told no count (restriction)'),
         'object_views.update_view': (GUARDED, 'kept for the team; the response holds no count'),
         'object_views.confirm_view': (GUARDED, 'refuse_if_limited'),
         'object_views.view_problems': (GUARDED, 'a confirmed view\'s reason after a dataset moved, read through reason_for (limited_on)'),
         'object_views.new_value_reason': (GUARDED, 'the same reason, through reason_for (limited_on)'),
         'object_views._keep_out': (GUARDED, 'writes the changed view for the team; the response holds no count'),
-        'review_queue._item': (GUARDED, 'limited_by_rule: the limited note, no count, no seen, no new values'),
+        'review_queue._item': (PER_READER, 'a person a row rule limits on the view\'s type: view_summary with their reader (its problems over their rows); the limited note, no count, no seen, no new values'),
         'workspace_pipelines.resolve_inputs': (GUARDED, 'a view on a row-ruled dataset is refused as a pipeline input'),
     },
     'workspace_store.fan_marks': {
-        'object_types.type_detail': (OPEN, FAN),
-        'explorer._fan_notes': (OPEN, FAN),
-        'review_queue._type_lines': (OPEN, FAN),
+        'object_types.type_detail': (PER_READER, FAN_MINE),
+        'explorer._fan_notes': (PER_READER, FAN_MINE),
+        'review_queue._type_lines': (PER_READER, FAN_MINE),
         'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset, or one a pipeline wrote from rows kept from the person, is hidden from all but admins (dataset_hidden)'),
     },
     'workspace_store.fan_origins': {
-        'workspace_store.fan_pipelines': (OPEN, f'{FAN}; it refuses a sum or an average in Q&A (workspace_questions._fanned)'),
+        'workspace_store.fan_marks': (PER_READER, 'only with a reader, and with that reader: the number columns whose mark stands over their rows'),
+        'workspace_store.fan_pipelines': (PER_READER, f'{FAN_MINE}; it refuses a sum or an average in Q&A (workspace_questions._fanned) and marks a derived function'),
         'workspace_pipelines.build_context': (GUARDED, 'a pipeline\'s own context; a row-ruled dataset is refused as its input'),
+    },
+    'pipelines._copies': {
+        'pipelines.run_pipeline': (OPEN, 'a side an aggregate, a union or an earlier pipeline settled is kept with measured 0: its mark, worked out over every output row, stands for every reader'),
     },
     # the stored column profile (table "column": distinct_count, missing_count, value_counts_json), counted over every row of a version: it may choose a
     # path, and no figure of it is shown to a row-limited person. NAMES: the caller reads only column names or the type each reads as.
@@ -124,11 +128,11 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'dbt_import._model': (ROOT_ONLY, 'its datasets are those dataset_hidden lets through: a row-ruled one is admins\' only'),
         'dbt_import._relation': (NAMES, 'whether a column is there'),
         'dbt_import._relation_jobs': (NAMES, 'whether a column is there'),
-        'derived_properties._chain': (NAMES, 'names and types'),
-        'derived_properties._condition_codes': (OPEN, 'new code values and their rows over every row reach list_derived (_line) when the trial has problems: '
-                                                      'trial then sets no limited_note, so open_new_values and the anchors are not withheld'),
+        'derived_properties._chain': (OPEN, 'save-time type check over all rows; one bit to a row-limited builder; see the card (names and types; the column types decide the trial\'s problems)'),
+        'derived_properties._condition_codes': (GUARDED, 'new code values and their rows reach list_derived (_line) only for a person no row rule limits on the property\'s types, '
+                                                         'whatever the trial says; a needs-look reason through reason_for (limited_on)'),
         'derived_properties._statistic_body': (NAMES, 'names and types'),
-        'derived_properties.check_definition': (NAMES, 'names and types'),
+        'derived_properties.check_definition': (OPEN, 'save-time type check over all rows; one bit to a row-limited builder; see the card'),
         'derived_properties.check_expression': (NAMES, 'names and types'),
         'derived_properties.check_names_free': (NAMES, 'names'),
         'derived_properties.derived_form': (NAMES, 'names and types; the sample is read over the reader\'s rows'),
@@ -156,8 +160,9 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'object_types.type_detail': (GUARDED, '_meaning_view drops rows, values and seen under a row rule; enum_candidate is worked out over their rows (_columns_read)'),
         'object_types.type_objects': (NAMES, 'presence'),
         'object_types.update_type': (ROOT_ONLY, 'check_definition: dataset_hidden'),
-        'object_views._read_problems': (GUARDED, 'its columns reach view_summary\'s codes, shown only through list_views (restriction), the queue (limited_by_rule), confirm_view (refuse_if_limited) and reason_for'),
-        'object_views.check_definition': (NAMES, 'presence and type'),
+        'object_views._read_problems': (PER_READER, 'with a reader (list_views, explorer._select, the queue: a person a row rule limits) the types and values are worked out over their rows, so whether '
+                                                     'the latest column can be put in order is decided on them; without one it is the team\'s check, reaching others through confirm_view (refuse_if_limited) and reason_for'),
+        'object_views.check_definition': (OPEN, 'save-time type check over all rows; one bit to a row-limited builder; see the card (a latest rule on a column a hidden value makes text: 400; LatestOrderTests)'),
         'object_views.view_form': (NAMES, 'names and type'),
         'review_queue._item': (GUARDED, 'limited_by_rule (limited_on): no seen counts, no meaning counts'),
         'shared_definitions._counts': (NAMES, 'presence; rule counts come from _rule_pass'),
@@ -173,10 +178,49 @@ PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_store.import_records': ('written', 'a version\'s profile written with it (every row: a write)'),
     'object_types.dataset_columns': ('read', 'every caller is in ALL_ROW_FACTS[\'object_types.dataset_columns\']'),
     'object_types._columns_read': (PER_READER, '_describe over the reader\'s rows for a person a row rule limits'),
+    'object_views._read_problems': (PER_READER, '_describe over the reader\'s rows, with a reader (a person a row rule limits on the view\'s type)'),
     'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset is admins\' only (dataset_hidden; tests.test_row_rule_leaks_2.ColumnProfileTests)'),
     'workspace_datasets._near_key': (ROOT_ONLY, 'only from dataset_detail, after dataset_hidden'),
 }
-OPEN_AT_MOST = 7   # the OPEN entries above: a new one is a new leak, not a new entry
+OPEN_AT_MOST = 4   # the OPEN entries above: the fan mark of a side not measured row by row, and the three save-time type checks (a card); a new one is a new leak, not a new entry
+
+
+# --- per-reader paths, held while the tests run ---------------------------------------------------------------------------------------------------------
+# The classes above say how a fact reaches a person; a few paths are checked as the tests run too, so that taking a fix back fails every probed test that walks
+# the path as a person a row rule limits, not only the test written for it. A producer runs in its all-row form (ALL_ROW_FORMS: whether its arguments ask for
+# every row, and the dataset it would read) in the work of a person a row rule limits on that dataset, with one of its listed callers above it on the stack
+# (READER_PATHS, with a test on that caller's locals when only some of its calls must be per reader): a finding, as an unmarked read is.
+def _type_dataset(conn, english: str | None) -> str | None:
+    found = conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (f'objtype:{english}',)).fetchone() if english else None
+    return json.loads(found[0]).get('dataset') if found else None
+
+
+def _dataset_named(conn, dataset_id) -> str | None:
+    found = conn.execute('SELECT name FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    return found[0] if found else None
+
+
+ALL_ROW_FORMS = {   # producer: (its parameters with their defaults, as the source writes them; whether these arguments ask for every row; the dataset it reads then)
+    'object_views.view_summary': ({'conn': None, 'content': None, 'reader': None}, lambda a: a['reader'] is None,
+                                  lambda conn, a: _type_dataset(conn, a['content'].get('type'))),
+    'workspace_store.fan_marks': ({'conn': None, 'dataset_id': None, 'reader': None}, lambda a: a['reader'] is None, lambda conn, a: _dataset_named(conn, a['dataset_id'])),
+    'workspace_store.fan_origins': ({'conn': None, 'dataset_id': None, 'reader': None}, lambda a: a['reader'] is None, lambda conn, a: _dataset_named(conn, a['dataset_id'])),
+    'derived_properties.open_new_values': ({'conn': None, 'row': None}, lambda a: True,   # on every derived line it is called for, whatever the property's state
+                                           lambda conn, a: _type_dataset(conn, (json.loads(a['row']['content_json']).get('types') or [None])[-1])),
+    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False},
+                             lambda a: a['reader'] is False and not a['every'], lambda conn, a: (a['dataset'] or {}).get('name')),
+}
+READER_PATHS: dict[tuple[str, str], tuple[str, object]] = {   # (producer, caller anywhere above it): (why it is per reader there, a test on the caller's locals or None)
+    ('object_views.view_summary', 'object_views.list_views'): ('the view\'s counts a person reads: over their rows (the latest rule)', None),
+    ('object_views.view_summary', 'explorer._select'): ('the view\'s rows a person reads: over their rows (the latest rule)', None),
+    ('workspace_store.fan_marks', 'object_types.type_detail'): ('the fan note on a type\'s page', None),
+    ('workspace_store.fan_marks', 'explorer._fan_notes'): ('the fan note on the explorer\'s table and chart', None),
+    ('workspace_store.fan_marks', 'review_queue._type_lines'): ('the fan note in the queue', None),
+    ('workspace_store.fan_origins', 'workspace_store.fan_pipelines'): ('what refuses a sum in Q&A and marks a derived function, for a person (not the team\'s standing, user None)',
+                                                                        lambda loc: loc.get('user') is not None),
+    ('derived_properties.open_new_values', 'derived_properties._line'): ('new code values and their rows on the derived page: none for a limited reader', None),
+    ('object_actions._find', 'object_actions.plan_step'): ('a chain\'s create key at the submit: over the runner\'s rows (the approval reads every row)', lambda loc: not loc.get('everyone')),
+}
 
 
 STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)
@@ -232,6 +276,59 @@ class Probe:
             p = mock.patch.object(sqlite3, 'connect', heavy_probe._probing(sqlite3.connect, lambda cursor, rows: None))
             p.start()
             self._patches.append(p)
+        for producer in ALL_ROW_FORMS:
+            self._wrap(producer)
+
+    def _wrap(self, producer: str) -> None:
+        """Every name the service holds `producer` by, wrapped with _all_row (READER_PATHS) while the probe is on."""
+        import functools
+        import importlib
+        module, name = producer.split('.')
+        original = getattr(importlib.import_module(f'ontology_poc_generator.{module}'), name)   # perhaps the heavy-work probe's wrapper: hence the parameters listed
+
+        @functools.wraps(original)
+        def wrapped(*args, **kwargs):
+            self._all_row(producer, args, kwargs)
+            return original(*args, **kwargs)
+        for held in [m for n, m in list(sys.modules.items()) if n.startswith('ontology_poc_generator') and m is not None]:
+            for attr, value in list(vars(held).items()):
+                if value is original:
+                    p = mock.patch.object(held, attr, wrapped)
+                    p.start()
+                    self._patches.append(p)
+
+    def _all_row(self, producer: str, args, kwargs) -> None:
+        if getattr(self.busy, 'on', False):
+            return
+        from ontology_poc_generator import reader_rows
+        acting, user = reader_rows.acting()
+        if not acting or user is None or user.get('role') == 'admin':
+            return
+        here = threading.current_thread()
+        if here is threading.main_thread() or heavy_probe._a_tests_own(here):
+            return
+        params, whole, dataset_of = ALL_ROW_FORMS[producer]
+        arguments = {**params, **dict(zip(params, args)), **kwargs}
+        if not whole(arguments):
+            return
+        frame, callers = sys._getframe(2), []
+        while frame is not None:
+            if '/ontology_poc_generator/' in frame.f_code.co_filename:
+                callers.append((f'{frame.f_code.co_filename.rsplit("/", 1)[1][:-3]}.{frame.f_code.co_name}', frame.f_locals))
+            frame = frame.f_back
+        hit = [c for c, local in callers if (producer, c) in READER_PATHS and (READER_PATHS[producer, c][1] is None or READER_PATHS[producer, c][1](local))]
+        if not hit:
+            return
+        self.busy.on = True
+        try:
+            conn = arguments['conn']
+            name = dataset_of(conn, arguments)
+            if name is None or reader_rows.own_limit(conn, name, user)[0] is None:
+                return
+            with self.lock:
+                self.found_list.append(f'{producer} over every row of {name} for {user.get("display_name")}, under {hit[0]} (READER_PATHS: per reader there): {_where()}')
+        finally:
+            self.busy.on = False
 
     def stop(self) -> None:
         if self.check in heavy_probe.STATEMENT_HOOKS:
@@ -407,6 +504,8 @@ def gap_rows(path) -> None:
             row = table_row(conn, _quote(table))   # rowid, or its other name (sql_names)
             conn.execute(f'UPDATE {_quote(table)} SET {row} = {row} + ?', (GAP_FAR,))   # out of the way first: no number is held twice on the way
             conn.execute(f'UPDATE {_quote(table)} SET {row} = {row} - ?', (GAP_FAR - 1,))
+        conn.execute('UPDATE fan_copy SET n = n + ?', (GAP_FAR,))   # what is kept by row number moves with its row
+        conn.execute('UPDATE fan_copy SET n = n - ?', (GAP_FAR - 1,))
         conn.execute('COMMIT')
     finally:
         conn.close()

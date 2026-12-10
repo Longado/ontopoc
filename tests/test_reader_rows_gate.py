@@ -146,6 +146,23 @@ class AllRowFactTests(unittest.TestCase):
         found = {f'{module}.{where}' for module, text in self.sources().items() for where, value in code_strings(text) if named.search(value)}
         self.assertEqual(found, set(reader_probe.PROFILE_SITES))
 
+    def test_every_per_reader_path_names_a_producer_as_the_source_writes_it_and_callers_that_are_there(self):
+        """READER_PATHS (the per-reader paths the probe holds while the tests run): each producer's parameters, with their defaults, are listed as its source
+        writes them (so the all-row form is read off the right argument), and each caller is a function of the service."""
+        import ast
+        defs = {}
+        for module, text in self.sources().items():
+            for node in ast.parse(text).body:
+                if isinstance(node, ast.FunctionDef):
+                    a = node.args
+                    defaults = [None] * (len(a.args) - len(a.defaults)) + [d.value if isinstance(d, ast.Constant) else ast.unparse(d) for d in a.defaults]
+                    defs[f'{module}.{node.name}'] = dict(zip([p.arg for p in a.args], defaults))
+        for producer, (params, _, _) in reader_probe.ALL_ROW_FORMS.items():
+            self.assertEqual(params, defs.get(producer), producer)
+        for producer, caller in reader_probe.READER_PATHS:
+            self.assertIn(producer, reader_probe.ALL_ROW_FORMS)
+            self.assertIn(caller, defs, caller)
+
     def test_the_known_open_ones_do_not_grow(self):
         opened = [c for callers in reader_probe.ALL_ROW_FACTS.values() for c, (kind, _) in callers.items() if kind == reader_probe.OPEN]
         self.assertLessEqual(len(opened), reader_probe.OPEN_AT_MOST, opened)

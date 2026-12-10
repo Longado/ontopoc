@@ -184,10 +184,13 @@ class MarkingTests(FanSumTests):
             model.item = asks('order_line', 'amount')
             asked = vera.post('/api/workspace/ask', {'question': '订单金额合计？'})[1]
             self.assertEqual((asked['status'], asked['reason']), ('query_limit', viewer))
-            # a viewer limited to some rows is refused with the very same sentence: it says nothing about the rows they cannot see
+            # a viewer limited to some rows, two of which the join repeated (C1's O1 is on L1 and L2), is refused with the very same sentence: it says nothing
+            # about the rows they cannot see. Limited to C2's one line, nothing of theirs was repeated: they may add it up (the mark is over their rows)
             ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
-            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order_line', 'rules': [{'column': 'customer', 'value': 'C2', 'user_ids': [ids['rita']]}]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order_line', 'rules': [{'column': 'customer', 'value': 'C1', 'user_ids': [ids['rita']]}]})[0], 200)
             self.assertEqual(self.refused(rita, text, pipeline=None), viewer)
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order_line', 'rules': [{'column': 'customer', 'value': 'C2', 'user_ids': [ids['rita']]}]})[0], 200)
+            self.answered(rita, text, 30)
             # a column kept from a person is not there for them, in the same words as one that does not exist: no word of the pipeline or of a repeat
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order_line', 'column': 'amount', 'visible_to': [ids['ann']]})[0], 200)
             status, hidden = self.query(vera, text)

@@ -738,6 +738,37 @@ def _repeated(conn, source: dict, output: dict, facts: dict) -> dict:
     return found
 
 
+def _copies(conn, source: dict, output: dict, facts: dict, repeated: dict) -> dict:
+    """What a marked output's marks are over some of its rows (workspace_store.fan_origins with a reader): {'sides': [(column, side, measured)], the join sides
+    that copied each marked column; 'rows': [(side, place, source row)], for each side measured on its hidden row column here, the output rows (by place, from 1,
+    as the output is read and written) whose source row is on more than one of them. A side that is not measured row by row here (an earlier pipeline's mark, or
+    one an aggregate or a union settled) is kept with measured 0: its mark stands over any rows."""
+    by_name = {c['name']: c for c in visible(source['columns'])}
+    table = source['table']
+    held = {d[0] for d in conn.execute(f'SELECT * FROM {table} LIMIT 0').description}
+    sides, rows, read = [], [], set()
+    for c in output['columns']:
+        column = c['name']
+        if column not in repeated:
+            continue
+        for side in (by_name.get(column) or c).get('rep', ()):
+            if side.startswith(f'{UPSTREAM}:'):
+                sides.append((column, side, 0))
+            elif side not in facts['status'] and side in held:
+                if facts['copied'](conn, table, side):
+                    sides.append((column, side, 1))
+                    read.add(side)
+            elif facts['copied'](conn, table, side):
+                sides.append((column, side, 0))
+    rid = table_row(conn, table)
+    for side in sorted(read):
+        q = _q(side)
+        rows += [(side, place, str(value)) for value, place in conn.execute(
+            f'SELECT v, p FROM (SELECT {q} AS v, ROW_NUMBER() OVER (ORDER BY {rid}) AS p FROM {table}) '
+            f'WHERE v IN (SELECT {q} FROM {table} WHERE {q} IS NOT NULL GROUP BY {q} HAVING COUNT(*) > 1)')]
+    return {'sides': sides, 'rows': rows}
+
+
 def _union_report(conn, step: dict, sources: list[tuple[str, str, list[dict]]], columns: list[dict]) -> dict:
     """What a union did beyond stacking: {'filled_empty': {column: rows left empty because their input had no such column}, 'same_rows': {'count': distinct rows found
     in more than one input, 'examples': the first EXAMPLES as {column: value}}}. Rows found twice are counted twice by a later sum: the run says so instead."""
@@ -807,7 +838,7 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
     by_id.update({b['id']: {'table': b['table'], 'columns': s['columns']} for s in steps if s['split'] for b in s['split']})   # a branch is read as a table of its own
     feeds = needed_steps(spec, [s['id'] for s in spec['steps'] if s['type'] == 'output'])
     register(conn)
-    nodes, made, facts, marks = [], [], _facts(), {}
+    nodes, made, facts, marks, copies = [], [], _facts(), {}, {}
     patterns, opened = open_scope(ctx.get('pattern_budget'))   # the worker regexp_extract runs in: started at the first pattern, stopped when the run ends
     running = None
     try:
@@ -888,6 +919,7 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
                 repeated = _repeated(conn, by_id[step['from']], compiled['output'], facts)
                 if repeated:   # kept beside the nodes, not in them: what a run stores of its nodes stays as it was
                     marks[step['id']] = repeated
+                    copies[step['id']] = _copies(conn, by_id[step['from']], compiled['output'], facts, repeated)
             if compiled.get('settle'):
                 facts['status'].update(_settle_union(conn, compiled['settle'], [by_id[r] for r in step['inputs']], facts))
             if step['type'] == 'union':
@@ -907,4 +939,4 @@ def run_pipeline(conn, spec: dict, datasets: dict, views: dict | None = None, sk
         close_scope(patterns, opened)
         for table in made:
             conn.execute(f'DROP TABLE IF EXISTS temp.{table}')
-    return {'nodes': nodes, 'row_cap': row_cap, **({'repeated': marks} if marks else {})}
+    return {'nodes': nodes, 'row_cap': row_cap, **({'repeated': marks, 'copies': copies} if marks else {})}

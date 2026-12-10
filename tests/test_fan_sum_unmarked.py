@@ -226,6 +226,8 @@ class UnmarkedTests(FanSumTests):
         - in the first walk, the mark on `customer`: a text column of the orders' side, which the join copies (O1 is on two lines). The mark is kept for
           every type, so that no cast or numeric reading escapes it; it shows no note (pages are main's, compared above), and nothing here aggregates it.
         - the rights tables, there and empty (without_rights).
+        - column_fan_side and fan_copy, what the mark is over some rows (a reader a row rule limits): in the first walk the orders' side of `customer`, measured
+          row by row, and the two lines of O1, which share their source row; empty in the second.
         Nothing else may differ: every answer, refusal, page and every other row is main's."""
         out = json.loads(json.dumps(walked))
         without_rights(self, out['stored'])
@@ -234,6 +236,11 @@ class UnmarkedTests(FanSumTests):
         self.assertEqual(out['stored'].pop('column_fan_measured'), [{'dataset_id': line_rows}])
         self.assertEqual(out['stored']['column_fan'], [{'dataset_id': line_rows, 'column_name': 'customer', 'origin': '订单行客户'}])
         out['stored']['column_fan'] = []
+        sides = out['stored'].pop('column_fan_side')
+        self.assertEqual([(s['dataset_id'], s['column_name'], s['measured']) for s in sides], [(line_rows, 'customer', 1)])
+        copies = out['stored'].pop('fan_copy')
+        self.assertEqual(([c['dataset_id'] for c in copies], {c['side'] for c in copies}, len({c['source'] for c in copies})), ([line_rows] * 2, {sides[0]['side']}, 1))
+        self.assertEqual((out['one_to_one_stored'].pop('column_fan_side'), out['one_to_one_stored'].pop('fan_copy')), ([], []))
         paid = next(d['id'] for d in out['one_to_one_stored']['dataset'] if d['name'] == 'paid_orders')
         self.assertEqual(out['one_to_one_stored'].pop('column_fan_measured'), [{'dataset_id': paid}])
         self.assertEqual(out['one_to_one_stored']['column_fan'], [])
