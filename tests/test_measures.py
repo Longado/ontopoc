@@ -68,13 +68,13 @@ class CountingModel:
 
 
 class MeasureCase(SigningTestCase):
-    def world(self, base):
+    def world(self, base, extra: str = ''):
         """ann puts forward, bob confirms: the orders (status meanings, a weight unit on amount), the customers, the relation, the view Valid orders. lena (a builder)
         and vera (a viewer) read only customer C012's orders; hal (a builder) is kept from order.amount and customer.tier."""
         team = self.people(base, 'ann', 'bob', 'lena', 'vera', 'hal', roles={'vera': 'viewer'})
         admin, ann, bob = team['admin'], team['ann'], team['bob']
         ids = {u['username']: u['id'] for u in must(admin.get('/api/users'), 'users')['users']}
-        must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', (SAMPLE / 'orders.csv').read_text(encoding='utf-8')),
+        must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('orders.csv', (SAMPLE / 'orders.csv').read_text(encoding='utf-8') + extra),
                                                                  csv_part('customers.csv', (SAMPLE / 'customers.csv').read_text(encoding='utf-8')),
                                                                  csv_part('stock.csv', STOCK)]}), 'upload')
         weight = must(ann.post('/api/workspace/shared', WEIGHT), 'value type')
@@ -356,6 +356,74 @@ class ElementTests(MeasureCase):
             self.assertEqual(ratio['state'], 'needs_look')
             worded = must(bob.post(f'{MEASURES}/update', {'id': ratio['id'], 'version': ratio['version'], 'description': 'Per valid order'}), 'ratio wording')
             self.assertEqual((worded['edit'], worded['ratio']), ('wording', {'numerator': 'measure:ValidAmount', 'denominator': 'measure:ValidCount'}))
+
+
+ALL_AMOUNT = {'type': 'customer', 'kind': 'statistic', 'path': ['order_customer'], 'english_name': 'all_amount', 'name': 'All amount', 'measure': {'column': 'amount'}, 'fn': 'sum'}
+REVENUE = {'english_name': 'Revenue', 'name': 'Revenue', 'type': 'customer', 'agg': 'sum', 'column': 'all_amount'}
+CUSTOMERS = {'english_name': 'CustomerCount', 'name': 'Customer count', 'type': 'customer', 'agg': 'count'}
+PER_CUSTOMER = {'english_name': 'RevenuePerCustomer', 'name': 'Revenue per customer', 'type': 'customer', 'agg': 'ratio', 'ratio': {'numerator': 'Revenue', 'denominator': 'CustomerCount'}}
+HIDDEN_ORDERS = 'O9001,C015,2026-05-02,77777,3\nO9002,C015,2026-06-03,88888,3\n'   # C2: rows kept from lena and vera (customer C015)
+
+
+class DerivedPathTests(MeasureCase):
+    """A measure over a derived statistic reads the types its path walks: the orders behind customer.all_amount. Its stored whole-data value is a fact of those
+    rows, so a person a row rule limits on them reads the same bytes in a world that differs only in rows kept from them (C1, C2), and confirms nothing (D19)."""
+
+    def statistic(self, team):
+        must(team['ann'].post('/api/workspace/types/derived', ALL_AMOUNT), 'statistic')
+        line = next(d for d in must(team['bob'].get('/api/workspace/types/customer/derived'), 'derived')['derived'] if d['id'] == 'all_amount')
+        must(team['bob'].post('/api/workspace/types/derived/confirm', {'type': 'customer', 'english_name': 'all_amount', 'version': line['version'], 'seen': line['seen']}), 'confirm statistic')
+
+    def seen_by(self, measures: list, extra: str) -> dict:
+        """{(who, what): the bytes} for lena and vera: each measure as they read it (but when it was confirmed, which no two worlds share), and its answer."""
+        out = {}
+        with self.service() as (base, _):
+            team = self.world(base, extra)
+            self.statistic(team)
+            for m in measures:
+                self.put(team['ann'], team['bob'], m)
+            for who in ('lena', 'vera'):
+                for m in measures:
+                    body = must(team[who].get(f"{MEASURES}/measure:{m['english_name']}", headers=EN), m['english_name'])
+                    body.get('confirmed', {}).pop('confirmed_at', None)
+                    self.assertNotIn('value', body.get('confirmed', {}), (who, m['english_name']))
+                    out[(who, m['english_name'])] = json.dumps(body, sort_keys=True)
+                    answer = self.query(team[who], f"SELECT measure({m['english_name']}) FROM (c:customer)", headers=EN)
+                    out[(who, 'answer', m['english_name'])] = json.dumps(answer.get('answer'), sort_keys=True)
+        return out
+
+    def test_a_measure_over_a_derived_statistic_tells_a_limited_reader_nothing_of_hidden_rows(self):
+        self.assertEqual(self.seen_by([REVENUE], ''), self.seen_by([REVENUE], HIDDEN_ORDERS))
+
+    def test_a_ratio_over_such_a_measure_tells_a_limited_reader_nothing_of_hidden_rows(self):   # the chain: ratio -> measure -> derived statistic -> orders
+        both = [REVENUE, CUSTOMERS, PER_CUSTOMER]
+        self.assertEqual(self.seen_by(both, ''), self.seen_by(both, HIDDEN_ORDERS))
+
+    def test_a_builder_limited_on_the_statistics_path_does_not_confirm_it(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            self.statistic(team)
+            self.put(team['ann'], team['bob'], CUSTOMERS)
+            for m in (REVENUE, PER_CUSTOMER):
+                made = must(team['ann'].post(MEASURES, m), m['english_name'])
+                self.assertEqual(team['lena'].post(f'{MEASURES}/confirm', {'id': made['id'], 'version': made['version']})[0], 403, m['english_name'])   # D19: she has not seen all the data
+                self.assertFalse(must(team['lena'].get(f"{MEASURES}/{made['id']}"), 'shown').get('can_confirm'), m['english_name'])
+
+    def test_the_types_a_measure_reads_follow_its_view_its_derived_properties_and_its_ratio_parts(self):
+        """Through every chain the definitions allow, and any they may allow later: a view's derived condition, a derived property's path, a ratio's parts."""
+        from ontology_poc_generator import object_types
+        rows = {
+            'measure:Top': {'type': 'customer', 'agg': 'ratio', 'ratio': {'numerator': 'measure:Part', 'denominator': 'measure:Other'}, 'by': []},
+            'measure:Part': {'type': 'customer', 'agg': 'sum', 'column': 'X', 'derived': 'x', 'by': []},
+            'measure:Other': {'type': 'customer', 'agg': 'count', 'view': 'V', 'by': []},
+            'objview:V': {'type': 'customer', 'derived': [{'property': 'y'}]},
+            'derived:customer:x': {'type': 'customer', 'types': ['customer', 'order']},
+            'derived:customer:y': {'type': 'customer', 'types': ['customer', 'invoice']},
+        }
+        fake = lambda conn, e: {'element_id': e, 'content_json': json.dumps(rows[e]), 'state': 'confirmed'} if e in rows else None
+        with mock.patch.object(object_types, 'element_row', fake):
+            got = object_types._types_read(fake(None, 'measure:Top'), conn=object())
+        self.assertEqual(set(got), {'objtype:customer', 'objtype:order', 'objtype:invoice'})
 
 
 class RatioTests(MeasureCase):

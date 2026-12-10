@@ -87,6 +87,13 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
     'object_relations.shared_pairs': {
         'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
     },
+    'workspace_questions.measure_value': {   # a measure's value over every row, kept with its confirmation (measures)
+        'measures.confirm': (GUARDED, 'refuse_if_limited and may_judge (limited_on over every type it reads: its type, its dimensions, its view, the paths of its derived '
+                                      'properties, the parts of a ratio) before the read'),
+    },
+    'measures._confirmed_line': {   # the confirmation snapshot of a measure: that value, read back
+        'measures.view': (GUARDED, 'the value only to a reader limited_on finds free on every type it reads; the rest read who and when'),
+    },
     'object_relations._pair_count': {
         'object_relations.shared_pairs': (PER_READER, 'tables read under the reader\'s marker (reader_rows.where)'),
         'object_relations._check_many': (GUARDED, 'the tables check_relation hands it: every row for the team\'s kept check (its numbers reach a limited person only '
@@ -139,6 +146,7 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'derived_properties.derived_shape': (NAMES, 'names and types'),
         'downloads.type_file': (NAMES, 'types'),
         'explorer._frame': (NAMES, 'columns that are gone'),
+        'measures._type_of': (NAMES, 'names and types: which columns a measure may add up, count a share of or group by time; no figure'),
         'notices._aggregate': (NAMES, 'whether a column is there, and its type'),
         'object_relations._check_many': (NAMES, 'whether the link columns are there'),
         'object_relations._check_relation': (NAMES, 'whether the key and shown columns are there'),
