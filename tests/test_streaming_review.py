@@ -311,6 +311,27 @@ class CellSettingTests(Workspaces, Big):
             said, _ = self.outcome(conn, [b64('t.csv', ('h1,h2\n' + 'a,b\n' * 7).encode())])
             self.assertEqual(said[1].count('表头'), 0, said)
 
+    def test_a_file_past_the_old_cap_that_cannot_be_read_to_its_end_is_refused_in_words(self):
+        """Past the whole read's count early, then malformed further on (an unclosed quote past the field limit, a NUL, a line past the limit): the count of its
+        data cells cannot be made, and the refusal is the one before it (too many cells), in words and each language; the staged file is gone."""
+        import csv
+        long = 'x' * (csv.field_size_limit() + 1)
+        tails = {'an unclosed long quote': f'"{long}\n', 'a field past the limit': f'1,{long}\n', 'a nul': '1,\x00\n"open\n'}
+        for label, tail in tails.items():
+            data = ('a,b\n' * 7 + tail).encode()   # 14 cells before the tail, past 12
+            for language, words in (('en', 'more than 12 cells'), ('zh', '超过 12 个单元格')):
+                with self.subTest(label, language=language), mock.patch.object(company_sources, 'MAX_CELLS', 12), environment():
+                    use(language)
+                    conn = self.workspace(f'bad-{len(tail)}-{language}')
+                    staged = self.stage(conn, 't.csv', data)
+                    for part in ({'staged': staged}, b64('t.csv', data)):
+                        said, _ = self.outcome(conn, [part])
+                        self.assertEqual(said[0], 'refused', said)
+                        self.assertIn(words, said[1])
+                    folder = import_staging.directory_of(conn)
+                    self.assertFalse((folder / f'{staged}.upload').exists() or (folder / f'{staged}.json').exists())
+        use('zh')
+
     def test_a_base64_upload_past_the_old_cap_is_stored_when_the_setting_allows_it(self):
         self.enter(self.big())
         data = ('k,a,b\n' + ''.join(f'K{i},{i % 7},v{i}\n' for i in range(300))).encode()
