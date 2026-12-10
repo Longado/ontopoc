@@ -97,7 +97,8 @@ class MeasureCase(SigningTestCase):
         must(bob.post('/api/workspace/relations/confirm', {'id': 'order_customer', 'version': relation['version'], 'seen': relation['check']['signature']}), 'confirm relation')
         must(ann.post('/api/workspace/types/views', {'name': 'Valid orders', 'type': 'order', 'filters': [{'column': 'status_code', 'op': 'is_not', 'label': l} for l in ('New', 'Cancelled', 'Refunded')]}), 'view')
         self.confirm_view(bob)
-        must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['lena'], ids['vera']]}]}), 'row rule')
+        must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['lena'], ids['vera']]},
+                                                                                   {'column': '', 'value': '', 'user_ids': [ids[n] for n in ('ann', 'bob', 'hal')]}]}), 'row rule')
         others = [ids[n] for n in ('ann', 'bob', 'lena', 'vera')]
         for type_, column in (('order', 'amount'), ('customer', 'tier')):
             must(admin.post('/api/workspace/column-access', {'type': type_, 'column': column, 'visible_to': others}), 'column access')
@@ -227,7 +228,7 @@ class OneDoorTests(MeasureCase):
         self.assertEqual(compiled['views'], ['Valid orders'])
         self.assertEqual(compiled['named_measure'], {'element': 'measure:ValidAmount', 'version': 3})
         shown = ontopoc_query.to_text(compiled, catalog)
-        self.assertIn('measure(`Valid amount`)', shown)
+        self.assertIn('measure(ValidAmount)', shown)
         self.assertNotIn('IN VIEW', shown)
         self.assertEqual(ontopoc_query.canonical(ontopoc_query.compile_query(shown, catalog)), ontopoc_query.canonical(compiled))
         without = {k: v for k, v in catalog.items() if k != 'measures'}
@@ -287,7 +288,8 @@ class ElementTests(MeasureCase):
             self.assertEqual(hidden.replace('ValidAmount', 'X'), missing.replace('Nothing', 'X'))
             tier = self.query(hal, 'SELECT c.tier, measure(OrderCount) FROM (o:order)-[:order_customer]->(c:customer) GROUP BY c.tier', 400, headers=EN)['error']
             name = self.query(hal, 'SELECT c.name, measure(OrderCount) FROM (o:order)-[:order_customer]->(c:customer) GROUP BY c.name', 400, headers=EN)['error']
-            self.assertNotIn('tier', tier)
+            nothing = self.query(hal, 'SELECT c.nothing, measure(OrderCount) FROM (o:order)-[:order_customer]->(c:customer) GROUP BY c.nothing', 400, headers=EN)['error']
+            self.assertEqual(tier.replace('tier', 'X'), nothing.replace('nothing', 'X'))   # in the words of a column that is not there
             self.assertNotIn('tier', name)
             self.assertEqual(self.query(hal, 'SELECT measure(OrderCount) FROM (o:order)')['answer'], self.query(hal, 'SELECT count(o) FROM (o:order)')['answer'])
 
@@ -295,6 +297,8 @@ class ElementTests(MeasureCase):
         with self.service() as (base, _):
             team = self.world(base)
             ann = team['ann']
+            for m in (VALID_AMOUNT, VALID_COUNT, PER_ORDER):   # put forward only: a ratio of a ratio is refused all the same
+                self.put(ann, team['bob'], m, confirm=False)
             cases = [
                 ({**VALID_AMOUNT, 'english_name': 'AvgAmount', 'name': 'Average amount'}, 'average'),   # the name says one statistic, the calculation is another
                 ({'english_name': 'StockQty', 'name': 'Stock quantity', 'type': 'stock', 'agg': 'sum', 'column': 'qty'}, 'snapshot'),
@@ -318,7 +322,7 @@ class ElementTests(MeasureCase):
             ann, bob = team['ann'], team['bob']
             self.put(ann, bob, VALID_AMOUNT)
             view = next(v for v in must(ann.get('/api/workspace/types/order/views'), 'views')['views'] if v['name'] == 'Valid orders')
-            must(ann.post('/api/workspace/types/views/update', {'id': 'Valid orders', 'version': view['version'],
+            must(ann.post('/api/workspace/types/views/update', {'id': 'Valid orders', 'name': 'Valid orders', 'type': 'order', 'version': view['version'],
                                                                 'filters': [{'column': 'status_code', 'op': 'is_not', 'label': l} for l in ('New', 'Cancelled')]}), 'edit view')
             self.assertEqual(must(bob.get(f'{MEASURES}/measure:ValidAmount'), 'measure')['state'], 'needs_look')
             db = self.db(out)
@@ -329,8 +333,9 @@ class ElementTests(MeasureCase):
                 self.assertEqual(body['status'], 'refused')
                 self.assertNotIn('answer', body)
             self.confirm_view(bob)
-            shown = must(ann.get(f'{MEASURES}/measure:ValidAmount'), 'measure')
-            must(ann.post(f'{MEASURES}/confirm', {'id': 'measure:ValidAmount', 'version': shown['version']}), 'confirm again')   # ann did not change the measure itself
+            shown = must(bob.get(f'{MEASURES}/measure:ValidAmount'), 'measure')
+            self.assertEqual(ann.post(f'{MEASURES}/confirm', {'id': 'measure:ValidAmount', 'version': shown['version']})[0], 403)   # she wrote it: another confirms it again
+            must(bob.post(f'{MEASURES}/confirm', {'id': 'measure:ValidAmount', 'version': shown['version']}), 'confirm again')
             self.assertEqual(self.query(bob, 'SELECT measure(ValidAmount) FROM (o:order)')['status'], 'answered')
 
     def test_a_wording_edit_puts_it_forward_again_and_a_value_edit_sends_its_ratio_back(self):
@@ -347,7 +352,10 @@ class ElementTests(MeasureCase):
             again = must(ann.post(f'{MEASURES}/confirm', {'id': 'measure:ValidCount', 'version': edited['version']}), 'confirm wording')
             edited = must(bob.post(f'{MEASURES}/update', {'id': 'measure:ValidCount', 'version': again['version'], 'view': None}), 'value')
             self.assertEqual(edited['edit'], 'value')
-            self.assertEqual(must(bob.get(f'{MEASURES}/measure:ValuePerOrder'), 'ratio')['state'], 'needs_look')
+            ratio = must(bob.get(f'{MEASURES}/measure:ValuePerOrder'), 'ratio')
+            self.assertEqual(ratio['state'], 'needs_look')
+            worded = must(bob.post(f'{MEASURES}/update', {'id': ratio['id'], 'version': ratio['version'], 'description': 'Per valid order'}), 'ratio wording')
+            self.assertEqual((worded['edit'], worded['ratio']), ('wording', {'numerator': 'measure:ValidAmount', 'denominator': 'measure:ValidCount'}))
 
 
 class RatioTests(MeasureCase):
