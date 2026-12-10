@@ -14,7 +14,7 @@ from tests.test_row_rule_leaks_undo import DROP, EN, SET_AMOUNT
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(cls(name) for cls in (TokenBatchTests, DatasetRightsTests) for name in vars(cls) if name.startswith('test_'))
+    return unittest.TestSuite(cls(name) for cls in (TokenBatchTests, OlderLogTests, DatasetRightsTests) for name in vars(cls) if name.startswith('test_'))
 
 
 class TokenBatchTests(BatchCase):
@@ -80,6 +80,31 @@ class TokenBatchTests(BatchCase):
             said = [self.agent_batch(team, tokens['all'], action=DROP) for _ in range(3)]
             self.assertEqual([(status, body.get('code')) for status, body in said], [(403, 'batch_kind'), (403, 'batch_kind'), (429, 'rate_limit')])
             self.assertEqual([(o, c) for o, c, _ in self.lines(out)], [('refused', 'batch_kind'), ('refused', 'batch_kind'), ('refused', 'rate_limit')])
+
+
+class OlderLogTests(unittest.TestCase):
+    def test_a_log_table_made_before_replays_is_rebuilt_with_every_line_id_and_trigger_kept(self):
+        import sqlite3
+        from ontology_poc_generator import agent_requests
+        conn = sqlite3.connect(':memory:', isolation_level=None)
+        for statement in agent_requests.STATEMENTS:   # the table as a file made before replays holds it
+            conn.execute(statement.replace("outcome IN ('waiting', 'refused', 'replayed')", agent_requests.OUTCOMES_BEFORE))
+        for n in range(3):
+            conn.execute("INSERT INTO agent_request(at, op, inputs_json, outcome) VALUES ('t', 'submit', '{}', 'refused')")
+        conn.execute("INSERT INTO agent_request(at, op, inputs_json, outcome) VALUES ('t', 'submit', '{}', 'waiting')")
+        conn.execute('DELETE FROM agent_request WHERE 0')
+        conn.execute("UPDATE sqlite_sequence SET seq = 9 WHERE name = 'agent_request'")   # an id once given out is never given again
+        conn.execute('BEGIN IMMEDIATE')
+        agent_requests._tables(conn)
+        conn.execute("INSERT INTO agent_request(at, op, inputs_json, outcome) VALUES ('t', 'submit', '{}', 'replayed')")
+        conn.execute('COMMIT')
+        self.assertEqual(conn.execute('SELECT id, outcome FROM agent_request ORDER BY id').fetchall(), [(1, 'refused'), (2, 'refused'), (3, 'refused'), (4, 'waiting'), (10, 'replayed')])
+        with self.assertRaises(sqlite3.DatabaseError):
+            conn.execute('DELETE FROM agent_request WHERE id = 1')   # still append-only
+        with self.assertRaises(sqlite3.DatabaseError):
+            conn.execute("INSERT INTO agent_request(at, op, inputs_json, outcome) VALUES ('t', 'submit', '{}', 'other')")
+        self.assertEqual({r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE tbl_name = 'agent_request' AND type IN ('index', 'trigger')")},
+                         {'agent_request_token', 'agent_request_record', 'agent_request_no_update', 'agent_request_no_delete'})
 
 
 class DatasetRightsTests(unittest.TestCase):
