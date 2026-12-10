@@ -168,11 +168,12 @@ class EveryRowUnderTheDeadline(SmallWorld):
                     for what, read in reads.items():
                         late = query_sql.counts()['refused'].get('derived_column: refused: statement past its time limit', 0)
                         with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1):
+                            words = query_sql.time_limit_words()   # Query's words, with the deadline they ran under
                             with self.assertRaises(TypeRefused) as refused:
                                 read(user)
                             self.assertEqual(len(explorer.explore_table(conn, user, {'type': 'thing'}, 1)['rows']), OBJECT_PAGE)
                         self.assertEqual(refused.exception.status, 409)
-                        self.assertEqual(str(refused.exception), query_sql.time_limit_words())
+                        self.assertEqual(str(refused.exception), words)
                         self.assertEqual(query_sql.counts()['refused'].get('derived_column: refused: statement past its time limit', 0), late + 1, (what, user and user['username']))
                         said.add(str(refused.exception))
                         read(user)   # answered once the deadline is back
