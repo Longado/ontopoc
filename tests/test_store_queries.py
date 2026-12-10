@@ -29,7 +29,7 @@ import unittest
 import zlib
 from unittest import mock
 
-from ontology_poc_generator import accounts, derived_properties, explorer, row_rules, row_sql
+from ontology_poc_generator import accounts, derived_properties, explorer, heavy_work, object_types, pipeline_regex, row_rules, row_sql
 from ontology_poc_generator.object_types import TypeRefused
 from ontology_poc_generator.workspace_store import _canonical, _quote, open_workspace
 from tests import explorer_oracle as oracle
@@ -430,7 +430,10 @@ THINGS = [{'id': f't{i:02d}', 'team': 'west' if i % 3 else 'east', 'num': str(i 
 LINKS = [{'id': f'l{i:02d}', 'thing': f't{i % 40:02d}', 'w': str(i)} for i in range(70)]
 
 
-FORMULAS = {'doubled': 'num * 2', 'third': 'round(num / 3, 2)', 'tag': "concat(team, '-', k)", 'big': 'num > 500', 'hidden': "if(txt > 'm', 1, 0)"}   # concat(txt, ...) of the invalid UTF-8 BLOB fails in evaluate itself (pre-existing; outside this card)
+# concat(txt, ...) of the invalid UTF-8 BLOB fails in evaluate itself (pre-existing; outside this card). Slice D: a division by a number that can be 0, a
+# power past the float range, yes/no outputs, an output that can be empty text, and a regexp_extract (worked out in Python, counted)
+FORMULAS = {'doubled': 'num * 2', 'third': 'round(num / 3, 2)', 'tag': "concat(team, '-', k)", 'big': 'num > 500', 'hidden': "if(txt > 'm', 1, 0)",
+            'ratio': 'num / (num - 7)', 'huge': 'power(num, 60)', 'over7': 'num >= 7', 'blank': "concat(k, '')", 'letters': "regexp_extract(team, '[a-z]+')"}
 DOUBLED_VIEW = {'name': 'BigDoubled', 'type': 'thing', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 1000}]}
 
 
@@ -444,7 +447,19 @@ class MadeWorld(SigningTestCase, Differential):
             status, body = client.post('/api/workspace/types/confirm', {'id': name, 'version': shown['version'], 'seen': shown['seen'], **({'column': column} if column else {})})
             self.assertEqual(status, 200, body)
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', 30.0))   # the regexp formula's worker: room to start on a loaded machine
+
     def test_the_explorer_answers_as_before_on_made_values_under_every_rule(self):
+        with self.made() as (conn, ids):
+            with formulas_read_once(conn):   # the made table's formulas, worked out once per person and state for both readings
+                self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
+
+    @contextlib.contextmanager
+    def made(self):
+        """The made world, its values made (made_values): (the connection, {username: id})."""
         with self.service() as (base, out):
             team = self.people(base, 'ann', 'bob', 'rita', 'esme', 'wes', 'nora', 'alba', 'hank', 'vic', roles={'vic': 'viewer'})
             ann, bob, admin = team['ann'], team['bob'], team['admin']
@@ -476,8 +491,7 @@ class MadeWorld(SigningTestCase, Differential):
                 accounts.set_attrs(conn, root, ids['esme'], {'region': 'east'})
                 accounts.set_attrs(conn, root, ids['wes'], {'region': ' west '})
                 self.made_values(conn)
-                with formulas_read_once(conn):   # the made table's formulas, worked out once per person and state for both readings
-                    self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
+                yield conn, ids
             finally:
                 conn.close()
 
@@ -519,9 +533,75 @@ class MadeWorld(SigningTestCase, Differential):
         conn.execute('COMMIT')
 
 
+BIG = [{'id': f'b{i:04d}', 'team': 'a' if i % 2 else 'b', 'num': str(i)} for i in range(2000)]
+
+
+class TwoThousandRows(SigningTestCase):
+    """2,000 things with the per-row formula third (round(num / 3, 2): most values a float with a fraction, which onto_derived_text writes), confirmed; a row
+    rule gives lim the things of team a. Built once for the class: its tests only read."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10))
+        maker = cls()
+        base, out = cls.enterClassContext(maker.service())
+        team = maker.people(base, 'ann', 'bob', 'lim')
+        ann, bob, admin = team['ann'], team['bob'], team['admin']
+        maker.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('things.csv', BIG)]})[0], 200)
+        maker.assertEqual(ann.post('/api/workspace/types', {'english_name': 'thing', 'name': 'thing', 'dataset': 'things', 'key': ['id'],
+                                                            'properties': [{'column': c} for c in BIG[0]]})[0], 200)
+        MadeWorld.confirm(maker, bob, 'thing')
+        payload = {'type': 'thing', 'english_name': 'third', 'name': 'Third', 'kind': 'function', 'expression': 'round(num / 3, 2)'}
+        maker.assertEqual(ann.post('/api/workspace/types/derived', payload)[0], 200)
+        line = next(d for d in bob.get('/api/workspace/types/thing/derived')[1]['derived'] if d['id'] == 'third')
+        maker.assertEqual(bob.post('/api/workspace/types/derived/confirm', {'type': 'thing', 'english_name': 'third', 'version': line['version'], 'seen': line['seen']})[0], 200)
+        ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        maker.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': [{'column': 'team', 'value': 'a', 'user_ids': [ids['lim']]}]})[0], 200)
+        cls.conn = open_workspace(out / 'workspace.sqlite')
+        cls.addClassCleanup(cls.conn.close)
+        cls.askers = [None, accounts.get_user(cls.conn, ids['lim'])]
+
+    def pages(self):
+        """Pages 1 and 3 of the explorer's table and of the objects page, for everyone and for lim: (what, the call)."""
+        for user in self.askers:
+            for page in (1, 3):
+                yield (user and user['username'], 'explorer', page), lambda u=user, p=page: explorer.explore_table(self.conn, u, {'type': 'thing'}, p)
+                yield (user and user['username'], 'objects', page), lambda u=user, p=page: object_types.type_objects(self.conn, 'thing', p, u)
+
+
+class PageReadsOnlyItsRows(TwoThousandRows):
+    def test_a_page_works_the_formula_out_on_its_own_rows_only(self):
+        """Slice D test 1: a page of the explorer or of the objects page works a per-row formula out in the statement that reads the page's rows, never over
+        the whole table (derived_properties.evaluate is not called), and onto_derived_text (the Python reading of a float's text) on at most a page of rows."""
+        calls, real = [], derived_properties.register_text
+
+        def counting(conn):
+            real(conn)
+            conn.create_function(derived_properties.DERIVED_TEXT, 2,
+                                 lambda value, output: calls.append(1) or derived_properties.text_of(derived_properties._plain(value, output), output), deterministic=True)
+        with mock.patch.object(derived_properties, 'register_text', counting), mock.patch.object(derived_properties, 'evaluate', side_effect=AssertionError('evaluate')):
+            for what, call in self.pages():
+                del calls[:]
+                got = call()
+                self.assertEqual(len(got['rows']), object_types.OBJECT_PAGE, what)
+                self.assertTrue(calls, what)
+                self.assertLessEqual(len(calls), object_types.OBJECT_PAGE, what)
+
+
+class NoSlotForAPage(TwoThousandRows):
+    def test_a_page_whose_formulas_are_all_worked_out_in_sqlite_takes_no_heavy_work_slot(self):
+        """Slice D test 3: a page reads its own rows, so it never waits for a slot of heavy_work (need), which a read of every row takes. The objects page
+        of a person a row rule limits still reads all their rows to page them (object_types.type_objects, unchanged by slice D): not asked here."""
+        with mock.patch.object(heavy_work, 'need', side_effect=AssertionError('heavy_work.need')):
+            for what, call in self.pages():
+                if what[:2] != ('lim', 'objects'):
+                    self.assertEqual(len(call()['rows']), object_types.OBJECT_PAGE, what)
+
+
 def load_tests(loader, standard, pattern):
     suite = unittest.TestSuite()
-    for cls in (ReadingsAgree, PlantedWorld, KeyWorld, MadeWorld):
+    for cls in (ReadingsAgree, PlantedWorld, KeyWorld, MadeWorld, PageReadsOnlyItsRows, NoSlotForAPage):
         suite.addTests(loader.loadTestsFromTestCase(cls))
     return suite
 
