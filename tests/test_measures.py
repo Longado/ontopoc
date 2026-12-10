@@ -458,6 +458,90 @@ class RatioTests(MeasureCase):
             self.assertEqual(body['answer']['ratio']['denominator'], 0)
 
 
+SUM_BY_ID = {'english_name': 'AmountById', 'name': 'Amount by id', 'type': 'order', 'agg': 'sum', 'column': 'amount', 'by': [{'column': 'order_id'}]}
+COUNT_BY_ID = {'english_name': 'CountById', 'name': 'Orders by id', 'type': 'order', 'agg': 'count', 'by': [{'column': 'order_id'}]}
+RATIO_BY_ID = {'english_name': 'RatioById', 'name': 'Amount per order by id', 'type': 'order', 'agg': 'ratio', 'ratio': {'numerator': 'AmountById', 'denominator': 'CountById'},
+               'by': [{'column': 'order_id'}]}
+MORE_ORDERS = ''.join(f'O8{i:03d},C015,2026-05-{1 + i % 28:02d},{20000 + i},3\n' for i in range(100))   # 250 orders: more groups than an answer shows
+
+
+class RatioGroupTests(MeasureCase):
+    def test_a_ratio_grouped_by_two_dimensions_matches_its_parts_group_by_group(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, bob = team['ann'], team['bob']
+            for m in (VALID_AMOUNT, VALID_COUNT, PER_ORDER):
+                self.put(ann, bob, m)
+            grouped = lambda name: self.query(bob, f'SELECT c.city, month(o.order_date), measure({name}) FROM (o:order)-[:order_customer]->(c:customer) GROUP BY c.city, month(o.order_date)')
+            ratio, top, bottom = grouped('ValuePerOrder')['answer'], grouped('ValidAmount')['answer'], grouped('ValidCount')['answer']
+            tops, bottoms = {g[0]: g[1] for g in top['groups']}, {g[0]: g[1] for g in bottom['groups']}
+            self.assertEqual(ratio['total_groups'], bottom['total_groups'])
+            for g in ratio['groups']:
+                self.assertEqual(g[1:], [tops[g[0]] / bottoms[g[0]], tops[g[0]], bottoms[g[0]]], g)
+
+    def test_a_ratio_over_more_groups_than_an_answer_shows_matches_every_group_before_the_cut(self):
+        amounts = {r['order_id']: float(r['amount']) for r in sample_rows('orders.csv')} | {f'O8{i:03d}': float(20000 + i) for i in range(100)}
+        with self.service() as (base, _):
+            team = self.world(base, MORE_ORDERS)
+            ann, bob = team['ann'], team['bob']
+            for m in (SUM_BY_ID, COUNT_BY_ID, RATIO_BY_ID):
+                self.put(ann, bob, m)
+            answer = self.query(bob, 'SELECT o.order_id, measure(RatioById) FROM (o:order) GROUP BY o.order_id')['answer']
+            self.assertEqual((answer['total_groups'], len(answer['groups'])), (250, 200))   # the cut is on the joined result
+            for key, value, top, bottom in answer['groups']:
+                self.assertEqual((value, top, bottom), (amounts[key], amounts[key], 1), key)   # no numerator lost to its own part's cut
+            self.assertEqual([g[1] for g in answer['groups']], sorted(amounts.values(), reverse=True)[:200])
+
+
+class SaveCheckTests(MeasureCase):
+    def test_confirming_a_ratio_checks_its_definition_again(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, bob = team['ann'], team['bob']
+            for m in (VALID_AMOUNT, VALID_COUNT, PER_ORDER):
+                self.put(ann, bob, m)
+            shown = must(bob.get(f'{MEASURES}/measure:ValidCount'), 'count')
+            edited = must(bob.post(f'{MEASURES}/update', {'id': 'measure:ValidCount', 'version': shown['version'], 'agg': 'avg', 'column': 'amount'}), 'to an average')
+            must(ann.post(f'{MEASURES}/confirm', {'id': 'measure:ValidCount', 'version': edited['version']}), 'confirm the average')
+            ratio = must(bob.get(f'{MEASURES}/measure:ValuePerOrder'), 'ratio')
+            status, body = bob.post(f'{MEASURES}/confirm', {'id': ratio['id'], 'version': ratio['version']}, headers=EN)
+            self.assertEqual(status, 409, body)
+            self.assertIn('average', body['error'])
+            self.assertEqual(must(bob.get(f'{MEASURES}/measure:ValuePerOrder'), 'ratio')['state'], 'needs_look')
+
+    def test_a_name_is_never_another_measures_english_name_or_name(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann = team['ann']
+            count = {'type': 'order', 'agg': 'count'}
+            must(ann.post(MEASURES, {**count, 'english_name': 'Revenue', 'name': 'Net revenue'}), 'A')
+            self.assertEqual(ann.post(MEASURES, {**count, 'english_name': 'Gross', 'name': 'Revenue'})[0], 409)   # B's name is A's English name
+            self.assertEqual(ann.post(MEASURES, {**count, 'english_name': 'Net_revenue', 'name': 'Other'})[0], 200)   # Net_revenue is not "Net revenue"
+            self.assertEqual(ann.post(MEASURES, {**count, 'english_name': 'Revenue2', 'name': 'net REVENUE'})[0], 409)   # A's name, in other case
+            must(ann.post(MEASURES, {**count, 'english_name': 'Gross', 'name': 'Gross total'}), 'B')
+            self.assertEqual(ann.post(MEASURES, {**count, 'english_name': 'Gross_total', 'name': 'x'})[0], 200)
+            shown = must(ann.get(f'{MEASURES}/measure:Gross'), 'B')
+            self.assertEqual(ann.post(f'{MEASURES}/update', {'id': 'measure:Gross', 'version': shown['version'], 'name': 'Revenue'})[0], 409)   # a rename too
+            self.assertEqual(ann.post(f'{MEASURES}/update', {'id': 'measure:Gross', 'version': shown['version'], 'name': 'Net revenue'})[0], 409)
+            self.assertEqual(ann.post(f'{MEASURES}/update', {'id': 'measure:Gross', 'version': shown['version'], 'name': 'Gross'})[0], 200)   # its own English name is its own
+
+    def test_a_measure_deleted_and_put_forward_again_starts_unconfirmed(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, bob = team['ann'], team['bob']
+            made = self.put(ann, bob, VALID_AMOUNT)
+            must(ann.post(f'{MEASURES}/delete', {'id': made['id'], 'version': made['version']}), 'delete')
+            again = must(ann.post(MEASURES, VALID_AMOUNT), 'again')
+            for who in ('ann', 'bob'):
+                shown = must(team[who].get(f'{MEASURES}/measure:ValidAmount'), who)
+                self.assertNotIn('confirmed', shown, who)
+                self.assertEqual(shown['state'], 'checked')
+            self.assertNotIn('confirmed', again)
+            self.assertEqual(must(team['vera'].get(MEASURES), 'vera')['measures'], [])
+            self.assertEqual(self.query(team['vera'], 'SELECT measure(ValidAmount) FROM (o:order)', 400, headers=EN)['error'],
+                             self.query(team['vera'], 'SELECT measure(Nothing) FROM (o:order)', 400, headers=EN)['error'].replace('Nothing', 'ValidAmount'))   # never waiting "again"
+
+
 class AskTests(MeasureCase):
     def test_a_question_naming_an_unconfirmed_measure_is_refused_before_the_model(self):
         model = CountingModel()
