@@ -33,6 +33,7 @@ from ontology_poc_generator import object_actions as oa
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.object_types import TypeRefused, _content, _visible, element_row, recheck_after_write
+from ontology_poc_generator.rights import RightsRefused, withheld
 from ontology_poc_generator.row_rules import conflict_with_actions, keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.workspace_store import _canonical, _key_of, apply_upload, carry_model_marks, current_dataset, dataset_records, log_line, now_text, plan_upload
@@ -424,6 +425,8 @@ def _set_all(conn, batch: dict, children: list[dict], state: str, who, user, not
 
 
 def _set_inside(conn, batch: dict, children: list[dict], state: str, who, user, note, why, change: str, child_text, batch_text: str, new_version: int | None = None, **more) -> None:
+    if state in ('approved', 'rejected'):   # a decision: a custom role that withdrew decide_actions makes none (withdrawn, needs another look: no decider)
+        withheld('decide_actions')
     for c in children:
         if c['state'] in ('pending', 'needs_look'):
             oa._write_state(conn, c, state, who, user, note, why, change, child_text(c), new_version)
@@ -490,6 +493,7 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
     planned, mailed = [], 0
     conn.execute('BEGIN IMMEDIATE')   # one write: the new version, every child's state, the write-backs, the notice and the batch's state (the caller holds the upload lock)
     try:
+        withheld('decide_actions')   # the approver's custom role, inside the write: nothing of it is kept when refused
         dataset = current_dataset(conn, batch['dataset'])
         moved = []
         if action['version'] != batch['action_version']:
@@ -582,7 +586,7 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
     except _Held as exc:
         conn.execute('ROLLBACK')
         oa._held(conn, children[0], who, user, str(exc))   # raises 409 to the approver; an admin-only line; the batch waits for their rejection
-    except TypeRefused:
+    except (TypeRefused, RightsRefused):   # a refusal of this person (their custom role): the batch stays as it was, not sent back as a failed write
         conn.execute('ROLLBACK')
         raise
     except ValueError as exc:
