@@ -211,7 +211,8 @@ READER_PATHS: dict[tuple[str, str], tuple[str, object]] = {   # (producer, calle
     ('workspace_store.fan_marks', 'object_types.type_detail'): ('the fan note on a type\'s page', None),
     ('workspace_store.fan_marks', 'explorer._fan_notes'): ('the fan note on the explorer\'s table and chart', None),
     ('workspace_store.fan_marks', 'review_queue._type_lines'): ('the fan note in the queue', None),
-    ('workspace_store.fan_origins', 'workspace_store.fan_pipelines'): ('what refuses a sum in Q&A and marks a derived function', None),
+    ('workspace_store.fan_origins', 'workspace_store.fan_pipelines'): ('what refuses a sum in Q&A and marks a derived function, for a person (not the team\'s standing, user None)',
+                                                                        lambda loc: loc.get('user') is not None),
     ('derived_properties.open_new_values', 'derived_properties._line'): ('new code values and their rows on the derived page: none for a limited reader', None),
     ('object_actions._find', 'object_actions.plan_step'): ('a chain\'s create key at the submit: over the runner\'s rows (the approval reads every row)', lambda loc: not loc.get('everyone')),
 }
