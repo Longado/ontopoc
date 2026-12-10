@@ -69,19 +69,21 @@ class LatestTests(ChainTests):
 
             def seen(client):
                 line = next(v for v in client.get('/api/workspace/types/commit/views')[1]['views'] if v['name'] == LATEST_COMMIT['name'])
-                status, table = client.post('/api/workspace/explore/table', {'query': {'type': 'commit', 'view': LATEST_COMMIT['name']}, 'page': 0})
-                self.assertEqual(status, 200, table)
-                return text(line), text(table)
+                tables = [client.post('/api/workspace/explore/table', {'query': {'type': 'commit', 'view': LATEST_COMMIT['name'], 'filters': filters}, 'page': 1})
+                          for filters in ([], [{'field': '订单号', 'op': 'eq', 'value': ORDER_ID}])]
+                self.assertEqual([s for s, _ in tables], [200, 200], tables)
+                return text(line), text([t for _, t in tables])
 
             c2, admin_before = seen(ann), seen(admin)
             add_rows(out, '订单承诺', [{'订单号': ORDER_ID, '承诺版本': '21', '承诺数量': '99'}])   # a still later one, kept from Ann
             c1 = seen(ann)
             self.assertEqual(c1, c2)
-            self.assertIn('"rows": 1', c1[0])   # her one row of the order's: the latest she reads
+            self.assertEqual((json.loads(c1[0])['rows'], json.loads(c1[0])['of']), (6, 6))   # each of her rows is the latest of its order among them (20 for this one), as if 21 were not there
             # admin reads every row: version 21 is the order's latest now, in place of 20 (the count stays, the row moves)
             admin_after = seen(admin)
             self.assertEqual(json.loads(admin_after[0])['rows'], json.loads(admin_before[0])['rows'])
-            self.assertNotEqual(admin_after[1], admin_before[1])
+            kept = lambda body: (lambda t: {r[[c['column'] for c in t['columns']].index('承诺版本')] for r in t['rows']})(json.loads(body)[1])
+            self.assertEqual((kept(admin_before[1]), kept(admin_after[1])), ({'20'}, {'21'}))
 
 
 class NewValueTests(PilotFoundation):
