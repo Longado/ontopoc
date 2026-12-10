@@ -87,6 +87,11 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
     'object_relations.shared_pairs': {
         'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
     },
+    'object_relations._pair_count': {
+        'object_relations.shared_pairs': (PER_READER, 'tables read under the reader\'s marker (reader_rows.where)'),
+        'object_relations._check_many': (GUARDED, 'the tables check_relation hands it: every row for the team\'s kept check (its numbers reach a limited person only '
+                                                   'through reason_for, or replaced by relation_detail / _as_read), a temporary copy of their rows when asked with a user'),
+    },
     'object_views.view_summary': {
         'object_views.list_views': (OPEN, f'{LATEST}; the count is the person\'s rows among the positions'),
         'explorer._select': (OPEN, f'{LATEST}; the explorer keeps the person\'s rows among the positions'),
