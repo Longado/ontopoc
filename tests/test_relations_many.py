@@ -483,3 +483,33 @@ class LimitedReaderPairsTests(ManyCase):
                     for who in ('rita', 'admin'):
                         self.scope_line(team[who])
             self.assertEqual(sorted(counted), [1, 6])   # rita's 1 pair and every row's 6, each counted once: the second page reads them kept
+
+
+class SharedPairsCountTests(unittest.TestCase):
+    """shared_pairs (the cap's count) drops a key as _shared_pairs (the pairs an answer reads) does: after it is put in the form keys are matched in
+    (key_form, _canonical: trimmed), so a key of spaces or a tab is no key on either side. A CSV upload blanks such a cell; import_records keeps it."""
+    A = ['7', '7.0', ' ', ' ', '\t', '8', None, '']
+    B = ['7', ' 7', ' ', '  ', '8']
+
+    def test_a_key_of_whitespace_makes_no_pair_in_the_cap_count(self):
+        import json
+        import os
+        import tempfile
+        from ontology_poc_generator import reader_rows
+        from ontology_poc_generator.object_relations import shared_pairs
+        from ontology_poc_generator.workspace_store import _canonical, import_records, open_workspace
+        with tempfile.TemporaryDirectory() as folder:
+            conn = open_workspace(os.path.join(folder, 'w.sqlite'))
+            try:
+                import_records(conn, 'lefts', [{'lid': f'l{i}', 'k': v} for i, v in enumerate(self.A)], 'test', 'a')
+                import_records(conn, 'rights', [{'rid': f'r{i}', 'k': v} for i, v in enumerate(self.B)], 'test', 'b')
+                for name, dataset, key in (('left', 'lefts', 'lid'), ('right', 'rights', 'rid')):
+                    conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES (?, 'confirmed', 1, ?)",
+                                 (f'objtype:{name}', json.dumps({'english_name': name, 'dataset': dataset, 'key': [key], 'properties': [{'column': key}, {'column': 'k'}]})))
+                content = {'english_name': 'left_right', 'from': 'left', 'to': 'right', 'cardinality': 'many_to_many', 'from_column': 'k', 'to_column': 'k'}
+                keyed = lambda values: [_canonical(v) for v in values if _canonical(v) not in (None, '')]   # as _shared_pairs keys a row
+                expected = sum(keyed(self.A).count(k) * keyed(self.B).count(k) for k in set(keyed(self.A)))
+                self.assertEqual(expected, 5)   # 7 and 7.0 by 7 and ' 7' (4), 8 by 8 (1), and nothing for the blanks
+                self.assertEqual(shared_pairs(conn, content, reader_rows.reader_of(conn, None)), expected)
+            finally:
+                conn.close()
