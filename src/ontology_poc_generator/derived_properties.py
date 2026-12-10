@@ -1422,7 +1422,7 @@ def derived_columns(conn, english_type: str, user: dict | None, guard=lambda: No
 def column_sql(d: dict, guard: str | None) -> str:
     """A derived_columns entry's value on a row of its type's table, as text (text_sql: what confirmed_columns gives the row; '' stays ''), worked out only
     on a row the reader's rule keeps (`guard`: the rule written in, None when no rule limits them), whatever order SQLite reads the statement in."""
-    return text_sql(d) if guard is None else f'(CASE WHEN {guard} THEN {text_sql(d)} END)'
+    return text_sql(d['sql']) if guard is None else f'(CASE WHEN {guard} THEN {text_sql(d["sql"])} END)'
 
 
 def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
