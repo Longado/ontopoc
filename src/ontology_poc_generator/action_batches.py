@@ -446,6 +446,7 @@ def decide(conn, payload, who: str | None, user: dict | None) -> dict:
     if decision not in ('approve', 'reject') or len(note) > oa.MAX_REASON or '\n' in note:
         raise TypeRefused(tr(f'要写 approve 或 reject，说明最多 {oa.MAX_REASON} 个字，不能换行', f'Write approve or reject; a note is at most {oa.MAX_REASON} characters, on one line'))
     attempt = {'op': 'approve' if decision == 'approve' else 'reject', 'batch': batch['id']}
+    withheld('decide_actions')   # the function's own check, whatever route reached it (and again inside each write)
 
     def refuse(message, status=409):
         conn.execute('BEGIN IMMEDIATE')

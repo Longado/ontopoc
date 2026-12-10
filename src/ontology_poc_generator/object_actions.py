@@ -68,7 +68,7 @@ from ontology_poc_generator.type_access import hidden_columns, reads_hidden
 from ontology_poc_generator.workspace_store import (
     _DECIMAL, _INTEGER, _canonical, _key_of, apply_upload, carry_model_marks, current_dataset, dataset_records, infer_type, log_line, model_written_columns, now_text,
     plan_upload, rows_with_key)
-from ontology_poc_generator.rights import withheld
+from ontology_poc_generator.rights import RightsRefused, withheld
 
 EXPIRE_DAYS = 14
 MAX_PROPERTIES = 5
@@ -1509,7 +1509,7 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         why = tr(f'{stop}；整条链都没有写入', f'{stop}; nothing in the chain was written')
         _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
         return {'state': 'needs_look', 'why': why}
-    except TypeRefused:   # the record was decided by someone else in between
+    except (TypeRefused, RightsRefused):   # decided by someone else in between, or a refusal of this person: not a failed write
         conn.execute('ROLLBACK')
         raise
     except ValueError as exc:
@@ -1641,6 +1641,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     op = _op(rec)
     attempt = {'op': 'approve' if decision == 'approve' else 'reject', 'record': rec['id']}
     refuse = lambda message, status=409: _refuse(conn, who, rec['action_id'], message, attempt, status, record=rec['id'])
+    withheld('decide_actions')   # the function's own check, whatever route reached it: a custom role that withdrew decide_actions decides nothing
     if rec['state'] != 'pending' and not (rec['state'] == 'needs_look' and decision == 'reject'):
         ended = TrMap({'approved': ('已批准', 'approved'), 'rejected': ('已驳回', 'rejected'), 'withdrawn': ('已撤回', 'withdrawn'), 'expired': ('已过期', 'expired'), 'needs_look': ('需要再看（数据变了，只能驳回或撤回，再重新提交）', 'needs review (the data changed; it can only be rejected or withdrawn, then submitted again)')})[rec['state']]
         raise TypeRefused(tr(f'这条提交已经是“{ended}”，不能再{"批准" if decision == "approve" else "驳回"}', f'This submission is already "{ended}" and cannot be {"approved" if decision == "approve" else "rejected"} again'), 409)
@@ -1759,7 +1760,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         mailed = email_queued(conn, rec['id'])   # the sender is woken for these whoever approved
         queued = mailed if counts_readable(conn, english, spec_of(conn, action['element_id']), user) else None   # told only to who reads what it was worked out over
         conn.execute('COMMIT')
-    except TypeRefused:   # the record was decided by someone else in between
+    except (TypeRefused, RightsRefused):   # decided by someone else in between, or a refusal of this person: not a failed write
         conn.execute('ROLLBACK')
         raise
     except OrderMoved as exc:
