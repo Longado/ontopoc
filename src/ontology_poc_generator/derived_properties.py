@@ -1193,11 +1193,12 @@ def _line(conn, row: dict, user: dict | None) -> dict:
     content = _content(row)
     anchors = json.loads(row['anchors_json']) if row['anchors_json'] else None
     shown = trial(conn, content, user)
+    limited = bool(shown.get('limited_note')) or any(restriction(conn, type_id(t), user) is not None for t in content.get('types') or [content['type']])   # a trial with a problem sets no note
     return {'id': content['english_name'], 'type': content['type'], 'name': content['name'], **({'other_names': other_names.of(content)} if other_names.of(content) else {}), 'description': content['description'], 'kind': content['kind'], 'kind_name': KIND_NAMES[content['kind']],
             **({'ai_generated': True, 'ai': ai_properties.page_line(conn, content, user)} if ai_properties.is_ai(content) else {}),
             'says': describe(conn, content), 'output_type': content['output_type'], 'definition': content, 'problems': shown['problems'],
-            'trial': shown, 'anchored': None if shown.get('limited_note') else anchors, 'used_by': _used_by(conn, row['element_id'], user), **derived_state(conn, row, user),
-            'seen': shown.get('seen'), 'new_values': [] if shown.get('limited_note') else open_new_values(conn, row)}   # a person a row rule limits cannot confirm, and the counts are of the whole data
+            'trial': shown, 'anchored': None if limited else anchors, 'used_by': _used_by(conn, row['element_id'], user), **derived_state(conn, row, user),
+            'seen': shown.get('seen'), 'new_values': [] if limited else open_new_values(conn, row)}   # a person a row rule limits cannot confirm, and the values and rows are of the whole data
 
 
 def list_derived(conn, english_type: str, user: dict | None) -> list[dict]:

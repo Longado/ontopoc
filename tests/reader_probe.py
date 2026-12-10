@@ -125,8 +125,8 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'dbt_import._relation': (NAMES, 'whether a column is there'),
         'dbt_import._relation_jobs': (NAMES, 'whether a column is there'),
         'derived_properties._chain': (NAMES, 'names and types'),
-        'derived_properties._condition_codes': (OPEN, 'new code values and their rows over every row reach list_derived (_line) when the trial has problems: '
-                                                      'trial then sets no limited_note, so open_new_values and the anchors are not withheld'),
+        'derived_properties._condition_codes': (GUARDED, 'new code values and their rows reach list_derived (_line) only for a person no row rule limits on the property\'s types, '
+                                                         'whatever the trial says; a needs-look reason through reason_for (limited_on)'),
         'derived_properties._statistic_body': (NAMES, 'names and types'),
         'derived_properties.check_definition': (NAMES, 'names and types'),
         'derived_properties.check_expression': (NAMES, 'names and types'),
