@@ -2200,6 +2200,27 @@ def changed_definitions(conn, user: dict | None, record: dict) -> list[dict]:
     return changed
 
 
+def access_since(conn, user: dict | None, record: dict, owner: bool = True) -> tuple[list[str], list[str]]:
+    """(kept_now, moved): the names of the types a kept answer read rows of on which, since it was worked out, a column has come to be kept from this person
+    (kept_now), or their row rule has changed (moved; not compared when `owner` is False: an admin reading another person's answer has none). Every place that
+    shows or carries a kept answer's numbers again asks this first: reopen, and ask_steps.carry for a follow-up in a conversation or a thread. The types are
+    those it names, and those it kept a rule or kept columns of (a derived property's path, _rows_read); an answer kept before the walked types were kept with
+    it is compared on them too (unknown below)."""
+    types = [t for t in record.get('types') or [] if isinstance(t, dict) and isinstance(t.get('id'), str)]
+    rules, hidden_then = record.get('rules') or {}, record.get('hidden_columns') or {}
+    names = {**{k: _content(row)['name'] for k in [*rules, *hidden_then] if (row := element_row(conn, type_id(k))) is not None and row['content_json']},
+             **{t['id']: t.get('name') for t in types}}   # the types it names first, as they were named; then those a derived property walked
+    moved = [names[k] for k in rules if k in names and _limit_list(restriction(conn, type_id(k), user)) != rules[k]] if owner else []
+    kept_now = [names[k] for k in dict.fromkeys([*(t['id'] for t in types), *hidden_then]) if k in names and not hidden_columns(conn, type_id(k), user) <= set(hidden_then.get(k, []))]
+    # an answer kept before the types a derived property walks were kept with it: under what rule those rows were read is not known, so a person a row rule or a
+    # kept column now limits on one of them is not shown it (the figure may be of rows kept from them); a person no rule limits there reads nothing kept from them
+    unknown = {k: _content(row)['name'] for k in walked_types(conn, [d['id'] for d in record.get('definitions') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)])
+               if k not in rules and k not in hidden_then and (row := element_row(conn, type_id(k))) is not None and row['content_json']}
+    kept_now = list(dict.fromkeys([*kept_now, *(name for k, name in unknown.items() if hidden_columns(conn, type_id(k), user))]))
+    moved = list(dict.fromkeys([*moved, *(name for k, name in unknown.items() if owner and restriction(conn, type_id(k), user) is not None)]))
+    return kept_now, moved
+
+
 def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = True) -> dict:
     """A saved answer as it stands now: `stale` lists the datasets it read that have another current version, `changed` the definitions it used that are not as
     they were (not confirmed, or confirmed again since), and when the asker may no longer see a type it used the answer is withheld and says which. A list or a
@@ -2232,18 +2253,9 @@ def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = T
         types = [] if 'refusal' in record else [t['name'] for t in record['types'] if type_id(t['id']) in lost]
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': types},
                 'reason': tr(f'这条回答用到的对象类型你现在看不到了：{"、".join(types)}，所以不再显示它。', f'You can no longer see the object types this answer used: {", ".join(types)}, so it is no longer shown.') if types else tr('这条回答说到的定义你现在看不到了，所以不再显示它。', 'You can no longer see a definition this answer mentions, so it is no longer shown.')}
-    rules = record.pop('rules', {})
-    hidden_then = record.pop('hidden_columns', {})
-    names = {**{k: _content(row)['name'] for k in [*rules, *hidden_then] if (row := element_row(conn, type_id(k))) is not None and row['content_json']},
-             **{t['id']: t['name'] for t in record['types']}}   # the types it names first, as they were named; then those a derived property walked
-    moved = [names[k] for k in rules if k in names and _limit_list(restriction(conn, type_id(k), user)) != rules[k]] if owner else []
-    kept_now = [names[k] for k in dict.fromkeys([*(t['id'] for t in record['types']), *hidden_then]) if k in names and not hidden_columns(conn, type_id(k), user) <= set(hidden_then.get(k, []))]
-    # an answer kept before the types a derived property walks were kept with it: under what rule those rows were read is not known, so a person a row rule or a
-    # kept column now limits on one of them is not shown it (the figure may be of rows kept from them); a person no rule limits there reads nothing kept from them
-    unknown = {k: _content(row)['name'] for k in walked_types(conn, [d['id'] for d in record.get('definitions') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)])
-               if k not in rules and k not in hidden_then and (row := element_row(conn, type_id(k))) is not None and row['content_json']}
-    kept_now = list(dict.fromkeys([*kept_now, *(name for k, name in unknown.items() if hidden_columns(conn, type_id(k), user))]))
-    moved = list(dict.fromkeys([*moved, *(name for k, name in unknown.items() if owner and restriction(conn, type_id(k), user) is not None)]))
+    kept_now, moved = access_since(conn, user, record, owner)
+    record.pop('rules', None)
+    record.pop('hidden_columns', None)
     if kept_now:   # a column read then may now be kept from this person: the answer may hold its values
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': kept_now},
                 'reason': tr(f'“{"、".join(kept_now)}”有属性后来不让你看了，这条回答可能用到它，所以不再显示，请重新问一次。', f'A property of "{", ".join(kept_now)}" is now kept from you and this answer may have used it, so it is no longer shown. Ask again.')}

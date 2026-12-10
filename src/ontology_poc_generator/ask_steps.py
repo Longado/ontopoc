@@ -36,8 +36,7 @@ from ontology_poc_generator.answer_checks import refusal as unmet_refusal
 from ontology_poc_generator.code_meanings import codes_for_label
 from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.object_types import VIEW_PREFIX, type_id
-from ontology_poc_generator.row_rules import restriction
-from ontology_poc_generator.type_access import hidden_columns, hidden_values
+from ontology_poc_generator.type_access import hidden_values
 from ontology_poc_generator.ontopoc_query import MAX_STEPS, QueryError, compile_query, is_graph, parse as parse_query, to_text
 from ontology_poc_generator.ontology_questions import condition_normalizer, _types as _ontology_types
 from ontology_poc_generator.public_ontology import normalize_proposal
@@ -153,14 +152,9 @@ def earlier(conn, user: dict | None, conversation: str | None) -> tuple[list[dic
 
 
 def access_unchanged(conn, user: dict | None, record: dict) -> bool:
-    """Whether this person's row rules and hidden columns are as they were when the kept answer was worked out (what reopen checks before it shows one)."""
-    rules, hidden_then = record.get('rules', {}), record.get('hidden_columns', {})
-    for t in record.get('types', []):
-        if t['id'] in rules and wq._limit_list(restriction(conn, type_id(t['id']), user)) != rules[t['id']]:
-            return False
-        if not hidden_columns(conn, type_id(t['id']), user) <= set(hidden_then.get(t['id'], [])):
-            return False
-    return True
+    """Whether this person's row rules and hidden columns are as they were when the kept answer was worked out, on every type it read rows of, a derived
+    property's path included (workspace_questions.access_since, what reopen checks before it shows one)."""
+    return not any(wq.access_since(conn, user, record))
 
 
 DROPPED_TYPE = lambda: tr('前面一轮用到的对象类型你现在看不到了，所以这一轮没有带进这次的问题。', 'An earlier question in this conversation used an object type you can no longer see, so it was not carried into this one.')
