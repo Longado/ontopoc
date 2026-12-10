@@ -38,6 +38,7 @@ ELSEWHERE = (   # module tests that drive the writes the D-2 world does not, thr
     'tests.test_ai_property.ReviewFollowUpTests.test_a_recompute_asks_only_rows_with_no_value_and_failed_ones_again_once_on_request',
     'tests.test_dbt_import.DbtImportTests.test_a_new_relations_check_runs_as_often_as_the_forms_own_and_no_more',
     'tests.test_agent_action_requests.LimitTests.test_at_most_n_requests_of_one_token_wait_and_n_is_a_setting',
+    'tests.test_agent_action_requests.RouteTests.test_a_request_through_api_v1_is_kept_like_the_workspace_route',   # /api/v1/actions/request
     'tests.test_outside_mcp.ReadOnlyTests.test_a_tool_that_lost_its_read_only_mark_is_refused_at_call_time_for_a_person_and_a_token',
     'tests.test_writeback.LimitTests.test_three_tries_then_failed_and_a_manual_resend_sends_again_and_is_recorded',
     'tests.test_sources.SourceServerTests.test_a_source_with_a_dataset_cannot_be_deleted_until_the_dataset_is_gone_and_its_schedules_go_with_it',
