@@ -1814,7 +1814,8 @@ def key_errors(proposal: dict, bundle: dict) -> list[dict]:
     Run on a throwaway in-memory workspace: nothing is saved."""
     conn = open_workspace(':memory:')
     try:
-        keys = check_bundle(conn, proposal, bundle, 'draft', relations=False)['keys']
+        with heavy_work.for_the_read():   # the build's extra runs ask the model meanwhile: the read's slot is not held past it
+            keys = check_bundle(conn, proposal, bundle, 'draft', relations=False)['keys']
     except (sqlite3.Error, ValueError):   # the same checks run again with the saved run, which shows the failure to the person
         return []
     finally:
