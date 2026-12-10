@@ -347,6 +347,38 @@ def _reads(conn, content: dict) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _clash(conn, content: dict, element_id: str | None) -> None:
+    """409 when its English name or its name is, in any case, the English name or the name of another measure (measure(name) reads either): one word names one."""
+    mine = {content['english_name'].casefold(), content['name'].casefold()}
+    for other in _all(conn):
+        if other['element_id'] == element_id:
+            continue
+        theirs = {other['element_id'][len(PREFIX):].casefold(), *((_content(other)['name'].casefold(),) if other['content_json'] else ())}
+        taken = mine & theirs
+        if taken:
+            said = next(n for n in (content['english_name'], content['name']) if n.casefold() in taken)
+            raise TypeRefused(tr(f'已经有叫“{said}”的度量了（英文名或名称）', f'There is already a measure called "{said}" (its English name or its name)'), 409)
+
+
+def _as_written(content: dict) -> dict:
+    """A stored definition as a person writes it, for _check: no worked-out unit or derived property's English name; the measures of a ratio by English name."""
+    kept = {k: v for k, v in content.items() if k not in ('unit', 'derived')}
+    if kept.get('ratio'):
+        kept['ratio'] = {w: e[len(PREFIX):] for w, e in kept['ratio'].items()}
+    return kept
+
+
+def check_again(conn, content: dict, user: dict | None) -> None:
+    """Its definition checked again as it stands now (what it reads may have changed since it was written: a part of a ratio that became an average, a column
+    whose unit moved): a refusal, or a definition that would now be written differently, is a 409 that says to edit it."""
+    try:
+        now = _check(conn, {}, user, _as_written(content))
+    except TypeRefused as exc:
+        raise TypeRefused(tr(f'它的定义现在通不过检查，要先改：{exc}', f'Its definition no longer passes its checks, so edit it first: {exc}'), 409, exc.detail) from None
+    if now != content:
+        raise TypeRefused(tr('它读到的定义变了，它现在会写成另一个样子：请先改它，再确认', 'What it reads has changed, so it would now be written differently: edit it, then confirm it'), 409)
+
+
 def edit_kind(old: dict, new: dict) -> str | None:
     """'value' when an edit changes what it computes, 'wording' when only its words, None when nothing."""
     if any(old.get(k) != new.get(k) for k in VALUE_FIELDS):
@@ -412,9 +444,22 @@ def waiting_on(conn, content: dict) -> list[str]:
 
 # --- what a person reads ---------------------------------------------------------------------------------------------------------------------------------
 
+def last_confirmation(conn, element_id: str) -> tuple | None:
+    """(confirmed_by, confirmed_at, dataset_versions_json, snapshot_json) of its latest confirmation since it was last put forward anew: a measure deleted and
+    put forward again under the same English name starts unconfirmed (its delete's log line says up to which confirmation the earlier one had)."""
+    ended = 0
+    for (before,) in conn.execute("SELECT before_json FROM log WHERE element_id = ? AND change = 'deleted'", (element_id,)).fetchall():
+        try:
+            ended = max(ended, int((json.loads(before or '{}') or {}).get('confirmations_to') or 0))
+        except (TypeError, ValueError):
+            continue
+    return conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, snapshot_json FROM confirmation WHERE element_id = ? AND id > ? ORDER BY id DESC LIMIT 1',
+                        (element_id, ended)).fetchone()
+
+
 def _confirmed_line(conn, row: dict, user: dict | None) -> dict | None:
     """Who confirmed it last, when, on which data versions; the whole-data value then only to a reader no rule limits on any type it reads."""
-    found = conn.execute('SELECT confirmed_by, confirmed_at, dataset_versions_json, snapshot_json FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (row['element_id'],)).fetchone()
+    found = last_confirmation(conn, row['element_id'])
     if found is None:
         return None
     out = {'by': found[0], 'confirmed_at': found[1], 'datasets': json.loads(found[2] or '{}')}
@@ -482,7 +527,7 @@ def entry_of(conn, row: dict, user: dict | None, sc: dict, parts: dict | None = 
     if content['agg'] == 'ratio' and not all(e in (parts if parts is not None else {}) for e in content['ratio'].values()):
         return None
     dims = [d for d in shown_by(conn, content, user) if (not d['via'] and d['column'] in props) or (d['via'] and d['via'][0] in sc['relations'])]
-    found = conn.execute('SELECT confirmed_by FROM confirmation WHERE element_id = ? ORDER BY id DESC LIMIT 1', (row['element_id'],)).fetchone()
+    found = last_confirmation(conn, row['element_id'])
     return {'id': row['element_id'], 'name': content['name'], 'english_name': content['english_name'], 'version': row['version'], 'type': content['type'],
             'agg': content['agg'], **{k: content[k] for k in ('column', 'equals', 'view', 'time', 'ratio') if content.get(k)}, 'by': dims,
             'unit': content.get('unit'), 'confirmed_by': found[0] if found and row['state'] == 'confirmed' else None}
@@ -506,7 +551,7 @@ def waiting_for_viewer(conn, user: dict | None) -> list[dict]:
     out = []
     for row in _all(conn):
         if row['content_json'] and row['state'] in ('proposed', 'checked', 'needs_look') and \
-                conn.execute('SELECT 1 FROM confirmation WHERE element_id = ?', (row['element_id'],)).fetchone() and visible(conn, {**row, 'state': 'confirmed'}, user):
+                last_confirmation(conn, row['element_id']) is not None and visible(conn, {**row, 'state': 'confirmed'}, user):
             out.append(row)
     return out
 
@@ -520,10 +565,7 @@ def propose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     with _Writing(conn):
         content = _check(conn, payload, user)
         element_id = measure_id(content['english_name'])
-        for other in _all(conn):
-            if other['element_id'].casefold() == element_id.casefold() or (other['content_json'] and _content(other)['name'].casefold() == content['name'].casefold()):
-                raise TypeRefused(tr(f'已经有叫“{content["english_name"] if other["element_id"].casefold() == element_id.casefold() else content["name"]}”的度量了',
-                                     f'There is already a measure called "{content["english_name"] if other["element_id"].casefold() == element_id.casefold() else content["name"]}"'), 409)
+        _clash(conn, content, None)
         if conn.execute('SELECT COUNT(*) FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(PREFIX), PREFIX)).fetchone()[0] >= MAX_MEASURES:
             raise TypeRefused(tr(f'一个工作区最多 {MAX_MEASURES} 个度量', f'A workspace holds at most {MAX_MEASURES} measures'), 409)
         write_elements(conn, [(element_id, 'checked', None, who, content, None, who)], {element_id: _reads(conn, content)})
@@ -539,10 +581,8 @@ def update(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         row = _row(conn, user, payload.get('id'))
         _version(row, payload)
         old = _content(row)
-        kept = {k: v for k, v in old.items() if k not in ('unit', 'derived')}
-        if kept.get('ratio'):   # kept as element ids, written as English names
-            kept['ratio'] = {w: e[len(PREFIX):] for w, e in kept['ratio'].items()}
-        new = _check(conn, payload, user, kept)
+        new = _check(conn, payload, user, _as_written(old))
+        _clash(conn, new, row['element_id'])
         kind = edit_kind(old, new)
         if kind is None:
             return {**view(conn, user, row), 'edit': None}
@@ -574,6 +614,7 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             raise TypeRefused(tr(f'它用到的{"、".join(waits)}还没有确认，要先确认它们', f'It uses {", ".join(waits)}, which are not confirmed yet. Confirm them first'), 409)
         if not (user is None or may_confirm(conn, row, user.get('id'))):
             raise TypeRefused(held_note(conn, row) or tr('这一条是你自己提的，要另一位来确认', 'You put this forward yourself, so someone else must confirm it'), 403)
+        check_again(conn, content, user)
         value, datasets = wq.measure_value(conn, user, row)
     with _Writing(conn):
         again = _row(conn, user, payload.get('id'))
@@ -603,5 +644,6 @@ def delete(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             raise TypeRefused(tr(f'还有度量在用它，不能删：{"、".join(named)}{more}', f'Measures still use it, so it cannot be deleted: {", ".join(named)}{more}'), 409)
         conn.execute('DELETE FROM element_dep WHERE element_id = ?', (element_id,))
         conn.execute('DELETE FROM element_state WHERE element_id = ?', (element_id,))
-        log_line(conn, who or tr('未署名', 'unsigned'), element_id, 'deleted', before={'state': row['state'], 'name': _content(row)['name']})
+        last = conn.execute('SELECT MAX(id) FROM confirmation WHERE element_id = ?', (element_id,)).fetchone()[0]
+        log_line(conn, who or tr('未署名', 'unsigned'), element_id, 'deleted', before={'state': row['state'], 'name': _content(row)['name'], **({'confirmations_to': last} if last else {})})
         return {'id': element_id, 'deleted': True}

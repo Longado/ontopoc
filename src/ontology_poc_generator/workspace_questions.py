@@ -1692,33 +1692,50 @@ def _run_measure(conn, user: dict | None, sc: dict, query: dict, catalog: dict) 
     return {**result, 'measure': _measure_line(entry), 'steps': [*(result.get('steps') or []), _caliber(entry)]}
 
 
+def _part_groups(result: dict) -> tuple[dict, bool]:
+    """({group key: value} of one part of a ratio, run with every group; whether a group missing from it may be one with no number read): a count's
+    groups are [key, count], a sum's [key, value, counted]; the engine's key is the first item, whatever the number of dimensions."""
+    got = result.get('answer') if result.get('status') == 'answered' else None
+    unread = (got or {}).get('unread_groups') or {}
+    return {g[0]: g[1] for g in (got or {}).get('groups') or []}, bool(unread.get('count'))
+
+
 def _run_ratio(conn, user: dict | None, sc: dict, base: dict, entry: dict, catalog: dict) -> dict:
+    """A ratio measure: its numerator and its denominator run with the same slicing, each with every group (EVERY_GROUP, this request only), matched on the
+    engine's group key and divided by code; then ranked as the engine ranks (largest first, or smallest) and cut to `top` and at most MAX_GROUPS. A group
+    one part has and the other has not is 0 on that side (both are counts or sums), unless that part left groups unread: then it has no value."""
+    from ontology_poc_generator.ontology_questions import EVERY_GROUP, MAX_GROUPS
     parts = {w: measure_of(catalog, entry['ratio'][w]) for w in ('numerator', 'denominator')}
     unordered = {**base, 'top': None, 'order': None}
     ran, texts = {}, []
     for w, part in parts.items():
         expanded = measure_parts(catalog, part)
         q = {**unordered, 'measure': expanded['measure'], 'share': expanded['share']}
-        ran[w] = _run_compiled(conn, user, sc, q, views=tuple(expanded['views']))
+        token = EVERY_GROUP.set(bool(base.get('group_by')))
+        try:
+            ran[w] = _run_compiled(conn, user, sc, q, views=tuple(expanded['views']))
+        finally:
+            EVERY_GROUP.reset(token)
         if ran[w]['status'] not in ('answered', 'no_data'):
             return ran[w]
         try:
             texts.append(to_text({**q, **({'views': expanded['views']} if expanded['views'] else {})}, catalog))
         except QueryError:
             pass
-    keys = len(base.get('group_by') or [])
-    if not keys:
+    if not base.get('group_by'):
         top, bottom = (_one_number(ran[w], parts[w]['agg']) for w in ('numerator', 'denominator'))
         answer = {'ratio': {'value': _divide(top, bottom), 'numerator': top, 'denominator': bottom}}
     else:
-        def groups(w):
-            got = ran[w].get('answer') if ran[w]['status'] == 'answered' else None
-            return {tuple(g[:keys]): g[keys] for g in (got or {}).get('groups') or []}
-        tops, bottoms = groups('numerator'), groups('denominator')
-        lines = [[*k, _divide(tops.get(k, 0), b), tops.get(k, 0), b] for k, b in bottoms.items()]
-        if base.get('order'):
-            lines.sort(key=lambda g: (g[keys] is None, -(g[keys] or 0) if base['order'] == 'largest' else (g[keys] or 0)))
-        answer = {'groups': lines[:base['top']] if base.get('top') else lines, 'total_groups': len(lines)}
+        (tops, tops_unread), (bottoms, bottoms_unread) = _part_groups(ran['numerator']), _part_groups(ran['denominator'])
+        side = lambda found, unread, k: found[k] if k in found else (None if unread else 0)
+        lines = []
+        for k in sorted(set(tops) | set(bottoms)):
+            top, bottom = side(tops, tops_unread, k), side(bottoms, bottoms_unread, k)
+            lines.append([k, _divide(top, bottom), top, bottom])
+        lowest = base.get('order') == 'smallest'
+        lines.sort(key=lambda g: (g[1] is None, (g[1] if lowest else -g[1]) if g[1] is not None else 0, g[0]))
+        shown = min(base.get('top') or MAX_GROUPS, MAX_GROUPS)
+        answer = {'groups': lines[:shown], 'total_groups': len(lines), **({'order': 'smallest'} if lowest else {})}
     first = ran['numerator']
     datasets = {**(first.get('datasets') or {}), **(ran['denominator'].get('datasets') or {})}
     return {**{k: v for k, v in first.items() if k not in ('answer', 'beside')}, 'status': 'answered', 'answer': answer, 'datasets': datasets, 'queries': texts,
