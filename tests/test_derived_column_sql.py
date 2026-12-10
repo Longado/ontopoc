@@ -14,7 +14,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from ontology_poc_generator import accounts, explorer, object_types, query_sql
+from ontology_poc_generator import accounts, derived_properties, explorer, object_types, query_sql
 from ontology_poc_generator.object_types import OBJECT_PAGE, TypeRefused
 from ontology_poc_generator.workspace_store import _quote, open_workspace
 from tests import test_row_rule_leaks as leaks
@@ -124,6 +124,40 @@ class SmallWorld(SigningTestCase):
         self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': [{'column': 'team', 'value': 'a', 'user_ids': [ids['lim']]}]})[0], 200)
         conn = open_workspace(out / 'workspace.sqlite')
         return conn, [None, accounts.get_user(conn, ids['lim'])]
+
+
+class FormulaUnderTheRule(SmallWorld):
+    def test_a_formula_read_for_a_limited_reader_sits_under_their_rule_in_every_statement(self):
+        """Security review, slice D: in every statement of the explorer (a page, a filter on the formula, a chart, its options) and of the objects page that
+        works the formula out (onto_derived_text), for lim (a row rule) each reading of it sits under `CASE WHEN <their rule> THEN`, as Query's do: SQLite
+        never works it out on a row kept from them, whatever order it reads the WHERE in. For someone no rule limits there is no guard."""
+        with self.service() as (base, out):
+            conn, askers = self.world(base, out)
+            try:
+                reads = [lambda u: explorer.explore_table(conn, u, {'type': 'thing'}, 2),
+                         lambda u: explorer.explore_table(conn, u, {'type': 'thing', 'filters': [{'field': 'derived:said', 'op': 'contains', 'value': '1'}]}, 1),
+                         lambda u: explorer.explore_chart(conn, u, {'type': 'thing'}, {'kind': 'bar', 'group': 'derived:said', 'fn': 'count'}),
+                         lambda u: explorer.explore_meta(conn, u, 'thing'),
+                         lambda u: object_types.type_objects(conn, 'thing', 2, u)]
+                text = derived_properties.DERIVED_TEXT
+                for user in askers:
+                    for i, read in enumerate(reads):
+                        seen = []
+                        conn.set_trace_callback(seen.append)
+                        try:
+                            read(user)
+                        finally:
+                            conn.set_trace_callback(None)
+                        worked = [sql for sql in seen if f'{text}(' in sql]
+                        self.assertTrue(worked, (i, user and user['username']))
+                        for sql in worked:
+                            guards = sql.count('(CASE WHEN /*reader:')
+                            if user is None:
+                                self.assertEqual(guards, 0, sql[:300])
+                            else:
+                                self.assertGreaterEqual(guards, sql.count(f'{text}('), (i, sql[:300]))
+            finally:
+                conn.close()
 
 
 class OneBadCell(SmallWorld):
