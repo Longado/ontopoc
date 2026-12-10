@@ -16,8 +16,9 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 from urllib.parse import quote
 
-from ontology_poc_generator import action_batches
+from ontology_poc_generator import action_batches, explorer
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records, open_workspace
+from tests.test_agent_action_requests import bearer
 from tests.test_object_relations import table_csv
 from tests.test_row_rule_leaks import ORDERS, LeakCase
 from tests.test_row_rule_leaks_undo import DROP, EN, SET_AMOUNT, text, timeless
@@ -136,15 +137,14 @@ class BatchTests(BatchCase):
             children = self.lines(out, 'action_submitted')
             self.assertEqual([a['batch'] for _, a in children], [made['id'], made['id']])
 
-    def test_past_the_cap_is_413_naming_the_count_and_the_cap_and_the_sixth_pending_batch_is_refused(self):
+    def test_past_the_cap_is_413_naming_the_cap_and_the_sixth_pending_batch_is_refused(self):
         self.assertEqual((action_batches.MAX_BATCH, action_batches.MAX_TOKEN_BATCH, action_batches.MAX_PENDING), (1000, 100, 5))
         with self.service() as (base, out), mock.patch.object(action_batches, 'MAX_BATCH', 2):
             team = self.ready(base)
             ann = team['ann']
             status, body = self.batch(ann, NORTH)
             self.assertEqual((status, body.get('code')), (413, 'too_many'), body)
-            self.assertIn('3', body['error'])
-            self.assertIn('2', body['error'])
+            self.assertIn('more than 2', body['error'])   # the set is read up to one object past the cap: its full count is not known
             for order_id in ('O1', 'O2', 'O3', 'O4', 'O5'):
                 self.assertEqual(self.batch(ann, one(order_id))[0], 200, order_id)
             status, body = self.batch(ann, one('O6'))
@@ -203,6 +203,14 @@ class BatchTests(BatchCase):
             # submitted again in each mode: the objects already changed are skipped (none here), the rest get records
             status, again = self.batch(ann, NORTH, mode='each')
             self.assertEqual((status, again['count']), (200, 3), again)
+
+    def test_a_set_past_the_cap_is_refused_after_reading_at_most_one_object_past_it(self):
+        with self.service() as (base, out), mock.patch.object(action_batches, 'MAX_BATCH', 2), mock.patch.object(explorer, '_row', wraps=explorer._row) as made:
+            team = self.ready(base)
+            made.reset_mock()
+            status, body = self.batch(team['ann'], EVERY)   # six orders
+            self.assertEqual((status, body.get('code')), (413, 'too_many'), body)
+            self.assertLessEqual(made.call_count, 3)
 
     def test_a_child_is_decided_and_withdrawn_only_through_its_batch_and_withdraw_and_expiry_act_on_the_whole_batch(self):
         with self.service() as (base, out):
@@ -340,6 +348,62 @@ class BatchRowRuleTests(BatchCase):
                 self.assertEqual([i for i in lim.get('/api/workspace/queue', **EN)[1]['items'] if i['kind'] == 'batch_approval'], [])
                 self.assertEqual([i['kind'] for i in admin.get('/api/workspace/queue', **EN)[1]['items'] if i['kind'] == 'batch_approval'], ['batch_approval'])
         self.assertEqual(said['O3'], said['O5'])
+
+    def set_seen(self, filters: list) -> str:
+        """Admin keeps `placed` from lim, and lim is told of each approved Set amount. Ann, in person and through her token, submits a batch over the orders
+        `filters` picks (a filter on `placed`: O2, a north order lim reads, in both worlds); lim rejects the token's and admin approves Ann's. What lim reads."""
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, lim, admin = team['ann'], team['lim'], team['admin']
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': 'placed', 'visible_to': [self.ids['ann'], self.ids['bob']]})[0], 200)
+            status, body = ann.post('/api/workspace/actions/notify', {'action': SET_AMOUNT['name'], 'recipients': [{'kind': 'people', 'user_ids': [self.ids['lim']]}], 'channel': 'in_app'}, **EN)
+            self.assertEqual(status, 200, body)
+            token = ann.post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'all'})[1]['token']
+            object_set = {'type': 'order', 'filters': filters}
+            status, mine = self.batch(ann, object_set)
+            self.assertEqual((status, [o['key'] for o in mine['objects']]), (200, [{'order_id': 'O2'}]), mine)
+            self.assertEqual(mine['set']['filters'], filters)   # the submitter reads her own set
+            status, agents = ann.__class__(base).post(BATCH, {'action': SET_AMOUNT['name'], 'object_set': object_set, 'params': {'amount': '700'}, 'reason': 'agent'}, **bearer(token))
+            self.assertEqual(status, 200, agents)
+            said = {'page before': lim.get('/api/workspace/actions/' + quote(SET_AMOUNT['name']), **EN), 'queue': lim.get('/api/workspace/queue', **EN),
+                    'reject': self.decide(lim, agents['id'], 'reject')}
+            self.assertEqual(self.decide(admin, mine['id'])[1]['state'], 'approved')
+            said.update({'page after': lim.get('/api/workspace/actions/' + quote(SET_AMOUNT['name']), **EN), 'notices': lim.get('/api/workspace/notices', **EN),
+                         'audit': lim.get('/api/workspace/audit', **EN), 'agent requests': lim.get('/api/workspace/agent-requests', **EN)})
+            self.assertEqual(said['reject'][1]['state'], 'rejected')
+            return text(said)
+
+    def test_a_set_that_names_a_column_kept_from_a_reader_is_shown_to_them_nowhere(self):
+        self.assertEqual(self.set_seen([{'field': 'placed', 'op': 'eq', 'value': '2026-01-02'}]),
+                         self.set_seen([{'field': 'placed', 'op': 'ge', 'value': '2026-01-02'}, {'field': 'placed', 'op': 'le', 'value': '2026-01-02'}]))
+
+    def test_a_replay_and_a_withdraw_after_a_narrowed_row_rule_show_nothing_of_the_objects_now_kept_from_the_submitter(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, admin = team['ann'], team['admin']
+            status, made = self.batch(ann, EVERY, idempotency_key='k')
+            self.assertEqual(status, 200, made)
+            rules = [{'column': 'region', 'value': 'north', 'user_ids': [self.ids['lim'], self.ids['ann']]}]   # Ann now reads the north orders only
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rules})[0], 200)
+            status, again = self.batch(ann, EVERY, idempotency_key='k')
+            self.assertEqual((status, again), (200, {'id': made['id'], 'state': 'pending', 'replayed': True}))
+            status, gone = ann.post(BATCH + '/withdraw', {'id': made['id']}, **EN)
+            self.assertEqual((status, gone), (200, {'id': made['id'], 'state': 'withdrawn'}))
+
+    def refused_seen(self, hidden: bool) -> str:
+        """Ann's 'all' batch over every order, refused because one north order (O1) already holds the amount; what lim reads of it, in a world with the south
+        orders and in one without them."""
+        rows = [{**r, 'status': '2'} if r['order_id'] == 'O2' else {**r, 'amount': '500'} if r['order_id'] == 'O1' else r for r in ORDERS]
+        rows = rows if hidden else [r for r in rows if r['region'] == 'north']
+        with self.service() as (base, out):
+            team = self.ready(base, rows)
+            status, body = self.batch(team['ann'], EVERY)
+            self.assertEqual((status, body.get('code'), [f['key'] for f in body['failed']]), (409, 'checks', [{'order_id': 'O1'}]), body)
+            lim = team['lim']
+            return text({'page': lim.get('/api/workspace/actions/' + quote(SET_AMOUNT['name']), **EN), 'audit': lim.get('/api/workspace/audit', **EN)})
+
+    def test_a_refused_batch_line_tells_a_limited_reader_no_count_of_the_rows_kept_from_her(self):
+        self.assertEqual(self.refused_seen(True), self.refused_seen(False))
 
     def test_a_set_never_holds_a_row_kept_from_the_submitter(self):
         with self.service() as (base, out):

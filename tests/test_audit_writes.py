@@ -47,6 +47,7 @@ ELSEWHERE = (   # module tests that drive the writes the D-2 world does not, thr
     'tests.test_action_batch.BatchTests.test_an_undo_batch_reverses_every_child_under_one_approval_and_a_delete_batch_comes_back',   # actions/batch, /decide, /undo
     'tests.test_action_batch.BatchTests.test_a_child_is_decided_and_withdrawn_only_through_its_batch_and_withdraw_and_expiry_act_on_the_whole_batch',   # /withdraw
     'tests.test_agent_batch_requests.TokenBatchTests.test_a_token_requests_an_edit_batch_that_waits_as_one_request_and_its_owner_cannot_approve_it',   # a token's batch
+    'tests.test_agent_batch_requests.TokenBatchTests.test_a_tokens_replay_is_kept_as_a_line_of_its_own',   # a token's replay: its agent_request line and its log line
 )
 
 

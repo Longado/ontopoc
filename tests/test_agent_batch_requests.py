@@ -2,6 +2,8 @@
 objects, inside its profile's scope; the batch is one of the token's waiting requests, kept in the log of agent requests like every other call. Refused, each
 with its own code: a read token (token_scope), a delete batch (batch_kind), more objects than a token's cap (too_many), an undo of a batch (batch_undo). Never:
 approving it, by the token or by its owner (D17)."""
+import inspect
+import os
 import unittest
 from unittest import mock
 
@@ -12,15 +14,15 @@ from tests.test_row_rule_leaks_undo import DROP, EN, SET_AMOUNT
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(TokenBatchTests(name) for name in vars(TokenBatchTests) if name.startswith('test_'))
+    return unittest.TestSuite(cls(name) for cls in (TokenBatchTests, DatasetRightsTests) for name in vars(cls) if name.startswith('test_'))
 
 
 class TokenBatchTests(BatchCase):
     def tokens(self, team):
         return {scope: team['ann'].post('/api/auth/tokens', {'label': f'ann {scope}', 'scope': scope})[1]['token'] for scope in ('all', 'read')}
 
-    def agent_batch(self, team, token, object_set=NORTH, action=SET_AMOUNT, path=BATCH):
-        payload = {'action': action['name'], 'object_set': object_set, 'params': {'amount': '500'} if action is SET_AMOUNT else {}, 'reason': 'agent', 'mode': 'all'}
+    def agent_batch(self, team, token, object_set=NORTH, action=SET_AMOUNT, path=BATCH, **more):
+        payload = {'action': action['name'], 'object_set': object_set, 'params': {'amount': '500'} if action is SET_AMOUNT else {}, 'reason': 'agent', 'mode': 'all', **more}
         return team['agent'].post(path, payload, **bearer(token))
 
     def lines(self, out):
@@ -57,6 +59,40 @@ class TokenBatchTests(BatchCase):
             self.assertEqual(codes, {'read': (403, 'token_scope'), 'delete': (403, 'batch_kind'), 'too many': (413, 'too_many'), 'undo': (403, 'batch_undo')})
             self.assertEqual([(o, c) for o, c, _ in self.lines(out)], [('refused', 'token_scope'), ('refused', 'batch_kind'), ('refused', 'too_many'), ('refused', 'batch_undo')])
             self.assertEqual(self.rows(out, 'SELECT COUNT(*) FROM action_batch')[0][0], 0)
+
+    def test_a_tokens_replay_is_kept_as_a_line_of_its_own(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            team['agent'] = team['ann'].__class__(base)
+            tokens = self.tokens(team)
+            status, made = self.agent_batch(team, tokens['all'], idempotency_key='again')
+            self.assertEqual(status, 200, made)
+            status, again = self.agent_batch(team, tokens['all'], idempotency_key='again')
+            self.assertEqual((status, again['id'], again.get('replayed')), (200, made['id'], True), again)
+            self.assertEqual(self.lines(out), [('waiting', None, made['id']), ('replayed', None, made['id'])])
+            self.assertEqual(self.rows(out, "SELECT COUNT(*) FROM log WHERE change = 'action_batch_replayed' AND token_id IS NOT NULL")[0][0], 1)
+
+    def test_refused_token_batches_count_against_the_tokens_rate(self):
+        with mock.patch.dict(os.environ, {'ONTOPOC_API_RATE': '0.001', 'ONTOPOC_API_BURST': '2'}), self.service() as (base, out):
+            team = self.ready(base)
+            team['agent'] = team['ann'].__class__(base)
+            tokens = self.tokens(team)
+            said = [self.agent_batch(team, tokens['all'], action=DROP) for _ in range(3)]
+            self.assertEqual([(status, body.get('code')) for status, body in said], [(403, 'batch_kind'), (403, 'batch_kind'), (429, 'rate_limit')])
+            self.assertEqual([(o, c) for o, c, _ in self.lines(out)], [('refused', 'batch_kind'), ('refused', 'batch_kind'), ('refused', 'rate_limit')])
+
+
+class DatasetRightsTests(unittest.TestCase):
+    def test_the_batch_approval_asks_may_write_dataset_once_the_dataset_rights_are_on_main(self):
+        """POST /api/workspace/actions/batch/decide writes a dataset version (action_batches._approve, through apply_upload). The edit lists on dataset writes
+        (rights.may_write_dataset, rights.DATASET_WRITERS: branch codex/dataset-rights) gate every such writer; once both are on main the batch approval must
+        ask it for its approver, as object_actions.decide does, and be listed. Until then there is nothing to hold it to."""
+        from ontology_poc_generator import rights
+        if not hasattr(rights, 'may_write_dataset'):
+            self.skipTest('rights.may_write_dataset is not on this branch yet (codex/dataset-rights)')
+        source = inspect.getsource(action_batches.decide) + inspect.getsource(action_batches._approve)
+        self.assertIn('may_write_dataset', source, 'POST /api/workspace/actions/batch/decide writes a dataset without asking rights.may_write_dataset')
+        self.assertIn('action_batches._approve', rights.DATASET_WRITERS)
 
 
 if __name__ == '__main__':
