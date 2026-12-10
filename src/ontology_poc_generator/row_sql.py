@@ -115,27 +115,24 @@ def literal(conn, value) -> str | None:
     return None
 
 
+_QUOTED_OR_MARK = re.compile(r'"[^"]*(?:"|\Z)|\'[^\']*(?:\'|\Z)|`[^`]*(?:`|\Z)|\[[^\]]*(?:\]|\Z)|\?')   # a quoted text or name to its close (or the end), or a ?
+
+
 def inline(conn, sql: str, params: list) -> str | None:
-    """`sql` with each `?` outside a quoted name or text replaced by literal() of its parameter, in order; None when a parameter has no such text."""
-    out, at, quote = [], 0, None
-    for c in sql:
-        if quote is not None:
-            if c == quote:
-                quote = None   # a doubled quote closes and opens again: the same
-        elif c in ('"', "'", '`'):
-            quote = c
-        elif c == '[':
-            quote = ']'
-        elif c == '?':
-            if at >= len(params):
-                return None
-            written = literal(conn, params[at])
-            if written is None:
-                return None
-            out.append(written)
-            at += 1
+    """`sql` with each `?` outside a quoted name or text replaced by literal() of its parameter, in order; None when a parameter has no such text.
+    A doubled quote closes and opens again: the same."""
+    out, at, last = [], 0, 0
+    for m in _QUOTED_OR_MARK.finditer(sql):
+        if m.group() != '?':
             continue
-        out.append(c)
+        if at >= len(params):
+            return None
+        written = literal(conn, params[at])
+        if written is None:
+            return None
+        out += (sql[last:m.start()], written)
+        last, at = m.end(), at + 1
+    out.append(sql[last:])
     return ''.join(out) if at == len(params) else None
 
 
