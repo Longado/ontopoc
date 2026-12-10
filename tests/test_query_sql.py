@@ -23,8 +23,6 @@ With ONTOPOC_DIFF_FULL=1 (the differential job of .github/workflows/tests.yml, o
 third of them, each part of the world still asked (the full world took 37 s of 1,245 s of the suite on 2026-12-09)."""
 from __future__ import annotations
 
-import contextlib
-import copy
 import json
 import os
 import random
@@ -50,7 +48,7 @@ def how_many(name: str, full: int, default: int) -> tuple[int, int]:
 
 from ontology_poc_generator.workspace_store import _quote, open_workspace
 from tests import test_row_rule_leaks as leaks   # the module, not its classes: their tests run in their own module
-from tests.test_store_queries import BLOBS, ODD, value_classes   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
+from tests.test_store_queries import BLOBS, ODD, formulas_read_once as read_once, value_classes   # G6.2a's values SQLite reads otherwise than Python: NUL, control characters, wide digits; BLOBs
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
 
@@ -96,23 +94,10 @@ class ScriptedModel:
         return ModelCompletion('test', 'test-model', json.dumps({'questions': [{'question': asked, 'reasoning': 'r', **item}]}, ensure_ascii=False))
 
 
-@contextlib.contextmanager
 def formulas_read_once(conn):
-    """derived_properties.evaluate on the test's connection, kept while nothing is written: the Python engine (the oracle) works every formula of a type out
-    each time it reads the type's rows, the same values for every question asked of one world (a write or another connection's commit makes a new key).
-    Only the Python engine reads them: query_sql works the formulas out in SQLite, so the comparison is still between the two engines."""
-    real, kept = derived_properties.evaluate, {}
-
-    def evaluate(c, content, user=None, *args, **kwargs):
-        if c is not conn or args or kwargs:
-            return real(c, content, user, *args, **kwargs)
-        key = (json.dumps(content, sort_keys=True, default=str), json.dumps(user, sort_keys=True, default=str), conn.total_changes,
-               conn.execute('PRAGMA data_version').fetchone()[0])
-        if key not in kept:
-            kept[key] = real(c, content, user)
-        return copy.deepcopy(kept[key])
-    with mock.patch.object(derived_properties, 'evaluate', evaluate), mock.patch.object(wq, 'evaluate_derived', evaluate):
-        yield
+    """formulas_read_once of test_store_queries, on workspace_questions' own name for evaluate too. Only the Python engine reads them here: query_sql works
+    the formulas out in SQLite, so the comparison is still between the two engines."""
+    return read_once(conn, (wq, 'evaluate_derived'))
 
 
 def outcome(fn, *args):
@@ -576,49 +561,6 @@ class QueryWorld(SigningTestCase):
         self.assertTrue(any('repeats' in k for k in counts['fallbacks']), counts['fallbacks'])
 
 
-class ShapesInSql(QueryWorld):
-    test_query_and_qa_answer_as_the_python_engine_does = None   # QueryWorld's own test runs once, there
-
-    def test_a_regexp_extract_formula_is_worked_out_in_python_and_counted(self):
-        with self.service() as (base, out):
-            self.build(base)
-            conn = open_workspace(out / 'workspace.sqlite')
-            try:
-                self.made_values(conn, 1209)
-                q = {'start': 'thing', 'where': [], 'via': [], 'group_by': [{'via': [], 'field': 'digits'}], 'share': None, 'measure': None}
-                before = query_sql.counts()['fallbacks'].get('run_query: regexp_extract in a derived function', 0)
-                wq.ask(conn, ScriptedModel(), None, json.dumps({'query': q, 'definitions_used': []}), keep=False)
-                self.assertEqual(query_sql.counts()['fallbacks'].get('run_query: regexp_extract in a derived function', 0), before + 1)
-            finally:
-                conn.close()
-
-    def test_a_view_answered_in_sqlite_reads_no_row_into_python(self):
-        """A question whose rows a filter or derived view chooses is answered in SQLite without the rows, the chosen rows or the graph read into Python
-        (workspace_questions._readable_rows never runs), and the view's row count in the evidence is the Python engine's. Latest per key still reads them."""
-        with self.service() as (base, out):
-            ids = self.build(base)
-            conn = open_workspace(out / 'workspace.sqlite')
-            try:
-                self.made_values(conn, 1209)
-                reads, real = [], wq._readable_rows
-                plain = {'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
-                with mock.patch.object(wq, '_readable_rows', lambda *a: reads.append(a[2]) or real(*a)), mock.patch.object(wq, 'ADD_BESIDE', False):
-                    for user in (None, accounts.get_user(conn, ids['rita'])):
-                        for view in ('KOne', 'Mixed', 'Over5'):
-                            for q in ({**plain, 'start': 'thing'}, {**plain, 'start': 'thing', 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'num', 'op': 'sum'}}):
-                                asked = json.dumps({'query': q, 'definitions_used': [{'id': view, 'direction': 'include', 'basis': 'b'}]})
-                                before = query_sql.counts()['in_sql'].get('run_query', 0)
-                                got = wq.ask(conn, ScriptedModel(), user, asked, keep=False)
-                                self.assertEqual(query_sql.counts()['in_sql'].get('run_query', 0), before + 1, (view, q))
-                                self.assertEqual(reads, [], (view, q))
-                                said = [v for a in _answers(got) for v in (a.get('evidence') or {}).get('views', [])]
-                                self.assertEqual([v['name'] for v in said], [view])
-                    wq.ask(conn, ScriptedModel(), None, json.dumps({'query': {**plain, 'start': 'thing'}, 'definitions_used': [{'id': 'LatestByTeam', 'direction': 'include', 'basis': 'b'}]}), keep=False)
-                    self.assertTrue(reads)
-            finally:
-                conn.close()
-
-
 def leak_questions() -> list[dict]:
     """Structured queries over the row-rule leak world: the C1/C2 cases of test_row_rule_leaks and the plain reads around them that SQLite works out."""
     plain = {'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
@@ -748,87 +690,6 @@ class FormulaSqlSize(unittest.TestCase):
         self.assertLess(r2 - r1, 7 * (f2 - f1))   # six readings: the formula once in each, and a fixed text around it
 
 
-class StatementDeadline(QueryWorld):
-    test_query_and_qa_answer_as_the_python_engine_does = None
-
-    def test_a_statement_past_its_time_is_refused_in_words_and_counted(self):
-        """query_sql's statements run under a deadline (STATEMENT_SECONDS, SQLite's progress handler): a question one of them runs past it is refused in
-        words (409) and counted, never handed to the Python engine, which has no deadline of its own and would take longer still; the connection is left
-        without the handler, and the same question is answered once the deadline is back."""
-        with self.service() as (base, out):
-            self.build(base)
-            conn = open_workspace(out / 'workspace.sqlite')
-            try:
-                self.made_values(conn, 1209)
-                q = {'start': 'thing', 'where': [], 'via': [], 'group_by': [{'via': [], 'field': 'team'}], 'share': None, 'measure': {'field': 'num', 'op': 'sum'}}
-                asked = json.dumps({'query': q, 'definitions_used': []})
-                query_sql.ON = False
-                try:
-                    python = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
-                finally:
-                    query_sql.ON = True
-                late = lambda: sum(n for k, n in query_sql.counts()['refused'].items() if k.endswith(': refused: statement past its time limit'))   # the first statement asked
-                before = late()
-                python_before = sum(n for k, n in query_sql.counts()['fallbacks'].items() if 'time limit' in k)
-                with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1), mock.patch.object(wq, '_readable_rows', side_effect=AssertionError('read in Python')):
-                    with self.assertRaises(wq.QaRefused) as said:
-                        wq.ask(conn, ScriptedModel(), None, asked, keep=False)
-                self.assertEqual(said.exception.status, 409)
-                self.assertIn('-1', str(said.exception))   # the deadline it ran under, in its words
-                self.assertNotIn('row rule', str(said.exception))   # what the asker can do: narrow the question, or ask an admin
-                self.assertNotIn('行规则', str(said.exception))
-                self.assertEqual(sum(n for k, n in query_sql.counts()['fallbacks'].items() if 'time limit' in k), python_before)   # not a Python fallback
-                self.assertEqual(late(), before + 1)
-                self.assertEqual(_answers(wq.ask(conn, ScriptedModel(), None, asked, keep=False)), _answers(python))   # no handler left on the connection
-            finally:
-                conn.close()
-
-
-class FormulaStatements(QueryWorld):
-    test_query_and_qa_answer_as_the_python_engine_does = None
-
-    def test_a_formula_is_written_a_few_times_per_statement_and_only_under_the_readers_rule(self):
-        """Every statement a question through a derived view, a formula condition, a formula group or a formula measure runs holds each formula's SQL a few
-        times (once per reading of it), and for a person a row rule limits every one of them sits under `CASE WHEN <their rule> THEN`: SQLite never works
-        a formula out on a row kept from them, whatever order it reads the WHERE in."""
-        with self.service() as (base, out):
-            ids = self.build(base)
-            conn = open_workspace(out / 'workspace.sqlite')
-            try:
-                self.made_values(conn, 1209)
-                seen, formulas, real = [], set(), query_sql.Rows._formula
-
-                def recorded(rows, table, field):
-                    d = rows.formulas.get(field)
-                    if isinstance(d, dict):
-                        formulas.add(d['sql'])
-                    return real(rows, table, field)
-                plain = {'start': 'thing', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
-                asks = [({**plain}, 'BigDoubled'), ({**plain, 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'doubled', 'op': 'sum'}}, 'BigDoubled'),
-                        ({**plain, 'where': [{'field': 'doubled', 'at_least': 5}]}, None), ({**plain, 'group_by': [{'via': [], 'field': 'third'}]}, None)]
-                for user in (None, accounts.get_user(conn, ids['rita'])):
-                    del seen[:]
-                    conn.set_trace_callback(seen.append)
-                    try:
-                        with mock.patch.object(query_sql.Rows, '_formula', recorded), mock.patch.object(wq, 'ADD_BESIDE', False):
-                            for q, view in asks:
-                                used = [{'id': view, 'direction': 'include', 'basis': 'b'}] if view else []
-                                wq.ask(conn, ScriptedModel(), user, json.dumps({'query': q, 'definitions_used': used}), keep=False)
-                    finally:
-                        conn.set_trace_callback(None)
-                    self.assertTrue(formulas)
-                    read = [sql for sql in seen if any(f in sql for f in formulas)]
-                    self.assertTrue(read)
-                    for sql in read:
-                        for f in formulas:
-                            self.assertLessEqual(sql.count(f), 6, (user and user['username'], sql[:300]))
-                            if user is not None:
-                                self.assertLessEqual(sql.count(f), sql.count('(CASE WHEN /*reader:'), sql[:300])
-            finally:
-                conn.close()
-
-
-
 class ManyQuestions(Questions):
     """Questions across thing_cell, a many-to-many relation on a shared key (thing.num = cell.w, matched as keys are): from thing or from cell, a group on the
     other end's field (one end object in several groups, several end objects in one group, none), with conditions, a share, a measure, a top, an order; or a
@@ -860,7 +721,7 @@ class ManyQuestions(Questions):
 class ManyToManyWorld(QueryWorld):
     """A group or a count across a many-to-many relation on a shared key, worked out in SQLite as the Python engine works it out (ontology review of G6: each
     start object once per group in every clause: the counts, the shares, the sums in row order, the objects without a value, the overlap and the merged
-    groups), for every asker, on the edge values; the pairs past the cap are refused as the Python engine refuses them."""
+    groups), for every asker, on the edge values (the pair cap, and a formula across the walk: OneWorld)."""
     MANY = True
     test_query_and_qa_answer_as_the_python_engine_does = None
 
@@ -887,52 +748,154 @@ class ManyToManyWorld(QueryWorld):
         self.assertGreater(stats['answered'], 20)
         self.assertTrue(stats['"overlap"'] and stats['"merged"'] and stats['"without_value_examples"'], stats)
 
-    def test_more_pairs_than_a_question_may_read_are_refused_as_the_python_engine_refuses_them(self):
-        with self.service() as (base, out):
-            self.build(base)
-            conn = open_workspace(out / 'workspace.sqlite')
+
+class OneWorld(QueryWorld):
+    """The world with thing_cell (a many-to-many relation on a shared key) confirmed and the made values in (seed 1209), built once for the class: its
+    tests only ask (tearDown checks that none of them wrote to it). A formula's statements, a regexp_extract in Python, the statement deadline, a view
+    answered without reading rows, and the pair cap of a many-to-many walk."""
+    MANY = True
+    test_query_and_qa_answer_as_the_python_engine_does = None
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10))
+        maker = cls()
+        base, out = cls.enterClassContext(maker.service())
+        cls.ids = maker.build(base)
+        cls.conn = open_workspace(out / 'workspace.sqlite')
+        cls.addClassCleanup(cls.conn.close)
+        maker.made_values(cls.conn, 1209)
+
+    def setUp(self):
+        super().setUp()
+        self.held = (self.conn.total_changes, self.conn.execute('PRAGMA data_version').fetchone()[0])
+
+    def tearDown(self):
+        self.assertEqual((self.conn.total_changes, self.conn.execute('PRAGMA data_version').fetchone()[0]), self.held, 'a test wrote to the world the class shares')
+        super().tearDown()
+
+    def test_a_formula_is_written_a_few_times_per_statement_and_only_under_the_readers_rule(self):
+        """Every statement a question through a derived view, a formula condition, a formula group or a formula measure runs holds each formula's SQL a few
+        times (once per reading of it), and for a person a row rule limits every one of them sits under `CASE WHEN <their rule> THEN`: SQLite never works
+        a formula out on a row kept from them, whatever order it reads the WHERE in."""
+        conn, ids = self.conn, self.ids
+        seen, formulas, real = [], set(), query_sql.Rows._formula
+
+        def recorded(rows, table, field):
+            d = rows.formulas.get(field)
+            if isinstance(d, dict):
+                formulas.add(d['sql'])
+            return real(rows, table, field)
+        plain = {'start': 'thing', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+        asks = [({**plain}, 'BigDoubled'), ({**plain, 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'doubled', 'op': 'sum'}}, 'BigDoubled'),
+                ({**plain, 'where': [{'field': 'doubled', 'at_least': 5}]}, None), ({**plain, 'group_by': [{'via': [], 'field': 'third'}]}, None)]
+        for user in (None, accounts.get_user(conn, ids['rita'])):
+            del seen[:]
+            conn.set_trace_callback(seen.append)
             try:
-                self.made_values(conn, 1209)
-                asked = json.dumps({'query': {'start': 'cell', 'where': [], 'via': [], 'group_by': [{'via': ['thing_cell'], 'field': 'team'}], 'share': None, 'measure': None},
-                                    'definitions_used': []})
-                why = 'run_query: more pairs than a question may read'
-                before = query_sql.counts()['fallbacks'].get(why, 0)
-                # the relation's stored check made no more pairs than a question may read (_walk_problem); the rows read now make more
-                with mock.patch.object(wq, 'MAX_SHARED_PAIRS', 3), mock.patch.object(wq, '_walk_problem', lambda sc, c: None):
-                    got = outcome(lambda: wq.ask(conn, ScriptedModel(), None, asked, keep=False))
-                    query_sql.ON = False
-                    try:
-                        python = outcome(lambda: wq.ask(conn, ScriptedModel(), None, asked, keep=False))
-                    finally:
-                        query_sql.ON = True
-                self.assertEqual(got, python)
-                self.assertEqual((got[0], got[2]), ('refused', 409))
-                self.assertIn('3', got[1])
-                self.assertEqual(query_sql.counts()['fallbacks'].get(why, 0), before + 1)
+                with mock.patch.object(query_sql.Rows, '_formula', recorded), mock.patch.object(wq, 'ADD_BESIDE', False):
+                    for q, view in asks:
+                        used = [{'id': view, 'direction': 'include', 'basis': 'b'}] if view else []
+                        wq.ask(conn, ScriptedModel(), user, json.dumps({'query': q, 'definitions_used': used}), keep=False)
             finally:
-                conn.close()
+                conn.set_trace_callback(None)
+            self.assertTrue(formulas)
+            read = [sql for sql in seen if any(f in sql for f in formulas)]
+            self.assertTrue(read)
+            for sql in read:
+                for f in formulas:
+                    self.assertLessEqual(sql.count(f), 6, (user and user['username'], sql[:300]))
+                    if user is not None:
+                        self.assertLessEqual(sql.count(f), sql.count('(CASE WHEN /*reader:'), sql[:300])
 
     def test_a_formula_reached_across_the_walk_is_written_a_few_times_per_statement(self):
-        with self.service() as (base, out):
-            ids = self.build(base)
-            conn = open_workspace(out / 'workspace.sqlite')
+        conn, ids = self.conn, self.ids
+        seen = []
+        q = {'start': 'cell', 'where': [], 'via': [], 'group_by': [{'via': ['thing_cell'], 'field': 'doubled'}], 'share': None, 'measure': {'field': 'size', 'op': 'sum'}}
+        before = query_sql.counts()['in_sql'].get('run_query', 0)
+        conn.set_trace_callback(seen.append)
+        try:
+            with mock.patch.object(wq, 'ADD_BESIDE', False):
+                wq.ask(conn, ScriptedModel(), accounts.get_user(conn, ids['rita']), json.dumps({'query': q, 'definitions_used': []}), keep=False)
+        finally:
+            conn.set_trace_callback(None)
+        self.assertEqual(query_sql.counts()['in_sql'].get('run_query', 0), before + 1)
+        self.assertTrue(any('* 2.0)' in sql for sql in seen))   # doubled (num * 2) is read in SQLite
+        for sql in seen:
+            self.assertLessEqual(sql.count('* 2.0)'), 6, sql[:300])
+
+    def test_a_regexp_extract_formula_is_worked_out_in_python_and_counted(self):
+        conn = self.conn
+        q = {'start': 'thing', 'where': [], 'via': [], 'group_by': [{'via': [], 'field': 'digits'}], 'share': None, 'measure': None}
+        before = query_sql.counts()['fallbacks'].get('run_query: regexp_extract in a derived function', 0)
+        wq.ask(conn, ScriptedModel(), None, json.dumps({'query': q, 'definitions_used': []}), keep=False)
+        self.assertEqual(query_sql.counts()['fallbacks'].get('run_query: regexp_extract in a derived function', 0), before + 1)
+
+    def test_a_statement_past_its_time_is_refused_in_words_and_counted(self):
+        """query_sql's statements run under a deadline (STATEMENT_SECONDS, SQLite's progress handler): a question one of them runs past it is refused in
+        words (409) and counted, never handed to the Python engine, which has no deadline of its own and would take longer still; the connection is left
+        without the handler, and the same question is answered once the deadline is back."""
+        conn = self.conn
+        q = {'start': 'thing', 'where': [], 'via': [], 'group_by': [{'via': [], 'field': 'team'}], 'share': None, 'measure': {'field': 'num', 'op': 'sum'}}
+        asked = json.dumps({'query': q, 'definitions_used': []})
+        query_sql.ON = False
+        try:
+            python = wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+        finally:
+            query_sql.ON = True
+        late = lambda: sum(n for k, n in query_sql.counts()['refused'].items() if k.endswith(': refused: statement past its time limit'))   # the first statement asked
+        before = late()
+        python_before = sum(n for k, n in query_sql.counts()['fallbacks'].items() if 'time limit' in k)
+        with mock.patch.object(query_sql, 'STATEMENT_SECONDS', -1), mock.patch.object(wq, '_readable_rows', side_effect=AssertionError('read in Python')):
+            with self.assertRaises(wq.QaRefused) as said:
+                wq.ask(conn, ScriptedModel(), None, asked, keep=False)
+        self.assertEqual(said.exception.status, 409)
+        self.assertIn('-1', str(said.exception))   # the deadline it ran under, in its words
+        self.assertNotIn('row rule', str(said.exception))   # what the asker can do: narrow the question, or ask an admin
+        self.assertNotIn('行规则', str(said.exception))
+        self.assertEqual(sum(n for k, n in query_sql.counts()['fallbacks'].items() if 'time limit' in k), python_before)   # not a Python fallback
+        self.assertEqual(late(), before + 1)
+        self.assertEqual(_answers(wq.ask(conn, ScriptedModel(), None, asked, keep=False)), _answers(python))   # no handler left on the connection
+
+    def test_a_view_answered_in_sqlite_reads_no_row_into_python(self):
+        """A question whose rows a filter or derived view chooses is answered in SQLite without the rows, the chosen rows or the graph read into Python
+        (workspace_questions._readable_rows never runs), and the view's row count in the evidence is the Python engine's. Latest per key still reads them."""
+        conn, ids = self.conn, self.ids
+        reads, real = [], wq._readable_rows
+        plain = {'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': None}
+        with mock.patch.object(wq, '_readable_rows', lambda *a: reads.append(a[2]) or real(*a)), mock.patch.object(wq, 'ADD_BESIDE', False):
+            for user in (None, accounts.get_user(conn, ids['rita'])):
+                for view in ('KOne', 'Mixed', 'Over5'):
+                    for q in ({**plain, 'start': 'thing'}, {**plain, 'start': 'thing', 'group_by': [{'via': [], 'field': 'team'}], 'measure': {'field': 'num', 'op': 'sum'}}):
+                        asked = json.dumps({'query': q, 'definitions_used': [{'id': view, 'direction': 'include', 'basis': 'b'}]})
+                        before = query_sql.counts()['in_sql'].get('run_query', 0)
+                        got = wq.ask(conn, ScriptedModel(), user, asked, keep=False)
+                        self.assertEqual(query_sql.counts()['in_sql'].get('run_query', 0), before + 1, (view, q))
+                        self.assertEqual(reads, [], (view, q))
+                        said = [v for a in _answers(got) for v in (a.get('evidence') or {}).get('views', [])]
+                        self.assertEqual([v['name'] for v in said], [view])
+            wq.ask(conn, ScriptedModel(), None, json.dumps({'query': {**plain, 'start': 'thing'}, 'definitions_used': [{'id': 'LatestByTeam', 'direction': 'include', 'basis': 'b'}]}), keep=False)
+            self.assertTrue(reads)
+
+    def test_more_pairs_than_a_question_may_read_are_refused_as_the_python_engine_refuses_them(self):
+        conn = self.conn
+        asked = json.dumps({'query': {'start': 'cell', 'where': [], 'via': [], 'group_by': [{'via': ['thing_cell'], 'field': 'team'}], 'share': None, 'measure': None},
+                            'definitions_used': []})
+        why = 'run_query: more pairs than a question may read'
+        before = query_sql.counts()['fallbacks'].get(why, 0)
+        # the relation's stored check made no more pairs than a question may read (_walk_problem); the rows read now make more
+        with mock.patch.object(wq, 'MAX_SHARED_PAIRS', 3), mock.patch.object(wq, '_walk_problem', lambda sc, c: None):
+            got = outcome(lambda: wq.ask(conn, ScriptedModel(), None, asked, keep=False))
+            query_sql.ON = False
             try:
-                self.made_values(conn, 1209)
-                seen = []
-                q = {'start': 'cell', 'where': [], 'via': [], 'group_by': [{'via': ['thing_cell'], 'field': 'doubled'}], 'share': None, 'measure': {'field': 'size', 'op': 'sum'}}
-                before = query_sql.counts()['in_sql'].get('run_query', 0)
-                conn.set_trace_callback(seen.append)
-                try:
-                    with mock.patch.object(wq, 'ADD_BESIDE', False):
-                        wq.ask(conn, ScriptedModel(), accounts.get_user(conn, ids['rita']), json.dumps({'query': q, 'definitions_used': []}), keep=False)
-                finally:
-                    conn.set_trace_callback(None)
-                self.assertEqual(query_sql.counts()['in_sql'].get('run_query', 0), before + 1)
-                self.assertTrue(any('* 2.0)' in sql for sql in seen))   # doubled (num * 2) is read in SQLite
-                for sql in seen:
-                    self.assertLessEqual(sql.count('* 2.0)'), 6, sql[:300])
+                python = outcome(lambda: wq.ask(conn, ScriptedModel(), None, asked, keep=False))
             finally:
-                conn.close()
+                query_sql.ON = True
+        self.assertEqual(got, python)
+        self.assertEqual((got[0], got[2]), ('refused', 409))
+        self.assertIn('3', got[1])
+        self.assertEqual(query_sql.counts()['fallbacks'].get(why, 0), before + 1)
 
 
 if __name__ == '__main__':

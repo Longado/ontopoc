@@ -4,8 +4,8 @@ statement over the rows the person may read, where each field took a statement o
 Which fields go into the one statement is chosen by the import profile ("column".distinct_count, the distinct stored values of the whole table): the
 distinct values one person reads (row_text of a value, over their rows) are never more. The profile only chooses the statement, never the answer: a field the
 statement finds more values in than OPTION_LIMIT gets no options, as it did, and a field whose values hold a NaN is read in the order of its rows, as it
-was. WriterBound checks that every writer of a dataset version keeps the profile an upper bound (upload, pull, pipeline output, write-back through an action;
-a dbt import writes no rows), at the moment each version is written."""
+was. Every writer of a dataset version keeps the profile an upper bound, checked at the moment each version is written: the upload (FieldList's own
+world), and in WriterBound a pull, a pipeline output and a write-back through an action (a dbt import writes no rows)."""
 from __future__ import annotations
 
 import json
@@ -40,6 +40,8 @@ class _Bound:
 
 
 class WriterBound(unittest.TestCase):
+    """Each writer's own test, run with import_records checked; the upload is FieldList's world, uploaded under the same check."""
+
     def ran(self, test_id: str) -> _Bound:
         bound = _Bound()
         with mock.patch.object(workspace_store, 'import_records', bound):
@@ -48,9 +50,6 @@ class WriterBound(unittest.TestCase):
         self.assertEqual(result.failures + result.errors, [], test_id)
         self.assertEqual(bound.broken, [])
         return bound
-
-    def test_an_upload_keeps_the_profile_an_upper_bound(self):
-        self.assertIn('upload', self.ran('tests.test_field_list.FieldList.test_the_world_is_built').origins)
 
     def test_a_pull_keeps_the_profile_an_upper_bound(self):
         got = self.ran('tests.test_sources.SourceServerTests.test_a_scheduled_pull_that_shifts_the_status_codes_sends_the_confirmed_meanings_back_for_another_look')
@@ -80,18 +79,20 @@ def outcome(read):
 class FieldList(world.QueryWorld):
     test_query_and_qa_answer_as_the_python_engine_does = None
 
-    def test_the_world_is_built(self):
-        with self.service() as (base, out):
-            self.build(base)
-
     def options_each(self, conn, user, english):
         """Every field's options as _options reads them one field at a time (the reading before this slice)."""
         frame = explorer._frame(conn, user, english)
         return {f['key']: (None if f.get('ai_text') else explorer._options(conn, frame, f)) for f in frame['fields']}
 
     def test_the_fields_with_few_values_are_read_in_one_statement_and_give_the_options_one_at_a_time_gives(self):
+        """Uploaded under _Bound (the upload keeps the profile an upper bound); then, for each person and state, the options of one statement are those
+        of one statement per field, and each field-list read is counted once in SQL."""
         with self.service() as (base, out):
-            ids = self.build(base)
+            bound = _Bound()
+            with mock.patch.object(workspace_store, 'import_records', bound):
+                ids = self.build(base)
+            self.assertIn('upload', bound.origins)
+            self.assertEqual(bound.broken, [])
             conn = open_workspace(out / 'workspace.sqlite')
             try:
                 askers = [None, *(accounts.get_user(conn, ids[u]) for u in ('ann', 'rita', 'esme', 'hank', 'vic'))]
@@ -103,7 +104,7 @@ class FieldList(world.QueryWorld):
                     elif state == 'odd':
                         self.made_values(conn, 1213, odd_bytes='and text')
                     for user in askers:
-                        seen = []
+                        seen, counted = [], query_sql.counts()['in_sql'].get('field_list', 0)
                         conn.set_trace_callback(seen.append)
                         try:
                             with mock.patch.object(explorer, 'list_views', lambda *a: []):   # a view's check on the team's data stops on a value that is not UTF-8 itself
@@ -114,21 +115,11 @@ class FieldList(world.QueryWorld):
                         got = meta if 'error' in meta else {f['key']: f['options'] for f in meta['fields']}
                         self.assertEqual(json.dumps(got, ensure_ascii=False), json.dumps(each, ensure_ascii=False), (state, user and user['username']))
                         if state == 'as uploaded':   # one statement for the fields the profile says have few values, one each for the others
+                            self.assertEqual(query_sql.counts()['in_sql'].get('field_list', 0), counted + 1)
                             many = [f['key'] for f in meta['fields'] if not f['derived'] and profile[f['key']] > explorer.OPTION_LIMIT]
                             reads = [s for s in seen if table in s and 'DISTINCT' in s and 'MIN(' not in s]
                             self.assertEqual(len(reads), 1 + len(many), (user and user['username'], many, [r[:80] for r in reads]))
                             self.assertLess(len(many), len([f for f in meta['fields'] if not f['derived']]) - 1)
-            finally:
-                conn.close()
-
-    def test_the_one_statement_and_the_field_by_field_reads_are_counted(self):
-        with self.service() as (base, out):
-            self.build(base)
-            conn = open_workspace(out / 'workspace.sqlite')
-            try:
-                before = query_sql.counts()['in_sql'].get('field_list', 0)
-                explorer.explore_meta(conn, None, 'thing')
-                self.assertEqual(query_sql.counts()['in_sql'].get('field_list', 0), before + 1)
             finally:
                 conn.close()
 
