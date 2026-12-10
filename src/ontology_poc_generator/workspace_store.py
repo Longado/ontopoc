@@ -7,7 +7,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 """
 from __future__ import annotations
 
-from ontology_poc_generator import heavy_work
+from ontology_poc_generator import heavy_work, log_chain
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
@@ -23,7 +23,7 @@ import sqlite3
 
 from ontology_poc_generator.accounts import SCHEMA as ACCOUNTS_SCHEMA, two_person
 from ontology_poc_generator.rights import SCHEMA as RIGHTS_SCHEMA, withheld
-from ontology_poc_generator.actor import actor_id_for, current_actor, token_mark
+from ontology_poc_generator.actor import actor_id_for, current_actor
 from ontology_poc_generator.public_ontology import normalize_proposal
 
 VALUE_COUNT_LIMIT = 20   # a column with more distinct values than this keeps no value counts
@@ -199,12 +199,14 @@ def open_workspace(path) -> sqlite3.Connection:
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
     _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
+    log_chain.add_columns(conn)   # the log's token id, address and hash (V6), and its indexes
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
     _group_ids(conn)
     _allow_needs_look(conn)
     _allow_newer_source_kinds(conn)
+    log_chain.seal_old_lines(conn, _now())   # lines from before the chain hashed once, then the start line; a started log: one indexed read, no write
     if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
@@ -470,11 +472,13 @@ _ACTOR = object()
 
 
 def _log(conn, who: str, element_id: str | None, change: str, before=None, after=None, user_id=_ACTOR) -> None:
-    """One line of the log. user_id: the account behind `who`; by default the actor's own when `who` is their name. via_token: the label of the token the request
-    that wrote it carried (actor.token_mark), None for a person signed in."""
-    conn.execute('INSERT INTO log(time, who, element_id, change, before_json, after_json, user_id, via_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                 (_now(), who, element_id, change, None if before is None else json.dumps(before, ensure_ascii=False),
-                  None if after is None else json.dumps(after, ensure_ascii=False), actor_id_for(who) if user_id is _ACTOR else user_id, token_mark()))
+    """One line of the log, chained (log_chain.append). user_id: the account behind `who`; by default the actor's own when `who` is their name. via_token,
+    token_id and the address: those of the token the request that wrote it carried (actor), None for a person signed in."""
+    log_chain.append(conn, _now(), who, element_id, change, None if before is None else json.dumps(before, ensure_ascii=False),
+                     None if after is None else json.dumps(after, ensure_ascii=False), actor_id_for(who) if user_id is _ACTOR else user_id)
+
+
+append_line = _log   # the one append every writer of the log goes through (log_chain)
 
 
 log_line = _log   # for the modules that also record what was before

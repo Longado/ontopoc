@@ -4,6 +4,7 @@ export default {
   "boards": "看板",
   "pages": "应用页面",
   "watches": "关注",
+  "audit": "审计日志",
   "notices": "消息",
   "group.data": "数据",
   "group.data.hint": "定义建在这些表上；每次上传或拉取都是一个新版本",

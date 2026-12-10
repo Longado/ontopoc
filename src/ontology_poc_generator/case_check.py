@@ -89,7 +89,7 @@ from ontology_poc_generator import document_answers, rule_items, rule_levels
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
-from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_origin, dataset_records, drafted_by_model, now_text, version_model_written
+from ontology_poc_generator.workspace_store import _canonical, current_dataset, dataset_origin, dataset_records, drafted_by_model, log_write, now_text, version_model_written
 
 CHECKS = ('version', 'requirements', 'readable', 'values_seen', 'negatives_fail', 'positives_fail', 'effects_asserted', 'order_checked', 'agrees', 'purpose_terms',
           'no_default')
@@ -1457,6 +1457,9 @@ def run(conn, user: dict | None, payload: dict, who: str | None, records_optiona
         back = conn.execute('SELECT result_json FROM case_check_run WHERE id = ?', (made,)).fetchone()
         if back is None or back[0] != stored or json.loads(back[0]) != json.loads(stored):
             raise CaseCheckRefused(tr('核对结果读回来和写进去的不一样，没有保存', 'The check did not read back as written, so it was not kept'), 500)
+        log_write(conn, who or tr('本机', 'This machine'), f'case_check:{doc["element_id"]}', 'case_check_run',   # which sets it checked, not what it found
+                  {'run': made, 'cases': cases_set['name'], 'cases_version': cases_set['version'], 'records': records_set['name'] if records_set else None,
+                   'records_version': records_set['version'] if records_set else None})
         conn.execute('DELETE FROM case_check_run WHERE id NOT IN (SELECT id FROM case_check_run ORDER BY id DESC LIMIT ?)', (MAX_RUNS,))
         if not outer:
             conn.execute('COMMIT')

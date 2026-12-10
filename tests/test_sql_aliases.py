@@ -182,6 +182,23 @@ class RowCopyAliasTests(unittest.TestCase):
                         got = conn.execute(f'SELECT t0.{row}, t0."{name}", t0.who FROM {table} t0 ORDER BY 1').fetchall()
                 self.assertEqual(got, [(1, 'x', 'a'), (3, 'z', 'c')])
 
+    def test_a_copy_across_a_gap_in_the_row_numbers_keeps_the_readers_rows_whatever_the_columns_are_called(self):
+        """The copy picks rows by their number, not by their place: with row 1 taken out, the reader of who = 'a' gets rows 2 and 4, beside columns named
+        after every name that SQL uses (_src, value, rowid) in either case."""
+        for name in ('_src', '_SRC', 'value', 'VALUE', 'rowid', 'ROWID'):
+            with self.subTest(name=name):
+                conn = sqlite3.connect(':memory:', isolation_level=None)
+                conn.execute(f'CREATE TABLE ds_1 (who TEXT, "{name}" TEXT)')
+                conn.executemany('INSERT INTO ds_1 VALUES (?, ?)', [('c', 'w'), ('a', 'x'), ('b', 'y'), ('a', 'z')])
+                conn.execute('DELETE FROM ds_1 WHERE _rowid_ = 1')   # _rowid_: with a column called rowid, "rowid" would name the column and delete nothing
+                self.assertEqual(conn.execute('SELECT MIN(_rowid_), COUNT(*) FROM ds_1').fetchone(), (2, 3))   # the gap is made
+                chain = {'types': {'thing': {'dataset': {'table_name': 'ds_1', 'name': 'things'}}}, 'hops': []}
+                with mock.patch.object(reader_rows, 'own_limit', return_value=([[('who', 'a')]], frozenset())):
+                    with derived_properties._tables(conn, chain, {'id': 1, 'role': 'viewer'}) as tables:
+                        table, row = tables['thing']
+                        got = conn.execute(f'SELECT t0.{row}, t0."{name}", t0.who FROM {table} t0 ORDER BY 1').fetchall()
+                self.assertEqual(got, [(2, 'x', 'a'), (4, 'z', 'a')])
+
 
 class RowNameTests(unittest.TestCase):
     """A column called rowid, _rowid_ or oid (any case) takes that name from the row's number. Each query that orders or picks rows by their number reads it under

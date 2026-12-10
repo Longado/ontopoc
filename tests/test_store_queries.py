@@ -6,8 +6,8 @@ path.
     numbers, spaces and letters whose case folds oddly, and on generated text.
   - Worlds (PlantedWorld, KeyWorld, MadeWorld): the planted tables with a view, a derived property and the confirmed relations; the D-4 key table (key
     spellings, twins, composite keys, a relation between spellings, a row rule); and a made table with every key spelling stored, values neither reading
-    agrees on easily, a row missing from the middle of the table, two types on one dataset, value, attribute, all-rows and no-row rules, a kept column and a
-    viewer. For every person (and the local no-sign-in one) each world is asked the explorer's questions: the field list, pages, every filter on every field
+    agrees on easily, a row missing from the middle of the table, per-row formulas and a view on one, two types on one dataset, value, attribute, all-rows
+    and no-row rules, a kept column and a viewer. For every person (and the local no-sign-in one) each world is asked the explorer's questions: the field list, pages, every filter on every field
     with values from the data and from the key table, search words, row numbers, views, pivots over every relation from both ends, charts of every kind on
     every group, measure and statistic, the groups through a relation, and one object page each.
 
@@ -406,6 +406,10 @@ THINGS = [{'id': f't{i:02d}', 'team': 'west' if i % 3 else 'east', 'num': str(i 
 LINKS = [{'id': f'l{i:02d}', 'thing': f't{i % 40:02d}', 'w': str(i)} for i in range(70)]
 
 
+FORMULAS = {'doubled': 'num * 2', 'third': 'round(num / 3, 2)', 'tag': "concat(team, '-', k)", 'big': 'num > 500', 'hidden': "if(txt > 'm', 1, 0)"}   # concat(txt, ...) of the invalid UTF-8 BLOB fails in evaluate itself (pre-existing; outside this card)
+DOUBLED_VIEW = {'name': 'BigDoubled', 'type': 'thing', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 1000}]}
+
+
 class MadeWorld(SigningTestCase, Differential):
     """A made table holding what the readings must agree on, under every kind of rule."""
 
@@ -434,6 +438,7 @@ class MadeWorld(SigningTestCase, Differential):
             self.assertEqual(ann.post('/api/workspace/relations', relation)[0], 200)
             detail = bob.get('/api/workspace/relations/link_thing')[1]
             self.assertEqual(bob.post('/api/workspace/queue/confirm', {'element': 'relation:link_thing', 'version': detail['version'], 'seen': detail['check']['signature']})[0], 200)
+            self.formulas(ann, bob)
             ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
             rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]},
                      {'column': 'id', 'value': '7', 'user_ids': [ids['hank']]}, {'column': 'num', 'value': '1.5', 'user_ids': [ids['vic']]}]
@@ -450,6 +455,23 @@ class MadeWorld(SigningTestCase, Differential):
                 self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
             finally:
                 conn.close()
+
+    def formulas(self, ann, bob):
+        """Per-row formulas on thing, confirmed, and a view on one of them: the explorer and the oracle read each row's value by its row number, and the
+        made values (below) take a row out of the middle of the table, so a value read by place would be another row's. `hidden` reads txt, a column kept
+        from most people: for them it is not a field at all."""
+        for name, expression in FORMULAS.items():
+            payload = {'type': 'thing', 'english_name': name, 'name': name.title(), 'kind': 'function', 'expression': expression}
+            status, body = ann.post('/api/workspace/types/derived', payload)
+            self.assertEqual(status, 200, (name, body))
+            line = next(d for d in bob.get('/api/workspace/types/thing/derived')[1]['derived'] if d['id'] == name)
+            status, body = bob.post('/api/workspace/types/derived/confirm', {'type': 'thing', 'english_name': name, 'version': line['version'], 'seen': line['seen']})
+            self.assertEqual(status, 200, (name, body))
+        status, body = ann.post('/api/workspace/types/views', DOUBLED_VIEW)
+        self.assertEqual(status, 200, body)
+        shown = next(v for v in bob.get('/api/workspace/types/thing/views')[1]['views'] if v['name'] == DOUBLED_VIEW['name'])
+        status, body = bob.post('/api/workspace/types/views/confirm', {'id': DOUBLED_VIEW['name'], 'version': shown['version'], 'seen': shown['seen']})
+        self.assertEqual(status, 200, body)
 
     def made_values(self, conn):
         """The stored rows replaced by values the readings must agree on, and a row taken out of the middle of each table (its row numbers are then not
