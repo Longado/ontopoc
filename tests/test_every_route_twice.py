@@ -85,6 +85,8 @@ SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
 # A value type (shared_definitions) that customer.customer_id uses, and in the type variant the hidden secret.customer_id too. On customer, not on order: a reader
 # whom a row rule limits has the rule counts of a ruled type worked out in Python over every row (object_types._rules_readout), which the heavy-work probe refuses.
+VALID_AMOUNT = {'english_name': 'ValidAmount', 'name': 'Valid amount', 'type': 'order', 'agg': 'sum', 'column': 'amount', 'view': 'Valid orders',
+                'time': {'column': 'order_date', 'grains': ['month']}, 'by': [{'column': 'status_code'}, {'via': ['order_customer'], 'column': 'city'}]}
 CUSTOMER_CODE = {'kind': 'value_type', 'english_name': 'CustomerCode', 'name': 'Customer code', 'base': 'text', 'rules': [{'check': 'not_empty'}]}
 QUESTION = 'How many orders are there?'
 FOLLOW_QUESTION = 'And of those, how many are there?'   # a follow-up (W5): asked in the reader's own thread and conversation, so an earlier turn and its figures are carried
@@ -265,6 +267,10 @@ CALLS = [
     ('GET', '/api/workspace/shared/valuetype:CustomerCode', None),
     ('GET', '/api/workspace/shared/valuetype:Nothing', None),
     ('POST', '/api/workspace/shared/reach', {'id': 'valuetype:CustomerCode', 'rules': []}),
+    ('GET', '/api/workspace/measures', None),   # confirmed measures (measures): the confirmation's whole-data value only to a reader no rule limits
+    ('GET', '/api/workspace/measures/measure:ValidAmount', None),
+    ('GET', '/api/workspace/measures/measure:Nothing', None),
+    ('POST', '/api/workspace/query', {'text': 'SELECT c.city, measure(ValidAmount) FROM (o:order)-[:order_customer]->(c:customer) GROUP BY c.city'}),   # the one door: over the reader's rows
     ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
     ('GET', '/api/workspace/agent-requests/1', None),
     ('GET', '/api/workspace/agent-requests/999', None),
@@ -417,6 +423,7 @@ POST_CLASSES = {
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
     '/api/workspace/functions(/(update|confirm|debug))?': TRACE + '; ' + WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
+    '/api/workspace/measures(/(update|confirm|delete))?': TRACE + '; ' + WRITES + ' (a measure put forward, edited, confirmed by another person or deleted: measures)',
     '/api/workspace/shared(/(update|confirm|delete|reach))?': RUN_TWICE + ' (reach: what an edit would do, nothing written); the others: ' + TRACE + '; ' + WRITES + ' (a value type or a shared property put forward, edited, confirmed by another person or deleted: shared_definitions)',
     '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
@@ -898,6 +905,8 @@ def build_state(team, variant: str, fake=None):
     status, text = raw_call(ann.base, '/api/workspace/agent-requests', {'action': 'expedite', 'key': {'order_id': 'O0001'}, 'params': {'status_code': '3'}, 'reason': 'asked', 'profile': 'desk'}, head)
     assert status == 409 and json.loads(text)['code'] == 'confirmed', text
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
+    measure = must(ann.post('/api/workspace/measures', VALID_AMOUNT), 'measure')   # confirmed over every row: the value it keeps is the team's, never a limited reader's
+    must(bob.post('/api/workspace/measures/confirm', {'id': measure['id'], 'version': measure['version']}), 'confirm measure')
     # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
     # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
     # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
@@ -1427,6 +1436,13 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     code = code if isinstance(code, dict) else {}
     t('value type confirm', lena, 'POST', '/api/workspace/shared/confirm', {'id': code.get('id'), 'version': code.get('version')})
     t('value type delete', lena, 'POST', '/api/workspace/shared/delete', {'id': code.get('id'), 'version': code.get('version')})
+    # measures (measures): she puts one forward on the orders she reads, edits it, tries to confirm it (refused: a row rule limits her), and deletes it
+    _, made = t('measure', lena, 'POST', '/api/workspace/measures', {**VALID_AMOUNT, 'english_name': 'LenaAmount', 'name': 'Lena amount'})
+    made = made if isinstance(made, dict) else {}
+    _, made = t('measure update', lena, 'POST', '/api/workspace/measures/update', {'id': made.get('id'), 'version': made.get('version'), 'description': 'mine'})
+    made = made if isinstance(made, dict) else {}
+    t('measure confirm', lena, 'POST', '/api/workspace/measures/confirm', {'id': made.get('id'), 'version': made.get('version')})
+    t('measure delete', lena, 'POST', '/api/workspace/measures/delete', {'id': made.get('id'), 'version': made.get('version')})
     # profiles, links, functions, the assistant
     t('profile', lena, 'POST', '/api/workspace/profiles', LENA_PROFILE)
     prof = lambda: get('/api/workspace/profiles/' + LENA_PROFILE['english_name'])
