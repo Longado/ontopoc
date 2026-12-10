@@ -101,7 +101,7 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'object_views.view_problems': (GUARDED, 'a confirmed view\'s reason after a dataset moved, read through reason_for (limited_on)'),
         'object_views.new_value_reason': (GUARDED, 'the same reason, through reason_for (limited_on)'),
         'object_views._keep_out': (GUARDED, 'writes the changed view for the team; the response holds no count'),
-        'review_queue._item': (GUARDED, 'limited_by_rule: the limited note, no count, no seen, no new values'),
+        'review_queue._item': (PER_READER, 'a person a row rule limits on the view\'s type: view_summary with their reader (its problems over their rows); the limited note, no count, no seen, no new values'),
         'workspace_pipelines.resolve_inputs': (GUARDED, 'a view on a row-ruled dataset is refused as a pipeline input'),
     },
     'workspace_store.fan_marks': {
@@ -160,7 +160,8 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'object_types.type_detail': (GUARDED, '_meaning_view drops rows, values and seen under a row rule; enum_candidate is worked out over their rows (_columns_read)'),
         'object_types.type_objects': (NAMES, 'presence'),
         'object_types.update_type': (ROOT_ONLY, 'check_definition: dataset_hidden'),
-        'object_views._read_problems': (GUARDED, 'its columns reach view_summary\'s codes, shown only through list_views (restriction), the queue (limited_by_rule), confirm_view (refuse_if_limited) and reason_for'),
+        'object_views._read_problems': (PER_READER, 'with a reader (list_views, explorer._select, the queue: a person a row rule limits) the types and values are worked out over their rows, so whether '
+                                                     'the latest column can be put in order is decided on them; without one it is the team\'s check, reaching others through confirm_view (refuse_if_limited) and reason_for'),
         'object_views.check_definition': (NAMES, 'presence and type'),
         'object_views.view_form': (NAMES, 'names and type'),
         'review_queue._item': (GUARDED, 'limited_by_rule (limited_on): no seen counts, no meaning counts'),
@@ -177,6 +178,7 @@ PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_store.import_records': ('written', 'a version\'s profile written with it (every row: a write)'),
     'object_types.dataset_columns': ('read', 'every caller is in ALL_ROW_FACTS[\'object_types.dataset_columns\']'),
     'object_types._columns_read': (PER_READER, '_describe over the reader\'s rows for a person a row rule limits'),
+    'object_views._read_problems': (PER_READER, '_describe over the reader\'s rows, with a reader (a person a row rule limits on the view\'s type)'),
     'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset is admins\' only (dataset_hidden; tests.test_row_rule_leaks_2.ColumnProfileTests)'),
     'workspace_datasets._near_key': (ROOT_ONLY, 'only from dataset_detail, after dataset_hidden'),
 }
