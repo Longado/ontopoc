@@ -104,7 +104,7 @@ class OrderTests(LeakCase):
     def test_after_and_not_after_are_checked_at_the_submit_and_an_undo_of_the_earlier_action_counts(self):
         with self.service() as (base, out):
             team = self.ready(base)
-            ann, bob = team['ann'], team['bob']
+            ann, bob = team['ann'], team['admin']   # Bob reads no order (the rule names him nowhere): the admin approves
             status, body = self.submit(ann, SHIP, 'O1', status='2')
             self.assertEqual(status, 409, body)
             self.assertIn(SET_AMOUNT['name'], body['error'])
@@ -137,7 +137,7 @@ class OrderTests(LeakCase):
     def test_the_order_is_checked_again_inside_the_approval_write_and_a_moved_one_writes_nothing(self):
         with self.service() as (base, out):
             team = self.ready(base)
-            ann, bob = team['ann'], team['bob']
+            ann, bob = team['ann'], team['admin']
             status, once = self.submit(ann, SHIP_ONCE, 'O1', status='2')
             self.assertEqual(status, 200, once)
             # an approval of Ship on O1 lands in between without moving the data (as an approval racing this one would, before its version lands)
