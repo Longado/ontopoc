@@ -90,7 +90,7 @@ class ObjectsPageDifferential(made.MadeWorld):
         asked = 0
         with self.made() as (conn, ids), made.formulas_read_once(conn):
             for user in self.askers(conn):
-                for type_name in ('thing', 'thing2', 'link'):
+                for type_name in self.TYPES:
                     pages = outcome(lambda: object_types.type_objects(conn, type_name, 1, user))
                     last = object_types.type_objects(conn, type_name, 1, user)['pages'] if pages[0] == 'ok' else 1
                     for page in (*range(1, last + 2), 0):

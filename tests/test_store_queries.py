@@ -463,17 +463,18 @@ THINGS = [{'id': f't{i:02d}', 'team': 'west' if i % 3 else 'east', 'num': str(i 
 LINKS = [{'id': f'l{i:02d}', 'thing': f't{i % 40:02d}', 'w': str(i)} for i in range(70)]
 
 
-# concat(txt, ...) of the invalid UTF-8 BLOB fails in evaluate itself (pre-existing; outside this card). Slice D: a division by a number that can be 0, a
-# power past the float range, yes/no outputs, an output that can be empty text, and a regexp_extract (worked out in Python, counted)
-FORMULAS = {'doubled': 'num * 2', 'third': 'round(num / 3, 2)', 'tag': "concat(team, '-', k)", 'big': 'num > 500', 'hidden': "if(txt > 'm', 1, 0)",
-            'ratio': 'num / (num - 7)', 'huge': 'power(num, 60)', 'over7': 'num >= 7', 'blank': "concat(k, '')", 'letters': "regexp_extract(team, '[a-z]+')"}
-EDGE_FORMULAS = ('ratio', 'huge', 'over7', 'blank', 'letters')   # asked in charts one field at a time (Differential.EDGE)
+FORMULAS = {'doubled': 'num * 2', 'third': 'round(num / 3, 2)', 'tag': "concat(team, '-', k)", 'big': 'num > 500', 'hidden': "if(txt > 'm', 1, 0)"}   # concat(txt, ...) of the invalid UTF-8 BLOB fails in evaluate itself (pre-existing; outside this card)
+# Slice D, on thing3 (the same table, under its own rules: thing's questions do not work them out too): a division by a number that can be 0, a power past
+# the float range, a yes/no output, an output that can be empty text, and a regexp_extract (worked out in Python, counted). Asked in charts one field at
+# a time (Differential.EDGE).
+EDGE_FORMULAS = {'ratio': 'num / (num - 7)', 'huge': 'power(num, 60)', 'over7': 'num >= 7', 'blank': "concat(k, '')", 'letters': "regexp_extract(team, '[a-z]+')"}
 DOUBLED_VIEW = {'name': 'BigDoubled', 'type': 'thing', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 1000}]}
 
 
 class MadeWorld(SigningTestCase, Differential):
     """A made table holding what the readings must agree on, under every kind of rule."""
     EDGE = tuple(f'derived:{name}' for name in EDGE_FORMULAS)
+    TYPES = ['thing', 'thing2', 'thing3', 'link']
 
     def confirm(self, client, name, enums=()):
         for column in (*enums, None):
@@ -490,7 +491,7 @@ class MadeWorld(SigningTestCase, Differential):
     def test_the_explorer_answers_as_before_on_made_values_under_every_rule(self):
         with self.made() as (conn, ids):
             with formulas_read_once(conn):   # the made table's formulas, worked out once per person and state for both readings
-                self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
+                self.assertGreater(self.ask_world(conn, self.TYPES), LEAST)
 
     @contextlib.contextmanager
     def made(self):
@@ -502,11 +503,13 @@ class MadeWorld(SigningTestCase, Differential):
             thing = {'english_name': 'thing', 'name': '物件', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c, **({'enum': True} if c == 'k' else {})} for c in THINGS[0]],
                      'enums': {'k': [{'value': '0', 'label': 'zero'}, {'value': '1', 'label': 'one Kelvin'}, {'value': '2', 'label': 'straße'}]}}
             other = {'english_name': 'thing2', 'name': 'thing again', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c} for c in ('id', 'team', 'k')]}
+            edges = {'english_name': 'thing3', 'name': 'thing edges', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c} for c in ('id', 'team', 'num', 'k')]}
             link = {'english_name': 'link', 'name': 'link', 'dataset': 'links', 'key': ['id'], 'properties': [{'column': c} for c in LINKS[0]]}
-            for t in (thing, other, link):
+            for t in (thing, other, edges, link):
                 self.assertEqual(ann.post('/api/workspace/types', t)[0], 200, t['english_name'])
             self.confirm(bob, 'thing', ('k',))
             self.confirm(bob, 'thing2')
+            self.confirm(bob, 'thing3')
             self.confirm(bob, 'link')
             relation = {'english_name': 'link_thing', 'name': 'link of thing', 'from': 'link', 'to': 'thing', 'cardinality': 'many_to_one', 'from_column': 'thing', 'to_column': 'id'}
             self.assertEqual(ann.post('/api/workspace/relations', relation)[0], 200)
@@ -517,6 +520,7 @@ class MadeWorld(SigningTestCase, Differential):
             rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]},
                      {'column': 'id', 'value': '7', 'user_ids': [ids['hank']]}, {'column': 'num', 'value': '1.5', 'user_ids': [ids['vic']]}]
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': rules})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing3', 'rules': rules})[0], 200)
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing2', 'rules': [{'column': 'k', 'value': '1', 'user_ids': [ids['rita'], ids['alba']]}]})[0], 200)
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'thing', 'column': 'txt', 'visible_to': [ids['ann'], ids['bob']]})[0], 200)
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'link', 'column': 'thing', 'visible_to': [ids['ann'], ids['bob'], ids['rita']]})[0], 200)
@@ -531,16 +535,17 @@ class MadeWorld(SigningTestCase, Differential):
                 conn.close()
 
     def formulas(self, ann, bob):
-        """Per-row formulas on thing, confirmed, and a view on one of them: the explorer and the oracle read each row's value by its row number, and the
-        made values (below) take a row out of the middle of the table, so a value read by place would be another row's. `hidden` reads txt, a column kept
-        from most people: for them it is not a field at all."""
-        for name, expression in FORMULAS.items():
-            payload = {'type': 'thing', 'english_name': name, 'name': name.title(), 'kind': 'function', 'expression': expression}
-            status, body = ann.post('/api/workspace/types/derived', payload)
-            self.assertEqual(status, 200, (name, body))
-            line = next(d for d in bob.get('/api/workspace/types/thing/derived')[1]['derived'] if d['id'] == name)
-            status, body = bob.post('/api/workspace/types/derived/confirm', {'type': 'thing', 'english_name': name, 'version': line['version'], 'seen': line['seen']})
-            self.assertEqual(status, 200, (name, body))
+        """Per-row formulas on thing and on thing3 (EDGE_FORMULAS), confirmed, and a view on one of them: the explorer and the oracle read each row's value
+        by its row number, and the made values (below) take a row out of the middle of the table, so a value read by place would be another row's. `hidden`
+        reads txt, a column kept from most people: for them it is not a field at all."""
+        for owner, formulas in (('thing', FORMULAS), ('thing3', EDGE_FORMULAS)):
+            for name, expression in formulas.items():
+                payload = {'type': owner, 'english_name': name, 'name': name.title(), 'kind': 'function', 'expression': expression}
+                status, body = ann.post('/api/workspace/types/derived', payload)
+                self.assertEqual(status, 200, (name, body))
+                line = next(d for d in bob.get(f'/api/workspace/types/{owner}/derived')[1]['derived'] if d['id'] == name)
+                status, body = bob.post('/api/workspace/types/derived/confirm', {'type': owner, 'english_name': name, 'version': line['version'], 'seen': line['seen']})
+                self.assertEqual(status, 200, (name, body))
         status, body = ann.post('/api/workspace/types/views', DOUBLED_VIEW)
         self.assertEqual(status, 200, body)
         shown = next(v for v in bob.get('/api/workspace/types/thing/views')[1]['views'] if v['name'] == DOUBLED_VIEW['name'])
