@@ -71,6 +71,29 @@ class RoleTests(BatchCase):
             self.assertEqual(self.orders(out), before)
             self.assertEqual(self.rows(out, 'SELECT state, decided_by FROM action_record WHERE id = ?', record['record']), [('pending', None)])
 
+    def test_past_the_gate_decide_refuses_the_role_before_it_reads_that_the_data_moved(self):
+        """Ann submits two edits of O1; admin approves the first, so the second's data moved. Lim, whose role withdrew decide_actions, approves the second past
+        the route gate: decide refuses her first (its own check), not after finding the data moved, which would send the record to needs another look with her
+        name on it (that state is no decision, so _write_state withholds nothing)."""
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, lim, admin = team['ann'], team['lim'], team['admin']
+            caps = admin.get('/api/users/roles')[1]['caps']['builder']
+            status, made = admin.post('/api/users/roles', {'name': 'Builder (no decide)', 'base': 'builder', 'caps': [c for c in caps if c != 'decide_actions']})
+            self.assertEqual(status, 200, made)
+            self.assertEqual(admin.post('/api/users/update', {'id': self.ids['lim'], 'custom_role': made['role']['id']})[0], 200)
+            records = []
+            for amount in ('500', '600'):
+                status, body = ann.post('/api/workspace/actions/submit', {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O1'}, 'params': {'amount': amount}, 'reason': 'repriced'}, **EN)
+                self.assertEqual(status, 200, body)
+                records.append(body['record'])
+            status, body = admin.post('/api/workspace/actions/decide', {'id': records[0], 'decision': 'approve'}, **EN)
+            self.assertEqual((status, body.get('state')), (200, 'approved'), body)
+            with mock.patch.object(auth_http, 'route_cap', lambda method, path: None):
+                status, body = lim.post('/api/workspace/actions/decide', {'id': records[1], 'decision': 'approve'}, **EN)
+            self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            self.assertEqual(self.rows(out, 'SELECT state, decided_by FROM action_record WHERE id = ?', records[1]), [('pending', None)])
+
 
 if __name__ == '__main__':
     unittest.main()
