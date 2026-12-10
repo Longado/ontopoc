@@ -128,7 +128,7 @@ class SmallWorld(SigningTestCase):
 
 class FormulaUnderTheRule(SmallWorld):
     def test_a_formula_read_for_a_limited_reader_sits_under_their_rule_in_every_statement(self):
-        """Security review, slice D: in every statement of the explorer (a page, a filter on the formula, a chart, its options) and of the objects page that
+        """Security review, slice D: in every statement of the explorer (a page, a filter on the formula, a chart, its options, page_after) and of the objects page that
         works the formula out (onto_derived_text), for lim (a row rule) each reading of it sits under `CASE WHEN <their rule> THEN`, as Query's do: SQLite
         never works it out on a row kept from them, whatever order it reads the WHERE in. For someone no rule limits there is no guard."""
         with self.service() as (base, out):
@@ -138,7 +138,8 @@ class FormulaUnderTheRule(SmallWorld):
                          lambda u: explorer.explore_table(conn, u, {'type': 'thing', 'filters': [{'field': 'derived:said', 'op': 'contains', 'value': '1'}]}, 1),
                          lambda u: explorer.explore_chart(conn, u, {'type': 'thing'}, {'kind': 'bar', 'group': 'derived:said', 'fn': 'count'}),
                          lambda u: explorer.explore_meta(conn, u, 'thing'),
-                         lambda u: object_types.type_objects(conn, 'thing', 2, u)]
+                         lambda u: object_types.type_objects(conn, 'thing', 2, u),
+                         lambda u: explorer.page_after(conn, u, explorer.normalize_query({'type': 'thing'}), 3, 5)]   # /api/v1/objects/load
                 text = derived_properties.DERIVED_TEXT
                 for user in askers:
                     for i, read in enumerate(reads):
@@ -156,6 +157,31 @@ class FormulaUnderTheRule(SmallWorld):
                                 self.assertEqual(guards, 0, sql[:300])
                             else:
                                 self.assertGreaterEqual(guards, sql.count(f'{text}('), (i, sql[:300]))
+            finally:
+                conn.close()
+
+
+class PageAfterAsBefore(SmallWorld):
+    def test_page_after_gives_the_formula_as_before_for_every_reader(self):
+        """page_after (/api/v1/objects/load, which reads its rows with a statement of its own) with query_sql.ON and without (every derived value from
+        evaluate) gives the same answer, from the start and after a row, a page smaller and larger than the explorer's, for everyone and for lim."""
+        with self.service() as (base, out):
+            conn, askers = self.world(base, out)
+            try:
+                asked = 0
+                for user in askers:
+                    for query in ({'type': 'thing'}, {'type': 'thing', 'filters': [{'field': 'num', 'op': 'gt', 'value': '30'}]}):
+                        for after in (None, 3, 60, 119):
+                            for size in (5, 60):
+                                read = lambda: explorer.page_after(conn, user, explorer.normalize_query(query), after, size)
+                                query_sql.ON = False
+                                try:
+                                    old = outcome(read)
+                                finally:
+                                    query_sql.ON = True
+                                self.assertEqual(outcome(read), old, (user and user['username'], query, after, size))
+                                asked += old[0] == 'ok'
+                self.assertEqual(asked, 32)
             finally:
                 conn.close()
 

@@ -101,6 +101,27 @@ class LoadAndAggregateTests(SameAnswerCase):
                 self.assertEqual((total, bodies[0]['rows_limited']), (len(rows), True))
 
 
+class PerRowFormulaTests(SameAnswerCase):
+    def test_a_per_row_formula_loads_as_the_explorer_shows_it_for_every_reader(self):
+        """A confirmed per-row formula of order (金额 * 2, worked out in the statement that reads the rows since slice D): load's pages joined equal the
+        explorer table's, its values included, for every reader, on its own and under a filter on it; and a value is there to compare."""
+        with self.service() as (base, out):
+            team = self.api_world(base)
+            payload = {'type': 'order', 'english_name': 'twice', 'name': 'Twice', 'kind': 'function', 'expression': '金额 * 2'}
+            self.assertEqual(team['ann'].post('/api/workspace/types/derived', payload)[0], 200)
+            line = next(d for d in team['bob'].get('/api/workspace/types/order/derived')[1]['derived'] if d['id'] == 'twice')
+            self.assertEqual(team['bob'].post('/api/workspace/types/derived/confirm', {'type': 'order', 'english_name': 'twice', 'version': line['version'], 'seen': line['seen']})[0], 200)
+            sets = [({'object_type': 'order'}, {'type': 'order'}),
+                    ({'object_type': 'order', 'where': [{'property': 'derived:twice', 'op': 'gt', 'value': '100000'}]},
+                     {'type': 'order', 'filters': [{'field': 'derived:twice', 'op': 'gt', 'value': '100000'}]})]
+            for who in READERS:
+                for v1_set, query in sets:
+                    self.assertEqual(self.same_load(team[who], v1_set, query, who), 200, (who, v1_set))
+                status, rows, total, bodies = self.load_all(team[who], {'object_type': 'order'}, page_size=40)
+                at = [c['column'] for c in bodies[0]['data']['columns']].index('derived:twice')
+                self.assertTrue(rows and all(r[at] not in (None, '') for r in rows), who)
+
+
 class LinkTableWorldTests(ManyCase, SameAnswerCase):
     def test_a_hop_through_a_link_table_and_along_a_relation_of_a_type_to_itself_equal_the_explorer(self):
         with self.service(gateway=None) as (base, out):
