@@ -170,6 +170,7 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
 PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_store.<module>': ('schema', 'the CREATE TABLE'),
     'workspace_store._describe': ('made', 'works the profile out over the rows it is given'),
+    'workspace_store.describe_groups': ('made', 'works the same profile out from a staged column\'s value groups, for import_records (streaming import)'),
     'workspace_store.import_records': ('written', 'a version\'s profile written with it (every row: a write)'),
     'object_types.dataset_columns': ('read', 'every caller is in ALL_ROW_FACTS[\'object_types.dataset_columns\']'),
     'object_types._columns_read': (PER_READER, '_describe over the reader\'s rows for a person a row rule limits'),
