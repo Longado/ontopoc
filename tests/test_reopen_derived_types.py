@@ -11,11 +11,13 @@ import unittest
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_derived_properties import P50, DerivedTestCase
 from tests.test_object_types import orders_upload
+from tests.test_ask_in_steps import PlanModel
 from tests.test_workspace_questions import AskModel
 
 QUERY = {'start': 'product', 'where': [], 'via': [], 'group_by': None, 'share': None, 'measure': {'field': '交付天数P50', 'op': 'average'}}
 QUESTION = '产品的交付天数P50平均是多少？'
 RULE_VALUE = 'KH001'
+PLAN = {'reasoning': '产品的交付天数P50', 'steps': [{'purpose': '平均', 'query': 'SELECT avg(p.交付天数P50) FROM (p:产品)'}]}
 
 
 def plain(body) -> str:
@@ -77,6 +79,46 @@ class ReopenTests(DerivedTestCase):
             self.assertEqual(answer['status'], 'answered', answer)
             reopened = ann.get(f'/api/workspace/ask/{answer["id"]}')[1]
             self.assertEqual(reopened['answer'], answer['answer'])
+
+
+class FollowUpTests(DerivedTestCase):
+    """The same leak through a follow-up: Ann's earlier turn in the conversation (or her own turn in a thread) carries its figure into the next call. After the
+    rule on the orders the property walks, that turn is dropped, and what the model is sent and what she is told are the same in both worlds."""
+
+    def world(self, slower: int, thread: bool) -> tuple:
+        model = PlanModel(PLAN)
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            moved = orders_upload(lambda r, i: r if r['客户编号'] == RULE_VALUE else {**r, '交付天数': str(int(r['交付天数']) + slower)})
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [moved]})[0], 200)
+            self.foundation(team)
+            self.assertEqual(ann.post('/api/workspace/types/derived', P50)[0], 200)
+            self.assertEqual(self.confirm(bob, P50)[0], 200)
+            where = {'thread': 'new'} if thread else {'writes': 'steps', 'conversation': 'f1'}
+            status, first = ann.post('/api/workspace/ask', {'question': QUESTION, **where})
+            self.assertEqual((status, first['status']), (200, 'answered'), first)
+            if thread:
+                where = {'thread': first['thread']['id']}
+            ann_id = next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == 'ann')
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': '客户编号', 'value': RULE_VALUE, 'user_ids': [ann_id]}]})[0], 200)
+            status, body = ann.post('/api/workspace/ask', {'question': '再算一次呢？', **where})
+            self.assertEqual(status, 200, body)
+            return first, body, model.requests[1]
+
+    def check(self, thread: bool):
+        (first, body1, sent1), (_, body2, sent2) = self.world(0, thread), self.world(5, thread)
+        self.assertEqual(json.dumps(sent1, ensure_ascii=False, sort_keys=True), json.dumps(sent2, ensure_ascii=False, sort_keys=True))
+        self.assertEqual(plain(body1.get('carried')), plain(body2.get('carried')))
+        self.assertNotIn('earlier', sent1)
+        (dropped,) = body1['carried']['dropped']
+        self.assertEqual((dropped['question_id'], dropped['why']), (first['id'], 'access_changed'))
+
+    def test_a_follow_up_in_the_conversation_does_not_carry_a_figure_worked_out_over_rows_a_rule_now_keeps(self):
+        self.check(False)
+
+    def test_a_follow_up_in_a_thread_does_not_carry_her_own_figure_worked_out_over_rows_a_rule_now_keeps(self):
+        self.check(True)
 
 
 if __name__ == '__main__':
