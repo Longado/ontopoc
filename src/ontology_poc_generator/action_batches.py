@@ -11,7 +11,8 @@ Another builder approves the whole batch once (decide): the same guards as a sin
 the owner of the token that asked), and the approver must read every object, or they are refused in words that name no row and no count and the batch waits.
 Then, in one write under the upload lock: the action, its type and the dataset still as submitted (the version is pinned, so no single object can drift while
 the others stand) and every child's checks and order still holding; one new version of the dataset by key (an edit), or without the objects (a delete), or with
-them put back (the undo of a delete); a write-back queued and an approved state and line per child; one notice; the batch's state. Anything that moved sends
+them put back (the undo of a delete); a write-back queued, an approved state, a line and a notice per child (as its own approval tells it: its conditions
+read on its own row, to who may read that row); the batch's state. Anything that moved sends
 the whole batch and every child to needs another look with one reason, and nothing is written. Withdraw and expiry (EXPIRE_DAYS) act on the whole batch; a
 child is decided and withdrawn only through its batch. The undo of an approved batch is a new batch ('all') of each child's undo (object_actions.check_undo),
 under one approval.
@@ -19,7 +20,7 @@ under one approval.
 Idempotency: an idempotency_key (at most MAX_KEY characters) is unique per submitter and token. The same key with the same request gives back the batch it
 made (replayed: true) and writes nothing; the same key with another request is a 409 (idempotency_conflict).
 
-Who reads what: a batch, its line, its queue card and its notice are for a person who may read every object of it (the rule a chain's notice follows,
+Who reads what: a batch, its line and its queue card are for a person who may read every object of it (the rule a chain's notice follows,
 object_actions.chain_readable); anyone else reads only the child records and lines they may read one by one (record_view, the log's own rule). Limits: at most
 MAX_BATCH objects for a person (MAX_TOKEN_BATCH for a token), MAX_PENDING batches waiting per submitter; a create or a chain is never run over a set."""
 from __future__ import annotations
@@ -506,16 +507,13 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
             oa._write_state(conn, c, 'approved', who, user, note, None, 'action_approved',
                             tr(f'{who} 批准了 #{c["id"]}（{c["submitted_by"]} 提交）：{what}；{dataset["name"]} 有了第 {version} 版', f'{who} approved #{c["id"]} (submitted by {c["submitted_by"]}): {what}; {dataset["name"]} now has version {version}'), version)
         from ontology_poc_generator.notices import counts_readable, deliver, email_queued, spec_of   # notices reads this module's records
-        first, key, before, after, found, written, row_now = planned[0]
-        columns = oa._named_columns(content, t, row_now if op != 'delete' else found)
-        if one:   # a batch of one tells what a single approval tells
-            deliver(conn, action, first['id'], row_now, lambda: tr(f'“{content["name"]}”：{oa.approved_what(conn, op, content, t, oa._object_text(t, key), before, after, found, row_now)}（{first["submitted_by"]} 提交，{who} 批准）',
-                                                                  f'"{content["name"]}": {oa.approved_what(conn, op, content, t, oa._object_text(t, key), before, after, found, row_now)} (submitted by {first["submitted_by"]}, approved by {who})'), user, columns=columns)
-        else:   # one notice for the batch, to who may read every object it names
-            objects = _objects(children, json.loads(batch['skipped_json']))
-            deliver(conn, action, first['id'], row_now, lambda: _notice_text(conn, op, content, t, len(planned), after, batch['submitted_by'], who), user, columns=columns,
-                    readable=lambda person: objects_readable(conn, type_row, objects, person))
-        mailed = email_queued(conn, first['id'])
+        mailed = 0
+        for c, key, before, after, found, written, row_now in planned:   # each object told as its own approval tells it: its conditions on its row, to who may read it
+            what = oa.approved_what(conn, op, content, t, oa._object_text(t, key), before, after, found, row_now)
+            deliver(conn, action, c['id'], row_now, lambda what=what, c=c: tr(f'“{content["name"]}”：{what}（{c["submitted_by"]} 提交，{who} 批准）',
+                                                                            f'"{content["name"]}": {what} (submitted by {c["submitted_by"]}, approved by {who})'),
+                    user, columns=oa._named_columns(content, t, row_now if op != 'delete' else found))
+            mailed += email_queued(conn, c['id'])
         queued = mailed if counts_readable(conn, t['english_name'], spec_of(conn, action['element_id']), user) else None
         if conn.execute("UPDATE action_batch SET state = 'approved', decided_by = ?, decided_by_user_id = ?, decided_at = ?, note = ?, new_version = ? WHERE id = ? AND state = 'pending'",
                         (who, (user or {}).get('id'), now_text(), note, version, batch['id'])).rowcount != 1:
@@ -554,16 +552,6 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
 
 class _Held(Exception):
     """O5 inside the approval: a key a create would take is held by a row the submitter cannot read (str(): the truth, for the approver)."""
-
-
-def _notice_text(conn, op: str, content: dict, t: dict, count: int, after: dict, submitted_by, who) -> str:
-    if op == 'delete':
-        what = tr(f'删除 {count} 个{t["name"]}', f'delete {count} {t["name"]}')
-    elif op == 'create':
-        what = tr(f'放回 {count} 个{t["name"]}', f'put back {count} {t["name"]}')
-    else:
-        what = tr(f'{count} 个{t["name"]}，{oa._pairs(conn, t["english_name"], list(after), after)}', f'{count} {t["name"]}: {oa._pairs(conn, t["english_name"], list(after), after)}')
-    return tr(f'“{content["name"]}”：{what}（{submitted_by} 提交，{who} 批准）', f'"{content["name"]}": {what} (submitted by {submitted_by}, approved by {who})')
 
 
 def withdraw(conn, payload, who: str | None, user: dict | None) -> dict:
