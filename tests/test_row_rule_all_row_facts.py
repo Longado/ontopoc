@@ -128,6 +128,16 @@ class LatestOrderTests(ChainTests):
         self.assertTrue(any('排不出先后' in p for p in admin_line['problems']), admin_line)
 
 
+    def test_saving_a_latest_view_still_checks_the_order_column_over_every_row(self):
+        """Pinned as it is (reader_probe OPEN: object_views.check_definition): the save-time type check reads the whole version's profile, so a hidden v21
+        refuses Ann's latest view (400) where 21 lets it be saved. The fix is a design choice, on its own card."""
+        said = {}
+        for hidden in ('21', 'v21'):
+            with self.service() as (base, out):
+                team = self.world(base, hidden)
+                said[hidden] = team['ann'].post('/api/workspace/types/views', {**LATEST_COMMIT, 'name': '最新承诺二'})[0]
+        self.assertEqual(said, {'21': 200, 'v21': 400})
+
 class NewValueTests(PilotFoundation):
     """The pilot sample: 有效订单金额 leaves out 新建, 已取消 and 已退款; rita reads only C001's orders. The update brings an order of C024 (kept from rita) with a
     status no order had (6) in C1, and with a status orders already had (3) in C2; in both, an order of C001 with another new status (7). Then the meanings are written again without 已退款, so the trial has a problem."""

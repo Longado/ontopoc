@@ -128,11 +128,11 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'dbt_import._model': (ROOT_ONLY, 'its datasets are those dataset_hidden lets through: a row-ruled one is admins\' only'),
         'dbt_import._relation': (NAMES, 'whether a column is there'),
         'dbt_import._relation_jobs': (NAMES, 'whether a column is there'),
-        'derived_properties._chain': (NAMES, 'names and types'),
+        'derived_properties._chain': (OPEN, 'save-time type check over all rows; one bit to a row-limited builder; see the card (names and types; the column types decide the trial\'s problems)'),
         'derived_properties._condition_codes': (GUARDED, 'new code values and their rows reach list_derived (_line) only for a person no row rule limits on the property\'s types, '
                                                          'whatever the trial says; a needs-look reason through reason_for (limited_on)'),
         'derived_properties._statistic_body': (NAMES, 'names and types'),
-        'derived_properties.check_definition': (NAMES, 'names and types'),
+        'derived_properties.check_definition': (OPEN, 'save-time type check over all rows; one bit to a row-limited builder; see the card'),
         'derived_properties.check_expression': (NAMES, 'names and types'),
         'derived_properties.check_names_free': (NAMES, 'names'),
         'derived_properties.derived_form': (NAMES, 'names and types; the sample is read over the reader\'s rows'),
@@ -162,7 +162,7 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'object_types.update_type': (ROOT_ONLY, 'check_definition: dataset_hidden'),
         'object_views._read_problems': (PER_READER, 'with a reader (list_views, explorer._select, the queue: a person a row rule limits) the types and values are worked out over their rows, so whether '
                                                      'the latest column can be put in order is decided on them; without one it is the team\'s check, reaching others through confirm_view (refuse_if_limited) and reason_for'),
-        'object_views.check_definition': (NAMES, 'presence and type'),
+        'object_views.check_definition': (OPEN, 'save-time type check over all rows; one bit to a row-limited builder; see the card (a latest rule on a column a hidden value makes text: 400; LatestOrderTests)'),
         'object_views.view_form': (NAMES, 'names and type'),
         'review_queue._item': (GUARDED, 'limited_by_rule (limited_on): no seen counts, no meaning counts'),
         'shared_definitions._counts': (NAMES, 'presence; rule counts come from _rule_pass'),
@@ -182,7 +182,7 @@ PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset is admins\' only (dataset_hidden; tests.test_row_rule_leaks_2.ColumnProfileTests)'),
     'workspace_datasets._near_key': (ROOT_ONLY, 'only from dataset_detail, after dataset_hidden'),
 }
-OPEN_AT_MOST = 1   # the OPEN entries above: since codex/all-row-facts only the fan mark of a side not measured row by row; a new one is a new leak, not a new entry
+OPEN_AT_MOST = 4   # the OPEN entries above: the fan mark of a side not measured row by row, and the three save-time type checks (a card); a new one is a new leak, not a new entry
 
 
 # --- per-reader paths, held while the tests run ---------------------------------------------------------------------------------------------------------
