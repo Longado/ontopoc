@@ -135,15 +135,16 @@ def _read_problems(conn, content: dict, reader: reader_rows.Reader | None = None
     gone = [c for c in dict.fromkeys(named) if c not in cols]
     if gone:
         return [tr(f'{dataset["name"]} 第 {dataset["version"]} 版里没有这些列了：{tr("、", ", ").join(gone)}', f'{dataset["name"]} version {dataset["version"]} no longer has these columns: {", ".join(gone)}')], dataset, cols, None
-    numbered = None
+    numbered, empty = None, set()
     if reader is not None:
         numbered = reader_rows.rows(conn, dataset, reader)
         cols = {name: (lambda said: {'type': said['inferred_type'], 'counts': json.loads(said['value_counts_json']) if said['value_counts_json'] else None})(
             _describe([r.get(name) for _, r in numbered])) for name in cols}
+        empty = {name for name in cols if all(r.get(name) is None or str(r.get(name)).strip() == '' for _, r in numbered)}   # no value of theirs to put in order: none fails to
     for f in content['filters']:
         if f['label'] not in meaning_labels(conn, content['type'], f['column']).values():
             problems.append(tr(f'“{f["label"]}”现在不是“{f["column"]}”已写的含义', f'"{f["label"]}" is no longer one of the meanings written for "{f["column"]}"'))
-    if latest and not orderable(cols[latest['order']]['type']):
+    if latest and latest['order'] not in empty and not orderable(cols[latest['order']]['type']):
         problems.append(tr(f'“{latest["order"]}”现在的内容排不出先后（数字、年月、日期才可以）', f'"{latest["order"]}" now holds content that cannot be put in order (only numbers, months and dates can)'))
     return problems, dataset, cols, numbered
 
