@@ -114,6 +114,7 @@ def scope(conn, user: dict | None) -> dict:
     properties whose types and relations are all among them and that read no column marked "don't send values".
     The ones that do read such a column are in 'derived_kept_back' (same shape): not for the model, but a person or an agent may still be told they exist."""
     types, meanings, relations, views, derived, kept_back = {}, {}, {}, {}, {}, {}
+    reader = reader_of(conn, user)   # the rows every read of this scope gives the person (reader_rows): their limit, read once per scope
     settle_rules(conn)   # a confirmed type whose value rules are not known to hold on its data is judged first (counted, and sent back if a rule is broken)
     latest, untrusted = _latest_counts(conn), {}
     for name in visible_type_ids(conn, user, confirmed_only=True, as_stored=True):   # as stored: the invariant is applied just below, and says why
@@ -140,8 +141,9 @@ def scope(conn, user: dict | None) -> dict:
         through = current_dataset(conn, link['dataset']) if link else None   # a many-to-many relation's link table: read as the two types' datasets are
         if content['from'] in types and content['to'] in types and not reads_hidden(conn, element_id, user, content) \
                 and not (link and dataset_hidden(conn, link['dataset'], user)):
-            # kept when its link table is gone, or a shared key makes more pairs than a question may read: a walk is then refused saying why (_walk_problem)
-            pairs = shared_pairs(conn, content) if content['cardinality'] == 'many_to_many' and not link else None
+            # kept when its link table is gone, or a shared key makes more pairs than a question may read: a walk is then refused saying why (_walk_problem).
+            # The pairs are counted over this person's rows: pairs only rows kept from them make neither refuse them nor are told to them
+            pairs = shared_pairs(conn, content, reader) if content['cardinality'] == 'many_to_many' and not link else None
             relations[content['english_name']] = {'row': row, 'content': content, **({'link': through} if through else {}), **({'link_gone': link['dataset']} if link and through is None else {}),
                                                   **({'pairs': pairs} if pairs is not None else {})}
     for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'derived:%' AND state = 'confirmed' ORDER BY element_id").fetchall():
@@ -161,7 +163,7 @@ def scope(conn, user: dict | None) -> dict:
                 and all(derived_id(content['type'], d['property']) in derived for d in content.get('derived') or []):   # a per-row formula it uses: confirmed, and this person's
             views[content['name']] = {'row': row, 'content': content}
     return {'types': types, 'meanings': meanings, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back, 'user': user, 'untrusted': untrusted,
-            'reader': reader_of(conn, user)}   # the rows every read of this scope gives the person (reader_rows): their limit, read once per scope
+            'reader': reader}
 
 
 def _unsettled(conn, user: dict | None) -> list[dict]:
@@ -498,9 +500,8 @@ def _walk_problem(sc: dict, c: dict) -> str | None:
     if held.get('link_gone'):
         return tr(f'它经过的链接表“{held["link_gone"]}”已经不在了', f'The link table "{held["link_gone"]}" it goes through is gone')
     if c['cardinality'] == 'many_to_many' and not c.get('link'):
-        if held.get('pairs', 0) > MAX_SHARED_PAIRS:
-            return tr(f'“{c["name"]}”按“{columns_text(c["from_column"])}”连出 {held["pairs"]} 对，超过一道题能读的 {MAX_SHARED_PAIRS} 对，问答不沿它走',
-                      f'"{c["name"]}" makes {held["pairs"]} pairs on "{columns_text(c["from_column"])}", more than the {MAX_SHARED_PAIRS} a question may read, so questions do not follow it')
+        if held.get('pairs', 0) > MAX_SHARED_PAIRS:   # this person's pairs (scope: shared_pairs over their rows)
+            return _too_many_pairs(c)
         return None
     for one in (('from', 'to') if c['cardinality'] == 'many_to_many' else (_ends(c)[1],)):
         one_type, joined = sc['types'][c[one]]['content'], key_columns(c, one)
@@ -516,6 +517,13 @@ def _walk_problem(sc: dict, c: dict) -> str | None:
 MAX_SHARED_PAIRS = 200_000   # pairs a many-to-many relation on a shared key may make for one question: more is refused, never cut
 
 
+def _too_many_pairs(c: dict) -> str:
+    """Why a walk on a shared key is refused: it names the cap and never a count. The count is over the asker's rows, and for everyone the same words: a
+    number would differ with what a row rule keeps from them."""
+    return tr(f'“{c["name"]}”按“{columns_text(c["from_column"])}”连出的对超过一道题能读的 {MAX_SHARED_PAIRS} 对，问答不沿它走',
+              f'"{c["name"]}" makes more pairs on "{columns_text(c["from_column"])}" than the {MAX_SHARED_PAIRS} a question may read, so questions do not follow it')
+
+
 def _shared_pairs(sc: dict, c: dict, rows: dict, alias: dict) -> list[dict] | str:
     """The pairs a many-to-many relation on a shared key relates, over the rows this person may read: one record per pair, holding the from object's key
     ('from:<column>') and the to object's ('to:<column>'), matched as every surface reads a key (_canonical). A reason (str) when there would be more than
@@ -529,7 +537,7 @@ def _shared_pairs(sc: dict, c: dict, rows: dict, alias: dict) -> list[dict] | st
                 keyed.setdefault(e, {}).setdefault(k, []).append({f'{e}:{col}': r.get(col) for col in t['content']['key']})
     both = keyed.get('from', {}).keys() & keyed.get('to', {}).keys()
     if sum(len(keyed['from'][k]) * len(keyed['to'][k]) for k in both) > MAX_SHARED_PAIRS:
-        return tr(f'“{c["name"]}”按“{columns_text(c["from_column"])}”连出的对数超过 {MAX_SHARED_PAIRS}，问答不沿它走', f'"{c["name"]}" makes more than {MAX_SHARED_PAIRS} pairs on "{columns_text(c["from_column"])}", so questions do not follow it')
+        return _too_many_pairs(c)
     return [{**a, **b} for k in sorted(both, key=str) for a in keyed['from'][k] for b in keyed['to'][k]]
 
 

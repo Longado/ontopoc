@@ -28,7 +28,7 @@ from tests.test_workspace_questions import AskModel
 
 
 def load_tests(loader, standard, pattern):
-    return unittest.TestSuite(cls(name) for cls in (CheckedNumberTests, OutsideToolTests, RuleItemTests, WriteTests, TallyTests) for name in vars(cls)
+    return unittest.TestSuite(cls(name) for cls in (CheckedNumberTests, OutsideToolTests, RuleItemTests, WriteTests, TallyTests, ColumnProfileTests) for name in vars(cls)
                               if name.startswith('test_'))
 
 
@@ -303,3 +303,39 @@ class TallyTests(LeakCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ColumnProfileTests(LeakCase):
+    """The stored column profile ("column": distinct_count, missing_count, value_counts_json) is counted over every row (reader_probe.ALL_ROW_FACTS,
+    object_types.dataset_columns). It may choose a path; no figure of it is shown to lim. Only hidden orders hold the region south, the amounts 900 and 300
+    and the status 2; over every row the amounts have 5 values and the regions 2, over lim's rows 3 and 1."""
+    READS = ('/api/workspace/types', '/api/workspace/types/order', '/api/workspace/types/order/objects', '/api/workspace/datasets', '/api/workspace/datasets/orders',
+             '/api/workspace/explore/order', '/api/workspace/ask', '/api/workspace/shared', '/api/workspace/relations/order_customer', '/api/workspace/queue')
+
+    def test_no_read_of_lims_carries_a_figure_or_a_value_of_the_whole_profile(self):
+        def figures(node, out):
+            if isinstance(node, dict):
+                out += [(k, node[k], node.get('name') or node.get('column')) for k in ('distinct', 'missing', 'fill_rate', 'possible_key', 'counts') if k in node]
+                for v in node.values():
+                    figures(v, out)
+            elif isinstance(node, list):
+                for v in node:
+                    figures(v, out)
+            return out
+        with self.service(gateway=None) as (base, out):
+            team = self.world(base)
+            for path in self.READS:
+                status, body = team['lim'].get(path)
+                self.assertIn(status, (200, 404), (path, body))
+                text = json.dumps(body, ensure_ascii=False)
+                for hidden in ('south', '900', '300'):
+                    self.assertNotIn(hidden, text, (path, hidden))
+                self.assertEqual(figures(body, []), [], path)
+            self.assertEqual(team['lim'].get('/api/workspace/datasets/orders')[0], 404)   # the profile's own page: admins' only on a row-ruled dataset (dataset_hidden)
+            status, body = team['ann'].get('/api/workspace/datasets/orders')   # ann reads every order: the whole profile is hers (the test reads it)
+            self.assertEqual(status, 200, body)
+            self.assertEqual({c['name']: c['distinct'] for c in body['columns'] if c['name'] in ('amount', 'region')}, {'amount': 5, 'region': 2})
+            # the code column's values on the type page: ann reads their rows over every order, lim the meanings on file and no count
+            meanings = lambda who: next(p['meanings'] for p in team[who].get('/api/workspace/types/order')[1]['properties'] if p['column'] == 'status')['values']
+            self.assertEqual({v['value']: v['rows'] for v in meanings('ann')}, {'0': 4, '2': 2})
+            self.assertEqual({v['value']: v['rows'] for v in meanings('lim')}, {'0': None, '2': None})

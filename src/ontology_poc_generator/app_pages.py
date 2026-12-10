@@ -29,7 +29,7 @@ from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_actions import _action_row, _find, _may_read, action_state, action_visible, describe, kind_of, parameters, submit, waiting_on
 from ontology_poc_generator.object_types import TYPE_NAME, TypeRefused, _confirmers, _content, _type_row, element_row, presented_row, type_id, waiting_for_viewer
 from ontology_poc_generator.object_views import meaning_labels
-from ontology_poc_generator.workspace_store import current_dataset, now_text
+from ontology_poc_generator.workspace_store import current_dataset, log_write, now_text
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS app_page (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner_id INTEGER NOT NULL, owner TEXT NOT NULL, spec_json TEXT NOT NULL, scope TEXT NOT NULL,
@@ -441,7 +441,12 @@ def create_page(conn, user: dict | None, payload: dict) -> dict:
         page_id = conn.execute(f'INSERT INTO app_page({COLUMNS.split(", ", 1)[1]}) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
                                (name, (user or {}).get('id') or 0, (user or {}).get('display_name') or tr('本机', 'local'), json.dumps(spec, ensure_ascii=False),
                                 published['scope'], json.dumps(published['visible_to']), published['expires_at'], now, now)).lastrowid
+        log_write(conn, _signer(user), f'page:{page_id}', 'page_created', {'name': name, 'scope': published['scope']})   # the audit page (audit_log)
     return page_data(conn, user, page_id)
+
+
+def _signer(user: dict | None) -> str:
+    return (user or {}).get('display_name') or tr('本机', 'local')
 
 
 def _owned(conn, user: dict | None, page_id, verb: str) -> dict:
@@ -462,6 +467,7 @@ def update_page(conn, user: dict | None, payload: dict) -> dict:
             raise PageRefused(tr('这个页面在你打开之后被改过，请刷新后再改', 'This page was changed after you opened it. Refresh and edit again'), 409)
         conn.execute('UPDATE app_page SET name = ?, spec_json = ?, scope = ?, visible_to_json = ?, expires_at = ?, version = version + 1, updated_at = ? WHERE id = ?',
                      (name, json.dumps(spec, ensure_ascii=False), published['scope'], json.dumps(published['visible_to']), published['expires_at'], now_text(), record['id']))
+        log_write(conn, _signer(user), f'page:{record["id"]}', 'page_changed', {'name': name, 'scope': published['scope'], 'version': now['version'] + 1})
     return page_data(conn, user, record['id'])
 
 
@@ -469,6 +475,7 @@ def delete_page(conn, user: dict | None, payload: dict) -> dict:
     with _writing(conn):
         record = _owned(conn, user, payload.get('id'), '删')
         conn.execute('DELETE FROM app_page WHERE id = ?', (record['id'],))
+        log_write(conn, _signer(user), f'page:{record["id"]}', 'page_deleted', {'name': record['name']})
     return {'deleted': record['id']}
 
 

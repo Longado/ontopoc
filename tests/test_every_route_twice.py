@@ -125,6 +125,8 @@ LIVE_PACK = '/api/workspace/agent/skill?mode=live'
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)?'), '<time>', 'a wall-clock time: the two states are built some seconds apart'),
+    (re.compile(r'"next_page_token": "[A-Za-z0-9+/=]+"'), '"next_page_token": "<sealed>"',
+     'an /api/v1 page token: sealed with a fresh nonce under the key of each state\'s own data folder, so its bytes differ every time; its length is fixed (padded)'),
 ]
 
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
@@ -266,9 +268,31 @@ CALLS = [
     ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
     ('GET', '/api/workspace/agent-requests/1', None),
     ('GET', '/api/workspace/agent-requests/999', None),
+    # /api/v1 (api_v1): the same reads through the versioned layer, with their standing, versions and sealed page tokens. 14 calls a language: under the burst of 20
+    ('GET', '/api/v1/ontology', None),
+    ('GET', '/api/v1/types/order', None),
+    ('GET', '/api/v1/types/secret', None),
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': 4}),
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'order'}, 'page_size': 4, 'page_token': '{cursor}'}),   # the next page of the one before
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'customer', 'linked': {'link': 'order_customer', 'object_set': {'object_type': 'order', 'view': 'Valid orders'}}}}),
+    ('POST', '/api/v1/objects/load', {'object_set': {'object_type': 'secret'}}),
+    ('POST', '/api/v1/objects/aggregate', {'object_set': {'object_type': 'order'}, 'fn': 'sum', 'measure': 'amount', 'group_by': 'status_code'}),
+    ('POST', '/api/v1/objects/aggregate', {'object_set': {'object_type': 'customer'}, 'fn': 'count', 'group_by': 'customer_id'}),
+    ('POST', '/api/v1/functions/call', {'function': 'valid_amounts', 'profile': 'desk'}),
+    ('GET', '/api/v1/functions/runs/{run}', None),
+    ('GET', '/api/v1/actions/requests', None),
+    ('GET', '/api/v1/actions/requests/1', None),
+    ('GET', '/api/v1/openapi.json', None),
     ('GET', '/api/workspace/mcp-servers', None),   # outside MCP servers (outside_mcp): their tools for a builder, the connection details for an admin only
     ('GET', '/api/workspace/mcp-servers/nothing', None),
     ('GET', '/api/workspace/outside-calls', None),   # the log of outside tool calls: a viewer's own, every line for a builder (inputs only to one no rule limits)
+    ('GET', '/api/workspace/audit', None),   # the workspace log (audit_log): a viewer's own lines, a builder's the elements they may open and their own, each as its element page reads it
+    ('GET', '/api/workspace/audit?element=objtype:order', None),
+    ('GET', '/api/workspace/audit?element=objtype:secret', None),   # the type the type variant keeps from the readers: answered as one that is not there
+    ('GET', '/api/workspace/audit?kind=confirmed&from=2000-01-01&to=2100-01-01', None),
+    ('GET', '/api/workspace/audit?who=1&token=1', None),
+    ('GET', '/api/workspace/audit/export', None),   # the same lines as CSV
+    ('GET', '/api/workspace/audit/verify', None),   # the chain check: an admin's, refused to both readers
     ('GET', '/api/workspace/profile-links', None),   # agent links (profile_links): the ones shared with the reader, and for a builder every link with its readers and uses
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'link': '{link}'}),   # through the link the profile was published with, to both readers: their own ask through it
     ('GET', '/api/workspace/ask', None),
@@ -409,6 +433,8 @@ POST_CLASSES = {
     '/api/workspace/queue/(confirm|confirm-group|send-back)': TRACE + '; ' + WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': TRACE + '; ' + WRITES,
     '/api/workspace/agent-requests': TRACE + '; ' + WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
+    '/api/v1/objects/load': RUN_TWICE, '/api/v1/objects/aggregate': RUN_TWICE, '/api/v1/functions/call': RUN_TWICE + ' (each call keeps a run record of its own)',
+    '/api/v1/actions/request': TRACE + '; ' + WRITES + ' (the agent request route\'s own submit: a pending record and a line of the append-only log, refused or not)',
     '/api/workspace/writeback(/(preview|test|resend))?': TRACE + '; ' + WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
     '/api/workspace/notices/read': TRACE + '; ' + WRITES,
     '/api/workspace/watches(/(update|delete|run))?': TRACE + '; ' + WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': TRACE + '; ' + WRITES,
@@ -555,11 +581,11 @@ def step_time(path: str, values) -> bool:
 
 # A function run's time in milliseconds (published_functions: a run record's ms) is the machine's speed too: skipped only at that path of a function route or
 # the call_function tool, and only while both values are whole numbers.
-RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.record)?\.ms')
+RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.data)?(\.record)?\.ms')
 
 
 def run_time(key: str, path: str, values) -> bool:
-    return ((' /api/workspace/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
+    return ((' /api/workspace/functions' in key or ' /api/v1/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
             and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
 
 
@@ -588,7 +614,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 9, 'pipelines_get': 7, 'ask_get': 6, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
-                 'outside_route': 3, 'functions_route': 3}
+                 'outside_route': 3, 'functions_route': 3, 'audit_route': 2}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
                    'actions_get': '/api/workspace/actions', 'relations_get': '/api/workspace/', 'documents_route': '/api/workspace/documents',
                    'assistant_get': '/api/workspace/assistant/turns', 'graph_get': '/api/workspace/graph', 'use_layer.get': '/api/workspace/',
@@ -596,7 +622,8 @@ DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/worksp
                    'case_check_route': '/api/workspace/case-check', 'questions_route': '/api/workspace/questions-queue', 'case_sets_route': '/api/workspace/case-sets',
                    'case_templates_route': '/api/workspace/case-templates',
                    'profiles_route': '/api/workspace/profiles', 'agent_requests_route': '/api/workspace/agent-requests',
-                   'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/', 'functions_route': '/api/workspace/functions'}
+                   'profile_links_route': '/api/workspace/profile-links', 'outside_route': '/api/workspace/', 'functions_route': '/api/workspace/functions',
+                   'audit_route': '/api/workspace/audit'}
 BRANCH = re.compile(r'^\s*(el)?if\b(?!.*method == .POST.)(?=.*\b(parts|url\.path|query|first\(|asked|area)\b)')
 LITERAL = re.compile(r"""(?<![rR])'([^'\s\[\]{}()|\\]{1,40})'""")
 QUERY_KEY = re.compile(r"""(?:\.get|first|number)\('([a-z_]+)'\)|'([a-z_]+)' in parse_qs""")
@@ -903,13 +930,13 @@ def build_state(team, variant: str, fake=None):
 
 
 def read_as(client, base: str, model: RecordingModel, link: str, languages=LANGUAGES) -> dict:
-    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'run': '0', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
+    seen, fill = {}, {'doc': 'none', 'q': '0', 't': '0', 'board': '0', 'page': '0', 'rule': 'none', 'run': '0', 'cursor': 'none', 'link': link, 'pins': json.dumps(FOREIGN_PINS)}
     for headers in languages:
         lang = headers.get('Accept-Language', 'zh')
         before = len(model.calls)
         for method, path, payload in CALLS:
             concrete = path.format(**fill)
-            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins']).replace('"{t}"', fill['t']).replace('"{run}"', fill['run'])) if payload is not None else None
+            body = json.loads(json.dumps(payload).replace('"{board}"', fill['board']).replace('{link}', fill['link']).replace('"{pins}"', fill['pins']).replace('"{t}"', fill['t']).replace('"{run}"', fill['run']).replace('{cursor}', fill['cursor'])) if payload is not None else None
             status, text = raw(client, method, concrete, body, headers)
             seen[f'{lang} {method} {path} {json.dumps(payload, ensure_ascii=False) if payload else ""}'.rstrip()] = (status, normalised(text))
             if status == 200 and text.startswith('{'):
@@ -920,6 +947,8 @@ def read_as(client, base: str, model: RecordingModel, link: str, languages=LANGU
                         fill['t'] = str(got['thread']['id'])
                 elif path == '/api/workspace/functions/call' and 'record' in got:
                     fill['run'] = str(got['record']['id'])
+                elif path == '/api/v1/objects/load' and not (payload or {}).get('page_token'):
+                    fill['cursor'] = got['data']['next_page_token'] or 'none'
                 elif path == '/api/workspace/dashboards' and got.get('dashboards'):
                     fill['board'] = str(got['dashboards'][0]['id'])
                 elif path == '/api/workspace/pages' and got.get('pages'):
@@ -933,6 +962,14 @@ def read_as(client, base: str, model: RecordingModel, link: str, languages=LANGU
         seen[f'{lang} model input'] = (0, normalised('\n'.join(model.calls[before:])))
     # the MCP tools, as an agent holding this person's read token
     _, made = client.post('/api/auth/tokens', {'label': 'd2', 'scope': 'read'})
+    for path in ('/api/workspace/audit', '/api/workspace/audit/export'):   # the workspace log as the token reads it: the lines written with it (audit_log)
+        try:
+            with urlopen(Request(base + path, headers={'Authorization': f'Bearer {made["token"]}'}), timeout=60) as response:
+                status, text = response.status, response.read().decode('utf-8')
+        except HTTPError as exc:
+            with exc:
+                status, text = exc.code, exc.read().decode('utf-8')
+        seen[f'token GET {path}'] = (status, normalised(text))
     service = mcp_server.LocalService(base, token=made['token'])
     before = len(model.calls)
     for name in read_tools():
@@ -976,6 +1013,17 @@ CLOSE = {'name': 'Close customer', 'type': 'customer', 'kind': 'chain', 'descrip
          'steps': [{'op': 'set', 'properties': ['name']}, {'op': 'edit', 'relation': 'order_customer', 'properties': ['status_code']}]}
 RENAME = {'name': 'Rename customer', 'type': 'customer', 'properties': ['name'], 'description': 'A customer renamed'}
 TRACE_ACTIONS = (NEW_ORDER, DROP, SET_AMOUNT, CLOSE)
+# Two more in every trace state (card all-row-facts): a chain whose one step creates an order of its customer, which lena submits on the key only a hidden row
+# holds (PROBE_KEY: value_alone) and on the key a hidden row repeats (REPEAT_KEY: key_repeat), and withdraws; and a derived property whose definition has a
+# problem (the relation it goes through was turned onto the customer type itself), whose condition reads the code column only a hidden row holds a value of
+# (PROBE_CODE: value_alone). Each submit and each read of it is the same in a variant and in the state it is compared with, and the reader probe is on.
+OPEN_ORDER = {'name': 'Open order', 'type': 'customer', 'kind': 'chain', 'description': 'An order opened from the customer',
+              'steps': [{'op': 'create', 'relation': 'order_customer', 'properties': ['order_id', 'order_date', 'amount', 'status_code']}]}
+OPEN_PARAMS = {'1:order_date': '2026-07-02', '1:amount': '90', '1:status_code': '1'}
+BUYER = {'english_name': 'order_buyer', 'name': 'Order bought by', 'from': 'order', 'to': 'customer', 'cardinality': 'many_to_one', 'from_column': 'customer_id', 'to_column': 'customer_id'}
+BUYER_TURNED = {'from': 'customer'}   # what ann changes it to once the property is put forward, and bob confirms: a relation of the customer type to itself
+OPEN_COUNT = {'type': 'customer', 'english_name': 'open_count', 'name': 'Open count', 'kind': 'statistic', 'path': [BUYER['english_name']], 'measure': {'column': None}, 'fn': 'count',
+              'conditions': [{'column': 'status_code', 'op': 'is_not', 'label': 'Paid'}]}
 OUTSIDE_TOOL = 'depot:depot_note'
 OUTSIDE_ARGUMENTS = {'amount': PROBE_AMOUNT, 'line': LONE['customer_id'], 'code': PROBE_CODE}   # the probe values, sent to the outside tool
 OUTSIDE_PROFILE = {'english_name': 'outside', 'name': 'Depot desk', 'instructions': 'Ask the depot first.',
@@ -1058,6 +1106,15 @@ def build_trace(team, variant: str, ids: dict, fake) -> None:
     must(admin.post('/api/workspace/row-rules', {'type': 'order_term', 'rules': [{'column': 'term', 'value': t, 'user_ids': readers} for t in VISIBLE_TERMS]}), 'term rule')
     for action in TRACE_ACTIONS:
         propose_and_confirm(ann, bob, action)
+    propose_and_confirm(ann, bob, OPEN_ORDER)
+    must(ann.post('/api/workspace/relations', BUYER), 'buyer relation')
+    buyer = must(bob.get('/api/workspace/relations/' + BUYER['english_name']), 'buyer relation page')
+    must(bob.post('/api/workspace/relations/confirm', {'id': BUYER['english_name'], 'version': buyer['version'], 'seen': buyer['check']['signature']}), 'confirm buyer relation')
+    must(ann.post('/api/workspace/types/derived', OPEN_COUNT), OPEN_COUNT['english_name'])
+    buyer = must(ann.get('/api/workspace/relations/' + BUYER['english_name']), 'buyer relation page')
+    must(ann.post('/api/workspace/relations/update', {**BUYER, **BUYER_TURNED, 'id': BUYER['english_name'], 'version': buyer['version']}), 'buyer relation turned')
+    buyer = must(bob.get('/api/workspace/relations/' + BUYER['english_name']), 'buyer relation page')
+    must(bob.post('/api/workspace/relations/confirm', {'id': BUYER['english_name'], 'version': buyer['version'], 'seen': buyer['check']['signature']}), 'confirm buyer relation turned')
     put_doc(ann, bob, *RULES_DOC)
     for action in (NEW_ORDER, DROP, SET_AMOUNT):   # every approved change of these tells lena and vera, in-app and by e-mail, when they may read the row
         must(ann.post('/api/workspace/actions/notify', {'action': action['name'], 'recipients': [{'kind': 'people', 'user_ids': readers}], 'channel': 'both'}), 'notify')
@@ -1305,6 +1362,10 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     _, chain = t('chain', lena, 'POST', '/api/workspace/actions/submit', {'action': CLOSE['name'], 'key': {'customer_id': LONE['customer_id']},
                                                                             'params': {'1:name': 'Closed', '2:status_code': '4'}, 'reason': 'closing'})
     review('chain', chain)
+    for key in (PROBE_KEY, REPEAT_KEY):   # a chain's create step on a key hidden rows hold: over her rows at the submit, as if they were not there; withdrawn
+        _, opened = t(f'chain create {key}', lena, 'POST', '/api/workspace/actions/submit', {'action': OPEN_ORDER['name'], 'key': {'customer_id': 'C012'},
+                                                                                           'params': {**OPEN_PARAMS, '1:order_id': key}, 'reason': 'opened'})
+        t(f'chain create {key} withdraw', lena, 'POST', '/api/workspace/actions/withdraw', {'id': opened.get('record') if isinstance(opened, dict) else 0})
     renamed = must(bob.post('/api/workspace/actions/submit', {'action': RENAME['name'], 'key': {'customer_id': LONE['customer_id']}, 'params': {'name': 'Renamed by bob'}}), 'rename')
     t('decide via notice', lena, 'POST', '/api/workspace/actions/decide', {'id': renamed['record'], 'decision': 'approve'})   # who it reached: over every order
     view_of(RENAME['name'])
@@ -1321,6 +1382,7 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
         view_of(action['name'])
     # her token: an agent's request to create, and the MCP tools that write, with the probe values; an outside tool through the fake server
     t('agent request', None, 'POST', '/api/workspace/agent-requests', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent', 'profile': 'desk'}, token=token)
+    t('agent request v1', None, 'POST', '/api/v1/actions/request', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent v1', 'profile': 'desk'}, token=token)
     service = mcp_server.LocalService(base, token=token)
     tool_calls = {'request_action': {'action': SET_AMOUNT['name'], 'key': {'order_id': 'O0148'}, 'params': {'amount': PROBE_AMOUNT}, 'reason': 'agent', 'profile': 'desk'},
                   'ask': {'question': OUTSIDE_QUESTION, 'profile': 'outside'}, 'call_function': {'function': 'valid_amounts', 'profile': 'desk'}, 'action_request_status': {}}
@@ -1584,14 +1646,14 @@ class RouteListTests(unittest.TestCase):
     def test_every_read_route_is_run_twice_or_exempt_with_a_reason(self):
         called = [(m, p.split('?')[0]) for m, p, _ in CALLS]
         missing = [(m, p) for m, p in read_routes() if (m, p) not in EXEMPT_ROUTES
-                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')) for cm, cp in called)]
+                   and not any(cm == m and re.fullmatch(p, cp.replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax').replace('{run}', '1')) for cm, cp in called)]
         self.assertEqual(missing, [], 'route has no twice-run entry in CALLS, or an exemption with its reason in EXEMPT_ROUTES')
         self.assertTrue(all(isinstance(why, str) and why for why in EXEMPT_ROUTES.values()))
 
     def test_every_call_is_a_read_route(self):
         routes = read_routes()
         for m, p, _ in CALLS:
-            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax')
+            concrete = p.split('?')[0].replace('{doc}', 'document%3Ax').replace('{q}', '1').replace('{t}', '1').replace('{board}', '1').replace('{rule}', 'reqrule%3Ax').replace('{run}', '1')
             self.assertTrue(any(m == rm and re.fullmatch(rp, concrete) for rm, rp in routes), (m, p))
 
     def test_the_allow_list_sets_aside_only_the_count_of_hidden_types(self):

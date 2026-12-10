@@ -65,12 +65,40 @@ def blank(value):
 RIGHTS_TABLES = ('asset_editors', 'role_def')   # custom roles and edit lists (rights.py): in every file since that card, empty while nobody uses them; main's has neither
 
 
+CHAIN_COLUMNS = ('token_id', 'ip', 'ip_salt', 'ip_digest', 'hash')   # the log's chain (V6, log_chain): derived from each line, and its address
+NEW_LINES = ('board_created', 'board_changed', 'board_deleted', 'page_created', 'page_changed', 'page_deleted', 'number_checked', 'case_check_run',
+             'question_ruled', 'question_owner', 'assistant_turn', 'assistant_outcome', 'assistant_turn_deleted', 'pull_failed')   # writes main kept no line of
+
+
 def without_rights(case: unittest.TestCase, tables: dict) -> dict:
-    """`tables` (a stored() dump) as main's file would hold it: the rights tables are checked to be there and empty, then taken out. Every other table is
-    compared as it is."""
+    """`tables` (a stored() dump) as main's file would hold it: the rights tables are checked to be there and empty, then taken out; the log as main kept
+    it (as_main_log). Every other table is compared as it is."""
     for name in RIGHTS_TABLES:
         case.assertEqual(tables.pop(name), [], name)
+    if 'log' in tables:
+        tables['log'] = as_main_log(case, tables['log'])
     return tables
+
+
+def as_main_log(case: unittest.TestCase, rows: list[dict]) -> list[dict]:
+    """The log as main kept it, after checking that what V6 changed is exactly this: one start line first (audit_chain_started, sealed 0); on every line the
+    chain's columns, a hash on each, an address (with its salt and digest) only on a sign-in; lines of the writes main logged nothing of (NEW_LINES); and
+    an account's line naming the account that wrote it (user_id, None only for the first admin made on the machine). Those are taken out or set back."""
+    case.assertEqual([(r['element_id'], r['change'], r['after_json']) for r in rows[:1]], [('audit', 'audit_chain_started', {'sealed': 0})])
+    kept = []
+    for r in rows[1:]:
+        case.assertEqual(len(r['hash'] or ''), 64, r)
+        case.assertEqual(r['ip'] is not None, r['change'] == 'login', r)
+        case.assertEqual(r['ip_digest'] is not None, r['ip'] is not None, r)
+        case.assertNotEqual((r['element_id'], r['change']), ('audit', 'audit_chain_started'), r)
+        if r['change'] in NEW_LINES:
+            continue
+        line = {k: v for k, v in r.items() if k not in CHAIN_COLUMNS}
+        if (line['element_id'] or '').startswith('user:'):
+            case.assertEqual(line['user_id'] is None, line['who'] == 'host', line)
+            line['user_id'] = None
+        kept.append(line)
+    return kept
 
 
 def stored(out: Path) -> dict:
@@ -198,6 +226,8 @@ class UnmarkedTests(FanSumTests):
         - in the first walk, the mark on `customer`: a text column of the orders' side, which the join copies (O1 is on two lines). The mark is kept for
           every type, so that no cast or numeric reading escapes it; it shows no note (pages are main's, compared above), and nothing here aggregates it.
         - the rights tables, there and empty (without_rights).
+        - column_fan_side and fan_copy, what the mark is over some rows (a reader a row rule limits): in the first walk the orders' side of `customer`, measured
+          row by row, and the two lines of O1, which share their source row; empty in the second.
         Nothing else may differ: every answer, refusal, page and every other row is main's."""
         out = json.loads(json.dumps(walked))
         without_rights(self, out['stored'])
@@ -206,6 +236,11 @@ class UnmarkedTests(FanSumTests):
         self.assertEqual(out['stored'].pop('column_fan_measured'), [{'dataset_id': line_rows}])
         self.assertEqual(out['stored']['column_fan'], [{'dataset_id': line_rows, 'column_name': 'customer', 'origin': '订单行客户'}])
         out['stored']['column_fan'] = []
+        sides = out['stored'].pop('column_fan_side')
+        self.assertEqual([(s['dataset_id'], s['column_name'], s['measured']) for s in sides], [(line_rows, 'customer', 1)])
+        copies = out['stored'].pop('fan_copy')
+        self.assertEqual(([c['dataset_id'] for c in copies], {c['side'] for c in copies}, len({c['source'] for c in copies})), ([line_rows] * 2, {sides[0]['side']}, 1))
+        self.assertEqual((out['one_to_one_stored'].pop('column_fan_side'), out['one_to_one_stored'].pop('fan_copy')), ([], []))
         paid = next(d['id'] for d in out['one_to_one_stored']['dataset'] if d['name'] == 'paid_orders')
         self.assertEqual(out['one_to_one_stored'].pop('column_fan_measured'), [{'dataset_id': paid}])
         self.assertEqual(out['one_to_one_stored']['column_fan'], [])

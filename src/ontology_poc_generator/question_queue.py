@@ -46,7 +46,7 @@ import json
 from ontology_poc_generator import case_check, case_drafter, change_walk, document_answers, rule_items
 from ontology_poc_generator.lang import speaking, tr
 from ontology_poc_generator.object_types import _content, element_row
-from ontology_poc_generator.workspace_store import now_text
+from ontology_poc_generator.workspace_store import log_write, now_text
 
 SOURCES = ('reading', 'reference', 'conflict', 'case_check', 'no_form')
 STATUSES = ('open', 'ruled', 'superseded')
@@ -571,6 +571,7 @@ def rule(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         conn.execute('BEGIN IMMEDIATE')
         try:
             _write(conn, record)
+            log_write(conn, who or tr('本机', 'This machine'), f'question:{qid}', 'question_owner', {'document': doc['element_id'], 'owner': payload['owner']})
             conn.execute('COMMIT')
         except BaseException:
             conn.execute('ROLLBACK')
@@ -595,6 +596,7 @@ def rule(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         record = (qid, doc['element_id'], 'ruling', question['basis'], json.dumps(found['parts'], ensure_ascii=False, sort_keys=True), option, reason.strip(), None, who,
                   (user or {}).get('id'), now_text(), snapshot)
         _write(conn, record)
+        log_write(conn, who or tr('本机', 'This machine'), f'question:{qid}', 'question_ruled', {'document': doc['element_id'], 'option': option, 'reason': reason.strip()})
         conn.execute('COMMIT')
     except BaseException:
         if conn.in_transaction:

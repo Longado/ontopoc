@@ -299,7 +299,8 @@ class Gate:
         finally:
             conn.close()
         h.user, h.session_token = user, None if bearer else cookie
-        set_actor(user)
+        address = self.client(h)[:64]
+        set_actor(user, address)   # a line a token's request writes keeps the token's id and this address (log_chain); a read writes nothing
         act_as(user)   # what this request reads, and what runs after its response on this thread, is this person's work (reader_rows.acting)
         if empty and path != '/api/ontology/health' and not (method == 'POST' and path == SETUP_PATH):   # nothing to sign in to: the first admin is made with the setup code, or on the machine
             h.reply(503, {'error': tr('还没有账号。在页面上输入设置码创建第一个管理员：设置码写在服务日志和数据目录里的 first-admin-code 文件里（只有服务的账号能读）。也可以在服务所在的机器上运行：python -m ontology_poc_generator.accounts create-admin',

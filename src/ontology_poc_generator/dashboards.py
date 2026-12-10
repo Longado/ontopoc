@@ -26,6 +26,7 @@ Visibility: the owner and admins always; `everyone` is every signed-in person; `
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import json
 import re
@@ -35,6 +36,7 @@ from ontology_poc_generator.object_types import VIEW_PREFIX, TypeRefused, _confi
 from ontology_poc_generator.object_views import view_id
 from ontology_poc_generator.ontopoc_query import QueryError, is_graph, param_names
 from ontology_poc_generator.type_access import can_access, hidden_columns
+from ontology_poc_generator.workspace_store import log_write
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS dashboard (
@@ -349,13 +351,34 @@ def _checked(conn, user: dict | None, payload: dict, kept=()) -> tuple[str, dict
     return name, spec, _publish(conn, payload, kept)
 
 
+@contextmanager
+def _writing(conn):
+    """The write and its log line in one transaction under the write lock; inside a caller's transaction, in that one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        yield
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+
+
+def _signer(user: dict | None) -> str:
+    return user['display_name'] if user else tr('本机', 'local')
+
+
 def create_dashboard(conn, user: dict | None, payload: dict) -> dict:
     ensure_schema(conn)
     name, spec, published = _checked(conn, user, payload)
     now = _now()
-    cursor = conn.execute('INSERT INTO dashboard(name, owner_id, owner, spec_json, scope, visible_to_json, expires_at, refresh_seconds, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
-                          (name, user['id'] if user else 0, user['display_name'] if user else tr('本机', 'local'), json.dumps(spec, ensure_ascii=False), published['scope'],
-                           json.dumps(published['visible_to']), published['expires_at'], published['refresh_seconds'], now, now))
+    with _writing(conn):
+        cursor = conn.execute('INSERT INTO dashboard(name, owner_id, owner, spec_json, scope, visible_to_json, expires_at, refresh_seconds, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
+                              (name, user['id'] if user else 0, user['display_name'] if user else tr('本机', 'local'), json.dumps(spec, ensure_ascii=False), published['scope'],
+                               json.dumps(published['visible_to']), published['expires_at'], published['refresh_seconds'], now, now))
+        log_write(conn, _signer(user), f'board:{cursor.lastrowid}', 'board_created', {'name': name, 'scope': published['scope']})   # the audit page (audit_log)
     return dashboard_detail(conn, user, cursor.lastrowid)
 
 
@@ -372,9 +395,11 @@ def update_dashboard(conn, user: dict | None, payload: dict) -> dict:
     if payload.get('version') != record['version']:
         raise DashboardRefused(tr('这个看板在你打开之后被改过，请刷新后再改', 'This board was changed after you opened it. Refresh and edit again'), 409)
     name, spec, published = _checked(conn, user, payload, record['visible_to'])
-    conn.execute('UPDATE dashboard SET name = ?, spec_json = ?, scope = ?, visible_to_json = ?, expires_at = ?, refresh_seconds = ?, version = version + 1, updated_at = ? WHERE id = ?',
-                 (name, json.dumps(spec, ensure_ascii=False), published['scope'], json.dumps(published['visible_to']), published['expires_at'], published['refresh_seconds'], _now(), record['id']))
-    conn.execute('DELETE FROM dashboard_last WHERE dashboard_id = ?', (record['id'],))   # what was stored was worked out for the components as they were
+    with _writing(conn):
+        conn.execute('UPDATE dashboard SET name = ?, spec_json = ?, scope = ?, visible_to_json = ?, expires_at = ?, refresh_seconds = ?, version = version + 1, updated_at = ? WHERE id = ?',
+                     (name, json.dumps(spec, ensure_ascii=False), published['scope'], json.dumps(published['visible_to']), published['expires_at'], published['refresh_seconds'], _now(), record['id']))
+        conn.execute('DELETE FROM dashboard_last WHERE dashboard_id = ?', (record['id'],))   # what was stored was worked out for the components as they were
+        log_write(conn, _signer(user), f'board:{record["id"]}', 'board_changed', {'name': name, 'scope': published['scope'], 'version': record['version'] + 1})
     return dashboard_detail(conn, user, record['id'])
 
 
@@ -383,9 +408,11 @@ def delete_dashboard(conn, user: dict | None, payload: dict) -> dict:
     record = _found(conn, user, payload.get('id'))
     if not (_owns(user, record) or _is_admin(user)):
         raise DashboardRefused(tr('只有看板的主人或管理员能删它', 'Only the board owner or an admin can delete it'), 403)
-    conn.execute('DELETE FROM dashboard WHERE id = ?', (record['id'],))
-    conn.execute('DELETE FROM dashboard_last WHERE dashboard_id = ?', (record['id'],))
-    conn.execute('DELETE FROM checked_number WHERE dashboard_id = ?', (record['id'],))   # what the team checked on it goes with it
+    with _writing(conn):
+        conn.execute('DELETE FROM dashboard WHERE id = ?', (record['id'],))
+        conn.execute('DELETE FROM dashboard_last WHERE dashboard_id = ?', (record['id'],))
+        conn.execute('DELETE FROM checked_number WHERE dashboard_id = ?', (record['id'],))   # what the team checked on it goes with it
+        log_write(conn, _signer(user), f'board:{record["id"]}', 'board_deleted', {'name': record['name']})
     return {'deleted': record['id']}
 
 

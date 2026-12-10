@@ -311,6 +311,14 @@ class RouteTests(AgentRequestCase):
         self.assertTrue(access.read_token_allows('POST', REQUESTS))   # so a read token's call is refused with its reason code and kept
         self.assertNotIn(REQUESTS, access.READ_TOKEN_POSTS)
 
+    def test_a_request_through_api_v1_is_kept_like_the_workspace_route(self):
+        """/api/v1/actions/request takes the same body and keeps the same record; the audit walk (tests/test_audit_writes.ELSEWHERE) reaches the v1 write through this test."""
+        with self.service() as (base, _):
+            team = self.ready(base)
+            status, body = self.request(team, ask(), path='/api/v1/actions/request')
+            self.assertEqual(status, 200, body)
+            self.assertEqual(self.log(team['bob'])[0]['id'], body['data']['request'])
+
     def test_a_viewer_token_is_refused_by_role_and_kept(self):
         with self.service() as (base, _):
             team = self.ready(base)

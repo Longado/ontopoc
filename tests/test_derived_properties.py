@@ -692,6 +692,24 @@ class DataMovesTests(DerivedTestCase):
             self.assertEqual(line['state'], 'needs_look')
             self.assertIn(line['stale_word'], ('上一步过时', '更上游过时'))   # the types and relations it stands on moved first
 
+    def test_the_queue_shows_a_property_whose_definition_has_a_problem_with_the_problem_and_nothing_to_confirm_against(self):
+        from tests.test_object_types import orders_upload
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.foundation(team)
+            ann, bob = team['ann'], team['bob']
+            self.assertEqual(ann.post('/api/workspace/types/derived', P50)[0], 200)
+            self.assertEqual(self.confirm(bob, P50)[0], 200)
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [orders_upload(drop=('交付天数',))]})[0], 200)
+            problems = self.line(bob, 'product', 'delivery_p50')['problems']
+            self.assertTrue(problems)
+            for client in (bob, ann):   # a viewer has no queue
+                status, queue = client.get('/api/workspace/queue')
+                self.assertEqual(status, 200, queue)
+                item = next(i for i in queue['items'] if i['element'] == 'derived:product:delivery_p50')
+                self.assertIsNone(item['seen'])
+                self.assertTrue(set(problems) <= {line['text'] for line in item['lines'] if not line['ok']}, item['lines'])
+
     def test_a_new_version_with_more_objects_it_cannot_compute_a_value_for_sends_it_back_with_the_counts(self):
         from tests.test_object_types import orders_upload
         per_day = {**GROSS, 'english_name': 'per_day', 'name': '每天金额', 'expression': '金额 / 交付天数'}

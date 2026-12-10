@@ -1101,11 +1101,12 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
 
 class ChainStop(Exception):
     """A step of a chain cannot run: str() says which and why, `status` and `check` as SubmitRefused's, `step` its number (0: the object the chain is on);
-    `taken`, for a created key that is taken: (the type's row, the row that holds the key, the object in words)."""
+    `taken`, for a created key that is taken: (the type's row, the row that holds the key, the object in words); `repeated`, for one more than one row holds
+    at the approval: (the type's row, those rows, the object in words)."""
 
     def __init__(self, message: str, status: int = 409, check: str = 'step', step: int = 0):
         super().__init__(message)
-        self.status, self.check, self.step, self.taken = status, check, step, None
+        self.status, self.check, self.step, self.taken, self.repeated = status, check, step, None, None
 
 
 def _unreadable() -> str:
@@ -1169,10 +1170,14 @@ def plan_step(conn, content: dict, t: dict, root: dict, i: int, step: dict, para
             raise stop(tr('新对象的主键有空值', 'the new object has an empty key'), 400, 'value')
         if limit is not None and not keeps(new, limit):
             raise stop(_unreadable(), 403, 'step_access')
-        try:   # the key resolved as an action submit resolves it (_find): two rows holding it are refused, never one of them picked
-            taken = _find(conn, other, dataset, key)
+        try:   # the key resolved as an action submit resolves it (_find): two rows holding it are refused, never one of them picked. At the submit over the
+            # runner's rows (a row kept from them is not there, nor a repeat it makes); the approval reads every row and stops it there (O5)
+            taken = _find(conn, other, dataset, key, reader=False if everyone else user)
         except TypeRefused as exc:
-            raise stop(str(exc), exc.status, 'key_taken') from None
+            no = stop(str(exc), exc.status, 'key_taken')
+            if everyone:   # the approval asks whether any of them is kept from the submitter (_decide_chain)
+                no.repeated = (other_row, _find(conn, other, dataset, key, every=True), _object_text(other, key))
+            raise no from None
         if taken is not None and (everyone or _may_read(conn, other_row, taken, user)):
             no = stop(tr(f'{_object_text(other, key)} 已经有了：新建不会改写已有的对象', f'{_object_text(other, key)} already exists: create does not overwrite an existing object')
                       if _may_read(conn, other_row, taken, user) else tr('要新建的对象的主键已经被占用了', 'the key of the object to create is already taken'), check='key_taken')
@@ -1367,6 +1372,8 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
             _held(conn, rec, who, user, str(stop))
         if stop.check == 'key_taken' and stop.taken is not None and _kept_from_submitter(conn, rec, stop.taken[0], stop.taken[1]):
             _held(conn, rec, who, user, tr(f'第 {stop.step} 步要新建的 {stop.taken[2]} 的主键被一行提交人看不到的数据占着', f'Step {stop.step}: the key of {stop.taken[2]} to create is held by a row the submitter cannot read'))
+        if stop.check == 'key_taken' and stop.repeated is not None and any(_kept_from_submitter(conn, rec, stop.repeated[0], r) for r in stop.repeated[1]):
+            _held(conn, rec, who, user, tr(f'第 {stop.step} 步要新建的 {stop.repeated[2]} 的主键现在不止一行有，其中有提交人看不到的行', f'Step {stop.step}: more than one row holds the key of {stop.repeated[2]} to create, one of them a row the submitter cannot read'))   # O5
         why = tr(f'{stop}；整条链都没有写入', f'{stop}; nothing in the chain was written')
         _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
         return {'state': 'needs_look', 'why': why}

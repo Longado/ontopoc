@@ -38,7 +38,10 @@ def stored(out: Path) -> dict:
                 'element_dep': rows('SELECT * FROM element_dep ORDER BY element_id, depends_on'),
                 'confirmation': rows('SELECT * FROM confirmation ORDER BY id'),
                 'check_result': rows('SELECT * FROM check_result ORDER BY id'),
-                'log': rows("SELECT * FROM log WHERE element_id IS NULL OR element_id NOT LIKE 'session%' ORDER BY rowid"),
+                # the log as it was kept before the chain (V6), which changed exactly this: the chain's own columns (token_id, ip, ip_salt, ip_digest,
+                # hash) and its start line, left out here, and an account's line names the actor's account (user_id), checked in accounts_named below
+                'log': rows("SELECT time, who, element_id, change, before_json, after_json, CASE WHEN element_id LIKE 'user:%' THEN NULL ELSE user_id END AS user_id, "
+                            "via_token FROM log WHERE (element_id IS NULL OR element_id NOT LIKE 'session%') AND element_id IS NOT 'audit' ORDER BY rowid"),
                 'notice': rows('SELECT * FROM notice ORDER BY id')}
     finally:
         conn.close()
@@ -83,10 +86,13 @@ class TypesWithoutRulesTests(SigningTestCase):
             seen['log_bob'] = bob.get('/api/workspace/types/order/log')
             seen['notices_bob'] = bob.get('/api/workspace/notices')
             seen['stored'] = stored(out)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:   # every account line a person wrote names their account (V6; the first admin made on the machine has none); the golden predates it
+                self.accounts_named = [u is not None for (u,) in conn.execute("SELECT user_id FROM log WHERE element_id LIKE 'user:%' AND who <> 'host'")]
         return blank_times(json.loads(json.dumps(seen, ensure_ascii=False)))
 
     def test_a_workspace_with_no_rules_answers_and_stores_what_it_did_before(self):
         now = self.walk()
+        self.assertTrue(self.accounts_named and all(self.accounts_named), self.accounts_named)
         if os.environ.get('ONTOPOC_RECORD_GOLDEN') == '1':
             GOLDEN.parent.mkdir(exist_ok=True)
             GOLDEN.write_text(json.dumps(now, ensure_ascii=False, indent=1, sort_keys=True) + '\n', encoding='utf-8')

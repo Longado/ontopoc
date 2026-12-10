@@ -7,7 +7,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 """
 from __future__ import annotations
 
-from ontology_poc_generator import heavy_work
+from ontology_poc_generator import heavy_work, log_chain
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
@@ -23,7 +23,7 @@ import sqlite3
 
 from ontology_poc_generator.accounts import SCHEMA as ACCOUNTS_SCHEMA, two_person
 from ontology_poc_generator.rights import SCHEMA as RIGHTS_SCHEMA, withheld
-from ontology_poc_generator.actor import actor_id_for, current_actor, token_mark
+from ontology_poc_generator.actor import actor_id_for, current_actor
 from ontology_poc_generator.public_ontology import normalize_proposal
 
 VALUE_COUNT_LIMIT = 20   # a column with more distinct values than this keeps no value counts
@@ -77,6 +77,13 @@ CREATE TABLE IF NOT EXISTS column_fan (
 -- a version a pipeline wrote whose copies were measured (column_fan holds what was copied). A version a pipeline with a join wrote that is not here was written
 -- before copies were measured, or from an input that was: not_measured refuses what copies would change on it. A file from before has none: it can only refuse more
 CREATE TABLE IF NOT EXISTS column_fan_measured (dataset_id INTEGER PRIMARY KEY REFERENCES dataset(id));
+-- what a marked column's mark is over some of its rows (fan_origins with a reader): the join sides that copied it (measured 1: measured row by row, in
+-- fan_copy; 0: its mark stands over any rows), and for a side measured row by row, the rows (by row number) whose source row is on more than one of them.
+-- A marked column of a version with no side here (written before they were kept) stands over any rows too
+CREATE TABLE IF NOT EXISTS column_fan_side (
+    dataset_id INTEGER NOT NULL REFERENCES dataset(id), column_name TEXT NOT NULL, side TEXT NOT NULL, measured INTEGER NOT NULL, PRIMARY KEY (dataset_id, column_name, side));
+CREATE TABLE IF NOT EXISTS fan_copy (
+    dataset_id INTEGER NOT NULL REFERENCES dataset(id), side TEXT NOT NULL, n INTEGER NOT NULL, source TEXT NOT NULL, PRIMARY KEY (dataset_id, side, n));
 CREATE TABLE IF NOT EXISTS row_rule (
     id INTEGER PRIMARY KEY AUTOINCREMENT, type_id TEXT NOT NULL, column_name TEXT NOT NULL, value TEXT NOT NULL, user_ids_json TEXT NOT NULL, user_attr TEXT);
 CREATE TABLE IF NOT EXISTS action_record (
@@ -199,12 +206,14 @@ def open_workspace(path) -> sqlite3.Connection:
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
     _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
+    log_chain.add_columns(conn)   # the log's token id, address and hash (V6), and its indexes
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
         conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
     _never_reuse_ids(conn)
     _group_ids(conn)
     _allow_needs_look(conn)
     _allow_newer_source_kinds(conn)
+    log_chain.seal_old_lines(conn, _now())   # lines from before the chain hashed once, then the start line; a started log: one indexed read, no write
     if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
@@ -415,11 +424,13 @@ _ACTOR = object()
 
 
 def _log(conn, who: str, element_id: str | None, change: str, before=None, after=None, user_id=_ACTOR) -> None:
-    """One line of the log. user_id: the account behind `who`; by default the actor's own when `who` is their name. via_token: the label of the token the request
-    that wrote it carried (actor.token_mark), None for a person signed in."""
-    conn.execute('INSERT INTO log(time, who, element_id, change, before_json, after_json, user_id, via_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                 (_now(), who, element_id, change, None if before is None else json.dumps(before, ensure_ascii=False),
-                  None if after is None else json.dumps(after, ensure_ascii=False), actor_id_for(who) if user_id is _ACTOR else user_id, token_mark()))
+    """One line of the log, chained (log_chain.append). user_id: the account behind `who`; by default the actor's own when `who` is their name. via_token,
+    token_id and the address: those of the token the request that wrote it carried (actor), None for a person signed in."""
+    log_chain.append(conn, _now(), who, element_id, change, None if before is None else json.dumps(before, ensure_ascii=False),
+                     None if after is None else json.dumps(after, ensure_ascii=False), actor_id_for(who) if user_id is _ACTOR else user_id)
+
+
+append_line = _log   # the one append every writer of the log goes through (log_chain)
 
 
 log_line = _log   # for the modules that also record what was before
@@ -852,21 +863,39 @@ def fan_note() -> str:
     return tr('含重复计算：关联后一行变多行', 'Counts repeated rows: a join turned one row into several')
 
 
-def fan_marks(conn, dataset_id: int) -> set[str]:
+def fan_marks(conn, dataset_id: int, reader=None) -> set[str]:
     """The number columns of this version of a dataset that a pipeline wrote from a figure a join repeated: the ones FAN_NOTE is shown on. A name or a code a join
-    copied is marked too (fan_origins: what refuses reads that), but the note stays with what a person adds up."""
-    return {c for (c,) in conn.execute('SELECT f.column_name FROM column_fan f JOIN "column" c ON c.dataset_id = f.dataset_id AND c.name = f.column_name '
-                                       "WHERE f.dataset_id = ? AND c.inferred_type IN ('integer', 'decimal')", (dataset_id,))}
+    copied is marked too (fan_origins: what refuses reads that), but the note stays with what a person adds up. `reader` (reader_rows.Reader): over their rows
+    when a row rule limits them on the dataset (fan_origins)."""
+    marked = {c for (c,) in conn.execute('SELECT f.column_name FROM column_fan f JOIN "column" c ON c.dataset_id = f.dataset_id AND c.name = f.column_name '
+                                         "WHERE f.dataset_id = ? AND c.inferred_type IN ('integer', 'decimal')", (dataset_id,))}
+    return marked & set(fan_origins(conn, dataset_id, reader)) if marked and reader is not None else marked
 
 
-def fan_origins(conn, dataset_id: int) -> dict[str, str]:
-    """{column: the pipeline whose join copied it} for the columns of fan_marks; empty when there are none."""
+def fan_origins(conn, dataset_id: int, reader=None) -> dict[str, str]:
+    """{column: the pipeline whose join copied it} for the columns of fan_marks; empty when there are none. `reader` (reader_rows.Reader), when a row rule limits
+    them on the dataset: only the columns whose mark stands over their rows, as if no other row were there (a side measured row by row whose source row is on
+    two of their rows, a side not measured row by row, or a version from before sides were kept)."""
     rows = conn.execute('SELECT column_name, origin FROM column_fan WHERE dataset_id = ? ORDER BY column_name', (dataset_id,)).fetchall()
     if not rows:
         return {}
-    origin, changes = conn.execute('SELECT origin, changes_json FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
+    origin, changes, name, table = conn.execute('SELECT origin, changes_json, name, table_name FROM dataset WHERE id = ?', (dataset_id,)).fetchone()
     writer = ((json.loads(changes) if changes else {}).get('pipeline') or {}).get('id') or (origin or '').removeprefix('pipeline:').rpartition('@')[0] or origin
-    return {column: marked or writer for column, marked in rows}
+    found = {column: marked or writer for column, marked in rows}
+    if reader is None or reader.limit(conn, name).clauses is None:
+        return found
+    from ontology_poc_generator import reader_rows   # reader_rows reads through this module
+    dataset = {'name': name, 'table_name': table}
+    stored = [c[1] for c in conn.execute(f'PRAGMA table_info({_quote(table)})')]
+    rule, params = reader_rows.where(conn, dataset, reader, stored, _quote)
+    repeated = {side for (side,) in conn.execute(
+        f'SELECT DISTINCT side FROM (SELECT side FROM fan_copy WHERE dataset_id = ? AND n IN (SELECT {table_row(conn, _quote(table))} FROM {_quote(table)} WHERE {rule}) '
+        'GROUP BY side, source HAVING COUNT(*) > 1)', (dataset_id, *params))}
+    sides: dict[str, list] = {}
+    for column, side, measured in conn.execute('SELECT column_name, side, measured FROM column_fan_side WHERE dataset_id = ?', (dataset_id,)):
+        sides.setdefault(column, []).append((side, measured))
+    return {column: pipeline for column, pipeline in found.items()
+            if column not in sides or any(not measured or side in repeated for side, measured in sides[column])}
 
 
 def shown_pipeline(conn, pipeline: str | None, user: dict | None) -> str | None:
@@ -879,8 +908,9 @@ def shown_pipeline(conn, pipeline: str | None, user: dict | None) -> str | None:
 
 def fan_pipelines(conn, dataset_id: int, user: dict | None) -> dict[str, str | None]:
     """{column: the pipeline whose join copied it, or None for a person who may not open that pipeline} for every marked column of this version, of any type."""
+    from ontology_poc_generator import reader_rows   # reader_rows reads through this module
     out, seen = {}, {}
-    for column, pipeline in fan_origins(conn, dataset_id).items():
+    for column, pipeline in fan_origins(conn, dataset_id, reader_rows.reader_of(conn, user) if user is not None else None).items():   # over their rows, when a row rule limits them
         if pipeline not in seen:
             seen[pipeline] = shown_pipeline(conn, pipeline, user)
         out[column] = seen[pipeline]

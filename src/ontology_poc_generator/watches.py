@@ -322,8 +322,9 @@ def _value_text(conn, w: dict, value, before) -> str:
     return said + tr(f'。提醒条件：{when_text(w["spec"]["when"])}。', f'. Told {when_text(w["spec"]["when"])}.')
 
 
-def run(conn, w: dict, trigger: str) -> dict:
-    """Work the watch out once and tell who should hear. Writes the run, the notices, the e-mails queued and a log line, in one write; then wakes the sender."""
+def run(conn, w: dict, trigger: str, by: dict | None = None) -> dict:
+    """Work the watch out once and tell who should hear. Writes the run, the notices, the e-mails queued and a log line, in one write; then wakes the sender.
+    by: the person who pressed run, whose account the log line keeps (its signature stays 'system': a run is the service's work)."""
     spec = w['spec']
     subject = f'OntoPoc: {w["name"]}'
 
@@ -367,7 +368,7 @@ def run(conn, w: dict, trigger: str) -> dict:
                     told += send(conn, run_id, person, spec['channel'], f'watch:{w["id"]}', None, kept_in_both(lambda: _value_text(conn, w, value, was)), subject)
             outcome = close_run(conn, run_id, 'sent' if told else 'nothing', detail={'values': values})
         # in the audit log: that it ran and why, not what came of it (the outcome says whether someone's number crossed; the run record keeps it)
-        log_line(conn, 'system', f'watch:{w["id"]}', 'watch_run', None, {'run': run_id, 'trigger': trigger}, user_id=None)
+        log_line(conn, 'system', f'watch:{w["id"]}', 'watch_run', None, {'run': run_id, 'trigger': trigger}, user_id=by['id'] if by else None)
         return run_id
     run_id = _write(conn, write) if not conn.in_transaction else write()
     if not conn.in_transaction:   # e-mail goes from the service's sender once the run is committed, never from here
@@ -377,7 +378,7 @@ def run(conn, w: dict, trigger: str) -> dict:
 
 def run_now(conn, user: dict | None, payload: dict) -> dict:
     w = _found(conn, payload, user)
-    done = run(conn, w, 'manual')
+    done = run(conn, w, 'manual', user)
     return {'run': done if _outcomes_readable(conn, w['spec'], user) else {k: done[k] for k in ('id', 'at', 'trigger')}}
 
 

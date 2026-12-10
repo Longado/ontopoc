@@ -12,14 +12,15 @@ permissions:
 jobs:
   unittest:
     runs-on: ubuntu-latest
-    timeout-minutes: 45   # the suite (about 3,560 tests) took 16, 21 and 22 minutes on hosted runners on 2026-12-08; other green runs took up to 24.7, and 25 cut #174 off while tests were still running
+    timeout-minutes: 45   # run one module after another, the suite (4,357 tests) took 37.6 minutes on #211 (2026-12-09); scripts/parallel_unittest.py runs the modules on every CPU of the runner
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: python -m pip install -e ".[check]"
-      - run: PYTHONPATH=src python -m unittest discover -s tests -v
+      # the same tests as `PYTHONPATH=src python -m unittest discover -s tests` (the local default), each module in its own process, N at once
+      - run: PYTHONPATH=src python scripts/parallel_unittest.py -v
 
   sandbox:
     # The Python-step tests skip when the pinned sandbox is missing; this job installs it and fails if it is not available, so they can never skip silently.

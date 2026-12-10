@@ -403,3 +403,113 @@ class PairingFingerprintTests(ManyCase):
             self.assertEqual(after['check']['numbers'], before)
             self.assertEqual(after['state'], 'needs_look', after)
             self.assertIn('2', after['reason'])
+
+
+
+class LimitedReaderPairsTests(ManyCase):
+    """Whether a shared key makes more pairs than a question may read (MAX_SHARED_PAIRS) is decided over the rows the asker may read, and the refusal names
+    only the cap, never a count. The fixture makes 6 pairs over every row; rita's row rule on answers leaves her Q2 (1 pair: a4 with l4) or Q1 (5 pairs: two
+    answers by two labels on Q1 + 1, and one by one on Q1 + 2). With the cap at 3, pairs only rows she may not read make must neither refuse her nor be
+    counted to her: a reader whose hidden rows make pairs looks exactly like one whose rows make none (#205)."""
+    COUNT = 'SELECT l.label, count(a) FROM (a:answer)-[:answer_label]->(l:label) GROUP BY l.label'
+
+    def limited(self, base, variable):
+        from tests.test_access import GOOD, Client
+        team = self.team(base, [table('answers', ANSWERS), table('labels', LABELS)], [ANSWER, LABEL])
+        self.propose(team, LABELLED)
+        self.confirm(team, 'answer_label')
+        admin = team['admin']
+        admin.post('/api/users', {'username': 'rita', 'display_name': 'Rita', 'role': 'builder', 'password': 'first password 1'})
+        rita = Client(base)
+        rita.login('rita', 'first password 1')
+        rita.post('/api/auth/password', {'current': 'first password 1', 'new': GOOD})
+        ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        status, body = admin.post('/api/workspace/row-rules', {'type': 'answer', 'rules': [{'column': 'variable', 'value': variable, 'user_ids': [ids['rita']]}]})
+        self.assertEqual(status, 200, body)
+        return {**team, 'rita': rita}
+
+    def scope_line(self, client) -> tuple[list, str]:
+        """(the relations the Q&A page lists, every reason it gives for answer_label left out)."""
+        status, body = client.get('/api/workspace/ask')
+        self.assertEqual(status, 200, body)
+        return [r['id'] for r in body['relations']], ' '.join(str(d.get('reason')) for d in body['left_out'] if d['id'] == 'relation:answer_label')
+
+    def test_pairs_only_rows_she_may_not_read_make_neither_refuse_her_nor_hide_the_relation(self):
+        from unittest import mock
+        from ontology_poc_generator import workspace_questions
+        with self.service(gateway=None) as (base, out):
+            team = self.limited(base, 'Q2')
+            with mock.patch.object(workspace_questions, 'MAX_SHARED_PAIRS', 3):
+                mine = team['rita'].post('/api/workspace/query', {'text': self.COUNT})[1]
+                listed, left = self.scope_line(team['rita'])
+                root = team['admin'].post('/api/workspace/query', {'text': self.COUNT})[1]
+                root_listed, root_left = self.scope_line(team['admin'])
+            self.assertEqual(mine['status'], 'answered', mine)
+            self.assertEqual({g[0]: g[1] for g in mine['answer']['groups']}, {'equals': 1})
+            self.assertIn('answer_label', listed)
+            self.assertEqual(left, '')
+            # root reads every row: 6 pairs, more than 3, refused and left out as before, and told only the cap
+            self.assertEqual(root['status'], 'refused', root)
+            self.assertNotIn('answer_label', root_listed)
+            for text in (root['reason'], root_left):
+                self.assertIn('Answer reads as label', text)
+                self.assertIn('3', text)
+                self.assertNotIn('6', text)
+
+    def test_her_own_pairs_over_the_cap_refuse_her_naming_only_the_cap(self):
+        from unittest import mock
+        from ontology_poc_generator import workspace_questions
+        with self.service(gateway=None) as (base, out):
+            team = self.limited(base, 'Q1')
+            with mock.patch.object(workspace_questions, 'MAX_SHARED_PAIRS', 3):
+                mine = team['rita'].post('/api/workspace/query', {'text': self.COUNT})[1]
+                listed, left = self.scope_line(team['rita'])
+            self.assertEqual(mine['status'], 'refused', mine)
+            self.assertNotIn('answer_label', listed)
+            for text in (mine['reason'], left):
+                self.assertIn('Answer reads as label', text)
+                self.assertIn('3', text)
+                self.assertNotIn('5', text)   # her own count
+                self.assertNotIn('6', text)   # every row's
+
+    def test_each_limit_counts_its_pairs_once_per_version(self):
+        from unittest import mock
+        from ontology_poc_generator import object_relations
+        with self.service(gateway=None) as (base, out):
+            team = self.limited(base, 'Q2')
+            counted, real = [], object_relations._pair_count
+            with mock.patch.object(object_relations, '_pair_count', lambda *a, **k: counted.append(real(*a, **k)) or counted[-1]):
+                for _ in range(2):
+                    for who in ('rita', 'admin'):
+                        self.scope_line(team[who])
+            self.assertEqual(sorted(counted), [1, 6])   # rita's 1 pair and every row's 6, each counted once: the second page reads them kept
+
+
+class SharedPairsCountTests(unittest.TestCase):
+    """shared_pairs (the cap's count) drops a key as _shared_pairs (the pairs an answer reads) does: after it is put in the form keys are matched in
+    (key_form, _canonical: trimmed), so a key of spaces or a tab is no key on either side. A CSV upload blanks such a cell; import_records keeps it."""
+    A = ['7', '7.0', ' ', ' ', '\t', '8', None, '']
+    B = ['7', ' 7', ' ', '  ', '8']
+
+    def test_a_key_of_whitespace_makes_no_pair_in_the_cap_count(self):
+        import json
+        import os
+        import tempfile
+        from ontology_poc_generator import reader_rows
+        from ontology_poc_generator.object_relations import shared_pairs
+        from ontology_poc_generator.workspace_store import _canonical, import_records, open_workspace
+        with tempfile.TemporaryDirectory() as folder:
+            conn = open_workspace(os.path.join(folder, 'w.sqlite'))
+            try:
+                import_records(conn, 'lefts', [{'lid': f'l{i}', 'k': v} for i, v in enumerate(self.A)], 'test', 'a')
+                import_records(conn, 'rights', [{'rid': f'r{i}', 'k': v} for i, v in enumerate(self.B)], 'test', 'b')
+                for name, dataset, key in (('left', 'lefts', 'lid'), ('right', 'rights', 'rid')):
+                    conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES (?, 'confirmed', 1, ?)",
+                                 (f'objtype:{name}', json.dumps({'english_name': name, 'dataset': dataset, 'key': [key], 'properties': [{'column': key}, {'column': 'k'}]})))
+                content = {'english_name': 'left_right', 'from': 'left', 'to': 'right', 'cardinality': 'many_to_many', 'from_column': 'k', 'to_column': 'k'}
+                keyed = lambda values: [_canonical(v) for v in values if _canonical(v) not in (None, '')]   # as _shared_pairs keys a row
+                expected = sum(keyed(self.A).count(k) * keyed(self.B).count(k) for k in set(keyed(self.A)))
+                self.assertEqual(expected, 5)   # 7 and 7.0 by 7 and ' 7' (4), 8 by 8 (1), and nothing for the blanks
+                self.assertEqual(shared_pairs(conn, content, reader_rows.reader_of(conn, None)), expected)
+            finally:
+                conn.close()

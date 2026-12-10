@@ -734,7 +734,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
         problems += _keys_made_one_problems(content['spec'], made_one)
         if problems:
             raise PipelineRunError('；'.join(problems))
-        written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {})
+        written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {}, result.get('copies') or {})
     except (TypeRefused, ValueError) as exc:   # PipelineRunError is a ValueError
         _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000),
                 **({'nodes_json': [{'id': exc.detail.get('id'), 'type': 'python', 'python': exc.detail}]} if isinstance(exc, pipeline_python.PythonStepFailed) else {}))   # the guest's words stay in the record, never in the error
@@ -753,7 +753,8 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     return run_detail(conn, content['name'], run_id, user)
 
 
-def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, nodes: list[dict], outputs: dict, who: str | None, marks: dict | None = None) -> list[dict]:
+def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, nodes: list[dict], outputs: dict, who: str | None, marks: dict | None = None,
+                   copies: dict | None = None) -> list[dict]:
     """Every output as a new dataset or a new version, carrying the run, the definition version and the input versions: all of them in one transaction, so a second
     output that cannot be written takes the first back. When the pipeline is not confirmed, what is confirmed on its outputs goes to needs_look (_flag_takeover). After
     the write, what reads each output is checked again. What the run sends back is told once for the whole run (one_telling)."""
@@ -777,6 +778,11 @@ def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, 
                                  [(done['dataset']['id'], c['name'], mark) for c in columns for mark in ('unsent', 'ai') if c.get(mark)])
                 conn.executemany('INSERT OR IGNORE INTO column_fan(dataset_id, column_name, origin) VALUES (?, ?, ?)',
                                  [(done['dataset']['id'], name, origin or content['name']) for name, origin in repeated.items()])
+                copied = (copies or {}).get(step['id']) or {}   # the rows the marks stand on, by place: a new version's row numbers (import_records writes them in order)
+                conn.executemany('INSERT OR IGNORE INTO column_fan_side(dataset_id, column_name, side, measured) VALUES (?, ?, ?, ?)',
+                                 [(done['dataset']['id'], column, side, measured) for column, side, measured in copied.get('sides', ())])
+                conn.executemany('INSERT OR IGNORE INTO fan_copy(dataset_id, side, n, source) VALUES (?, ?, ?, ?)',
+                                 [(done['dataset']['id'], side, place, source) for side, place, source in copied.get('rows', ())])
                 if measured_inputs:   # this version's copies were measured: only then is it read as measured (workspace_store.not_measured)
                     conn.execute('INSERT OR IGNORE INTO column_fan_measured(dataset_id) VALUES (?)', (done['dataset']['id'],))
                 if done['created'] and row['state'] != 'confirmed':

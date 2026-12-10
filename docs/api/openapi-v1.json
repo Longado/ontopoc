@@ -1,0 +1,995 @@
+{
+  "components": {
+    "schemas": {
+      "ActionRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "key": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "key"
+        ],
+        "type": "object"
+      },
+      "ActionRequestData": {
+        "additionalProperties": true,
+        "properties": {
+          "record": {
+            "type": "integer"
+          },
+          "request": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AggregateData": {
+        "additionalProperties": true,
+        "properties": {
+          "groups": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "groups_hidden": {
+            "type": "integer"
+          },
+          "groups_model_written": {
+            "type": "boolean"
+          },
+          "hidden_groups": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "type": "integer"
+          },
+          "rows_hidden": {
+            "type": "integer"
+          },
+          "table": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "value": {}
+        },
+        "type": "object"
+      },
+      "AggregateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed_only": {
+            "default": true,
+            "type": "boolean"
+          },
+          "fn": {
+            "default": "count",
+            "type": "string"
+          },
+          "group_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "link": {
+                    "type": "string"
+                  },
+                  "property": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "link",
+                  "property"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "measure": {
+            "type": "string"
+          },
+          "object_set": {
+            "$ref": "#/components/schemas/ObjectSet"
+          },
+          "order": {
+            "enum": [
+              "desc",
+              "asc"
+            ],
+            "type": "string"
+          },
+          "stats": {
+            "default": false,
+            "type": "boolean"
+          },
+          "top": {
+            "maximum": 30,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "object_set"
+        ],
+        "type": "object"
+      },
+      "Column": {
+        "additionalProperties": true,
+        "properties": {
+          "ai_generated": {
+            "type": "boolean"
+          },
+          "column": {
+            "type": "string"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "derived": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "boolean"
+          },
+          "model_written": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Condition": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "enum": [
+              "eq",
+              "ne",
+              "contains",
+              "name_is",
+              "gt",
+              "ge",
+              "lt",
+              "le",
+              "empty",
+              "filled"
+            ],
+            "type": "string"
+          },
+          "property": {
+            "description": "A property of the type, or derived:<name> for a derived property",
+            "type": "string"
+          },
+          "value": {
+            "description": "Not for empty and filled",
+            "type": "string"
+          }
+        },
+        "required": [
+          "property",
+          "op"
+        ],
+        "type": "object"
+      },
+      "Definition": {
+        "additionalProperties": true,
+        "properties": {
+          "confirmed_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirmed_on": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "self_confirmed": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Envelope": {
+        "additionalProperties": true,
+        "properties": {
+          "api_version": {
+            "type": "string"
+          },
+          "data": {},
+          "datasets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "rows_limited": {
+            "type": "boolean"
+          },
+          "standing": {
+            "$ref": "#/components/schemas/Standing"
+          }
+        },
+        "required": [
+          "api_version",
+          "data",
+          "rows_limited",
+          "standing",
+          "datasets"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "additionalProperties": true,
+        "properties": {
+          "api_version": {
+            "type": "string"
+          },
+          "error": {
+            "additionalProperties": true,
+            "properties": {
+              "code": {
+                "description": "bad_request, unauthorized, forbidden, not_found, conflict, unconfirmed, set_moved, bad_page_token, too_large, rate_limited, busy; a function call and an action request keep their own codes",
+                "type": "string"
+              },
+              "message": {
+                "description": "In the asker's language (Accept-Language)",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "standing": {
+            "$ref": "#/components/schemas/Standing"
+          }
+        },
+        "required": [
+          "api_version",
+          "error"
+        ],
+        "type": "object"
+      },
+      "FunctionCallData": {
+        "additionalProperties": true,
+        "properties": {
+          "record": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "table": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "FunctionCallRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "function": {
+            "type": "string"
+          },
+          "profile": {
+            "description": "A confirmed agent profile that grants the function: needed with a token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "function"
+        ],
+        "type": "object"
+      },
+      "Linked": {
+        "additionalProperties": false,
+        "properties": {
+          "link": {
+            "description": "A relation's English name",
+            "type": "string"
+          },
+          "object_set": {
+            "$ref": "#/components/schemas/ObjectSet"
+          },
+          "side": {
+            "description": "Which end of the relation the inner set is on; needed only for a relation of a type to itself",
+            "enum": [
+              "from",
+              "to"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "link",
+          "object_set"
+        ],
+        "type": "object"
+      },
+      "LoadData": {
+        "additionalProperties": true,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/Column"
+            },
+            "type": "array"
+          },
+          "enums": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "next_page_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "items": {
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "LoadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed_only": {
+            "default": true,
+            "type": "boolean"
+          },
+          "object_set": {
+            "$ref": "#/components/schemas/ObjectSet"
+          },
+          "page_size": {
+            "default": 100,
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "page_token": {
+            "description": "next_page_token of the page before, for the same set",
+            "type": "string"
+          }
+        },
+        "required": [
+          "object_set"
+        ],
+        "type": "object"
+      },
+      "ObjectSet": {
+        "additionalProperties": false,
+        "description": "Objects of one type: conditions ANDed, a view, a search word, one hop along a relation",
+        "properties": {
+          "linked": {
+            "$ref": "#/components/schemas/Linked"
+          },
+          "object_type": {
+            "description": "Needed unless linked names the way to it",
+            "type": "string"
+          },
+          "search": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          },
+          "where": {
+            "items": {
+              "$ref": "#/components/schemas/Condition"
+            },
+            "maxItems": 8,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "Standing": {
+        "additionalProperties": true,
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          },
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/Definition"
+            },
+            "type": "array"
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "description": "A token an admin made for a person (read or all)",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "session": {
+        "in": "cookie",
+        "name": "ontopoc_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Object sets, aggregates, published functions and action requests over the definitions a team confirmed. Every answer carries the standing and versions of what it read; definitions not confirmed are refused unless confirmed_only is false. Version 1 grows by additions only: clients ignore fields they do not know.",
+    "license": {
+      "identifier": "AGPL-3.0-only",
+      "name": "AGPL-3.0-only"
+    },
+    "title": "OntoPoc API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/actions/request": {
+      "post": {
+        "operationId": "requestAction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ActionRequestData"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "An agent's action request: a pending record a person approves; a refusal keeps its code and the call is kept",
+        "x-ontopoc-role": "viewer",
+        "x-ontopoc-token": "logged"
+      }
+    },
+    "/api/v1/actions/requests": {
+      "get": {
+        "operationId": "listActionRequests",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": true,
+                          "type": "object"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "The agent requests this reader may read, newest first",
+        "x-ontopoc-role": "viewer"
+      }
+    },
+    "/api/v1/actions/requests/{id}": {
+      "get": {
+        "operationId": "getActionRequest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": true,
+                          "type": "object"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "One agent request",
+        "x-ontopoc-role": "viewer"
+      }
+    },
+    "/api/v1/functions/call": {
+      "post": {
+        "operationId": "callFunction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FunctionCallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/FunctionCallData"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Run the published version of a function over what the caller may read; kept as a run record",
+        "x-ontopoc-role": "viewer",
+        "x-ontopoc-token": "read"
+      }
+    },
+    "/api/v1/functions/runs/{id}": {
+      "get": {
+        "operationId": "getFunctionRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": true,
+                          "type": "object"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "One of the caller's own run records",
+        "x-ontopoc-role": "viewer"
+      }
+    },
+    "/api/v1/objects/aggregate": {
+      "post": {
+        "operationId": "aggregateObjects",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AggregateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/AggregateData"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "One value, or a value per group, over an object set",
+        "x-ontopoc-role": "viewer",
+        "x-ontopoc-token": "read"
+      }
+    },
+    "/api/v1/objects/load": {
+      "post": {
+        "operationId": "loadObjects",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/LoadData"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "A page of an object set, in row order, with a token for the next",
+        "x-ontopoc-role": "viewer",
+        "x-ontopoc-token": "read"
+      }
+    },
+    "/api/v1/ontology": {
+      "get": {
+        "operationId": "getOntology",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": true,
+                          "type": "object"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "The definitions this reader may see, their versions, the published functions; for a builder also what is not confirmed and the actions",
+        "x-ontopoc-role": "viewer"
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The OpenAPI document"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "This document",
+        "x-ontopoc-role": "viewer"
+      }
+    },
+    "/api/v1/types/{type}": {
+      "get": {
+        "operationId": "getObjectType",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "confirmed_only",
+            "required": false,
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": true,
+                          "type": "object"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The answer, in the envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "One object type: its properties, views, links each way, objects and dataset version",
+        "x-ontopoc-role": "viewer"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    },
+    {
+      "session": []
+    }
+  ]
+}

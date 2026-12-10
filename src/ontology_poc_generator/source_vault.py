@@ -53,21 +53,25 @@ def _stream(key: bytes, nonce: bytes, length: int) -> bytes:
     return b''.join(blocks)[:length]
 
 
-def _subkeys(directory: Path | None) -> tuple[bytes, bytes]:
+def _subkeys(directory: Path | None, purpose: bytes = b'') -> tuple[bytes, bytes]:
+    """The encryption and authentication keys. With no purpose (a source's password), straight from the master key, as they always were; a purpose (b'cursor':
+    an /api/v1 page token) first derives a key of its own, so a value sealed for one purpose never opens as another's."""
     master = _master(directory)
+    if purpose:
+        master = hmac.new(master, b'purpose:' + purpose, hashlib.sha256).digest()
     return hmac.new(master, b'encrypt', hashlib.sha256).digest(), hmac.new(master, b'authenticate', hashlib.sha256).digest()
 
 
-def seal(directory: Path | None, plain: str) -> str:
-    encrypt, authenticate = _subkeys(directory)
+def seal(directory: Path | None, plain: str, purpose: bytes = b'') -> str:
+    encrypt, authenticate = _subkeys(directory, purpose)
     data, nonce = plain.encode('utf-8'), secrets.token_bytes(16)
     body = bytes(a ^ b for a, b in zip(data, _stream(encrypt, nonce, len(data))))
     tag = hmac.new(authenticate, _VERSION + nonce + body, hashlib.sha256).digest()
     return base64.b64encode(_VERSION + nonce + body + tag).decode('ascii')
 
 
-def unseal(directory: Path | None, sealed: str) -> str:
-    encrypt, authenticate = _subkeys(directory)
+def unseal(directory: Path | None, sealed: str, purpose: bytes = b'') -> str:
+    encrypt, authenticate = _subkeys(directory, purpose)
     try:
         raw = base64.b64decode(sealed, validate=True)
     except ValueError:
