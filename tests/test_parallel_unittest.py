@@ -199,7 +199,8 @@ class RunnerTests(unittest.TestCase):
         self.assertRegex(done.stdout, r'(?m)^FAILED \(.*errors=1')
 
     def test_a_module_whose_process_exits_badly_after_its_tests_pass_fails_the_run(self):
-        for how, code in (('lambda: os._exit(3)', '3'), ('lambda: os.kill(os.getpid(), signal.SIGSEGV)', '-11')):
+        # a death by signal is SIGKILL, not SIGSEGV or SIGABRT: macOS writes a crash report (and shows a window) for those
+        for how, code in (('lambda: os._exit(3)', '3'), ('lambda: os.kill(os.getpid(), signal.SIGKILL)', '-9')):
             with self.subTest(how=how):
                 with tempfile.TemporaryDirectory() as d:
                     tests = made_up_suite(Path(d), {'test_a': PASSING, 'test_exits': EXITS_AFTER_PASSING.format(how=how)})
