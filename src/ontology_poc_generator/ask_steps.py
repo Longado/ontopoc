@@ -38,7 +38,7 @@ from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.object_types import VIEW_PREFIX, type_id
 from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator.type_access import hidden_columns, hidden_values
-from ontology_poc_generator.ontopoc_query import MAX_STEPS, QueryError, compile_query, is_graph, parse as parse_query, to_text
+from ontology_poc_generator.ontopoc_query import MAX_STEPS, QueryError, compile_query, is_graph, measure_of, parse as parse_query, to_text
 from ontology_poc_generator.ontology_questions import condition_normalizer, _types as _ontology_types
 from ontology_poc_generator.public_ontology import normalize_proposal
 from ontology_poc_generator.recognition import model_failure_text
@@ -292,6 +292,9 @@ def _plan(conn, user, sc: dict, reply, known_views: set) -> tuple[list[dict], st
         try:
             query = compile_query(text, catalog, rows=True, steps=True)
             views += query.pop('views', [])   # a view written as o IN VIEW name is applied as one listed in the step's "views"
+            named = query.pop('named_measure', None)   # measure(name): a step runs its expansion (compile_query), with its view as the step's
+            if named is not None and (measure_of(catalog, named['element']) or {}).get('agg') == 'ratio':
+                raise QueryError(tr('一步只算一个数：比值度量要分两步，分子、分母各一步', 'A step works out one number: for a ratio measure, write two steps, its numerator and its denominator'))
         except QueryError as exc:
             return [], tr(f'第 {n} 步读不了：{exc}', f'Step {n} cannot be read: {exc}')
         except (KeyError, TypeError, AttributeError):

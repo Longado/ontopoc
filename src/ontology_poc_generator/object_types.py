@@ -1034,6 +1034,7 @@ def _label(conn, element_id: str) -> str:
             else tr(f'文档《{content["name"]}》', f'the document "{content["name"]}"') if element_id.startswith('document:')   # what a type's cited rules read (cited_rules)
             else tr(f'规则条目 {content.get("clause") or element_id}', f'the rule item {content.get("clause") or element_id}') if element_id.startswith('reqrule:')   # rule_items
             else value_types.label(element_id) if element_id.startswith((VALUE_TYPE_PREFIX, SHARED_PREFIX))   # a shared definition (shared_definitions)
+            else tr(f'“{content["name"]}”度量', f'the measure "{content["name"]}"') if element_id.startswith('measure:')   # a confirmed measure (measures)
             else tr(f'“{content["column"]}”的含义', f'the meanings of "{content["column"]}"'))
 
 
@@ -1379,8 +1380,22 @@ def _types_read(row: dict, conn=None) -> list[str]:
         return list(dict.fromkeys(type_id(t) for t in _function_types(content)))
     if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map
         return [type_id(content['vocabulary']), *([type_id(content['states']['type'])] if content.get('states') else [])]
+    if row['element_id'].startswith('measure:') and content.get('type'):   # a measure (measures): its type, and the type each dimension one relation away reads
+        return list(dict.fromkeys([type_id(content['type']), *(type_id(t) for t in _measure_far_types(conn, content))]))
     return ([type_id(content[e]) for e in ('from', 'to')] if row['element_id'].startswith(RELATION_PREFIX) else [type_id(content['type'])] if row['element_id'].startswith((ENUM_PREFIX, VIEW_PREFIX, ACTION_PREFIX))
             else [row['element_id']])
+
+
+def _measure_far_types(conn, content: dict) -> list[str]:
+    """The English names of the types a measure's dimensions reach through a relation (read from `conn`; none without it)."""
+    out = []
+    for d in content.get('by') or [] if conn is not None else []:
+        if d.get('via'):
+            row = element_row(conn, f'{RELATION_PREFIX}{d["via"][0]}')
+            if row is not None and row['content_json']:
+                r = _content(row)
+                out.append(r['to'] if r['from'] == content['type'] else r['from'])
+    return out
 
 
 def _function_types(content: dict) -> list[str]:

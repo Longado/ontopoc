@@ -93,6 +93,8 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/functions(/(update|confirm|debug))?', 'builder', by_path('edit_functions', {'/api/workspace/functions/confirm': 'confirm'})),   # written, edited and tried by a builder at the page (SIGNED_IN_POSTS), published by another (PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/shared(/[^/]+)?', 'viewer', None),   # value types and shared properties: every one for a builder, a confirmed one a column they may see uses for a viewer; types kept from the reader not named (shared_definitions)
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?', 'builder', by_path('edit_types', {'/api/workspace/shared/confirm': 'confirm'})),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS); reach writes nothing
+    ('GET', r'/api/workspace/measures(/[^/]+)?', 'viewer', None),   # confirmed measures: every one for a builder, a confirmed one for a viewer, none that reads a column kept from the reader; the whole-data value only to one no rule limits (measures)
+    ('POST', r'/api/workspace/measures(/(update|confirm|delete))?', 'builder', by_path('edit_types', {'/api/workspace/measures/confirm': 'confirm'})),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
     ('POST', r'/api/workspace/functions/(call|rerun)', 'viewer', 'ask'),   # a published function run over what the caller may read, kept as a run record; a token only through a profile that grants it
     ('GET', r'/api/workspace/mcp-servers(/[^/]+)?', 'builder', None),   # outside MCP servers and their tools, for a builder to pick from; the connection details for an admin only (outside_mcp)
     ('POST', r'/api/workspace/mcp-servers(/(update|delete|test))?', 'admin', 'admin'),   # register, change, delete and test one: an admin at the page (SIGNED_IN_POSTS); test reaches the outside server
@@ -271,6 +273,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/case-templates/confirm',  # a lab template's column mapping, a convention, confirmed by a person (case_template)
     '/api/workspace/functions/confirm',       # a function published: confirmed by a person who did not write or change it (published_functions, D19)
     '/api/workspace/shared/confirm',          # a value type or a shared property, confirmed by a person who did not write or change it (shared_definitions, D19)
+    '/api/workspace/measures/confirm',        # a measure, confirmed by a person who did not write or change it, with its whole-data value then (measures, D19)
     '/api/workspace/datasets/own',            # asking to own model-written words of columns one changed (own_words, D-1)
     '/api/workspace/datasets/own/confirm',    # ...and another person confirming it: the mark comes off in both their names (confirm_own)
 )
@@ -309,7 +312,9 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # who may author what: custom roles, and an asset's edit list or its owner, are set by a person at the page (rights)
                    '/api/users/roles', '/api/users/roles/update', '/api/users/roles/delete', '/api/workspace/editors',
                    # a value type or a shared property is written, edited and deleted by a builder at the page: no token writes one (shared_definitions, D17)
-                   '/api/workspace/shared', '/api/workspace/shared/update', '/api/workspace/shared/delete') + SOURCE_POSTS + MCP_SERVER_POSTS
+                   '/api/workspace/shared', '/api/workspace/shared/update', '/api/workspace/shared/delete',
+                   # a measure is written, edited and deleted by a builder at the page: no token writes one (measures, D17)
+                   '/api/workspace/measures', '/api/workspace/measures/update', '/api/workspace/measures/delete') + SOURCE_POSTS + MCP_SERVER_POSTS
 
 
 def token_allows(method: str, path: str) -> bool:
