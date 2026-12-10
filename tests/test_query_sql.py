@@ -629,6 +629,50 @@ class RowRuleLeakCases(leaks.LeakCase):
                 self.assertEqual(leaks.as_c1(json.loads(json.dumps(got))), leaks.as_c1(json.loads(json.dumps(lim[twin]))), key)
 
 
+def inline_by_letter(conn, sql, params):
+    """row_sql.inline as it read the SQL one letter at a time (before slice D's speed-up): the reading the faster one must give, letter for letter."""
+    from ontology_poc_generator.row_sql import literal
+    out, at, quote = [], 0, None
+    for c in sql:
+        if quote is not None:
+            if c == quote:
+                quote = None
+        elif c in ('"', "'", '`'):
+            quote = c
+        elif c == '[':
+            quote = ']'
+        elif c == '?':
+            if at >= len(params):
+                return None
+            written = literal(conn, params[at])
+            if written is None:
+                return None
+            out.append(written)
+            at += 1
+            continue
+        out.append(c)
+    return ''.join(out) if at == len(params) else None
+
+
+class InlineAsByLetter(unittest.TestCase):
+    def test_inline_writes_the_same_sql_as_the_letter_by_letter_reading(self):
+        """Every quoting SQLite has ('', "", ``, []), doubled quotes, a quote never closed, a ? inside each and outside, too few and too many parameters,
+        and parameters literal() cannot write (NaN, a BLOB): inline gives what the letter-by-letter reading gives, on made and on random SQL."""
+        from ontology_poc_generator import row_sql
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        made = ['', '?', '??', 'a = ?', "'?' = ?", '"?" = ?', '`?` = ?', '[?] = ?', "'it''s ?' = ?", '"a""?" = ?', "'never closed ?", '"never ?',
+                '[never ?', '`never ?', "x ] ? ' ? ' ?", 'x = ? AND y IN (?, ?)', "[a'b] = ? AND 'c]d' = ?", '"a[b" = ? AND [c"d] = ?']
+        values = [1, 2.5, -0.0, 10 ** 30, 'k', "it's", '', None, True, float('nan'), b'\x00', 'é\x00']
+        rnd = random.Random(1209)
+        cases = [(sql, values[:n]) for sql in made for n in range(5)]
+        for _ in range(3000):
+            sql = ''.join(rnd.choice('?"\'`[] ab=') for _ in range(rnd.randrange(0, 14)))
+            cases.append((sql, [rnd.choice(values) for _ in range(rnd.randrange(0, 5))]))
+        for sql, params in cases:
+            self.assertEqual(row_sql.inline(conn, sql, params), inline_by_letter(conn, sql, params), (sql, params))
+
+
 class UnreadableBytes(unittest.TestCase):
     """A stored value that is not UTF-8 text (a BLOB, a lone surrogate's bytes) is refused or read as the Python engine reads it."""
 
