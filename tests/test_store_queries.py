@@ -300,7 +300,7 @@ class Differential:
         self.same(f'{who} select', lambda *a: rows_seen(explorer.select(*a)), lambda *a: rows_seen(oracle.select(*a)), conn, user, explorer.normalize_query(q()))
         for f in fields:
             picked = values.get(f['key'], [])
-            spellings = [*picked, *(SPELLINGS if every_filter else SPELLINGS[:8]), *NUMBERS[:12], 'zz', '  ']
+            spellings = [*picked, *(SPELLINGS if every_filter and f['key'] not in self.EDGE else SPELLINGS[:8]), *NUMBERS[:12], 'zz', '  ']   # EDGE: every number, fewer texts
             for op in explorer.FILTER_OPS:
                 for value in (spellings if op not in explorer.NO_VALUE else ['']):
                     if value is None:
@@ -331,10 +331,16 @@ class Differential:
         for n in [*range(1, 25), 0, 10 ** 6]:
             self.same(f'{who} object', explorer.explore_object, oracle.explore_object, conn, user, english, n)
 
+    EDGE = ()   # field keys asked as a group and as a measure each on their own (ask_edge_charts), not in every pairing with the other fields
+
     def ask_charts(self, conn, user, english, fields, values):
         """Every kind, group, measure and statistic on all the rows; on a view and under a filter, the groups with a count and a sum."""
         who = user and user['username']
         via = [o['key'] for o in oracle.reach_options(conn, None, english)]
+        edge = [f for f in fields if f['key'] in self.EDGE]
+        fields = [f for f in fields if f['key'] not in self.EDGE]
+        if edge:
+            self.ask_edge_charts(conn, user, english, fields, edge, via)
         groups = [None, *(f['key'] for f in fields), *via, 'via:nothing:x']
         numeric = [f['key'] for f in fields if f['type'] in explorer.NUMBER_TYPES]
         others = [f['key'] for f in fields if f['type'] not in explorer.NUMBER_TYPES][:2]
@@ -368,6 +374,33 @@ class Differential:
                     chart(query, kind='table', group=group, measure=measure)
             for measure in numeric[:1]:
                 chart(query, kind='histogram', measure=measure, bins=5)
+
+    def ask_edge_charts(self, conn, user, english, fields, edge, via):
+        """The EDGE fields in charts: each as a group of every kind, counted and under every statistic of one plain measure, topped and ordered, and on
+        a view; each as a measure, by every statistic it takes, on all the rows, grouped by a plain field and through a relation, and as a histogram."""
+        who = user and user['username']
+        chart = lambda query, **c: self.same(f'{who} chart {c}', explorer.explore_chart, oracle.explore_chart, conn, user, query, c)
+        whole = {'type': english}
+        numeric = [f['key'] for f in fields if f['type'] in explorer.NUMBER_TYPES][:1]
+        views = [{'type': english, 'view': v['name']} for v in oracle.list_views(conn, english, None)]
+        for f in edge:
+            for kind in ('bar', 'pie', 'number', 'table'):
+                chart(whole, kind=kind, group=f['key'], fn='count')
+            for measure in numeric:
+                for fn in explorer.AGGREGATIONS:
+                    chart(whole, kind='bar', group=f['key'], measure=measure, fn=fn)
+            for extra in ({'top': 2}, {'order': 'asc'}, {'order': 'desc', 'top': 3}):
+                chart(whole, kind='bar', group=f['key'], fn='count', **extra)
+            for query in views:
+                chart(query, kind='bar', group=f['key'], fn='count')
+            fns = explorer.AGGREGATIONS if f['type'] in explorer.NUMBER_TYPES else ('count', 'count_distinct', 'min', 'sum')
+            for group in [None, *(g['key'] for g in fields[:2]), *via[:1]]:
+                for fn in fns:
+                    chart(whole, kind='bar', group=group, measure=f['key'], fn=fn)
+            for query in views:
+                chart(query, kind='bar', group=None, measure=f['key'], fn='sum')
+            for bins in (2, 7):
+                chart(whole, kind='histogram', measure=f['key'], bins=bins)
 
 
 class PlantedWorld(UseLayerCase, Differential):
@@ -434,11 +467,13 @@ LINKS = [{'id': f'l{i:02d}', 'thing': f't{i % 40:02d}', 'w': str(i)} for i in ra
 # power past the float range, yes/no outputs, an output that can be empty text, and a regexp_extract (worked out in Python, counted)
 FORMULAS = {'doubled': 'num * 2', 'third': 'round(num / 3, 2)', 'tag': "concat(team, '-', k)", 'big': 'num > 500', 'hidden': "if(txt > 'm', 1, 0)",
             'ratio': 'num / (num - 7)', 'huge': 'power(num, 60)', 'over7': 'num >= 7', 'blank': "concat(k, '')", 'letters': "regexp_extract(team, '[a-z]+')"}
+EDGE_FORMULAS = ('ratio', 'huge', 'over7', 'blank', 'letters')   # asked in charts one field at a time (Differential.EDGE)
 DOUBLED_VIEW = {'name': 'BigDoubled', 'type': 'thing', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 1000}]}
 
 
 class MadeWorld(SigningTestCase, Differential):
     """A made table holding what the readings must agree on, under every kind of rule."""
+    EDGE = tuple(f'derived:{name}' for name in EDGE_FORMULAS)
 
     def confirm(self, client, name, enums=()):
         for column in (*enums, None):
