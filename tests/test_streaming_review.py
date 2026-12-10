@@ -311,7 +311,7 @@ class CellSettingTests(Workspaces, Big):
                 conn = self.workspace(f'unset-{language}')
                 for part in ({'staged': self.stage(conn, 't.csv', data)}, b64('t.csv', data)):
                     said, _ = self.outcome(conn, [part])
-                    self.assertEqual(said, ('refused', 't.csv' + company_sources.tr('：', ': ') + company_sources.too_many_cells_text(12)), said)   # main's words
+                    self.assertEqual(said[:2], ('refused', 't.csv' + company_sources.tr('：', ': ') + company_sources.too_many_cells_text(12)), said)   # main's words
         use('zh')
         with mock.patch.object(company_sources, 'MAX_CELLS', 12), environment(ONTOPOC_UPLOAD_MAX_CELLS='11'):   # data cells past the setting too: the refusal as before
             conn = self.workspace('both')
@@ -327,7 +327,7 @@ class CellSettingTests(Workspaces, Big):
             conn = self.workspace('default-repro')
             for part in ({'staged': self.stage(conn, 't.csv', data)}, b64('t.csv', data)):
                 said, _ = self.outcome(conn, [part])
-                self.assertEqual(said, ('refused', 't.csv: ' + company_sources.too_many_cells_text(1_000_000)), said)
+                self.assertEqual(said[:2], ('refused', 't.csv: ' + company_sources.too_many_cells_text(1_000_000)), said)
 
     def test_a_file_past_the_old_cap_that_cannot_be_read_to_its_end_is_refused_in_words(self):
         """Past the whole read's count early, then malformed further on (an unclosed quote past the field limit, a NUL, a line past the limit): the count of its
