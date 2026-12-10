@@ -569,7 +569,12 @@ def stage_file(conn, stream, length: int, filename: str, user: dict | None) -> d
         path.unlink(missing_ok=True)
         meta.unlink(missing_ok=True)
         raise
+    log_line(conn, _stager(user), f'staged:{staged}', 'file_staged', after={'filename': name, 'bytes': length})   # the audit page: an admin's (a prefix it does not name)
     return {'staged': staged, 'filename': name, 'bytes': length}
+
+
+def _stager(user: dict | None) -> str:
+    return (user or {}).get('display_name') or tr('本机', 'This machine')
 
 
 _STAGING = threading.Lock()
@@ -610,6 +615,7 @@ def discard_staged(conn, ids, user: dict | None) -> int:
             (folder / f'{staged}.upload').unlink(missing_ok=True)
             meta_path.unlink(missing_ok=True)
             gone += 1
+            log_line(conn, _stager(user), f'staged:{staged}', 'file_discarded', after={'filename': meta.get('filename'), 'bytes': meta.get('bytes')})
     return gone
 
 
