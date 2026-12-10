@@ -665,6 +665,9 @@ class _Parsed:
                         return
                     except company_sources.TooManyCells as exc:
                         if not csv_file or cap <= company_sources.MAX_CELLS:
+                            data = self.data if self.data is not None else self.path.read_bytes()
+                            if csv_file and company_sources.data_cells_in(data) <= cap:   # past the whole read's count only because of its header: said so
+                                raise company_sources.TooManyCells(company_sources.whole_read_cap_text(company_sources.MAX_CELLS)) from exc
                             raise company_sources.TooManyCells(company_sources.too_many_cells_text(cap)) from exc
                 folder = import_staging.directory_of(conn)
                 if self.path is None:   # sent as base64, past the old cell cap: written out to be read a row at a time
@@ -899,11 +902,13 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None, prepare
     own = prepared is None
     if own:
         prepared = prepare(conn, parts, user, preview)
+    writing = False   # past the plan: a failure now removes the upload's staged files at once; a plan refused keeps them, to be named again
     try:
         jobs = _jobs(conn, prepared, user)
         signer = str(who or '').strip() or tr('未署名', 'unsigned')
         with one_telling(conn):   # one upload, one notice per person
             outcomes = []
+            writing = True
             for job in jobs:
                 plan = job['plan']
                 current = current_dataset(conn, plan['name'])
@@ -931,13 +936,22 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None, prepare
                 error = recheck_after_write(conn, plan['name'], signer) if done['created'] else None
                 outcomes.append({**_outcome(job, done), 'recheck_error': error, 'overwrites_action_rows': overwrites if done['created'] else []})
         if not preview:
-            for part in prepared:
-                if isinstance(part, dict) and part.get('_parsed') is not None:
-                    part['_parsed'].used()
+            _used(prepared)
         return outcomes
+    except BaseException:
+        if writing and not preview:
+            _used(prepared)
+        raise
     finally:
         if own:
             release(prepared)
+
+
+def _used(prepared: list) -> None:
+    """Each staged file of an upload removed: it was made, or its write failed after its plan (not left for the hourly sweep)."""
+    for part in prepared:
+        if isinstance(part, dict) and part.get('_parsed') is not None:
+            part['_parsed'].used()
 
 
 def has_ai_values(conn) -> bool:

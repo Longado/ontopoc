@@ -214,6 +214,27 @@ def data_cells(all_rows: list[list]) -> int:
     return 0 if at is None else sum(max(len(r), 1) for r in all_rows[at + 1:])
 
 
+def data_cells_in(data: bytes) -> int:
+    """data_cells of a CSV file's bytes, read a row at a time: only the first rows that are not blank are kept, to find the header as _start finds it."""
+    cells, kept, above = 0, [], None
+    for r in csv.reader(io.StringIO(_decode(data))):
+        cells += max(len(r), 1)
+        if above is None and _width(r) > 0:
+            kept.append((r, cells))
+            if len(kept) == 10:
+                above = kept[_start([row for row, _ in kept])][1]
+    if above is None:
+        above = kept[_start([row for row, _ in kept])][1] if kept else cells
+    return cells - above
+
+
+def whole_read_cap_text(cap: int) -> str:
+    """A CSV read whole (company_sources.MAX_CELLS on every line, its header included) refused by that count while its data rows fit the cell setting."""
+    return tr(f'这个 CSV 文件连同表头和它上面的行超过 {cap:,} 个单元格，这是整个读入的文件最多能有的，虽然数据行本身没有超过设置：请拆成几个文件，或只留要用的列',
+              f'This CSV file has more than {cap:,} cells counting its header and any lines above it, the most a file read whole may hold, though its data rows '
+              'alone are within the setting: split it into several files, or keep only the columns you need')
+
+
 def _formula_text(value) -> str:
     text = getattr(value, 'text', None) or str(value)   # an array formula is an object that holds its text
     return text if text.startswith('=') else '=' + text
