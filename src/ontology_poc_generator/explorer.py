@@ -1273,9 +1273,12 @@ def page_after(conn, user: dict | None, query: dict, after: int | None, size: in
             heavy_work.need()
         where, params = _condition(sel)
         seek = f' AND {s["rid"]} > ?'
-        got_rows = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE {where}{seek if after is not None else ""} '
+        formulas = [d for d in frame['derived'] if 'sql' in d]   # worked out on the page's rows, under the reader's rule (column_sql), as _fetch does
+        worked = ''.join(f', {column_sql(d, s["guard"])}' for d in formulas)
+        got_rows = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])}{worked} FROM {s["name"]} WHERE {where}{seek if after is not None else ""} '
                                 f'ORDER BY {s["rid"]} LIMIT {int(size)}', [*params, *([after] if after is not None else [])]).fetchall()
-        rows = [_row(frame, rid=g[0], pos=None, n=None, rec=dict(zip(s['columns'], g[1:]))) for g in got_rows]
+        keys, cut = [f'derived:{d["english_name"]}' for d in formulas], 1 + len(s['columns'])
+        rows = [_row(frame, rid=g[0], pos=None, n=None, rec=dict(zip(s['columns'], g[1:cut])), worked=dict(zip(keys, g[cut:]))) for g in got_rows]
         if len(rows) == size:   # whether a row follows: its row number alone, so a page hands Python no more than its own rows
             following = conn.execute(f'SELECT {s["rid"]} FROM {s["name"]} WHERE {where}{seek} ORDER BY {s["rid"]} LIMIT 1', [*params, rows[-1]['rid']]).fetchone()
             rows += [{'rid': following[0]}] if following else []
