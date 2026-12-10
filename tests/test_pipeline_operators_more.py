@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 from urllib.parse import quote
 
 from ontology_poc_generator.pipeline_expr import check_pattern, compile_expression
@@ -22,6 +23,10 @@ from ontology_poc_generator.pipeline_ops import new_context
 from tests.test_object_relations import table_csv
 from tests.test_pipeline_ops import Workspace, store
 from tests.test_two_person import SigningTestCase
+
+# The budget for the tests that use regexp_extract without being about its budget: its worker's start-up counts inside the budget, and a busy
+# machine can start it slowly. The tests about the budget keep its real values (2 s for a preview, 1 s, 0.5 s, 0.01 s where set).
+INCIDENTAL_PATTERN_BUDGET = 30.0
 
 PIPELINES = '/api/workspace/pipelines'
 ENGLISH = {'headers': {'Accept-Language': 'en'}}
@@ -79,6 +84,7 @@ class ExpressionFunctionTests(Workspace):
         values = [r[-1] for r in self.rows([self.calc('mod(n, m)')], 'nums', self.tables)]
         self.assertEqual(values, [1, None, -1])   # the sign of the dividend, as SQL's MOD; B is the counted row
 
+    @unittest.mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', INCIDENTAL_PATTERN_BUDGET)
     def test_each_function_gives_what_was_worked_out_by_hand(self):
         cases = {'ceil(n / 2)': [4, 5, -3], 'floor(n / 2)': [3, 4, -4], 'power(n, 2)': [49, 81, 49], "trim(s)": ['ab-12-x', 'cd-345-y', 'no digits'],
                  "lpad(id, 3, '0')": ['00A', '00B', '00C'], "regexp_extract(s, '[0-9]+')": ['12', '345', None],
@@ -466,7 +472,7 @@ class WorkerAnswerTests(unittest.TestCase):
 
         for answer in ([[1, None]], [['a']], [['a', None], ['b']], 'a', [('a', None)]):
             with self.subTest(answer=answer):
-                with pattern_scope(5.0) as scope:
+                with pattern_scope(INCIDENTAL_PATTERN_BUDGET) as scope:
                     scope.run([('x', 0, ['x'])])
                     scope.pipe.close()
                     scope.pipe = Lying(answer)
@@ -478,6 +484,7 @@ class WorkerAnswerTests(unittest.TestCase):
 
 
 class PatternWorkerTests(Workspace):
+    @unittest.mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', INCIDENTAL_PATTERN_BUDGET)
     def test_the_common_patterns_give_their_results_through_a_run_and_leave_no_worker(self):
         cells = [cell for cell, _ in COMMON_PATTERNS.values()]
         tables = store(self.conn, {'cells': [{'s': c} for c in cells]})
