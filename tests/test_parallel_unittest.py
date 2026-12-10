@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -87,6 +88,31 @@ class T(unittest.TestCase):
         with open(os.environ['STAMPS'], 'a') as f:
             f.write(f'{{__name__}} end {{time.time()}}\\n')
 """
+EXITS_AFTER_PASSING = """
+import atexit, os, signal, unittest
+atexit.register({how})
+class T(unittest.TestCase):
+    def test_passes(self):
+        pass
+"""
+FEWER_IN_A_WORKER = """
+import os, tempfile, unittest
+class T(unittest.TestCase):
+    def test_always(self):
+        pass
+if os.path.realpath(tempfile.gettempdir()) == os.path.realpath(os.environ['RUNNER_SYSTEM_TMP']):   # only where discover runs, not in a worker
+    class U(unittest.TestCase):
+        def test_only_outside_a_worker(self):
+            pass
+"""
+SLEEPY = """
+import time, unittest
+class T(unittest.TestCase):
+    def test_quick(self):
+        pass
+    def test_waits(self):
+        time.sleep(60)
+"""
 LOAD_TESTS = """
 import unittest
 class T(unittest.TestCase):
@@ -105,8 +131,10 @@ def made_up_suite(root: Path, modules: dict, package: bool = True) -> Path:
     if package:
         (tests / '__init__.py').write_text(INIT, encoding='utf-8')
     (tests / 'helper_not_a_test.py').write_text('raise SystemExit("not a test module")\n', encoding='utf-8')
-    for name, body in modules.items():
-        (tests / f'{name}.py').write_text(textwrap.dedent(body), encoding='utf-8')
+    for name, body in modules.items():   # 'deep/test_x' makes the folder deep (a package only when 'deep/__init__' is given too)
+        path = tests / f'{name}.py'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(body), encoding='utf-8')
     return tests
 
 
@@ -121,7 +149,7 @@ def run(tests: Path, *args: str, **extra: str) -> subprocess.CompletedProcess:
 def serial_count(tests: Path) -> int:
     """What python -m unittest discover -s tests runs, from the same folder."""
     done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'], cwd=tests.parent,
-                          capture_output=True, text=True, timeout=120)
+                          env={**os.environ, 'RUNNER_SYSTEM_TMP': tempfile.gettempdir()}, capture_output=True, text=True, timeout=120)
     return int(re.search(r'^Ran (\d+) tests?', done.stderr, re.M).group(1))
 
 
@@ -168,6 +196,48 @@ class RunnerTests(unittest.TestCase):
         done = run(tests, '-j', '2')
         self.assertEqual(done.returncode, 1)
         self.assertRegex(done.stdout, r'(?m)^ERROR: test_dies .*exit code 3')
+        self.assertRegex(done.stdout, r'(?m)^FAILED \(.*errors=1')
+
+    def test_a_module_whose_process_exits_badly_after_its_tests_pass_fails_the_run(self):
+        for how, code in (('lambda: os._exit(3)', '3'), ('lambda: os.kill(os.getpid(), signal.SIGSEGV)', '-11')):
+            with self.subTest(how=how):
+                with tempfile.TemporaryDirectory() as d:
+                    tests = made_up_suite(Path(d), {'test_a': PASSING, 'test_exits': EXITS_AFTER_PASSING.format(how=how)})
+                    serial = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'], cwd=tests.parent, capture_output=True, timeout=120)
+                    self.assertNotEqual(serial.returncode, 0)   # the serial run fails too
+                    done = run(tests, '-j', '2')
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertRegex(done.stdout, rf'(?m)^ERROR: test_exits .*exit code {code}\b')
+                    self.assertRegex(done.stdout, r'(?m)^FAILED \(.*errors=1')
+
+    def test_modules_in_sub_packages_run_as_discover_finds_them(self):
+        tests = made_up_suite(self.root, {'test_a': PASSING, 'deep/__init__': '', 'deep/test_deep': FAILING,
+                                          'deep/deeper/__init__': '', 'deep/deeper/test_a': PASSING,
+                                          'not_a_package/test_skipped_by_discover': FAILING})
+        self.assertEqual(serial_count(tests), 7)
+        done = run(tests, '-j', '2')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('FAIL: test_fails (deep.test_deep.T.test_fails)', done.stdout)
+        self.assertRegex(done.stdout, r'(?m)^Ran 7 tests in [\d.]+s$')
+        self.assertRegex(done.stdout, r'(?m)^FAILED \(failures=1, errors=1\)$')
+        self.assertIn('deep.deeper.test_a', done.stdout)
+
+    def test_a_count_that_differs_from_discover_fails_the_run(self):
+        tests = made_up_suite(self.root, {'test_a': PASSING, 'test_fewer': FEWER_IN_A_WORKER})
+        self.assertEqual(serial_count(tests), 4)
+        done = run(tests, '-j', '2')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertRegex(done.stdout, r'(?m)^Ran 3 tests in [\d.]+s$')
+        self.assertRegex(done.stdout, r'(?m)^ERROR: the workers loaded 3 tests, discover finds 4\b')
+        self.assertRegex(done.stdout, r'(?m)^FAILED')
+
+    def test_a_module_past_its_timeout_is_killed_and_named_with_the_test_it_was_on(self):
+        tests = made_up_suite(self.root, {'test_a': PASSING, 'test_sleepy': SLEEPY})
+        started = time.monotonic()
+        done = run(tests, '-j', '2', '--module-timeout', '3')
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertRegex(done.stdout, r'(?m)^ERROR: test_sleepy .*timed out after 3s.*last test started: test_waits \(test_sleepy\.T\.test_waits\)')
         self.assertRegex(done.stdout, r'(?m)^FAILED \(.*errors=1')
 
     def test_the_tests_package_is_imported_before_a_module_that_does_not_import_it(self):
