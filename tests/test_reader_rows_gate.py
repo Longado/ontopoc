@@ -70,29 +70,56 @@ class ProbeCoverageTests(unittest.TestCase):
             self.assertTrue(reason.strip(), site)
 
 
-def calls_of(sources: dict, producer: str) -> set[str]:
-    """The service's functions (module.top-level function) that call `producer` (module.function), from {module: source}: by its bare name in its own module
-    or where it is imported by name, and as module.function where the module is imported."""
+@functools.lru_cache(maxsize=None)
+def _names(text: str) -> tuple:
+    """One module read once: (its `from x import a as b` as (x, a, b), its `import x as y` as (x, y), every name it reads as (top-level function or
+    '<module>', name, None) and every module.attribute as (function, module name, attribute))."""
     import ast
+    tree = ast.parse(text)
+    froms = [(n.module or '', a.name, a.asname or a.name) for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names]
+    imports = [(a.name, a.asname or a.name) for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+    reads = []
+
+    def visit(node, top):
+        for child in ast.iter_child_nodes(node):
+            inside = top or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load):
+                reads.append((inside or '<module>', child.id, None))
+            elif isinstance(child, ast.Attribute) and isinstance(child.value, ast.Name):
+                reads.append((inside or '<module>', child.value.id, child.attr))
+            visit(child, inside)
+    visit(tree, None)
+    return froms, imports, reads
+
+
+def calls_of(sources: dict, producer: str) -> set[str]:
+    """The service's functions (module.top-level function, or module.<module> at module level) that use `producer` (module.function), from {module: source}:
+    by its bare name in its own module or where it is imported by name, and as module.function where the module is imported. A use is any reading of the
+    name, called or not: handed on as a value (a callback, a default, a table of functions) it is used there too."""
     module, name = producer.split('.')
     found = set()
     for here, text in sources.items():
-        tree = ast.parse(text)
-        bare = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and (n.module or '').endswith(module) for a in n.names if a.name == name}
-        bare |= {name} if here == module else set()
-        modules = {a.asname or a.name.rsplit('.', 1)[-1] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == 'ontology_poc_generator'
-                   for a in n.names if a.name == module} | {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names if a.name.endswith(f'.{module}')}
-
-        def visit(node, top):
-            for child in ast.iter_child_nodes(node):
-                inside = top or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)
-                if isinstance(child, ast.Call):
-                    f = child.func
-                    if (isinstance(f, ast.Name) and f.id in bare) or (isinstance(f, ast.Attribute) and f.attr == name and isinstance(f.value, ast.Name) and f.value.id in modules):
-                        found.add(f'{here}.{inside}')
-                visit(child, inside)
-        visit(tree, None)
+        froms, imports, reads = _names(text)
+        bare = {alias for source, n, alias in froms if source.endswith(module) and n == name} | ({name} if here == module else set())
+        modules = {alias for source, n, alias in froms if source == 'ontology_poc_generator' and n == module} | {alias for n, alias in imports if n.endswith(f'.{module}')}
+        found |= {f'{here}.{inside}' for inside, first, attr in reads if (attr is None and first in bare) or (attr == name and first in modules)}
     return found
+
+
+def code_strings(text: str):
+    """(top-level function or '<module>', the string) for every string constant of a module's code: docstrings are left out, comments are not in the tree."""
+    import ast
+    tree = ast.parse(text)
+    docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant) and isinstance(n.body[0].value.value, str)}
+
+    def visit(node, top):
+        for child in ast.iter_child_nodes(node):
+            inside = top or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)
+            if isinstance(child, ast.Constant) and isinstance(child.value, str) and id(child) not in docs:
+                yield inside or '<module>', child.value
+            yield from visit(child, inside)
+    yield from visit(tree, None)
 
 
 class AllRowFactTests(unittest.TestCase):
@@ -114,18 +141,9 @@ class AllRowFactTests(unittest.TestCase):
                 self.assertTrue(reason.strip(), caller)
 
     def test_the_stored_column_profile_is_read_only_where_listed(self):
-        import ast
         import re
         named = re.compile(r'distinct_count|missing_count|value_counts_json|SELECT \* FROM "column"')
-        found = set()
-        for module, text in self.sources().items():
-            def visit(node, top):
-                for child in ast.iter_child_nodes(node):
-                    inside = top or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)
-                    if isinstance(child, ast.Constant) and isinstance(child.value, str) and named.search(child.value):
-                        found.add(f'{module}.{inside or "<module>"}')
-                    visit(child, inside)
-            visit(ast.parse(text), None)
+        found = {f'{module}.{where}' for module, text in self.sources().items() for where, value in code_strings(text) if named.search(value)}
         self.assertEqual(found, set(reader_probe.PROFILE_SITES))
 
     def test_the_known_open_ones_do_not_grow(self):
@@ -138,9 +156,25 @@ class AllRowFactTests(unittest.TestCase):
         self.assertIn('planted.told', calls_of(planted, 'object_relations.shared_pairs'))
         also = {**sources, 'planted': 'from ontology_poc_generator import object_views\n\ndef shown(conn, c):\n    return object_views.view_summary(conn, c)\n'}
         self.assertIn('planted.shown', calls_of(also, 'object_views.view_summary'))
-        # the walk-pairs leak: scope decided on a count over every row (shared_pairs without the reader). Its call must stay the per-reader one.
-        scope = sources['workspace_questions']
-        self.assertIn('shared_pairs(conn, content, reader)', scope)
+        # handed on as a value is a use too
+        passed = {**sources, 'planted': 'from ontology_poc_generator.object_relations import shared_pairs as counted\n\nKEEP = {"pairs": counted}\n\ndef later(conn, c, r):\n    return list(map(counted, [conn], [c], [r]))\n'}
+        self.assertTrue({'planted.<module>', 'planted.later'} <= calls_of(passed, 'object_relations.shared_pairs'))
+        # a docstring or a comment naming a profile column is not a read of it
+        self.assertEqual(list(code_strings('def f():\n    """reads distinct_count"""\n    # value_counts_json\n    return 1\n')), [])
+        self.assertEqual([v for _, v in code_strings('def f(conn):\n    """doc"""\n    return conn.execute("SELECT distinct_count FROM t")\n')], ['SELECT distinct_count FROM t'])
+
+    def test_the_pair_count_has_no_reader_of_every_row(self):
+        """The walk-pairs leak: scope decided on a count over every row (shared_pairs had no reader). Now a reader is required, and no use passes None."""
+        import ast
+        import inspect
+        from ontology_poc_generator.object_relations import shared_pairs
+        self.assertIs(inspect.signature(shared_pairs).parameters['reader'].default, inspect.Parameter.empty)
+        for module, text in self.sources().items():
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, ast.Call) and getattr(node.func, 'id', getattr(node.func, 'attr', None)) == 'shared_pairs':
+                    given = [*node.args[2:3], *(k.value for k in node.keywords if k.arg == 'reader')]
+                    self.assertEqual(len(given), 1, module)
+                    self.assertFalse(isinstance(given[0], ast.Constant), module)
 
 
 class PlantedReadTests(unittest.TestCase):

@@ -345,16 +345,18 @@ def shared_pairs(conn, content: dict, reader) -> int | None:
     def count() -> int:
         rules = {e: reader_rows.where(conn, d, reader, [c[1] for c in conn.execute(f'PRAGMA main.table_info({_quote(d["table_name"])})')], _quote)
                  for e, d in ds.items()}
-        return _pair_count(conn, {e: _quote(d['table_name']) for e, d in ds.items()}, cols, form, rules)
+        return _pair_count(conn, {e: _quote(d['table_name']) for e, d in ds.items()}, cols, form, rules, tidied=True)   # blank keys dropped as _shared_pairs drops them
     return query_sql.key_check(conn, cache, count)
 
 
-def _pair_count(conn, tables: dict, cols: dict, form: str, rules: dict | None = None) -> int:
+def _pair_count(conn, tables: dict, cols: dict, form: str, rules: dict | None = None, tidied: bool = False) -> int:
     """How many pairs of rows a join on the shared key makes: for each key both sides have, the rows of one side times the rows of the other. `rules`: each
-    side's (condition, params) from reader_rows.where, to count over a reader's rows only."""
+    side's (condition, params) from reader_rows.where, to count over a reader's rows only. `tidied`: a key part is blank when it is blank in the form keys
+    are matched in (a cell of spaces is), as workspace_questions._shared_pairs drops it; else when the stored cell is (the relation check's numbers)."""
     rules = rules or {}
+    filled = lambda end: (' AND '.join(f"NULLIF({form}(t.{_quote(c)}), '') IS NOT NULL" for c in cols[end]) if tidied else _all_filled('t', cols[end]))
     grouped = lambda end: (f'SELECT {", ".join(f"{form}({_quote(c)}) AS k{i}" for i, c in enumerate(cols[end]))}, COUNT(*) AS n FROM {tables[end]} t '
-                           f'WHERE {_all_filled("t", cols[end])}{f" AND {rules[end][0]}" if end in rules else ""} '
+                           f'WHERE {filled(end)}{f" AND {rules[end][0]}" if end in rules else ""} '
                            f'GROUP BY {", ".join(f"{form}({_quote(c)})" for c in cols[end])}')   # by the key itself: GROUP BY k0 would read a column called k0
     on = ' AND '.join(f'a.k{i} = b.k{i}' for i in range(len(cols['from'])))
     params = [*(rules['from'][1] if 'from' in rules else ()), *(rules['to'][1] if 'to' in rules else ())]
