@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS action_record (
     state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'withdrawn', 'expired', 'needs_look')),
     submitted_by TEXT, submitted_by_user_id INTEGER, submitted_at TEXT NOT NULL, decided_by TEXT, decided_by_user_id INTEGER, decided_at TEXT, note TEXT, why TEXT, new_version INTEGER,
     undo_of INTEGER, op TEXT, steps_json TEXT);   -- op: edit (or NULL, before R12a), create, delete or chain; steps_json: a chain's params and planned steps
+-- one edit or delete action over an object set (action_batches): the set frozen at the submit, one child action_record per object (action_record.batch_id)
+CREATE TABLE IF NOT EXISTS action_batch (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, action_version INTEGER NOT NULL, type_id TEXT NOT NULL, op TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('all', 'each')),
+    set_json TEXT NOT NULL, set_versions_json TEXT NOT NULL, dataset TEXT NOT NULL, dataset_version INTEGER NOT NULL, params_json TEXT NOT NULL, reason TEXT, count INTEGER NOT NULL,
+    skipped_json TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'withdrawn', 'expired', 'needs_look')),
+    submitted_by TEXT, submitted_by_user_id INTEGER, submitted_at TEXT NOT NULL, token_id INTEGER, decided_by TEXT, decided_by_user_id INTEGER, decided_at TEXT, note TEXT, why TEXT,
+    new_version INTEGER, undo_of INTEGER, idempotency_key TEXT, request_hash TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS action_batch_key ON action_batch(COALESCE(submitted_by_user_id, 0), COALESCE(token_id, 0), idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS pipeline_version (
     pipeline_id TEXT NOT NULL, version INTEGER NOT NULL, definition_json TEXT NOT NULL, saved_by TEXT, saved_by_user_id INTEGER, saved_at TEXT NOT NULL,
     PRIMARY KEY (pipeline_id, version));
@@ -200,11 +208,12 @@ def open_workspace(path) -> sqlite3.Connection:
                           ('element_state', 'content_json'), ('element_state', 'anchors_json'), ('element_state', 'proposed_by'), ('element_state', 'reason'),
                           ('dataset', 'who_user_id'), ('element_state', 'confirmed_by_user_id'), ('element_state', 'proposed_by_user_id'), ('log', 'user_id'), ('log', 'via_token'),
                           ('element_state', 'cause'), ('element_state', 'via'), ('confirmation', 'snapshot_json'), ('llm_review', 'distinct_rows'), ('llm_review', 'detail_json'),
-                          ('api_token', 'scope'), ('api_token', 'expires_at'), ('action_record', 'undo_of'), ('action_record', 'op'), ('action_record', 'steps_json'),
+                          ('api_token', 'scope'), ('api_token', 'expires_at'), ('action_record', 'undo_of'), ('action_record', 'op'), ('action_record', 'steps_json'), ('action_record', 'batch_id'),
                           ('data_source', 'tls'), ('data_source', 'ca_pem'), ('data_source', 'rest_json'), ('refresh_run', 'error_public'), ('schedule', 'created_by_user_id'), ('user', 'attrs_json'), ('row_rule', 'user_attr'),
                           ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
-            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of", "batch_id") or column.endswith("user_id") else "TEXT"}')
+    conn.execute('CREATE INDEX IF NOT EXISTS action_record_batch ON action_record(batch_id)')   # a batch's children (action_batches), once the column is there
     _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
     log_chain.add_columns(conn)   # the log's token id, address and hash (V6), and its indexes
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one

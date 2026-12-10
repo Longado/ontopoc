@@ -237,7 +237,10 @@ def _check_notice_conditions(conn, t: dict, raw, user: dict | None) -> list[dict
     out = []
     for c in raw:
         if 'aggregate' not in c:
-            out += _check_conditions(conn, t, props, [c])
+            conditions, order = _check_conditions(conn, t, props, [c])
+            if order:   # the order between actions is the action's own, checked at its submit: a notice has none
+                raise TypeRefused(tr('通知的条件只能是属性或统计条件，行为之间的先后写在行为本身', 'A notice condition is a property or an aggregate condition: the order between actions belongs to the action itself'))
+            out += conditions
             continue
         agg = c['aggregate'] if isinstance(c['aggregate'], dict) else {}
         found = _aggregate_ends(conn, t['english_name'], agg.get('relation'))

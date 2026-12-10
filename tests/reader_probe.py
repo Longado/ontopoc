@@ -216,8 +216,9 @@ ALL_ROW_FORMS = {   # producer: (its parameters with their defaults, as the sour
     'workspace_store.fan_origins': ({'conn': None, 'dataset_id': None, 'reader': None}, lambda a: a['reader'] is None, lambda conn, a: _dataset_named(conn, a['dataset_id'])),
     'derived_properties.open_new_values': ({'conn': None, 'row': None}, lambda a: True,   # on every derived line it is called for, whatever the property's state
                                            lambda conn, a: _type_dataset(conn, (json.loads(a['row']['content_json']).get('types') or [None])[-1])),
-    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False},
-                             lambda a: a['reader'] is False and not a['every'], lambda conn, a: (a['dataset'] or {}).get('name')),
+    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False, 'index': None,
+                              'grouped': False},
+                             lambda a: a['reader'] is False and not a['every'] and a['index'] is None, lambda conn, a: (a['dataset'] or {}).get('name')),   # an index: read by key_index
 }
 READER_PATHS: dict[tuple[str, str], tuple[str, object]] = {   # (producer, caller anywhere above it): (why it is per reader there, a test on the caller's locals or None)
     ('object_views.view_summary', 'object_views.list_views'): ('the view\'s counts a person reads: over their rows (the latest rule)', None),

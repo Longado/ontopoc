@@ -138,6 +138,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/relations(/(update|confirm|preview))?', 'builder', by_path('edit_types', {'/api/workspace/relations/confirm': 'confirm'})),
     ('POST', r'/api/workspace/queue/(confirm|confirm-group|send-back)', 'builder', 'confirm'),
     ('POST', r'/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?', 'builder', by_path('edit_actions', {'/api/workspace/actions/confirm': 'confirm', '/api/workspace/actions/decide': 'decide_actions'})),   # a person may not approve their own submission (object_actions.decide)
+    ('POST', r'/api/workspace/actions/batch(/(decide|withdraw|undo))?', 'builder', by_path('edit_actions', {'/api/workspace/actions/batch/decide': 'decide_actions'})),   # one action over an object set: submitted, decided by another person, withdrawn, undone as a whole (action_batches)
     ('GET', r'/api/workspace/notices', 'viewer', None),   # each person's own notices
     ('GET', r'/api/workspace/watches(/[0-9]+)?', 'viewer', None),   # the watches a person may read (watches.readable): what they watch, and their own last number
     ('POST', r'/api/workspace/watches(/(update|delete|run))?', 'builder', 'manage_watches'),   # a builder defines a watch and names who hears; run: recompute now (a watcher never acts)
@@ -241,7 +242,7 @@ READ_TOKEN_POSTS = ('/api/workspace/ask', '/api/workspace/query', '/api/workspac
 
 # What a read token may call though it is refused there: an agent's action request, so the refusal is said with its reason code and kept in the log of agent
 # requests like every other call (agent_requests). Not a read: nothing reaches the queue from a read token.
-LOGGED_TOKEN_POSTS = ('/api/workspace/agent-requests', '/api/v1/actions/request')
+LOGGED_TOKEN_POSTS = ('/api/workspace/agent-requests', '/api/v1/actions/request', '/api/workspace/actions/batch')   # the last: a token's batch (agent_requests.submit_batch)
 
 
 def read_token_allows(method: str, path: str) -> bool:
@@ -260,6 +261,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/pipelines/confirm',
     '/api/workspace/actions/confirm',         # an action's definition
     '/api/workspace/actions/decide',          # approve (or reject) a submitted change: one route, decided before the body is read
+    '/api/workspace/actions/batch/decide',    # ...and a batch of them, one action over an object set (action_batches)
     '/api/workspace/queue/confirm',           # any of the above from the review queue
     '/api/workspace/queue/confirm-group',     # what one upload moved, confirmed together
     '/api/workspace/checked',                 # "checked by <person>" on a board card or a saved answer: the mark carries a person's name
