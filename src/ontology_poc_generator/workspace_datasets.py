@@ -638,6 +638,15 @@ def _by_key_text() -> str:
               f'A file of more than {company_sources.MAX_CELLS:,} cells cannot update by key: overwrite instead, or split the file')
 
 
+def _data_cells_fit(data: bytes, cap: int) -> bool:
+    """Whether a CSV the whole read refused on its count holds at most `cap` cells below its header. A file that cannot be read to its end (a quote never
+    closed, a cell past the field limit, text in no encoding read) is not counted: False, so it is refused as too many cells, as before."""
+    try:
+        return company_sources.data_cells_in(data) <= cap
+    except (csv.Error, SourceFileError):
+        return False
+
+
 class _Parsed:
     """One staged file, read: `sources` as load_table_file(…, places=True)['sources'] gives them (or the SourceFileError it raises), `big` above the old caps."""
 
@@ -671,8 +680,7 @@ class _Parsed:
                         return
                     except company_sources.TooManyCells as exc:
                         if not csv_file or cap <= company_sources.MAX_CELLS:
-                            data = self.data if self.data is not None else self.path.read_bytes()
-                            if csv_file and company_sources.data_cells_in(data) <= cap:   # past the whole read's count only because of its header: said so
+                            if csv_file and cap < company_sources.MAX_CELLS and _data_cells_fit(self.data if self.data is not None else self.path.read_bytes(), cap):   # a lowered setting, past the whole read's count only because of its header: said so
                                 raise company_sources.TooManyCells(company_sources.whole_read_cap_text(company_sources.MAX_CELLS)) from exc
                             raise company_sources.TooManyCells(company_sources.too_many_cells_text(cap)) from exc
                 folder = import_staging.directory_of(conn)
