@@ -1649,7 +1649,7 @@ def type_detail(conn, english_name: str, user: dict | None) -> dict:
     dataset = current_dataset(conn, content['dataset'])
     cols = dataset_columns(conn, dataset['id']) if dataset else {}
     unsent = hidden_values(conn, row['element_id'])
-    fanned = fan_marks(conn, dataset['id']) if dataset else set()
+    fanned = fan_marks(conn, dataset['id'], reader_rows.reader_of(conn, user)) if dataset else set()   # over their rows, when a row rule limits them
     props = [{**p, 'key': p['column'] in content['key'], 'hide_values': p['column'] in unsent, 'fan': fan_note() if p['column'] in fanned else None, 'meanings': _meaning_view(conn, content, p, cols, dataset, user) if p['enum'] else None,
               **({'unit': unit} if (unit := value_types.unit_of(conn, p)) else {})} for p in content['properties']]   # a unit from the value type it uses, only then
     limited = restriction(conn, row['element_id'], user) is not None

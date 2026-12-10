@@ -81,8 +81,8 @@ WHOLE_DATA_SITES: dict[tuple[str, str], str] = {
 #   NAMES       it reads only what the fact names (a column, its type), none of the figures
 #   PATH        it reads the figures only to choose what to do; no figure of them reaches anyone's output
 PER_READER, ROOT_ONLY, GUARDED, OPEN, NAMES, PATH = 'per reader', 'root only', 'guarded', 'OPEN', 'names', 'path'
-LATEST = 'a view\'s latest rule picks the latest row of each key over every row: a later row the person may not read takes out the one they may'
-FAN = 'measured over every output row of a pipeline run (workspace_pipelines, column_fan); said on a type a row rule may limit, with no guard'
+FAN_MINE = ('measured over every output row of a pipeline run (column_fan) for the team; for a person a row rule limits, with their reader, over their rows only '
+            '(column_fan_side, fan_copy: a source row on two of their rows)')
 ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
     'object_relations.shared_pairs': {
         'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
@@ -105,13 +105,14 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'workspace_pipelines.resolve_inputs': (GUARDED, 'a view on a row-ruled dataset is refused as a pipeline input'),
     },
     'workspace_store.fan_marks': {
-        'object_types.type_detail': (OPEN, FAN),
-        'explorer._fan_notes': (OPEN, FAN),
-        'review_queue._type_lines': (OPEN, FAN),
+        'object_types.type_detail': (PER_READER, FAN_MINE),
+        'explorer._fan_notes': (PER_READER, FAN_MINE),
+        'review_queue._type_lines': (PER_READER, FAN_MINE),
         'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset, or one a pipeline wrote from rows kept from the person, is hidden from all but admins (dataset_hidden)'),
     },
     'workspace_store.fan_origins': {
-        'workspace_store.fan_pipelines': (OPEN, f'{FAN}; it refuses a sum or an average in Q&A (workspace_questions._fanned)'),
+        'workspace_store.fan_marks': (PER_READER, 'only with a reader, and with that reader: the number columns whose mark stands over their rows'),
+        'workspace_store.fan_pipelines': (PER_READER, f'{FAN_MINE}; it refuses a sum or an average in Q&A (workspace_questions._fanned) and marks a derived function'),
         'workspace_pipelines.build_context': (GUARDED, 'a pipeline\'s own context; a row-ruled dataset is refused as its input'),
     },
     # the stored column profile (table "column": distinct_count, missing_count, value_counts_json), counted over every row of a version: it may choose a
@@ -176,7 +177,7 @@ PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_datasets.dataset_detail': (ROOT_ONLY, 'a row-ruled dataset is admins\' only (dataset_hidden; tests.test_row_rule_leaks_2.ColumnProfileTests)'),
     'workspace_datasets._near_key': (ROOT_ONLY, 'only from dataset_detail, after dataset_hidden'),
 }
-OPEN_AT_MOST = 7   # the OPEN entries above: a new one is a new leak, not a new entry
+OPEN_AT_MOST = 0   # the OPEN entries above: none since codex/all-row-facts; a new one is a new leak, not a new entry
 
 
 STORE_READERS = {'dataset_records', '_records_in_chunks', 'each_record', '_repeated_keys'}   # the store's readers: a site is the function above them (as above reader_rows)
@@ -407,6 +408,8 @@ def gap_rows(path) -> None:
             row = table_row(conn, _quote(table))   # rowid, or its other name (sql_names)
             conn.execute(f'UPDATE {_quote(table)} SET {row} = {row} + ?', (GAP_FAR,))   # out of the way first: no number is held twice on the way
             conn.execute(f'UPDATE {_quote(table)} SET {row} = {row} - ?', (GAP_FAR - 1,))
+        conn.execute('UPDATE fan_copy SET n = n + ?', (GAP_FAR,))   # what is kept by row number moves with its row
+        conn.execute('UPDATE fan_copy SET n = n - ?', (GAP_FAR - 1,))
         conn.execute('COMMIT')
     finally:
         conn.close()

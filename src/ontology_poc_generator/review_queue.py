@@ -20,6 +20,7 @@ from ontology_poc_generator.object_actions import action_state, action_visible, 
 from ontology_poc_generator.object_views import confirm_view, describe, open_new_values, seen_of_view, view_state, view_summary, view_visible
 from ontology_poc_generator.workspace_pipelines import (
     _inputs_now, confirm_pipeline, output_states, pipeline_state, pipeline_visible, waiting_on as pipeline_waiting)
+from ontology_poc_generator import reader_rows
 from ontology_poc_generator.row_rules import restriction, without_rules
 from ontology_poc_generator.type_access import hidden_columns, reads_hidden
 from ontology_poc_generator.workspace_store import drop_was, fan_note, current_dataset, fan_marks, log_line
@@ -30,7 +31,8 @@ ORDER = {'needs_look': 0, 'pending': 1, 'checked': 1, 'proposed': 2}
 MAX_REASON = 300
 
 
-def _type_lines(conn, row: dict, content: dict, limited: bool = False, hidden: frozenset = frozenset(), rules: list[dict] | None = None, own_rows: bool = False) -> list[dict]:
+def _type_lines(conn, row: dict, content: dict, limited: bool = False, hidden: frozenset = frozenset(), rules: list[dict] | None = None, own_rows: bool = False,
+                user: dict | None = None) -> list[dict]:
     anchors = json.loads(row['anchors_json']) if row['anchors_json'] else {}
     lines = []
     if limited:   # a row rule keeps part of the data from this person: no count of the whole data
@@ -39,7 +41,7 @@ def _type_lines(conn, row: dict, content: dict, limited: bool = False, hidden: f
         lines.append({'ok': True, 'text': tr(f'主键“{" + ".join(content["key"])}”在 {anchors["dataset"]} 第 {anchors["version"]} 版的全部 {anchors["key_rows"]} 行上唯一，没有空值', f'The key "{" + ".join(content["key"])}" is unique on all {anchors["key_rows"]} rows of {anchors["dataset"]} version {anchors["version"]}, with no empty values')})
     lines.append({'ok': True, 'text': tr(f'{len(content["properties"])} 个属性，来自 {content["dataset"]}', f'{len(content["properties"])} properties, from {content["dataset"]}')})
     dataset = current_dataset(conn, content['dataset'])
-    fanned = fan_marks(conn, dataset['id']) if dataset else set()
+    fanned = fan_marks(conn, dataset['id'], reader_rows.reader_of(conn, user)) if dataset else set()   # over their rows, when a row rule limits them
     names = {**{c: c for c in content['key']}, **{p['column']: p['name'] for p in content['properties']}}
     lines += [{'ok': False, 'text': tr(f'“{name}”{fan_note()}（只提醒，不拦着确认）', f'"{name}" {fan_note()} (a warning only; it does not stop confirming)')} for column, name in names.items() if column in fanned]   # not a reason to stop: what is built on it should know
     for column, state in conn.execute("SELECT substr(d.depends_on, ?), s.state FROM element_dep d JOIN element_state s ON s.element_id = d.depends_on "
@@ -154,7 +156,7 @@ def _item(conn, row: dict, user: dict | None, light: bool = False) -> dict | Non
         view = _state_view(conn, row, user, saved_only=True)   # the queue is read on every page: no data row is read for value rules (the type's page counts them)
         base = {'kind': 'type', 'title': content['name'], 'id': content['english_name'], 'lines': []}
         if not light:
-            base['lines'] = _type_lines(conn, row, content, view['limited_by_rule'], hidden, rules_readout(conn, element_id, _content(row), dataset, user, saved_only=True), own_rows)
+            base['lines'] = _type_lines(conn, row, content, view['limited_by_rule'], hidden, rules_readout(conn, element_id, _content(row), dataset, user, saved_only=True), own_rows, user)
             view['seen'] = None if view['limited_by_rule'] else seen_of_type(current_dataset(conn, content['dataset']))
     if light:
         return {'element': element_id, **base, **view}
