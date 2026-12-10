@@ -88,8 +88,8 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
     },
     'object_views.view_summary': {
-        'object_views.list_views': (OPEN, f'{LATEST}; the count is the person\'s rows among the positions'),
-        'explorer._select': (OPEN, f'{LATEST}; the explorer keeps the person\'s rows among the positions'),
+        'object_views.list_views': (PER_READER, 'a person a row rule limits: view_summary with their reader, so the latest rule picks among their rows only'),
+        'explorer._select': (PER_READER, 'a person a row rule limits: view_summary with their reader, so the latest rule picks among their rows only'),
         'object_views.create_view': (GUARDED, 'kept for the team; a person a row rule limits is told no count (restriction)'),
         'object_views.update_view': (GUARDED, 'kept for the team; the response holds no count'),
         'object_views.confirm_view': (GUARDED, 'refuse_if_limited'),

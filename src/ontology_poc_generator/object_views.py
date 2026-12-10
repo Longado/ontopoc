@@ -158,15 +158,16 @@ def _formula_values(conn, content: dict) -> tuple[dict[str, dict], list[str]]:
     return values, problems
 
 
-def view_summary(conn, content: dict) -> dict:
+def view_summary(conn, content: dict, reader: reader_rows.Reader | None = None) -> dict:
     """The definition on the current data: {'problems': [...]} when it cannot be read, else {'problems': [], 'rows': kept, 'of': all, 'dataset', 'version',
-    'positions'}. 'positions' are the row numbers of the rows it keeps (a row's own number, never its place: they differ once the table has a gap). Every row
-    is read: the definition's check on the team's data (reader_rows.everything, integrity); a reader's counts are the intersection with their rows."""
+    'positions'}. 'positions' are the row numbers of the rows it keeps (a row's own number, never its place: they differ once the table has a gap). With no
+    reader every row is read: the definition's check on the team's data (reader_rows.everything, integrity). With a reader (a person a row rule limits) only
+    their rows are, as if no other row were there: the latest rule picks the latest of each key among them, so a later row kept from them takes nothing out."""
     problems, dataset, cols = _read_problems(conn, content)
     formulas, more = _formula_values(conn, content) if content.get('derived') else ({}, [])
     if problems or more:
         return {'problems': problems + more}
-    numbered = reader_rows.everything(conn, dataset, 'integrity')
+    numbered = reader_rows.everything(conn, dataset, 'integrity') if reader is None else reader_rows.rows(conn, dataset, reader)
     numbers = [n for n, _ in numbered]
     records = [r for _, r in numbered]
     if formulas:   # each row with the formulas' values beside its own, under names no column has (the values are by row number)
@@ -602,17 +603,17 @@ def list_views(conn, english_name: str, user: dict | None) -> list[dict]:
     """The views of one type this person may see, with how many rows each keeps on the data as it is now."""
     type_row = _type_row(conn, english_name, user)
     type_name = _content(type_row)['name']
+    limit = restriction(conn, type_row['element_id'], user)
+    reader = reader_rows.reader_of(conn, user) if limit is not None else None   # a row rule limits the type: each view is read over this person's rows
     out = []
     for element_id, in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objview:%' ORDER BY element_id").fetchall():
         row = element_row(conn, element_id)
         if _content(row)['type'] == english_name and view_visible(conn, row, user):
-            summary = view_summary(conn, _content(row))
+            summary = view_summary(conn, _content(row), reader)
             line = _line(conn, row, user, _public(summary), type_name)
-            limit = restriction(conn, type_row['element_id'], user)
             line['new_values'] = [] if limit is not None else open_new_values(conn, row, summary)   # a person a row rule limits cannot confirm, and the counts are of the whole data
-            if limit is not None and not summary['problems']:   # a row rule limits the type: the counts are of the rows this person may read
-                readable = {i for i, _ in reader_rows.rows(conn, current_dataset(conn, summary['dataset']), reader_rows.reader_of(conn, user))}
-                line['rows'], line['of'] = len(readable & set(summary['positions'])), len(readable)
+            if limit is not None and not summary['problems']:   # the counts are of the rows this person may read
+                line['rows'], line['of'] = summary['rows'], summary['of']
             out.append(line)
     return out
 

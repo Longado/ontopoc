@@ -418,7 +418,7 @@ def _select(conn, user: dict | None, query: dict) -> dict:
         vrow = element_row(conn, view_id(query['view']))
         if vrow is None or not view_visible(conn, vrow, user) or _content(vrow)['type'] != query['type']:
             raise TypeRefused(tr(f'这个对象类型没有叫“{query["view"]}”的视图', f'This object type has no view named "{query["view"]}"'), 404)
-        summary = view_summary(conn, _content(vrow))
+        summary = view_summary(conn, _content(vrow), reader_rows.reader_of(conn, user) if frame['limit'] is not None else None)   # a row rule limits the type: over this person's rows
         if summary['problems']:
             raise TypeRefused(tr(f'视图“{query["view"]}”现在读不了：{summary["problems"][0]}', f'The view "{query["view"]}" cannot be read now: {summary["problems"][0]}'), 409)
         _keep_rows(sel, summary['positions'])   # row numbers (object_views.view_summary)
