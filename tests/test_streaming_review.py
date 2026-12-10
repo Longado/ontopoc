@@ -292,12 +292,12 @@ class CellSettingTests(Workspaces, Big):
             self.assertEqual(said[0], 'refused', said)
             self.assertIn('12', said[1])
 
-    def test_a_file_read_whole_past_the_old_cap_whose_data_cells_fit_the_setting_is_told_the_old_cap(self):
-        """At the setting's default (or below it) a file is read whole, held to company_sources.MAX_CELLS on every line, its header included, as main reads it.
-        When only the header takes it past that while its data cells fit the setting, the refusal says so, in each language."""
-        data = ('h1,h2\n' + 'a,b\n' * 6).encode()   # 12 data cells, 14 cells on every line
+    def test_a_file_read_whole_past_the_old_cap_whose_data_cells_fit_a_lowered_setting_is_told_the_old_cap(self):
+        """With the setting below the old cap a file is read whole, held to company_sources.MAX_CELLS on every line, its header included, as main reads it.
+        When only the header takes it past that while its data cells fit the setting, the refusal says so, in each language. With no setting, main's words."""
+        data = ('h1,h2,h3,h4\n' + 'a,b\n' * 5).encode()   # 10 data cells, 14 cells on every line
         for language, words in (('en', ('12', 'header')), ('zh', ('12', '表头'))):
-            with self.subTest(language), mock.patch.object(company_sources, 'MAX_CELLS', 12), environment():
+            with self.subTest(language), mock.patch.object(company_sources, 'MAX_CELLS', 12), environment(ONTOPOC_UPLOAD_MAX_CELLS='11'):
                 use(language)
                 conn = self.workspace(f'old-cap-{language}')
                 for part in ({'staged': self.stage(conn, 't.csv', data)}, b64('t.csv', data)):
@@ -305,11 +305,29 @@ class CellSettingTests(Workspaces, Big):
                     self.assertEqual(said[0], 'refused', said)
                     for word in words:
                         self.assertIn(word, said[1])
+        for language in ('en', 'zh'):
+            with self.subTest('unset', language=language), mock.patch.object(company_sources, 'MAX_CELLS', 12), environment():
+                use(language)
+                conn = self.workspace(f'unset-{language}')
+                for part in ({'staged': self.stage(conn, 't.csv', data)}, b64('t.csv', data)):
+                    said, _ = self.outcome(conn, [part])
+                    self.assertEqual(said, ('refused', 't.csv' + company_sources.tr('：', ': ') + company_sources.too_many_cells_text(12)), said)   # main's words
         use('zh')
-        with mock.patch.object(company_sources, 'MAX_CELLS', 12), environment():   # data cells past the setting too: the refusal as before
+        with mock.patch.object(company_sources, 'MAX_CELLS', 12), environment(ONTOPOC_UPLOAD_MAX_CELLS='11'):   # data cells past the setting too: the refusal as before
             conn = self.workspace('both')
-            said, _ = self.outcome(conn, [b64('t.csv', ('h1,h2\n' + 'a,b\n' * 7).encode())])
+            said, _ = self.outcome(conn, [b64('t.csv', ('h1,h2,h3,h4\n' + 'a,b\n' * 6).encode())])
             self.assertEqual(said[1].count('表头'), 0, said)
+
+    def test_at_the_defaults_a_file_past_a_million_cells_then_a_field_past_the_limit_is_refused_as_main_refuses_it(self):
+        """The correctness delta's repro at ce4cff3e: 'a,b' 500,001 times, then a 140,000-character field; main 3d43dd15 says more than 1,000,000 cells."""
+        data = ('a,b\n' * 500_001 + '1,' + 'x' * 140_000 + '\n').encode()
+        use('en')
+        self.addCleanup(use, 'zh')
+        with environment():
+            conn = self.workspace('default-repro')
+            for part in ({'staged': self.stage(conn, 't.csv', data)}, b64('t.csv', data)):
+                said, _ = self.outcome(conn, [part])
+                self.assertEqual(said, ('refused', 't.csv: ' + company_sources.too_many_cells_text(1_000_000)), said)
 
     def test_a_file_past_the_old_cap_that_cannot_be_read_to_its_end_is_refused_in_words(self):
         """Past the whole read's count early, then malformed further on (an unclosed quote past the field limit, a NUL, a line past the limit): the count of its
