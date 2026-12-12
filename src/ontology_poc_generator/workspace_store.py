@@ -140,6 +140,8 @@ CREATE TABLE IF NOT EXISTS refresh_run (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, target TEXT NOT NULL, item TEXT NOT NULL DEFAULT '', schedule_id INTEGER,
     reason TEXT NOT NULL CHECK (reason IN ('manual', 'schedule', 'upstream')), who TEXT, status TEXT NOT NULL CHECK (status IN ('running', 'success', 'failed', 'skipped')),
     started_at TEXT NOT NULL, finished_at TEXT, rows INTEGER, dataset TEXT, version INTEGER, changed INTEGER, error TEXT, error_public TEXT, detail_json TEXT);
+CREATE INDEX IF NOT EXISTS refresh_run_schedule ON refresh_run(schedule_id, id);
+CREATE INDEX IF NOT EXISTS refresh_run_schedule_changed ON refresh_run(schedule_id, id) WHERE changed = 1;
 CREATE TABLE IF NOT EXISTS log (
     time TEXT NOT NULL, who TEXT NOT NULL, element_id TEXT, change TEXT NOT NULL, before_json TEXT, after_json TEXT);
 -- numbers the team has checked (checked_numbers): a board card or a saved answer, the value the team trusts, what OntoPoc computed then and on what; the latest row of each is the check
