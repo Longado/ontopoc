@@ -146,15 +146,16 @@ class Staged:
         self.above = above or (lambda: False)
         self.path = folder / f'{secrets.token_hex(16)}.sqlite'
         _LIVE.add(self.path)
-        self.db = sqlite3.connect(str(self.path), isolation_level=None)
-        os.chmod(self.path, 0o600)
-        self.db.execute('PRAGMA journal_mode = OFF')   # the file is thrown away on any failure: no journal to keep
-        self.db.execute('PRAGMA synchronous = OFF')
+        self.db = None
         self.folder, self.checked = folder, GROWTH_FLOOR
-        self.most = self.db.getlimit(sqlite3.SQLITE_LIMIT_COLUMN) - 2   # n and place take two of the table's columns
         self.width, self.rows = 0, 0
         self.copied = None   # the workspace table a copy in pieces filled (precopy)
         try:
+            self.db = sqlite3.connect(str(self.path), isolation_level=None)
+            os.chmod(self.path, 0o600)
+            self.db.execute('PRAGMA journal_mode = OFF')   # the file is thrown away on any failure: no journal to keep
+            self.db.execute('PRAGMA synchronous = OFF')
+            self.most = self.db.getlimit(sqlite3.SQLITE_LIMIT_COLUMN) - 2   # n and place take two of the table's columns
             self.db.execute('CREATE TABLE rows (n INTEGER PRIMARY KEY, place INTEGER)')   # n: the row's order, 1 the first; place: its row in the file (a CSV)
             self.widen(width)
         except BaseException:
@@ -299,7 +300,8 @@ class Staged:
         if conn is not None:
             self.drop_copied(conn)
         with contextlib.suppress(sqlite3.Error):
-            self.db.close()
+            if self.db is not None:
+                self.db.close()
         _LIVE.discard(self.path)
         for suffix in ('', '-journal', '-wal', '-shm'):
             with contextlib.suppress(FileNotFoundError):
