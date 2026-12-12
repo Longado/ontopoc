@@ -5,6 +5,8 @@ import unittest
 import json
 
 from ontology_poc_generator.workspace_store import open_workspace
+from tests.test_every_route_twice import must
+from tests.test_measures import EN, MEASURES, MeasureCase
 from tests.test_action_batch import BATCH, EVERY, BatchCase
 from tests.test_row_rule_leaks import ORDERS
 from tests.test_agent_action_requests import PROFILE, bearer
@@ -113,6 +115,20 @@ class NoRoomKeepsTheFileTests(unittest.TestCase):
                 parsed.parse(None, False)
             self.assertEqual(parsed.error, 'no room')   # said, as before
             self.assertTrue((folder / 'a1.upload').exists() and (folder / 'a1.json').exists())
+
+
+class MeasureReviewTests(MeasureCase):
+    def test_4_1_a_sum_on_a_latest_view_of_a_snapshot_type_is_allowed_and_on_the_type_itself_refused(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, bob = team['ann'], team['bob']
+            must(ann.post('/api/workspace/types/views', {'name': 'Latest stock', 'type': 'stock', 'latest': {'key': ['product_id'], 'order': 'snapshot_month'}}), 'view')
+            view = next(v for v in must(bob.get('/api/workspace/types/stock/views'), 'views')['views'] if v['name'] == 'Latest stock')
+            must(bob.post('/api/workspace/types/views/confirm', {'id': 'Latest stock', 'version': view['version'], 'seen': view['seen']}), 'confirm view')
+            stock = {'english_name': 'StockQty', 'name': 'Stock quantity', 'type': 'stock', 'agg': 'sum', 'column': 'qty'}
+            self.assertEqual(ann.post(MEASURES, stock, headers=EN)[0], 400)
+            status, body = ann.post(MEASURES, {**stock, 'view': 'Latest stock'}, headers=EN)
+            self.assertEqual(status, 200, body)
 
 
 if __name__ == '__main__':
