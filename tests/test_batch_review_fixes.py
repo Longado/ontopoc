@@ -163,6 +163,12 @@ class MeasureReviewTests(MeasureCase):
             self.assertNotIn('other', body['error'])
             self.assertNotIn('Value per', body['error'])
 
+    def test_4_6_an_unhashable_grain_is_refused_not_a_crash(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            status, body = team['ann'].post(MEASURES, {**ORDER_COUNT, 'time': {'column': 'order_date', 'grains': [{}]}}, headers=EN)
+            self.assertEqual(status, 400, body)
+
 
 class OrderByMeasureTests(unittest.TestCase):
     def test_6_2_order_by_a_measure_written_by_its_english_name(self):
