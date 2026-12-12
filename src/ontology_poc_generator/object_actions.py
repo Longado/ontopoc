@@ -1968,7 +1968,7 @@ def overwritten_by_upload(conn, name: str, current, incoming, user: dict | None 
         columns = [c for c, v in json.loads(rec['after_json']).items() if c not in kept and (rec['id'], c) not in seen and _canonical(was.get(c)) == _canonical(v)
                    and (now is None or _canonical(now.get(c)) != _canonical(was.get(c)))]
         seen.update((rec['id'], c) for c in columns)
-        if columns or (now is None and (rec['id'], '') not in seen):
+        if columns or (now is None and (rec['id'], '') not in seen and (not json.loads(rec['after_json']) or any(c not in kept for c in json.loads(rec['after_json'])))):   # a record of columns kept from them alone is nothing they may be told of
             seen.add((rec['id'], ''))
             out.append({'key': ' + '.join(str(key[c]) for c in t['key']), 'columns': columns, 'removed': now is None, 'action': _content(element_row(conn, rec['action_id']))['name'],
                         'record': rec['id'], 'approved_by': rec['decided_by']})
