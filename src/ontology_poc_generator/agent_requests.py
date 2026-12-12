@@ -203,6 +203,25 @@ def _in_scope(conn, fields: dict, profile: dict | None, content: dict) -> None:
         _refuse(conn, fields, 'profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个行为的对象类型，不能经它请求', f'The object type of this action is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
 
 
+def _set_in_scope(conn, fields: dict, profile: dict | None, query) -> None:
+    """The object set a batch reads (its type, its view, a pivot's relation and the sets it starts from) in the profile's scope, as the action's own type is."""
+    if profile is None:
+        return
+    scope, seen = profile['content']['scope'], []
+    while isinstance(query, dict):
+        seen.append(('types', query.get('type')))
+        if query.get('view'):
+            seen.append(('views', query['view']))
+        pivot = query.get('pivot')
+        if not isinstance(pivot, dict):
+            break
+        seen.append(('relations', pivot.get('relation')))
+        query = pivot.get('source')
+    if any(isinstance(name, str) and name not in scope.get(kind, []) for kind, name in seen):   # a set that is not well formed is refused as the explorer refuses it
+        _refuse(conn, fields, 'profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个对象集读到的对象类型、视图或关系，不能经它请求',
+                                                         f'The object set reads a type, a view or a relation that is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
+
+
 def _wait(conn, fields: dict, planned: dict, who: str | None, user: dict | None) -> tuple[int, int]:
     """The pending record and its line, (request, record), when this token has fewer than waiting_limit() requests waiting; else the refusal (rate_limit),
     kept. The count and the write are one BEGIN IMMEDIATE: requests sent at once, by either route, cannot both pass the limit."""
@@ -308,6 +327,7 @@ def submit_batch(conn, payload, who: str | None, user: dict | None, undo: bool =
     if object_actions.kind_of(content) != 'edit':   # a delete, a create or a chain over a set is a person's at the page
         refuse('batch_kind', 403, tr('令牌只能请求改的批量：删除、新建和链要由人在页面上提交', 'A token may request a batch of a change action only: a delete, a create or a chain is submitted by a person at the page'))
     _in_scope(conn, fields, profile, content)
+    _set_in_scope(conn, fields, profile, payload.get('object_set'))
     if isinstance(payload.get('params'), dict) and set(payload['params']) & hidden_columns(conn, fields['type_id'], user):
         refuse('hidden_column', 403, tr('请求里写了你看不到的列：不能引用你没有权限读的列', 'The request names a column you may not read: a column kept from you cannot be referenced'))
     limit = waiting_limit(conn)
