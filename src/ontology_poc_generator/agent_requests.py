@@ -203,23 +203,45 @@ def _in_scope(conn, fields: dict, profile: dict | None, content: dict) -> None:
         _refuse(conn, fields, 'profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个行为的对象类型，不能经它请求', f'The object type of this action is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
 
 
+def _derived_outside(conn, type_english: str, only: str | None, scope: dict) -> bool:
+    """Whether a derived property of this type (`only`: the one named, else every one) walks a type or a relation outside the profile's scope: a search reads
+    every derived field of the type, a filter the one it names."""
+    import json
+    rows = conn.execute("SELECT content_json FROM element_state WHERE substr(element_id, 1, ?) = ? AND content_json IS NOT NULL", (len(f'derived:{type_english}:'), f'derived:{type_english}:')).fetchall()
+    for (raw,) in rows:
+        content = json.loads(raw)
+        if only is not None and content.get('english_name') != only:
+            continue
+        if not {*(content.get('types') or []), content.get('type')} - {None} <= set(scope.get('types', [])) or not set(content.get('path') or []) <= set(scope.get('relations', [])):
+            return True
+    return False
+
+
 def _set_in_scope(conn, fields: dict, profile: dict | None, query) -> None:
-    """The object set a batch reads (its type, its view, a pivot's relation and the sets it starts from) in the profile's scope, as the action's own type is."""
+    """The object set a batch reads (its type, its view, a pivot's relation and the sets it starts from, the derived properties its filters and its search read)
+    in the profile's scope, as the action's own type is."""
     if profile is None:
         return
-    scope, seen = profile['content']['scope'], []
+    scope, seen, outside = profile['content']['scope'], [], False
     while isinstance(query, dict):
         seen.append(('types', query.get('type')))
         if query.get('view'):
             seen.append(('views', query['view']))
+        if isinstance(query.get('type'), str):
+            for f in query.get('filters') or []:
+                field = f.get('field') if isinstance(f, dict) else None
+                if isinstance(field, str) and field.startswith('derived:'):
+                    outside = outside or _derived_outside(conn, query['type'], field[len('derived:'):], scope)
+            if query.get('search'):
+                outside = outside or _derived_outside(conn, query['type'], None, scope)
         pivot = query.get('pivot')
         if not isinstance(pivot, dict):
             break
         seen.append(('relations', pivot.get('relation')))
         query = pivot.get('source')
-    if any(isinstance(name, str) and name not in scope.get(kind, []) for kind, name in seen):   # a set that is not well formed is refused as the explorer refuses it
-        _refuse(conn, fields, 'profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个对象集读到的对象类型、视图或关系，不能经它请求',
-                                                         f'The object set reads a type, a view or a relation that is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
+    if outside or any(isinstance(name, str) and name not in scope.get(kind, []) for kind, name in seen):   # a set that is not well formed is refused as the explorer refuses it
+        _refuse(conn, fields, 'profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个对象集读到的对象类型、视图、关系或派生属性，不能经它请求',
+                                                         f'The object set reads a type, a view, a relation or a derived property that is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
 
 
 def _wait(conn, fields: dict, planned: dict, who: str | None, user: dict | None) -> tuple[int, int]:
