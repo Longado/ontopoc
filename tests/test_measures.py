@@ -374,6 +374,39 @@ class DerivedPathTests(MeasureCase):
         line = next(d for d in must(team['bob'].get('/api/workspace/types/customer/derived'), 'derived')['derived'] if d['id'] == 'all_amount')
         must(team['bob'].post('/api/workspace/types/derived/confirm', {'type': 'customer', 'english_name': 'all_amount', 'version': line['version'], 'seen': line['seen']}), 'confirm statistic')
 
+    def hide_orders_from_ann(self, team):
+        others = [team['ids'][n] for n in ('bob', 'lena', 'vera', 'hal')]
+        must(team['admin'].post('/api/workspace/permissions', {'type': 'order', 'visible_to': others}), 'hide orders')
+
+    def test_hidden_order_type_keeps_calculations_private(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            self.statistic(team)
+            ann = team['ann']
+            for m in (REVENUE, CUSTOMERS, PER_CUSTOMER):
+                self.put(ann, team['bob'], m)
+            self.hide_orders_from_ann(team)
+            with self.subTest('list'):
+                shown = must(ann.get(MEASURES), 'measures')['measures']
+                self.assertEqual([m['english_name'] for m in shown], ['CustomerCount'])
+            for m in (REVENUE, PER_CUSTOMER):
+                with self.subTest(m['english_name']):
+                    self.assertEqual(ann.get(f"{MEASURES}/measure:{m['english_name']}")[0], 404)
+            for column in ('all_amount', 'All amount'):
+                with self.subTest(column):
+                    status, body = ann.post(MEASURES, {**REVENUE, 'name': 'Indirect', 'english_name': 'Indirect', 'column': column})
+                    self.assertEqual(status, 400, body)
+
+    def test_old_evidence_does_not_follow_a_measure_to_another_type(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            made = self.put(team['ann'], team['bob'], {'english_name': 'Items', 'name': 'Items', 'type': 'order', 'agg': 'count'})
+            self.hide_orders_from_ann(team)
+            path = f"{MEASURES}/{made['id']}"
+            self.assertEqual(team['ann'].get(path)[0], 404)
+            must(team['bob'].post(f'{MEASURES}/update', {'id': made['id'], 'version': made['version'], 'type': 'customer'}), 'change type')
+            self.assertNotIn('confirmed', must(team['ann'].get(path), 'customer count'))
+
     def seen_by(self, measures: list, extra: str) -> dict:
         """{(who, what): the bytes} for lena and vera: each measure as they read it (but when it was confirmed, which no two worlds share), and its answer."""
         out = {}

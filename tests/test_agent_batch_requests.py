@@ -82,11 +82,23 @@ class TokenBatchTests(BatchCase):
             self.assertEqual([(o, c) for o, c, _ in self.lines(out)], [('refused', 'batch_kind'), ('refused', 'batch_kind'), ('refused', 'rate_limit')])
 
 
+    def test_a_scoped_batch_with_invalid_filters_is_refused_and_logged(self):
+        from tests.test_agent_action_requests import PROFILE
+        with self.service() as (base, out):
+            team = self.ready(base)
+            team['agent'] = team['ann'].__class__(base)
+            made = team['ann'].post('/api/workspace/profiles', PROFILE)[1]
+            self.assertEqual(team['bob'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})[0], 200)
+            status, body = self.agent_batch(team, self.tokens(team)['all'], {'type': 'order', 'filters': 7}, profile='desk')
+            self.assertEqual(status, 400, body)
+            self.assertEqual(self.lines(out), [('refused', body['code'], None)])
+
     def test_a_refused_batch_with_a_malformed_set_never_breaks_the_log_page_for_a_builder(self):
         """The log keeps the set a refused call sent before it is checked: an int, a bool, or a dict with fields of the wrong kind. A reader who is not an admin
         still gets the page (200), every line, and no object_set on the lines whose set cannot be read."""
         shapes = [5, True, 'not json', {'type': 'order', 'filters': 'x'}, {'type': 'order', 'filters': [3]}, {'type': 'order', 'filters': [], 'view': 7},
                   {'type': 'order', 'filters': [], 'pivot': 'x'}, {'type': 'order', 'filters': [], 'pivot': {'relation': 7, 'source': {'type': 'order'}}},
+                  *[{'type': 'order', 'filters': [{'field': f, 'op': 'eq', 'value': 'x'}]} for f in ([], {})],
                   {'type': 'order', 'filters': [], 'view': ['a']}, {'type': 'order', 'filters': [], 'pivot': {'relation': 'r', 'source': 4}}]
         with self.service() as (base, out):
             team = self.ready(base)

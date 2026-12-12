@@ -81,6 +81,20 @@ class HeldTests(BatchCase):
         finally:
             conn.close()
 
+    def test_a_limited_delete_approver_is_not_told_about_an_unreadable_duplicate(self):
+        from tests.test_row_rule_leaks_undo import DROP
+        rows = [*ORDERS, {'order_id': 'O2', 'customer_id': 'C5', 'region': 'south', 'amount': '77', 'status': '0', 'placed': '2026-01-02'}]
+        with self.service() as (base, out):
+            team = self.ready(base, rows)
+            self.assertEqual(team['admin'].post('/api/settings', {'two_person': False})[0], 200)
+            self.confirmed_again(out)
+            status, made = self.batch(team['lim'], EVERY, action=DROP)
+            self.assertEqual(status, 200, made)
+            status, body = self.decide(team['lim'], made['id'])
+            self.assertEqual(status, 403, body)
+            self.assertNotIn('O2', str(body))
+            self.assertEqual(self.decide(team['admin'], made['id'])[0], 409)
+
     def test_2_5_a_held_batch_is_logged_against_the_object_that_held_it(self):
         rows = [*ORDERS, {'order_id': 'O2', 'customer_id': 'C5', 'region': 'south', 'amount': '77', 'status': '0', 'placed': '2026-01-02'}]
         with self.service() as (base, out):
