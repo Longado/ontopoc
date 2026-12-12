@@ -285,5 +285,27 @@ class RacingUploadPullTests(unittest.TestCase):
             case.doCleanups()
 
 
+class DiskFullKeepsTheFileTests(unittest.TestCase):
+    def test_7_3_a_disk_that_fills_while_a_staged_file_is_read_leaves_it_staged(self):
+        import errno
+        import sqlite3
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest import mock
+        from ontology_poc_generator import company_sources, import_staging, workspace_datasets
+        for failure in (sqlite3.OperationalError('database or disk is full'), OSError(errno.ENOSPC, 'No space left on device')):
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / 'a1.upload').write_bytes(b'a,b\n1,2\n3,4\n5,6\n')
+                (folder / 'a1.json').write_text(json.dumps({'filename': 'o.csv', 'bytes': 18, 'user': 'u', 'at': time.time()}))
+                parsed = workspace_datasets._Parsed(folder, 'a1', {'filename': 'o.csv', 'bytes': 18})
+                with (mock.patch.object(company_sources, 'MAX_CELLS', 4), mock.patch.object(workspace_datasets.import_limits, 'upload_max_cells', lambda: 1000),
+                      mock.patch.object(import_staging, 'directory_of', lambda conn: folder), mock.patch.object(import_staging, 'stage_csv', side_effect=failure)):
+                    with self.assertRaises(type(failure)):
+                        parsed.parse(None, False)
+                self.assertTrue((folder / 'a1.upload').exists() and (folder / 'a1.json').exists(), failure)
+
+
 if __name__ == '__main__':
     unittest.main()
