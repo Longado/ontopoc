@@ -286,10 +286,12 @@ def _dimensions(conn, given, tcontent: dict, user: dict | None) -> list[dict]:
                     one_side = rc['to']
                 elif rc['to'] == tcontent['english_name'] and rc['cardinality'] in ('one_to_many', 'one_to_one'):
                     one_side = rc['from']
+            orow = element_row(conn, type_id(one_side)) if one_side else None
+            if one_side and (orow is None or not _visible(conn, orow, user) or reads_hidden(conn, rrow['element_id'], user, rc)):   # a type or a join column kept from them: the relation is not there
+                one_side = None
             if one_side is None:
                 raise TypeRefused(tr(f'“{via[0]}”不是从“{tcontent["name"]}”出发、已确认的多对一关系：维度只能走这样一条关系', f'"{via[0]}" is not a confirmed many-to-one relation from "{tcontent["name"]}": a dimension may go only through one such relation'))
-            orow = element_row(conn, type_id(one_side))
-            if orow is None or not _visible(conn, orow, user) or d.get('column') not in _columns(_content(orow)) or d.get('column') in hidden_columns(conn, orow['element_id'], user):
+            if d.get('column') not in _columns(_content(orow)) or d.get('column') in hidden_columns(conn, orow['element_id'], user):
                 raise TypeRefused(tr(f'“{one_side}”没有列“{d.get("column")}”', f'"{one_side}" has no column "{d.get("column")}"'))
         entry = {'via': list(via), 'column': d['column']}
         if entry in out:
