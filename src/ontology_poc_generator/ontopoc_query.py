@@ -691,7 +691,7 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
         o = parsed['order']
         t = o['target']
         same = (t['kind'] == 'alias' and t['name'] in ({agg['alias']} if agg.get('alias') else {ALIASES[agg['fn']], ALIASES_EN[agg['fn']]})) or \
-               (t['kind'] == 'agg' and (t.get('name') == named['name'] if named and t.get('fn') == 'measure' else all(t.get(k) == agg.get(k) for k in ('fn', 'var', 'prop', 'value'))))
+               (t['kind'] == 'agg' and (t.get('name') in (named['name'], named.get('english_name')) if named and t.get('fn') == 'measure' else all(t.get(k) == agg.get(k) for k in ('fn', 'var', 'prop', 'value'))))
         if not same:
             raise QueryError(tr('ORDER BY 现在只能按算出来的那个数排（写它的别名，或者再写一遍 sum(o.金额) 这样的写法）', 'ORDER BY can only sort by the calculated number (write its alias, or write it again, such as sum(o.amount))'), o['at'])
         if not group:
