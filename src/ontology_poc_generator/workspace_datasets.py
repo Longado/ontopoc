@@ -623,6 +623,22 @@ def _gone_text() -> str:
     return tr('找不到这份暂存的文件：它已经用过、超过一小时，或不是你上传的。请重新上传', 'This staged file is not there: it was used already, an hour passed, or it is not yours. Upload the file again')
 
 
+def _staged_meta(folder: Path, staged: str, user: dict | None) -> dict:
+    if not isinstance(staged, str) or not STAGED_ID.fullmatch(staged):
+        raise ValueError(_gone_text())
+    try:
+        meta = json.loads((folder / f'{staged}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        raise ValueError(_gone_text()) from None
+    if not isinstance(meta, dict) or meta.get('user') != _owner(user) or not (folder / f'{staged}.upload').exists():
+        raise ValueError(_gone_text())
+    if not isinstance(meta.get('at'), (int, float)) or time.time() - meta['at'] > import_staging.KEEP_SECONDS:
+        for suffix in ('.upload', '.json'):
+            (folder / f'{staged}{suffix}').unlink(missing_ok=True)
+        raise ValueError(_gone_text())
+    return meta
+
+
 def _big(size: int, cells: int) -> bool:
     """Above the old caps (company_sources.MAX_BYTES, MAX_CELLS): written from the staging file; no preview, no update by key, no row-by-row diff."""
     return size > company_sources.MAX_BYTES or cells > company_sources.MAX_CELLS
@@ -720,11 +736,14 @@ class _Parsed:
         records = self.staged if self.big else list(self.staged)
         return {PurePath(self.filename).stem: {'records': records, 'requests': [], **self.info, **({} if self.big else {'row_numbers': self.staged.file_rows()})}}
 
-    def used(self) -> None:
-        """The upload that named it was made, or it cannot be read: the file is gone."""
+    def used(self, *, claim: bool = False) -> None:
+        """Only the upload that removes the original file may write its parsed rows."""
         if self.id:
-            for suffix in ('.upload', '.json'):
-                (self.folder / f'{self.id}{suffix}').unlink(missing_ok=True)
+            try:
+                self.path.unlink(missing_ok=not claim)
+            except FileNotFoundError:
+                raise ValueError(_gone_text()) from None
+            (self.folder / f'{self.id}.json').unlink(missing_ok=True)
 
     def close(self) -> None:
         if self.staged is not None:
@@ -750,18 +769,7 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
                 continue
             staged = part.get('staged')
             folder = import_staging.directory_of(conn)
-            meta_path = folder / f'{staged}.json' if isinstance(staged, str) and STAGED_ID.fullmatch(staged) else None
-            try:
-                meta = json.loads(meta_path.read_text(encoding='utf-8')) if meta_path is not None else None
-            except (OSError, ValueError):
-                meta = None
-            if not isinstance(meta, dict) or meta.get('user') != _owner(user) or not (folder / f'{staged}.upload').exists():
-                raise ValueError(_gone_text())
-            if not isinstance(meta.get('at'), (int, float)) or time.time() - meta['at'] > import_staging.KEEP_SECONDS:   # past its hour: gone, as the sweep would make it
-                for suffix in ('.upload', '.json'):
-                    (folder / f'{staged}{suffix}').unlink(missing_ok=True)
-                raise ValueError(_gone_text())
-            parsed = _Parsed(folder, staged, meta)
+            parsed = _Parsed(folder, staged, _staged_meta(folder, staged, user))
             out.append({**{k: v for k, v in part.items() if k not in ('staged', 'filename', 'content_base64')}, 'filename': parsed.filename, '_parsed': parsed})
             _parse(conn, parsed, part, preview)
         return out
@@ -916,13 +924,13 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None, prepare
     own = prepared is None
     if own:
         prepared = prepare(conn, parts, user, preview)
-    writing = False   # past the plan: a failure now removes the upload's staged files at once; a plan refused keeps them, to be named again
     try:
         jobs = _jobs(conn, prepared, user)
         signer = str(who or '').strip() or tr('未署名', 'unsigned')
         with one_telling(conn):   # one upload, one notice per person
             outcomes = []
-            writing = True
+            if not preview:
+                _claim_staged(prepared, user)
             for job in jobs:
                 plan = job['plan']
                 current = current_dataset(conn, plan['name'])
@@ -944,28 +952,33 @@ def upload(conn, parts: list, who: str | None, user: dict | None = None, prepare
                         except BaseException:
                             conn.execute('ROLLBACK')
                             raise
+                        if staged is not None and done['created']:
+                            staged.copied = None
                     finally:
                         if staged is not None:   # a copy in pieces no version took (a failed write, or content a version holds already)
                             staged.drop_copied(conn)
                 error = recheck_after_write(conn, plan['name'], signer) if done['created'] else None
                 outcomes.append({**_outcome(job, done), 'recheck_error': error, 'overwrites_action_rows': overwrites if done['created'] else []})
-        if not preview:
-            _used(prepared)
         return outcomes
-    except BaseException:
-        if writing and not preview:
-            _used(prepared)
-        raise
     finally:
         if own:
             release(prepared)
 
 
-def _used(prepared: list) -> None:
-    """Each staged file of an upload removed: it was made, or its write failed after its plan (not left for the hourly sweep)."""
-    for part in prepared:
-        if isinstance(part, dict) and part.get('_parsed') is not None:
-            part['_parsed'].used()
+def _claim_staged(prepared: list, user: dict | None) -> None:
+    """Preparation precedes the upload lock. Recheck the whole plan before consuming anything, including for direct callers.
+    The rows are now in memory or in a private staging database, so a write failure also leaves no upload to reuse."""
+    files = [part['_parsed'] for part in prepared if part.get('_parsed') is not None and part['_parsed'].id]
+    if not files:
+        return
+    with _STAGING:
+        seen = set()
+        for parsed in files:
+            if parsed.id in seen or _staged_meta(parsed.folder, parsed.id, user) != parsed.meta:
+                raise ValueError(_gone_text())
+            seen.add(parsed.id)
+        for parsed in files:
+            parsed.used(claim=True)
 
 
 def has_ai_values(conn) -> bool:

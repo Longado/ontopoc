@@ -30,7 +30,7 @@ from pathlib import Path
 from ontology_poc_generator import company_sources, import_limits
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.source_connect import text_of
-from ontology_poc_generator.workspace_store import _quote, _unique_names, describe_groups
+from ontology_poc_generator.workspace_store import _plain_rename, _quote, _unique_names, describe_groups
 
 STAGED_DIR = 'staged'
 KEEP_SECONDS = 3600   # a staging file older than this belongs to no import still running
@@ -234,15 +234,16 @@ class Staged:
         step = import_limits.copy_rows()
         if not step:
             return
-        self.copied = f'{TABLE_PREFIX}{secrets.token_hex(8)}'
+        table = f'{TABLE_PREFIX}{secrets.token_hex(8)}'
         listed = ', '.join(_quote(n) for n in self.names)
         conn.execute('BEGIN IMMEDIATE')
         try:
-            conn.execute(f'CREATE TABLE {_quote(self.copied)} ({", ".join(_quote(n) + " TEXT" for n in self.names)})')
+            conn.execute(f'CREATE TABLE {_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in self.names)})')
             conn.execute('COMMIT')
         except BaseException:
             conn.execute('ROLLBACK')
             raise
+        self.copied = table   # only a table we created belongs to this import
         try:
             for after in range(0, self.rows, step):
                 conn.execute('BEGIN IMMEDIATE')
@@ -276,8 +277,9 @@ class Staged:
     def fill(self, conn, table: str) -> None:
         """Inside the write that makes the version: its table is the one precopy filled, renamed, or a new one filled now in one INSERT … SELECT."""
         if self.copied:
-            conn.execute(f'ALTER TABLE main.{_quote(self.copied)} RENAME TO {_quote(table)}')
-            self.copied = None
+            # A rollback restores the old name. Keep it for cleanup until the caller commits the version.
+            with _plain_rename(conn):
+                conn.execute(f'ALTER TABLE main.{_quote(self.copied)} RENAME TO {_quote(table)}')
             return
         conn.execute(f'CREATE TABLE main.{_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in self.names)})')
         conn.execute(f'INSERT INTO main.{_quote(table)} ({", ".join(_quote(n) for n in self.names)}) {self._select()}')

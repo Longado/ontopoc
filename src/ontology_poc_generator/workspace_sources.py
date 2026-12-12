@@ -618,6 +618,8 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                     except BaseException:
                         conn.execute('ROLLBACK')
                         raise
+                    if done['created']:
+                        staged.copied = None   # the version and its binding committed together
                     problem = recheck_after_write(conn, dataset, who) if done['created'] else None
                     flagged = sorted(before - _confirmed(conn))
             detail = {'changes': {k: v for k, v in done['changes'].items() if k not in ('source', 'pipeline')}, 'left_out': left_out, 'flagged': flagged, 'flagged_count': len(flagged),
