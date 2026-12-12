@@ -641,6 +641,17 @@ class ExistingRowsTests(Workspaces):
         self.assertEqual([w['columns'] for w in told], [['v']])
         self.assertNotIn('secret', json.dumps(told))
 
+    def test_a_dropped_row_names_no_action_that_wrote_only_columns_kept_from_the_uploader(self):
+        from ontology_poc_generator import object_actions
+        conn, current = self.ruled('hidden_only', [{'id': f't{i}', 'team': 'west', 'v': str(i), 'secret': f's{i}'} for i in range(4)])
+        conn.execute("INSERT INTO column_access(type_id, column_name, user_ids_json) VALUES ('objtype:thing', 'secret', '[1]')")
+        conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES ('action:fix', 'confirmed', 1, ?)", (json.dumps({'name': 'fix'}),))
+        conn.execute("INSERT INTO action_record(action_id, action_version, type_id, dataset, dataset_version, key_json, before_json, after_json, state, submitted_at,"
+                     " decided_by) VALUES ('action:fix', 1, 'objtype:thing', 'things', 1, ?, ?, ?, 'approved', '2026-01-01', 'ann')",
+                     (json.dumps({'id': 't0'}), json.dumps({'secret': 'old'}), json.dumps({'secret': 's0'})))
+        self.assertEqual(object_actions.overwritten_by_upload(conn, 'things', current, [], user=self.LIM), [])
+        self.assertEqual([w['columns'] for w in object_actions.overwritten_by_upload(conn, 'things', current, [], user=None)], [['secret']])
+
     def test_they_are_read_a_row_at_a_time(self):
         from ontology_poc_generator import object_actions
         conn, current = self.ruled('bounded', [{'id': f't{i}', 'team': 'west', **{f'c{j}': f'value {i}-{j}' for j in range(8)}} for i in range(40_000)])
