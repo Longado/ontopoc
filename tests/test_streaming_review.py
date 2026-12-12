@@ -9,14 +9,17 @@ import os
 import select
 import socket
 import sqlite3
+import threading
 import time
 import tracemalloc
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
-from ontology_poc_generator import company_sources, import_limits, import_staging, ontology_server, source_connect, workspace_datasets, workspace_store
+from ontology_poc_generator import company_sources, heavy_work, import_limits, import_staging, ontology_server, source_connect, workspace_datasets, workspace_store
 from ontology_poc_generator.lang import use
 from tests.test_access import GateTestCase
 from tests.test_import_limits import environment
@@ -128,6 +131,56 @@ class StrayCopyTests(Workspaces, Big):
 class StagedFileTests(Workspaces):
     def files(self, conn):
         return sorted(p.name for p in import_staging.directory_of(conn).glob('*.upload'))
+
+    def test_two_uploads_prepared_before_the_upload_lock_can_use_a_file_only_once(self):
+        conn = self.workspace('overlap')
+        user = {'id': 1, 'role': 'builder', 'username': 'ann'}
+        staged = self.stage(conn, 'a.csv', b'k\n1\n', user)
+        ready, lock = threading.Barrier(2), heavy_work.Serial()
+
+        def request(name):
+            use('en')
+            parts = [{'staged': staged, 'name': name}]
+            with closing(workspace_store.open_workspace(self.tmp / 'overlap' / 'workspace.sqlite')) as db:
+                prepared = workspace_datasets.prepare(db, parts, user)
+                try:
+                    ready.wait(timeout=10)
+                    with lock:
+                        return workspace_datasets.upload(db, parts, 'ann', user, prepared=prepared)[0]['name']
+                except ValueError as exc:
+                    self.assertIn('This staged file is not there', str(exc))
+                    return None
+                finally:
+                    workspace_datasets.release(prepared)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            names = [name for name in pool.map(request, ['first', 'second']) if name]
+        self.assertEqual(len(names), 1, names)
+        self.assertEqual(conn.execute('SELECT name FROM dataset').fetchall(), [(names[0],)])
+        self.assertEqual(list(import_staging.directory_of(conn).iterdir()), [])
+
+    def test_a_failed_write_invalidates_other_preparations_but_keeps_unrelated_files(self):
+        conn = self.workspace('failed-write')
+        shared = self.stage(conn, 'a.csv', b'k\n1\n')
+        other = self.stage(conn, 'b.csv', b'k\n2\n')
+        parts = [{'staged': other}, {'staged': shared, 'name': 'second'}]
+        prepared = workspace_datasets.prepare(conn, parts, None)
+        self.addCleanup(workspace_datasets.release, prepared)
+        with mock.patch.object(workspace_datasets, 'apply_upload', side_effect=sqlite3.OperationalError('write failed')), self.assertRaises(sqlite3.OperationalError):
+            workspace_datasets.upload(conn, [{'staged': shared}], 'ann')
+        with self.assertRaises(ValueError):
+            workspace_datasets.upload(conn, parts, 'ann', prepared=prepared)
+        self.assertEqual(conn.execute('SELECT name FROM dataset').fetchall(), [])
+        self.assertEqual(self.files(conn), [f'{other}.upload'])
+        self.assertEqual(workspace_datasets.upload(conn, [parts[0]], 'ann')[0]['name'], 'b')
+
+    def test_one_upload_cannot_use_the_same_file_twice_under_different_names(self):
+        conn = self.workspace('twice')
+        staged = self.stage(conn, 'a.csv', b'k\n1\n')
+        with self.assertRaises(ValueError):
+            workspace_datasets.upload(conn, [{'staged': staged}, {'staged': staged, 'name': 'b'}], 'ann')
+        self.assertEqual(conn.execute('SELECT name FROM dataset').fetchall(), [])
+        self.assertEqual(workspace_datasets.upload(conn, [{'staged': staged}], 'ann')[0]['name'], 'a')
 
     def test_staging_sweeps_files_past_their_hour(self):
         conn = self.workspace('sweep')

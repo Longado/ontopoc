@@ -239,6 +239,44 @@ class CountStatementTests(unittest.TestCase):
 
 
 class IntactTests(Fixture):
+    def test_refresh_in_pieces_leaves_a_stale_view_alone(self):
+        with environment(ONTOPOC_IMPORT_COPY_ROWS='1'):
+            self.assertEqual(self.pull(Rows(['k'], [('old',)]))['status'], 'success')
+            self.conn.execute('CREATE VIEW old_run AS SELECT * FROM deleted_data')
+            run = self.pull(Rows(['k'], [('new',), ('more',)]))
+        self.assertEqual((run['status'], run['version'], run['rows']), ('success', 2, 2), run)
+        self.assertEqual(self.conn.execute("SELECT name FROM sqlite_master WHERE type='view' AND name='old_run'").fetchone(), ('old_run',))
+        self.assertEqual(self.conn.execute('PRAGMA legacy_alter_table').fetchone(), (0,))
+
+    def test_binding_rollback_removes_only_the_failed_copy_and_allows_retry(self):
+        self.conn.execute('CREATE TABLE ontopoc_staged_other AS SELECT 42 AS k')
+        self.conn.execute("""CREATE TRIGGER refuse_binding BEFORE INSERT ON source_table
+                             BEGIN SELECT RAISE(ABORT, 'binding failed'); END""")
+        before = self.schema()
+        rows = [('one',), ('two',)]
+        with environment(ONTOPOC_IMPORT_COPY_ROWS='1'):
+            self.assertEqual(self.pull(Rows(['k'], rows))['status'], 'failed')
+            self.assertEqual(self.conn.execute('SELECT * FROM dataset').fetchall(), [])
+            self.assertEqual(self.conn.execute('SELECT * FROM source_table').fetchall(), [])
+            self.assertEqual(self.staging_left(), [])
+            self.assertEqual(self.schema(), before)
+            self.conn.execute('DROP TRIGGER refuse_binding')
+            run = self.pull(Rows(['k'], rows))
+        self.assertEqual((run['status'], run['version']), ('success', 1), run)
+        self.assertEqual(self.stored(self.conn, 't'), self.oracle(['k'], rows))
+        self.assertEqual(self.conn.execute('SELECT dataset FROM source_table').fetchall(), [('t',)])
+        self.assertEqual(self.conn.execute('SELECT k FROM ontopoc_staged_other').fetchall(), [(42,)])
+
+    def test_a_copy_cannot_drop_a_table_it_failed_to_create(self):
+        self.conn.execute('CREATE TABLE ontopoc_staged_abababababababab AS SELECT 42 AS k')
+        before = self.schema()
+        with environment(ONTOPOC_IMPORT_COPY_ROWS='1'), mock.patch.object(import_staging, 'secrets') as tokens:
+            tokens.token_hex.side_effect = lambda size: 'ab' * size
+            self.assertEqual(self.pull(Rows(['k'], [('new',)]))['status'], 'failed')
+        self.assertEqual(self.schema(), before)
+        self.assertEqual(self.conn.execute('SELECT k FROM ontopoc_staged_abababababababab').fetchall(), [(42,)])
+        self.assertEqual(self.staging_left(), [])
+
     def test_an_error_mid_pull_or_a_refusal_leaves_the_version_the_schema_and_the_staging_as_they_were(self):
         self.assertEqual(self.pull(Rows(MIXED, list(mixed(10))))['status'], 'success')
         before = (workspace_store.current_dataset(self.conn, 't'), self.schema(), self.conn.execute('SELECT * FROM dataset').fetchall())
