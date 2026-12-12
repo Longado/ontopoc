@@ -1964,7 +1964,8 @@ def overwritten_by_upload(conn, name: str, current, incoming, user: dict | None 
         was, now = was_rows.get((key_columns, wanted_key)), now_rows.get((key_columns, wanted_key))
         if was is None:
             continue
-        columns = [c for c, v in json.loads(rec['after_json']).items() if (rec['id'], c) not in seen and _canonical(was.get(c)) == _canonical(v)
+        kept = hidden_columns(conn, rec['type_id'], user)   # not among the columns read for `was`, so nothing to compare: never named
+        columns = [c for c, v in json.loads(rec['after_json']).items() if c not in kept and (rec['id'], c) not in seen and _canonical(was.get(c)) == _canonical(v)
                    and (now is None or _canonical(now.get(c)) != _canonical(was.get(c)))]
         seen.update((rec['id'], c) for c in columns)
         if columns or (now is None and (rec['id'], '') not in seen):
