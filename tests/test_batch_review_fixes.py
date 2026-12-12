@@ -31,6 +31,23 @@ class ProfileScopeTests(BatchCase):
             status, body = agent.post(BATCH, {'action': SET_AMOUNT['name'], 'object_set': EVERY, 'params': {'amount': '500'}, 'reason': 'agent', 'profile': 'desk'}, **bearer(token))
             self.assertEqual(status, 200, body)
 
+    def test_2_2_derived_filters_and_search_do_not_reach_past_the_profile_scope(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob = team['ann'], team['bob']
+            walks = {'type': 'order', 'english_name': 'its_customers', 'name': 'ItsCustomers', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': 'name'}, 'fn': 'value'}
+            status, body = ann.post('/api/workspace/types/derived', walks)
+            confirmed = self.confirm(team['admin'], walks)
+            self.assertEqual((status, confirmed[0]), (200, 200), confirmed)
+            made = ann.post('/api/workspace/profiles', PROFILE)[1]
+            self.assertEqual(bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})[0], 200)
+            token = ann.post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'all'})[1]['token']
+            agent = ann.__class__(base)
+            for what, query in (('derived filter', {'type': 'order', 'filters': [{'field': 'derived:its_customers', 'op': 'eq', 'value': 'Customer C4'}]}),
+                                ('search', {'type': 'order', 'filters': [], 'search': 'C4'})):
+                status, body = agent.post(BATCH, {'action': SET_AMOUNT['name'], 'object_set': query, 'params': {'amount': '500'}, 'reason': 'agent', 'profile': 'desk'}, **bearer(token))
+                self.assertEqual((status, body.get('code')), (403, 'profile_scope'), (what, body))
+
 
 class HeldTests(BatchCase):
     def confirmed_again(self, out):
