@@ -97,6 +97,18 @@ class StagingSweepTests(unittest.TestCase):
             import_staging.Staged(folder, 1).close()
             self.assertFalse(left.exists())
 
+    def test_3_1_a_staging_file_that_could_not_be_set_up_is_not_left_among_the_live_ones(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from ontology_poc_generator import import_staging
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(import_staging.os, 'chmod', side_effect=OSError('no')):
+                with self.assertRaises(OSError):
+                    import_staging.Staged(Path(tmp), 1)
+            self.assertEqual(import_staging._LIVE, set())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_3_2_a_full_disk_is_said_as_full_not_as_a_rollback_with_nothing_to_roll_back(self):
         import tempfile
         from pathlib import Path
