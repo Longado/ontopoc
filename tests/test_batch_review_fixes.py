@@ -176,5 +176,30 @@ class OrderByMeasureTests(unittest.TestCase):
             self.assertEqual(compiled['order'], 'largest', written)
 
 
+class HiddenDatasetPullTests(unittest.TestCase):
+    def test_8_1_a_pull_into_a_name_kept_from_the_builder_reads_as_one_into_a_name_not_there(self):
+        from unittest import mock
+        from ontology_poc_generator import import_limits, source_connect, workspace_sources
+        from tests.test_streaming_pull import Fixture, Rows
+
+        class Case(Fixture):
+            def runTest(self):
+                pass
+        told = []
+        for exists in (True, False):
+            case = Case()
+            case.setUp()
+            try:
+                if exists:
+                    case.pull(Rows(['id', 'v'], [('a', '1')]), dataset='d')
+                with mock.patch.object(source_connect, 'MAX_PULL_ROWS', 3), mock.patch.object(import_limits, 'pull_max_rows', lambda: 10), \
+                        mock.patch.object(workspace_sources, 'dataset_hidden', lambda conn, name, user: True):
+                    run = case.pull(Rows(['id', 'v'], [(f'k{i}', str(i)) for i in range(5)]), dataset='d', mode='update_by_key', keys=['id'])
+                told.append(run.get('error'))
+            finally:
+                case.doCleanups()
+        self.assertEqual(told[0], told[1], told)
+
+
 if __name__ == '__main__':
     unittest.main()
