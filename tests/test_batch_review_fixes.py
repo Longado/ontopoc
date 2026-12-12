@@ -48,6 +48,29 @@ class ProfileScopeTests(BatchCase):
                 status, body = agent.post(BATCH, {'action': SET_AMOUNT['name'], 'object_set': query, 'params': {'amount': '500'}, 'reason': 'agent', 'profile': 'desk'}, **bearer(token))
                 self.assertEqual((status, body.get('code')), (403, 'profile_scope'), (what, body))
 
+    def test_2_2_a_derived_property_kept_from_the_caller_reads_as_one_that_is_not_there(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            walks = {'type': 'order', 'english_name': 'its_customers', 'name': 'ItsCustomers', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': 'name'}, 'fn': 'value'}
+            self.assertEqual(ann.post('/api/workspace/types/derived', walks)[0], 200)
+            self.assertEqual(self.confirm(admin, walks)[0], 200)
+            made = ann.post('/api/workspace/profiles', PROFILE)[1]
+            self.assertEqual(bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']})[0], 200)
+            token = ann.post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'all'})[1]['token']
+            others = [self.ids[n] for n in ('bob', 'lim')]
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'customer', 'column': 'name', 'visible_to': others})[0], 200)   # the property reads a column kept from Ann
+            agent = ann.__class__(base)
+
+            def ask(query):
+                return agent.post(BATCH, {'action': SET_AMOUNT['name'], 'object_set': query, 'params': {'amount': '500'}, 'reason': 'agent', 'profile': 'desk'}, **bearer(token))
+            hidden = ask({'type': 'order', 'filters': [{'field': 'derived:its_customers', 'op': 'eq', 'value': 'x'}]})
+            missing = ask({'type': 'order', 'filters': [{'field': 'derived:no_such', 'op': 'eq', 'value': 'x'}]})
+            self.assertEqual((hidden[0], hidden[1].get('code')), (missing[0], missing[1].get('code')), (hidden, missing))
+            self.assertNotEqual(hidden[1].get('code'), 'profile_scope')
+            status, body = ask({'type': 'order', 'filters': [], 'search': 'x'})
+            self.assertNotEqual(body.get('code'), 'profile_scope', body)
+
 
 class HeldTests(BatchCase):
     def confirmed_again(self, out):
