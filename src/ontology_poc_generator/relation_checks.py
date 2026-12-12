@@ -65,11 +65,11 @@ def _side_numbers(conn, s_table: str, d_table: str, mine: list[str], d_cols: lis
     kl = ', '.join(ks)
     read = lambda c: f'{form}({_quote(c)})' if form else _quote(c)
     # grouped by the key expressions themselves: GROUP BY k0 would read a column of the table called k0 before the alias
-    keyed = lambda table, columns: (f'CREATE TEMP TABLE {{name}} AS SELECT {", ".join(f"{read(c)} AS k{i}" for i, c in enumerate(columns))}, COUNT(*) AS n '
-                                    f'FROM {table} t WHERE {_filled("t", columns)} GROUP BY {", ".join(read(c) for c in columns)}')
+    keyed = lambda name, table, columns: (f'CREATE TEMP TABLE {name} AS SELECT {", ".join(f"{read(c)} AS k{i}" for i, c in enumerate(columns))}, COUNT(*) AS n '
+                                          f'FROM {table} t WHERE {_filled("t", columns)} GROUP BY {", ".join(read(c) for c in columns)}')
     on = ' AND '.join(f'rc_d.{k} = rc_s.{k}' for k in ks)
     norm = lambda alias: ' || char(31) || '.join(f'UPPER({_as_number(f"{alias}.{k}")})' for k in ks)
-    setup = [keyed(s_table, mine).format(name='rc_s'), keyed(d_table, d_cols).format(name='rc_d'), f'CREATE INDEX temp.rc_d_k ON rc_d({kl})']
+    setup = [keyed('rc_s', s_table, mine), keyed('rc_d', d_table, d_cols), f'CREATE INDEX temp.rc_d_k ON rc_d({kl})']
     missing = f'SELECT {kl}, n FROM rc_s WHERE NOT EXISTS (SELECT 1 FROM rc_d WHERE {on}) ORDER BY n DESC, {kl}'
     repeated = f'SELECT {kl}, n FROM rc_d WHERE n > 1 ORDER BY n DESC, {kl}'
     for sql in setup:

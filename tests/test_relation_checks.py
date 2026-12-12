@@ -75,16 +75,22 @@ class RelationCheckTests(unittest.TestCase):
 
 class KeyShapeTests(unittest.TestCase):
     """Empty keys, keys that differ only in spaces or case, and keys of two columns."""
-    def check(self, orders, customers):
+    def check(self, orders, customers, *, reference="客户", identity="编号"):
         conn = open_workspace(':memory:')
         self.addCleanup(conn.close)
         datasets = {n: import_records(conn, n, rows, 't', records_sha256(rows)) for n, rows in (('订单', orders), ('客户', customers))}
         draft = {'object_types': [
-            {'key': 'customer', 'label': '客户', 'populated_from': [{'source': '客户', 'identity': {'id': '编号'}}], 'attributes': [{'source': '客户', 'path': '名称'}]},
+            {'key': 'customer', 'label': '客户', 'populated_from': [{'source': '客户', 'identity': {'id': identity}}], 'attributes': [{'source': '客户', 'path': '名称'}]},
             {'key': 'order', 'label': '订单', 'populated_from': [{'source': '订单', 'identity': {'id': '订单号'}}], 'attributes': [{'source': '订单', 'path': '金额'}]}],
-            'relations': [{'key': 'oc', 'from': 'order', 'to': 'customer', 'source': '订单', 'from_identity': {'id': '订单号'}, 'to_identity': {'id': '客户'}}]}
+            'relations': [{'key': 'oc', 'from': 'order', 'to': 'customer', 'source': '订单', 'from_identity': {'id': '订单号'}, 'to_identity': {'id': reference}}]}
         self.last = check_relations(conn, draft, datasets)[0]
         return self.last['sides'][0]
+
+    def test_imported_key_headers_with_braces_are_used_literally(self):
+        reference, identity = 'ref {unit}', 'id {name}'
+        orders = [{'订单号': '1', '金额': '10', reference: 'A'}, {'订单号': '2', '金额': '20', reference: 'B'}]
+        side = self.check(orders, [{identity: 'A', '名称': 'a'}], reference=reference, identity=identity)
+        self.assertEqual((side['matched'], side['unmatched'], side['samples']), (1, 1, [{'key': 'B', 'rows': 1}]))
 
     def test_empty_keys_are_not_matches_or_misses_and_near_misses_are_counted_apart(self):
         orders = [{'订单号': str(i), '金额': '1', '客户': k} for i, k in enumerate(['A', ' B', '', 'c', 'Z', 'Z'])]
