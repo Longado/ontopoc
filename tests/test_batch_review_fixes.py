@@ -201,5 +201,40 @@ class HiddenDatasetPullTests(unittest.TestCase):
         self.assertEqual(told[0], told[1], told)
 
 
+class RacingUploadPullTests(unittest.TestCase):
+    def test_8_2_a_dataset_made_while_a_pull_streams_does_not_turn_it_into_an_update_by_key(self):
+        from unittest import mock
+        from ontology_poc_generator import import_staging, workspace_store
+        from tests.test_streaming_pull import Fixture, Rows
+
+        class Case(Fixture):
+            def runTest(self):
+                pass
+        case = Case()
+        case.setUp()
+        try:
+            real = import_staging.Staged.precopy
+
+            def raced(staged, conn):
+                real(staged, conn)
+                other = workspace_store.open_workspace(case.tmp / 'workspace.sqlite')   # an upload makes the dataset while the pull is between its stream and its write
+                try:
+                    workspace_store.apply_upload(other, workspace_store.plan_upload(other, 'd', [{'id': 'z', 'v': '0'}]), 'bob', origin='upload')
+                finally:
+                    other.close()
+            with mock.patch.dict('os.environ', {'ONTOPOC_IMPORT_COPY_ROWS': '2'}), mock.patch.object(import_staging.Staged, 'precopy', raced):
+                from ontology_poc_generator import import_limits
+                import_limits.reset()
+                try:
+                    run = case.pull(Rows(['id', 'v'], [(f'k{i}', str(i)) for i in range(5)]), dataset='d', mode='update_by_key', keys=['id'])
+                finally:
+                    import_limits.reset()
+            self.assertEqual(run['status'], 'failed', run)   # it is not written as an update it was not read for; the pull can be run again
+            tables = [n for (n,) in case.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ?", (import_staging.TABLE_PREFIX + '%',))]
+            self.assertEqual(tables, [], run)
+        finally:
+            case.doCleanups()
+
+
 if __name__ == '__main__':
     unittest.main()
