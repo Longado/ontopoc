@@ -6,7 +6,7 @@ import json
 
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_every_route_twice import must
-from tests.test_measures import EN, MEASURES, MeasureCase
+from tests.test_measures import EN, MEASURES, ORDER_COUNT, MeasureCase
 from tests.test_action_batch import BATCH, EVERY, BatchCase
 from tests.test_row_rule_leaks import ORDERS
 from tests.test_agent_action_requests import PROFILE, bearer
@@ -129,6 +129,16 @@ class MeasureReviewTests(MeasureCase):
             self.assertEqual(ann.post(MEASURES, stock, headers=EN)[0], 400)
             status, body = ann.post(MEASURES, {**stock, 'view': 'Latest stock'}, headers=EN)
             self.assertEqual(status, 200, body)
+
+    def test_4_3_a_measure_cannot_be_edited_into_a_ratio_of_itself(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann = team['ann']
+            made = must(ann.post(MEASURES, ORDER_COUNT), 'count')
+            other = must(ann.post(MEASURES, {**ORDER_COUNT, 'english_name': 'Other', 'name': 'Other count'}), 'other')
+            status, body = ann.post(MEASURES + '/update', {**ORDER_COUNT, 'id': made['id'], 'version': made['version'], 'agg': 'ratio', 'by': [], 'time': ORDER_COUNT['time'],
+                                                           'ratio': {'numerator': 'OrderCount', 'denominator': 'Other'}}, headers=EN)
+            self.assertEqual(status, 400, body)
 
 
 if __name__ == '__main__':
