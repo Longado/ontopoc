@@ -516,7 +516,7 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
             found = every.get(_key_tuple(t, key), [])
             if len(found) > 1:   # the key check no longer holds: as a single approval, a row the submitter may not read is told to the approver only (O5)
                 if any(oa._kept_from_submitter(conn, c, type_row, r) for r in found):
-                    raise _Held(tr(f'{shown} 的主键现在不止一行有，其中有提交人看不到的行', f'{shown}: more than one row holds its key now, one of them a row the submitter cannot read'))
+                    raise _Held(tr(f'{shown} 的主键现在不止一行有，其中有提交人看不到的行', f'{shown}: more than one row holds its key now, one of them a row the submitter cannot read'), c)
                 if any(not oa._may_read(conn, type_row, r, user) for r in found):
                     raise TypeRefused(_unreadable(), 403)
                 raise _Moved(tr(f'{shown} 的主键现在不止一行有', f'{shown}: more than one row holds its key now'))
@@ -524,7 +524,7 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
             if op == 'create':
                 if found is not None:
                     if oa._kept_from_submitter(conn, c, type_row, found):   # O5: told to the approver only; the batch waits for their rejection
-                        raise _Held(tr(f'{shown} 的主键被一行提交人看不到的数据占着', f'{shown}: its key is held by a row the submitter cannot read'))
+                        raise _Held(tr(f'{shown} 的主键被一行提交人看不到的数据占着', f'{shown}: its key is held by a row the submitter cannot read'), c)
                     raise _Moved(tr(f'{shown} 提交后已经有了：新建不会改写它', f'{shown} exists now, since the submission: create does not overwrite it'))
                 written = after
             else:
@@ -590,7 +590,7 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
         return _read_back(conn, batch['id'], user)
     except _Held as exc:
         conn.execute('ROLLBACK')
-        oa._held(conn, children[0], who, user, str(exc))   # raises 409 to the approver; an admin-only line; the batch waits for their rejection
+        oa._held(conn, exc.child, who, user, str(exc))   # raises 409 to the approver; an admin-only line; the batch waits for their rejection
     except (TypeRefused, RightsRefused):   # a refusal of this person (their custom role): the batch stays as it was, not sent back as a failed write
         conn.execute('ROLLBACK')
         raise
@@ -611,7 +611,11 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
 
 
 class _Held(Exception):
-    """O5 inside the approval: a key a create would take is held by a row the submitter cannot read (str(): the truth, for the approver)."""
+    """O5 inside the approval: a key a create would take is held by a row the submitter cannot read (str(): the truth, for the approver; `child`: the one it is about)."""
+
+    def __init__(self, message: str, child: dict):
+        super().__init__(message)
+        self.child = child
 
 
 def withdraw(conn, payload, who: str | None, user: dict | None) -> dict:
