@@ -6,7 +6,7 @@ import json
 
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_every_route_twice import must
-from tests.test_measures import EN, MEASURES, ORDER_COUNT, MeasureCase
+from tests.test_measures import EN, MEASURES, ORDER_COUNT, PER_ORDER, VALID_AMOUNT, VALID_COUNT, MeasureCase
 from tests.test_action_batch import BATCH, EVERY, BatchCase
 from tests.test_row_rule_leaks import ORDERS
 from tests.test_agent_action_requests import PROFILE, bearer
@@ -150,6 +150,18 @@ class MeasureReviewTests(MeasureCase):
             said = {who: json.dumps(must(team[who].get(MEASURES + '/measure:OrderCount'), who).get('by')) for who in ('bob', 'hal')}
             self.assertIn('city', said['bob'])
             self.assertNotIn('city', said['hal'], said['hal'])
+
+    def test_4_5_the_refusal_to_delete_a_measure_counts_none_that_the_reader_cannot_see(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, bob, hal = team['ann'], team['bob'], team['hal']
+            for m in (VALID_AMOUNT, VALID_COUNT, PER_ORDER):
+                self.put(ann, bob, m)
+            made = must(hal.get(MEASURES + '/measure:ValidCount'), 'read')
+            status, body = hal.post(MEASURES + '/delete', {'id': 'measure:ValidCount', 'version': made['version']}, headers=EN)   # the ratio over it reads the amount, kept from him
+            self.assertEqual(status, 409, body)
+            self.assertNotIn('other', body['error'])
+            self.assertNotIn('Value per', body['error'])
 
 
 if __name__ == '__main__':
