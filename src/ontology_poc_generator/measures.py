@@ -246,7 +246,7 @@ def _check(conn, payload: dict, user: dict | None, old: dict | None = None) -> d
         if time.get('column') not in dates:
             raise TypeRefused(tr(f'时间列要选一个日期、日期时间或年月列：{"、".join(dates) or "（没有）"}', f'The time column must be a date, date and time, or month column: {", ".join(dates) or "(none)"}'))
         grains = time.get('grains') or list(GRAINS)
-        if not isinstance(grains, list) or not grains or not set(grains) <= set(GRAINS):
+        if not isinstance(grains, list) or not grains or not all(isinstance(g, str) for g in grains) or not set(grains) <= set(GRAINS):
             raise TypeRefused(tr(f'时间只能按 {" 或 ".join(GRAINS)} 分组', f'Time is grouped only by {" or ".join(GRAINS)}'))
         content['time'] = {'column': time['column'], 'grains': [g for g in GRAINS if g in grains]}
     content['by'] = _dimensions(conn, given.get('by'), tcontent, user)
