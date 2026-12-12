@@ -80,6 +80,20 @@ class StagingSweepTests(unittest.TestCase):
             import_staging.Staged(folder, 1).close()
             self.assertFalse(left.exists())
 
+    def test_3_2_a_full_disk_is_said_as_full_not_as_a_rollback_with_nothing_to_roll_back(self):
+        import tempfile
+        from pathlib import Path
+        from ontology_poc_generator import import_staging
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = import_staging.Staged(Path(tmp), 1)
+            staged.db.execute('PRAGMA max_page_count = 6')   # SQLite rolls the write back itself when the file cannot grow
+            try:
+                with self.assertRaisesRegex(Exception, 'full'):
+                    for _ in range(200):
+                        staged.add([['x' * 2000]] * 50)
+            finally:
+                staged.close()
+
 
 if __name__ == '__main__':
     unittest.main()
