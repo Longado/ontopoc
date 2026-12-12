@@ -709,7 +709,9 @@ class _Parsed:
                     self.data = None
                 self.staged, self.info = import_staging.stage_csv(folder, self.path, cap, big_file=self.size > company_sources.MAX_BYTES)
                 self.cells = self.staged.cells if self.staged is not None else 0
-            except (SourceFileError, import_staging.NoRoom) as exc:
+            except import_staging.NoRoom as exc:   # the disk, not the file: the staged file stays, to be read again once there is room
+                self.error = str(exc)
+            except SourceFileError as exc:
                 self.error = str(exc)
                 self.used()
             except FileNotFoundError:   # discarded (or swept) between the owner check and the read
