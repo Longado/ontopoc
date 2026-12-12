@@ -463,7 +463,7 @@ def _view(conn, line: dict, user: dict | None) -> dict:
         from ontology_poc_generator.action_batches import set_readable   # action_batches reads this module
         try:
             asked = json.loads(shown['object_set'])
-        except ValueError:
+        except (TypeError, ValueError):   # a set the log kept before it was checked: an int, a bool, text that is not JSON
             asked = None
         if not set_readable(conn, asked, user):
             shown = {k: v for k, v in shown.items() if k != 'object_set'}

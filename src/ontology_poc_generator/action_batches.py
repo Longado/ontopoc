@@ -141,12 +141,17 @@ def set_readable(conn, query, user: dict | None) -> bool:
         return True
     if not isinstance(query, dict) or not isinstance(query.get('type'), str):
         return False
+    filters, view, pivot = query.get('filters') or [], query.get('view'), query.get('pivot')
+    if not isinstance(filters, list) or not isinstance(view or '', str) or not (pivot is None or pivot == '' or isinstance(pivot, dict)):   # a set kept as it was sent, before it was checked
+        return False
+    if pivot and not isinstance(pivot.get('relation'), str):
+        return False
     type_row = element_row(conn, oa.type_id(query['type']))
     if type_row is None or not _visible(conn, type_row, user):
         return False
     hidden = hidden_columns(conn, type_row['element_id'], user)
     columns = {p['column'] for p in _content(type_row)['properties']}
-    if any(not isinstance(f, dict) or f.get('field') not in columns or f.get('field') in hidden for f in query.get('filters') or []):
+    if any(not isinstance(f, dict) or f.get('field') not in columns or f.get('field') in hidden for f in filters):
         return False
     if query.get('search') and hidden:   # a word may match a column kept from them
         return False
@@ -156,7 +161,6 @@ def set_readable(conn, query, user: dict | None) -> bool:
         found = element_row(conn, explorer.view_id(query['view']))
         if found is None or not explorer.view_visible(conn, found, user):
             return False
-    pivot = query.get('pivot')
     if pivot:
         found = element_row(conn, explorer.relation_id(pivot.get('relation')))
         return found is not None and explorer._relation_visible(conn, found, user) and set_readable(conn, pivot.get('source'), user)
