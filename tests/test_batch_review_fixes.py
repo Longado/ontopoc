@@ -140,6 +140,19 @@ class MeasureReviewTests(MeasureCase):
                                                            'ratio': {'numerator': 'OrderCount', 'denominator': 'Other'}}, headers=EN)
             self.assertEqual(status, 400, body)
 
+    def test_4_5_a_dimension_joined_through_a_column_kept_from_a_reader_is_not_shown_to_them(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, bob, hal, admin = team['ann'], team['bob'], team['hal'], team['admin']
+            self.put(ann, bob, ORDER_COUNT)
+            kept = [team['ids'][n] for n in ('ann', 'bob', 'lena', 'vera')]
+            must(admin.post('/api/workspace/column-access', {'type': 'order', 'column': 'customer_id', 'visible_to': kept}), 'hide the join column')
+            said = {who: json.dumps(must(team[who].get(MEASURES + '/measure:OrderCount'), who).get('by')) for who in ('bob', 'hal')}
+            self.assertIn('city', said['bob'])
+            self.assertNotIn('city', said['hal'], said['hal'])
+            status, body = hal.post(MEASURES, {**ORDER_COUNT, 'english_name': 'HalCount', 'name': 'Hal count'}, headers=EN)
+            self.assertEqual(status, 400, body)   # the relation is not there for him
+
 
 if __name__ == '__main__':
     unittest.main()
