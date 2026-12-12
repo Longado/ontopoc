@@ -56,5 +56,30 @@ class HeldTests(BatchCase):
             self.assertEqual([h['record'] for h in held], [second])
 
 
+class StagingSweepTests(unittest.TestCase):
+    def test_3_1_a_staging_file_of_an_import_still_running_is_not_swept(self):
+        import os
+        import tempfile
+        import time
+        from pathlib import Path
+        from ontology_poc_generator import import_staging
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            running = import_staging.Staged(folder, 1)   # a pull whose query is still running
+            old = time.time() - 2 * import_staging.KEEP_SECONDS
+            os.utime(running.path, (old, old))
+            other = import_staging.Staged(folder, 1)   # another import starts: it sweeps
+            try:
+                self.assertTrue(running.path.exists())
+            finally:
+                other.close()
+                running.close()
+            left = folder / 'left.sqlite'   # one no import holds any more is still swept
+            left.write_bytes(b'')
+            os.utime(left, (old, old))
+            import_staging.Staged(folder, 1).close()
+            self.assertFalse(left.exists())
+
+
 if __name__ == '__main__':
     unittest.main()
