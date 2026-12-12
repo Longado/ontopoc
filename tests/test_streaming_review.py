@@ -464,9 +464,6 @@ class DrainDeadlineTests(GateTestCase):
         self.assertLess(closed, 3)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class BigPreviewRouteTests(GateTestCase, Big):
     """The page asks for a preview before an overwrite. Above the old caps the answer says, in a field the page reads, that a preview is not available at this
@@ -656,3 +653,7 @@ class ExistingRowsTests(Workspaces):
                 tracemalloc.stop()
             self.assertEqual(seen, 40_000)
             self.assertLess(peak, 4 * 1024 * 1024, f'{peak / 1024 / 1024:.1f} MB')   # the version as Python dicts is about 60 MB
+
+
+if __name__ == '__main__':
+    unittest.main()
