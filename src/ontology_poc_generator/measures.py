@@ -643,10 +643,8 @@ def delete(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         element_id = row['element_id']
         readers = [element_row(conn, r) for (r,) in conn.execute('SELECT element_id FROM element_dep WHERE depends_on = ? ORDER BY element_id', (element_id,))]
         if readers:
-            named = [_content(r)['name'] for r in readers if r and visible(conn, r, user)]
-            rest = len(readers) - len(named)
-            more = tr(f'，还有另外 {rest} 个', f', and {rest} other{"s" if rest > 1 else ""}') if rest else ''
-            raise TypeRefused(tr(f'还有度量在用它，不能删：{"、".join(named)}{more}', f'Measures still use it, so it cannot be deleted: {", ".join(named)}{more}'), 409)
+            named = [_content(r)['name'] for r in readers if r and visible(conn, r, user)]   # those they may not see are neither named nor counted
+            raise TypeRefused(tr(f'还有度量在用它，不能删{"：" + "、".join(named) if named else ""}', f'Measures still use it, so it cannot be deleted{": " + ", ".join(named) if named else ""}'), 409)
         conn.execute('DELETE FROM element_dep WHERE element_id = ?', (element_id,))
         conn.execute('DELETE FROM element_state WHERE element_id = ?', (element_id,))
         last = conn.execute('SELECT MAX(id) FROM confirmation WHERE element_id = ?', (element_id,)).fetchone()[0]
