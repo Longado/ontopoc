@@ -473,12 +473,14 @@ def visible_run(conn, run: dict, user: dict | None) -> dict | None:
     detail = run['detail'] or {}
     if run['kind'] == 'source':
         names = [run['dataset']] if run['dataset'] else []
-        if run['schedule_id'] is not None and run['item']:
-            # Skipped and in-progress pulls may have only the physical table name. Check its current binding too.
+        if run['item']:
+            # A running or interrupted pull may have only the physical table name. Check its current binding too.
             binding = conn.execute('SELECT t.dataset FROM source_table t JOIN data_source s ON s.id = t.source_id '
                                    'WHERE s.name = ? AND t.table_name = ?', (run['target'], run['item'])).fetchone()
-            if binding or not names:
-                names.append(binding[0] if binding else None)
+            if binding:
+                names.append(binding[0])
+            elif not names and run['schedule_id'] is not None:
+                names.append(None)   # a scheduled pull uses an existing binding that can no longer be verified
     else:
         names = [w['dataset'] for w in detail.get('outputs') or []] or [n for n in (run['dataset'] or '').split('、') if n]
     out = {k: v for k, v in run.items() if k != 'error_public'}
