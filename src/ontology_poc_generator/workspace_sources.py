@@ -569,7 +569,7 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
         run_id = start_run(conn, 'source', source['name'], table, reason, who, schedule_id)
         staged = None
         try:
-            update = mode == 'update_by_key' and current_dataset(conn, dataset) is not None   # an update merges in Python: it stays at the old cap
+            update = mode == 'update_by_key' and current_dataset(conn, dataset) is not None and not dataset_hidden(conn, dataset, user)   # a name kept from them is not there for them; an update merges in Python: it stays at the old cap
             cap = min(import_limits.pull_max_rows(), source_connect.MAX_PULL_ROWS) if update else import_limits.pull_max_rows()
             folder = import_staging.directory_of(conn)
             with _open(conn, source) as live:
