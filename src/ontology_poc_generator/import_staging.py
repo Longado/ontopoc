@@ -94,12 +94,15 @@ def ensure_room(folder: Path, expected: int, reserve: bool = False) -> None:
                         f'only {_megabytes(free)} MB is free. Ask an admin to free some space, then try again'))
 
 
+_LIVE: set[Path] = set()   # the staging files of imports of this process that have not closed them (a pull's query may run longer than KEEP_SECONDS before it writes)
+
+
 def _sweep(folder: Path) -> None:
     """Staging files left by a process that is gone."""
     stale = time.time() - KEEP_SECONDS
     for path in folder.iterdir():
         with contextlib.suppress(OSError):
-            if path.stat().st_mtime < stale:
+            if path.stat().st_mtime < stale and path not in _LIVE:
                 path.unlink()
 
 
@@ -136,6 +139,7 @@ class Staged:
         _sweep(folder)
         self.above = above or (lambda: False)
         self.path = folder / f'{secrets.token_hex(16)}.sqlite'
+        _LIVE.add(self.path)
         self.db = sqlite3.connect(str(self.path), isolation_level=None)
         os.chmod(self.path, 0o600)
         self.db.execute('PRAGMA journal_mode = OFF')   # the file is thrown away on any failure: no journal to keep
@@ -290,6 +294,7 @@ class Staged:
             self.drop_copied(conn)
         with contextlib.suppress(sqlite3.Error):
             self.db.close()
+        _LIVE.discard(self.path)
         for suffix in ('', '-journal', '-wal', '-shm'):
             with contextlib.suppress(FileNotFoundError):
                 Path(str(self.path) + suffix).unlink()
