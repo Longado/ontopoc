@@ -97,6 +97,12 @@ def ensure_room(folder: Path, expected: int, reserve: bool = False) -> None:
 _LIVE: set[Path] = set()   # the staging files of imports of this process that have not closed them (a pull's query may run longer than KEEP_SECONDS before it writes)
 
 
+def _rollback(db) -> None:
+    """ROLLBACK of a write that failed, unless SQLite rolled it back itself (a full disk): a second one would hide the error that is being raised."""
+    if db.in_transaction:
+        db.execute('ROLLBACK')
+
+
 def _sweep(folder: Path) -> None:
     """Staging files left by a process that is gone."""
     stale = time.time() - KEEP_SECONDS
@@ -178,7 +184,7 @@ class Staged:
             self.db.executemany(f'INSERT INTO rows (n, place{"".join(f", c{i}" for i in range(width))}) VALUES ({marks})', rows)
             self.db.execute('COMMIT')
         except BaseException:
-            self.db.execute('ROLLBACK')
+            _rollback(self.db)
             raise
         self.rows += len(batch)
         size = self.path.stat().st_size
@@ -245,7 +251,7 @@ class Staged:
             conn.execute(f'CREATE TABLE {_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in self.names)})')
             conn.execute('COMMIT')
         except BaseException:
-            conn.execute('ROLLBACK')
+            _rollback(conn)
             raise
         self.copied = table   # only a table we created belongs to this import
         try:
@@ -255,7 +261,7 @@ class Staged:
                     conn.execute(f'INSERT INTO main.{_quote(self.copied)} ({listed}) {self._select(after, step)}')
                     conn.execute('COMMIT')
                 except BaseException:
-                    conn.execute('ROLLBACK')
+                    _rollback(conn)
                     raise
         except BaseException:   # a piece failed: the table is half filled and never becomes a version, whoever called
             self.drop_copied(conn)
@@ -274,7 +280,7 @@ class Staged:
                         conn.execute(f'DROP TABLE IF EXISTS main.{_quote(self.copied)}')
                         conn.execute('COMMIT')
                     except BaseException:
-                        conn.execute('ROLLBACK')
+                        _rollback(conn)
                         raise
             self.copied = None
 
