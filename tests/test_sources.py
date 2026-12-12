@@ -210,6 +210,18 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(saturday, datetime(2026, 11, 13, 23, 0, tzinfo=timezone.utc))
         self.assertEqual(slot_at_or_before(self.s(cadence='weekly', weekday=4, hour=7, minute=0), now), datetime(2026, 11, 12, 23, 0, tzinfo=timezone.utc))   # Friday's
 
+    def test_hourly_slots_straddle_now_across_skipped_and_repeated_minutes(self):
+        for zone, minute, now, before, after in (
+            ('America/Los_Angeles', 30, '2026-03-08T10:05', '2026-03-08T09:30', '2026-03-08T10:30'),
+            ('America/Los_Angeles', 30, '2026-11-01T08:30', '2026-11-01T08:30', '2026-11-01T09:30'),
+            ('America/Los_Angeles', 30, '2026-11-01T09:05', '2026-11-01T08:30', '2026-11-01T09:30'),
+            ('Australia/Lord_Howe', 15, '2026-10-03T15:35', '2026-10-03T14:45', '2026-10-03T16:15'),
+        ):
+            with self.subTest(zone=zone, now=now):
+                at, prev, following = (datetime.fromisoformat(t).replace(tzinfo=timezone.utc) for t in (now, before, after))
+                schedule = self.s(cadence='hourly', tz=zone, minute=minute)
+                self.assertEqual((slot_at_or_before(schedule, at), next_slot(schedule, at)), (prev, following))
+
     def test_the_next_slot_is_the_one_after_now(self):
         now = datetime(2026, 11, 14, 1, 0, tzinfo=timezone.utc)
         self.assertEqual(next_slot(self.s(), now), datetime(2026, 11, 14, 0, 30, tzinfo=timezone.utc) + timedelta(days=1))
@@ -413,6 +425,32 @@ class SourceServerTests(SourceCase):
             self.assertEqual((only['latest_run']['status'], only['last_change']['by'], only['last_change']['version']), ('success', '定时：订单每小时（Ann）', 2))
             self.assertEqual(self.server.run_schedules(this_hour + timedelta(hours=1, minutes=30)), [])   # the same slot is not acted on twice
 
+    def test_the_next_schedule_is_claimed_with_its_current_settings(self):
+        with self.service() as (base, out):
+            ann = self.team(base)['ann']
+            self.db.data['other'] = self.db.data['orders']
+            self.pull(ann)
+            self.pull(ann, table='other', name='Other')
+            url = '/api/workspace/schedules'
+            ids = {}
+            for name in ('A', 'B', 'C', 'D'):
+                status, schedule = ann.post(url, {'name': name, 'kind': 'source', 'target': '订单库', 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC', 'scope': ['orders']})
+                self.assertEqual(status, 200, schedule)
+                ids[name] = schedule['id']
+            read = self.db.read
+            def edit_during_first_pull(table, limit):
+                if ids:
+                    self.assertEqual(ann.post(url + '/update', {'id': ids['B'], 'enabled': False})[0], 200)
+                    self.assertEqual(ann.post(url + '/update', {'id': ids['C'], 'scope': ['other']})[0], 200)
+                    self.assertEqual(ann.post(url + '/delete', {'id': ids['D']})[0], 200)
+                    ids.clear()
+                return read(table, limit)
+            later = datetime.now(timezone.utc) + timedelta(hours=2)
+            with mock.patch.object(self.db, 'read', side_effect=edit_during_first_pull):
+                runs = self.server.run_schedules(later)
+            self.assertEqual([(r['item'], r['who']) for r in runs], [('orders', '定时：A（Ann）'), ('other', '定时：C（Ann）')])
+            self.assertEqual(self.server.run_schedules(later), [])
+
     def test_a_pull_of_data_that_did_not_change_writes_no_version_and_says_so(self):
         with self.service() as (base, out):
             ann = self.team(base)['ann']
@@ -515,6 +553,35 @@ class PipelineScheduleTests(SourceCase):
         shown = self.ask(bob, 'get', '/api/workspace/pipelines/%E8%AE%A2%E5%8D%95%E5%89%AF%E6%9C%AC')[1]
         status, body = self.ask(bob, 'post', '/api/workspace/pipelines/confirm', {'id': '订单副本', 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}})
         self.assertEqual(status, 200, body)
+
+    def test_a_scheduled_pipeline_keeps_the_definition_it_prepared(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.pull(ann)
+            self.put_forward(ann)
+            self.confirm_pipeline(bob)
+            pipeline = '/api/workspace/pipelines'
+            detail = pipeline + '/%E8%AE%A2%E5%8D%95%E5%89%AF%E6%9C%AC'
+            status, schedule = ann.post('/api/workspace/schedules', {'name': 'copy', 'kind': 'pipeline', 'target': '订单副本', 'cadence': 'hourly', 'tz': 'UTC'})
+            self.assertEqual(status, 200, schedule)
+            later = datetime.now(timezone.utc) + timedelta(hours=2)
+            for reconfirm in (False, True):
+                with self.subTest(reconfirm=reconfirm):
+                    def prepare(*args, **kwargs):
+                        shown = ann.get(detail)[1]
+                        status, edited = ann.post(pipeline + '/update', {'id': '订单副本', 'version': shown['version'], 'description': f'edit {reconfirm}'})
+                        self.assertEqual(status, 200, edited)
+                        if reconfirm:
+                            self.confirm_pipeline(bob)
+                        return {}
+                    with mock.patch('ontology_poc_generator.workspace_pipelines.fill_answers', side_effect=prepare):
+                        runs = self.server.run_schedules(later)
+                    self.assertEqual([r['status'] for r in runs], ['skipped'])
+                    self.assertEqual(ann.get(detail + '/runs')[1]['runs'], [])
+                    if not reconfirm:
+                        self.confirm_pipeline(bob)
+                    later += timedelta(hours=1)
 
     def test_a_pipeline_waits_for_its_upstream_runs_after_a_new_version_and_not_before(self):
         with self.service() as (base, out):
