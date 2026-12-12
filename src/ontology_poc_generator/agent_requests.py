@@ -203,21 +203,22 @@ def _in_scope(conn, fields: dict, profile: dict | None, content: dict) -> None:
         _refuse(conn, fields, 'profile_scope', 403, tr(f'智能体配置“{profile["said"]["name"]}”的范围里没有这个行为的对象类型，不能经它请求', f'The object type of this action is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
 
 
-def _derived_outside(conn, type_english: str, only: str | None, scope: dict) -> bool:
-    """Whether a derived property of this type (`only`: the one named, else every one) walks a type or a relation outside the profile's scope: a search reads
-    every derived field of the type, a filter the one it names."""
-    import json
-    rows = conn.execute("SELECT content_json FROM element_state WHERE substr(element_id, 1, ?) = ? AND content_json IS NOT NULL", (len(f'derived:{type_english}:'), f'derived:{type_english}:')).fetchall()
-    for (raw,) in rows:
-        content = json.loads(raw)
-        if only is not None and content.get('english_name') != only:
+def _derived_outside(conn, type_english: str, only: str | None, scope: dict, user: dict | None) -> bool:
+    """Whether a derived property of this type that the caller may read (and not a rejected one) walks a type or a relation outside the profile's scope: a search
+    reads every such field of the type, a filter the one it names. One kept from the caller, or not there, is not counted: it reads as one that is not there."""
+    from ontology_poc_generator.derived_properties import derived_visible
+    from ontology_poc_generator.object_types import _content, element_row
+    for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'derived:%' AND state != 'rejected' AND json_extract(content_json, '$.type') = ?", (type_english,)).fetchall():
+        row = element_row(conn, element_id)
+        content = _content(row)
+        if (only is not None and content.get('english_name') != only) or not derived_visible(conn, row, user):
             continue
         if not {*(content.get('types') or []), content.get('type')} - {None} <= set(scope.get('types', [])) or not set(content.get('path') or []) <= set(scope.get('relations', [])):
             return True
     return False
 
 
-def _set_in_scope(conn, fields: dict, profile: dict | None, query) -> None:
+def _set_in_scope(conn, fields: dict, profile: dict | None, query, user: dict | None) -> None:
     """The object set a batch reads (its type, its view, a pivot's relation and the sets it starts from, the derived properties its filters and its search read)
     in the profile's scope, as the action's own type is."""
     if profile is None:
@@ -231,9 +232,9 @@ def _set_in_scope(conn, fields: dict, profile: dict | None, query) -> None:
             for f in query.get('filters') or []:
                 field = f.get('field') if isinstance(f, dict) else None
                 if isinstance(field, str) and field.startswith('derived:'):
-                    outside = outside or _derived_outside(conn, query['type'], field[len('derived:'):], scope)
+                    outside = outside or _derived_outside(conn, query['type'], field[len('derived:'):], scope, user)
             if query.get('search'):
-                outside = outside or _derived_outside(conn, query['type'], None, scope)
+                outside = outside or _derived_outside(conn, query['type'], None, scope, user)
         pivot = query.get('pivot')
         if not isinstance(pivot, dict):
             break
@@ -349,7 +350,7 @@ def submit_batch(conn, payload, who: str | None, user: dict | None, undo: bool =
     if object_actions.kind_of(content) != 'edit':   # a delete, a create or a chain over a set is a person's at the page
         refuse('batch_kind', 403, tr('令牌只能请求改的批量：删除、新建和链要由人在页面上提交', 'A token may request a batch of a change action only: a delete, a create or a chain is submitted by a person at the page'))
     _in_scope(conn, fields, profile, content)
-    _set_in_scope(conn, fields, profile, payload.get('object_set'))
+    _set_in_scope(conn, fields, profile, payload.get('object_set'), user)
     if isinstance(payload.get('params'), dict) and set(payload['params']) & hidden_columns(conn, fields['type_id'], user):
         refuse('hidden_column', 403, tr('请求里写了你看不到的列：不能引用你没有权限读的列', 'The request names a column you may not read: a column kept from you cannot be referenced'))
     limit = waiting_limit(conn)
