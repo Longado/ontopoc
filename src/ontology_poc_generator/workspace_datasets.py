@@ -8,15 +8,17 @@ from __future__ import annotations
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import tr
 import base64
-import contextlib
 import binascii
+import contextlib
 import csv
+import errno
 from datetime import datetime
 import io
 import json
 import re
 import secrets
 import shutil
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -718,8 +720,9 @@ class _Parsed:
                 if not self.id:
                     raise
                 raise ValueError(_gone_text()) from None
-        except BaseException:
-            self.used()
+        except BaseException as exc:
+            if not (isinstance(exc, sqlite3.OperationalError) or (isinstance(exc, OSError) and exc.errno == errno.ENOSPC)):   # the disk filled, not the file: it stays, to be read again
+                self.used()
             raise
         if preview and self.big:
             raise PreviewTooLarge(tr(f'{self.filename}：{_preview_text()}', f'{self.filename}: {_preview_text()}'))
