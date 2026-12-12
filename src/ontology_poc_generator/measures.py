@@ -222,6 +222,9 @@ def _check(conn, payload: dict, user: dict | None, old: dict | None = None) -> d
         raise TypeRefused(tr(f'{AGG_WORDS[agg][0]}不选列', f'A {AGG_WORDS[agg][1]} takes no column'))
     if agg in ('sum', 'avg'):
         layer = _layered(tcontent, cols)
+        named = element_row(conn, view_id(str(given['view']))) if given.get('view') not in (None, '') else None
+        if named is not None and named['content_json'] and _content(named).get('latest') is not None:   # on a view that keeps only the latest, which is what the refusal offers (checked below)
+            layer = None
         if layer is not None:
             word = tr('快照', 'snapshot') if (cols.get(layer) or {}).get('type') in ORDERED_TEXT else tr('版本', 'version')
             raise TypeRefused(tr(f'“{tcontent["name"]}”每样东西按“{layer}”存了多条记录（{word}，“{layer}”是主键的一部分）：把它们{AGG_WORDS[agg][0]}，同一件事会被每个{word}算一遍。可以先确认一个“只留最新”的视图，在视图上算',
