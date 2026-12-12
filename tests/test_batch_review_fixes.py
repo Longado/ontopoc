@@ -164,5 +164,17 @@ class MeasureReviewTests(MeasureCase):
             self.assertNotIn('Value per', body['error'])
 
 
+class OrderByMeasureTests(unittest.TestCase):
+    def test_6_2_order_by_a_measure_written_by_its_english_name(self):
+        from ontology_poc_generator import ontopoc_query
+        catalog = {'types': {'order': {'name': 'Order', 'properties': ['order_id', 'order_date', 'amount', 'status_code']}},
+                   'relations': {}, 'views': {},
+                   'measures': {'Valid amount': {'id': 'measure:ValidAmount', 'name': 'Valid amount', 'english_name': 'ValidAmount', 'version': 3, 'type': 'order', 'agg': 'sum',
+                                                 'column': 'amount', 'time': {'column': 'order_date', 'grains': ['month', 'year']}, 'by': [{'via': [], 'column': 'status_code'}]}}}
+        for written in ('ValidAmount',):
+            compiled = ontopoc_query.compile_query(f'SELECT o.status_code, measure(ValidAmount) FROM (o:order) GROUP BY o.status_code ORDER BY measure({written}) DESC', catalog)
+            self.assertEqual(compiled['order'], 'largest', written)
+
+
 if __name__ == '__main__':
     unittest.main()
