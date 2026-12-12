@@ -32,7 +32,9 @@
  "datasets": {"orders": 3}}
 ```
 
-`standing` 列出回答读到的定义和它们的版本；`datasets` 列出数据集版本。`rows_limited` 表示行规则让你看不到一部分行。拒绝写成 `{"api_version": "1.0", "error": {"code": "...", "message": "..."}}`：code 是英文、不会变，message 用你的语言（`Accept-Language`）。
+`standing` 列出回答读到的定义和它们的版本；`datasets` 列出数据集版本。`rows_limited` 表示行规则让你看不到一部分行。对于已发布函数，这个标记记录运行时输入所受的行限制。旧运行记录的类型或视图输入如果缺少这项信息，就按可能受限标记为 `true`。
+
+拒绝写成 `{"api_version": "1.0", "error": {"code": "...", "message": "..."}}`：code 是英文、不会变，message 用你的语言（`Accept-Language`）。
 
 ## 没确认的定义
 
