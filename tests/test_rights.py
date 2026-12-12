@@ -349,6 +349,8 @@ CONFIRM_WRITERS = {
     ('needed_questions', 'confirm'): 'confirm',
     ('checked_numbers', '_insert'): 'confirm',
     ('object_actions', '_write_state'): 'decide_actions',
+    ('action_batches', '_approve'): 'decide_actions',   # a batch's approval: the decider of the batch, its children through _write_state
+    ('action_batches', '_set_inside'): 'decide_actions',   # a batch rejected (or withdrawn, needing another look: no decision, nothing withheld)
     ('workspace_store', 'restore_if_back'): 'puts back a confirmation made earlier by its own confirmer, when an edit is undone: nobody confirms anew',
     ('needed_questions', 'update'): 'puts back the confirmation as it stood when an edit is undone, or clears it: nobody confirms anew',
     ('needed_questions', 'write'): "a new question is written as proposed, or as waiting for an expectation: nobody confirms it here",
@@ -573,6 +575,27 @@ class BatchRouteTests(RightsCase):
                 set_actor(None)
                 conn.close()
             self.assertEqual(self.ok(ann.get(f'/api/workspace/shared/{made["id"]}'))['state'], 'checked')
+
+
+    def test_a_role_without_manage_sources_stages_and_discards_nothing_as_it_uploads_nothing(self):
+        for path in ('/api/workspace/datasets/stage', '/api/workspace/datasets/stage/discard', '/api/workspace/datasets/upload'):
+            self.assertEqual(access.route_cap('POST', path), 'manage_sources', path)
+        from urllib.parse import quote
+        from tests import test_streaming_upload as streaming   # the module, so its test classes are not collected a second time here
+
+        def stage(client):
+            headers = {'Cookie': f'{client.cookie_name}={client.cookie}', 'Content-Type': 'application/octet-stream', 'X-Filename': quote('notes.csv'), 'Accept-Language': 'en'}
+            return streaming.post_raw(client.base, '/api/workspace/datasets/stage', b'id,text\n1,a\n', headers)
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            admin, ann, carl = team['admin'], team['ann'], team['carl']
+            staged = self.ok(stage(ann))['staged']   # a builder stages, as before
+            self.give(admin, ids['carl'], self.role(admin, 'No sources', without=('manage_sources',))['id'])
+            status, body = stage(carl)
+            self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            status, body = carl.post('/api/workspace/datasets/stage/discard', {'staged': [staged]}, **EN)
+            self.assertEqual((status, body.get('code')), (403, 'role'), body)
+            self.assertEqual(self.ok(ann.post('/api/workspace/datasets/stage/discard', {'staged': [staged]}))['discarded'], 1)   # still there: carl removed nothing
 
 
 if __name__ == '__main__':

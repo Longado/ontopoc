@@ -214,6 +214,16 @@ def columns_read(conn, element_id: str, content: dict | None = None) -> set[tupl
         return ({(t(content['type']), c) for c in [*written, *(c['column'] for c in conditions_of(content))]}
                 | {(t(s['type']), s['column']) for s in (content.get('choices') or {}).values()}   # the values it offers are that column's
                 | (chain_columns(conn, content) if kind_of(content) == 'chain' else set()))   # a chain: what each step writes, joins on and copies
+    if kind == 'measure':   # a confirmed measure (measures): its column (a derived property's own columns), its view, its time column, the parts of a ratio
+        out = {(t(content['type']), c) for c in [content.get('column') if not content.get('derived') else None, (content.get('time') or {}).get('column')] if c}
+        if content.get('derived'):
+            out |= columns_read(conn, f'derived:{content["type"]}:{content["derived"]}')
+        if content.get('view'):
+            out |= columns_read(conn, f'objview:{content["view"]}')
+        for part in (content.get('ratio') or {}).values():
+            if part != element_id:
+                out |= columns_read(conn, part)
+        return out
     if kind == 'derived':
         measured = t(content['types'][-1]) if content.get('types') else t(content['type'])
         latest = content.get('latest') or {}

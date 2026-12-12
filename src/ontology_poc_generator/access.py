@@ -93,6 +93,8 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/functions(/(update|confirm|debug))?', 'builder', by_path('edit_functions', {'/api/workspace/functions/confirm': 'confirm'})),   # written, edited and tried by a builder at the page (SIGNED_IN_POSTS), published by another (PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/shared(/[^/]+)?', 'viewer', None),   # value types and shared properties: every one for a builder, a confirmed one a column they may see uses for a viewer; types kept from the reader not named (shared_definitions)
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?', 'builder', by_path('edit_types', {'/api/workspace/shared/confirm': 'confirm'})),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS); reach writes nothing
+    ('GET', r'/api/workspace/measures(/[^/]+)?', 'viewer', None),   # confirmed measures: every one for a builder, a confirmed one for a viewer, none that reads a column kept from the reader; the whole-data value only to one no rule limits (measures)
+    ('POST', r'/api/workspace/measures(/(update|confirm|delete))?', 'builder', by_path('edit_types', {'/api/workspace/measures/confirm': 'confirm'})),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
     ('POST', r'/api/workspace/functions/(call|rerun)', 'viewer', 'ask'),   # a published function run over what the caller may read, kept as a run record; a token only through a profile that grants it
     ('GET', r'/api/workspace/mcp-servers(/[^/]+)?', 'builder', None),   # outside MCP servers and their tools, for a builder to pick from; the connection details for an admin only (outside_mcp)
     ('POST', r'/api/workspace/mcp-servers(/(update|delete|test))?', 'admin', 'admin'),   # register, change, delete and test one: an admin at the page (SIGNED_IN_POSTS); test reaches the outside server
@@ -126,6 +128,8 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/query(/text)?', 'viewer', None),   # OntoPoc Query: run a text, or read a structured query back as text, within what the person may see (no model)
     # change data, start model work, write definitions
     ('POST', _UPLOAD_AND_DELETE, 'builder', 'manage_sources'),
+    ('POST', r'/api/workspace/datasets/stage/discard', 'builder', 'manage_sources'),   # the asker's own staged files, removed when the page lets an upload go
+    ('POST', r'/api/workspace/datasets/stage', 'builder', 'manage_sources'),   # a table file kept on disk for the person who sent it, until their upload names it (workspace_datasets.stage_file)
     ('POST', r'/api/workspace/datasets/own', 'builder', 'manage_sources'),   # the uploader of a version asks to own the model-written words of columns they changed (workspace_datasets.own_words)
     ('POST', r'/api/workspace/datasets/own/confirm', 'builder', 'confirm'),   # another builder or an admin confirms it, never the one who asked (confirm_own)
     ('POST', r'/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?', 'builder', by_path('edit_types', {'/api/workspace/types/confirm': 'confirm', '/api/workspace/types/views/confirm': 'confirm', '/api/workspace/types/derived/confirm': 'confirm', '/api/workspace/types/conflict-note/confirm': 'confirm'})),
@@ -134,6 +138,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/relations(/(update|confirm|preview))?', 'builder', by_path('edit_types', {'/api/workspace/relations/confirm': 'confirm'})),
     ('POST', r'/api/workspace/queue/(confirm|confirm-group|send-back)', 'builder', 'confirm'),
     ('POST', r'/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?', 'builder', by_path('edit_actions', {'/api/workspace/actions/confirm': 'confirm', '/api/workspace/actions/decide': 'decide_actions'})),   # a person may not approve their own submission (object_actions.decide)
+    ('POST', r'/api/workspace/actions/batch(/(decide|withdraw|undo))?', 'builder', by_path('edit_actions', {'/api/workspace/actions/batch/decide': 'decide_actions'})),   # one action over an object set: submitted, decided by another person, withdrawn, undone as a whole (action_batches)
     ('GET', r'/api/workspace/notices', 'viewer', None),   # each person's own notices
     ('GET', r'/api/workspace/watches(/[0-9]+)?', 'viewer', None),   # the watches a person may read (watches.readable): what they watch, and their own last number
     ('POST', r'/api/workspace/watches(/(update|delete|run))?', 'builder', 'manage_watches'),   # a builder defines a watch and names who hears; run: recompute now (a watcher never acts)
@@ -237,7 +242,7 @@ READ_TOKEN_POSTS = ('/api/workspace/ask', '/api/workspace/query', '/api/workspac
 
 # What a read token may call though it is refused there: an agent's action request, so the refusal is said with its reason code and kept in the log of agent
 # requests like every other call (agent_requests). Not a read: nothing reaches the queue from a read token.
-LOGGED_TOKEN_POSTS = ('/api/workspace/agent-requests', '/api/v1/actions/request')
+LOGGED_TOKEN_POSTS = ('/api/workspace/agent-requests', '/api/v1/actions/request', '/api/workspace/actions/batch')   # the last: a token's batch (agent_requests.submit_batch)
 
 
 def read_token_allows(method: str, path: str) -> bool:
@@ -256,6 +261,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/pipelines/confirm',
     '/api/workspace/actions/confirm',         # an action's definition
     '/api/workspace/actions/decide',          # approve (or reject) a submitted change: one route, decided before the body is read
+    '/api/workspace/actions/batch/decide',    # ...and a batch of them, one action over an object set (action_batches)
     '/api/workspace/queue/confirm',           # any of the above from the review queue
     '/api/workspace/queue/confirm-group',     # what one upload moved, confirmed together
     '/api/workspace/checked',                 # "checked by <person>" on a board card or a saved answer: the mark carries a person's name
@@ -271,6 +277,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/case-templates/confirm',  # a lab template's column mapping, a convention, confirmed by a person (case_template)
     '/api/workspace/functions/confirm',       # a function published: confirmed by a person who did not write or change it (published_functions, D19)
     '/api/workspace/shared/confirm',          # a value type or a shared property, confirmed by a person who did not write or change it (shared_definitions, D19)
+    '/api/workspace/measures/confirm',        # a measure, confirmed by a person who did not write or change it, with its whole-data value then (measures, D19)
     '/api/workspace/datasets/own',            # asking to own model-written words of columns one changed (own_words, D-1)
     '/api/workspace/datasets/own/confirm',    # ...and another person confirming it: the mark comes off in both their names (confirm_own)
 )
@@ -309,7 +316,9 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # who may author what: custom roles, and an asset's edit list or its owner, are set by a person at the page (rights)
                    '/api/users/roles', '/api/users/roles/update', '/api/users/roles/delete', '/api/workspace/editors',
                    # a value type or a shared property is written, edited and deleted by a builder at the page: no token writes one (shared_definitions, D17)
-                   '/api/workspace/shared', '/api/workspace/shared/update', '/api/workspace/shared/delete') + SOURCE_POSTS + MCP_SERVER_POSTS
+                   '/api/workspace/shared', '/api/workspace/shared/update', '/api/workspace/shared/delete',
+                   # a measure is written, edited and deleted by a builder at the page: no token writes one (measures, D17)
+                   '/api/workspace/measures', '/api/workspace/measures/update', '/api/workspace/measures/delete') + SOURCE_POSTS + MCP_SERVER_POSTS
 
 
 def token_allows(method: str, path: str) -> bool:

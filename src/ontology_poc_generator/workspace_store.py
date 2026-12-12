@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS action_record (
     state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'withdrawn', 'expired', 'needs_look')),
     submitted_by TEXT, submitted_by_user_id INTEGER, submitted_at TEXT NOT NULL, decided_by TEXT, decided_by_user_id INTEGER, decided_at TEXT, note TEXT, why TEXT, new_version INTEGER,
     undo_of INTEGER, op TEXT, steps_json TEXT);   -- op: edit (or NULL, before R12a), create, delete or chain; steps_json: a chain's params and planned steps
+-- one edit or delete action over an object set (action_batches): the set frozen at the submit, one child action_record per object (action_record.batch_id)
+CREATE TABLE IF NOT EXISTS action_batch (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, action_version INTEGER NOT NULL, type_id TEXT NOT NULL, op TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('all', 'each')),
+    set_json TEXT NOT NULL, set_versions_json TEXT NOT NULL, dataset TEXT NOT NULL, dataset_version INTEGER NOT NULL, params_json TEXT NOT NULL, reason TEXT, count INTEGER NOT NULL,
+    skipped_json TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'withdrawn', 'expired', 'needs_look')),
+    submitted_by TEXT, submitted_by_user_id INTEGER, submitted_at TEXT NOT NULL, token_id INTEGER, decided_by TEXT, decided_by_user_id INTEGER, decided_at TEXT, note TEXT, why TEXT,
+    new_version INTEGER, undo_of INTEGER, idempotency_key TEXT, request_hash TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS action_batch_key ON action_batch(COALESCE(submitted_by_user_id, 0), COALESCE(token_id, 0), idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS pipeline_version (
     pipeline_id TEXT NOT NULL, version INTEGER NOT NULL, definition_json TEXT NOT NULL, saved_by TEXT, saved_by_user_id INTEGER, saved_at TEXT NOT NULL,
     PRIMARY KEY (pipeline_id, version));
@@ -202,11 +210,12 @@ def open_workspace(path) -> sqlite3.Connection:
                           ('element_state', 'content_json'), ('element_state', 'anchors_json'), ('element_state', 'proposed_by'), ('element_state', 'reason'),
                           ('dataset', 'who_user_id'), ('element_state', 'confirmed_by_user_id'), ('element_state', 'proposed_by_user_id'), ('log', 'user_id'), ('log', 'via_token'),
                           ('element_state', 'cause'), ('element_state', 'via'), ('confirmation', 'snapshot_json'), ('llm_review', 'distinct_rows'), ('llm_review', 'detail_json'),
-                          ('api_token', 'scope'), ('api_token', 'expires_at'), ('action_record', 'undo_of'), ('action_record', 'op'), ('action_record', 'steps_json'),
+                          ('api_token', 'scope'), ('api_token', 'expires_at'), ('action_record', 'undo_of'), ('action_record', 'op'), ('action_record', 'steps_json'), ('action_record', 'batch_id'),
                           ('data_source', 'tls'), ('data_source', 'ca_pem'), ('data_source', 'rest_json'), ('refresh_run', 'error_public'), ('schedule', 'created_by_user_id'), ('user', 'attrs_json'), ('row_rule', 'user_attr'),
                           ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
-            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of") or column.endswith("user_id") else "TEXT"}')
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of", "batch_id") or column.endswith("user_id") else "TEXT"}')
+    conn.execute('CREATE INDEX IF NOT EXISTS action_record_batch ON action_record(batch_id)')   # a batch's children (action_batches), once the column is there
     _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
     log_chain.add_columns(conn)   # the log's token id, address and hash (V6), and its indexes
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
@@ -376,7 +385,10 @@ def _allow_needs_look(conn) -> None:
 
 
 def records_sha256(records: list[dict]) -> str:
-    """Fingerprint of a table's content, so the same rows imported twice are recognised as the same version."""
+    """Fingerprint of a table's content, so the same rows imported twice are recognised as the same version. Rows held in a staging file
+    (import_staging.Staged) carry the same fingerprint, worked out as they were staged."""
+    if getattr(records, 'staged', False):
+        return records.sha256
     return hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -410,6 +422,58 @@ def _parses(parse, value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+class _TypeGuess:
+    """infer_type worked out a distinct value at a time, for a column read a group at a time (describe_groups): each test of infer_type is kept as a flag
+    that a value can only turn off; the lowered values are kept while there are at most two of them (a boolean pair is two)."""
+
+    def __init__(self):
+        self.any, self.lowered = False, set()
+        self.integer = self.decimal = self.month = self.date = self.datetime = True
+
+    def add(self, v: str) -> None:
+        self.any = True
+        if self.lowered is not None:
+            self.lowered.add(v.lower())
+            if len(self.lowered) > 2:
+                self.lowered = None
+        if self.integer and not (_INTEGER.fullmatch(v) and not _LEADING_ZERO.match(v)):
+            self.integer = False
+        if self.decimal and not ((_INTEGER.fullmatch(v) or _DECIMAL.fullmatch(v)) and not _LEADING_ZERO.match(v)):
+            self.decimal = False
+        if self.month and not _MONTH.fullmatch(v):
+            self.month = False
+        if self.date and not (_ISO_DATE.fullmatch(v) and _parses(date.fromisoformat, v)):
+            self.date = False
+        if self.datetime and not (_ISO_DATETIME.fullmatch(v) and _parses(datetime.fromisoformat, v) or _ISO_DATE.fullmatch(v) and _parses(date.fromisoformat, v)):
+            self.datetime = False
+
+    def result(self) -> str:
+        if not self.any:
+            return 'text'
+        if self.lowered is not None and self.lowered in _BOOLEAN_PAIRS:
+            return 'boolean'
+        for kind in ('integer', 'decimal', 'month', 'date', 'datetime'):
+            if getattr(self, kind):
+                return kind
+        return 'text'
+
+
+def describe_groups(groups, rows: int) -> dict:
+    """What _describe says of a column of `rows` rows, from its values grouped: (value, how many rows hold it, the first row holding it) for each value
+    that is not NULL, in any order, read one at a time (a GROUP BY's cursor). The value counts are ordered as _describe orders them: most rows first, a tie
+    in the order the values first appear."""
+    guess, distinct, present, counted = _TypeGuess(), 0, 0, []
+    for value, n, first in groups:
+        guess.add(value)
+        distinct += 1
+        present += n
+        if distinct <= VALUE_COUNT_LIMIT:
+            counted.append((first, value, n))
+    counts = {value: n for _, value, n in sorted(counted)} if distinct <= VALUE_COUNT_LIMIT else None
+    return {'inferred_type': guess.result(), 'distinct_count': distinct, 'missing_count': rows - present,
+            'value_counts_json': json.dumps(dict(sorted(counts.items(), key=lambda kv: -kv[1])), ensure_ascii=False) if counts is not None else None}
 
 
 def _describe(values: list[str | None]) -> dict:
@@ -545,7 +609,7 @@ def element_state_writes(conn, changes: list[tuple], versions: dict[str, int] | 
 # back, while it waits}. Nobody in the set and not its proposer may confirm it while two-person confirmation is active (may_confirm); confirming empties it;
 # nothing another person does takes a name out of it. The only ways out: what it says is again exactly what was last confirmed (the set empties and, when
 # nothing else sent it back, it is confirmed again as it was: restore_if_back), or a person outside the set confirms.
-TRACKED = ('objtype:', 'enum:', 'relation:', 'objview:', 'objaction:', 'derived:', 'document:', 'reqrule:', 'agentprofile:', 'convention:', 'function:', 'valuetype:', 'sharedprop:')   # document: a document for answers (document_answers); reqrule: a rule item (rule_items); agentprofile: an agent profile (agent_profiles); convention: a lab's template mapping (case_template); function: a published function (published_functions); valuetype:, sharedprop: a value type and a shared property (shared_definitions)
+TRACKED = ('objtype:', 'enum:', 'relation:', 'objview:', 'objaction:', 'derived:', 'document:', 'reqrule:', 'agentprofile:', 'convention:', 'function:', 'valuetype:', 'sharedprop:', 'measure:')   # document: a document for answers (document_answers); reqrule: a rule item (rule_items); agentprofile: an agent profile (agent_profiles); convention: a lab's template mapping (case_template); function: a published function (published_functions); valuetype:, sharedprop: a value type and a shared property (shared_definitions); measure: a confirmed measure (measures)
 
 
 def tracked(element_id: str) -> bool:
@@ -1285,7 +1349,9 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
     how many of them the reader left out and why ({'blank': 2, 'title': 1}); without them the records are all there was.
     mode ('new', 'update_by_key', 'overwrite') and changes ({'changed', 'added', 'unchanged', ...}) are kept on the version beside who.
     Raises RowCountMismatch, writing nothing, when the rows do not add up or what was stored is not what was received."""
-    heavy_work.need()   # the stored rows are read back column by column: during a request, in a slot (under the upload lock: one at a time already)
+    staged = records if getattr(records, 'staged', False) else None   # rows in a staging file (import_staging.Staged): copied from it, described already
+    if staged is None:
+        heavy_work.need()   # the stored rows are read back column by column: during a request, in a slot (under the upload lock: one at a time already)
     dropped = {k: n for k, n in (dropped or {}).items() if n}
     expected = len(records)
     rows_in = expected + sum(dropped.values()) if rows_in is None else rows_in
@@ -1296,12 +1362,12 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
         if not (keeps_current and current_dataset(conn, name)):
             _set_current(conn, who, existing)
         return {**existing, 'reused': True}
-    names = _unique_names(records)
+    names = staged.names if staged is not None else _unique_names(records)
     if not names:
         raise ValueError(f'{name}: no columns to store')
     if mode is None and keeps_current and not current_dataset(conn, name):
         mode = 'new'   # the first version of a name, made by the old screen: a new dataset like any other, so it shows in Tasks
-    originals = list(dict.fromkeys(k for r in records for k in r))
+    originals = None if staged is not None else list(dict.fromkeys(k for r in records for k in r))
     outer = conn.in_transaction   # a caller that writes more with the version (an approved action) holds the transaction: it commits or rolls back with them
     if not outer:
         conn.execute('BEGIN IMMEDIATE')   # the write lock now: a transaction that reads first and writes later is refused at once, not waited for, when another holds it
@@ -1312,9 +1378,12 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
                                   (name, version, origin, file_sha256, rows_in, _now(), json.dumps(dropped) if dropped else None, who, mode,
                                    None if changes is None else json.dumps(changes, ensure_ascii=False), actor_id_for(who))).lastrowid
         table = f'ds_{dataset_id}'
-        conn.execute(f'CREATE TABLE {_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in names)})')
-        conn.executemany(f'INSERT INTO {_quote(table)} VALUES ({", ".join("?" * len(names))})',
-                         ([r.get(n) for n in originals] for r in records))
+        if staged is not None:
+            staged.fill(conn, table)
+        else:
+            conn.execute(f'CREATE TABLE {_quote(table)} ({", ".join(_quote(n) + " TEXT" for n in names)})')
+            conn.executemany(f'INSERT INTO {_quote(table)} VALUES ({", ".join("?" * len(names))})',
+                             ([r.get(n) for n in originals] for r in records))
         from ontology_poc_generator.reader_rows import whole_marker   # reader_rows reads through this module
         written = f'{_quote(table)} {whole_marker({"table_name": table}, "write")}'   # the version this write makes, every row of it: its count and its columns' numbers
         rows_stored = conn.execute(f'SELECT COUNT(*) FROM {written}').fetchone()[0]
@@ -1322,7 +1391,7 @@ def import_records(conn, name: str, records, origin: str, file_sha256: str, who:
             raise RowCountMismatch(tr(f'{name}：读到 {expected} 行，只存入 {rows_stored} 行，已取消导入', f'{name}: {expected} rows were read but only {rows_stored} stored, so the import was cancelled'))
         conn.execute('UPDATE dataset SET rows_stored = ?, table_name = ? WHERE id = ?', (rows_stored, table, dataset_id))
         for position, column in enumerate(names):
-            d = _describe([row[0] for row in conn.execute(f'SELECT {_quote(column)} FROM {written}')])
+            d = staged.described[position] if staged is not None else _describe([row[0] for row in conn.execute(f'SELECT {_quote(column)} FROM {written}')])
             conn.execute('INSERT INTO "column" VALUES (?, ?, ?, ?, ?, ?, ?)',
                          (dataset_id, column, position, d['inferred_type'], d['distinct_count'], d['missing_count'], d['value_counts_json']))
         if not (keeps_current and conn.execute('SELECT 1 FROM current_dataset WHERE name = ?', (name,)).fetchone()):

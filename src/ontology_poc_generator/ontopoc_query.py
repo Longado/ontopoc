@@ -26,6 +26,11 @@ person may see (workspace_questions.query_catalog; 'views' may be left out: then
 `o IN VIEW 有效订单` in WHERE takes o's rows by a confirmed view of o's type before anything is counted: the compiled query carries the names in 'views' (only
 when the text names one), and to_text writes them back the same way, first in WHERE. Every query OntoPoc shows (a Q&A answer, a step of a plan, a needed
 question's answer, a board's component) is written by to_text with the views its rows were chosen by, so the text shown is the text that runs.
+
+`measure(FirstPassRate)` in SELECT is a confirmed measure (measures.py) read by name: catalog['measures'] ({name: entry}, only when the reader may use one) says
+what it is, and compile_query expands it into the keys above (its aggregation, its view in 'views') with 'named_measure' ({element, version}) beside them.
+FROM starts at its type; GROUP BY and WHERE slice only by what it allows (its `by`, and month or year of its time column, or a range on it); anything else
+is refused naming what it allows. to_text writes measure(name) back in place of its expansion, so the shown query is the one that ran.
 """
 from __future__ import annotations
 
@@ -171,7 +176,12 @@ def _group_ref(r: _Reader) -> tuple[str, str, str | None]:
 
 def _select_item(r: _Reader) -> dict:
     at = r.at()
-    if r.peek('name') and r.tokens[r.i][1].lower() in AGGREGATES and r.peek('op', '(', 1):
+    if r.peek('name') and r.tokens[r.i][1].lower() == 'measure' and r.peek('op', '(', 1):   # a confirmed measure by its name (measures.py)
+        r.take()
+        r.take('op', '(')
+        item = {'kind': 'agg', 'fn': 'measure', 'var': None, 'name': r.name(tr('度量的名字，例如 measure(首次通过率)', 'a measure name, for example measure(first_pass_yield)'))}
+        r.take('op', ')')
+    elif r.peek('name') and r.tokens[r.i][1].lower() in AGGREGATES and r.peek('op', '(', 1):
         fn = AGGREGATES[r.take().lower()]
         r.take('op', '(')
         if fn == 'count':
@@ -611,6 +621,16 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
                          + (tr('一次算两个数还不支持，分成两条查询', 'Calculating two numbers at once is not supported yet: split it into two queries') if aggs else ''), parsed['select'][0]['at'])
     agg = aggs[0]
     first = parsed['chains'][0][0]['var']
+    named = None
+    if agg['fn'] == 'measure':   # a confirmed measure: its aggregation and its view, as if written out, then checked against what it allows below
+        named = _measure_entry(catalog, agg, types.get(first))
+        if viewed:
+            raise QueryError(tr(f'度量「{named["name"]}」自己带着它的视图，不能再写 IN VIEW：它只能按 {_allowed(catalog, named)} 切分', f'The measure "{named["name"]}" carries its own view, so IN VIEW cannot be written with it: it is sliced only by {_allowed(catalog, named)}'), viewed[0]['at'])
+        if lists:
+            raise QueryError(tr(f'度量「{named["name"]}」只能按 {_allowed(catalog, named)} 切分', f'The measure "{named["name"]}" is sliced only by {_allowed(catalog, named)}'), lists[0]['at'])
+        agg = {**agg, **_measure_agg(catalog, named, first), 'alias': agg.get('alias') or named['name']}
+        viewed = [{'var': first, 'view': v, 'at': agg['at']} for v in _measure_views(catalog, named)]
+        views = {'views': _views(catalog, viewed, types)} if viewed else {}
     counted = agg['var'] or first
     if counted not in types:
         raise QueryError(tr(f'简称 {counted} 没有在 FROM 里出现', f'The short name {counted} does not appear in FROM'), agg['at'])
@@ -625,7 +645,7 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
             raise QueryError(tr(f'{shown} 在 SELECT 里，也要写进 GROUP BY（和 SQL 一样，写法也要一样）', f'{shown} is in SELECT, so it must also be in GROUP BY (as in SQL, written the same way)'), f['at'])
     filtered = {c['var'] for c in [*parsed['where'], *viewed]}   # a view chooses rows as a condition does
     group = parsed['group']
-    if agg['fn'] == 'count' and not group and len(filtered) == 1 and filtered != {counted}:
+    if agg['fn'] == 'count' and not group and len(filtered) == 1 and filtered != {counted} and named is None:
         start = next(iter(filtered))   # "the customers of the cancelled orders": filter the orders, count the customers they reach
     else:
         start = counted
@@ -671,7 +691,7 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
         o = parsed['order']
         t = o['target']
         same = (t['kind'] == 'alias' and t['name'] in ({agg['alias']} if agg.get('alias') else {ALIASES[agg['fn']], ALIASES_EN[agg['fn']]})) or \
-               (t['kind'] == 'agg' and all(t.get(k) == agg.get(k) for k in ('fn', 'var', 'prop', 'value')))
+               (t['kind'] == 'agg' and (t.get('name') in (named['name'], named.get('english_name')) if named and t.get('fn') == 'measure' else all(t.get(k) == agg.get(k) for k in ('fn', 'var', 'prop', 'value'))))
         if not same:
             raise QueryError(tr('ORDER BY 现在只能按算出来的那个数排（写它的别名，或者再写一遍 sum(o.金额) 这样的写法）', 'ORDER BY can only sort by the calculated number (write its alias, or write it again, such as sum(o.amount))'), o['at'])
         if not group:
@@ -683,7 +703,95 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
         top = parsed['limit']['n']
     via = paths[counted] if counted != start else []
     within = {'within': [{'via': paths[c['var']], 'step': c['step'], 'type': types[c['var']]} for c in lists]} if lists else {}
+    if named is not None:
+        _sliced_as_allowed(catalog, named, where, group_by)
+        within = {'named_measure': {'element': named['id'], 'version': named['version']}}
     return {'start': types[start], 'where': where, 'via': via, 'group_by': group_by or None, 'share': share, 'measure': measure, 'top': top, 'order': order, **within, **views}
+
+
+# --- a confirmed measure, read by its name ------------------------------------------------------------------------------------------------------------
+
+def _measure_entry(catalog: dict, agg: dict, start: str | None) -> dict:
+    """The measure `measure(name)` names, by its name or its English name, among those this person may use (catalog['measures']); FROM must start at its type."""
+    known = catalog.get('measures') or {}
+    written = agg['name']
+    key = written if written in known else next((k for k, m in known.items() if m.get('english_name') == written), None)
+    if key is None:
+        on = tr('、', ', ').join(k for k, m in known.items() if m['type'] == start) or tr('（没有）', '(none)')
+        here = _type_name(catalog, start) if start in catalog['types'] else str(start)
+        raise QueryError(tr(f'没有你能用的已确认度量「{written}」。{here} 能用的度量：{on}', f'There is no measure "{written}" you can use. Measures of {here}: {on}'), agg['at'])
+    entry = known[key]
+    if start != entry['type']:
+        raise QueryError(tr(f'度量「{entry["name"]}」是 {_type_name(catalog, entry["type"])} 的度量：FROM 要从 {_type_name(catalog, entry["type"])} 开始',
+                            f'The measure "{entry["name"]}" is a measure of {_type_name(catalog, entry["type"])}: FROM must start at {_type_name(catalog, entry["type"])}'), agg['at'])
+    return entry
+
+
+def measure_of(catalog: dict, element_id: str) -> dict | None:
+    """The catalog's entry of the measure with this element id, or None."""
+    return next((m for m in (catalog.get('measures') or {}).values() if m['id'] == element_id), None)
+
+
+def _part(catalog: dict, entry: dict, which: str) -> dict:
+    """The numerator or the denominator of a ratio: the measure it names, from the catalog."""
+    found = measure_of(catalog, entry['ratio'][which])
+    if found is None:
+        raise QueryError(tr(f'度量「{entry["name"]}」用到的度量现在不能用', f'A measure that "{entry["name"]}" uses cannot be used now'))
+    return found
+
+
+def _measure_agg(catalog: dict, entry: dict, var: str) -> dict:
+    """The aggregation a measure stands for, as a SELECT item on `var` would say it; a ratio's is its numerator's (code divides by the denominator)."""
+    if entry['agg'] == 'ratio':
+        return _measure_agg(catalog, _part(catalog, entry, 'numerator'), var)
+    if entry['agg'] == 'count':
+        return {'fn': 'count', 'var': var}
+    if entry['agg'] == 'share':
+        return {'fn': 'share', 'var': var, 'prop': entry['column'], 'value': entry['equals']}
+    return {'fn': 'sum' if entry['agg'] == 'sum' else 'average', 'var': var, 'prop': entry['column']}
+
+
+def _measure_views(catalog: dict, entry: dict) -> list[str]:
+    if entry['agg'] == 'ratio':
+        return _measure_views(catalog, _part(catalog, entry, 'numerator'))
+    return [entry['view']] if entry.get('view') else []
+
+
+def measure_parts(catalog: dict, entry: dict) -> dict:
+    """What one measure (not a ratio) puts in a structured query: 'measure', 'share', and the views its rows are chosen by."""
+    agg = _measure_agg(catalog, entry, 'o')
+    return {'measure': {'field': agg['prop'], 'op': agg['fn']} if agg['fn'] in ('sum', 'average') else None,
+            'share': {'field': agg['prop'], 'equals': str(agg['value'])} if agg['fn'] == 'share' else None, 'views': _measure_views(catalog, entry)}
+
+
+def _allowed(catalog: dict, entry: dict) -> str:
+    """What a measure may be sliced by, in words: its dimensions, then month or year of its time column."""
+    dims = [f'{_type_name(catalog, catalog["relations"][d["via"][0]]["to"] if catalog["relations"][d["via"][0]]["from"] == entry["type"] else catalog["relations"][d["via"][0]]["from"])}.{d["column"]}'
+            if d['via'] else d['column'] for d in entry.get('by') or [] if not d['via'] or d['via'][0] in catalog['relations']]
+    time = entry.get('time')
+    if time:
+        dims.append(tr(f'{" 或 ".join(time["grains"])}({time["column"]})', f'{" or ".join(time["grains"])} of {time["column"]}'))
+    return tr('、', ', ').join(dims) or tr('（什么都不能）', '(nothing)')
+
+
+def _sliced_as_allowed(catalog: dict, entry: dict, where: list[dict], group_by: list[dict]) -> None:
+    """QueryError naming what the measure allows when the query groups or filters by anything else: GROUP BY one of its dimensions (`by`), or month or year
+    of its time column within its grains; WHERE on one of its own-type dimensions or a range on its time column."""
+    by = {(tuple(d['via']), d['column']) for d in entry.get('by') or []}
+    time = entry.get('time') or {}
+    refused = tr(f'度量「{entry["name"]}」只能按 {_allowed(catalog, entry)} 切分', f'The measure "{entry["name"]}" is sliced only by {_allowed(catalog, entry)}')
+    for g in group_by:
+        if g.get('by'):
+            if g['via'] or g['field'] != time.get('column') or g['by'] not in time.get('grains', ()):
+                raise QueryError(refused)
+        elif (tuple(g['via']), g['field']) not in by:
+            raise QueryError(refused)
+    for w in where:
+        if ((), w['field']) in by:
+            continue
+        if w['field'] == time.get('column') and any(k in w for k in COMPARE.values()):
+            continue
+        raise QueryError(refused)
 
 
 def _views(catalog: dict, viewed: list[dict], types: dict) -> list[str]:
@@ -792,6 +900,8 @@ def canonical(query: dict, rows: bool = False) -> dict:
         q['lookup'] = {str(k): str(v) for k, v in query['lookup'].items()}
     if query.get('views'):   # o IN VIEW name: only when the query names one
         q['views'] = list(dict.fromkeys(query['views']))
+    if isinstance(query.get('named_measure'), dict):   # measure(name): the confirmed measure it was written by, and its version
+        q['named_measure'] = {'element': query['named_measure'].get('element'), 'version': query['named_measure'].get('version')}
     return q
 
 
@@ -864,7 +974,13 @@ def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False)
         chains[0] = head + chains.pop(1)[len(f'({start_var})'):]
     m, s = q['measure'], q['share']
     listed, lookup = q.get('list'), q.get('lookup')
-    if listed is not None or lookup is not None:
+    named = measure_of(catalog, q['named_measure']['element']) if q.get('named_measure') else None
+    if q.get('named_measure') and named is None:
+        raise QueryError(tr('这条查询用的度量现在不能用', 'The measure this query uses cannot be used now'))
+    if named is not None:   # written by its name: its aggregation and its view are what it says
+        agg, alias = f'measure({_ident(named["english_name"])})', _ident(named['english_name'])
+        q['views'] = [v for v in q.get('views') or [] if v not in _measure_views(catalog, named)]
+    elif listed is not None or lookup is not None:
         agg = alias = None
     elif graph is not None:
         agg = alias = None

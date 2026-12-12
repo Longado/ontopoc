@@ -85,6 +85,8 @@ SECRETS = 'secret_id,customer_id,margin\nS1,C012,0.31\nS2,C015,0.12\n'
 PIPELINE = {'steps': [{'id': 's', 'type': 'input', 'dataset': 'secrets'}, {'id': 'out', 'type': 'output', 'from': 's', 'name': 'secret_copy', 'key': {'columns': ['secret_id']}}]}
 # A value type (shared_definitions) that customer.customer_id uses, and in the type variant the hidden secret.customer_id too. On customer, not on order: a reader
 # whom a row rule limits has the rule counts of a ruled type worked out in Python over every row (object_types._rules_readout), which the heavy-work probe refuses.
+VALID_AMOUNT = {'english_name': 'ValidAmount', 'name': 'Valid amount', 'type': 'order', 'agg': 'sum', 'column': 'amount', 'view': 'Valid orders',
+                'time': {'column': 'order_date', 'grains': ['month']}, 'by': [{'column': 'status_code'}, {'via': ['order_customer'], 'column': 'city'}]}
 CUSTOMER_CODE = {'kind': 'value_type', 'english_name': 'CustomerCode', 'name': 'Customer code', 'base': 'text', 'rules': [{'check': 'not_empty'}]}
 QUESTION = 'How many orders are there?'
 FOLLOW_QUESTION = 'And of those, how many are there?'   # a follow-up (W5): asked in the reader's own thread and conversation, so an earlier turn and its figures are carried
@@ -125,6 +127,7 @@ LIVE_PACK = '/api/workspace/agent/skill?mode=live'
 # Normalised before comparing, each for its reason. Nothing else is.
 VOLATILE = [
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)?'), '<time>', 'a wall-clock time: the two states are built some seconds apart'),
+    (re.compile(r'"staged": "[0-9a-f]{32}"'), '"staged": "<id>"', 'a staged file\'s id: random each time a file is staged'),
     (re.compile(r'"next_page_token": "[A-Za-z0-9+/=]+"'), '"next_page_token": "<sealed>"',
      'an /api/v1 page token: sealed with a fresh nonce under the key of each state\'s own data folder, so its bytes differ every time; its length is fixed (padded)'),
 ]
@@ -265,6 +268,10 @@ CALLS = [
     ('GET', '/api/workspace/shared/valuetype:CustomerCode', None),
     ('GET', '/api/workspace/shared/valuetype:Nothing', None),
     ('POST', '/api/workspace/shared/reach', {'id': 'valuetype:CustomerCode', 'rules': []}),
+    ('GET', '/api/workspace/measures', None),   # confirmed measures (measures): the confirmation's whole-data value only to a reader no rule limits
+    ('GET', '/api/workspace/measures/measure:ValidAmount', None),
+    ('GET', '/api/workspace/measures/measure:Nothing', None),
+    ('POST', '/api/workspace/query', {'text': 'SELECT c.city, measure(ValidAmount) FROM (o:order)-[:order_customer]->(c:customer) GROUP BY c.city'}),   # the one door: over the reader's rows
     ('GET', '/api/workspace/agent-requests', None),   # agent_requests: the log of agents' action requests, values of rows and columns kept from the reader left out
     ('GET', '/api/workspace/agent-requests/1', None),
     ('GET', '/api/workspace/agent-requests/999', None),
@@ -417,12 +424,15 @@ POST_CLASSES = {
     '/api/workspace/case-check/run': WRITES + ' (a case check run is kept, to say later which verdicts need another look)',
     '/api/workspace/case-sets/draft': WRITES + '; asks the model at most 3 times, started by a person at the page, keeps the set and its case check (case_drafter)',
     '/api/workspace/functions(/(update|confirm|debug))?': TRACE + '; ' + WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
+    '/api/workspace/measures(/(update|confirm|delete))?': TRACE + '; ' + WRITES + ' (a measure put forward, edited, confirmed by another person or deleted: measures)',
     '/api/workspace/shared(/(update|confirm|delete|reach))?': RUN_TWICE + ' (reach: what an edit would do, nothing written); the others: ' + TRACE + '; ' + WRITES + ' (a value type or a shared property put forward, edited, confirmed by another person or deleted: shared_definitions)',
     '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
     '/api/workspace/questions-queue/rule': TRACE + '; ' + WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
     '/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': TRACE + '; ' + WRITES + '; a turn asks the model on a builder\'s own draft',
     '/api/workspace/datasets/(upload(/preview)?|delete)': TRACE + '; ' + WRITES + '; upload/preview ' + DRAFT,
+    '/api/workspace/datasets/stage': TRACE + '; ' + WRITES + ' (a file kept on disk for the person who sent it, until their upload names it or an hour passes: workspace_datasets.stage_file)',
+    '/api/workspace/datasets/stage/discard': TRACE + '; ' + WRITES + ' (removes the asker\'s own staged files the page no longer needs: workspace_datasets.discard_staged)',
     '/api/workspace/datasets/own': TRACE + '; ' + WRITES + ' (the uploader of a version asks to own the model-written words of columns they changed: a request, logged, D-1)',
     '/api/workspace/datasets/own/confirm': TRACE + '; ' + WRITES + ' (another person confirms that request: the mark comes off those columns and the log keeps who asked and who confirmed, D-1)',
     '/api/workspace/types(/(update|meanings|meanings-draft|confirm|key-check|suggest|privacy|views(/(update|confirm))?|derived(/(update|confirm|trial|shape|expression))?|conflict-note(/confirm)?))?':
@@ -432,6 +442,7 @@ POST_CLASSES = {
     '/api/workspace/relations(/(update|confirm|preview))?': TRACE + '; ' + WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': TRACE + '; ' + WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': TRACE + '; ' + WRITES,
+    '/api/workspace/actions/batch(/(decide|withdraw|undo))?': TRACE + '; ' + WRITES + ' (one action over an object set, read as her rows: a batch of pending records, decided, withdrawn and undone as a whole: action_batches)',
     '/api/workspace/agent-requests': TRACE + '; ' + WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
     '/api/v1/objects/load': RUN_TWICE, '/api/v1/objects/aggregate': RUN_TWICE, '/api/v1/functions/call': RUN_TWICE + ' (each call keeps a run record of its own)',
     '/api/v1/actions/request': TRACE + '; ' + WRITES + ' (the agent request route\'s own submit: a pending record and a line of the append-only log, refused or not)',
@@ -898,6 +909,8 @@ def build_state(team, variant: str, fake=None):
     status, text = raw_call(ann.base, '/api/workspace/agent-requests', {'action': 'expedite', 'key': {'order_id': 'O0001'}, 'params': {'status_code': '3'}, 'reason': 'asked', 'profile': 'desk'}, head)
     assert status == 409 and json.loads(text)['code'] == 'confirmed', text
     must(ann.post('/api/workspace/pipelines', {'name': 'customer_copy', 'description': '', 'spec': VISIBLE_PIPELINE}), 'visible pipeline')
+    measure = must(ann.post('/api/workspace/measures', VALID_AMOUNT), 'measure')   # confirmed over every row: the value it keeps is the team's, never a limited reader's
+    must(bob.post('/api/workspace/measures/confirm', {'id': measure['id'], 'version': measure['version']}), 'confirm measure')
     # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
     # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
     # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
@@ -1288,6 +1301,8 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('upload preview', lena, 'POST', '/api/workspace/datasets/upload/preview', {'files': [csv_part('customers.csv', ''.join(
         [','.join(rows[0]) + '\n'] + [','.join(r.values()) + '\n' for r in rows if r['customer_id'] != LONE['customer_id']]), target='customers', mode='overwrite')]})
     t('upload', lena, 'POST', '/api/workspace/datasets/upload', {'files': [csv_part('notes.csv', NOTES)]})
+    _, staged = t('stage', lena, 'POST', '/api/workspace/datasets/stage', NOTES, headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'notes-again.csv'})
+    t('stage discard', lena, 'POST', '/api/workspace/datasets/stage/discard', {'staged': [staged.get('staged') if isinstance(staged, dict) else '']})
     t('own words', lena, 'POST', '/api/workspace/datasets/own', {'name': 'notes', 'version': 1, 'columns': ['text']})
     t('own words confirm', lena, 'POST', '/api/workspace/datasets/own/confirm', {'name': 'notes', 'version': 1})
     # types: a type of her own, the meanings with the probe code, the checks and drafts
@@ -1380,6 +1395,21 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     review('agent undo edit', t('agent undo edit', None, 'POST', '/api/workspace/actions/undo', {'id': edit.get('record'), 'reason': 'wrong price', 'profile': 'desk'}, token=token)[1])
     for action in TRACE_ACTIONS:
         view_of(action['name'])
+    # a batch (action_batches): Set amount over her orders but the one a hidden row repeats in key_repeat, in each mode, its replay, her own approval refused,
+    # bob's; the undo of it, withdrawn; her token's batch of one order, which bob rejects
+    batch = {'action': SET_AMOUNT['name'], 'object_set': {'type': 'order', 'filters': [{'field': 'order_id', 'op': 'ne', 'value': REPEAT_KEY}]}, 'params': {'amount': '1750'},
+             'reason': 'repriced', 'mode': 'each', 'idempotency_key': 'trace'}
+    _, batched = t('batch', lena, 'POST', '/api/workspace/actions/batch', batch)
+    batched = batched if isinstance(batched, dict) else {}
+    t('batch replay', lena, 'POST', '/api/workspace/actions/batch', batch)
+    t('batch decide own', lena, 'POST', '/api/workspace/actions/batch/decide', {'id': batched.get('id'), 'decision': 'approve'})
+    raw(bob, 'POST', '/api/workspace/actions/batch/decide', {'id': batched.get('id'), 'decision': 'approve'})
+    _, unbatched = t('batch undo', lena, 'POST', '/api/workspace/actions/batch/undo', {'id': batched.get('id'), 'reason': 'back again'})
+    t('batch undo withdraw', lena, 'POST', '/api/workspace/actions/batch/withdraw', {'id': (unbatched if isinstance(unbatched, dict) else {}).get('id')})
+    _, agent_batch = t('batch token', None, 'POST', '/api/workspace/actions/batch', {**batch, 'object_set': {'type': 'order', 'filters': [{'field': 'order_id', 'op': 'eq', 'value': EDITED}]},
+                                                                                   'params': {'amount': '1800'}, 'mode': 'all', 'idempotency_key': None, 'profile': 'desk'}, token=token)
+    raw(bob, 'POST', '/api/workspace/actions/batch/decide', {'id': (agent_batch if isinstance(agent_batch, dict) else {}).get('id'), 'decision': 'reject', 'note': REVIEW_NOTE})
+    view_of(SET_AMOUNT['name'])
     # her token: an agent's request to create, and the MCP tools that write, with the probe values; an outside tool through the fake server
     t('agent request', None, 'POST', '/api/workspace/agent-requests', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent', 'profile': 'desk'}, token=token)
     t('agent request v1', None, 'POST', '/api/v1/actions/request', {'action': NEW_ORDER['name'], 'key': {'order_id': PROBE_KEY}, 'params': NEW_PARAMS, 'reason': 'agent v1', 'profile': 'desk'}, token=token)
@@ -1427,6 +1457,13 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     code = code if isinstance(code, dict) else {}
     t('value type confirm', lena, 'POST', '/api/workspace/shared/confirm', {'id': code.get('id'), 'version': code.get('version')})
     t('value type delete', lena, 'POST', '/api/workspace/shared/delete', {'id': code.get('id'), 'version': code.get('version')})
+    # measures (measures): she puts one forward on the orders she reads, edits it, tries to confirm it (refused: a row rule limits her), and deletes it
+    _, made = t('measure', lena, 'POST', '/api/workspace/measures', {**VALID_AMOUNT, 'english_name': 'LenaAmount', 'name': 'Lena amount'})
+    made = made if isinstance(made, dict) else {}
+    _, made = t('measure update', lena, 'POST', '/api/workspace/measures/update', {'id': made.get('id'), 'version': made.get('version'), 'description': 'mine'})
+    made = made if isinstance(made, dict) else {}
+    t('measure confirm', lena, 'POST', '/api/workspace/measures/confirm', {'id': made.get('id'), 'version': made.get('version')})
+    t('measure delete', lena, 'POST', '/api/workspace/measures/delete', {'id': made.get('id'), 'version': made.get('version')})
     # profiles, links, functions, the assistant
     t('profile', lena, 'POST', '/api/workspace/profiles', LENA_PROFILE)
     prof = lambda: get('/api/workspace/profiles/' + LENA_PROFILE['english_name'])

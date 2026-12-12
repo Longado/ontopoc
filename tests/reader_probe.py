@@ -87,6 +87,13 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
     'object_relations.shared_pairs': {
         'workspace_questions.scope': (PER_READER, 'the pairs a shared key makes over the asker\'s rows (the scope\'s reader), against MAX_SHARED_PAIRS; the refusal names only the cap'),
     },
+    'workspace_questions.measure_value': {   # a measure's value over every row, kept with its confirmation (measures)
+        'measures.confirm': (GUARDED, 'refuse_if_limited and may_judge (limited_on over every type it reads: its type, its dimensions, its view, the paths of its derived '
+                                      'properties, the parts of a ratio) before the read'),
+    },
+    'measures._confirmed_line': {   # the confirmation snapshot of a measure: that value, read back
+        'measures.view': (GUARDED, 'the value only to a reader limited_on finds free on every type it reads; the rest read who and when'),
+    },
     'object_relations._pair_count': {
         'object_relations.shared_pairs': (PER_READER, 'tables read under the reader\'s marker (reader_rows.where)'),
         'object_relations._check_many': (GUARDED, 'the tables check_relation hands it: every row for the team\'s kept check (its numbers reach a limited person only '
@@ -139,6 +146,7 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
         'derived_properties.derived_shape': (NAMES, 'names and types'),
         'downloads.type_file': (NAMES, 'types'),
         'explorer._frame': (NAMES, 'columns that are gone'),
+        'measures._type_of': (NAMES, 'names and types: which columns a measure may add up, count a share of or group by time; no figure'),
         'notices._aggregate': (NAMES, 'whether a column is there, and its type'),
         'object_relations._check_many': (NAMES, 'whether the link columns are there'),
         'object_relations._check_relation': (NAMES, 'whether the key and shown columns are there'),
@@ -175,6 +183,7 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
 PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_store.<module>': ('schema', 'the CREATE TABLE'),
     'workspace_store._describe': ('made', 'works the profile out over the rows it is given'),
+    'workspace_store.describe_groups': ('made', 'works the same profile out from a staged column\'s value groups, for import_records (streaming import)'),
     'workspace_store.import_records': ('written', 'a version\'s profile written with it (every row: a write)'),
     'object_types.dataset_columns': ('read', 'every caller is in ALL_ROW_FACTS[\'object_types.dataset_columns\']'),
     'object_types._columns_read': (PER_READER, '_describe over the reader\'s rows for a person a row rule limits'),
@@ -207,8 +216,9 @@ ALL_ROW_FORMS = {   # producer: (its parameters with their defaults, as the sour
     'workspace_store.fan_origins': ({'conn': None, 'dataset_id': None, 'reader': None}, lambda a: a['reader'] is None, lambda conn, a: _dataset_named(conn, a['dataset_id'])),
     'derived_properties.open_new_values': ({'conn': None, 'row': None}, lambda a: True,   # on every derived line it is called for, whatever the property's state
                                            lambda conn, a: _type_dataset(conn, (json.loads(a['row']['content_json']).get('types') or [None])[-1])),
-    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False},
-                             lambda a: a['reader'] is False and not a['every'], lambda conn, a: (a['dataset'] or {}).get('name')),
+    'object_actions._find': ({'conn': None, 'type_content': None, 'dataset': None, 'key': None, 'ambiguous_as_missing': False, 'reader': False, 'every': False, 'index': None,
+                              'grouped': False},
+                             lambda a: a['reader'] is False and not a['every'] and a['index'] is None, lambda conn, a: (a['dataset'] or {}).get('name')),   # an index: read by key_index
 }
 READER_PATHS: dict[tuple[str, str], tuple[str, object]] = {   # (producer, caller anywhere above it): (why it is per reader there, a test on the caller's locals or None)
     ('object_views.view_summary', 'object_views.list_views'): ('the view\'s counts a person reads: over their rows (the latest rule)', None),

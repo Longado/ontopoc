@@ -559,7 +559,7 @@ class Rows:
         return there, [binding[k] for k, _ in there['keys']]
 
     def _run(self, ctx: dict):
-        from ontology_poc_generator.ontology_questions import MAX_GROUPS, _identity_fields, _labels, _path_text, condition_normalizer, range_text
+        from ontology_poc_generator.ontology_questions import _identity_fields, _labels, _path_text, condition_normalizer, range_text, shown_groups_of
         types, relations, label, start, where = ctx['types'], ctx['relations'], ctx['label'], ctx['start'], ctx['where']
         measure, share, dims, query, meanings, bundle = ctx['measure'], ctx['share'], ctx['dims'], ctx['query'], ctx['meanings'], ctx['bundle']
         cumulative = ctx['cumulative']
@@ -754,7 +754,7 @@ class Rows:
                 members[key] = (read, n - len(read))
         if without:
             left_out = [text(g) for g in many(keys_sql, f'WHERE {all_held} AND ({missing}) ORDER BY s.r LIMIT 3')]
-        shown_groups = min(best or MAX_GROUPS, MAX_GROUPS)
+        shown_groups = shown_groups_of(best)
         unread = []
         if measure:
             per_group = {k: measured(read, skipped) for k, (read, skipped) in members.items()}

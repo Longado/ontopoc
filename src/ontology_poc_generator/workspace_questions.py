@@ -21,7 +21,7 @@ import threading
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
-from ontology_poc_generator import action_drafts, document_answers, heavy_work, other_names, query_sql, value_types
+from ontology_poc_generator import action_drafts, document_answers, heavy_work, measures, other_names, query_sql, value_types
 from ontology_poc_generator.caliber import confirmed_words, self_confirmed
 from ontology_poc_generator.answer_checks import _use, _uses, choose_rows, column_values, definition_catalog, definition_check, meaning_id, picks_objects, refusal
 from ontology_poc_generator.derived_properties import derived_id, derived_visible, describe as describe_derived, evaluate as evaluate_derived, row_values, standing_and_sql as derived_standing_and_sql, text_of
@@ -30,7 +30,7 @@ from ontology_poc_generator.object_relations import CARDINALITY, _relation_visib
 from ontology_poc_generator.object_types import (
     CAUSE_WORDS, DERIVED_PREFIX, ENUM_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _confirmers, _content, _visible, _waiting_line, dataset_columns, element_row, enum_id, reason_for,
     _latest_counts, limited_note, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
-from ontology_poc_generator.ontopoc_query import MAX_LIST, TODAY, QueryError, canonical as canonical_query, compile_query, is_graph, parse as parse_query, reads_today, to_text
+from ontology_poc_generator.ontopoc_query import MAX_LIST, TODAY, QueryError, canonical as canonical_query, compile_query, is_graph, measure_of, measure_parts, parse as parse_query, reads_today, to_text
 from ontology_poc_generator.object_views import describe, kept_positions, view_id, view_visible, view_waiting_for_viewer
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.ontology_questions import RANGES, ROWS_IN_SQL, _catalog, _resolve_field, answer_query, ask_questions, clean_used, graph_objects
@@ -162,20 +162,24 @@ def scope(conn, user: dict | None) -> dict:
                 and not columns & hidden_values(conn, type_id(content['type'])) \
                 and all(derived_id(content['type'], d['property']) in derived for d in content.get('derived') or []):   # a per-row formula it uses: confirmed, and this person's
             views[content['name']] = {'row': row, 'content': content}
-    return {'types': types, 'meanings': meanings, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back, 'user': user, 'untrusted': untrusted,
-            'reader': reader}
+    out = {'types': types, 'meanings': meanings, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back, 'user': user, 'untrusted': untrusted,
+           'reader': reader}
+    out['measures'] = measures.in_scope(conn, user, out)   # the confirmed measures over what is above (measures): what measure(name) may name
+    return out
 
 
 def _unsettled(conn, user: dict | None) -> list[dict]:
     """The types and relations this person may see that are not confirmed, with the state, the reason and who could confirm: what is outside the scope
     for a reason a builder can do something about. A viewer sees none (they see only confirmed ones)."""
     out = []
-    for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' OR element_id LIKE 'relation:%' OR element_id LIKE 'objview:%' OR element_id LIKE 'derived:%' ORDER BY element_id").fetchall():
+    for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' OR element_id LIKE 'relation:%' OR element_id LIKE 'objview:%' OR element_id LIKE 'derived:%' "
+                                      "OR element_id LIKE 'measure:%' ORDER BY element_id").fetchall():
         row = presented_row(conn, element_row(conn, element_id))   # a type whose value rules are not known to hold is left out, and says why
-        if row['state'] == 'confirmed':
+        if row['state'] == 'confirmed' or (element_id.startswith(measures.PREFIX) and not row['content_json']):
             continue
         visible = (_visible(conn, row, user) if element_id.startswith(TYPE_PREFIX) else view_visible(conn, row, user) if element_id.startswith(VIEW_PREFIX)
-                   else derived_visible(conn, row, user) if element_id.startswith(DERIVED_PREFIX) else _relation_visible(conn, row, user))
+                   else derived_visible(conn, row, user) if element_id.startswith(DERIVED_PREFIX) else measures.visible(conn, row, user) if element_id.startswith(measures.PREFIX)
+                   else _relation_visible(conn, row, user))
         if visible:
             out.append(_definition_line(conn, row, user))
     return out
@@ -204,6 +208,8 @@ def _kind_and_name(conn, row: dict, types: dict | None = None) -> tuple[str, str
         return 'derived', f'{owner}.{content["name"]}'
     if element_id.startswith('objaction:'):   # an action a draft names (action_drafts)
         return 'action', content['name']
+    if element_id.startswith(measures.PREFIX):   # a confirmed measure (measures)
+        return 'measure', content['name']
     return ('type' if element_id.startswith(TYPE_PREFIX) else 'view' if element_id.startswith(VIEW_PREFIX) else 'relation'), content['name']
 
 
@@ -236,6 +242,8 @@ def _causes(conn, row: dict, user: dict | None) -> list[dict]:
         content = _content(row)
         stands_on = [*(type_id(t) for t in content['types']), *(relation_id(r) for r in content['path']), *(enum_id(content['types'][-1], c) for c in dict.fromkeys(f['column'] for f in content['conditions']))]
         found = [r['element_id'] for r in (element_row(conn, e) for e in stands_on) if r and r['state'] != 'confirmed']
+    elif row['element_id'].startswith(measures.PREFIX):   # what it reads that is not confirmed and is a definition this module names (a type, relation, view, derived property, measure)
+        found = [e for e in measures.waiting_on(conn, _content(row)) if e.startswith((TYPE_PREFIX, RELATION_PREFIX, VIEW_PREFIX, DERIVED_PREFIX, measures.PREFIX)) and element_row(conn, e) is not None]
     else:
         found = []
     return [_definition_line(conn, element_row(conn, e), user) for e in found]
@@ -344,7 +352,7 @@ def _blockers(conn, user: dict | None, question: str) -> list[dict]:
         content = _content(row)
         if line['kind'] == 'type':
             hit = _names(question, content, ('type', content['english_name']), muted, content['name'], content['english_name'])
-        elif line['kind'] in ('view', 'derived'):
+        elif line['kind'] in ('view', 'derived', 'measure'):
             hit = _names(question, content, (line['kind'], line['id']), muted, content['name'])
         else:
             ends = [element_row(conn, type_id(content[e])) for e in ('from', 'to')]
@@ -380,6 +388,10 @@ def _waiting_lines(conn, user: dict, question: str | None = None) -> list[dict]:
         content = _content(row)
         if view_waiting_for_viewer(conn, row, user) and (question is None or _names(question, content, ('view', element_id), muted, content['name'])):
             out.append({'id': element_id, 'kind': 'view', 'name': content['name'], 'state': 'needs_look', 'waiting': True, 'who_can_confirm': _confirmers(conn, row, user)[1], 'because': [], 'type': content['type']})
+    for row in measures.waiting_for_viewer(conn, user):   # a measure they read once, that waits for a confirmer again
+        content = _content(row)
+        if question is None or _names(question, content, ('measure', row['element_id']), muted, content['name']):
+            out.append({'id': row['element_id'], 'kind': 'measure', 'name': content['name'], 'state': row['state'], 'waiting': True, 'who_can_confirm': _confirmers(conn, row, user)[1], 'because': []})
     return out
 
 
@@ -481,7 +493,7 @@ def _kind_word(kind: str, ai: bool = False) -> str:
     if ai:   # an AI-generated derived property (ai_properties)
         return tr('AI 生成的派生属性', 'AI-generated derived property')
     return {'type': tr('对象类型', 'Object type'), 'relation': tr('关系', 'Relation'), 'meaning': tr('含义', 'Meaning'), 'view': tr('视图', 'View'), 'derived': tr('派生属性', 'Derived property'),
-            'action': tr('行为', 'Action')}[kind]
+            'action': tr('行为', 'Action'), 'measure': tr('度量', 'Measure')}[kind]
 
 
 # --- what the engine reads ----------------------------------------------------------------------------------------------------------------------------
@@ -976,6 +988,30 @@ def _reads(sc: dict, parts: dict, query, used: list, spec) -> tuple[list[str], l
         named = measure.get('field') if isinstance(measure.get('field'), str) else measure.get('derived') if isinstance(measure.get('derived'), str) else None
         fields |= {f for f in [_resolve_field(types[query['start']], named) if named else None] if f}   # run_query reads a derived name as the attribute too
     return read, walked, fields
+
+
+def walked_types(conn, element_ids) -> list[str]:
+    """The English names of every type whose rows these definitions read: a type itself, a derived property's path (its 'types'), a view's type, and through
+    them the derived properties a view's conditions or a property's own definition name, recursively. Read from the definitions as they are on file."""
+    out, todo, seen = [], list(element_ids), set()
+    while todo:
+        element_id = todo.pop(0)
+        if element_id in seen:
+            continue
+        seen.add(element_id)
+        if element_id.startswith(TYPE_PREFIX):
+            out.append(element_id[len(TYPE_PREFIX):])
+            continue
+        row = element_row(conn, element_id) if element_id.startswith((DERIVED_PREFIX, VIEW_PREFIX)) else None
+        if row is None or not row['content_json']:
+            continue
+        content = _content(row)
+        if element_id.startswith(DERIVED_PREFIX):
+            out += content.get('types') or [content['type']]
+        else:
+            out.append(content['type'])
+        todo += [derived_id(content['type'], d['property']) for d in content.get('derived') or [] if isinstance(d, dict) and d.get('property')]
+    return list(dict.fromkeys(out))
 
 
 def _used_definitions(conn, sc: dict, parts: dict, read: list[str], walked: list[str], fields: set, views: list[dict]) -> tuple[list[dict], list[dict], dict]:
@@ -1547,7 +1583,8 @@ def query_catalog(sc: dict) -> dict:
         types[k] = {'name': t['content']['name'], 'properties': props}
     relations = {k: {'name': r['content']['name'], 'from': r['content']['from'], 'to': r['content']['to']} for k, r in sc['relations'].items()}
     views = {n: {'name': n, 'type': v['content']['type']} for n, v in (sc.get('views') or {}).items()}   # o IN VIEW name: the confirmed views in scope
-    return {'types': types, 'relations': relations, 'views': views}
+    named = {'measures': sc['measures']} if sc.get('measures') else {}   # measure(name): only when this person may use one, so a catalog without is as it was
+    return {'types': types, 'relations': relations, 'views': views, **named}
 
 
 def views_ran(result: dict) -> list[str]:
@@ -1559,11 +1596,14 @@ def _query_blockers(conn, user: dict | None, parsed: dict) -> list[dict]:
     """The unsettled definitions this person may see that the query names: a type in a node, a relation on an edge."""
     named_types = {n['type'] for chain in parsed['chains'] for n in chain[0::2] if n['type']}
     named_relations = {e['relation'] for chain in parsed['chains'] for e in chain[1::2]}
+    named_measures = {s['name'] for s in parsed['select'] if s.get('fn') == 'measure'}
     out = []
+    if named_measures and user is not None and user['role'] == 'viewer':   # a measure they read once that waits again: they are told it waits
+        out += [{**line, 'because': []} for line in _waiting_lines(conn, user) if line['kind'] == 'measure' and {line['name'], _content(element_row(conn, line['id'])).get('english_name')} & named_measures]
     for line in _unsettled(conn, user):
         content = _content(element_row(conn, line['id']))
         names = {content.get('name'), content.get('english_name')}
-        if (line['kind'] == 'type' and names & named_types) or (line['kind'] == 'relation' and names & named_relations):
+        if (line['kind'] == 'type' and names & named_types) or (line['kind'] == 'relation' and names & named_relations) or (line['kind'] == 'measure' and names & named_measures):
             if line['kind'] == 'relation' and not line['reason']:   # why it is still waiting, when the data says why: the check a confirmer would be refused by
                 checked = check_relation(conn, content, record=False, user=user)
                 false = [] if checked['problems'] else cardinality_false(checked)
@@ -1615,6 +1655,8 @@ def run_text(conn, user: dict | None, text, params=None, beside: bool = False, r
         raise QaRefused(tr('这条查询读不了，请检查写法', 'This query cannot be read. Check how it is written')) from exc
     if blockers:
         result = {**_refused_unsettled(blockers), 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('核对定义', 'Check definitions'), 'text': tr('查询用到的定义还没有确认，没有计算', 'A definition the query uses is not confirmed, so nothing was calculated'), 'failed': True}]}
+    elif query.get('named_measure'):   # measure(name): its expansion run by the engine (a ratio: two runs, divided by code), and the measure said
+        result = _run_measure(conn, user, sc, query, query_catalog(sc))
     else:
         views, run = tuple(query.get('views') or ()), {k: v for k, v in query.items() if k != 'views'}   # o IN VIEW name: the view's rows first, as a question's views
         result = _run_compiled(conn, user, sc, run, views=views, beside=beside, page=page or 1, today=parsed['today']) if rows else _run_compiled(conn, user, sc, run, views=views, beside=beside)
@@ -1627,6 +1669,122 @@ def run_text(conn, user: dict | None, text, params=None, beside: bool = False, r
     if user is not None and user['role'] == 'viewer':
         result = _strip_rows(result)
     return result
+
+
+def _measure_line(entry: dict) -> dict:
+    return {'id': entry['id'], 'name': entry['name'], 'version': entry['version'], 'confirmed_by': entry.get('confirmed_by'), 'unit': value_types.unit_view(entry.get('unit')),
+            'additive': entry['agg'] in measures.ADDITIVE}
+
+
+def _caliber(entry: dict) -> dict:
+    who = entry.get('confirmed_by') or tr('（没有人）', '(nobody)')
+    return {'name': tr('度量', 'Measure'), 'text': tr(f'按已确认的度量“{entry["name"]}”第 {entry["version"]} 版计算，确认人 {who}', f'Worked out by the confirmed measure "{entry["name"]}" version {entry["version"]}, confirmed by {who}')}
+
+
+def _one_number(result: dict, agg: str):
+    """The single number an answer of one measure gives (none for no data)."""
+    answer = result.get('answer') if result.get('status') == 'answered' else None
+    if not isinstance(answer, dict):
+        return 0 if agg in measures.ADDITIVE and result.get('status') == 'no_data' else None
+    if agg == 'count':
+        return answer.get('total')
+    if agg == 'share':
+        return answer['matched'] / answer['total'] if answer.get('total') else None
+    return (answer.get('measure') or {}).get('value')
+
+
+def _divide(top, bottom):
+    return None if top is None or not bottom else top / bottom
+
+
+def _run_measure(conn, user: dict | None, sc: dict, query: dict, catalog: dict) -> dict:
+    """A compiled query written with measure(name), run as this person: the expansion compile_query wrote, on the engine, over their rows; a ratio as two runs
+    with the same slicing (its numerator's and its denominator's), divided by code, a zero denominator giving no value. The answer names the measure and
+    the version it ran (`measure`), and says so in its steps."""
+    entry = measure_of(catalog, query['named_measure']['element'])
+    base = {k: v for k, v in query.items() if k not in ('views', 'named_measure')}
+    if entry['agg'] != 'ratio':
+        result = _run_compiled(conn, user, sc, base, views=tuple(query.get('views') or ()))
+    else:
+        result = _run_ratio(conn, user, sc, base, entry, catalog)
+    if result.get('status') == 'query_limit':
+        raise QaRefused(result['reason'])
+    try:
+        result['text'] = to_text(query, catalog)
+    except QueryError:
+        pass
+    return {**result, 'measure': _measure_line(entry), 'steps': [*(result.get('steps') or []), _caliber(entry)]}
+
+
+def _part_groups(result: dict) -> tuple[dict, bool]:
+    """({group key: value} of one part of a ratio, run with every group; whether a group missing from it may be one with no number read): a count's
+    groups are [key, count], a sum's [key, value, counted]; the engine's key is the first item, whatever the number of dimensions."""
+    got = result.get('answer') if result.get('status') == 'answered' else None
+    unread = (got or {}).get('unread_groups') or {}
+    return {g[0]: g[1] for g in (got or {}).get('groups') or []}, bool(unread.get('count'))
+
+
+def _run_ratio(conn, user: dict | None, sc: dict, base: dict, entry: dict, catalog: dict) -> dict:
+    """A ratio measure: its numerator and its denominator run with the same slicing, each with every group (EVERY_GROUP, this request only), matched on the
+    engine's group key and divided by code; then ranked as the engine ranks (largest first, or smallest) and cut to `top` and at most MAX_GROUPS. A group
+    one part has and the other has not is 0 on that side (both are counts or sums), unless that part left groups unread: then it has no value."""
+    from ontology_poc_generator.ontology_questions import EVERY_GROUP, MAX_GROUPS
+    parts = {w: measure_of(catalog, entry['ratio'][w]) for w in ('numerator', 'denominator')}
+    unordered = {**base, 'top': None, 'order': None}
+    ran, texts = {}, []
+    for w, part in parts.items():
+        expanded = measure_parts(catalog, part)
+        q = {**unordered, 'measure': expanded['measure'], 'share': expanded['share']}
+        token = EVERY_GROUP.set(bool(base.get('group_by')))
+        try:
+            ran[w] = _run_compiled(conn, user, sc, q, views=tuple(expanded['views']))
+        finally:
+            EVERY_GROUP.reset(token)
+        if ran[w]['status'] not in ('answered', 'no_data'):
+            return ran[w]
+        try:
+            texts.append(to_text({**q, **({'views': expanded['views']} if expanded['views'] else {})}, catalog))
+        except QueryError:
+            pass
+    if not base.get('group_by'):
+        top, bottom = (_one_number(ran[w], parts[w]['agg']) for w in ('numerator', 'denominator'))
+        answer = {'ratio': {'value': _divide(top, bottom), 'numerator': top, 'denominator': bottom}}
+    else:
+        (tops, tops_unread), (bottoms, bottoms_unread) = _part_groups(ran['numerator']), _part_groups(ran['denominator'])
+        side = lambda found, unread, k: found[k] if k in found else (None if unread else 0)
+        lines = []
+        for k in sorted(set(tops) | set(bottoms)):
+            top, bottom = side(tops, tops_unread, k), side(bottoms, bottoms_unread, k)
+            lines.append([k, _divide(top, bottom), top, bottom])
+        lowest = base.get('order') == 'smallest'
+        lines.sort(key=lambda g: (g[1] is None, (g[1] if lowest else -g[1]) if g[1] is not None else 0, g[0]))
+        shown = min(base.get('top') or MAX_GROUPS, MAX_GROUPS)
+        answer = {'groups': lines[:shown], 'total_groups': len(lines), **({'order': 'smallest'} if lowest else {})}
+    first = ran['numerator']
+    datasets = {**(first.get('datasets') or {}), **(ran['denominator'].get('datasets') or {})}
+    return {**{k: v for k, v in first.items() if k not in ('answer', 'beside')}, 'status': 'answered', 'answer': answer, 'datasets': datasets, 'queries': texts,
+            'definitions': list({d['id']: d for d in [*(first.get('definitions') or []), *(ran['denominator'].get('definitions') or [])]}.values())}
+
+
+def measure_value(conn, user: dict | None, row: dict) -> tuple:
+    """(its value over every row this person may read, {dataset: version} it read) of a measure not confirmed yet, worked out through the one door as if it
+    were: what its confirmation keeps as evidence. The caller has checked that nothing limits this person on any type it reads."""
+    sc = scope(conn, user)
+    content = _content(row)
+    catalog = query_catalog(sc)
+    entry = measures.entry_of(conn, row, user, sc, {e['id']: e for e in (sc.get('measures') or {}).values()})
+    if entry is None or content['type'] not in sc['types']:
+        raise measures.TypeRefused(tr('它读到的定义现在不能用，算不出它的值', 'A definition it reads cannot be used now, so its value cannot be worked out'), 409)
+    catalog['measures'] = {**(catalog.get('measures') or {}), entry['name']: entry}
+    try:
+        query = compile_query(f'SELECT measure({content["english_name"]}) FROM (o:{content["type"]})', catalog)
+        result = _run_measure(conn, user, sc, query, catalog)
+    except (QueryError, QaRefused) as exc:
+        raise measures.TypeRefused(tr(f'算不出它的值：{exc}', f'Its value cannot be worked out: {exc}'), 409) from None
+    if result['status'] not in ('answered', 'no_data'):
+        raise measures.TypeRefused(tr(f'算不出它的值：{result.get("reason") or ""}', f'Its value cannot be worked out: {result.get("reason") or ""}'), 409)
+    value = (result['answer']['ratio']['value'] if content['agg'] == 'ratio' else _one_number(result, content['agg']))
+    return value, result.get('datasets') or {}
 
 
 def _run_compiled(conn, user: dict | None, sc: dict, query: dict, asked: str = '', views: tuple = (), beside: bool = False, page: int = 1, today: bool = False) -> dict:
@@ -1891,14 +2049,21 @@ def _limit_list(limit) -> list | None:
     return limit_as_list(limit)
 
 
-def _rules_read(sc: dict, result: dict) -> dict:
-    """The row rules each type an answer read was under when it was worked out, so that reopening it can tell when they have changed."""
-    return {t['id']: _limit_list(sc['types'][t['id']]['limit']) for t in result.get('types', []) if t['id'] in sc['types']}
+def _rows_read(conn, sc: dict, result: dict) -> list[str]:
+    """The types an answer read rows of: those it names (result['types']) and those the definitions it stood on read, a derived property's path (walked_types)
+    included. Kept with it for reopening only: what the answer says it read stays as it was."""
+    ids = [t['id'] for t in result.get('types', [])] + walked_types(conn, [d['id'] for d in result.get('definitions') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)])
+    return [k for k in dict.fromkeys(ids) if k in sc['types']]
 
 
-def _hidden_read(sc: dict, result: dict) -> dict:
-    """{type id: the columns kept from the asker then}, for the types an answer read: a column kept from them later withholds it."""
-    return {t['id']: sorted(sc['types'][t['id']]['hidden']) for t in result.get('types', []) if t['id'] in sc['types']}
+def _rules_read(conn, sc: dict, result: dict) -> dict:
+    """The row rules each type an answer read rows of was under when it was worked out, so that reopening it can tell when they have changed."""
+    return {k: _limit_list(sc['types'][k]['limit']) for k in _rows_read(conn, sc, result)}
+
+
+def _hidden_read(conn, sc: dict, result: dict) -> dict:
+    """{type id: the columns kept from the asker then}, for the types an answer read rows of: a column kept from them later withholds it."""
+    return {k: sorted(sc['types'][k]['hidden']) for k in _rows_read(conn, sc, result)}
 
 
 def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None, link=None, thread=None) -> dict:
@@ -1938,8 +2103,15 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
     # no confirmed type in scope: a confirmed document may still answer (its quotes checked by code, document_answers); only a question its passages may
     # answer goes to the model, a document that waits is named without a call, and with neither the refusal names what is missing and where it is made
     docs = document_answers.found(conn, user, question) if not blockers and not sc['types'] and writes == 'json' else None
+    named = _named_measures(conn, user, question, sc) if writes == 'json' and not blockers else []
     if blockers:
         result = {**_refused_unsettled(blockers), 'definitions': [], 'types': [], 'datasets': {}, 'steps': [{'name': tr('核对定义', 'Check definitions'), 'text': tr('问题里提到的定义还没有确认，没有去问模型', 'A definition the question mentions is not confirmed, so the model was not asked'), 'failed': True}]}
+    elif named:   # the JSON writer is not offered measures: asked in steps, measure(name) answers it (card confirmed-measures, alternative F)
+        said = tr('、', ', ').join(tr(f'“{n}”', f'"{n}"') for n in named)
+        reason = tr(f'没有回答：问题用到已确认的度量{said}，按 JSON 问不会用它。请用“分步”（writes: steps）再问一次，或直接写 SELECT measure(名字) 的查询。',
+                    f'Not answered: the question names the confirmed measure {said}, which a JSON question does not use. Ask again in steps (writes: steps), or write a query with SELECT measure(name).')
+        result = {'status': 'refused', 'reason': reason, 'refusal': {'kind': 'measure_in_json', 'measures': named}, 'definitions': [], 'types': [], 'datasets': {},
+                  'steps': [{'name': tr('核对定义', 'Check definitions'), 'text': reason, 'failed': True}]}
     elif not sc['types'] and docs is not None and not docs['passages'] and docs['waiting']:
         result = document_answers.waiting_before_types(conn, user, docs)
     elif not sc['types'] and not (docs is not None and docs['passages']):
@@ -1981,7 +2153,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         model_text.check('record', 'qa_question', {'question': question, 'answer': _without_rows(result)})
     def insert() -> int:
         return conn.execute('INSERT INTO qa_question(user_id, asked_by, question, asked_at, status, answer_json, definitions_json, dataset_versions_json, types_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                            (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(sc, result), 'hidden_columns': _hidden_read(sc, result)}, ensure_ascii=False),
+                            (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(conn, sc, result), 'hidden_columns': _hidden_read(conn, sc, result)}, ensure_ascii=False),
                              json.dumps(result['definitions'], ensure_ascii=False), json.dumps(result['datasets'], ensure_ascii=False), json.dumps(result['types'], ensure_ascii=False))).lastrowid
     if through is not None:   # the link checked again under the write lock: revoked or expired since the ask began, nothing is kept or returned
         question_id = profile_links.kept(conn, user, link, lambda: (insert(), chosen['said']['version']))
@@ -1991,6 +2163,19 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
     else:
         question_id = insert()
     return {'id': question_id, 'question': question, 'asked_at': now, **result}
+
+
+def _named_measures(conn, user: dict | None, question: str, sc: dict) -> list[str]:
+    """The confirmed measures in this person's scope the question names (by name or other name), in name order."""
+    if not sc.get('measures'):
+        return []
+    muted = _muted(conn, user, question)
+    out = []
+    for name, entry in sorted(sc['measures'].items()):
+        row = element_row(conn, entry['id'])
+        if row is not None and _names(question, _content(row), ('measure', entry['id']), muted, name):
+            out.append(name)
+    return out
 
 
 def _nothing_to_answer_from(result: dict, docs: dict | None, writes: str) -> dict:
@@ -2169,6 +2354,27 @@ def changed_definitions(conn, user: dict | None, record: dict) -> list[dict]:
     return changed
 
 
+def access_since(conn, user: dict | None, record: dict, owner: bool = True) -> tuple[list[str], list[str]]:
+    """(kept_now, moved): the names of the types a kept answer read rows of on which, since it was worked out, a column has come to be kept from this person
+    (kept_now), or their row rule has changed (moved; not compared when `owner` is False: an admin reading another person's answer has none). Every place that
+    shows or carries a kept answer's numbers again asks this first: reopen, and ask_steps.carry for a follow-up in a conversation or a thread. The types are
+    those it names, and those it kept a rule or kept columns of (a derived property's path, _rows_read); an answer kept before the walked types were kept with
+    it is compared on them too (unknown below)."""
+    types = [t for t in record.get('types') or [] if isinstance(t, dict) and isinstance(t.get('id'), str)]
+    rules, hidden_then = record.get('rules') or {}, record.get('hidden_columns') or {}
+    names = {**{k: _content(row)['name'] for k in [*rules, *hidden_then] if (row := element_row(conn, type_id(k))) is not None and row['content_json']},
+             **{t['id']: t.get('name') for t in types}}   # the types it names first, as they were named; then those a derived property walked
+    moved = [names[k] for k in rules if k in names and _limit_list(restriction(conn, type_id(k), user)) != rules[k]] if owner else []
+    kept_now = [names[k] for k in dict.fromkeys([*(t['id'] for t in types), *hidden_then]) if k in names and not hidden_columns(conn, type_id(k), user) <= set(hidden_then.get(k, []))]
+    # an answer kept before the types a derived property walks were kept with it: under what rule those rows were read is not known, so a person a row rule or a
+    # kept column now limits on one of them is not shown it (the figure may be of rows kept from them); a person no rule limits there reads nothing kept from them
+    unknown = {k: _content(row)['name'] for k in walked_types(conn, [d['id'] for d in record.get('definitions') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)])
+               if k not in rules and k not in hidden_then and (row := element_row(conn, type_id(k))) is not None and row['content_json']}
+    kept_now = list(dict.fromkeys([*kept_now, *(name for k, name in unknown.items() if hidden_columns(conn, type_id(k), user))]))
+    moved = list(dict.fromkeys([*moved, *(name for k, name in unknown.items() if owner and restriction(conn, type_id(k), user) is not None)]))
+    return kept_now, moved
+
+
 def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = True) -> dict:
     """A saved answer as it stands now: `stale` lists the datasets it read that have another current version, `changed` the definitions it used that are not as
     they were (not confirmed, or confirmed again since), and when the asker may no longer see a type it used the answer is withheld and says which. A list or a
@@ -2201,10 +2407,9 @@ def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = T
         types = [] if 'refusal' in record else [t['name'] for t in record['types'] if type_id(t['id']) in lost]
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': types},
                 'reason': tr(f'这条回答用到的对象类型你现在看不到了：{"、".join(types)}，所以不再显示它。', f'You can no longer see the object types this answer used: {", ".join(types)}, so it is no longer shown.') if types else tr('这条回答说到的定义你现在看不到了，所以不再显示它。', 'You can no longer see a definition this answer mentions, so it is no longer shown.')}
-    rules = record.pop('rules', {})
-    moved = [t['name'] for t in record['types'] if t['id'] in rules and _limit_list(restriction(conn, type_id(t['id']), user)) != rules[t['id']]] if owner else []
-    hidden_then = record.pop('hidden_columns', {})
-    kept_now = [t['name'] for t in record['types'] if not hidden_columns(conn, type_id(t['id']), user) <= set(hidden_then.get(t['id'], []))]
+    kept_now, moved = access_since(conn, user, record, owner)
+    record.pop('rules', None)
+    record.pop('hidden_columns', None)
     if kept_now:   # a column read then may now be kept from this person: the answer may hold its values
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': kept_now},
                 'reason': tr(f'“{"、".join(kept_now)}”有属性后来不让你看了，这条回答可能用到它，所以不再显示，请重新问一次。', f'A property of "{", ".join(kept_now)}" is now kept from you and this answer may have used it, so it is no longer shown. Ask again.')}
