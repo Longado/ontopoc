@@ -95,5 +95,25 @@ class StagingSweepTests(unittest.TestCase):
                 staged.close()
 
 
+class NoRoomKeepsTheFileTests(unittest.TestCase):
+    def test_7_3_no_room_to_read_a_staged_file_leaves_it_staged_to_try_again(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest import mock
+        from ontology_poc_generator import company_sources, import_staging, workspace_datasets
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'a1.upload').write_bytes(b'a,b\n1,2\n3,4\n5,6\n')
+            (folder / 'a1.json').write_text(json.dumps({'filename': 'o.csv', 'bytes': 18, 'user': 'u', 'at': time.time()}))
+            parsed = workspace_datasets._Parsed(folder, 'a1', {'filename': 'o.csv', 'bytes': 18})
+            with (mock.patch.object(company_sources, 'MAX_CELLS', 4), mock.patch.object(workspace_datasets.import_limits, 'upload_max_cells', lambda: 1000),
+                  mock.patch.object(import_staging, 'directory_of', lambda conn: folder),
+                  mock.patch.object(import_staging, 'stage_csv', side_effect=import_staging.NoRoom('no room'))):
+                parsed.parse(None, False)
+            self.assertEqual(parsed.error, 'no room')   # said, as before
+            self.assertTrue((folder / 'a1.upload').exists() and (folder / 'a1.json').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
