@@ -12,6 +12,7 @@ import os
 import tempfile
 import tracemalloc
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote, urlsplit
@@ -72,13 +73,14 @@ class Workspaces(unittest.TestCase):
         super().setUp()
         use('zh')
         self.addCleanup(use, 'zh')
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def temporary_workspace(self, name):
+        (self.tmp / name).mkdir()
+        return closing(open_workspace(self.tmp / name / 'workspace.sqlite'))
 
     def workspace(self, name):
-        (self.tmp / name).mkdir()
-        conn = open_workspace(self.tmp / name / 'workspace.sqlite')
-        self.addCleanup(conn.close)
-        return conn
+        return self.enterContext(self.temporary_workspace(name))
 
     def stage(self, conn, filename, data: bytes, user=None):
         return workspace_datasets.stage_file(conn, io.BytesIO(data), len(data), filename, user)['staged']
@@ -111,9 +113,12 @@ class SameAnswersTests(Workspaces):
         for label, (filename, data) in INPUTS.items():
             data = xlsx() if data is None else data
             for language in ('zh', 'en'):
-                with self.subTest(label, language=language):
+                with (
+                    self.subTest(label, language=language),
+                    self.temporary_workspace(f'{label}-{language}-old') as old,
+                    self.temporary_workspace(f'{label}-{language}-new') as new,
+                ):
                     use(language)
-                    old, new = self.workspace(f'{label}-{language}-old'), self.workspace(f'{label}-{language}-new')
                     self.assertEqual(self.outcome(new, [{'staged': self.stage(new, filename, data)}]), self.outcome(old, [b64(filename, data)]), label)
 
     def test_a_new_version_by_overwrite_and_by_key_answers_the_same_with_its_diff(self):
