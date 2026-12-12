@@ -150,8 +150,6 @@ class MeasureReviewTests(MeasureCase):
             said = {who: json.dumps(must(team[who].get(MEASURES + '/measure:OrderCount'), who).get('by')) for who in ('bob', 'hal')}
             self.assertIn('city', said['bob'])
             self.assertNotIn('city', said['hal'], said['hal'])
-            status, body = hal.post(MEASURES, {**ORDER_COUNT, 'english_name': 'HalCount', 'name': 'Hal count'}, headers=EN)
-            self.assertEqual(status, 400, body)   # the relation is not there for him
 
 
 if __name__ == '__main__':

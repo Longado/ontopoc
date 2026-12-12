@@ -428,7 +428,7 @@ def shown_by(conn, content: dict, user: dict | None) -> list[dict]:
             rc = _content(rrow) if rrow and rrow['content_json'] else None
             other = (rc['to'] if rc['from'] == content['type'] else rc['from']) if rc else None
             orow = element_row(conn, type_id(other)) if other else None
-            if orow is None or not _visible(conn, orow, user) or d['column'] in hidden_columns(conn, orow['element_id'], user):
+            if orow is None or not _visible(conn, orow, user) or d['column'] in hidden_columns(conn, orow['element_id'], user) or reads_hidden(conn, rrow['element_id'], user, rc):
                 continue
         elif d['column'] in hidden_columns(conn, type_id(content['type']), user):
             continue
