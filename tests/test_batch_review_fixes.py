@@ -184,6 +184,17 @@ class MeasureReviewTests(MeasureCase):
             self.assertEqual([s for s, _ in said], [400, 400], said)
             self.assertEqual(said[0][1], said[1][1])
 
+    def test_4_5_a_measure_written_through_a_relation_to_a_type_kept_from_the_writer_names_nothing_of_it(self):
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, admin = team['ann'], team['admin']
+            others = [team['ids'][n] for n in ('bob', 'lena', 'vera', 'hal')]
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'customer', 'visible_to': others})[0], 200)   # Ann may not open customers
+            said = [ann.post(MEASURES, {**ORDER_COUNT, 'by': [{'via': [via], 'column': 'zzz'}]}, headers=EN) for via in ('order_customer', 'no_such_relation')]
+            self.assertEqual([s for s, _ in said], [400, 400], said)
+            self.assertEqual(said[0][1]['error'].replace('order_customer', 'X'), said[1][1]['error'].replace('no_such_relation', 'X'))
+            self.assertNotIn('ustomer', said[0][1]['error'].replace('order_customer', ''))
+
 
 class OrderByMeasureTests(unittest.TestCase):
     def test_6_2_order_by_a_measure_written_by_its_english_name(self):
