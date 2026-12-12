@@ -281,6 +281,27 @@ class RunTests(FunctionCase):
             self.assertEqual(self.call(bob)['table']['rows'], [])
             self.assertNotEqual(whole['record']['inputs'][0]['rows_sha256'], seen['record']['inputs'][0]['rows_sha256'])
 
+    def test_v1_function_result_and_saved_run_keep_the_callers_row_limit(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            admin, ann, bob, vera = (team[k] for k in ('admin', 'ann', 'bob', 'vera'))
+            self.propose(ann, inputs=[{'name': 'statuses', 'meanings': {'type': 'order', 'column': '状态码'}}, {'name': 'orders', 'type': 'order'}])
+            self.publish(bob)
+            self.ok(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [
+                {'column': '客户编号', 'value': 'KH026', 'user_ids': [self.user_id(admin, 'vera')]}]}))
+            for caller, limited in ((admin, False), (vera, True), (bob, True)):
+                answer = self.ok(caller.post('/api/v1/functions/call', {'function': 'order_amounts'}))
+                self.assertEqual(answer['rows_limited'], limited)
+                record = answer['data']['record']
+                self.assertIs(record['inputs'][1]['rows_limited'], limited)
+                path = f"/api/v1/functions/runs/{record['id']}"
+                self.assertIs(self.ok(admin.get(path))['rows_limited'], limited)
+            # Older records cannot establish whether a row-bearing input was unrestricted at call time.
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                inputs = [{k: v for k, v in i.items() if k != 'rows_limited'} for i in record['inputs']]
+                conn.execute('UPDATE function_run SET inputs_json = ? WHERE id = ?', (json.dumps(inputs), record['id']))
+            self.assertIs(self.ok(admin.get(path))['rows_limited'], True)
+
     def test_a_model_written_input_column_marks_every_output_column(self):
         with self.service() as (base, out):
             team = self.world(base)

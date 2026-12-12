@@ -29,11 +29,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ontology_poc_generator.reader_rows import acting_as
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.accounts import get_user, user_count
+from ontology_poc_generator.accounts import get_user, transaction, user_count
 from ontology_poc_generator.object_types import PIPELINE_PREFIX, element_row, one_telling
 from ontology_poc_generator.type_access import dataset_hidden
+from ontology_poc_generator.workspace_pipelines import ScheduledDefinitionChanged, runnable
 from ontology_poc_generator.workspace_sources import (
-    internal_error, NAME_LIMIT, NotFound, _binding, _row as _source_row, claimed, finish_run, is_admin, log_write, now_text, refresh_runs, refresh_table, start_run)
+    internal_error, NAME_LIMIT, NotFound, _binding, _row as _source_row, claimed, finish_run, is_admin, latest_schedule_run, log_write, now_text, refresh_runs, refresh_table, start_run)
 
 CADENCES = ('hourly', 'daily', 'weekly', 'upstream')
 WEEKDAYS = ('周一', '周二', '周三', '周四', '周五', '周六', '周日')
@@ -91,15 +92,30 @@ def cadence_text(s: dict) -> str:
 
 # --- the clock -------------------------------------------------------------------------------------------------------------------------------------
 
+def _hourly_slot(s: dict, now: datetime, *, following: bool) -> datetime:
+    # Walk real minutes so a missing local minute is skipped and both occurrences of a repeated one count.
+    zone = ZoneInfo(s['tz'])
+    wanted = s['minute']
+    if wanted not in range(60):
+        raise ValueError('hourly schedule minute must be between 0 and 59')
+    minute = timedelta(minutes=1)
+    at = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    if following:
+        at += minute
+    step = minute if following else -minute
+    while at.astimezone(zone).minute != wanted:
+        at += step
+    return at
+
+
 def slot_at_or_before(s: dict, now: datetime) -> datetime | None:
     """The latest scheduled moment (UTC) not after `now`; None for a schedule that is not on a clock."""
     if s['cadence'] == 'upstream':
         return None
-    local = now.astimezone(ZoneInfo(s['tz']))
     if s['cadence'] == 'hourly':
-        slot = local.replace(minute=s['minute'], second=0, microsecond=0)
-        back = timedelta(hours=1)
-    elif s['cadence'] == 'daily':
+        return _hourly_slot(s, now, following=False)
+    local = now.astimezone(ZoneInfo(s['tz']))
+    if s['cadence'] == 'daily':
         slot = local.replace(hour=s['hour'], minute=s['minute'], second=0, microsecond=0)
         back = timedelta(days=1)
     else:
@@ -111,24 +127,19 @@ def slot_at_or_before(s: dict, now: datetime) -> datetime | None:
 
 def next_slot(s: dict, now: datetime) -> datetime | None:
     """The first scheduled moment after `now`."""
+    if s['cadence'] == 'hourly':
+        return _hourly_slot(s, now, following=True)
     last = slot_at_or_before(s, now)
     if last is None:
         return None
     local = last.astimezone(ZoneInfo(s['tz']))
-    step = {'hourly': timedelta(hours=1), 'daily': timedelta(days=1), 'weekly': timedelta(days=7)}[s['cadence']]
+    step = timedelta(days=1 if s['cadence'] == 'daily' else 7)
     following = (local + step).astimezone(timezone.utc)
     return following if following > now else (local + 2 * step).astimezone(timezone.utc)
 
 
 def _utc(text: str) -> datetime:
     return datetime.fromisoformat(text).astimezone(timezone.utc)
-
-
-def runnable(row: dict) -> bool:
-    """Whether a pipeline may be run by a schedule: its definition has been confirmed by someone. A pipeline whose confirmation went stale because the data it reads
-    moved (cause 数据变了, on itself) still is: that move is what the run is for, and a schedule that waited for a person to confirm after every new version could
-    never follow its upstream. One whose logic was changed since, or that was never confirmed, is not."""
-    return row['state'] == 'confirmed' or (row['state'] == 'needs_look' and row['cause'] == 'data' and row['via'] == 'self')
 
 
 # --- reading and setting up ------------------------------------------------------------------------------------------------------------------------
@@ -139,19 +150,15 @@ def _rows(conn, where: str = '', args: tuple = ()) -> list[dict]:
     return [dict(zip(columns, r)) for r in cursor.fetchall()]
 
 
-def _targets(conn, s: dict) -> list[str]:
-    """The datasets this schedule writes: the tables of a source it reads (its scope, or every table read as a dataset), or a pipeline's outputs."""
+def _targets(conn, s: dict) -> list[tuple[str | None, str]]:
+    """(source table, dataset) in scope order, or (None, output dataset) for a pipeline."""
     if s['kind'] == 'source':
-        try:
-            source = _source_row(conn, s['target'])
-        except KeyError:
-            return []
-        scope = json.loads(s['scope_json']) if s['scope_json'] else None
-        found = [b for t in (scope if scope is not None else [r[0] for r in conn.execute('SELECT table_name FROM source_table WHERE source_id = ? ORDER BY table_name', (source['id'],))])
-                 if (b := _binding(conn, source['id'], t))]
-        return [b['dataset'] for b in found]
+        bindings = dict(conn.execute('SELECT t.table_name, t.dataset FROM source_table t JOIN data_source s ON s.id = t.source_id '
+                                     'WHERE s.name = ? ORDER BY t.table_name', (s['target'],)))
+        scope = json.loads(s['scope_json']) if s['scope_json'] else bindings
+        return [(t, bindings[t]) for t in scope if t in bindings]
     row = element_row(conn, f'{PIPELINE_PREFIX}{s["target"]}')
-    return [st['name'] for st in json.loads(row['content_json'])['spec']['steps'] if st['type'] == 'output'] if row else []
+    return [(None, st['name']) for st in json.loads(row['content_json'])['spec']['steps'] if st['type'] == 'output'] if row else []
 
 
 def _mine(s: dict, user: dict | None) -> bool:
@@ -167,21 +174,25 @@ def _shown(conn, s: dict, user: dict | None) -> bool:
         row = element_row(conn, f'{PIPELINE_PREFIX}{s["target"]}')
         return row is not None and pipeline_visible(conn, row, user)
     targets = _targets(conn, s)
-    return not targets or any(not dataset_hidden(conn, d, user) for d in targets)
+    return not targets or any(not dataset_hidden(conn, d, user) for _, d in targets)
 
 
 def schedule_view(conn, s: dict, user: dict | None = None, now: datetime | None = None) -> dict:
     """A schedule as its page reads it by this person: what it does and when, the latest run, the last run that changed data and who made it, the datasets it writes
     that they may see, its scope, whether it is theirs (`mine`) and whether they may change it (`can_change`: the maker or an admin)."""
     now = now or datetime.now(timezone.utc)
-    runs = refresh_runs(conn, schedule_id=s['id'], limit=200, user=user)
-    changed = next((r for r in runs if r['changed']), None)
+    latest = latest_schedule_run(conn, s['id'], user)
+    changed = latest if latest is None or latest['changed'] else latest_schedule_run(conn, s['id'], user, changed_only=True)
+    targets = [(table, dataset) for table, dataset in _targets(conn, s) if not dataset_hidden(conn, dataset, user)]
+    scope = json.loads(s['scope_json']) if s['scope_json'] else None
+    if scope is not None and not is_admin(user):
+        scope = [table for table, _ in targets]
     upcoming = next_slot(s, now) if s['enabled'] else None
-    return {'id': s['id'], 'name': s['name'], 'kind': s['kind'], 'target': s['target'], 'scope': json.loads(s['scope_json']) if s['scope_json'] else None,
+    return {'id': s['id'], 'name': s['name'], 'kind': s['kind'], 'target': s['target'], 'scope': scope,
             'cadence': s['cadence'], 'minute': s['minute'], 'hour': s['hour'], 'weekday': s['weekday'], 'tz': s['tz'], 'when': cadence_text(s), 'enabled': bool(s['enabled']),
-            'next_at': upcoming.isoformat(timespec='seconds') if upcoming else None, 'targets': [d for d in _targets(conn, s) if not dataset_hidden(conn, d, user)],
+            'next_at': upcoming.isoformat(timespec='seconds') if upcoming else None, 'targets': [dataset for _, dataset in targets],
             'created_by': s['created_by'], 'created_at': s['created_at'], 'mine': _mine(s, user), 'can_change': _mine(s, user) or is_admin(user),
-            'latest_run': runs[0] if runs else None, 'last_change': {'at': changed['finished_at'], 'by': changed['who'], 'dataset': changed['dataset'], 'version': changed['version']} if changed else None}
+            'latest_run': latest, 'last_change': {'at': changed['finished_at'], 'by': changed['who'], 'dataset': changed['dataset'], 'version': changed['version']} if changed else None}
 
 
 def list_schedules(conn, user: dict | None = None, now: datetime | None = None) -> list[dict]:
@@ -369,9 +380,12 @@ def _run_pipeline(conn, s: dict, reason: str, lock, engine, llm, user: dict) -> 
         run_id = start_run(conn, 'pipeline', s['target'], '', reason, who_of(s), s['id'])
         try:
             request = {'id': s['target']}
-            filled = fill_answers(conn, engine, request, user, llm)   # the model is asked first, without the lock (and at most the cap): the way a manual run goes
+            version = json.loads(row['content_json'])['definition_version']
+            filled = fill_answers(conn, engine, request, user, llm, scheduled_version=version)   # the model is asked first, without the lock (and at most the cap): the way a manual run goes
             with lock:   # the lock an upload takes; the run writes from the answers now kept
-                done = run_now(conn, engine, request, who_of(s), user, llm, filled)
+                done = run_now(conn, engine, request, who_of(s), user, llm, filled, scheduled_version=version)
+        except ScheduledDefinitionChanged as exc:
+            return [finish_run(conn, run_id, 'skipped', error=str(exc))]
         except ValueError as exc:   # a refusal in words: the cap, a step that cannot run, a pipeline that changed since
             return [finish_run(conn, run_id, 'failed', error=str(exc))]
         except BaseException:
@@ -417,16 +431,23 @@ def tick(conn, lock, engine_factory=None, llm=None, now: datetime | None = None)
     happened in the same pass. Returns the runs logged. A failure of one schedule is in its own run and does not stop the others."""
     now = now or datetime.now(timezone.utc)
     runs = []
-    for s in sorted(_rows(conn), key=lambda r: (r['kind'] != 'source', r['name'])):
+    pending = conn.execute("SELECT id, name FROM schedule WHERE enabled = 1 ORDER BY kind != 'source', name").fetchall()
+    for ident, name in pending:
         engine = None
         try:
-            reason = due(conn, s, now)   # inside the try: a schedule whose time zone cannot be read is this schedule's trouble and not the others'
+            # Claim the current configuration and its slot together. A previous pull can take long enough for either to change.
+            with transaction(conn):
+                found = _rows(conn, 'WHERE id = ? AND enabled = 1', (ident,))
+                if not found:
+                    continue
+                s = found[0]
+                reason = due(conn, s, now)
             if reason is None:
                 continue
             engine = engine_factory() if (engine_factory and s['kind'] == 'pipeline') else None
             runs += run_schedule(conn, s, reason, lock, engine, llm)
         except Exception as exc:   # the run is logged as failed where it started; the next schedule still gets its turn, and the error is not lost
-            print(f'schedule “{s["name"]}” stopped with {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+            print(f'schedule “{name}” stopped with {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
         finally:
             if engine is not None:
                 engine.close()

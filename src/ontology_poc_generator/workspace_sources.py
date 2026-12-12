@@ -471,10 +471,21 @@ def visible_run(conn, run: dict, user: dict | None) -> dict | None:
         if pipeline is None or not pipeline_visible(conn, pipeline, user):
             return None
     detail = run['detail'] or {}
-    names = [w['dataset'] for w in detail.get('outputs') or []] or [n for n in (run['dataset'] or '').split('、') if n]
+    if run['kind'] == 'source':
+        names = [run['dataset']] if run['dataset'] else []
+        if run['item']:
+            # A running or interrupted pull may have only the physical table name. Check its current binding too.
+            binding = conn.execute('SELECT t.dataset FROM source_table t JOIN data_source s ON s.id = t.source_id '
+                                   'WHERE s.name = ? AND t.table_name = ?', (run['target'], run['item'])).fetchone()
+            if binding:
+                names.append(binding[0])
+            elif not names and run['schedule_id'] is not None:
+                names.append(None)   # a scheduled pull uses an existing binding that can no longer be verified
+    else:
+        names = [w['dataset'] for w in detail.get('outputs') or []] or [n for n in (run['dataset'] or '').split('、') if n]
     out = {k: v for k, v in run.items() if k != 'error_public'}
-    if any(dataset_hidden(conn, n, user) for n in names):
-        return {**out, 'dataset': None, 'rows': None, 'version': None, 'changed': None, 'detail': None, 'hidden': True, 'error': hidden_error() if run['error'] else None}
+    if any(n is None or dataset_hidden(conn, n, user) for n in set(names)):
+        return {**out, 'item': '', 'dataset': None, 'rows': None, 'version': None, 'changed': None, 'detail': None, 'hidden': True, 'error': hidden_error() if run['error'] else None}
     shown = {k: v for k, v in detail.items() if k not in ('flagged', 'recheck_error')}
     if detail.get('recheck_error'):
         shown['recheck_error'] = tr('有一步检查出了错，请让管理员看详情', 'One of the checks failed. Ask an admin to look at the details')
@@ -486,9 +497,23 @@ def refresh_runs(conn, kind: str | None = None, target: str | None = None, sched
     where = [c for c, v in (('kind = ?', kind), ('target = ?', target), ('schedule_id = ?', schedule_id)) if v is not None]
     args = [v for v in (kind, target, schedule_id) if v is not None]
     cursor = conn.execute(f'SELECT * FROM refresh_run {"WHERE " + " AND ".join(where) if where else ""} ORDER BY id DESC LIMIT ?', (*args, limit))
+    return list(_visible_runs(conn, cursor, user))
+
+
+def _visible_runs(conn, cursor, user):
     columns = [c[0] for c in cursor.description]
-    shown = (visible_run(conn, _run_view(dict(zip(columns, r))), user) for r in cursor.fetchall())
-    return [r for r in shown if r is not None]
+    for row in cursor:
+        shown = visible_run(conn, _run_view(dict(zip(columns, row))), user)
+        if shown is not None:
+            yield shown
+
+
+def latest_schedule_run(conn, schedule_id: int, user: dict | None, *, changed_only: bool = False) -> dict | None:
+    """The newest run or change visible to this reader, independent of the recent history page."""
+    condition = ' AND changed = 1' if changed_only else ''
+    cursor = conn.execute(f'SELECT * FROM refresh_run WHERE schedule_id = ?{condition} ORDER BY id DESC', (schedule_id,))
+    with contextlib.closing(cursor):
+        return next((r for r in _visible_runs(conn, cursor, user) if not changed_only or r['changed']), None)
 
 
 def start_run(conn, kind: str, target: str, item: str, reason: str, who: str, schedule_id: int | None = None) -> int:
