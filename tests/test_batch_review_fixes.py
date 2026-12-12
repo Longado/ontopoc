@@ -2,8 +2,6 @@
 import json
 import unittest
 
-import json
-
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_every_route_twice import must
 from tests.test_measures import EN, MEASURES, ORDER_COUNT, PER_ORDER, VALID_AMOUNT, VALID_COUNT, MeasureCase
@@ -168,6 +166,23 @@ class MeasureReviewTests(MeasureCase):
             team = self.world(base)
             status, body = team['ann'].post(MEASURES, {**ORDER_COUNT, 'time': {'column': 'order_date', 'grains': [{}]}}, headers=EN)
             self.assertEqual(status, 400, body)
+
+    def test_4_1_a_latest_view_of_another_type_is_refused_as_a_view_that_is_not_there(self):
+        from tests.test_every_route_twice import csv_part
+        from tests.test_measures import STOCK
+        with self.service() as (base, _):
+            team = self.world(base)
+            ann, bob = team['ann'], team['bob']
+            must(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('stock2.csv', STOCK)]}), 'upload')
+            must(ann.post('/api/workspace/types', {'english_name': 'stock2', 'name': 'Stock two', 'dataset': 'stock2', 'key': ['product_id', 'snapshot_month'],
+                                                   'properties': [{'column': c} for c in ('product_id', 'snapshot_month', 'qty')]}), 'type')
+            shown = must(bob.get('/api/workspace/types/stock2'), 'type page')
+            must(bob.post('/api/workspace/types/confirm', {'id': 'stock2', 'version': shown['version'], 'seen': shown['seen']}), 'confirm type')
+            must(ann.post('/api/workspace/types/views', {'name': 'Other latest', 'type': 'stock2', 'latest': {'key': ['product_id'], 'order': 'snapshot_month'}}), 'view')
+            stock = {'english_name': 'StockQty', 'name': 'Stock quantity', 'type': 'stock', 'agg': 'sum', 'column': 'qty'}
+            said = [ann.post(MEASURES, {**stock, 'view': v}, headers=EN) for v in ('Other latest', 'NoSuchView')]
+            self.assertEqual([s for s, _ in said], [400, 400], said)
+            self.assertEqual(said[0][1], said[1][1])
 
 
 class OrderByMeasureTests(unittest.TestCase):
