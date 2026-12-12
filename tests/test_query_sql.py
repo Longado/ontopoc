@@ -736,7 +736,7 @@ class StatementDeadline(QueryWorld):
     def test_a_statement_past_its_time_is_worked_out_in_python_and_counted(self):
         """query_sql's statements run under a deadline (STATEMENT_SECONDS, SQLite's progress handler): one past it is stopped, counted as a fallback, and the
         Python engine answers; the connection is left without the handler."""
-        with self.service() as (base, out):
+        with self.service() as (base, out), mock.patch.object(wq, '_now', return_value='2026-01-01T00:00:00+00:00'):
             self.build(base)
             conn = open_workspace(out / 'workspace.sqlite')
             try:
