@@ -598,6 +598,8 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                         raise ValueError(tr(f'没有叫“{dataset}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset named "{dataset}" to write to, and it cannot be created with this name'))
                     if _bound_elsewhere(conn, source['id'], table, dataset):
                         raise ValueError(_taken_text(dataset))
+                    if mode == 'update_by_key' and not update and current_dataset(conn, dataset) is not None:   # made since the rows were read, for a new dataset: an update merges in Python and stays at the old cap
+                        raise ValueError(tr(f'数据集“{dataset}”在拉取的时候被建好了，请再拉取一次', f'The dataset "{dataset}" was made while this pull was reading. Pull again'))
                     plan = _plan_for(conn, dataset, mode, key_columns, records)
                     plan['changes'] = {**plan['changes'], 'source': {'name': source['name'], 'table': table, 'left_out': left_out}}
                     current = current_dataset(conn, dataset)
