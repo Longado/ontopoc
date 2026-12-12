@@ -632,6 +632,18 @@ class ExistingRowsTests(Workspaces):
         self.assertNotIn('secret', json.dumps(told))
         self.assertEqual([w['columns'] for w in object_actions.overwritten_by_upload(conn, 'things', current, incoming, user=None)], [['v', 'secret']])
 
+    def test_a_column_kept_from_the_uploader_is_not_named_when_the_action_wrote_it_empty_and_the_row_is_dropped(self):
+        from ontology_poc_generator import object_actions
+        conn, current = self.ruled('hidden_empty', [{'id': f't{i}', 'team': 'west', 'v': str(i), 'secret': f's{i}'} for i in range(4)])
+        conn.execute("INSERT INTO column_access(type_id, column_name, user_ids_json) VALUES ('objtype:thing', 'secret', '[1]')")
+        conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES ('action:fix', 'confirmed', 1, ?)", (json.dumps({'name': 'fix'}),))
+        conn.execute("INSERT INTO action_record(action_id, action_version, type_id, dataset, dataset_version, key_json, before_json, after_json, state, submitted_at,"
+                     " decided_by) VALUES ('action:fix', 1, 'objtype:thing', 'things', 1, ?, ?, ?, 'approved', '2026-01-01', 'ann')",
+                     (json.dumps({'id': 't0'}), json.dumps({'v': 'old', 'secret': 'old'}), json.dumps({'v': '0', 'secret': None})))
+        told = object_actions.overwritten_by_upload(conn, 'things', current, [], user=self.LIM)   # the upload drops every row
+        self.assertEqual([w['columns'] for w in told], [['v']])
+        self.assertNotIn('secret', json.dumps(told))
+
     def test_they_are_read_a_row_at_a_time(self):
         from ontology_poc_generator import object_actions
         conn, current = self.ruled('bounded', [{'id': f't{i}', 'team': 'west', **{f'c{j}': f'value {i}-{j}' for j in range(8)}} for i in range(40_000)])
