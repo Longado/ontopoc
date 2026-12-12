@@ -450,7 +450,8 @@ def read_input(conn, user: dict | None, spec: dict) -> tuple[list[dict], dict]:
         columns = [f['column'] for f in fields]
         rows = [{c: r['rec'].get(c) for c in columns} for r in picked['rows']]
         type_row = table['row']
-        said.update(version=element_row(conn, said['element'])['version'], dataset=table['dataset']['name'], dataset_version=table['dataset']['version'])
+        said.update(version=element_row(conn, said['element'])['version'], dataset=table['dataset']['name'], dataset_version=table['dataset']['version'],
+                    rows_limited=table['limit'] is not None)
         if kind == 'view':
             said['type_version'] = type_row['version']
         marked = [f['column'] for f in fields if f.get('model_written')]
