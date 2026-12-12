@@ -307,6 +307,8 @@ def _ratio(conn, given, content: dict, user: dict | None) -> dict:
         if row is None or not row['content_json'] or not visible(conn, row, user):
             raise TypeRefused(tr(f'没有度量“{given[which]}”', f'There is no measure "{given[which]}"'))
         part = _content(row)
+        if row['element_id'] == measure_id(content['english_name']):   # an edit reads the measure as it was: not as a part of what it becomes
+            raise TypeRefused(tr(f'“{part["name"]}”就是这个比值本身：比值不能用自己算', f'"{part["name"]}" is this ratio itself: a ratio cannot be made of itself'))
         if part['agg'] == 'ratio':
             raise TypeRefused(tr(f'“{part["name"]}”本身是比值：比值不能再套比值', f'"{part["name"]}" is itself a ratio: a ratio cannot be made of ratios'))
         if part['agg'] not in ADDITIVE:
