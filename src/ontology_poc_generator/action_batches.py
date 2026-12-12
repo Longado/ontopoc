@@ -151,7 +151,7 @@ def set_readable(conn, query, user: dict | None) -> bool:
         return False
     hidden = hidden_columns(conn, type_row['element_id'], user)
     columns = {p['column'] for p in _content(type_row)['properties']}
-    if any(not isinstance(f, dict) or f.get('field') not in columns or f.get('field') in hidden for f in filters):
+    if any(not isinstance(f, dict) or not isinstance(f.get('field'), str) or f['field'] not in columns or f['field'] in hidden for f in filters):
         return False
     if query.get('search') and hidden:   # a word may match a column kept from them
         return False
@@ -515,10 +515,10 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
             shown = oa._object_text(t, key)
             found = every.get(_key_tuple(t, key), [])
             if len(found) > 1:   # the key check no longer holds: as a single approval, a row the submitter may not read is told to the approver only (O5)
-                if any(oa._kept_from_submitter(conn, c, type_row, r) for r in found):
-                    raise _Held(tr(f'{shown} 的主键现在不止一行有，其中有提交人看不到的行', f'{shown}: more than one row holds its key now, one of them a row the submitter cannot read'), c)
                 if any(not oa._may_read(conn, type_row, r, user) for r in found):
                     raise TypeRefused(_unreadable(), 403)
+                if any(oa._kept_from_submitter(conn, c, type_row, r) for r in found):
+                    raise _Held(tr(f'{shown} 的主键现在不止一行有，其中有提交人看不到的行', f'{shown}: more than one row holds its key now, one of them a row the submitter cannot read'), c)
                 raise _Moved(tr(f'{shown} 的主键现在不止一行有', f'{shown}: more than one row holds its key now'))
             found = found[0] if found else None
             if op == 'create':

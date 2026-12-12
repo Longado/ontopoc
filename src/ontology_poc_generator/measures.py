@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 
 from ontology_poc_generator import other_names, value_types
-from ontology_poc_generator.derived_properties import DERIVED_PREFIX, derived_id
+from ontology_poc_generator.derived_properties import DERIVED_PREFIX, derived_id, derived_visible
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.name_checks import claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT
@@ -198,7 +198,7 @@ def _check(conn, payload: dict, user: dict | None, old: dict | None = None) -> d
     column = given.get('column')
     if agg in ('sum', 'avg', 'share'):
         derived = _derived(conn, tcontent['english_name'], column) if agg != 'share' and column not in _columns(tcontent) else None
-        if derived is not None:
+        if derived is not None and derived_visible(conn, derived['row'], user):
             d = derived['content']
             if derived['row']['state'] != 'confirmed' or d.get('kind') == 'ai' or (d.get('kind') == 'function' and d.get('output_type') not in NUMBER_TYPES) or d.get('fn') in ('latest', 'value'):
                 raise TypeRefused(tr(f'派生属性“{d["name"]}”不是已确认的数：只有已确认、算出数的派生属性能求和或求平均', f'The derived property "{d["name"]}" is not a confirmed number: only a confirmed derived property that gives a number can be added up or averaged'))
@@ -407,6 +407,19 @@ def says(content: dict, type_name: str | None = None) -> str:
 
 # --- who may see it, and who may judge it --------------------------------------------------------------------------------------------------------------
 
+def _calculation_visible(conn, row: dict, type_english: str, user: dict | None) -> bool:
+    """Check the calculation itself. Optional grouping dimensions are filtered separately by shown_by."""
+    if not row or not row['content_json']:
+        return False
+    content = _content(row)
+    if content['type'] != type_english or reads_hidden(conn, row['element_id'], user, content):
+        return False
+    if content.get('derived'):
+        prop = element_row(conn, derived_id(type_english, content['derived']))
+        return bool(prop and prop['content_json'] and derived_visible(conn, prop, user))
+    return True
+
+
 def visible(conn, row: dict, user: dict | None) -> bool:
     """A builder sees every measure, a viewer a confirmed one; either only when they may open its type and no column it reads is kept from them (the parts of a
     ratio included)."""
@@ -416,10 +429,9 @@ def visible(conn, row: dict, user: dict | None) -> bool:
         return False
     content = _content(row)
     trow = element_row(conn, type_id(content['type']))
-    if trow is None or not _visible(conn, trow, user) or reads_hidden(conn, row['element_id'], user, content):
+    if trow is None or not _visible(conn, trow, user) or not _calculation_visible(conn, row, content['type'], user):
         return False
-    return all((part := element_row(conn, e)) is not None and part['content_json'] and _content(part)['type'] == content['type']
-               and not reads_hidden(conn, e, user, _content(part)) for e in (content.get('ratio') or {}).values())
+    return all(_calculation_visible(conn, element_row(conn, e), content['type'], user) for e in (content.get('ratio') or {}).values())
 
 
 def shown_by(conn, content: dict, user: dict | None) -> list[dict]:
@@ -467,6 +479,8 @@ def last_confirmation(conn, element_id: str) -> tuple | None:
 
 def _confirmed_line(conn, row: dict, user: dict | None) -> dict | None:
     """Who confirmed it last, when, on which data versions; the whole-data value then only to a reader no rule limits on any type it reads."""
+    if row['state'] != 'confirmed':   # the previous calculation may have had different readers
+        return None
     found = last_confirmation(conn, row['element_id'])
     if found is None:
         return None

@@ -229,7 +229,8 @@ def _set_in_scope(conn, fields: dict, profile: dict | None, query, user: dict | 
         if query.get('view'):
             seen.append(('views', query['view']))
         if isinstance(query.get('type'), str):
-            for f in query.get('filters') or []:
+            filters = query.get('filters')
+            for f in filters if isinstance(filters, list) else ():   # submit validates the shape and logs a refusal
                 field = f.get('field') if isinstance(f, dict) else None
                 if isinstance(field, str) and field.startswith('derived:'):
                     outside = outside or _derived_outside(conn, query['type'], field[len('derived:'):], scope, user)
