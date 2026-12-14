@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { confirmConflictNote, confirmItem, decideBatch, decideRecord, getQueue, previewImpact, sendBack, withdrawBatch, withdrawRecord } from "./api.js";
+import { confirmConflictNote, confirmItem, decideBatch, decideRecord, decideSkillRun, getQueue, previewImpact, sendBack, withdrawBatch, withdrawRecord } from "./api.js";
 import { ImpactList, ReceiptPanel, WorkspaceReceipt } from "./ImpactList.jsx";
 import { KIND, groupTitle } from "./batchModel.js";
 import { approveWarning, batchObjectLines, batchPlan, batchSummary, queueCounts, queueLegend, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
@@ -22,7 +22,7 @@ import { PageHeader } from "./ui/PageHeader.jsx";
 /** Why nothing can be done in the row, in words. */
 function waitWords(item, mode) {
   if (mode === "blocked") return item.kind === "view" ? viewWaitingText(item) : item.kind === "derived" ? derivedWaitingText(item) : waitingText(item);
-  if (item.kind === "approval" || item.kind === "batch_approval") return t("review.row.waitApproval");
+  if (item.kind === "approval" || item.kind === "batch_approval" || item.kind === "skill_run") return t("review.row.waitApproval");
   return `${item.model_draft ? t("review.row.waitDraft") : t("review.row.waitConfirm")}${confirmersText(item) ? `. ${confirmersText(item)}` : ""}`;
 }
 
@@ -50,6 +50,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
     setBusy(false);
   };
   const confirm = () => act(async () => {
+    if (row.mode === "approve" && item.kind === "skill_run") return decideSkillRun(item.record, "approve");   // that one run, as written: the person who asked then runs it
     if (row.mode === "approve") return onSaid?.(emailQueuedText(await (isBatch ? decideBatch(item.batch, "approve") : decideRecord(item.record, "approve"))));   // e-mail goes afterwards: the approval only says how many wait
     await confirmItem(item.element, item.version, item.seen);
     onConfirmed?.([item.element]);
@@ -62,9 +63,9 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
       setImpact({ status: "failed", error: e.message });
     }
   };
-  const sendBackNow = () => act(() => (isBatch ? decideBatch(item.batch, "reject", reason.trim()) : item.kind === "approval" ? decideRecord(item.record, "reject", reason.trim()) : sendBack(item.element, item.version, reason.trim())));
+  const sendBackNow = () => act(() => (isBatch ? decideBatch(item.batch, "reject", reason.trim()) : item.kind === "skill_run" ? decideSkillRun(item.record, "reject", reason.trim()) : item.kind === "approval" ? decideRecord(item.record, "reject", reason.trim()) : sendBack(item.element, item.version, reason.trim())));
   const needReason = rejectProblem(reason);
-  const batchable = row.mode === "confirm" || row.mode === "approve";
+  const batchable = (row.mode === "confirm" || row.mode === "approve") && item.kind !== "skill_run";
   return (
     <li className={`q-row${row.hasError ? " q-error" : ""}`}>
       <div className="q-main">
@@ -89,6 +90,12 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
               <summary>{t("review.batch.objects", { count: item.objects.length })}</summary>
               <ul className="checks">{batchObjectLines(item).shown.map((l, i) => <li key={i} className="small">{l}</li>)}</ul>
               {batchObjectLines(item).more > 0 && <p className="muted small">{t("review.batch.objectsMore", { count: batchObjectLines(item).more })}</p>}
+            </details>
+          )}
+          {item.kind === "skill_run" && item.script && (
+            <details className="trace" open>
+              <summary>{t("review.row.script")}</summary>
+              <pre className="py-code">{item.script.code}</pre>
             </details>
           )}
           {(row.mode === "wait" || row.mode === "blocked") && <p className="muted small">{waitWords(item, row.mode)}</p>}
@@ -127,7 +134,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
         {!asking && !sure && !impact && (
           <div className="q-actions">
             {row.mode === "confirm" && <button className="primary" disabled={busy} onClick={look}>{t("review.row.confirm")}</button>}
-            {row.mode === "approve" && <button className="primary" disabled={busy} onClick={() => setSure(true)}>{t("review.row.approve")}</button>}
+            {row.mode === "approve" && <button className="primary" disabled={busy} onClick={() => (item.kind === "skill_run" ? confirm() : setSure(true))}>{t("review.row.approve")}</button>}
             {row.canReject && <button className="secondary" disabled={busy} onClick={() => setAsking(true)}>{t("review.row.sendBack")}</button>}
             {row.mode === "withdraw" && <button className="secondary" disabled={busy} onClick={() => act(() => (isBatch ? withdrawBatch(item.batch) : withdrawRecord(item.record)))}>{t("review.row.withdraw")}</button>}
             {row.mode === "open" && <a className="button primary" href={itemHref(item)}>{item.kind === "pipeline" ? t("review.row.seeChange") : t("review.row.pickValues")}</a>}

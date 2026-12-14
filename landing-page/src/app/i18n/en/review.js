@@ -192,6 +192,9 @@ export default {
   "receipt.dataAccepted": "The data had a new version between the two confirmations: {list}. This confirmation accepts the new data: the numbers worked out on it count from this confirmation on",
   "kind.batch_approval": "Batch",
   "tag.batch_approval": "Data change over a set: one approval writes all of it, or none",
+  "kind.skill_run": "Skill script",
+  "tag.skill_run": "A skill's script waiting to run: approving lets the person who asked run it once",
+  "row.script": "The script that would run",
   "batch.objects": "Objects in this batch: {count}",
   "batch.objectsMore": "and {count} more",
 };

@@ -17,6 +17,7 @@ export const emptyForm = () => ({
   follow_ups: false,   // the writer suggests what to ask next
   row_cap: DEFAULT_ROW_CAP,   // rows one query of its chat returns
   functions: [],   // published functions it grants: "name" (the version published last) or "name@N"
+  library_skills: [],   // names of confirmed library skills it holds by reference (skill_library)
 });
 
 /** The rows one query returns when a profile says nothing (agent_profiles.DEFAULT_ROW_CAP), and the preset questions it may carry. */
@@ -35,6 +36,7 @@ export const formOf = (profile) => ({
   follow_ups: Boolean(profile.follow_ups),
   row_cap: profile.row_cap ?? DEFAULT_ROW_CAP,
   functions: [...(profile.functions ?? [])],
+  library_skills: (profile.library_skills ?? []).map((s) => s.name),
 });
 
 /** The presets as they are sent: trimmed, one with no question dropped. */
@@ -96,6 +98,7 @@ export const profilePayload = (form) => ({
   ...(form.follow_ups ? { follow_ups: true } : {}),
   ...(form.row_cap !== DEFAULT_ROW_CAP ? { row_cap: form.row_cap } : {}),
   ...((form.functions ?? []).length ? { functions: [...new Set(form.functions)] } : {}),
+  ...((form.library_skills ?? []).length ? { library_skills: [...new Set(form.library_skills)] } : {}),
   ...(form.access ? { access: { people: [...new Set(form.access.people ?? [])], roles: ACCESS_ROLES.filter((r) => (form.access.roles ?? []).includes(r)) } } : {}),
 });
 
@@ -106,6 +109,7 @@ export const editPayload = (profile, form) => {
   const opened = !form.access && profile.access != null;   // the list taken away: say so (null), or the service keeps it
   const unfunctioned = !(form.functions ?? []).length && (profile.functions ?? []).length > 0;   // every grant taken out: say so, or the service keeps them
   return { id: profile.id, version: profile.version, ...rest, presets: cleanPresets(form.presets), follow_ups: Boolean(form.follow_ups), row_cap: form.row_cap,   // an edit says all three: a setting taken back to its default is said too
+    ...(!(form.library_skills ?? []).length && (profile.library_skills ?? []).length > 0 ? { library_skills: [] } : {}),   // every library skill taken out: say so, or the service keeps them
     ...(unfunctioned ? { functions: [] } : {}), ...(cleared ? { tools: [] } : {}), ...(opened ? { access: null } : {}) };
 };
 
@@ -187,3 +191,7 @@ export function functionLine(record) {
 
 /** The functions a profile grants, each in words: "name (latest)" or "name (version N)". */
 export const grantsText = (profile) => (profile?.functions ?? []).map((g) => { const { name, version } = grantParts(g); return t(version ? "profiles.function.pinned" : "profiles.function.latest", { name, version }); });
+
+/** The library skills a profile holds, in words; and the reader's own personal skills attached to it. */
+export const libraryText = (profile) => (profile?.library_skills ?? []).map((s) => (s.confirmed ? s.name : `${s.name} (${t("skills.state.waiting")})`));
+export const mySkillsText = (profile) => (profile?.my_skills ?? []).map((s) => s.name);

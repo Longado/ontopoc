@@ -263,6 +263,10 @@ CALLS = [
     ('POST', '/api/workspace/functions/call', {'function': 'valid_amounts', 'profile': 'desk'}),
     ('GET', '/api/workspace/functions/runs/{run}', None),
     ('POST', '/api/workspace/functions/rerun', {'record': '{run}'}),
+    ('GET', '/api/workspace/skills', None),   # the skill library: what each reader may use, and the runs they asked (skill_library)
+    ('GET', '/api/workspace/skills/desk-tone', None),
+    ('GET', '/api/workspace/skills/~desk-tone', None),
+    ('GET', '/api/workspace/skills/runs', None),
     ('GET', '/api/workspace/profiles/nothing', None),
     ('GET', '/api/workspace/shared', None),   # value types and shared properties (shared_definitions): a type kept from the reader is not named, nor its counts
     ('GET', '/api/workspace/shared/valuetype:CustomerCode', None),
@@ -431,6 +435,9 @@ POST_CLASSES = {
     '/api/workspace/functions(/(update|confirm|debug))?': TRACE + '; ' + WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
     '/api/workspace/measures(/(update|confirm|delete))?': TRACE + '; ' + WRITES + ' (a measure put forward, edited, confirmed by another person or deleted: measures)',
     '/api/workspace/shared(/(update|confirm|delete|reach))?': RUN_TWICE + ' (reach: what an edit would do, nothing written); the others: ' + TRACE + '; ' + WRITES + ' (a value type or a shared property put forward, edited, confirmed by another person or deleted: shared_definitions)',
+    '/api/workspace/skills(/(update|confirm))?': TRACE + '; ' + WRITES + ' (a library skill put forward, edited or confirmed by another person: skill_library)',
+    '/api/workspace/skills/run': TRACE + '; ' + WRITES + ' (a skill script run, or asked to run: each keeps a run record of its own, read as the person who asked)',
+    '/api/workspace/skills/decide': TRACE + '; ' + WRITES + ' (a waiting script run approved or rejected by a person who did not ask for it)',
     '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
     '/api/workspace/questions-queue/rule': TRACE + '; ' + WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
@@ -604,7 +611,7 @@ RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))
 
 
 def run_time(key: str, path: str, values) -> bool:
-    return ((' /api/workspace/functions' in key or ' /api/v1/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
+    return ((' /api/workspace/functions' in key or ' /api/workspace/skills' in key or ' /api/v1/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
             and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
 
 
@@ -908,6 +915,8 @@ def build_state(team, variant: str, fake=None):
     must(admin.post('/api/settings', {'python_steps': True}), 'python switch')   # the function below is published before the profile that grants it
     made = must(ann.post('/api/workspace/functions', FUNCTION), 'function')
     must(bob.post('/api/workspace/functions/confirm', {'id': made['id'], 'version': made['version']}), 'publish function')
+    skill = must(ann.post('/api/workspace/skills', LIB_SKILL), 'library skill')
+    must(bob.post('/api/workspace/skills/confirm', {'id': skill['id'], 'version': skill['version']}), 'confirm library skill')
     profile = must(ann.post('/api/workspace/profiles', PROFILE), 'agent profile')   # proposed by ann, confirmed by bob; it covers only what every state holds
     profile = must(ann.post('/api/workspace/profiles/skills', {'profile': profile['id'], 'version': profile['version'], 'files': SKILL_FILES}), 'imported skill')
     profile = must(bob.post('/api/workspace/profiles/confirm', {'id': profile['id'], 'version': profile['version']}), 'confirm agent profile')
@@ -1249,6 +1258,12 @@ NOTES = 'note_id,text\nN1,call back\nN2,price asked\n'
 RULES_DOC = ('order-rules.md', '# Order rules\n\n1.1 A paid order is shipped within five working days.\n\n1.2 A delivered order is closed after thirty days.\n')   # numbered clauses, for the drafter
 LENA_FUNCTION = {**FUNCTION, 'english_name': 'lena_amounts', 'name': 'Lena amounts'}
 LENA_PROFILE = {**PROFILE, 'english_name': 'lena_desk', 'name': 'Lena desk', 'skills': ['documents'], 'functions': [], 'scope': {**PROFILE['scope'], 'views': []}}
+# A library skill (skill_library): the team's, with a script its policy lets run; and the ones Lena writes, a personal one that reads what she may read
+LIB_SKILL = {'scope': 'space', 'files': [{'path': 'SKILL.md', 'text': '---\nname: desk-tone\ndescription: How the desk words answers.\n---\n\nName the customer first.\n'}],
+             'script': {'code': FUNCTION['code'].replace("tables['valid']", "tables['orders']").replace("{r['order_id'] for r in tables['orders']}", "{r['order_id'] for r in tables['orders']}"),
+                        'inputs': [{'name': 'orders', 'type': 'order'}], 'columns': FUNCTION['columns']}, 'policy': 'allowed'}
+LENA_SKILL = {**LIB_SKILL, 'files': [{'path': 'SKILL.md', 'text': LIB_SKILL['files'][0]['text'].replace('desk-tone', 'lena-tone')}]}
+LENA_MINE = {**LENA_SKILL, 'scope': 'personal', 'files': [{'path': 'SKILL.md', 'text': LIB_SKILL['files'][0]['text'].replace('desk-tone', 'lena-mine')}]}
 LENA_BOARD = {'name': 'Lena board', 'scope': 'everyone', 'spec': {'components': [{'id': 'n', 'title': 'Orders', 'query': {'type': 'order'}, 'chart': {'kind': 'number'}},
                                                                                {'id': 'lone', 'title': 'Customer orders', 'query': {'type': 'customer'},
                                                                                 'chart': {'kind': 'bar', 'group': 'customer_id', 'measure': 'derived:order_count', 'fn': 'sum'}}], 'filters': []}}
@@ -1495,6 +1510,15 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('profile confirm', lena, 'POST', '/api/workspace/profiles/confirm', {'id': LENA_PROFILE['english_name'], 'version': prof().get('version')})
     _, link = t('profile link', lena, 'POST', '/api/workspace/profile-links', {'profile': 'desk', 'readers': [ids['vera']], 'days': 1})
     t('profile link revoke', lena, 'POST', '/api/workspace/profile-links/revoke', {'link': (link.get('link') or {}).get('id') if isinstance(link, dict) else 0})
+    # library skills (skill_library): she puts one forward, edits it, tries to confirm her own (refused), runs a personal one that reads what she may read, and tries to decide a request
+    _, skill = t('skill', lena, 'POST', '/api/workspace/skills', LENA_SKILL)
+    skill = skill if isinstance(skill, dict) else {}
+    _, skill = t('skill update', lena, 'POST', '/api/workspace/skills/update', {**LENA_SKILL, 'id': skill.get('id'), 'version': skill.get('version'), 'policy': 'ask'})
+    skill = skill if isinstance(skill, dict) else {}
+    t('skill confirm', lena, 'POST', '/api/workspace/skills/confirm', {'id': skill.get('id'), 'version': skill.get('version')})
+    t('skill personal', lena, 'POST', '/api/workspace/skills', LENA_MINE)
+    t('skill run', lena, 'POST', '/api/workspace/skills/run', {'skill': '~lena-mine'})
+    t('skill decide', lena, 'POST', '/api/workspace/skills/decide', {'request': 1, 'decision': 'approve'})
     t('function', lena, 'POST', '/api/workspace/functions', LENA_FUNCTION)
     fn = lambda: get('/api/workspace/functions/' + LENA_FUNCTION['english_name'])
     t('function update', lena, 'POST', '/api/workspace/functions/update', {**LENA_FUNCTION, 'id': LENA_FUNCTION['english_name'], 'version': fn().get('version'), 'name': 'Lena amounts two'})

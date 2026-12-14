@@ -543,6 +543,10 @@ NEW_ROUTES = {
     ('POST', r'/api/users/roles(/(update|delete))?'): ('admin',),
     ('GET', r'/api/workspace/editors'): ('builder', 'admin'),
     ('POST', r'/api/workspace/editors'): ('builder', 'admin'),
+    ('GET', r'/api/workspace/skills(/.+)?'): ('viewer', 'builder', 'admin'),   # the skill library (skill_library): a builder every space skill, anyone else the confirmed ones their use list lets them use
+    ('POST', r'/api/workspace/skills(/(update|confirm))?'): ('builder', 'admin'),
+    ('POST', r'/api/workspace/skills/run'): ('viewer', 'builder', 'admin'),   # a skill's script asked to run, by the person who reads what the script reads
+    ('POST', r'/api/workspace/skills/decide'): ('builder', 'admin'),
     ('GET', r'/api/workspace/type-groups'): ('viewer', 'builder', 'admin'),
     ('POST', r'/api/workspace/type-groups'): ('builder', 'admin'),
     ('GET', r'/api/workspace/shared(/[^/]+)?'): ('viewer', 'builder', 'admin'),

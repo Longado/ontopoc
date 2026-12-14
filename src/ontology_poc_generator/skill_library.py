@@ -710,6 +710,7 @@ def decide(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     if extra:
         _refuse(f'没有这些字段：{"、".join(extra)}', f'No such field: {", ".join(extra)}')
     _person(user, '批准技能的脚本运行', "Approving a skill's script run")
+    rights.withheld('confirm')   # a custom role that withdrew confirming approves nothing, whichever route reached here
     if not _builder(user):
         _refuse('批准运行要搭建者', 'Approving a run needs a builder', 403)
     decision, reason = payload.get('decision'), payload.get('reason')
