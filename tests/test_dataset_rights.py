@@ -562,24 +562,26 @@ def dataset_writers(root: Path | None = None) -> set[str]:
         module = '.'.join(path.relative_to(root).with_suffix('').parts)
         tree = ast.parse(path.read_text(encoding='utf-8'))
         names = set(WRITERS) | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.name in WRITERS and a.asname}
-        names |= {t.id for n in tree.body if isinstance(n, ast.Assign) and _writes(_text(n.value)) for t in n.targets if isinstance(t, ast.Name)}   # SQL kept in a constant
+        names |= {t.id for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None and _writes(_text(n.value))
+                  for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}   # SQL kept in a constant, annotated or not
         grown = True
         while grown:   # fn = import_records, at any depth, and aliases of aliases
-            more = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Name, ast.Attribute))
-                    and (getattr(n.value, 'id', None) in names or getattr(n.value, 'attr', None) in WRITERS) for t in n.targets if isinstance(t, ast.Name)}
+            more = {t.id for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, (ast.Name, ast.Attribute))
+                    and (getattr(n.value, 'id', None) in names or getattr(n.value, 'attr', None) in WRITERS)
+                    for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
             grown = not more <= names
             names |= more
 
-        def visit(node, where, skip=False):
+        def visit(node, where):
             for child in ast.iter_child_nodes(node):
                 inner = f'{module}.{child.name}' if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
                 if where and isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and child.id in names:   # called, read, or handed on (a callback)
                     found.add(where)
                 if where and isinstance(child, ast.Attribute) and child.attr in WRITERS:
                     found.add(where)
-                if where and not skip and _writes(_text(child)):
+                if where and _writes(_text(child)):
                     found.add(where)
-                visit(child, inner, skip or isinstance(child, (ast.JoinedStr, ast.BinOp)))
+                visit(child, inner)
         visit(tree, None)
     return found
 
@@ -595,7 +597,7 @@ class WriterSweepTests(unittest.TestCase):
         self.assertLessEqual(set(PRIMITIVES), dataset_writers())
 
     def test_the_sweep_sees_each_way_a_writer_is_reached(self):
-        """Review (agy) round 2, item 4: a module-level SQL constant, SQL built with +, a plain alias (fn = import_records), a write to column_mark, a
+        """Review (agy) rounds 2 and 3: a module-level SQL constant (annotated too), SQL formatted with % or inside arithmetic or an f-string, SQL built with +, a plain alias (fn = import_records), a write to column_mark, a
         subpackage, an import alias, and delete_dataset as a writer."""
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
@@ -611,9 +613,15 @@ class WriterSweepTests(unittest.TestCase):
                 "def added(conn, n):\n    conn.execute('INSERT INTO ' + 'dataset' + ' (id) VALUES (' + n + ')')\n"
                 "def marks(conn):\n    conn.execute(\"DELETE FROM column_mark WHERE mark = 'ai'\")\n"
                 "def removed(conn):\n    delete_dataset(conn, 'x', None, [])\n"
-                "def reads(conn):\n    conn.execute('SELECT * FROM dataset')\n", encoding='utf-8')
+                "def reads(conn):\n    conn.execute('SELECT * FROM dataset')\n"
+                "SQL2: str = 'DELETE FROM dataset'\n"
+                "def annotated(conn):\n    conn.execute(SQL2)\n"
+                "def formatted(conn, x):\n    conn.execute('DELETE FROM dataset WHERE id = %s' % x)\n"
+                "def counted(conn):\n    return 0 + conn.execute('DELETE FROM dataset').rowcount\n"
+                "def told(conn):\n    return f\"{conn.execute('DELETE FROM dataset').rowcount}\"\n", encoding='utf-8')
             (root / 'sub' / 'b.py').write_text("def nested(conn):\n    stored = None\n    import_records(conn)\n", encoding='utf-8')
-            self.assertEqual(sorted(dataset_writers(root)), ['a.added', 'a.constant', 'a.marks', 'a.plain', 'a.removed', 'sub.b.nested'])
+            self.assertEqual(sorted(dataset_writers(root)), ['a.added', 'a.annotated', 'a.constant', 'a.counted', 'a.formatted', 'a.marks', 'a.plain', 'a.removed',
+                                                              'a.told', 'sub.b.nested'])
 
 
 class NotCoveredTests(DatasetRightsCase):
