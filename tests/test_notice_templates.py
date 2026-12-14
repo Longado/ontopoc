@@ -519,3 +519,38 @@ class HiddenRunTests(TemplateCase):
             conn.close()
             self.assertFalse(self.runs(ann)[0]['deliveries'][0]['can_resend'])
             self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 409)
+
+    def test_the_limit_counts_what_the_caller_sees_not_what_is_hidden_from_them(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            ids = self.mailed(team, out, sink)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            self.change(bob, ann)
+            self.drained(out)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            run, record, action = conn.execute('SELECT id, record_id, subject FROM notify_run').fetchone()
+            conn.execute('UPDATE notify_delivery SET id = 1000 WHERE run_id = ?', (run,))   # Vera's copy, which says nothing of 金额, comes after
+            conn.execute('UPDATE notify_attempt SET delivery_id = 1000')
+            for n in range(2, 2 + notices.RUNS_SHOWN + 1):   # more than the limit of copies that insert 金额, before it
+                conn.execute("INSERT INTO notify_delivery(id, run_id, user_id, channel, outcome, address, subject, text, columns_json, at) VALUES (?, ?, ?, 'email', 'sent', 'a@b.test', 's', 't', '[\"金额\"]', 'x')", (n, run, ids['ann']))
+            for n in range(notices.RUNS_SHOWN + 1):   # and more runs than the limit, newer than the real one, whose every e-mail inserts it
+                made = conn.execute("INSERT INTO notify_run(at, kind, subject, record_id, trigger, outcome) VALUES ('x', 'action', ?, ?, 'approved', 'sent')", (action, record)).lastrowid
+                conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, columns_json, at) VALUES (?, ?, 'email', 'sent', 'a@b.test', 's', 't', '[\"金额\"]', 'x')", (made, ids['ann']))
+            conn.commit()
+            conn.close()
+            shown = self.runs(bob)
+            self.assertEqual([r['id'] for r in shown], [run])   # the real run is not pushed out by hidden ones
+            self.assertEqual(shown[0]['counts']['email_sent'], 1)
+            self.assertEqual([(d['user'], d['id']) for d in shown[0]['deliveries']], [('Vera', f'{run}.1')])
+
+    def test_a_test_send_is_not_listed_once_a_column_it_inserted_is_kept_from_its_owner(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, admin = team['ann'], team['admin']
+            ids = self.mailed(team, out, sink, ann='ann@example.test')
+            self.assertEqual(ann.post(NOTIFY + '/test', {'action': ACTION['name'], 'key': KEY})[0], 200)
+            self.drained(out)
+            self.assertEqual([r.get('test') for r in self.runs(ann)], [True])
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['vera']]})[0], 200)
+            self.assertEqual(self.runs(ann), [])
