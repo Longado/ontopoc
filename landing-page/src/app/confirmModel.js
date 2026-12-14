@@ -81,3 +81,15 @@ export function batchSummary(results) {
   const failed = results.filter((r) => !r.ok);
   return t("review.batch.done", { count: done.length }) + (failed.length ? t("review.batch.failed", { count: failed.length, list: joinList(failed.map((f) => t("review.batch.failedItem", { title: f.title, error: f.error }))) }) : "");
 }
+
+const SHOWN_OBJECTS = 10;
+/** The objects of a batch card as lines "O1: status 0 → 2" (the first ten), and how many more there are. A delete has no values: its line is the key. */
+export function batchObjectLines(item) {
+  const all = item.kind === "batch_approval" ? item.objects ?? [] : [];
+  const line = (o) => {
+    const key = Object.values(o.key ?? {}).join(" + ");
+    const changes = Object.keys(o.after ?? {}).map((c) => `${c} ${o.before?.[c] ?? ""} \u2192 ${o.after[c]}`);
+    return changes.length ? `${key}: ${changes.join(", ")}` : key;
+  };
+  return { shown: all.slice(0, SHOWN_OBJECTS).map(line), more: Math.max(0, all.length - SHOWN_OBJECTS) };
+}

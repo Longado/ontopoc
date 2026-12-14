@@ -62,3 +62,19 @@ test("extra parameters are kept with the reason on one line and may be required"
   assert.equal(runProblem(action, { status: "1" }, "", ["", ""]), "Ticket is required");
   assert.equal(runProblem(action, { status: "1" }, "", ["T-9", ""]), "");
 });
+
+test("the parameters a group may hold are what the action will ask for: its properties, a create's key first, a chain's by step", async () => {
+  const { parameterColumns } = await import("./actionSettingsModel.js");
+  const options = { condition_properties: [{ column: "id", name: "Id", key: true }, { column: "amount", name: "Amount" }, { column: "status", name: "Status" }] };
+  assert.deepEqual(parameterColumns({ kind: "edit", properties: ["amount"] }, options), [{ column: "amount", name: "Amount" }]);
+  assert.deepEqual(parameterColumns({ kind: "create", properties: ["status"] }, options).map((p) => p.column), ["id", "status"]);
+  assert.deepEqual(parameterColumns({ kind: "delete", properties: [] }, options), []);
+  const chain = { kind: "chain", steps: [{ op: "set", properties: ["amount"] }, { op: "edit", relation: "r", properties: ["state"] }] };
+  assert.deepEqual(parameterColumns(chain, options).map((p) => [p.column, p.name]), [["1:amount", "Step 1 · Amount"], ["2:state", "Step 2 · state"]]);
+});
+
+test("a group left naming a parameter the action no longer asks for is sent without it", async () => {
+  const { actionPayload, emptyActionForm } = await import("./actionModel.js");
+  const form = { ...emptyActionForm(), name: "A", properties: ["status"], settings: { ...emptySettings(), groups: [{ title: "G", columns: ["status", "amount"], open: false }] } };
+  assert.deepEqual(actionPayload("order", form).form.groups, [{ title: "G", columns: ["status"], open: false }]);
+});

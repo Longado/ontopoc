@@ -265,4 +265,5 @@ export default {
   "set.skipped": "{count} left out: {codes}",
   "set.failed": "Not submitted. {error}",
   "set.open": "Run an action on a set",
+  "settings.stepName": "Step {n} · {name}",
 };

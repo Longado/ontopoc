@@ -192,4 +192,6 @@ export default {
   "receipt.dataAccepted": "两次确认之间数据有了新版本：{list}。这次确认接受了新数据：按新数据算出的数从这次确认起算数",
   "kind.batch_approval": "批量",
   "tag.batch_approval": "对一批对象的数据改动：一次批准全部写入，或者全部不写",
+  "batch.objects": "这一批里的对象：{count} 个",
+  "batch.objectsMore": "还有 {count} 个",
 };

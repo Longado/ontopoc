@@ -192,4 +192,6 @@ export default {
   "receipt.dataAccepted": "The data had a new version between the two confirmations: {list}. This confirmation accepts the new data: the numbers worked out on it count from this confirmation on",
   "kind.batch_approval": "Batch",
   "tag.batch_approval": "Data change over a set: one approval writes all of it, or none",
+  "batch.objects": "Objects in this batch: {count}",
+  "batch.objectsMore": "and {count} more",
 };

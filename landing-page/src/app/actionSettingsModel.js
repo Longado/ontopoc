@@ -78,3 +78,15 @@ export function settingsLine(form) {
   if (form?.success_message) parts.push(t("actions.settings.partSuccess"));
   return parts.length ? t("actions.settings.shown", { parts: parts.join(", ") }) : "";
 }
+
+/** The parameters the action will ask for, as {column, name}: what the form's groups may hold. A chain's are "<step>:<column>" (a step's name is its column when it is written at the other end). */
+export function parameterColumns(form, options) {
+  const all = options?.condition_properties ?? options?.properties ?? [];
+  const named = (c) => all.find((p) => p.column === c)?.name ?? c;
+  if (form.kind === "chain") {
+    return (form.steps ?? []).flatMap((s, i) => s.properties.map((c) => ({ column: `${i + 1}:${c}`, name: t("actions.settings.stepName", { n: i + 1, name: s.op === "set" ? named(c) : c }) })));
+  }
+  if (form.kind === "delete") return [];
+  const key = form.kind === "create" ? all.filter((p) => p.key).map((p) => p.column) : [];
+  return [...key, ...(form.properties ?? [])].map((c) => ({ column: c, name: named(c) }));
+}

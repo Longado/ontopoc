@@ -11,12 +11,15 @@ import { Drawer } from "./ui/Drawer.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { sentBackLine } from "./relationModel.js";
-import { AGG_FNS, AGG_OPS, KIND_SHOWN, KIND_WORD, OP_WORD, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
+import { AGG_FNS, AGG_OPS, KIND_SHOWN, KIND_WORD, OP_WORD, ORDER_OPS, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyOrderCondition, isOrder, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
 import { CHANNELS, channelText } from "./noticeModel.js";
 import { useAuth } from "./Auth.jsx";
 import { isAdmin } from "./authModel.js";
 import { capabilityOf, channelChoices, notSetUpText, ready } from "./readinessModel.js";
 import { useReadiness } from "./useReadiness.js";
+import { ChainEditor } from "./ChainEditor.jsx";
+import { ActionSettings } from "./ActionSettings.jsx";
+import { composeReason, groupedParameters, parameterColumns, runWords, settingsLine } from "./actionSettingsModel.js";
 
 /** The notice conditions as rows: a property of the row compared as in the action's own conditions, or an aggregate over one relation (count, sum, average,
  * smallest or largest of a column at the other end) compared with a number. All must hold. */
@@ -297,6 +300,7 @@ function ActionDrawer({ action, detail, type, options, mayBuild, onChanged, onRu
       {confirmersText(action) && <p className="muted small">{confirmersText(action)}</p>}
       {action.state === "rejected" && <div className="reason sent-back"><strong>{sentBackLine(action)}</strong></div>}
       {action.state === "needs_look" && action.reason && <div className="reason"><strong>{t("types.page.whyLook")}</strong><p>{action.reason}</p></div>}
+      {settingsLine(action.form) && <p className="muted small">{settingsLine(action.form)}</p>}
       {action.submitters?.length > 0 && <p className="muted small">{t("actions.drawer.submitters", { names: joinList(action.submitters.map((p) => p.name)) })}</p>}
       <WritebackPanel action={action} type={type} mayBuild={mayBuild} onChanged={onChanged} />
       {error && <p className="error">{error}</p>}
@@ -339,7 +343,7 @@ function NewAction({ type, form: options, onSaved, onClose }) {
         <div className="inline wide">
           {Object.entries(KIND_WORD).map(([kind, word]) => (
             <label key={kind} className="check">
-              <input type="radio" name="action-kind" checked={form.kind === kind} onChange={() => setForm({ ...form, kind, properties: kind === "delete" ? [] : form.properties, conditions: kind === "create" ? [] : form.conditions })} />
+              <input type="radio" name="action-kind" checked={form.kind === kind} onChange={() => setForm({ ...form, kind, properties: kind === "delete" || kind === "chain" ? [] : form.properties, conditions: kind === "create" ? [] : form.conditions })} />
               {word}
             </label>
           ))}
@@ -351,7 +355,8 @@ function NewAction({ type, form: options, onSaved, onClose }) {
         <span className="caption">{t("actions.new.name")}</span>
         <input type="text" value={form.name} maxLength={40} placeholder={t("actions.new.namePlaceholder")} onChange={(e) => setForm({ ...form, name: e.target.value })} />
       </label>
-      {form.kind !== "delete" && <div className="field">
+      {form.kind === "chain" && <ChainEditor typeId={type} rootProps={options.condition_properties ?? options.properties} steps={form.steps} onChange={(steps) => setForm({ ...form, steps })} />}
+      {form.kind !== "delete" && form.kind !== "chain" && <div className="field">
         <span className="caption">{form.kind === "create" ? t("actions.new.propsCreate") : t("actions.new.propsEdit")}</span>
         <div className="inline wide" style={{ flexWrap: "wrap" }}>
           {options.properties.map((p) => (
@@ -362,7 +367,7 @@ function NewAction({ type, form: options, onSaved, onClose }) {
           ))}
         </div>
       </div>}
-      {form.kind !== "delete" && options.properties.filter((p) => form.properties.includes(p.column) && !p.values).length > 0 && (
+      {form.kind !== "delete" && form.kind !== "chain" && options.properties.filter((p) => form.properties.includes(p.column) && !p.values).length > 0 && (
         <div className="field">
           <span className="caption">{t("actions.new.choices")}</span>
           {options.properties.filter((p) => form.properties.includes(p.column) && !p.values).map((p) => {
@@ -388,6 +393,20 @@ function NewAction({ type, form: options, onSaved, onClose }) {
           {form.conditions.map((c, i) => {
             const prop = condProps.find((p) => p.column === c.column);
             const ops = opsFor(prop);
+            if (isOrder(c)) {
+              return (
+                <div className="inline wide" key={i}>
+                  <Select label={t("actions.order.op", { n: i + 1 })} value={c.op} onChange={(op) => setCondition(i, { op })}>
+                    {ORDER_OPS.map((op) => <option key={op} value={op}>{t(op === "after" ? "actions.order.after" : "actions.order.notAfter")}</option>)}
+                  </Select>
+                  <Select label={t("actions.order.action", { n: i + 1 })} value={c.action} onChange={(action) => setCondition(i, { action })}>
+                    <option value="">{t("actions.order.pick")}</option>
+                    {(options.order_actions ?? []).map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
+                  </Select>
+                  <button className="plain" onClick={() => setForm({ ...form, conditions: form.conditions.filter((_, j) => j !== i) })}>{t("actions.new.removeCondition")}</button>
+                </div>
+              );
+            }
             return (
               <div className="inline wide" key={i}>
                 <Select label={t("actions.new.condProp", { n: i + 1 })} value={c.column} onChange={(column) => setCondition(i, { column, op: "eq", value: "" })}>
@@ -411,7 +430,13 @@ function NewAction({ type, form: options, onSaved, onClose }) {
               </div>
             );
           })}
-          {form.conditions.length < 5 && <div><button className="plain" onClick={() => setForm({ ...form, conditions: [...form.conditions, emptyCondition()] })}>{t("actions.new.addCondition")}</button></div>}
+          {form.conditions.length < 5 && (
+            <div className="inline wide">
+              <button className="plain" onClick={() => setForm({ ...form, conditions: [...form.conditions, emptyCondition()] })}>{t("actions.new.addCondition")}</button>
+              {(options.order_actions ?? []).length > 0 && <button className="plain" onClick={() => setForm({ ...form, conditions: [...form.conditions, emptyOrderCondition()] })}>{t("actions.order.add")}</button>}
+              {form.conditions.some(isOrder) && <span className="muted small">{t("actions.order.hint")}</span>}
+            </div>
+          )}
         </div>
       )}
       {options.people?.length > 0 && (
@@ -428,6 +453,7 @@ function NewAction({ type, form: options, onSaved, onClose }) {
           </div>
         </div>
       )}
+      <ActionSettings settings={form.settings} parameters={parameterColumns(form, options)} onChange={(settings) => setForm({ ...form, settings })} />
       {error && <p className="error">{error}</p>}
     </Drawer>
   );
@@ -508,16 +534,18 @@ export function TypeActions({ type, mayBuild, onCount }) {
 export function RunAction({ action, objectKey, objectText, onDone, onCancel, prefill }) {
   const [values, setValues] = useState(() => Object.fromEntries(action.parameters.map((p) => [p.column, prefill?.values?.[p.column] ?? ""])));   // `prefill`: a draft the assistant wrote (Q&A)
   const [reason, setReason] = useState(prefill?.reason ?? "");
+  const [extra, setExtra] = useState(() => (action.form?.extra ?? []).map(() => ""));   // the extra parameters the form asks for, kept with the reason
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const problem = runProblem(action, values, reason);
+  const problem = runProblem(action, values, reason, extra);
+  const words = runWords(action.form);
   const send = async () => {
     setBusy(true);
     setError("");
     try {
       const run = runPayload(action, values);
-      await submitAction(action.id, run.key ?? objectKey, run.params, reason);
+      await submitAction(action.id, run.key ?? objectKey, run.params, composeReason(reason, extra, action.form));
       setDone(true);
       onDone?.();
     } catch (e) {
@@ -525,33 +553,42 @@ export function RunAction({ action, objectKey, objectText, onDone, onCancel, pre
     }
     setBusy(false);
   };
-  if (done) return <p>{t("actions.run.doneBefore")}<a href="#/confirm">{t("actions.run.doneLink")}</a>{t("actions.run.doneAfter")} <button className="plain" onClick={onCancel}>{t("common.close")}</button></p>;
+  if (done) return <p>{words.success && <><strong role="status">{words.success}</strong>{" "}</>}{t("actions.run.doneBefore")}<a href="#/confirm">{t("actions.run.doneLink")}</a>{t("actions.run.doneAfter")} <button className="plain" onClick={onCancel}>{t("common.close")}</button></p>;
   const verb = (p) => (action.kind === "create" ? (p.key ? t("actions.run.paramKey", { name: p.name }) : p.name) : t("actions.run.paramChange", { name: p.name }));
   return (
     <section className="card">
       <h2 className="item-title">{t("actions.tab.runTitle", { name: action.name, object: objectText })}</h2>
       {action.kind === "delete" && <p className="warn">{t("actions.run.deleteWarn", { object: objectText })}</p>}
-      {action.parameters.map((p) => (
-        <div className="field" key={p.column}>
-          <span className="caption">{verb(p)}</span>
-          {p.options ? (
-            <Select label={verb(p)} value={values[p.column]} onChange={(v) => setValues({ ...values, [p.column]: v })}>
-              <option value="">{t("actions.run.pick")}</option>
-              {p.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </Select>
-          ) : (
-            <input type="text" aria-label={verb(p)} value={values[p.column]} onChange={(e) => setValues({ ...values, [p.column]: e.target.value })} />
-          )}
-          {p.options_cut && <span className="muted small">{t("actions.run.optionsCut")}</span>}
-          {!p.options && <span className="muted small">{p.type_name}</span>}
-        </div>
+      {groupedParameters(action.parameters, action.form).map((g) => {
+        const fields = g.params.map((p) => (
+          <div className="field" key={p.column}>
+            <span className="caption">{verb(p)}</span>
+            {p.options ? (
+              <Select label={verb(p)} value={values[p.column]} onChange={(v) => setValues({ ...values, [p.column]: v })}>
+                <option value="">{t("actions.run.pick")}</option>
+                {p.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </Select>
+            ) : (
+              <input type="text" aria-label={verb(p)} value={values[p.column]} onChange={(e) => setValues({ ...values, [p.column]: e.target.value })} />
+            )}
+            {p.options_cut && <span className="muted small">{t("actions.run.optionsCut")}</span>}
+            {!p.options && <span className="muted small">{p.type_name}</span>}
+          </div>
+        ));
+        return g.title ? <details key={g.title} className="trace" open={g.open}><summary>{g.title}</summary>{fields}</details> : <React.Fragment key="loose">{fields}</React.Fragment>;
+      })}
+      {(action.form?.extra ?? []).map((e, i) => (
+        <label className="field" key={e.label}>
+          <span className="caption">{e.label}{e.required ? "" : ` ${t("actions.run.optional")}`}</span>
+          <input type="text" aria-label={e.label} value={extra[i] ?? ""} maxLength={100} onChange={(ev) => setExtra(extra.map((v, j) => (j === i ? ev.target.value : v)))} />
+        </label>
       ))}
       <label className="field">
         <span className="caption">{action.kind === "delete" ? t("actions.run.reasonRequired") : t("actions.run.reason")}</span>
         <input type="text" aria-label={t("actions.run.reason")} value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} />
       </label>
       <div className="inline">
-        <button className="primary" onClick={send} disabled={busy || !!problem}>{t("actions.run.send")}</button>
+        <button className="primary" onClick={send} disabled={busy || !!problem}>{words.submit}</button>
         <button className="plain" onClick={onCancel}>{t("common.cancel")}</button>
         {problem && <span className="muted small">{problem}</span>}
       </div>

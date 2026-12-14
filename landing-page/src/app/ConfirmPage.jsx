@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { confirmConflictNote, confirmItem, decideBatch, decideRecord, getQueue, previewImpact, sendBack, withdrawBatch, withdrawRecord } from "./api.js";
 import { ImpactList, ReceiptPanel, WorkspaceReceipt } from "./ImpactList.jsx";
 import { KIND, groupTitle } from "./batchModel.js";
-import { approveWarning, batchPlan, batchSummary, queueCounts, queueLegend, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
+import { approveWarning, batchObjectLines, batchPlan, batchSummary, queueCounts, queueLegend, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
 import { emailQueuedText } from "./actionModel.js";
 import { t } from "./i18n/index.js";
 import { timeText } from "./format.js";
@@ -84,6 +84,13 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
             <p key={i} className={`q-problem q-${p.level}`}><Icon name="alert" size={14} /> {p.text}</p>
           ))}
           {!row.summary && !row.problems.length && item.kind === "pipeline" && <p className="muted small">{t("review.row.pipelineSee")}</p>}
+          {isBatch && batchObjectLines(item).shown.length > 0 && (
+            <details className="trace">
+              <summary>{t("review.batch.objects", { count: item.objects.length })}</summary>
+              <ul className="checks">{batchObjectLines(item).shown.map((l, i) => <li key={i} className="small">{l}</li>)}</ul>
+              {batchObjectLines(item).more > 0 && <p className="muted small">{t("review.batch.objectsMore", { count: batchObjectLines(item).more })}</p>}
+            </details>
+          )}
           {(row.mode === "wait" || row.mode === "blocked") && <p className="muted small">{waitWords(item, row.mode)}</p>}
           {row.mode === "repropose" && <p className="small"><a href={itemHref(item)}>{t("review.row.repropose")}</a> <span className="muted">{t("review.row.reproposeNote")}</span></p>}
           {sure && (

@@ -3,7 +3,7 @@ import { timeText } from "./format.js";
 import { formatDateTime, t } from "./i18n/index.js";
 import { countsText } from "./noticeModel.js";
 import { chainProblem, chainSteps } from "./chainModel.js";
-import { emptySettings, extraProblem, settingsPayload, settingsProblem } from "./actionSettingsModel.js";
+import { emptySettings, extraProblem, parameterColumns, settingsPayload, settingsProblem } from "./actionSettingsModel.js";
 
 /** An object whose keys read their words from the dictionary at the moment they are read, so the words follow the language. */
 const worded = (keys, prefix) => {
@@ -76,7 +76,8 @@ const conditionPayload = (c) => {
 
 export const actionPayload = (type, form) => {
   const kind = form.kind ?? "edit";
-  const settings = settingsPayload(form.settings);
+  const live = new Set(parameterColumns(form, null).map((p) => p.column));   // a group never names a parameter the action no longer asks for
+  const settings = settingsPayload(form.settings && { ...form.settings, groups: form.settings.groups.map((g) => ({ ...g, columns: g.columns.filter((c) => live.has(c)) })) });
   return {
     name: form.name.trim(), type, kind, description: form.description.trim(), properties: kind === "delete" || kind === "chain" ? [] : form.properties,
     conditions: kind === "create" ? [] : (form.conditions ?? []).map(conditionPayload),

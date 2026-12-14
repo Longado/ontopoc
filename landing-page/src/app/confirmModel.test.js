@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { approveWarning, batchPlan, batchSummary, queueCounts, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
+import { approveWarning, batchObjectLines, batchPlan, batchSummary, queueCounts, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests pin the Chinese wording; the English is in modelingEnglish.test.js
@@ -93,4 +93,14 @@ test("a batch of one action over many objects waits as one card that is approved
   assert.equal(queueRow({ ...batch, can_confirm: false }).mode, "wait");
   assert.deepEqual(batchPlan([batch], new Set(["batch:3"])), [{ key: "batch:3", title: "Set status: 12 objects", call: "approve", batch: 3 }]);
   assert.match(approveWarning(batch), /orders/);
+});
+
+test("a batch card lists its objects as key and change, the first ones, and says how many more", () => {
+  const objects = Array.from({ length: 12 }, (_, i) => ({ key: { order_id: `O${i + 1}` }, before: { status: "0" }, after: { status: "2" } }));
+  const lines = batchObjectLines({ kind: "batch_approval", objects });
+  assert.equal(lines.shown.length, 10);
+  assert.equal(lines.shown[0], "O1: status 0 → 2");
+  assert.equal(lines.more, 2);
+  assert.deepEqual(batchObjectLines({ kind: "batch_approval", objects: [{ key: { id: "A" }, before: {}, after: {} }] }).shown, ["A"]);   // a delete: only the object
+  assert.deepEqual(batchObjectLines({ kind: "approval" }), { shown: [], more: 0 });
 });

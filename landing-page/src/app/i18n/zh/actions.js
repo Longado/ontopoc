@@ -265,4 +265,5 @@ export default {
   "set.skipped": "{count} 个没有提交：{codes}",
   "set.failed": "没有提交。{error}",
   "set.open": "对一批对象运行行为",
+  "settings.stepName": "第 {n} 步 · {name}",
 };
