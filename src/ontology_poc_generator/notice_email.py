@@ -9,12 +9,18 @@ A person's address is their attribute `email` (the users page). A write that tel
 that was rolled back queues nothing), and wakes the service's sender once it is committed: no request and no lock ever waits on a mail server. The sender is one
 thread per service (Sender, started by the server); it sends each message once, on its own connection, within DEADLINE seconds in all however slowly the server
 answers, and records it sent, or failed with a fixed reason code (REASONS) and the server's status number. The server's own words are never kept: a server may
-say back what it was sent, the sign-in included. This is not a mail queue with retries.
+say back what it was sent, the sign-in included.
+
+A message that failed for a reason that may pass (the server not reached, a handshake or an answer that took too long, a try-again-later answer of 4xx) is tried
+again: 3 tries in all, the second after BACKOFF[0] seconds and the third BACKOFF[1] seconds after that, each recorded as a line of notify_attempt (the number of
+the try, its outcome, the reason code and the server's number). A refusal for good (5xx, a refused sign-in, a missing server or password) is final at the first
+try. A message the sender stops in the middle of is not tried again. A message may carry an HTML part beside its plain text; its text is escaped there (html_of).
 """
 from __future__ import annotations
 
 from email.message import EmailMessage
 from email.utils import parseaddr
+import html
 import ipaddress
 import json
 import os
@@ -35,6 +41,8 @@ EMAIL_ATTR = 'email'   # the person attribute that holds where their notices go
 TLS_MODES = ('starttls', 'ssl', 'none')
 TIMEOUT = 10     # seconds to wait for any one answer of the mail server
 DEADLINE = 20.0  # seconds one message may take in all, connecting included
+TRIES = 3         # tries of one message in all
+BACKOFF = (60, 300)   # seconds waited after the first, and after the second, failed try
 IDLE = 30.0      # seconds between the sender's looks for e-mail nobody woke it for
 _HOST = re.compile(r'[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[?[0-9A-Fa-f:.]{2,45}\]?')
 _ADDRESS = re.compile(r'[^@\s<>"\'(),;:\\]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}')
@@ -127,13 +135,22 @@ def _password(conn, s: dict) -> str | None:
     return unseal(_directory(conn), s['secret']) if s.get('secret') else None
 
 
-def _message(s: dict, to: str, subject: str, body: str) -> EmailMessage:
+def _message(s: dict, to: str, subject: str, body: str, page: str | None = None) -> EmailMessage:
     message = EmailMessage()
     message['From'] = s['from_address']
     message['To'] = to
-    message['Subject'] = subject
+    message['Subject'] = ' '.join(subject.split())   # one line: a header never carries a line break the text brought
     message.set_content(body)
+    if page:
+        message.add_alternative(page, subtype='html')
     return message
+
+
+def html_of(subject: str, body: str, link: str | None = None) -> str:
+    """The HTML part of a notice: the subject and the body with every character that HTML reads escaped (what a data value or a person's text holds is text,
+    never markup), line breaks kept, and the link's words (and where it goes) as text."""
+    paragraphs = ''.join(f'<p>{html.escape(part, quote=True).replace(chr(10), "<br>")}</p>' for part in body.split('\n\n'))
+    return f'<html><body><h3>{html.escape(subject, quote=True)}</h3>{paragraphs}{f"<p>{html.escape(link, quote=True)}</p>" if link else ""}</body></html>'
 
 
 # --- one message, within a deadline -------------------------------------------------------------------------------------------------------------------
@@ -219,7 +236,7 @@ def _code(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599 else None
 
 
-def send_one(conn, to: str, subject: str, body: str, clock: _Clock | None = None) -> tuple[bool, str | None, int | None]:
+def send_one(conn, to: str, subject: str, body: str, clock: _Clock | None = None, page: str | None = None) -> tuple[bool, str | None, int | None]:
     """(sent, why it failed: one of REASONS, the server's status number). Never raises; takes at most DEADLINE seconds in all."""
     s = _stored(conn)
     if s is None:
@@ -247,7 +264,7 @@ def send_one(conn, to: str, subject: str, body: str, clock: _Clock | None = None
             server.phase = 'auth'
             server.login(s['username'], secret)
         server.phase = 'send'
-        refused = server.send_message(_message(s, to, subject, body))
+        refused = server.send_message(_message(s, to, subject, body, page))
         if refused:
             return False, 'rejected_recipient', _code(next(iter(refused.values()))[0])
         try:
@@ -310,24 +327,57 @@ def _interrupted(conn) -> None:
         conn.execute("UPDATE notify_delivery SET outcome = 'failed', reason = 'interrupted', at = ? WHERE outcome = 'sending'", (now_text(),))
 
 
+_FOR_GOOD = ('no_mail_server', 'password_unreadable', 'interrupted', 'auth_failed')
+
+
+def retryable(reason: str | None, status: int | None) -> bool:
+    """Whether a failure may pass by itself: the server not reached, a handshake or an answer that took too long, or a 4xx try-again-later. A refusal for good (5xx, a
+    refused sign-in) never does."""
+    if reason in _FOR_GOOD:
+        return False
+    if reason in ('rejected_recipient', 'rejected_message'):
+        return status is not None and 400 <= status < 500
+    return True
+
+
+DELIVERY_COLUMNS = {'tries': 'INTEGER NOT NULL DEFAULT 0', 'next_at': 'REAL', 'resend_of': 'INTEGER', 'html': 'TEXT', 'columns_json': 'TEXT'}
+
+
+def migrate(conn) -> None:
+    """Give a workspace file made before retries the columns of a delivery they need (each added once); a no-op when the table is not there."""
+    if not _has_table(conn):
+        return
+    have = {row[1] for row in conn.execute('PRAGMA table_info(notify_delivery)')}
+    for column, declared in DELIVERY_COLUMNS.items():
+        if column not in have:
+            conn.execute(f'ALTER TABLE notify_delivery ADD COLUMN {column} {declared}')   # names of this module, never user text
+    conn.execute('CREATE TABLE IF NOT EXISTS notify_attempt (id INTEGER PRIMARY KEY AUTOINCREMENT, delivery_id INTEGER NOT NULL, attempt INTEGER NOT NULL, at TEXT NOT NULL, '
+                 'outcome TEXT NOT NULL, reason TEXT, smtp_status INTEGER)')
+    conn.execute('CREATE INDEX IF NOT EXISTS notify_attempt_delivery ON notify_attempt(delivery_id)')
+
+
 def drain(conn, sender: 'Sender | None' = None) -> int:
-    """Send every queued e-mail, one at a time: each claimed (so it is never sent twice), sent within the deadline, then marked sent or failed with a reason code.
-    No retries. Runs outside any write; the database is not held while a message goes out. Returns how many were sent."""
+    """Send every queued e-mail that is due, one at a time: each claimed (so it is never sent twice), sent within the deadline, then marked sent, or failed with a
+    reason code, or (a failure that may pass, fewer than TRIES tries made) queued again for after the wait of BACKOFF; every try is a line of notify_attempt. Runs
+    outside any write; the database is not held while a message goes out. Returns how many were sent."""
     if conn.in_transaction or not _has_table(conn):
         return 0
+    migrate(conn)
     sent = 0
     while sender is None or not sender.stopping():
-        found = conn.execute("SELECT id, address, subject, text FROM notify_delivery WHERE outcome = 'queued' ORDER BY id LIMIT 1").fetchall()
+        found = conn.execute("SELECT id, address, subject, text, html, tries FROM notify_delivery WHERE outcome = 'queued' AND (next_at IS NULL OR next_at <= ?) ORDER BY id LIMIT 1",
+                             (time.time(),)).fetchall()
         if not found:
             break
-        (delivery_id, address, subject, text), = found
-        if not conn.execute("UPDATE notify_delivery SET outcome = 'sending' WHERE id = ? AND outcome = 'queued'", (delivery_id,)).rowcount:
+        (delivery_id, address, subject, text, page, tries), = found
+        if not conn.execute("UPDATE notify_delivery SET outcome = 'sending', tries = tries + 1 WHERE id = ? AND outcome = 'queued'", (delivery_id,)).rowcount:
             continue
+        attempt = tries + 1
         clock = _Clock(DEADLINE)
         if sender is not None:
             sender.sending(clock)
         try:
-            ok, reason, status = send_one(conn, address, subject, text, clock)
+            ok, reason, status = send_one(conn, address, subject, text, clock, page)
         except Exception as exc:   # whatever it was is recorded, without detail that could hold a secret
             ok, reason, status = False, 'error', None
             print(f'notice e-mail {delivery_id} failed: {type(exc).__name__}', file=sys.stderr, flush=True)
@@ -337,6 +387,12 @@ def drain(conn, sender: 'Sender | None' = None) -> int:
                 sender.sending(None)
         if not ok and sender is not None and sender.stopping():
             reason = 'interrupted'
+        conn.execute('INSERT INTO notify_attempt(delivery_id, attempt, at, outcome, reason, smtp_status) VALUES (?, ?, ?, ?, ?, ?)',
+                     (delivery_id, attempt, now_text(), 'sent' if ok else 'failed', reason, status))
+        if not ok and attempt < TRIES and retryable(reason, status):
+            conn.execute("UPDATE notify_delivery SET outcome = 'queued', reason = ?, smtp_status = ?, at = ?, next_at = ? WHERE id = ?",
+                         (reason, status, now_text(), time.time() + BACKOFF[attempt - 1], delivery_id))
+            continue
         conn.execute('UPDATE notify_delivery SET outcome = ?, reason = ?, smtp_status = ?, at = ? WHERE id = ?', ('sent' if ok else 'failed', reason, status, now_text(), delivery_id))
         sent += ok
     return sent

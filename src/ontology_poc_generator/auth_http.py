@@ -95,7 +95,7 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/questions-queue/rule':
         return tr('裁定要由本人登录页面来做，令牌不能做（不论令牌的范围）。请登录团队应用，打开“待裁定的问题”。',
                   'A ruling is made by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and open Questions to rule on.')
-    if path.startswith('/api/workspace/watches') or path == '/api/workspace/actions/notify':
+    if path.startswith('/api/workspace/watches') or path.startswith('/api/workspace/actions/notify'):
         return tr('提醒和通知设置要由本人登录页面来写，令牌不能写（不论令牌的范围）：它们会给具名的人发站内通知和邮件。请登录团队应用来设。',
                   'Watches and notice settings are written by a person signed in to the page, not with a token (whatever its scope): they send in-app notices and e-mail to named people. Sign in to the team app to set them.')
     if path == '/api/workspace/rule-items/draft':

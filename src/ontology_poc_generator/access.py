@@ -137,7 +137,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/types/dbt-import', 'builder', 'edit_types'),   # a dbt manifest read into proposals: previewed on a copy, applied through the type and relation forms' own functions (dbt_import)
     ('POST', r'/api/workspace/relations(/(update|confirm|preview))?', 'builder', by_path('edit_types', {'/api/workspace/relations/confirm': 'confirm'})),
     ('POST', r'/api/workspace/queue/(confirm|confirm-group|send-back)', 'builder', 'confirm'),
-    ('POST', r'/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?', 'builder', by_path('edit_actions', {'/api/workspace/actions/confirm': 'confirm', '/api/workspace/actions/decide': 'decide_actions'})),   # a person may not approve their own submission (object_actions.decide)
+    ('POST', r'/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify(/(preview|test|resend))?))?', 'builder', by_path('edit_actions', {'/api/workspace/actions/confirm': 'confirm', '/api/workspace/actions/decide': 'decide_actions'})),   # a person may not approve their own submission (object_actions.decide)
     ('POST', r'/api/workspace/actions/batch(/(decide|withdraw|undo))?', 'builder', by_path('edit_actions', {'/api/workspace/actions/batch/decide': 'decide_actions'})),   # one action over an object set: submitted, decided by another person, withdrawn, undone as a whole (action_batches)
     ('GET', r'/api/workspace/notices', 'viewer', None),   # each person's own notices
     ('GET', r'/api/workspace/watches(/[0-9]+)?', 'viewer', None),   # the watches a person may read (watches.readable): what they watch, and their own last number
@@ -304,7 +304,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/types/derived/ai', '/api/workspace/types/derived/ai/update', '/api/workspace/types/derived/ai/draw', '/api/workspace/types/derived/ai/label',
                    '/api/workspace/types/derived/ai/review', '/api/workspace/types/derived/ai/recompute',
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
-                   '/api/workspace/actions/notify', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
+                   '/api/workspace/actions/notify', '/api/workspace/actions/notify/preview', '/api/workspace/actions/notify/test', '/api/workspace/actions/notify/resend', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
                    '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)

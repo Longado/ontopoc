@@ -9,6 +9,7 @@ import sqlite3
 from unittest import mock
 
 from ontology_poc_generator import notice_email
+from tests.api_v1_case import TokenClient
 from tests.test_notify_more import ACTION, ACTION_URL, THE_ORDER, NotifyCase, Sink, SECRET
 
 KEY = {'订单号': THE_ORDER['订单号']}
@@ -140,14 +141,15 @@ class RenderingTests(TemplateCase):
             self.assertEqual((shown['subject'], shown['blanked']), (f'Order {THE_ORDER["订单号"]} changed', 0))
             self.assertIn(f'Amount: [{THE_ORDER["金额"]}]', shown['body'])
             self.assertEqual(shown['link'], {'label': 'Open the order', 'type': 'order', 'q': THE_ORDER['订单号']})
-            status, shown = bob.post(NOTIFY + '/preview', ask)
+            self.assertEqual(bob.post(NOTIFY + '/preview', ask)[0], 400)   # a draft names only what its writer sees
+            self.assertEqual(self.template(ann)[0], 200)
+            status, shown = bob.post(NOTIFY + '/preview', {'action': ACTION['name'], 'key': KEY})
             self.assertEqual((status, shown['blanked']), (200, 1))
             self.assertIn('Amount: []', shown['body'])
             self.assertNotIn('金额', str(shown))
             self.assertEqual(ann.post(NOTIFY + '/preview', {**ask, 'template': {**TEMPLATE, 'body': '{{nobody}}'}})[0], 400)
             self.assertEqual(ann.post(NOTIFY + '/preview', {**ask, 'key': {'订单号': 'none'}})[0], 404)
             self.assertEqual(team['vera'].post(NOTIFY + '/preview', ask)[0], 403)
-            self.assertEqual(self.template(ann)[0], 200)
             self.assertEqual(ann.post(NOTIFY + '/preview', {'action': ACTION['name'], 'key': KEY})[1]['subject'], shown['subject'])   # the saved template when none is sent
 
     def test_the_html_mail_is_escaped_and_the_plain_one_is_not(self):
@@ -280,7 +282,9 @@ class DeliveryTests(TemplateCase):
             (shown,) = self.runs(ann)[0]['deliveries']
             self.assertTrue(shown['can_resend'])
             self.assertEqual(vera.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 403)
-            token = self.token(team, base, 'ann', scope='all')
+            status, made = admin.post('/api/users/tokens', {'user_id': ids['ann'], 'label': 'ann script', 'scope': 'all'})
+            self.assertEqual(status, 200, made)
+            token = TokenClient(base, made['token'])
             self.assertEqual(token.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 403)   # only people resend
             self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': 99999})[0], 404)
             self.assertEqual(sink.messages and len(sink.messages), 1)
@@ -290,7 +294,9 @@ class DeliveryTests(TemplateCase):
             self.assertEqual([m['to'] for m in sink.messages], [['vera@example.test']] * 2)
             rows = self.deliveries(out)
             self.assertEqual([(r[3], r[6]) for r in rows], [('sent', None), ('sent', shown['id'])])
-            self.assertEqual(sink.messages[0]['data'].split('\r\n\r\n', 1)[1], sink.messages[1]['data'].split('\r\n\r\n', 1)[1])   # the same text
+            first, second = self.mails(sink)
+            self.assertEqual([first['Subject'], first.get_body(preferencelist=('plain',)).get_content(), first.get_body(preferencelist=('html',)).get_content()],
+                             [second['Subject'], second.get_body(preferencelist=('plain',)).get_content(), second.get_body(preferencelist=('html',)).get_content()])   # the same text
             again = self.runs(ann)[0]['deliveries']
             self.assertEqual(sorted(d['resend_of'] for d in again if d['resend_of']), [shown['id']])
             self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': body['delivery']})[0], 200)   # a resend may itself be sent again
@@ -300,7 +306,7 @@ class DeliveryTests(TemplateCase):
             team = self.team(base)
             ann, bob, admin = team['ann'], team['bob'], team['admin']
             ids = self.mailed(team, out, sink)
-            self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')[0], 200)
+            self.assertEqual(self.template(ann, {'subject': 'Changed', 'body': 'Days: {{交付天数}}'}, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')[0], 200)
             self.change(bob, ann)
             self.drained(out)
             (shown,) = self.runs(ann)[0]['deliveries']
