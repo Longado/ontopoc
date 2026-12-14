@@ -19,14 +19,17 @@ digits, case, spaces...), every kind of question for every person, and one in ST
 2026-12-09)."""
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import os
 import random
 import sqlite3
 import unittest
 import zlib
+from unittest import mock
 
-from ontology_poc_generator import accounts, explorer, row_rules, row_sql
+from ontology_poc_generator import accounts, derived_properties, explorer, heavy_work, object_types, pipeline_regex, row_rules, row_sql
 from ontology_poc_generator.object_types import TypeRefused
 from ontology_poc_generator.workspace_store import _canonical, _quote, open_workspace
 from tests import explorer_oracle as oracle
@@ -211,6 +214,27 @@ def shape(x):
     return value_classes(x)
 
 
+@contextlib.contextmanager
+def formulas_read_once(conn, *also):
+    """derived_properties.evaluate on the test's connection (and on the names in `also`, (module, name)), kept while nothing is written: every reading works
+    every formula of a type out each time it reads the type's rows, the same values for every question asked of one world (a write or another connection's
+    commit makes a new key). Both readings of a differential reach it through the same evaluate, so keeping its result changes nothing they are compared on."""
+    real, kept = derived_properties.evaluate, {}
+
+    def evaluate(c, content, user=None, *args, **kwargs):
+        if c is not conn or args or kwargs:
+            return real(c, content, user, *args, **kwargs)
+        key = (json.dumps(content, sort_keys=True, default=str), json.dumps(user, sort_keys=True, default=str), conn.total_changes,
+               conn.execute('PRAGMA data_version').fetchone()[0])
+        if key not in kept:
+            kept[key] = real(c, content, user)
+        return copy.deepcopy(kept[key])
+    with contextlib.ExitStack() as stack:
+        for module, name in ((derived_properties, 'evaluate'), *also):
+            stack.enter_context(mock.patch.object(module, name, evaluate))
+        yield
+
+
 class Differential:
     """Asks a world's explorer questions of the explorer and of the oracle, as every person of the world."""
     asked = 0
@@ -276,7 +300,7 @@ class Differential:
         self.same(f'{who} select', lambda *a: rows_seen(explorer.select(*a)), lambda *a: rows_seen(oracle.select(*a)), conn, user, explorer.normalize_query(q()))
         for f in fields:
             picked = values.get(f['key'], [])
-            spellings = [*picked, *(SPELLINGS if every_filter else SPELLINGS[:8]), *NUMBERS[:12], 'zz', '  ']
+            spellings = [*picked, *(SPELLINGS if every_filter and f['key'] not in self.EDGE else SPELLINGS[:8]), *NUMBERS[:12], 'zz', '  ']   # EDGE: every number, fewer texts
             for op in explorer.FILTER_OPS:
                 for value in (spellings if op not in explorer.NO_VALUE else ['']):
                     if value is None:
@@ -307,10 +331,16 @@ class Differential:
         for n in [*range(1, 25), 0, 10 ** 6]:
             self.same(f'{who} object', explorer.explore_object, oracle.explore_object, conn, user, english, n)
 
+    EDGE = ()   # field keys asked as a group and as a measure each on their own (ask_edge_charts), not in every pairing with the other fields
+
     def ask_charts(self, conn, user, english, fields, values):
         """Every kind, group, measure and statistic on all the rows; on a view and under a filter, the groups with a count and a sum."""
         who = user and user['username']
         via = [o['key'] for o in oracle.reach_options(conn, None, english)]
+        edge = [f for f in fields if f['key'] in self.EDGE]
+        fields = [f for f in fields if f['key'] not in self.EDGE]
+        if edge:
+            self.ask_edge_charts(conn, user, english, fields, edge, via)
         groups = [None, *(f['key'] for f in fields), *via, 'via:nothing:x']
         numeric = [f['key'] for f in fields if f['type'] in explorer.NUMBER_TYPES]
         others = [f['key'] for f in fields if f['type'] not in explorer.NUMBER_TYPES][:2]
@@ -344,6 +374,33 @@ class Differential:
                     chart(query, kind='table', group=group, measure=measure)
             for measure in numeric[:1]:
                 chart(query, kind='histogram', measure=measure, bins=5)
+
+    def ask_edge_charts(self, conn, user, english, fields, edge, via):
+        """The EDGE fields in charts: each as a group of every kind, counted and under every statistic of one plain measure, topped and ordered, and on
+        a view; each as a measure, by every statistic it takes, on all the rows, grouped by a plain field and through a relation, and as a histogram."""
+        who = user and user['username']
+        chart = lambda query, **c: self.same(f'{who} chart {c}', explorer.explore_chart, oracle.explore_chart, conn, user, query, c)
+        whole = {'type': english}
+        numeric = [f['key'] for f in fields if f['type'] in explorer.NUMBER_TYPES][:1]
+        views = [{'type': english, 'view': v['name']} for v in oracle.list_views(conn, english, None)]
+        for f in edge:
+            for kind in ('bar', 'pie', 'number', 'table'):
+                chart(whole, kind=kind, group=f['key'], fn='count')
+            for measure in numeric:
+                for fn in explorer.AGGREGATIONS:
+                    chart(whole, kind='bar', group=f['key'], measure=measure, fn=fn)
+            for extra in ({'top': 2}, {'order': 'asc'}, {'order': 'desc', 'top': 3}):
+                chart(whole, kind='bar', group=f['key'], fn='count', **extra)
+            for query in views:
+                chart(query, kind='bar', group=f['key'], fn='count')
+            fns = explorer.AGGREGATIONS if f['type'] in explorer.NUMBER_TYPES else ('count', 'count_distinct', 'min', 'sum')
+            for group in [None, *(g['key'] for g in fields[:2]), *via[:1]]:
+                for fn in fns:
+                    chart(whole, kind='bar', group=group, measure=f['key'], fn=fn)
+            for query in views:
+                chart(query, kind='bar', group=None, measure=f['key'], fn='sum')
+            for bins in (2, 7):
+                chart(whole, kind='histogram', measure=f['key'], bins=bins)
 
 
 class PlantedWorld(UseLayerCase, Differential):
@@ -407,11 +464,17 @@ LINKS = [{'id': f'l{i:02d}', 'thing': f't{i % 40:02d}', 'w': str(i)} for i in ra
 
 
 FORMULAS = {'doubled': 'num * 2', 'third': 'round(num / 3, 2)', 'tag': "concat(team, '-', k)", 'big': 'num > 500', 'hidden': "if(txt > 'm', 1, 0)"}   # concat(txt, ...) of the invalid UTF-8 BLOB fails in evaluate itself (pre-existing; outside this card)
+# Slice D, on thing3 (the same table, under its own rules: thing's questions do not work them out too): a division by a number that can be 0, a power past
+# the float range, a yes/no output, an output that can be empty text, and a regexp_extract (worked out in Python, counted). Asked in charts one field at
+# a time (Differential.EDGE).
+EDGE_FORMULAS = {'ratio': 'num / (num - 7)', 'huge': 'power(num, 60)', 'over7': 'num >= 7', 'blank': "concat(k, '')", 'letters': "regexp_extract(team, '[a-z]+')"}
 DOUBLED_VIEW = {'name': 'BigDoubled', 'type': 'thing', 'filters': [], 'derived': [{'property': 'doubled', 'op': 'at_least', 'value': 1000}]}
 
 
 class MadeWorld(SigningTestCase, Differential):
     """A made table holding what the readings must agree on, under every kind of rule."""
+    EDGE = tuple(f'derived:{name}' for name in EDGE_FORMULAS)
+    TYPES = ['thing', 'thing2', 'thing3', 'link']
 
     def confirm(self, client, name, enums=()):
         for column in (*enums, None):
@@ -420,7 +483,19 @@ class MadeWorld(SigningTestCase, Differential):
             status, body = client.post('/api/workspace/types/confirm', {'id': name, 'version': shown['version'], 'seen': shown['seen'], **({'column': column} if column else {})})
             self.assertEqual(status, 200, body)
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', 30.0))   # the regexp formula's worker: room to start on a loaded machine
+
     def test_the_explorer_answers_as_before_on_made_values_under_every_rule(self):
+        with self.made() as (conn, ids):
+            with formulas_read_once(conn):   # the made table's formulas, worked out once per person and state for both readings
+                self.assertGreater(self.ask_world(conn, self.TYPES), LEAST)
+
+    @contextlib.contextmanager
+    def made(self):
+        """The made world, its values made (made_values): (the connection, {username: id})."""
         with self.service() as (base, out):
             team = self.people(base, 'ann', 'bob', 'rita', 'esme', 'wes', 'nora', 'alba', 'hank', 'vic', roles={'vic': 'viewer'})
             ann, bob, admin = team['ann'], team['bob'], team['admin']
@@ -428,11 +503,13 @@ class MadeWorld(SigningTestCase, Differential):
             thing = {'english_name': 'thing', 'name': '物件', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c, **({'enum': True} if c == 'k' else {})} for c in THINGS[0]],
                      'enums': {'k': [{'value': '0', 'label': 'zero'}, {'value': '1', 'label': 'one Kelvin'}, {'value': '2', 'label': 'straße'}]}}
             other = {'english_name': 'thing2', 'name': 'thing again', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c} for c in ('id', 'team', 'k')]}
+            edges = {'english_name': 'thing3', 'name': 'thing edges', 'dataset': 'things', 'key': ['id'], 'properties': [{'column': c} for c in ('id', 'team', 'num', 'k')]}
             link = {'english_name': 'link', 'name': 'link', 'dataset': 'links', 'key': ['id'], 'properties': [{'column': c} for c in LINKS[0]]}
-            for t in (thing, other, link):
+            for t in (thing, other, edges, link):
                 self.assertEqual(ann.post('/api/workspace/types', t)[0], 200, t['english_name'])
             self.confirm(bob, 'thing', ('k',))
             self.confirm(bob, 'thing2')
+            self.confirm(bob, 'thing3')
             self.confirm(bob, 'link')
             relation = {'english_name': 'link_thing', 'name': 'link of thing', 'from': 'link', 'to': 'thing', 'cardinality': 'many_to_one', 'from_column': 'thing', 'to_column': 'id'}
             self.assertEqual(ann.post('/api/workspace/relations', relation)[0], 200)
@@ -443,6 +520,7 @@ class MadeWorld(SigningTestCase, Differential):
             rules = [{'column': 'team', 'value': 'west', 'user_ids': [ids['rita']]}, {'column': 'team', 'user_attr': 'region'}, {'column': '', 'value': '', 'user_ids': [ids['alba']]},
                      {'column': 'id', 'value': '7', 'user_ids': [ids['hank']]}, {'column': 'num', 'value': '1.5', 'user_ids': [ids['vic']]}]
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': rules})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing3', 'rules': rules})[0], 200)
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing2', 'rules': [{'column': 'k', 'value': '1', 'user_ids': [ids['rita'], ids['alba']]}]})[0], 200)
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'thing', 'column': 'txt', 'visible_to': [ids['ann'], ids['bob']]})[0], 200)
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'link', 'column': 'thing', 'visible_to': [ids['ann'], ids['bob'], ids['rita']]})[0], 200)
@@ -452,21 +530,22 @@ class MadeWorld(SigningTestCase, Differential):
                 accounts.set_attrs(conn, root, ids['esme'], {'region': 'east'})
                 accounts.set_attrs(conn, root, ids['wes'], {'region': ' west '})
                 self.made_values(conn)
-                self.assertGreater(self.ask_world(conn, ['thing', 'thing2', 'link']), LEAST)
+                yield conn, ids
             finally:
                 conn.close()
 
     def formulas(self, ann, bob):
-        """Per-row formulas on thing, confirmed, and a view on one of them: the explorer and the oracle read each row's value by its row number, and the
-        made values (below) take a row out of the middle of the table, so a value read by place would be another row's. `hidden` reads txt, a column kept
-        from most people: for them it is not a field at all."""
-        for name, expression in FORMULAS.items():
-            payload = {'type': 'thing', 'english_name': name, 'name': name.title(), 'kind': 'function', 'expression': expression}
-            status, body = ann.post('/api/workspace/types/derived', payload)
-            self.assertEqual(status, 200, (name, body))
-            line = next(d for d in bob.get('/api/workspace/types/thing/derived')[1]['derived'] if d['id'] == name)
-            status, body = bob.post('/api/workspace/types/derived/confirm', {'type': 'thing', 'english_name': name, 'version': line['version'], 'seen': line['seen']})
-            self.assertEqual(status, 200, (name, body))
+        """Per-row formulas on thing and on thing3 (EDGE_FORMULAS), confirmed, and a view on one of them: the explorer and the oracle read each row's value
+        by its row number, and the made values (below) take a row out of the middle of the table, so a value read by place would be another row's. `hidden`
+        reads txt, a column kept from most people: for them it is not a field at all."""
+        for owner, formulas in (('thing', FORMULAS), ('thing3', EDGE_FORMULAS)):
+            for name, expression in formulas.items():
+                payload = {'type': owner, 'english_name': name, 'name': name.title(), 'kind': 'function', 'expression': expression}
+                status, body = ann.post('/api/workspace/types/derived', payload)
+                self.assertEqual(status, 200, (name, body))
+                line = next(d for d in bob.get(f'/api/workspace/types/{owner}/derived')[1]['derived'] if d['id'] == name)
+                status, body = bob.post('/api/workspace/types/derived/confirm', {'type': owner, 'english_name': name, 'version': line['version'], 'seen': line['seen']})
+                self.assertEqual(status, 200, (name, body))
         status, body = ann.post('/api/workspace/types/views', DOUBLED_VIEW)
         self.assertEqual(status, 200, body)
         shown = next(v for v in bob.get('/api/workspace/types/thing/views')[1]['views'] if v['name'] == DOUBLED_VIEW['name'])
@@ -494,9 +573,75 @@ class MadeWorld(SigningTestCase, Differential):
         conn.execute('COMMIT')
 
 
+BIG = [{'id': f'b{i:04d}', 'team': 'a' if i % 2 else 'b', 'num': str(i)} for i in range(2000)]
+
+
+class TwoThousandRows(SigningTestCase):
+    """2,000 things with the per-row formula third (round(num / 3, 2): most values a float with a fraction, which onto_derived_text writes), confirmed; a row
+    rule gives lim the things of team a. Built once for the class: its tests only read."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10))
+        maker = cls()
+        base, out = cls.enterClassContext(maker.service())
+        team = maker.people(base, 'ann', 'bob', 'lim')
+        ann, bob, admin = team['ann'], team['bob'], team['admin']
+        maker.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [csv_part('things.csv', BIG)]})[0], 200)
+        maker.assertEqual(ann.post('/api/workspace/types', {'english_name': 'thing', 'name': 'thing', 'dataset': 'things', 'key': ['id'],
+                                                            'properties': [{'column': c} for c in BIG[0]]})[0], 200)
+        MadeWorld.confirm(maker, bob, 'thing')
+        payload = {'type': 'thing', 'english_name': 'third', 'name': 'Third', 'kind': 'function', 'expression': 'round(num / 3, 2)'}
+        maker.assertEqual(ann.post('/api/workspace/types/derived', payload)[0], 200)
+        line = next(d for d in bob.get('/api/workspace/types/thing/derived')[1]['derived'] if d['id'] == 'third')
+        maker.assertEqual(bob.post('/api/workspace/types/derived/confirm', {'type': 'thing', 'english_name': 'third', 'version': line['version'], 'seen': line['seen']})[0], 200)
+        ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        maker.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'thing', 'rules': [{'column': 'team', 'value': 'a', 'user_ids': [ids['lim']]}]})[0], 200)
+        cls.conn = open_workspace(out / 'workspace.sqlite')
+        cls.addClassCleanup(cls.conn.close)
+        cls.askers = [None, accounts.get_user(cls.conn, ids['lim'])]
+
+    def pages(self):
+        """Pages 1 and 3 of the explorer's table and of the objects page, for everyone and for lim: (what, the call)."""
+        for user in self.askers:
+            for page in (1, 3):
+                yield (user and user['username'], 'explorer', page), lambda u=user, p=page: explorer.explore_table(self.conn, u, {'type': 'thing'}, p)
+                yield (user and user['username'], 'objects', page), lambda u=user, p=page: object_types.type_objects(self.conn, 'thing', p, u)
+
+
+class PageReadsOnlyItsRows(TwoThousandRows):
+    def test_a_page_works_the_formula_out_on_its_own_rows_only(self):
+        """Slice D test 1: a page of the explorer or of the objects page works a per-row formula out in the statement that reads the page's rows, never over
+        the whole table (derived_properties.evaluate is not called), and onto_derived_text (the Python reading of a float's text) on at most a page of rows."""
+        calls, real = [], derived_properties.register_text
+
+        def counting(conn):
+            real(conn)
+            conn.create_function(derived_properties.DERIVED_TEXT, 2,
+                                 lambda value, output: calls.append(1) or derived_properties.text_of(derived_properties._plain(value, output), output), deterministic=True)
+        with mock.patch.object(derived_properties, 'register_text', counting), mock.patch.object(derived_properties, 'evaluate', side_effect=AssertionError('evaluate')):
+            for what, call in self.pages():
+                del calls[:]
+                got = call()
+                self.assertEqual(len(got['rows']), object_types.OBJECT_PAGE, what)
+                self.assertTrue(calls, what)
+                self.assertLessEqual(len(calls), object_types.OBJECT_PAGE, what)
+
+
+class NoSlotForAPage(TwoThousandRows):
+    def test_a_page_whose_formulas_are_all_worked_out_in_sqlite_takes_no_heavy_work_slot(self):
+        """Slice D test 3: a page reads its own rows, so it never waits for a slot of heavy_work (need), which a read of every row takes. The objects page
+        of a person a row rule limits still reads all their rows to page them (object_types.type_objects, unchanged by slice D): not asked here."""
+        with mock.patch.object(heavy_work, 'need', side_effect=AssertionError('heavy_work.need')):
+            for what, call in self.pages():
+                if what[:2] != ('lim', 'objects'):
+                    self.assertEqual(len(call()['rows']), object_types.OBJECT_PAGE, what)
+
+
 def load_tests(loader, standard, pattern):
     suite = unittest.TestSuite()
-    for cls in (ReadingsAgree, PlantedWorld, KeyWorld, MadeWorld):
+    for cls in (ReadingsAgree, PlantedWorld, KeyWorld, MadeWorld, PageReadsOnlyItsRows, NoSlotForAPage):
         suite.addTests(loader.loadTestsFromTestCase(cls))
     return suite
 

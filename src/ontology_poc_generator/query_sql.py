@@ -49,13 +49,14 @@ ORDERED = sqlite3.sqlite_version_info >= (3, 44, 0)   # SQLite takes ORDER BY in
 # value goes out with its row (json_array(r, x)) and Python puts them in the rows' order (_in_order, _ordered): the same values in the same order either way
 WARN_EVERY = 100   # a fallback is logged as a warning the first time for its reason, then every WARN_EVERY-th time (each is counted: counts())
 FALLBACKS: dict[tuple[str, str], int] = {}   # (what was asked, why it went back to Python) -> how many times, since the process started
+REFUSED: dict[tuple[str, str], int] = {}   # (what was asked, why the question was refused here) -> how many times: no engine answered it
 IN_SQL: dict[str, int] = {}   # what was asked -> how many times it was worked out here
 KEY_CHECKS: dict[tuple, tuple[bool, bool]] = {}   # (workspace file, dataset version, table, its last row, key, the limit's key, readable key columns) -> (each key
 # on one row, every row keyed). A dataset version's table is never changed once imported (an import makes a new version), so the answer holds while the version
 # does. Keyed on the limit (reader_rows.Limit.key), not the person: shared by everyone under one rule, never between two limits
 # key_check keeps other such facts in it the same way (a shared key's pair count under one limit: object_relations.shared_pairs)
 _COUNTS = threading.Lock()
-STATEMENT_SECONDS = 60   # the longest one answer's statements may run here (SQLite's progress handler): past it, the Python engine answers, counted
+STATEMENT_SECONDS = 60   # the longest one reading's statements may run here (SQLite's progress handler): past it, the question is refused, counted
 PROGRESS_STEPS = 1000   # SQLite's steps between two looks at the clock
 
 
@@ -85,15 +86,47 @@ def fell_back(what: str, why: str) -> None:
         LOG.warning('query_sql: %s worked out in Python (%d times since start): %s', what, n, why)
 
 
+def _refused(what: str, why: str) -> None:
+    with _COUNTS:
+        n = REFUSED[(what, why)] = REFUSED.get((what, why), 0) + 1
+    if n == 1 or n % WARN_EVERY == 0:
+        LOG.warning('query_sql: %s refused (%d times since start): %s', what, n, why)
+
+
 def _ran(what: str) -> None:
     with _COUNTS:
         IN_SQL[what] = IN_SQL.get(what, 0) + 1
 
 
+def time_limit_words() -> str:
+    """What a reading stopped at STATEMENT_SECONDS is refused with (409), in Query and in the explorer alike: what to narrow, never how many rows."""
+    return tr(f'这道题在数据库里算了超过 {STATEMENT_SECONDS} 秒，已经停下。把问题问窄一些（少分几组、多加一个筛选条件），或者请管理员帮忙',
+              f'This question ran for more than {STATEMENT_SECONDS} seconds in the database and was stopped. Ask a narrower question (fewer '
+              f'groups, one more filter), or ask an admin for help')
+
+
+@contextmanager
+def statement_deadline(conn):
+    """Every statement inside runs until STATEMENT_SECONDS from now (SQLite's progress handler on this connection, taken off after); SQLite then stops it
+    ('interrupted'). Inside the deadline of a pipelines.deadline block, that one holds instead (yields its Lease), and its handler is left as it is."""
+    from ontology_poc_generator.pipelines import _LEASE   # pipelines reads the workspace's modules this one is read by
+    outer = _LEASE.get()
+    if outer is not None:
+        yield outer
+        return
+    end = time.monotonic() + STATEMENT_SECONDS
+    conn.set_progress_handler(lambda: 1 if time.monotonic() > end else 0, PROGRESS_STEPS)
+    try:
+        yield None
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
 def counts() -> dict:
-    """{'in_sql': {...}, 'fallbacks': {'what: why': n}}: a copy, for a test or a status line."""
+    """{'in_sql': {...}, 'fallbacks': {'what: why': n}, 'refused': {'what: why': n}}: a copy, for a test or a status line."""
     with _COUNTS:
-        return {'in_sql': dict(IN_SQL), 'fallbacks': {f'{w}: {y}': n for (w, y), n in FALLBACKS.items()}}
+        return {'in_sql': dict(IN_SQL), 'fallbacks': {f'{w}: {y}': n for (w, y), n in FALLBACKS.items()},
+                'refused': {f'{w}: {y}': n for (w, y), n in REFUSED.items()}}
 
 
 def status() -> dict:
@@ -221,14 +254,15 @@ class Rows:
     rows, or raises _NotHere (caught by the caller, which counts it). The rows are the reader's (sc['reader'], reader_rows.where): every statement on a
     dataset's table carries the reader's marker and limit."""
 
-    def __init__(self, conn, sc: dict, alias: dict, derived_fields=(), formulas: dict | None = None, views: dict | None = None):
+    def __init__(self, conn, sc: dict, alias: dict, derived_fields=(), formulas: dict | None = None, views: dict | None = None, pairs: dict | None = None):
         self.conn = conn
+        self.pairs = pairs or {}   # a many-to-many relation on a shared key -> {'from', 'to', 'from_cols', 'to_cols', 'cap'} (workspace_questions._pair_specs)
         self.derived = set(derived_fields)   # "table.column" of the derived properties: not in the stored table
         self.formulas = formulas or {}   # "table.column" -> derived_properties.sql_of of it: its SQL, or why it is worked out in Python
         self.views = views or {}   # a confirmed view's name -> {'filters', 'labels': {column: {code: label}}, 'formulas': {property: "table.column"}, 'latest'}
         self.refused = None   # why a reader within() views works nothing out here (every answer is then the Python engine's, counted)
         self.chosen = {}   # within(): a view's name -> (its table's alias, its condition, the parameters)
-        self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params), 'limit_key'}
+        self.tables = {}   # source alias -> {'name', 'rid', 'columns' (readable), 'stored', 'text', 'rule': (sql, params), 'limit_key', 'limited', 'reader_rule', 'guard' (_guard)}
         reader = sc['reader'] if 'reader' in sc else reader_rows.reader_of(conn, sc['user'])
         self._unique = {}
         self.where = next((f for _, n, f in conn.execute('PRAGMA database_list') if n == 'main'), '') or ''   # the workspace file ('' in memory: never kept)
@@ -247,8 +281,8 @@ class Rows:
                                         'text': bool(stored) and all((c[2] or '').upper() == 'TEXT' for c in found),
                                         'rule': reader_rows.where(conn, held[0]['dataset'], reader, stored, _quote),
                                         'limit_key': reader.limit(conn, name).key}
-            limit, rule = reader.limit(conn, name), self.tables[alias[name]]['rule']
-            self.tables[alias[name]]['guard'] = None if limit.clauses is None else (inline(conn, *rule) or False)   # the rule with its values written in
+            self.tables[alias[name]]['limited'] = reader.limit(conn, name).clauses is not None   # its guard (_guard) is worked out when a formula on it is read
+            self.tables[alias[name]]['reader_rule'] = self.tables[alias[name]]['rule']   # the reader's own rule: within() narrows 'rule' by a view, never this
         register(conn)
 
     @contextmanager
@@ -280,8 +314,10 @@ class Rows:
             if isinstance(exc, sqlite3.OperationalError) and 'interrupted' in str(exc):
                 if outer is not None:   # the deadline of the work this answer is part of (pipelines.deadline): it says so in its own words
                     raise
-                fell_back(what, 'a statement past its time limit')
-                return None
+                _refused(what, 'refused: statement past its time limit')
+                # refused, not handed to the Python engine: it has no deadline of its own and would take longer still
+                from ontology_poc_generator.workspace_questions import QaRefused   # workspace_questions reads this module
+                raise QaRefused(time_limit_words(), 409) from None
             if isinstance(exc, sqlite3.OperationalError) and 'decode to UTF-8' in str(exc):
                 fell_back(what, 'a stored value that is not UTF-8 text')   # read into Python, it is refused there as it always was
                 return None
@@ -295,21 +331,9 @@ class Rows:
         _ran(what)
         return got
 
-    @contextmanager
     def _deadline(self):
-        """Every statement inside runs until STATEMENT_SECONDS from now (SQLite's progress handler on this connection, taken off after). Inside the deadline
-        of a pipelines.deadline block, that one holds instead (yields its Lease), and its handler is left as it is."""
-        from ontology_poc_generator.pipelines import _LEASE   # pipelines reads the workspace's modules this one is read by
-        outer = _LEASE.get()
-        if outer is not None:
-            yield outer
-            return
-        end = time.monotonic() + STATEMENT_SECONDS
-        self.conn.set_progress_handler(lambda: 1 if time.monotonic() > end else 0, PROGRESS_STEPS)
-        try:
-            yield None
-        finally:
-            self.conn.set_progress_handler(None, 0)
+        """statement_deadline on this reader's connection."""
+        return statement_deadline(self.conn)
 
     # --- views: rows chosen by a condition -------------------------------------------------------------------------------------------------------------
 
@@ -502,12 +526,21 @@ class Rows:
             raise _NotHere(d if isinstance(d, str) else 'a derived property')
         if any(c not in table['columns'] for c in d['fields']):   # never in scope (scope: derived_visible); refused all the same
             raise _NotHere('a derived property reading a column this person cannot read')
-        if table['guard'] is None:   # every row is the reader's
+        guard = self._guard(table)
+        if guard is None:   # every row is the reader's
             return f"NULLIF({text_sql(d)}, '')"
-        if table['guard'] is False:
+        if guard is False:
             raise _NotHere('a row rule SQLite would read otherwise')
         # under the reader's rule, written in: whatever order SQLite reads a WHERE in, a formula is never worked out on a row kept from them
-        return f"NULLIF((CASE WHEN {table['guard']} THEN {text_sql(d)} END), '')"
+        return f"NULLIF((CASE WHEN {guard} THEN {text_sql(d)} END), '')"
+
+    def _guard(self, table: dict):
+        """The reader's own rule on `table` with its values written in (row_sql.inline of 'reader_rule', never of a view's narrowed 'rule'), worked out the
+        first time a formula on the table is read and kept for the question: None when a row rule limits none of its rows, False when the rule has no such
+        text."""
+        if 'guard' not in table:
+            table['guard'] = (inline(self.conn, *table['reader_rule']) or False) if table['limited'] else None
+        return table['guard']
 
     def _condition(self, info: dict, w: dict, normalizer) -> tuple[str, list]:
         """has(object, w) of ontology_questions._matcher, without `not`, as 1 or 0."""
@@ -558,6 +591,123 @@ class Rows:
             raise _NotHere('a relation that names another key than its type has')
         return there, [binding[k] for k, _ in there['keys']]
 
+    def _many(self, types: dict, relations: dict, base: dict, dims: list, paths: list) -> dict | None:
+        """The walk across a many-to-many relation on a shared key a query takes, or None when it takes none: one group on a field of the other end, or a
+        count of the objects reached, from either end. {'there': the other end's type, 'here' / 'other': the columns each end matches on, in pair order,
+        'relation'}. Any other walk across a many-to-many relation is worked out in Python (counted), as is one through a link table, over the rows a view
+        chose, or past the pairs a question may read (the Python engine refuses that question in its words)."""
+        crossing = [k for path in paths for k in path if (relations.get(k) or {}).get('cardinality') == 'many_to_many']
+        if not crossing:
+            return None
+        key = crossing[0]
+        if paths != [(key,)] or len(dims) > 1:
+            raise _NotHere('a many-to-many walk')
+        spec = self.pairs.get(key)
+        if spec is None:
+            raise _NotHere('a many-to-many walk through a link table')
+        if self.chosen:   # the pairs are read over the readable rows, the objects over the rows the view chose: the Python engine joins the two
+            raise _NotHere('a many-to-many walk over the rows a view chose')
+        end = 'to' if spec['from'] == base['key'] else 'from'
+        if spec[end] == base['key'] or base['key'] not in (spec['from'], spec['to']):
+            raise _NotHere('a many-to-many walk')
+        there = self._type(types, spec[end])
+        self._check_unique(base)
+        self._check_unique(there)
+        here_cols, other_cols = spec[f'{"from" if end == "to" else "to"}_cols'], spec[f'{end}_cols']
+        if self._pair_count(base, here_cols, there, other_cols) > spec['cap']:
+            raise _NotHere('more pairs than a question may read')
+        return {'there': there, 'here': here_cols, 'other': other_cols, 'relation': relations[key]}
+
+    def _pair_count(self, a: dict, a_cols: list, b: dict, b_cols: list) -> int:
+        """workspace_questions._shared_pairs' count: the pairs of rows this person may read (keyed or not) whose matching parts read alike as keys, none
+        empty. Kept per dataset version, as KEY_CHECKS is."""
+        def side(info, columns):
+            table, (rule, params) = info['table'], info['table']['rule']
+            last = self.conn.execute(f'SELECT MAX({table["rid"]}) FROM {table["name"]} WHERE ({rule})', params).fetchone()[0]
+            parts = [f"NULLIF({_key(self._col(info, c))}, '')" for c in columns]
+            names = ', '.join(f'p{j}' for j in range(len(parts)))
+            sql = (f'(SELECT {names}, COUNT(*) AS n FROM (SELECT {", ".join(f"{p} AS p{j}" for j, p in enumerate(parts))} FROM {table["name"]} WHERE ({rule})) '
+                   f'WHERE {" AND ".join(f"p{j} IS NOT NULL" for j in range(len(parts)))} GROUP BY {names})')
+            return (*table['made'], table['name'], last, table['limit_key'], tuple(columns), tuple(c in table['columns'] for c in columns)), sql, list(params)
+        (ka, sa, pa), (kb, sb, pb) = side(a, a_cols), side(b, b_cols)
+        cache = ('pairs', *ka, *kb)
+        with _COUNTS:
+            known = KEY_CHECKS.get(cache) if self.where else None
+        if known is None:
+            on = ' AND '.join(f'x.p{j} = y.p{j}' for j in range(len(a_cols)))
+            known = self.conn.execute(f'SELECT COALESCE(SUM(x.n * y.n), 0) FROM {sa} x JOIN {sb} y ON {on}', [*pa, *pb]).fetchone()[0]
+            with _COUNTS:
+                if len(KEY_CHECKS) > 1000:
+                    KEY_CHECKS.clear()
+                KEY_CHECKS[cache] = known
+        return known
+
+    def _many_groups(self, ctx, far, over, match, all_held, keys_sql, proved, measured, starts_measured, path, shown_share, best, lowest) -> dict:
+        """The groups of a walk across a many-to-many relation on a shared key, as ontology_questions works them out: a start object is one member of each group
+        an object it reaches gives (counted, shared and added up once there, in the order of the rows), one without a value when none gives a group; one in
+        several groups is in the overlap, and one that reaches a group through several objects is in that group's merged line."""
+        from ontology_poc_generator.ontology_questions import MAX_GROUPS, MAX_MERGED
+        dims, measure, share, bundle, label = ctx['dims'], ctx['measure'], ctx['share'], ctx['bundle'], ctx['label']
+        there, d = far['there'], dims[0]
+        m = bundle.get('meanings_by_type', {}).get(there['key'], ctx['meanings'])
+        named = lambda parts: ' · '.join(str(v) for v in parts)
+        text = lambda parts: '、'.join(str(v) for v in parts)
+        reached = f'FROM s JOIN e ON {match} WHERE {all_held} AND e.f0 IS NOT NULL'
+        counts, hits, members, shown_as = {}, {}, {}, {}
+        ordered = f', {_in_order("m", "r")}' if measure else ''   # the measure's values of each group's members, in the order of the rows
+        rows = over(f'SELECT g, COUNT(*), COALESCE(SUM(sh), 0){ordered} FROM '
+                    f'(SELECT DISTINCT e.f0 AS g, s.r AS r, {"s.sh" if share else "0"} AS sh{", s.m AS m" if measure else ""} {reached}) GROUP BY g')
+        for got in rows:
+            key = shown(m, d['field'], got[0])
+            if key in counts:   # two values shown as one group: a start object reaching both is one member of it, which a count by value cannot tell
+                raise _NotHere('two values shown as one group')
+            shown_as[got[0]] = key
+            counts[key], hits[key] = got[1], got[2]
+            if measure:
+                read, _ = _numbers(_ordered(got[3]))
+                members[key] = (read, got[1] - len(read))
+        nothing = f'FROM s WHERE {all_held} AND NOT EXISTS (SELECT 1 FROM e WHERE {match} AND e.f0 IS NOT NULL)'
+        without = over(f'SELECT COUNT(*) {nothing}')[0][0]
+        left_out = [text(g) for g in over(f'SELECT {keys_sql} {nothing} ORDER BY s.r LIMIT 3')] if without else []
+        several = f'FROM s WHERE {all_held} AND (SELECT COUNT(DISTINCT e.f0) FROM e WHERE {match}) > 1'
+        in_several = over(f'SELECT COUNT(*) {several}')[0][0]
+        overlap = {'objects': in_several, 'start': label(ctx['start']), 'relations': [far['relation'].get('label') or far['relation']['key']],
+                   'examples': [named(g) for g in over(f'SELECT {keys_sql} {several} ORDER BY s.r LIMIT 3')]} if in_several else None
+        parts = ', '.join(f'e.k{i}' for i in range(len(there['keys'])))
+        merged = {}   # group -> {start row: how many objects it reaches the group through}, and the objects' keys
+        for got in over(f'SELECT g, r, n, {", ".join(f"k{i}" for i in range(len(there["keys"])))} FROM (SELECT e.f0 AS g, s.r AS r, {parts}, '
+                        f'COUNT(*) OVER (PARTITION BY e.f0, s.r) AS n {reached}) WHERE n > 1'):
+            line = merged.setdefault(shown_as[got[0]], ({}, set()))
+            line[0][got[1]] = got[2]
+            line[1].add(named(got[3:]))
+        evidence = [{'group': key, 'starts': len(per_start), 'objects': max(per_start.values()), 'start': label(ctx['start']), 'reached': label(there['key']),
+                     'examples': sorted(objects)[:3]} for key, (per_start, objects) in sorted(merged.items())[:MAX_MERGED]]
+        shown_groups = min(best or MAX_GROUPS, MAX_GROUPS)
+        unread = []
+        if measure:
+            per_group = {k: measured(read, skipped) for k, (read, skipped) in members.items()}
+            unread = sorted(k for k in counts if per_group[k]['value'] is None)
+            ranked = sorted((k for k in counts if per_group[k]['value'] is not None), key=lambda k: (per_group[k]['value'] if lowest else -per_group[k]['value'], k))
+            groups = [[k, per_group[k]['value'], per_group[k]['counted']] for k in ranked[:shown_groups]]
+            score = lambda k: per_group[k]['value']
+        elif share:
+            ranked = sorted(counts, key=lambda k: (hits[k] / counts[k] if lowest else -hits[k] / counts[k], -counts[k], k))
+            groups = [[k, hits[k], counts[k]] for k in ranked[:shown_groups]]
+            score = lambda k: (hits[k] / counts[k], counts[k])
+        else:
+            ranked = sorted(counts, key=lambda k: (counts[k] if lowest else -counts[k], k))
+            groups = [[k, counts[k]] for k in ranked[:shown_groups]]
+            score = lambda k: counts[k]
+        tied = sum(score(k) == score(ranked[shown_groups - 1]) for k in ranked[shown_groups:]) if best and len(ranked) > shown_groups else 0
+        model = set(bundle.get('model_written') or ())
+        return proved({'status': 'answered' if ranked else 'no_data', 'path': path,
+                       'answer': {'groups': groups, 'total_groups': len(ranked), 'without_value': without,
+                                  **({'groups_model_written': True} if d['field'] in model else {}),
+                                  **({'without_value_examples': left_out} if left_out else {}), **({'share': shown_share} if share else {}), **({'tied_beyond_top': tied} if tied else {}), **({'order': 'smallest'} if lowest else {}),
+                                  **({'unread_groups': {'count': len(unread), 'examples': unread[:3]}} if unread else {}),
+                                  **({'measure': starts_measured()} if measure and not ctx['cumulative'] else {})}},
+                      merged=evidence, merged_total=len(merged), overlap=overlap)
+
     def _run(self, ctx: dict):
         from ontology_poc_generator.ontology_questions import _identity_fields, _labels, _path_text, condition_normalizer, range_text, shown_groups_of
         types, relations, label, start, where = ctx['types'], ctx['relations'], ctx['label'], ctx['start'], ctx['where']
@@ -596,6 +746,10 @@ class Rows:
         # the objects walked to: one row each (the walk is from a row to the one object its columns name), joined on its key parts
         tree = {(): {'alias': 's', 'type': base, 'fields': {}, 'binds': []}}
         paths = [tuple(d['via']) for d in dims] + ([tuple(query.get('via') or [])] if not dims and query.get('via') else [])
+        far = self._many(types, relations, base, dims, paths)   # a walk across a many-to-many relation on a shared key: its own statements, below
+        if far is not None:
+            paths = []
+            cols += [f"NULLIF({_key(self._col(base, c))}, '') AS p{j}" for j, c in enumerate(far['here'])]
         for path in paths:
             for n in range(1, len(path) + 1):
                 if path[:n] in tree:
@@ -606,10 +760,17 @@ class Rows:
                 alias = f'y{len(tree)}'
                 tree[path[:n]] = {'alias': alias, 'type': there, 'fields': {}, 'binds': []}
                 parent['binds'].append((alias, columns))
-        for d in dims:
+        for d in dims if far is None else ():
             node = tree[tuple(d['via'])]
             node['fields'].setdefault(d['field'], len(node['fields']))
         ctes, joins, jparams = [], [], []
+        if far is not None:   # e: the objects at the other end, each with its matching parts (as keys are read) and the field grouped on
+            there = far['there']
+            reads = [f'{p} AS k{i}' for i, p in enumerate(self._key_parts(there))] + [f"NULLIF({_key(self._col(there, c))}, '') AS p{j}" for j, c in enumerate(far['other'])]
+            reads += [f'{self._value(there, dims[0]["field"])} AS f0'] if dims else []
+            where_e, more = self._where(there)
+            ctes.append(f'e AS MATERIALIZED (SELECT {", ".join(reads)} FROM {there["table"]["name"]} WHERE {where_e})')
+            jparams += more
         for path, node in tree.items():
             info = node['type']
             reads = [f'{self._value(info, f)} AS f{j}' for f, j in node['fields'].items()]
@@ -626,10 +787,11 @@ class Rows:
         joined = ' '.join(joins)
         where_s, wparams = self._where(base)
 
-        def statement(select: str, tail: str = '', once: bool = False) -> tuple[str, list]:
-            """`once`: s is worked out once into a temporary table (a column of s read several times is otherwise worked out again for each read)."""
+        def statement(select: str, tail: str = '', once: bool = False, body: str | None = None) -> tuple[str, list]:
+            """`once`: s is worked out once into a temporary table (a column of s read several times is otherwise worked out again for each read). `body`:
+            a statement of its own over s (and e) in place of SELECT … FROM s."""
             withs = ', '.join([*ctes, f's AS {"MATERIALIZED " if once else ""}(SELECT {", ".join(cols)} FROM {base["table"]["name"]} WHERE {where_s})'])
-            return f'WITH {withs} SELECT {select} FROM s {joined} {tail}', [*jparams, *params, *wparams]
+            return f'WITH {withs} {body if body is not None else f"SELECT {select} FROM s {joined} {tail}"}', [*jparams, *params, *wparams]
 
         def one(select: str, tail: str = '', once: bool = False):
             return self.conn.execute(*statement(select, tail, once)).fetchone()
@@ -637,6 +799,9 @@ class Rows:
         def many(select: str, tail: str = '', once: bool = False):
             return self.conn.execute(*statement(select, tail, once)).fetchall()
 
+        def over(body: str) -> list:
+            return self.conn.execute(*statement('', body=body)).fetchall()
+        match = ' AND '.join(f's.p{j} = e.p{j}' for j in range(len(far['here']))) if far is not None else ''
         name = lambda field: field.partition('.')[2]
         named = lambda parts: ' · '.join(str(v) for v in parts)
         text = lambda parts: '、'.join(str(v) for v in parts)
@@ -697,8 +862,9 @@ class Rows:
 
         path, shown_share, best, lowest = _path_text(query, start, where, meanings, dims, ctx['top'], measure, share, label)
 
-        def proved(result: dict, elsewhere=()) -> dict:
-            pack = {**({'filters': filters} if filters else {}), **({'found_elsewhere': elsewhere} if elsewhere else {})}
+        def proved(result: dict, elsewhere=(), merged=(), merged_total=0, overlap=None) -> dict:   # ontology_questions' pack, in its order
+            pack = {**({'filters': filters} if filters else {}), **({'overlap': overlap} if overlap else {}), **({'merged': merged} if merged else {}),
+                    **({'merged_total': merged_total} if merged_total > len(merged) else {}), **({'found_elsewhere': elsewhere} if elsewhere else {})}
             return {**result, **({'evidence': pack} if pack else {})}
 
         if not starts:
@@ -728,9 +894,15 @@ class Rows:
             if share:
                 return proved({'status': 'answered', 'path': path, 'answer': {'total': starts, 'matched': got[0], 'share': shown_share}})
             found = got[0] if walked is not None else starts
+            if far is not None:   # the objects at the other end any start object left reaches, each once
+                parts = [f'e.k{i}' for i in range(len(far['there']['keys']))]
+                found = over(f'SELECT COUNT(DISTINCT {parts[0] if len(parts) == 1 else f"json_array({chr(44).join(parts)})"}) FROM s JOIN e ON {match} '
+                             f'WHERE {all_held}')[0][0]
             return proved({'status': 'answered' if found else 'no_data', 'answer': {'total': found}, 'path': path})
 
         # groups: each start object has at most one combination of values (one object at the end of each walk, one value in each field)
+        if far is not None:
+            return self._many_groups(ctx, far, over, match, all_held, keys_sql, proved, measured, starts_measured, path, shown_share, best, lowest)
         dim_sql = [f'{tree[tuple(d["via"])]["alias"]}.f{tree[tuple(d["via"])]["fields"][d["field"]]}' for d in dims]
         dim_meanings = [bundle.get('meanings_by_type', {}).get(tree[tuple(d['via'])]['type']['key'], meanings) for d in dims]
         missing = ' OR '.join(f'{g} IS NULL' for g in dim_sql)

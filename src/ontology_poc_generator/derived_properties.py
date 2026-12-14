@@ -1380,6 +1380,52 @@ def limited_reads(conn, english_type: str, user: dict | None) -> list[dict]:
     return out
 
 
+def derived_columns(conn, english_type: str, user: dict | None, guard=lambda: None, readable=None) -> list[dict]:
+    """confirmed_columns for a reader that works per-row formulas out in the statement that reads the rows (card G6 step 2, slice D): the same entries in
+    the same order, seen and left out by the same rules, each with 'sql' (sql_of of a function, read by column_sql) or else 'values' from evaluate, counted
+    (query_sql: derived_column, by why). `guard()`: the reader's rule as column_sql writes it (None when no rule limits them, False when it cannot be
+    written: every formula is then worked out by evaluate), asked only when a formula needs it. `readable`: the columns this person reads (None: every one)."""
+    from ontology_poc_generator import query_sql   # query_sql reads this module
+    out, held = [], {}
+    for (element_id, state) in conn.execute("SELECT element_id, state FROM element_state WHERE element_id LIKE 'derived:%' AND state != 'rejected' AND json_extract(content_json, '$.type') = ? "
+                                            "ORDER BY state != 'confirmed', element_id", (english_type,)).fetchall():
+        row = element_row(conn, element_id)
+        if not derived_visible(conn, row, user):
+            continue
+        content = _content(row)
+        said, sql = standing_and_sql(conn, content, user)
+        if said['problems']:
+            continue
+        why = sql if isinstance(sql, str) else None
+        if why is None and readable is not None and any(c not in readable for c in sql['fields']):   # never in scope (derived_visible); refused all the same
+            why = 'a derived property reading a column this person cannot read'
+        if why is None:
+            if 'guard' not in held:
+                held['guard'] = guard()
+            if held['guard'] is False:
+                why = 'a row rule SQLite would read otherwise'
+        entry = {'id': element_id, 'english_name': content['english_name'], 'name': content['name'], 'output_type': said['output_type'], 'says': describe(conn, content),
+                 **({'ai_generated': True} if ai_properties.is_ai(content) else {}), **({'ai_text': True} if ai_properties.is_text(content) else {}),
+                 'confirmed': state == 'confirmed'}
+        if why is None:
+            query_sql._ran('derived_column')
+            out.append({**entry, 'sql': sql})
+            continue
+        result = evaluate(conn, content, user)
+        if result['problems']:
+            continue
+        query_sql.fell_back('derived_column', why)
+        out.append({**entry, 'output_type': result['output_type'], 'values': {i: text_of(v, result['output_type']) for i, v in result['values'].items()},
+                    **({'doubled_rows': result['doubled_rows']} if result.get('doubled_rows') else {})})
+    return out
+
+
+def column_sql(d: dict, guard: str | None) -> str:
+    """A derived_columns entry's value on a row of its type's table, as text (text_sql: what confirmed_columns gives the row; '' stays ''), worked out only
+    on a row the reader's rule keeps (`guard`: the rule written in, None when no rule limits them), whatever order SQLite reads the statement in."""
+    return text_sql(d['sql']) if guard is None else f'(CASE WHEN {guard} THEN {text_sql(d["sql"])} END)'
+
+
 def confirmed_columns(conn, english_type: str, user: dict | None) -> list[dict]:
     """The derived properties of a type this person may see, each with its values by row number in the type's table over the rows they may read:
     [{'id', 'name', 'output_type', 'says', 'confirmed', 'values': {row number: text}}]. The confirmed ones come first; a viewer sees only those, while a builder also

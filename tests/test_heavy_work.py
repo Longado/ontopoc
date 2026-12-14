@@ -353,6 +353,60 @@ class OneSlotPerRequest(unittest.TestCase):
             self.assertEqual(self.gate.running(), 0)
         self.assertEqual(seen, [(False, True), (False, True)])   # each call, in a worker thread, saw its request hold no slot
 
+    def test_a_slot_a_read_takes_inside_for_the_read_is_given_back_at_its_end_even_on_an_error_and_one_held_before_stays(self):
+        with heavy_work.request(lambda: ('user:7',)):
+            with heavy_work.for_the_read():
+                heavy_work.need()
+                self.assertEqual((self.gate.running(), self.gate._mine), (1, {'user:7': 1}))   # the read is gated and counted for its person
+            self.assertEqual((self.gate.running(), self.gate._mine, heavy_work.request_holds()), (0, {}, False))
+            with self.assertRaises(ValueError), heavy_work.for_the_read():
+                heavy_work.need()
+                raise ValueError('the read failed')
+            self.assertEqual(self.gate.running(), 0)
+            heavy_work.need()   # a read before it: the request keeps that slot, as need says
+            with heavy_work.for_the_read():
+                heavy_work.need()
+            self.assertEqual(self.gate.running(), 1)
+        self.assertEqual(self.gate.running(), 0)
+
+    def test_inside_for_the_read_a_read_still_waits_for_the_gate_and_the_persons_count(self):
+        heavy_work.GATE = gate = heavy_work.Gate(slots=2, queue=0, wait=0.1, per_person=1)
+        gate.enter(('user:7',))   # the person's one answer elsewhere
+        with heavy_work.request(lambda: ('user:7',)), heavy_work.for_the_read():
+            with self.assertRaises(heavy_work.TooBusy) as caught:
+                heavy_work.need()
+        self.assertTrue(caught.exception.mine)
+        gate.leave(('user:7',))
+        gate.enter(), gate.enter()   # every slot taken
+        with heavy_work.request(lambda: ('user:8',)), heavy_work.for_the_read():
+            self.assertRaises(heavy_work.TooBusy, heavy_work.need)
+        gate.leave(), gate.leave()
+        self.assertEqual((gate.running(), gate._mine), (0, {}))
+
+    def test_a_builds_key_check_gives_its_slot_back_before_the_model_work_after_it_even_when_the_check_fails(self):
+        from ontology_poc_generator import workspace_store
+        from tests.test_workspace_store import PLANTED_DRAFT, planted_bundle
+        bundle = planted_bundle()
+        check, during = workspace_store.check_bundle, []
+
+        def checked(*args, **kwargs):
+            try:
+                return check(*args, **kwargs)
+            finally:
+                during.append(self.gate.running())
+        with heavy_work.request(lambda: ('user:7',)):
+            with mock.patch.object(workspace_store, 'check_bundle', checked):
+                workspace_store.key_errors(PLANTED_DRAFT, bundle)
+            self.assertEqual(during, [1])   # the rows were read in a slot
+            self.assertEqual((self.gate.running(), heavy_work.request_holds()), (0, False))   # and none is held as the build's other runs ask the model
+
+            def failing(*args, **kwargs):
+                heavy_work.need()
+                raise RuntimeError('the read failed')
+            with mock.patch.object(workspace_store, 'check_bundle', failing), self.assertRaises(RuntimeError):
+                workspace_store.key_errors(PLANTED_DRAFT, bundle)
+            self.assertEqual((self.gate.running(), heavy_work.request_holds()), (0, False))
+
     def test_under_the_upload_lock_a_read_takes_no_slot_and_never_waits_for_one(self):
         lock = heavy_work.Serial()
         self.gate.enter()   # every slot taken
