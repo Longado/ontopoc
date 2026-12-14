@@ -554,10 +554,13 @@ def select_some(conn, user: dict | None, query: dict, enough) -> dict:
     sel = got['sel']
     frame, s = sel['frame'], sel['frame']['sql']
     where, params = _condition(sel)
+    formulas = [d for d in frame['derived'] if 'sql' in d]   # worked out on each page's rows, under the reader's rule (column_sql), as _fetch and page_after do
+    worked = ''.join(f', {column_sql(d, s["guard"])}' for d in formulas)
+    keys, cut = [f'derived:{d["english_name"]}' for d in formulas], 1 + len(s['columns'])
     rows, last = [], None
     while True:
         after = f' AND {s["rid"]} > ?' if last is not None else ''
-        page = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE ({where}){after} ORDER BY {s["rid"]} LIMIT {SOME_PAGE}',
+        page = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])}{worked} FROM {s["name"]} WHERE ({where}){after} ORDER BY {s["rid"]} LIMIT {SOME_PAGE}',
                             [*params, *([last] if last is not None else [])]).fetchall()
         if not page:
             return {'rows': rows, 'used': got['used'], 'complete': True}
@@ -565,7 +568,7 @@ def select_some(conn, user: dict | None, query: dict, enough) -> dict:
         rids = [g[0] for g in page]
         pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
         for g in page:
-            r = _row(frame, pos[g[0]], num[g[0]], dict(zip(s['columns'], g[1:])), g[0])
+            r = _row(frame, pos[g[0]], num[g[0]], dict(zip(s['columns'], g[1:cut])), g[0], worked=dict(zip(keys, g[cut:])))
             if all(test(r) for test in sel['post']):
                 rows.append(r)
                 if enough(rows):
