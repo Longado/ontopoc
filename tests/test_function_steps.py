@@ -143,7 +143,9 @@ class DebuggerTests(FunctionCase):
             sample = step['inputs'][0]['sample']
             self.assertEqual(len(sample['rows']), 5)   # a few rows of what the code read, not all
             self.assertIn('订单号', [c['name'] for c in sample['columns']])
-            self.assertEqual(self.ok(ann.get(f"{URL}/runs/{record['id']}"))['trace'], trace)   # kept with the record
+            kept = self.ok(ann.get(f"{URL}/runs/{record['id']}"))['trace']   # what is kept holds the counts and times, never the rows it sampled
+            self.assertNotIn('sample', set(walk(kept)))
+            self.assertEqual([(i['name'], i['rows']) for i in kept['steps'][0]['inputs']], [('orders', len(ORDERS))])
 
     def test_a_failed_run_keeps_the_trace_up_to_the_failure(self):
         with self.service() as (base, out):
@@ -171,10 +173,20 @@ class DebuggerTests(FunctionCase):
             self.assertEqual({row[[c['name'] for c in sample['columns']].index('客户编号')] for row in sample['rows']}, {'KH026'})
             self.assertNotIn('金额', json.dumps(trace, ensure_ascii=False))   # a hidden column is not named, in a column list or a cell
             self.assertNotIn('金额', json.dumps(seen, ensure_ascii=False))
-            other = self.ok(admin.get(f"{URL}/runs/{seen['id']}"))   # an admin reads the record of someone else's run: its counts, not the rows
-            self.assertEqual(other['trace']['tool_calls'][0]['rows'], len(mine))
-            self.assertNotIn('sample', set(walk(other['trace'])))
-            self.assertIn('sample', set(walk(self.ok(vera.get(f"{URL}/runs/{seen['id']}"))['trace'])))
+            self.assertNotIn('sample', set(walk(self.ok(vera.get(f"{URL}/runs/{seen['id']}"))['trace'])))   # nothing sampled is kept: a rule changed later cannot be outrun by it
+            self.assertEqual(self.ok(admin.get(f"{URL}/runs/{seen['id']}"))['trace']['tool_calls'][0]['rows'], len(mine))
+
+    def test_a_kept_record_names_no_column_hidden_after_the_run(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            self.propose(ann, code=CODE)
+            self.publish(bob)
+            ran = self.call(bob)['record']
+            self.assertIn('金额', json.dumps(self.call(bob)['record']['trace'], ensure_ascii=False))   # the run's own answer shows what it read
+            self.ok(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'ann')]}))
+            kept = self.ok(bob.get(f"{URL}/runs/{ran['id']}"))
+            self.assertNotIn('金额', json.dumps(kept, ensure_ascii=False))
 
 
 @NEEDS_SANDBOX
@@ -276,6 +288,76 @@ class ModelBlockTests(FunctionCase):
             conn = sqlite3.connect(out / 'workspace.sqlite')
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM ask_budget WHERE who LIKE 'user:%'").fetchone()[0], 1)
             conn.close()
+
+
+@NEEDS_SANDBOX
+class StandingTests(FunctionCase):
+    def standing(self, client, body=None, record=None):
+        if record is None:
+            return self.ok(client.post('/api/v1/functions/call', body))
+        return self.ok(client.get(f'/api/v1/functions/runs/{record}'))
+
+    def test_a_run_that_fails_part_way_after_the_model_wrote_is_not_confirmed_in_v1_call_or_run(self):
+        model = RecordedModel(fail=FIRST_NUMBERS[1:2])
+        with self.service(gateway=model) as (base, out):
+            team = self.world(base)
+            ann, bob = team['ann'], team['bob']
+            self.propose(ann, **MODEL_CHANGES)
+            self.publish(bob)
+            via = self.standing(bob, {'function': 'order_amounts'})
+            self.assertEqual(via['data']['record']['status'], 'failed')
+            self.assertFalse(via['standing']['confirmed'])
+            self.assertFalse(self.standing(bob, record=via['data']['record']['id'])['standing']['confirmed'])
+
+    def test_output_marked_model_written_by_an_input_is_not_confirmed_in_v1_call_or_run(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            ann, bob = team['ann'], team['bob']
+            self.propose(ann)
+            self.publish(bob)
+            plain = self.standing(bob, {'function': 'order_amounts'})
+            self.assertTrue(plain['standing']['confirmed'])
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            with conn:
+                (dataset_id,) = conn.execute("SELECT id FROM dataset WHERE name = '订单' ORDER BY version DESC LIMIT 1").fetchone()
+                conn.execute("INSERT INTO column_mark (dataset_id, column_name, mark) VALUES (?, '客户编号', 'ai')", (dataset_id,))
+            conn.close()
+            marked = self.standing(bob, {'function': 'order_amounts'})
+            self.assertFalse(marked['standing']['confirmed'])
+            self.assertFalse(self.standing(bob, record=marked['data']['record']['id'])['standing']['confirmed'])
+
+
+@NEEDS_SANDBOX
+class PromptAndViewTests(FunctionCase):
+    def test_the_prompt_is_a_builders_to_read_in_a_trace_as_it_is_in_the_definition(self):
+        model = RecordedModel()
+        with self.service(gateway=model) as (base, out):
+            team = self.world(base)
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            self.propose(ann, **MODEL_CHANGES)
+            self.publish(bob)
+            seen = self.call(vera)
+            self.assertNotIn('prompt', set(walk(seen['record']['trace'])))
+            self.assertNotIn('prompt', set(walk(self.ok(vera.get(f"{URL}/runs/{seen['record']['id']}"))['trace'])))
+            self.assertIn('prompt', set(walk(self.call(bob)['record']['trace'])))
+
+    def test_a_view_edited_after_it_was_confirmed_reaches_no_model_until_it_is_confirmed_again(self):
+        model = RecordedModel()
+        with self.service(gateway=model) as (base, out):
+            team = self.world(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            view = {'name': 'Open orders', 'type': 'order', 'filters': [{'column': '状态码', 'op': 'is_not', 'label': '已交付'}]}
+            self.ok(ann.post('/api/workspace/types/views', view))
+            shown = next(v for v in self.ok(bob.get('/api/workspace/types/order/views'))['views'] if v['name'] == 'Open orders')
+            self.ok(bob.post('/api/workspace/types/views/confirm', {'id': 'Open orders', 'version': shown['version'], 'seen': shown['seen']}))
+            self.propose(ann, **{**MODEL_CHANGES, 'inputs': [{'name': 'orders', 'view': 'Open orders'}]})
+            self.publish(bob)
+            self.ok(admin.post('/api/workspace/types/privacy', {'id': 'order', 'column': '金额', 'hide_values': True}))
+            edited = self.ok(ann.post('/api/workspace/types/views/update', {'id': 'Open orders', 'version': shown['version'] + 1, 'name': 'Open orders', 'type': 'order',
+                                                                              'filters': [{'column': '状态码', 'op': 'is_not', 'label': '已取消'}]}))
+            refused = self.ok(bob.post(f'{URL}/call', {'function': 'order_amounts'}), 409)
+            self.assertIn(refused['code'], ('unconfirmed', 'unsent'))
+            self.assertEqual(model.calls, 0)
 
 
 if __name__ == '__main__':
