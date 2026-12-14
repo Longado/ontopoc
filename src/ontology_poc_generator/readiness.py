@@ -16,10 +16,13 @@ What it reads of the workspace (the Python switch, the mail server) is read in o
 
 An admin also reads `query_engine`: the SQLite version and whether it orders inside an aggregate (query_sql.ORDERED; before 3.44 the answers take another
 form of the same SQL), how many answers were worked out in SQLite and how many went back to the Python engine and why, since the service started
-(query_sql.status), and the bound on answers worked out at once with what is running and waiting now (heavy_work)."""
+(query_sql.status), and the bound on answers worked out at once with what is running and waiting now (heavy_work).
+
+`limits`: how much one upload or pull may bring in (import_limits.said): the values for anyone signed in, so the page says the upload limit before a file is
+sent; an admin also reads each one's default and setting."""
 from __future__ import annotations
 
-from ontology_poc_generator import heavy_work, notice_email, outside_mcp, pipeline_python, query_sql, source_connect, source_rest, writeback
+from ontology_poc_generator import heavy_work, import_limits, notice_email, outside_mcp, pipeline_python, query_sql, source_connect, source_rest, writeback
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator.needed_questions import _one_moment
 
@@ -64,4 +67,5 @@ def report(conn, user: dict | None, gateway) -> dict:
         'email': email,
     }
     return {'capabilities': {name: (found[name] if admin else {k: v for k, v in found[name].items() if k != 'setting'}) for name in CAPABILITIES}, 'admin': admin,
+            'limits': import_limits.said(admin),
             **({'query_engine': {**query_sql.status(), 'heavy_work': heavy_work.gate().said()}} if admin else {})}

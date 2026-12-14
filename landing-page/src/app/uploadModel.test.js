@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { changesExisting, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
+import { afterPreviewError, askFootKey, askNotes, changesExisting, pickHint, stageAll, stagedIds, uploadLimits, hasExcel, previewFormulaLines, movedLines, choiceProblem, filesProblem, firstChoice, resultLine, stagedPayload, stem, uploadPayload, uploadProblem, withKeyColumn, withKind, withTarget } from "./uploadModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -37,9 +37,93 @@ test("key columns are toggled without mutating, and a new target clears them", (
 test("files are checked for type and total size before sending", () => {
   assert.equal(filesProblem([file("a.xlsx"), file("b.csv")]), "");
   assert.match(filesProblem([file("a.pdf")]), /只收 .xlsx 和 .csv/);
-  assert.match(filesProblem([file("a.xlsx", 6 * 1024 * 1024), file("b.xlsx", 6 * 1024 * 1024)]), /上限 10.0 MB/);
+  assert.equal(filesProblem([file("a.xlsx", 6 * 1024 * 1024), file("b.xlsx", 6 * 1024 * 1024)]), "");   // the limit is each file's, as the service applies it
+  assert.match(filesProblem([file("a.xlsx", 1024), file("大.csv", 11 * 1024 * 1024)]), /大\.csv.*11\.0 MB.*上限 10\.0 MB/);
   assert.equal(filesProblem([]), "先选择文件");
   assert.equal(stem("订单.2026.xlsx"), "订单.2026");
+});
+
+test("the size limit is the one the service says, when it says one", () => {
+  const big = [file("a.csv", 150 * 1024 * 1024)];
+  assert.match(filesProblem(big), /上限 10.0 MB/);
+  assert.equal(filesProblem(big, 200 * 1024 * 1024), "");
+  assert.match(filesProblem([file("a.csv", 250 * 1024 * 1024)], 200 * 1024 * 1024), /上限 200.0 MB/);
+  assert.match(uploadProblem(big, [firstChoice("a.csv", NAMES)], NAMES), /上限 10.0 MB/);
+  assert.equal(uploadProblem(big, [firstChoice("a.csv", NAMES)], NAMES, 200 * 1024 * 1024), "");
+});
+
+test("a staged file is named by its id, with the same target, way and name as before", () => {
+  const files = [file("产品.xlsx"), file("订单.csv"), file("新.csv")];
+  const choices = [
+    firstChoice("产品.xlsx", NAMES),
+    withKeyColumn(withKind(firstChoice("订单.csv", NAMES), "update_by_key"), "订单号", true),
+    { ...firstChoice("新.csv", NAMES), name: " 新数据 " },
+  ];
+  const body = stagedPayload(" 小林 ", files, ["id1", "id2", "id3"], choices);
+  assert.equal(body.who, "小林");
+  assert.deepEqual(body.files, [
+    { staged: "id1" },
+    { staged: "id2", target: "订单", mode: "update_by_key", key_columns: ["订单号"] },
+    { staged: "id3", name: "新数据" },
+  ]);
+  assert.equal(changesExisting(body), true);
+});
+
+test("above the old caps a refused preview becomes a question: no preview at this size, the overwrite warning, and the way on", () => {
+  const over = stagedPayload("", [file("订单.csv")], ["id1"], [withKind(firstChoice("订单.csv", NAMES), "overwrite")]);
+  const said = Object.assign(new Error("订单.csv：这么大的文件不能预览（超过 1,000,000 个单元格或 10 MB）：请直接上传"), { code: 400, previewUnavailable: true });
+  const review = afterPreviewError(over, said);
+  assert.deepEqual([review.payload, review.moved, review.boards, review.formulaNotes], [over, [], null, []]);
+  const notes = askNotes(review);
+  assert.equal(notes[0], said.message);
+  assert.ok(notes.some((line) => /整表换成新文件/.test(line)), notes.join("\n"));   // the overwrite warning the pick step shows
+  assert.equal(askFootKey(review), "data.upl.askFootUnavailable");
+  assert.equal(askFootKey({ moved: [{}], boards: null }), "data.upl.askFoot");
+  assert.equal(askFootKey({ moved: [], boards: null }), "data.upl.askFootFormulas");
+  assert.deepEqual(askNotes({ moved: [], boards: null }), []);
+  // update by key above the caps: the service refuses it in words, which stays an error on the pick step
+  assert.equal(afterPreviewError(over, Object.assign(new Error("超过 1,000,000 个单元格的文件不能按主键更新"), { code: 400 })), null);
+  // a new dataset is not previewed at all (a CSV that changes nothing that exists)
+  assert.equal(changesExisting(stagedPayload("", [file("新.csv")], ["id2"], [firstChoice("新.csv", NAMES)])), false);
+});
+
+test("an Excel file past Excel's own cap, more files than one upload takes, or more bytes than one person may stage, are refused before sending", () => {
+  const raised = 200 * 1024 * 1024;
+  assert.match(filesProblem([file("大.xlsx", 12 * 1024 * 1024)], raised), /大\.xlsx.*12\.0 MB.*10\.0 MB/);
+  assert.equal(filesProblem([file("大.csv", 12 * 1024 * 1024)], raised), "");
+  assert.match(filesProblem([file("a.csv"), file("b.csv"), file("c.csv")], raised, { files: 2 }), /最多 2 个文件/);
+  assert.match(filesProblem([file("a.csv", 6 * 1024 * 1024), file("b.csv", 6 * 1024 * 1024)], raised, { bytes: 10 * 1024 * 1024 }), /12\.0 MB.*10\.0 MB/);
+  assert.equal(filesProblem([file("a.csv"), file("b.csv")], raised, { files: 2, bytes: raised }), "");
+});
+
+test("the pick hint says the limit is each file's, and Excel's own when the limit was raised", () => {
+  assert.match(pickHint(10 * 1024 * 1024), /每个文件不超过 10\.0 MB/);
+  assert.doesNotMatch(pickHint(10 * 1024 * 1024), /合计/);
+  assert.match(pickHint(200 * 1024 * 1024), /200\.0 MB.*\.xlsx.*10\.0 MB/);
+});
+
+test("files are staged together; when one is refused the others are discarded and the refusal is said", async () => {
+  const discarded = [];
+  const stage = async (f) => (f.name === "bad.csv" ? Promise.reject(new Error("refused")) : { staged: `id-${f.name}` });
+  await assert.rejects(stageAll([file("a.csv"), file("bad.csv"), file("c.csv")], stage, async (ids) => discarded.push(...ids)), /refused/);
+  assert.deepEqual(discarded.sort(), ["id-a.csv", "id-c.csv"]);
+  assert.deepEqual(await stageAll([file("a.csv")], stage, async () => assert.fail("nothing to discard")), ["id-a.csv"]);
+  assert.deepEqual(stagedIds({ files: [{ staged: "x" }, { filename: "b.csv", content_base64: "" }] }), ["x"]);
+  assert.deepEqual(stagedIds(null), []);
+});
+
+test("the limits read the same from the answer anyone gets and from an admin's, where each is {value, default, setting}", () => {
+  const plain = { limits: { upload_max_bytes: 200 * 1024 * 1024, staged_files: 3, staged_bytes: 600 * 1024 * 1024 } };
+  const admin = { limits: Object.fromEntries(Object.entries(plain.limits).map(([k, v]) => [k, { value: v, default: 1, setting: `ONTOPOC_${k.toUpperCase()}` }])) };
+  for (const readiness of [plain, admin]) {
+    const { maxBytes, quota } = uploadLimits(readiness);
+    assert.deepEqual([maxBytes, quota], [200 * 1024 * 1024, { files: 3, bytes: 600 * 1024 * 1024 }]);
+    assert.match(pickHint(maxBytes), /200\.0 MB/);
+    assert.match(filesProblem([file("a.csv"), file("b.csv"), file("c.csv"), file("d.csv")], maxBytes, quota), /最多 3 个文件/);
+    assert.match(filesProblem([file("a.csv", 250 * 1024 * 1024)], maxBytes, quota), /上限 200\.0 MB/);
+  }
+  assert.deepEqual(uploadLimits({}), { maxBytes: 10 * 1024 * 1024, quota: { files: undefined, bytes: undefined } });
+  assert.deepEqual(uploadLimits(null).maxBytes, 10 * 1024 * 1024);
 });
 
 test("two files writing the same dataset are refused", () => {

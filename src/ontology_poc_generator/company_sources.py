@@ -9,6 +9,7 @@ from pathlib import PurePath
 import re
 import zipfile
 
+from ontology_poc_generator.lang import tr
 from ontology_poc_generator.sql_names import ROW_NAMES
 
 MAX_BYTES = 10 * 1024 * 1024  # ponytail: whole file in memory; stream rows if customers bring bigger exports
@@ -22,6 +23,31 @@ _FORMULA = re.compile(rb'<(?:\w+:)?f[\s>/]')   # a formula element in a sheet's 
 
 class SourceFileError(ValueError):
     """The uploaded file cannot be read as business data; the message is shown to the user."""
+
+
+class TooManyCells(SourceFileError):
+    """A CSV past its cell cap (_capped): a workspace upload whose setting allows more reads it a row at a time instead (workspace_datasets)."""
+
+
+def not_utf8_text() -> str:
+    return tr('CSV 文件不是 UTF-8 或 GBK 编码，请另存为 UTF-8 后再上传', 'The CSV file is not in UTF-8 or GBK; save it as UTF-8 and upload it again')
+
+
+def too_many_cells_text(cap: int) -> str:
+    return tr(f'这个 CSV 文件超过 {cap:,} 个单元格，读不完：请拆成几个文件，或只留要用的列', f'This CSV file has more than {cap:,} cells and cannot be read: split it into several files, or keep only the columns you need')
+
+
+def not_a_table_text(suffix: str) -> str:
+    return tr(f'数据表只支持 {" / ".join(TABLE_SUFFIXES)}，不支持 {suffix or "无扩展名"} 文件', f'A data table can only be {" / ".join(TABLE_SUFFIXES)}, not a {suffix or "no-extension"} file')
+
+
+def csv_error_text(exc) -> str:
+    return tr(f'无法作为 CSV 读取（可能有单元格超过 {csv.field_size_limit()} 个字符，或引号没有配对）：{exc}',
+              f'Cannot be read as CSV (a cell may be longer than {csv.field_size_limit()} characters, or a quote is not closed): {exc}')
+
+
+def no_rows_text() -> str:
+    return tr('文件里没有数据行：第一行应是表头，下面是数据', 'The file has no data rows: the first row should be the header, with data below it')
 
 
 def _cell(value) -> str | None:
@@ -166,18 +192,47 @@ def _decode(data: bytes) -> str:
             return data.decode(encoding)
         except UnicodeDecodeError:
             continue
-    raise SourceFileError('CSV 文件不是 UTF-8 或 GBK 编码，请另存为 UTF-8 后再上传')
+    raise SourceFileError(not_utf8_text())
 
 
-def _capped(rows) -> list[list]:
-    """The rows of a CSV, refused in words past MAX_CELLS cells."""
+def _capped(rows, cap: int | None = None) -> list[list]:
+    """The rows of a CSV, refused in words past `cap` cells (MAX_CELLS when not given)."""
+    cap = MAX_CELLS if cap is None else cap
     out, cells = [], 0
     for r in rows:
         cells += max(len(r), 1)   # an empty line costs a row
-        if cells > MAX_CELLS:
-            raise SourceFileError(f'这个 CSV 文件超过 {MAX_CELLS:,} 个单元格，读不完：请拆成几个文件，或只留要用的列')
+        if cells > cap:
+            raise TooManyCells(too_many_cells_text(cap))
         out.append(r)
     return out
+
+
+def data_cells(all_rows: list[list]) -> int:
+    """The cells of a CSV's rows below its header (header_at), as _capped counts a line: what a workspace upload's cell setting (ONTOPOC_UPLOAD_MAX_CELLS)
+    holds. The header and the title and blank lines above it are not counted."""
+    at = header_at(all_rows)
+    return 0 if at is None else sum(max(len(r), 1) for r in all_rows[at + 1:])
+
+
+def data_cells_in(data: bytes) -> int:
+    """data_cells of a CSV file's bytes, read a row at a time: only the first rows that are not blank are kept, to find the header as _start finds it."""
+    cells, kept, above = 0, [], None
+    for r in csv.reader(io.StringIO(_decode(data))):
+        cells += max(len(r), 1)
+        if above is None and _width(r) > 0:
+            kept.append((r, cells))
+            if len(kept) == 10:
+                above = kept[_start([row for row, _ in kept])][1]
+    if above is None:
+        above = kept[_start([row for row, _ in kept])][1] if kept else cells
+    return cells - above
+
+
+def whole_read_cap_text(cap: int) -> str:
+    """A CSV read whole (company_sources.MAX_CELLS on every line, its header included) refused by that count while its data rows fit the cell setting."""
+    return tr(f'这个 CSV 文件连同表头和它上面的行超过 {cap:,} 个单元格，这是整个读入的文件最多能有的，虽然数据行本身没有超过设置：请拆成几个文件，或只留要用的列',
+              f'This CSV file has more than {cap:,} cells counting its header and any lines above it, the most a file read whole may hold, though its data rows '
+              'alone are within the setting: split it into several files, or keep only the columns you need')
 
 
 def _formula_text(value) -> str:
@@ -234,24 +289,28 @@ def _read_xlsx(data: bytes, places: bool = False) -> dict[str, tuple[list[dict],
             written.close()
 
 
-def _sheets(filename: str, data: bytes, places: bool = False) -> dict:
-    """One uploaded table file to its sheets; a CSV is one sheet named after the file."""
+def _sheets(filename: str, data: bytes, places: bool = False, cells: int | None = None, data_cap: int | None = None) -> dict:
+    """One uploaded table file to its sheets; a CSV is one sheet named after the file. A CSV is refused past `cells` lines' cells (_capped: every line, the
+    header included, as always) and, with `data_cap`, past that many cells below its header (data_cells)."""
     suffix = PurePath(filename).suffix.lower()
     if suffix not in TABLE_SUFFIXES:
-        raise SourceFileError(f'数据表只支持 {" / ".join(TABLE_SUFFIXES)}，不支持 {suffix or "无扩展名"} 文件')
+        raise SourceFileError(not_a_table_text(suffix))
     if not data:
-        raise SourceFileError('文件是空的')
+        raise SourceFileError(tr('文件是空的', 'The file is empty'))
     if suffix == '.csv':
         try:
-            return {PurePath(filename).stem: _records(_capped(csv.reader(io.StringIO(_decode(data)))), places=places)}
+            rows = _capped(csv.reader(io.StringIO(_decode(data))), cells)
+            if data_cap is not None and data_cells(rows) > data_cap:
+                raise TooManyCells(too_many_cells_text(data_cap))
+            return {PurePath(filename).stem: _records(rows, places=places)}
         except csv.Error as exc:   # a cell longer than the reader allows, a stray quote that runs to the end of the file
-            raise SourceFileError(f'无法作为 CSV 读取（可能有单元格超过 {csv.field_size_limit()} 个字符，或引号没有配对）：{exc}') from None
+            raise SourceFileError(csv_error_text(exc)) from None
     return _read_xlsx(data, places)
 
 
 def _bundle(sources: dict, file: dict, purpose: str | None) -> dict:
     if not sources:
-        raise SourceFileError('文件里没有数据行：第一行应是表头，下面是数据')
+        raise SourceFileError(no_rows_text())
     return {
         'schema': 'company_source_bundle.v1',
         'decision': (purpose or '').strip() or DEFAULT_PURPOSE,
@@ -260,12 +319,13 @@ def _bundle(sources: dict, file: dict, purpose: str | None) -> dict:
     }
 
 
-def load_table_file(filename: str, data: bytes, purpose: str | None = None, places: bool = False) -> dict:
-    """One table file as a source bundle; with places each sheet also carries 'row_numbers' (see _records), for the workspace's upload to name a row."""
+def load_table_file(filename: str, data: bytes, purpose: str | None = None, places: bool = False, cells: int | None = None, data_cap: int | None = None) -> dict:
+    """One table file as a source bundle; with places each sheet also carries 'row_numbers' (see _records), for the workspace's upload to name a row. `cells`:
+    a CSV's cap on every line's cells, when not MAX_CELLS; `data_cap`: its cap on the cells below its header (a workspace upload's cell setting)."""
     if len(data) > MAX_BYTES:
         raise SourceFileError(f'文件太大（{len(data) // 1024 // 1024} MB），上限 {MAX_BYTES // 1024 // 1024} MB')
     sources = {name: {'records': records, 'requests': [], **info}
-               for name, (records, info) in _sheets(filename, data, places).items() if records}
+               for name, (records, info) in _sheets(filename, data, places, cells, data_cap).items() if records}
     return _bundle(sources, {'name': PurePath(filename).name, 'kind': 'table', 'sha256': hashlib.sha256(data).hexdigest()}, purpose)
 
 

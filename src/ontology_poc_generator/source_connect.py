@@ -13,9 +13,9 @@ database's address, account or server text.
 """
 from __future__ import annotations
 
+from ontology_poc_generator.import_limits import pull_max_bytes, statement_seconds
 from ontology_poc_generator.lang import tr
 import contextlib
-import importlib
 import importlib.util
 import ipaddress
 import json
@@ -33,11 +33,11 @@ DRIVERS = {'postgresql': ('pg8000', 'pg8000'), 'mysql': ('pymysql', 'PyMySQL'), 
 TLS_MODES = ('required', 'none')
 CONNECT_SECONDS = 10
 LIST_SECONDS = 10   # the whole table list: the database stops it after this
-STATEMENT_SECONDS = 60
+STATEMENT_SECONDS = 60   # the default of ONTOPOC_STATEMENT_SECONDS (import_limits.statement_seconds, the value in force)
 CANCEL_SECONDS = 5   # how long a cancelled statement's acknowledgement is waited for (SQL Server)
 MAX_TABLES = 500
-MAX_PULL_ROWS = 500_000   # rows one pull reads into memory; more is refused, with the count, rather than cut
-MAX_PULL_BYTES = 200 * 1024 * 1024   # the payload one pull reads (the text and bytes of the cells, counted as they arrive); more is refused
+MAX_PULL_ROWS = 500_000   # the default of ONTOPOC_PULL_MAX_ROWS (import_limits): rows one pull reads into memory; more is refused, with the count, rather than cut
+MAX_PULL_BYTES = 200 * 1024 * 1024   # the default of ONTOPOC_PULL_MAX_BYTES (import_limits): the payload one pull reads (the text and bytes of the cells, counted as they arrive); more is refused
 FETCH_ROWS = 2000
 GENERIC = '连不上这个数据源，或读取时出了错。请让管理员看详情'   # what the tests and the Chinese page read
 
@@ -203,7 +203,7 @@ def describe(exc: BaseException, password: str) -> str:
             return tr(f'查询超过时限，已被数据库停掉', f'The query ran past the time limit and the database stopped it')
         return tr(f'数据库说：{scrub(message, password)}', f'The database said: {scrub(message, password)}')
     if isinstance(cause, (TimeoutError, socket.timeout)):   # before the (number, text) branch below: an OS error has args of that shape too
-        return tr(f'连接超时或读取超时（连接 {CONNECT_SECONDS} 秒、读取 {STATEMENT_SECONDS} 秒没有应答）', f'The connection or the read timed out (no answer within {CONNECT_SECONDS} seconds to connect or {STATEMENT_SECONDS} seconds to read)')
+        return tr(f'连接超时或读取超时（连接 {CONNECT_SECONDS} 秒、读取 {statement_seconds()} 秒没有应答）', f'The connection or the read timed out (no answer within {CONNECT_SECONDS} seconds to connect or {statement_seconds()} seconds to read)')
     if isinstance(cause, ConnectionRefusedError):
         return tr('连接被对方拒绝：地址或端口不对，或数据库没有在听', 'The other side refused the connection: the address or port is wrong, or the database is not listening')
     if isinstance(arg, int) and len(exc.args) > 1:   # PyMySQL: (error number, message)
@@ -309,6 +309,21 @@ class Connection:
         """(the column names, up to `limit` rows) of a table named in tables(); SourceError past MAX_PULL_BYTES."""
         raise NotImplementedError
 
+    def count(self, table: str, cap: int) -> int | None:
+        """How many rows the table has, counted no further than cap + 1, so a table over the cap is told before a row of it is read; None when this
+        connection cannot count (then the stream itself stops at the cap)."""
+        return None
+
+    def stream(self, table: str, limit: int):
+        """(the column names, an iterator of lists of rows): up to `limit` rows as they come, never the whole table at once. Closing the iterator ends the
+        read. Here, read() a batch at a time; the database connections stream from their cursor."""
+        columns, rows = self.read(table, limit)
+
+        def batches():
+            for at in range(0, len(rows), FETCH_ROWS):
+                yield rows[at:at + FETCH_ROWS]
+        return columns, batches()
+
     def close(self) -> None:
         raise NotImplementedError
 
@@ -339,6 +354,9 @@ class _Sql(Connection):
     def _select(self, quoted: str, limit: int) -> str:
         return f'SELECT * FROM {quoted} LIMIT {limit}'
 
+    def _counted(self, quoted: str, cap: int) -> str:
+        return f'SELECT COUNT(*) FROM (SELECT 1 FROM {quoted} LIMIT {cap}) AS counted'
+
     def _batches(self, sql: str):
         """(column names, an iterator of lists of rows): the rows as they come, never the whole result at once. Closing the iterator ends the statement."""
         raise NotImplementedError
@@ -352,24 +370,50 @@ class _Sql(Connection):
         try:
             found = self._listed()[:MAX_TABLES]
         finally:
-            self._within(STATEMENT_SECONDS)
+            self._within(statement_seconds())
         return [{'name': t['name'], 'kind': tr('视图', 'View') if t['kind'] == 'VIEW' else tr('表', 'Table'), 'rows': t['rows'], 'approx': True, 'supported': self._supported(t['parts']),
                  'note': None if self._supported(t['parts']) else tr('模式名或表名里有点或引号，分不清是哪张表，不支持读取', 'The schema or table name has a dot or a quote, so it is unclear which table it is, and reading it is not supported')} for t in found]
 
     def _supported(self, parts: tuple) -> bool:
         return not any('.' in p or '"' in p or '`' in p for p in parts)
 
-    def read(self, table: str, limit: int) -> tuple[list[str], list[tuple]]:
-        found = next((t for t in self._listed() if t['name'] == table), None)   # only a name the database itself listed is ever put into SQL
+    def _found(self, table: str) -> str:
+        """The table quoted for SQL: only a name the database itself listed is ever put into SQL. Looked up once per connection (count, then stream)."""
+        known = getattr(self, '_known', None)
+        if known is not None and known[0] == table:
+            return known[1]
+        found = next((t for t in self._listed() if t['name'] == table), None)
         if found is None or not self._supported(found['parts']):
             raise SourceError(tr(f'数据源里没有“{table}”这张表，或这个账号读不了它，或它的名字里有点或引号，不支持读取', f'The source has no table "{table}", or this account cannot read it, or its name has a dot or a quote, which is not supported'))
-        columns, batches = self._batches(self._select(self._quoted(found['parts']), int(limit)))
-        rows, weight = [], 0
+        self._known = (table, self._quoted(found['parts']))
+        return self._known[1]
+
+    def count(self, table: str, cap: int) -> int | None:
+        return int(self._query(self._counted(self._found(table), int(cap) + 1))[1][0][0])
+
+    def stream(self, table: str, limit: int):
+        """As Connection.stream, from the cursor, with the byte cap (ONTOPOC_PULL_MAX_BYTES) counted as the batches arrive: past it SourceError, and the
+        statement is closed."""
+        columns, batches = self._batches(self._select(self._found(table), int(limit)))
+        cap = pull_max_bytes()
+
+        def weighed():
+            weight = 0
+            try:
+                for batch in batches:
+                    weight += sum(_weigh(r) for r in batch)
+                    if weight > cap:
+                        raise SourceError(tr(f'“{table}”超过约 {cap // 1024 // 1024} MB，一次读不完。在数据库里建一个只含需要的行和列的视图，再读那个视图', f'"{table}" is over about {cap // 1024 // 1024} MB and cannot be read in one go. Create a view with only the rows and columns you need in the database, and read that view'))
+                    yield batch
+            finally:
+                batches.close()
+        return columns, weighed()
+
+    def read(self, table: str, limit: int) -> tuple[list[str], list[tuple]]:
+        columns, batches = self.stream(table, limit)
+        rows = []
         try:
             for batch in batches:
-                weight += sum(_weigh(r) for r in batch)
-                if weight > MAX_PULL_BYTES:
-                    raise SourceError(tr(f'“{table}”超过约 {MAX_PULL_BYTES // 1024 // 1024} MB，一次读不完。在数据库里建一个只含需要的行和列的视图，再读那个视图', f'"{table}" is over about {MAX_PULL_BYTES // 1024 // 1024} MB and cannot be read in one go. Create a view with only the rows and columns you need in the database, and read that view'))
                 rows.extend(batch)
         finally:
             batches.close()
@@ -382,7 +426,7 @@ class _Sql(Connection):
 def _dial(address: str, port: int) -> socket.socket:
     """A connected socket to the address that was checked, with the read time limit as a last stop behind the database's own."""
     sock = socket.create_connection((address, port), CONNECT_SECONDS)
-    sock.settimeout(STATEMENT_SECONDS + 5)
+    sock.settimeout(statement_seconds() + 5)
     return sock
 
 
@@ -422,7 +466,7 @@ class Postgres(_Sql):
         raw.autocommit = True
         conn = cls(raw, password)
         conn._query('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY')   # a write is refused by the server, whatever the account may do
-        conn._within(STATEMENT_SECONDS)
+        conn._within(statement_seconds())
         return conn
 
     def _within(self, seconds: int) -> None:
@@ -480,7 +524,7 @@ class MySql(_Sql):
         sock = _dial(address, port)
         try:
             raw = driver.connect(host=host, port=port, database=database, user=user, password=password, charset='utf8mb4', connect_timeout=CONNECT_SECONDS,
-                                 read_timeout=STATEMENT_SECONDS + 5, write_timeout=STATEMENT_SECONDS + 5, autocommit=True, defer_connect=True,
+                                 read_timeout=statement_seconds() + 5, write_timeout=statement_seconds() + 5, autocommit=True, defer_connect=True,
                                  **({'ssl': _tls_context(ca_pem)} if tls == 'required' else {'ssl_disabled': True}))
             raw.connect(sock)
         except BaseException:
@@ -489,7 +533,7 @@ class MySql(_Sql):
         conn = cls(raw, password)
         conn._cursors = importlib.import_module('pymysql.cursors')
         conn._query('SET SESSION TRANSACTION READ ONLY')
-        conn._within(STATEMENT_SECONDS)
+        conn._within(statement_seconds())
         return conn
 
     def _within(self, seconds: int) -> None:
@@ -741,12 +785,12 @@ class SqlServer(_Sql):
         sock = _dial(address, port)   # the checked address is dialled; the name is only what the certificate is checked against
         try:
             raw = driver.connect(dsn=host, port=port, database=database, user=user, password=password, sock=sock, cafile=context, login_timeout=CONNECT_SECONDS,
-                                 timeout=STATEMENT_SECONDS, autocommit=False, readonly=True, appname='ontopoc', disable_connect_retry=True)
+                                 timeout=statement_seconds(), autocommit=False, readonly=True, appname='ontopoc', disable_connect_retry=True)
         except BaseException:
             sock.close()
             raise
         conn = cls(raw, password)
-        conn._within(STATEMENT_SECONDS)
+        conn._within(statement_seconds())
         return conn
 
     def _query(self, sql: str) -> tuple[list[str], list[tuple]]:
@@ -777,6 +821,9 @@ class SqlServer(_Sql):
     def _select(self, quoted: str, limit: int) -> str:
         return f'SELECT TOP ({limit}) * FROM {quoted}'
 
+    def _counted(self, quoted: str, cap: int) -> str:
+        return f'SELECT COUNT(*) FROM (SELECT TOP ({cap}) * FROM {quoted}) AS counted'   # one_select takes no constant after TOP (…): * it is
+
     def _wait(self, seconds: float) -> None:
         tds = getattr(self.raw, '_tds_socket', None)
         if tds is not None:
@@ -787,8 +834,8 @@ class SqlServer(_Sql):
         a server that sends a row now and then would never trip it. Each receive may wait only for what is left; past the limit the statement is cancelled and the
         read refused, so the pull fails and writes no version."""
         sql = one_select(sql)
-        deadline = monotonic() + STATEMENT_SECONDS
-        late = SourceError(tr(f'查询超过时限（{STATEMENT_SECONDS} 秒），已经取消', f'The query ran past the time limit ({STATEMENT_SECONDS} seconds) and was cancelled'))
+        deadline = monotonic() + statement_seconds()
+        late = SourceError(tr(f'查询超过时限（{statement_seconds()} 秒），已经取消', f'The query ran past the time limit ({statement_seconds()} seconds) and was cancelled'))
         cursor = self.raw.cursor()
 
         def left() -> None:

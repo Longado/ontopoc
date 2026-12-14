@@ -477,6 +477,34 @@ def select(conn, user: dict | None, query: dict) -> dict:
     return {'table': got['frame'], 'rows': rows, 'used': got['used'], 'fields': got['fields'], **({'pivot': _pivot_counts(conn, got)} if got['walk'] else {})}
 
 
+def select_some(conn, user: dict | None, query: dict, enough) -> dict:
+    """As select (no pivot counts), but the rows read in pages in their order, stopping once enough(the rows so far) holds: a caller with a cap reads at most
+    a page past it, never the whole table. {'rows', 'used', 'complete': whether every row the query picks was read}."""
+    got = _select(conn, user, query)
+    sel = got['sel']
+    frame, s = sel['frame'], sel['frame']['sql']
+    where, params = _condition(sel)
+    rows, last = [], None
+    while True:
+        after = f' AND {s["rid"]} > ?' if last is not None else ''
+        page = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE ({where}){after} ORDER BY {s["rid"]} LIMIT {SOME_PAGE}',
+                            [*params, *([last] if last is not None else [])]).fetchall()
+        if not page:
+            return {'rows': rows, 'used': got['used'], 'complete': True}
+        last = page[-1][0]
+        rids = [g[0] for g in page]
+        pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
+        for g in page:
+            r = _row(frame, pos[g[0]], num[g[0]], dict(zip(s['columns'], g[1:])), g[0])
+            if all(test(r) for test in sel['post']):
+                rows.append(r)
+                if enough(rows):
+                    return {'rows': rows, 'used': got['used'], 'complete': False}
+
+
+SOME_PAGE = 200   # the rows select_some reads at once
+
+
 def _key_sql(columns: list[str], readable: list[str]) -> list[str] | None:
     """The canonical form of each key column, as SQL; None when one of them is hidden from this person or gone (its value reads as None: no key)."""
     if any(c not in readable for c in columns):

@@ -298,7 +298,7 @@ class SlowPullTests(base.SourceCase):
 
     def open_db(self, host, address, port, database, user, password, tls, ca_pem=None):
         self.opened.append((address, port, database, user, password, host, tls))
-        return source_connect.SqlServer(Raw([('dbo', 'orders', 'TABLE', 30)], [(f'A{i:03d}', i) for i in range(30)], description=(('订单号',), ('金额',)), delay=0.25), password)
+        return source_connect.SqlServer(Raw([('dbo', 'orders', 'TABLE', 30)], [(30,)], [(f'A{i:03d}', i) for i in range(30)], description=(('订单号',), ('金额',)), delay=0.25), password)   # the listing, the capped count, the rows
 
     def test_a_pull_that_runs_past_the_time_limit_fails_and_writes_no_version(self):
         with self.service() as (base_url, out):
