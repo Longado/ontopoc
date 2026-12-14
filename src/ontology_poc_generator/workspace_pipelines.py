@@ -251,6 +251,15 @@ def _may_write(conn, names, user: dict | None) -> None:
     rights.refuse_dataset(conn, user, [n for n in dict.fromkeys(names) if not dataset_hidden(conn, n, user)], TypeRefused, detail=lambda code: {'code': code})
 
 
+def _may_write_now(conn, names, user: dict | None) -> None:
+    """_may_write inside the run's write: an output kept from the runner since the run began is not there for them now (the words _check_outputs says), so it is
+    refused here rather than left out of the check and written."""
+    for name in dict.fromkeys(names):
+        if dataset_hidden(conn, name, user):
+            raise TypeRefused(tr(f'没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset called "{name}" to write to, and this name cannot be used to create one'), 409)
+    _may_write(conn, names, user)
+
+
 def _may_write_outputs(conn, spec: dict, user: dict | None) -> None:
     _may_write(conn, _outputs(spec), user)
 
@@ -802,7 +811,7 @@ def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, 
         measured_inputs = not any(not_measured(conn, d) for d in input_versions(conn, versions))   # an input written before marking leaves this unmeasured too
         conn.execute('BEGIN IMMEDIATE')   # apply_upload joins a transaction its caller holds
         try:
-            _may_write(conn, [s['name'] for s in content['spec']['steps'] if s['type'] == 'output' and s['id'] in outputs], user)   # again, in the write: a list changed while it computed holds
+            _may_write_now(conn, [s['name'] for s in content['spec']['steps'] if s['type'] == 'output' and s['id'] in outputs], user)   # again, in the write: a list changed while it computed holds
             for step in content['spec']['steps']:
                 if step['type'] != 'output' or step['id'] not in outputs:
                     continue
