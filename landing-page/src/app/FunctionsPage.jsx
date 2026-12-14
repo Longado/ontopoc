@@ -32,7 +32,7 @@ export function FunctionsPage({ route }) {
       {state.status === "loading" && !listing && <p className="muted">{t("functions.loading")}</p>}
       {listing && editing && (
         <FunctionForm key={editing === "new" ? "new" : `${editing.id}@${editing.version}`} fn={editing === "new" ? null : editing} limits={listing.limits}
-          onDone={done} onCancel={() => setEditing(null)} />
+          onDone={done} onCancel={() => { setEditing(null); reload(); }} />
       )}
       {listing && !editing && functions.length === 0 && <EmptyState icon="play" title={t("functions.empty.title")} text={t("functions.empty.text")} />}
       {listing && !editing && functions.length > 0 && (
