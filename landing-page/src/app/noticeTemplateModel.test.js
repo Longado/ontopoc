@@ -50,3 +50,9 @@ test("each try and each e-mail has a line, and only the e-mails that can be sent
   assert.equal(deliveryText({ user: "Vera", outcome: "queued", tries: [{}], resend_of: 4 }), "Vera · Waiting to be sent · 1 try · Sent again");
   assert.deepEqual(resendable({ deliveries: [{ id: 1, can_resend: true }, { id: 2, can_resend: false }] }).map((d) => d.id), [1]);
 });
+
+test("a placeholder left open in the subject is not closed by the body", () => {
+  assert.match(templateProblem({ ...FORM, subject: "Order {{order_id", body: "x}} done" }, PLACEHOLDERS), /\{\{/);
+  assert.match(templateProblem({ ...FORM, subject: "Order }}", body: "{{recipient" }, PLACEHOLDERS), /\{\{/);
+  assert.equal(templateProblem(FORM, PLACEHOLDERS), "");
+});
