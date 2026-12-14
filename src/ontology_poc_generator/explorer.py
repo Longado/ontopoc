@@ -558,21 +558,22 @@ def select_some(conn, user: dict | None, query: dict, enough) -> dict:
     worked = ''.join(f', {column_sql(d, s["guard"])}' for d in formulas)
     keys, cut = [f'derived:{d["english_name"]}' for d in formulas], 1 + len(s['columns'])
     rows, last = [], None
-    while True:
-        after = f' AND {s["rid"]} > ?' if last is not None else ''
-        page = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])}{worked} FROM {s["name"]} WHERE ({where}){after} ORDER BY {s["rid"]} LIMIT {SOME_PAGE}',
-                            [*params, *([last] if last is not None else [])]).fetchall()
-        if not page:
-            return {'rows': rows, 'used': got['used'], 'complete': True}
-        last = page[-1][0]
-        rids = [g[0] for g in page]
-        pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
-        for g in page:
-            r = _row(frame, pos[g[0]], num[g[0]], dict(zip(s['columns'], g[1:cut])), g[0], worked=dict(zip(keys, g[cut:])))
-            if all(test(r) for test in sel['post']):
-                rows.append(r)
-                if enough(rows):
-                    return {'rows': rows, 'used': got['used'], 'complete': False}
+    with _every_row(conn) if formulas else nullcontext():   # a set filtered on a formula may read every page: under one Query deadline, as _fetch
+        while True:
+            after = f' AND {s["rid"]} > ?' if last is not None else ''
+            page = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])}{worked} FROM {s["name"]} WHERE ({where}){after} ORDER BY {s["rid"]} LIMIT {SOME_PAGE}',
+                                [*params, *([last] if last is not None else [])]).fetchall()
+            if not page:
+                return {'rows': rows, 'used': got['used'], 'complete': True}
+            last = page[-1][0]
+            rids = [g[0] for g in page]
+            pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
+            for g in page:
+                r = _row(frame, pos[g[0]], num[g[0]], dict(zip(s['columns'], g[1:cut])), g[0], worked=dict(zip(keys, g[cut:])))
+                if all(test(r) for test in sel['post']):
+                    rows.append(r)
+                    if enough(rows):
+                        return {'rows': rows, 'used': got['used'], 'complete': False}
 
 
 SOME_PAGE = 200   # the rows select_some reads at once
