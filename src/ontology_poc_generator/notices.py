@@ -1127,6 +1127,7 @@ def test_send(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         delivery = conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, html, columns_json, at) VALUES (?, ?, 'email', 'queued', ?, ?, ?, ?, ?, ?)",
                                 (run_id, person['id'], address, subject, mail, notice_email.html_of(subject, made['body'], link), json.dumps(made['columns'], ensure_ascii=False), now_text())).lastrowid
         close_run(conn, run_id, detail={'test': True, 'by': person['id']})
+        log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'notify_test', after={'delivery': delivery, 'summary': tr('给自己试发了一封通知邮件', 'Sent a test notice e-mail to themself')})
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')

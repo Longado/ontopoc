@@ -1395,10 +1395,6 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     for key in (EDITED, PROBE_KEY, REPEAT_KEY):
         t(f'notice preview {key}', lena, 'POST', '/api/workspace/actions/notify/preview', {'action': NEW_ORDER['name'], 'key': {'order_id': key}})
     t('notice test', lena, 'POST', '/api/workspace/actions/notify/test', {'action': NEW_ORDER['name'], 'key': {'order_id': EDITED}})
-    settled(out)
-    _, seen = view_of(NEW_ORDER['name'])
-    handles = [d['id'] for run in ((seen or {}).get('notify') or {}).get('runs', []) for d in run.get('deliveries', [])]
-    t('notice resend', lena, 'POST', '/api/workspace/actions/notify/resend', {'delivery': handles[0] if handles else '1.1'})
     # the undos: of each approved delete and of the create (lena), of the edit (her token); bob approves each at once
     records = {r['key'].get('order_id'): r for r in _json(raw(bob, 'GET', '/api/workspace/actions/' + quote(DROP['name']))).get('records', []) if r['state'] == 'approved'}
     for key in DELETED:
@@ -1407,6 +1403,13 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     review('agent undo edit', t('agent undo edit', None, 'POST', '/api/workspace/actions/undo', {'id': edit.get('record'), 'reason': 'wrong price', 'profile': 'desk'}, token=token)[1])
     for action in TRACE_ACTIONS:
         view_of(action['name'])
+    settled(out)   # an e-mail of an approved run, sent again (a test is not)
+    sent_by = [(action['name'], d['id']) for action in (NEW_ORDER, DROP, SET_AMOUNT, RENAME)
+               for run in must(ann.get('/api/workspace/actions/' + quote(action['name'])), 'action page')['notify']['runs'] if not run.get('test')
+               for d in run.get('deliveries', []) if d['can_resend']]   # a row-limited reader is shown no counts of what a run reached (counts_readable): ann, whom no rule limits, sends one again
+    t('notice resend', lena, 'POST', '/api/workspace/actions/notify/resend', {'delivery': sent_by[0][1] if sent_by else '1.1'})   # hers: nothing to send of those she is not shown
+    if sent_by:
+        must(ann.post('/api/workspace/actions/notify/resend', {'delivery': sent_by[0][1]}), 'notice resend')
     # a batch (action_batches): Set amount over her orders but the one a hidden row repeats in key_repeat, in each mode, its replay, her own approval refused,
     # bob's; the undo of it, withdrawn; her token's batch of one order, which bob rejects
     batch = {'action': SET_AMOUNT['name'], 'object_set': {'type': 'order', 'filters': [{'field': 'order_id', 'op': 'ne', 'value': REPEAT_KEY}]}, 'params': {'amount': '1750'},

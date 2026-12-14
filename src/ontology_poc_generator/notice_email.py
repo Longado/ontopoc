@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 
+from ontology_poc_generator.actor import current_actor
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.source_vault import VaultError, seal, unseal
 from ontology_poc_generator.workspace_sources import _directory
@@ -127,7 +128,9 @@ def set_smtp(conn, raw, by: str) -> dict:
         raise SettingRefused(tr('不加密的连接只能连本机的邮件服务器：密码会明文经过网络。请选 starttls 或 ssl', 'A connection without security may only reach a mail server on this machine: the password would cross the network in clear. Choose starttls or ssl'))
     stored = {'host': host, 'port': port, 'from_address': sender, 'tls': tls, 'username': username, 'secret': secret, 'updated_at': now_text(), 'updated_by': by}
     conn.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('smtp', ?)", (json.dumps(stored, ensure_ascii=False),))
-    log_line(conn, by, 'setting:smtp', 'setting_changed', None, {'smtp': {k: stored[k] for k in ('host', 'port', 'from_address', 'tls', 'username')}, 'password': said})
+    actor = current_actor()   # `by` is the account's username here, not the display name the log keeps an id for by default
+    log_line(conn, by, 'setting:smtp', 'setting_changed', None, {'smtp': {k: stored[k] for k in ('host', 'port', 'from_address', 'tls', 'username')}, 'password': said},
+             user_id=actor['id'] if actor and actor.get('username') == by else None)
     return public(conn)
 
 
