@@ -45,6 +45,9 @@ SCHEMA = (
         version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)''',
     '''CREATE TABLE IF NOT EXISTS ask_schedule_sub (
         schedule_id INTEGER NOT NULL, user_id INTEGER NOT NULL, by_user_id INTEGER, at TEXT NOT NULL, PRIMARY KEY (schedule_id, user_id))''',
+    # what an in-app push read, kept beside its notice (notice_link): the types, their hidden columns and the reader's row rule then, and the board's tiles shown
+    '''CREATE TABLE IF NOT EXISTS ask_schedule_read (
+        notice_id INTEGER PRIMARY KEY, schedule_id INTEGER NOT NULL, user_id INTEGER NOT NULL, reads_json TEXT NOT NULL)''',
 )
 
 
@@ -412,6 +415,7 @@ def delete(conn, user: dict | None, payload: dict) -> dict:
     def write():
         conn.execute('DELETE FROM ask_schedule WHERE id = ?', (s['id'],))
         conn.execute('DELETE FROM ask_schedule_sub WHERE schedule_id = ?', (s['id'],))
+        conn.execute('DELETE FROM ask_schedule_read WHERE schedule_id = ?', (s['id'],))
         log_line(conn, _signer(user), f'ask_schedule:{s["id"]}', 'ask_schedule_deleted', {'name': s['name']}, None, user_id=(user or {}).get('id'))
     _write(conn, write)
     return {'ok': True}
@@ -461,9 +465,10 @@ def subscribe(conn, user: dict | None, payload: dict) -> dict:
     return view(conn, s, user)
 
 
-def notice_link(conn, name: str, user: dict | None, cache: dict | None = None) -> dict | None:
-    """The schedule a notice came from, while this person may still read what it repeats and it would still be worked out for them: the push is worked out again under
-    their access now (once per schedule in a listing), so a column or type kept from them since takes the notice away. None takes the notice away."""
+def notice_link(conn, name: str, user: dict | None, notice_id: int | None = None) -> dict | None:
+    """The schedule a notice came from, while this person may still read what it repeats and what the push read is still theirs as it was: no query runs here. The push
+    kept the types it read, the columns kept from the reader then, their row rule then and the board's tiles shown (`ask_schedule_read`); a type they may not see now, a
+    column newly kept from them, a different row rule, a tile the board no longer has, or no record at all, takes the notice away."""
     try:
         s = _one(conn, int(name[len(SUBJECT):]))
     except ValueError:
@@ -472,14 +477,37 @@ def notice_link(conn, name: str, user: dict | None, cache: dict | None = None) -
         return None
     if user is None or user.get('id') is None:
         return {'id': s['id'], 'name': s['name']}
-    key = ('asksched', s['id'], user['id'])
-    if cache is not None and key in cache:
-        still = cache[key]
-    else:
-        still = not isinstance(answer_for(conn, user, s), str)
-        if cache is not None:
-            cache[key] = still
-    return {'id': s['id'], 'name': s['name']} if still else None
+    row = conn.execute('SELECT reads_json FROM ask_schedule_read WHERE notice_id = ? AND user_id = ?', (notice_id, user['id'])).fetchone() if notice_id is not None else None
+    if row is None:
+        return None
+    return {'id': s['id'], 'name': s['name']} if _reads_hold(conn, user, s, json.loads(row[0])) else None
+
+
+def _reads_hold(conn, user: dict, s: dict, reads: dict) -> bool:
+    from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator.object_types import type_id
+    from ontology_poc_generator.row_rules import restriction
+    from ontology_poc_generator.type_access import hidden_columns
+    for english, then in reads['types'].items():
+        if not wq._may_see(conn, user, type_id(english)):
+            return False
+        if not hidden_columns(conn, type_id(english), user) <= set(then['hidden']) or wq._limit_list(restriction(conn, type_id(english), user)) != then['rule']:
+            return False
+    if s['kind'] == 'board' and reads.get('tiles'):
+        record = _board(conn, user, s['target_id'])
+        if record is None or not set(reads['tiles']) <= {c['id'] for c in record['spec']['components']}:
+            return False
+    return True
+
+
+def _read_of(conn, person: dict, english_types, tiles=None) -> dict:
+    """What a push read for this person: each type with the columns kept from them and their row rule now, and the tiles of a board it showed."""
+    from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator.object_types import type_id
+    from ontology_poc_generator.row_rules import restriction
+    from ontology_poc_generator.type_access import hidden_columns
+    types = {e: {'hidden': sorted(hidden_columns(conn, type_id(e), person)), 'rule': wq._limit_list(restriction(conn, type_id(e), person))} for e in sorted(set(english_types))}
+    return {'types': types, 'tiles': sorted(tiles or [])}
 
 
 # --- one person's answer ---------------------------------------------------------------------------------------------------------------------------
@@ -538,7 +566,11 @@ def _question_answer(conn, person: dict, s: dict) -> tuple[str, list[str]] | str
     if got.get('status') not in ANSWERED:
         return 'no_answer'
     facts = _facts(got) or ([('total', 0)] if got.get('status') == 'no_data' else [])
-    return (question, facts) if facts else 'no_answer'
+    if not facts:
+        return 'no_answer'
+    named = [t['id'] for t in got.get('types') or record.get('types') or [] if isinstance(t, dict) and t.get('id')]
+    walked = wq.walked_types(conn, [d['id'] for d in got.get('definitions') or [] if isinstance(d, dict) and 'id' in d])
+    return question, facts, _read_of(conn, person, [*named, *walked])
 
 
 def _component_lines(component: dict) -> tuple[str, list[tuple[str, object]]] | None:
@@ -568,7 +600,9 @@ def _board_answer(conn, person: dict, s: dict) -> tuple[str, list] | str:
     shown = [c for c in (_component_lines(c) for c in components) if c is not None]
     if not shown:
         return 'no_answer'
-    return record['name'], shown
+    types = [c['query']['type'] for c in record['spec']['components'] if 'query' in c]
+    types += [t['id'] for c in components if c.get('status') == 'ok' and c['chart'].get('kind') == 'query' for t in c['result'].get('types') or [] if isinstance(t, dict) and t.get('id')]
+    return record['name'], shown, _read_of(conn, person, types, [c['id'] for c in components if c.get('status') == 'ok'])
 
 
 def _text(kind: str, title: str, body) -> str:
@@ -580,7 +614,7 @@ def _text(kind: str, title: str, body) -> str:
     return '\n'.join([tr(f'看板“{title}”的最新数字（按你能看到的数据算）：', f'Latest numbers of the board "{title}" (worked out on the data you may see):'), *lines])
 
 
-def answer_for(conn, person: dict, s: dict) -> tuple[str, object] | str:
+def answer_for(conn, person: dict, s: dict) -> tuple[str, object, dict] | str:
     with acting_as(person):   # this person's work, whoever's clock set it off (reader_rows)
         return _question_answer(conn, person, s) if s['kind'] == 'question' else _board_answer(conn, person, s)
 
@@ -609,11 +643,15 @@ def run(conn, s: dict, slot: datetime | None, now: datetime | None = None, trigg
                 skip(conn, run_id, person['id'], reason)
                 skipped[reason] = skipped.get(reason, 0) + 1
                 continue
-            title, body = answer
+            title, body, reads = answer
             text = kept_in_both(lambda: _text(s['kind'], title, body))
             if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
                 model_text.check('record', 'notice/scheduled', {'text': text})
-            told += send(conn, run_id, person, s['channel'], f'{SUBJECT}{s["id"]}', None, text, subject)
+            reached = send(conn, run_id, person, s['channel'], f'{SUBJECT}{s["id"]}', None, text, subject)
+            told += reached
+            if s['channel'] in ('in_app', 'both'):   # what it read, kept beside the notice it made (notice_link)
+                notice = conn.execute('SELECT MAX(id) FROM notice WHERE user_id = ? AND action_name = ?', (person['id'], f'{SUBJECT}{s["id"]}')).fetchone()[0]
+                conn.execute('INSERT OR REPLACE INTO ask_schedule_read(notice_id, schedule_id, user_id, reads_json) VALUES (?, ?, ?, ?)', (notice, s['id'], person['id'], json.dumps(reads, ensure_ascii=False)))
         outcome = close_run(conn, run_id, 'sent' if told else 'nobody', detail={'slot': slot.isoformat() if slot else None})
         # the audit log: that it ran, to how many, and the skips by reason code: never a name of what was kept from anyone
         log_line(conn, 'system', f'ask_schedule:{s["id"]}', 'ask_schedule_run', None, {'run': run_id, 'trigger': trigger, 'outcome': outcome, 'told': told, 'skipped': skipped}, user_id=None)
