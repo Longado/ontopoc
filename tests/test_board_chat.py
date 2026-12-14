@@ -66,8 +66,8 @@ class BoardChatTests(UseLayerCase):
         self.assertEqual(status, expect, body)
         return body
 
-    def save(self, client, state):
-        status, saved = client.post('/api/workspace/dashboards', {'name': state['title'], 'spec': state['spec']})
+    def save(self, client, state, scope='private'):
+        status, saved = client.post('/api/workspace/dashboards', {'name': state['title'], 'spec': state['spec'], 'scope': scope})
         self.assertEqual(status, 200, saved)
         return saved
 
@@ -124,10 +124,13 @@ class BoardChatTests(UseLayerCase):
             self.assertTrue(state['tiles'][0]['model_written'])
             self.assertTrue(state['title_model_written'])
             self.assertEqual(self.count(out), 0)
-            saved = self.save(ann, state)   # the person saves: the ordinary board
+            saved = self.save(ann, state, scope='everyone')   # the person saves: the ordinary board
             self.assertEqual(self.count(out), 1)
             opened = ann.get(f'/api/workspace/dashboards/{saved["id"]}')[1]
             self.assertEqual(opened['name'], '本月订单情况总览看板')
+            self.assertNotIn('sources', opened)   # the board's own detail is as it was
+            opened['sources'] = ann.get(f'/api/workspace/dashboards/{saved["id"]}/sources')[1]['sources']
+            self.assertEqual(team['vera'].get(f'/api/workspace/dashboards/{saved["id"]}/sources')[1], {'sources': []})   # a reader is given the board worked out, not what it is made of
             self.assertEqual([s['title'] for s in opened['sources']], ['按状态汇总的订单数量分布图', '全部订单的金额合计，不含任何折扣', '系统里所有订单的总数一共多少'])
             self.assertEqual([s['types'] for s in opened['sources']], [['订单']] * 3)
             self.assertTrue(all(s['query_text'].startswith('SELECT') for s in opened['sources']))

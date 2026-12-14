@@ -332,6 +332,7 @@ CALLS = [
     ('POST', '/api/workspace/explore/chart', {'query': {'type': 'customer'}, 'chart': {'kind': 'number'}}),
     ('GET', '/api/workspace/dashboards', None),
     ('GET', '/api/workspace/dashboards/{board}', None),
+    ('GET', '/api/workspace/dashboards/{board}/sources', None),
     ('POST', '/api/workspace/dashboards/data', {'id': '{board}'}),
     ('POST', '/api/workspace/dashboards/preview', {'name': 'Preview', 'spec': {'components': [{'id': 'n', 'title': 'Orders', 'query': {'type': 'order'}, 'chart': {'kind': 'number'}}], 'filters': []}}),
     ('GET', '/api/workspace/pages', None),   # low-code pages (app_pages): each part worked out for whoever opens it, over what they may read

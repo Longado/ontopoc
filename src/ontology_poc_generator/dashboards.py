@@ -198,8 +198,19 @@ def dashboard_detail(conn, user: dict | None, dashboard_id: int) -> dict:
                 'owner_id': None, 'sign_in_note': sign_in_note(), **({'edit_blocked': blocked} if blocked else {})}
     names = {i: n for i, n in conn.execute('SELECT id, display_name FROM user')}
     names.update({f'role:{i}': n for i, n in conn.execute('SELECT id, name FROM role_def')})
+    return {**record, **_summary(record, user, editor), 'visible_names': [names.get(i, tr('（已删除）', '(deleted)')) for i in record['visible_to']], 'sign_in_note': sign_in_note(), 'owner_id': record['owner_id']}
+
+
+def board_sources(conn, user: dict | None, dashboard_id: int) -> dict:
+    """GET /api/workspace/dashboards/<id>/sources: for the person who may edit the board, the query and the types and properties each tile reads, as this person may read
+    them ({'sources': [{id, title, query_text, types, properties}]}); a tile they can no longer read is not listed. Anyone else gets an empty list: a reader is given the
+    board worked out, not what it is made of."""
+    ensure_schema(conn)
+    record = _found(conn, user, dashboard_id)
+    if not (_owns(user, record) or _is_admin(user) or _editor(conn, user, record)):
+        return {'sources': []}
     from ontology_poc_generator import board_chat   # it reads this module
-    return {**record, 'sources': board_chat.sources(conn, user, record['spec']), **_summary(record, user, editor), 'visible_names': [names.get(i, tr('（已删除）', '(deleted)')) for i in record['visible_to']], 'sign_in_note': sign_in_note(), 'owner_id': record['owner_id']}
+    return {'sources': board_chat.sources(conn, user, record['spec'])}
 
 
 # --- what a board is made of ---------------------------------------------------------------------------------------------------------------------------
