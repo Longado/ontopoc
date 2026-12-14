@@ -8,6 +8,7 @@ import ast
 import base64
 import csv
 import io
+import json
 import re
 import sqlite3
 import unittest
@@ -335,6 +336,38 @@ class SecondRoundTests(DatasetRightsCase):
             self.assertEqual(run['status'], 'failed', run)
             self.assertIn('Only Ann (owner) and admins edit this type.', run['error'])
             self.assertEqual(self.versions(out, 'order_copy'), before)
+
+
+    def test_an_output_hidden_and_listed_away_while_the_run_computes_is_not_written(self):
+        """Review (agy) part 1, item 1: the re-check in the write left out an output hidden from the runner, so a type hidden from him and listed away from him
+        while his run computed was still written."""
+        from unittest import mock
+        from ontology_poc_generator import type_access, workspace_pipelines
+        with self.service() as (base, out):
+            team, ids = self.world(base, listed=False)
+            ann, carl = team['ann'], team['carl']
+            self.ok(ann.post('/api/workspace/pipelines', {'name': 'order_copy', 'description': 'orders as they are', 'spec': COPY_SPEC}))
+            self.assertEqual(self.ok(ann.post('/api/workspace/pipelines/run', {'id': 'order_copy'}))['status'], 'success')
+            self.ok(ann.post('/api/workspace/types', COPY_TYPE))
+            before = self.versions(out, 'order_copy')
+            real = workspace_pipelines._execute
+
+            def hidden(*args, **kwargs):   # while Carl's run computes: Order copy is kept from him and its list names nobody but Ann
+                done = real(*args, **kwargs)
+                conn = open_workspace(out / 'workspace.sqlite')
+                try:
+                    type_access.set_access(conn, 'order_copy', [ids['ann']], 'Admin')
+                    rights._store(conn, 'type', 'order_copy', {'people': [], 'roles': []}, 'Ann')
+                finally:
+                    conn.close()
+                return done
+
+            self.db = FakeDb({'orders': (COLUMNS, orders(codes=(1,) * 12))})
+            self.ok(ann.post('/api/workspace/sources/refresh', {'dataset': '订单'}))
+            with mock.patch.object(workspace_pipelines, '_execute', hidden):
+                status, run = carl.post('/api/workspace/pipelines/run', {'id': 'order_copy'}, **EN)
+            self.assertEqual(self.versions(out, 'order_copy'), before, run)
+            self.assertNotIn('Order copy', json.dumps(run, ensure_ascii=False))   # the type kept from him is not named
 
 
 class CaseDraftRightsTests(drafting.Case):
