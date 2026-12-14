@@ -457,6 +457,36 @@ class CaseDraftRightsTests(drafting.Case):
         self.assertEqual(self.ok(self.ann.get(f'/api/workspace/datasets/{name}'))['current_version'], 1)
 
 
+    def test_a_type_hidden_and_listed_away_while_the_model_answers_stops_the_draft(self):
+        """Review (agy) round 2, item 2: the drafter's gate and sight were checked only before the model call; under the lock only the edit list was, and it
+        leaves out a type the drafter may not see. A type on the set kept from Carl and listed away from him while the model answered must stop the write."""
+        from ontology_poc_generator import type_access
+        model = self.begin({'R1.1': [drafting.R11_POSITIVE]})
+        name = self.draft(['R1.1'])['set']['dataset']
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'drafted_case', 'name': 'Drafted case', 'dataset': name, 'key': ['id'],
+                                                       'properties': [{'column': 'id'}, {'column': 'purpose'}]}))
+        ann = next(u['id'] for u in self.admin.get('/api/users')[1]['users'] if u['username'] == 'ann')
+        real = model.complete_json
+
+        def answering(**kwargs):   # while the model answers, with no lock held: Drafted case kept from Carl, its list naming nobody but Ann
+            conn = open_workspace(self.out / 'workspace.sqlite')
+            try:
+                type_access.set_access(conn, 'drafted_case', [ann], 'Admin')
+                rights._store(conn, 'type', 'drafted_case', {'people': [], 'roles': []}, 'Ann')
+            finally:
+                conn.close()
+            return real(**kwargs)
+
+        model.complete_json = answering
+        status, said = self.carl.post(drafting.DRAFT_URL, {'document': self.doc['id'], 'records': 'executed-records', 'clauses': ['R1.1']}, headers=drafting.EN)
+        self.assertEqual(status, 403, said)
+        self.assertNotIn('Drafted case', said.get('error', ''))
+        conn = open_workspace(self.out / 'workspace.sqlite')
+        try:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM dataset WHERE name = ?', (name,)).fetchone()[0], 1)
+        finally:
+            conn.close()
+
 WRITERS = ('import_records', 'apply_upload', '_set_current', 'carry_model_marks', 'set_own_request')   # the calls that store a dataset version, make it current or change what it keeps (changes_json)
 # SQL that stores, changes or removes a version, its columns, or which is current: the tables of workspace_store, by name (f-strings read with their holes)
 DATASET_SQL = re.compile(r'\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?("?(current_dataset|dataset|column)"?)(\s|\(|$)',
