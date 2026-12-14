@@ -590,7 +590,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
     tooled = profile is not None and bool(profile['content'].get('tools'))
     tools, unmarked = outside_mcp.offered(conn, user, profile) if tooled else ([], set())
     from ontology_poc_generator import function_asks   # it reads published_functions
-    functions = function_asks.offered(conn, user, profile)
+    functions = function_asks.offered(conn, user, profile, _unsayable(conn, sc) if profile is not None and profile['content'].get('functions') else frozenset())
     if functions:   # the published functions it grants and this asker may use now, after everything else the prompt has
         system, version = system + function_asks.prompt_block(functions), f'{version}+{function_asks.PROMPT_VERSION}'
     if tools:   # the outside tools it may call now, after everything else the prompt has (the team's block and any imported skill's)

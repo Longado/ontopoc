@@ -52,6 +52,8 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the model 
     'run_failed': ('函数运行失败了', 'The function failed to run'),
     'model_token': ('带模型步骤的函数不能通过令牌来问，请本人登录页面问', 'A function with a model block cannot be asked through a token: ask at the page, signed in'),
     'no_model': ('本机服务没有模型凭据，带模型步骤的函数不能运行', 'This server has no model credentials, so a function with a model block cannot run'),
+    'model_rows': ('带模型步骤的函数一次最多问 20 种不同的行，这次太多了，模型一次也没问', 'A function with a model block asks about at most 20 different rows, and this run has more: the model was not asked'),
+    'unsent': ('这个函数的模型步骤读到了标了不发送给模型的列，不能运行', 'This function\'s model block reads a column marked not to be sent to the model, so it cannot run'),
     'sandbox': ('这里现在不能运行函数', 'Functions cannot run here now'),
 }
 
@@ -178,7 +180,7 @@ def not_usable(conn, user: dict | None, grants_: list[str]) -> list[str]:
         if number is None:
             continue
         content = version_content(conn, name, number) if element_row(conn, pf.function_id(name)) is not None else None
-        if content is None or not all(pf._input_visible(conn, user, spec) for spec in content['inputs']):
+        if content is None or pf.published(conn, pf.function_id(name)) is None or not all(pf._input_visible(conn, user, spec) for spec in content['inputs']):
             out.append(g)
     return out
 
@@ -200,9 +202,10 @@ def pinned(conn, user: dict | None, profile: str, out: dict) -> dict:
     return out
 
 
-def offered(conn, user: dict | None, profile: dict | None) -> list[dict]:
+def offered(conn, user: dict | None, profile: dict | None, unsayable=frozenset()) -> list[dict]:
     """The functions the question writer is told of through this profile: its grants this person may use now, each with the names it may be told (a column named
-    like one kept from the asker is left out, and a description that says one is not sent)."""
+    like one kept from the asker is left out, and a description that says one is not sent). `unsayable`: the names ask_steps will not let a suggestion hold (hidden
+    types and columns, types outside the profile), left out in the same way."""
     if profile is None or not profile['content'].get('functions'):
         return []
     out = []
@@ -212,17 +215,24 @@ def offered(conn, user: dict | None, profile: dict | None) -> list[dict]:
             if found is None:
                 continue
             content = found['content']
-            kept = _hidden_names(conn, user, content)
+            kept = _hidden_names(conn, user, content) | set(unsayable)
             if _hit(found['name'], kept):   # its own English name holds one: not offered, and nothing of it is named
                 continue
             columns = [c['name'] for c in content['columns'] if not _hit(c['name'], kept)]
             described = content['description'] if content['description'] and not marker_found(content['description']) and not _hit(content['description'], kept) else ''
-            out.append({**found, 'description': described, 'columns': columns, 'hidden': kept})
+            model = (content.get('model') or {}).get('column')
+            out.append({**found, 'description': described, 'columns': columns, 'hidden': kept, **({'model_column': model} if model and not _hit(model, kept) else {})})
     return out
 
 
+def _columns_line(function: dict) -> str:
+    """The output columns as the writer is told them; the column the model block fills says it is model-written."""
+    named = [*function['columns'], *([f'{function["model_column"]} (model-written)'] if function.get('model_column') else [])]
+    return ', '.join(named) or '(none)'
+
+
 def prompt_block(functions: list[dict]) -> str:
-    listed = '\n'.join(f'Function: {f["name"]} (version {f["version"]})\nDescription: {f["description"] or "(none)"}\nOutput columns: {", ".join(f["columns"]) or "(none)"}' for f in functions)
+    listed = '\n'.join(f'Function: {f["name"]} (version {f["version"]})\nDescription: {f["description"] or "(none)"}\nOutput columns: {_columns_line(f)}' for f in functions)
     return ('\n\nPUBLISHED FUNCTIONS THIS AGENT MAY CALL\n'
             'Instead of a plan you may ask code to call ONE of the functions below, in your FIRST reply only: return {"reasoning": "<why>", "functions": [{"function": '
             '"<the name exactly as listed below>"}], "steps": []}. Call one only when its output columns are what the question asks for. Code runs it on the rows the asker '

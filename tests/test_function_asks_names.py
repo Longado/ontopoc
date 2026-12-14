@@ -14,7 +14,7 @@ def block(prompt):
     return prompt[prompt.index(function_asks.BLOCK_START):prompt.index(function_asks.BLOCK_END)]
 
 
-TICKET_WORDS = {**FUNCTION, 'english_name': 'order_tickets', 'name': 'Orders and tickets', 'description': '售后工单 raised for each order',
+TICKET_WORDS = {**FUNCTION, 'english_name': 'order_issues', 'name': 'Orders and issues', 'description': '售后工单 raised for each order',
                 'code': "def process(tables):\n    return [{'order_no': r['订单号'], '问题类型': ''} for r in tables['orders']]\n",
                 'columns': [{'name': 'order_no', 'type': 'text'}, {'name': '问题类型', 'type': 'text'}]}
 
@@ -22,15 +22,15 @@ TICKET_WORDS = {**FUNCTION, 'english_name': 'order_tickets', 'name': 'Orders and
 class UnsayableNamesTests(AskFunctionCase):
     def test_the_name_of_a_type_outside_the_profile_is_in_neither_the_prompt_nor_the_answer(self):
         model = QaAndRowModel()
-        plan = {**CALL, 'functions': [{'function': 'order_tickets'}]}
+        plan = {**CALL, 'functions': [{'function': 'order_issues'}]}
         model.plan = plan
         with self.service(gateway=model) as (base, out):
             team = self.world(base)
             self.publish(team, TICKET_WORDS)
-            made = self.confirmed(team, **{**DESK, 'functions': ['order_tickets']})   # the profile's scope holds order, customer and product: not the ticket type
+            made = self.confirmed(team, **{**DESK, 'functions': ['order_issues']})   # the profile's scope holds order, customer and product: not the ticket type
             status, body = self.ask_through(team['ann'], made['id'], 'Orders?', writes='steps')
             self.assertEqual(status, 200, body)
-            self.assertIn('Function: order_tickets', block(model.prompts[0]))
+            self.assertIn('Function: order_issues', block(model.prompts[0]))
             self.assertNotIn('售后工单', block(model.prompts[0]))
             self.assertNotIn('问题类型', block(model.prompts[0]))
             self.assertEqual([c['column'] for c in body['answer']['objects']['columns']], ['order_no'])

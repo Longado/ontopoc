@@ -256,6 +256,11 @@ def _no_unsent(conn, user: dict | None, specs: list[dict]) -> None:
         elif kind == 'view':
             row = element_row(conn, view_id(spec['view']))
             english = _content(row)['type'] if row is not None and row['content_json'] else None
+        elif kind == 'meanings':   # the codes and labels of one column: kept from the model when that column's values are
+            element = type_id(spec['meanings']['type'])
+            if spec['meanings']['column'] in hidden_values(conn, element) - hidden_columns(conn, element, user):
+                held.append(spec['name'])
+            continue
         else:
             continue
         element = type_id(english) if english else None
