@@ -321,6 +321,9 @@ def _kept_names(conn, user: dict | None) -> list[str]:
             content = _content(row)
             if (may is None and not wq._may_see(conn, user, element_id)) or (may is not None and not may(conn, row, user)):
                 own(content, hidden)
+                for p in (content.get('properties') or []) if may is None else []:   # a type kept from the reader: every column of it too
+                    if isinstance(p, dict):
+                        hidden.extend([p.get('column'), p.get('name'), *other_names.of(p)])
                 continue
             visible = []
             own(content, visible)
@@ -342,7 +345,7 @@ def _names_kept(section: dict, kept: list[str]) -> bool:
     d = section.get('dimensions') or {}
     parts = [section['question'], d.get('group_by') or '', (d.get('period') or {}).get('field') or '', *(x for f in d.get('filters') or [] for x in (f['field'], f['value']))]
     text = ' '.join(parts).lower().replace('_', ' ')
-    return any(_mentions(text, n) for n in kept)
+    return any(_mentions(text, n, plural=True) for n in kept)
 
 
 def _query_section(conn, user: dict | None, s: dict) -> dict:

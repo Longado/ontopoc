@@ -84,15 +84,16 @@ def _words(text: str) -> list[str]:
     return out
 
 
-def _mentions(question: str, name: str) -> bool:
+def _mentions(question: str, name: str, plural: bool = False) -> bool:
     """Whether the question names this: a Chinese name anywhere in it, any other name only as a whole word (an underscore reads as a space on both sides), so
-    a short name such as `id` is not found inside `valid`."""
+    a short name such as `id` is not found inside `valid`. `plural`: also its plural (retrieval keeps the exact word; the check on what a reader may not read is wider)."""
     name = name.lower().replace('_', ' ').strip()
     if not name:
         return False
     if re.search(r'[\u4e00-\u9fff]', name):
         return name in question
-    return re.search(rf'(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])', question) is not None
+    ending = '(?:e?s)?' if plural else ''   # a simple English plural (-s, -es), where the caller asks for it
+    return re.search(rf'(?<![a-z0-9]){re.escape(name)}{ending}(?![a-z0-9])', question) is not None
 
 
 def terms(question: str, sc: dict) -> list[str]:
