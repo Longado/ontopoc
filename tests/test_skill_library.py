@@ -651,3 +651,23 @@ class RoundFiveTests(SkillCase):
         self.assertEqual(answers[0], answers[1])
         self.assertEqual([t[0] for t in answers[0]], [400, 400, 200, 200, 409])
         self.assertEqual(answers[0][0][1], 'no_script')
+
+
+class RoundSixTests(SkillCase):
+    """A viewer reads the confirmed version only: its state, version and proposer too, never those of a draft waiting after it."""
+
+    def test_a_viewer_sees_nothing_of_a_draft_edit(self):
+        seen = []
+        for draft in (True, False):
+            with self.service() as (base, out):
+                team = self.planted_team(base)
+                ann, bob, vera = team['ann'], team['bob'], team['vera']
+                first = self.publish(bob, self.make(ann))
+                if draft:
+                    self.edit(ann, first, files=[{'path': 'SKILL.md', 'text': TONE_V2}])
+                shown = self.ok(vera.get(f'{URL}/order-desk-tone'))
+                every = self.ok(vera.get(URL))
+                listed = [s for s in (every['skills'] if isinstance(every, dict) else every) if s['id'] == 'order-desk-tone']
+                seen.append(({k: shown[k] for k in ('state', 'version', 'proposed_by', 'description')}, [(s['state'], s['version'], s['proposed_by']) for s in listed]))
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0][0]['state'], 'confirmed')

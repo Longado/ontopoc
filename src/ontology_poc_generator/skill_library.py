@@ -450,8 +450,9 @@ def view(conn, user: dict | None, row: dict) -> dict:
     pub = None if out_pub is None else {'version': out_pub['version'], 'confirmed_by': out_pub['confirmed_by'], 'confirmed_at': out_pub['confirmed_at'],
                                         'policy': 'off' if closed(out_pub['content']) else out_pub['content']['policy'], 'has_script': 'script' in out_pub['content'] and not closed(out_pub['content'])}
     out = {'id': public_id(content), 'name': content['name'], 'description': shown['description'], 'scope': content['scope'], 'outside': True,
-           'state': 'personal' if personal else row['state'], 'version': row['version'], 'files': _files_view(shown['files']), 'policy': 'off' if closed(shown) else shown['policy'],
-           'has_script': 'script' in shown and not closed(shown), 'published': pub, 'may_use': may_use(conn, row, user, out_pub['content'] if out_pub else shown), 'proposed_by': row['proposed_by']}
+           'state': 'personal' if personal else row['state'] if person else 'confirmed', 'version': row['version'] if (person or personal) else out_pub['version'], 'files': _files_view(shown['files']), 'policy': 'off' if closed(shown) else shown['policy'],
+           'has_script': 'script' in shown and not closed(shown), 'published': pub, 'may_use': may_use(conn, row, user, out_pub['content'] if out_pub else shown),
+           'proposed_by': row['proposed_by'] if (person or personal) else None}   # a viewer and a token read the confirmed version only: nothing of a draft after it
     if (person or personal) and 'script' in shown and _inputs_visible(conn, user, shown['script']):   # its code and inputs only for who may see all it reads
         out['script'] = shown['script']
     if personal:
