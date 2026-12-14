@@ -430,3 +430,25 @@ class RevokedAndOldTests(TemplateCase):
             self.assertEqual(self.runs(bob)[0].get('deliveries', []), [])
             self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': shown['id']}), nothing)
             self.assertTrue(self.runs(ann)[0]['deliveries'][0]['can_resend'])
+
+    def test_counts_and_handles_cover_only_the_deliveries_the_caller_may_see(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.address(admin, ids, ann='ann@example.test', vera='vera@example.test')
+            self.smtp(admin, sink)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['ann'], ids['vera']]}], channel='email')[0], 200)
+            self.change(bob, admin)
+            self.drained(out)
+            mine, his = self.runs(ann)[0], self.runs(bob)[0]
+            self.assertEqual(mine['counts']['email_sent'], 2)
+            self.assertEqual([d['user'] for d in mine['deliveries']], ['Ann', 'Vera'])
+            self.assertEqual(his['counts']['email_sent'], 1)   # Ann's copy inserted 金额: not there for Bob
+            self.assertEqual([(d['user'], d['id']) for d in his['deliveries']], [('Vera', f'{his["id"]}.1')])   # numbered over what he sees: no gap
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': f'{his["id"]}.2'})[0], 404)
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': f'{his["id"]}.1'})[0], 200)
+            self.drained(out)
+            self.assertEqual([m['to'] for m in sink.messages][-1], ['vera@example.test'])

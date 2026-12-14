@@ -651,9 +651,25 @@ def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: in
 REACHED = ('sent', 'nobody')   # a run's outcomes that say whether anyone was reached (close_run); the others say whether a condition held
 
 
-def run_counts(conn, run_id: int) -> dict:
+def _unseen(conn, run_id: int, user: dict | None) -> set[int]:
+    """The deliveries of a run that inserted a property kept from this person: not there for them (not counted, not listed, not numbered)."""
+    if user is None or not _migrated(conn):
+        return set()
+    row = conn.execute('SELECT subject FROM notify_run WHERE id = ?', (run_id,)).fetchone()
+    action = element_row(conn, row[0]) if row else None
+    type_element = type_id(_content(action)['type']) if action is not None and action.get('content_json') else None
+    kept = hidden_columns(conn, type_element, user) if type_element else set()
+    if not kept:
+        return set()
+    return {i for i, c in conn.execute('SELECT id, columns_json FROM notify_delivery WHERE run_id = ? AND columns_json IS NOT NULL', (run_id,)) if kept & set(json.loads(c))}
+
+
+def run_counts(conn, run_id: int, user: dict | None = None) -> dict:
+    """What one run did, as this person may count it: a delivery that inserted a property kept from them is left out (no `user`: all)."""
     counts = {'in_app_sent': 0, 'email_sent': 0, 'email_failed': 0, 'email_queued': 0, **{f'skipped_{r}': 0 for r in SKIP_REASONS}}
-    for channel, outcome, reason, n in conn.execute('SELECT channel, outcome, reason, COUNT(*) FROM notify_delivery WHERE run_id = ? GROUP BY channel, outcome, reason', (run_id,)):
+    unseen = _unseen(conn, run_id, user)
+    for channel, outcome, reason, n in conn.execute(f'SELECT channel, outcome, reason, COUNT(*) FROM notify_delivery WHERE run_id = ? {"AND id NOT IN (%s)" % ",".join("?" * len(unseen)) if unseen else ""} GROUP BY channel, outcome, reason',
+                                                    (run_id, *sorted(unseen))):
         if outcome == 'skipped':
             counts[f'skipped_{reason}'] = counts.get(f'skipped_{reason}', 0) + n
         elif channel == 'in_app':
@@ -697,26 +713,29 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
             doubled = info.get('doubled') or []
             seen = [f for f in doubled if user is None or _aggregates_readable(conn, english, [{'aggregate': {'relation': f['relation'], 'column': f['column']}}], user)]   # what it says of the far rows: to whoever may read them all
             shown = outcome if told or test or outcome not in REACHED else None   # sent or nobody says whether anyone was reached: as the counts, only to who reads what they were found over
-            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id)} if told or test else {}),
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id, user)} if told or test else {}),
                         **({'doubled': seen} if seen else {}), **({'test': True} if test else {}),
                         **({'deliveries': _deliveries(conn, run_id, action_row, user, people, caches)} if (told or test) and _migrated(conn) else {})})
     return out
 
 
-def _handle(conn, run_id: int, delivery_id: int) -> str:
+def _handle(conn, run_id: int, delivery_id: int, user: dict | None = None) -> str:
     """What a page calls an e-mail of a run: "<run>.<its place among the run's e-mails>". Not the row's own number, which counts every delivery of the workspace, and so
     every one to a person or about a row this reader cannot see."""
-    place = conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' AND id <= ?", (run_id, delivery_id)).fetchone()[0]
+    unseen = _unseen(conn, run_id, user)   # numbered over what this person sees: a gap would say something was left out
+    place = sum(1 for (i,) in conn.execute("SELECT id FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' AND id <= ? ORDER BY id", (run_id, delivery_id)) if i not in unseen)
     return f'{run_id}.{place}'
 
 
-def _delivery_of(conn, handle) -> int | None:
+def _delivery_of(conn, handle, user: dict | None = None) -> int | None:
     """The row of a handle (_handle), or None when there is no such e-mail."""
     found = re.fullmatch(r'([1-9][0-9]{0,15})\.([1-9][0-9]{0,6})', handle) if isinstance(handle, str) else None
     if found is None:
         return None
-    row = conn.execute("SELECT id FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT 1 OFFSET ?", (int(found[1]), int(found[2]) - 1)).fetchone()
-    return row[0] if row else None
+    unseen = _unseen(conn, int(found[1]), user)
+    seen = [i for (i,) in conn.execute("SELECT id FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id", (int(found[1]),)) if i not in unseen]
+    place = int(found[2]) - 1
+    return seen[place] if place < len(seen) else None
 
 
 def _deliveries(conn, run_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> list[dict]:
@@ -728,8 +747,8 @@ def _deliveries(conn, run_id: int, action_row: dict, user: dict | None, people: 
         if kept & set(json.loads(d[8] or '[]')):   # it says what this person may not read: not there for them
             continue
         who = people.get(d[1])
-        out.append({'id': _handle(conn, run_id, d[0]), 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
-                    'resend_of': _handle(conn, run_id, d[7]) if d[7] else None, 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
+        out.append({'id': _handle(conn, run_id, d[0], user), 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
+                    'resend_of': _handle(conn, run_id, d[7], user) if d[7] else None, 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
                     'tries': [{'attempt': n, 'at': when, 'outcome': result, 'reason': why, 'status': code}
                               for n, when, result, why, code in conn.execute('SELECT attempt, at, outcome, reason, smtp_status FROM notify_attempt WHERE delivery_id = ? ORDER BY attempt', (d[0],))]})
     return out
@@ -1154,7 +1173,7 @@ def test_send(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         conn.execute('ROLLBACK')
         raise
     notice_email.wake(conn)
-    return {'delivery': _handle(conn, run_id, delivery), 'state': 'queued'}
+    return {'delivery': _handle(conn, run_id, delivery, user), 'state': 'queued'}
 
 
 def _resend_problem(conn, delivery_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> tuple[int, str] | None:
@@ -1194,7 +1213,7 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         except BaseException:
             conn.execute('ROLLBACK')
             raise
-    delivery_id = _delivery_of(conn, payload.get('delivery')) if has_schema(conn) else None
+    delivery_id = _delivery_of(conn, payload.get('delivery'), user) if has_schema(conn) else None
     if delivery_id is None:
         raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
     found = conn.execute("SELECT r.subject, r.record_id, r.detail_json FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE d.id = ? AND d.channel = 'email' AND r.kind = 'action'", (delivery_id,)).fetchone() if has_schema(conn) else None
@@ -1230,4 +1249,4 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         conn.execute('ROLLBACK')
         raise
     notice_email.wake(conn)
-    return {'delivery': _handle(conn, old[0], made), 'state': 'queued'}
+    return {'delivery': _handle(conn, old[0], made, user), 'state': 'queued'}
