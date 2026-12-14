@@ -302,6 +302,10 @@ NOT_COVERED = {
     'shared_definition': 'value types and shared properties (shared_definitions): a builder with edit_types writes, edits and deletes one',
     'workspace_store.check_bundle': "the early screen's build stores its tables with keeps_current: a name that has a current version keeps it, so no type's rows "
                                     'change (a name with none gets one: no type reads it yet)',
+    'workspace_datasets.own_words': "a version's request to own its model-written words (changes_json): its rows do not change; only the person who uploaded "
+                                    'the version asks, and that upload was held to the lists',
+    'workspace_datasets.confirm_own': "takes the model-written mark off columns of a version (column_mark, changes_json), confirmed by another builder or an "
+                                      'admin: its rows do not change; whether a type\'s list holds for its marks too is not decided',
 }
 
 # Every place in the product that stores a dataset version and makes it current, or removes one (module.function), and what holds it to may_write_dataset.

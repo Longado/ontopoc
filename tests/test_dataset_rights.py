@@ -457,7 +457,7 @@ class CaseDraftRightsTests(drafting.Case):
         self.assertEqual(self.ok(self.ann.get(f'/api/workspace/datasets/{name}'))['current_version'], 1)
 
 
-WRITERS = ('import_records', 'apply_upload', '_set_current')   # the calls that store a dataset version and make it current
+WRITERS = ('import_records', 'apply_upload', '_set_current', 'carry_model_marks', 'set_own_request')   # the calls that store a dataset version, make it current or change what it keeps (changes_json)
 # SQL that stores, changes or removes a version, its columns, or which is current: the tables of workspace_store, by name (f-strings read with their holes)
 DATASET_SQL = re.compile(r'\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?("?(current_dataset|dataset|column)"?)(\s|\(|$)',
                          re.IGNORECASE)
@@ -466,6 +466,8 @@ PRIMITIVES = {   # the writers themselves, and the migration: what calls them is
     'workspace_store.apply_upload': 'stores a planned upload through import_records; its callers are listed',
     'workspace_store._set_current': 'import_records making an earlier version with the same content current again',
     'workspace_store.open_workspace': 'a file made before current_dataset: the latest version of each name, once, on opening',
+    'workspace_store.carry_model_marks': "a version's model-written marks carried from the one it was written over; its callers are listed",
+    'workspace_store.set_own_request': "a version's waiting request to own its model-written words; its callers are listed",
 }
 
 
@@ -518,7 +520,7 @@ class NotCoveredTests(DatasetRightsCase):
     def test_what_has_no_edit_list_yet_is_named_and_not_fixed_silently(self):
         """Groups on types and shared definitions have no edit list yet; the early screen's build stores its tables without moving a current version. Named,
         so taking one on is a decision someone makes, with this test changed beside it."""
-        self.assertEqual(set(rights.NOT_COVERED), {'type_group', 'shared_definition', 'workspace_store.check_bundle'})
+        self.assertEqual(set(rights.NOT_COVERED), {'type_group', 'shared_definition', 'workspace_store.check_bundle', 'workspace_datasets.own_words', 'workspace_datasets.confirm_own'})
         self.assertFalse(set(rights.NOT_COVERED) & set(rights.KINDS))
         with self.service() as (base, out):
             team, ids = self.world(base)
