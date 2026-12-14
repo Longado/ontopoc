@@ -240,3 +240,43 @@ class BoardChatTests(UseLayerCase):
             self.accept(ann, state, body['proposals'][0])
             seen = {w for e, w, _ in model_text.SEEN_ALLOWED if e == 'http'}
             self.assertTrue({f'POST {PROPOSE}', f'POST {APPLY}'} <= seen, seen)   # start has none: its caption is the person's question
+
+    # the review's findings (Antigravity, part 1)
+    def test_a_board_with_a_text_tile_still_lists_its_sources_and_takes_chat_turns(self):
+        text_tile = {'id': 't', 'title': '读一条查询', 'text': 'SELECT count(o) FROM (o:订单)', 'chart': {'kind': 'query'}}
+        model = ChatModel(changes(ADD_COUNT))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            spec = {'components': [text_tile], 'filters': [], 'params': []}
+            saved = self.save(ann, {'title': '文字块', 'spec': spec})
+            status, got = ann.get(f'/api/workspace/dashboards/{saved["id"]}/sources')
+            self.assertEqual(status, 200, got)
+            self.assertEqual([s['id'] for s in got['sources']], ['t'])
+            state = {'title': '文字块', 'spec': spec, 'marked': []}
+            body = self.propose(ann, state, '加订单总数')
+            self.assertEqual(len(body['proposals']), 1)
+            after = self.accept(ann, state, body['proposals'][0])
+            self.assertEqual([t['id'] for t in after['tiles']], ['t', 'c1'])
+            # a stored component with no chart at all (an older record) does not crash the listing
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            try:
+                stored = {'components': [{'id': 'o', 'title': '旧的', 'text': 'SELECT count(o) FROM (o:订单)'}], 'filters': [], 'params': []}
+                conn.execute('UPDATE dashboard SET spec_json = ? WHERE id = ?', (json.dumps(stored, ensure_ascii=False), saved['id']))
+                conn.commit()
+            finally:
+                conn.close()
+            self.assertEqual(ann.get(f'/api/workspace/dashboards/{saved["id"]}/sources')[0], 200)
+
+    def test_the_d1_allowances_cover_only_what_a_person_accepted(self):
+        import re
+        hits = lambda where, key: [a for a in model_text.ALLOWED if a[0] == 'http' and re.fullmatch(a[1], where) and re.fullmatch(a[2], key)]
+        self.assertEqual(hits('POST /api/workspace/dashboards/preview', 'components[0].title'), [])   # an unsaved spec has nothing accepted
+        self.assertEqual(hits('POST /api/workspace/dashboards/preview', 'headline.text'), [])
+        self.assertEqual(hits(f'POST {START}', 'title'), [])   # start makes no model call
+        self.assertEqual(hits(f'POST {START}', 'tiles[0].title'), [])
+        self.assertEqual(hits(f'POST {APPLY}', 'spec.components[0].text'), [])   # board chat makes no text tile
+        self.assertEqual(hits(f'POST {APPLY}', 'preview.components[0].result.text'), [])
+        self.assertTrue(hits(f'POST {APPLY}', 'tiles[0].title'))
+        self.assertTrue(hits('GET /api/workspace/dashboards/3/sources', 'sources[0].title'))
