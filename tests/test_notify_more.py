@@ -37,10 +37,11 @@ SECRET = 'pa55-Kestrel-9431-never-shown'
 # --- a fake SMTP sink ---------------------------------------------------------------------------------------------------------------------------------
 
 class Sink:
-    """A local SMTP server that keeps what it is sent. `refuse_rcpt`: answer 550 to every recipient (a delivery that fails)."""
+    """A local SMTP server that keeps what it is sent. `refuse_rcpt`: answer 550 to every recipient (a delivery that fails). `tempfail`: answer 451 (try later)
+    to the first that many recipient commands; `rcpt_tries` counts every one."""
 
-    def __init__(self, refuse_rcpt=False):
-        self.messages, self.logins, self.refuse_rcpt = [], [], refuse_rcpt
+    def __init__(self, refuse_rcpt=False, tempfail=0):
+        self.messages, self.logins, self.refuse_rcpt, self.tempfail, self.rcpt_tries = [], [], refuse_rcpt, tempfail, 0
         sink = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -67,7 +68,10 @@ class Sink:
                         sender, rcpts = cmd, []
                         say('250 OK')
                     elif word == 'RCPT':
-                        if sink.refuse_rcpt:
+                        sink.rcpt_tries += 1
+                        if sink.rcpt_tries <= sink.tempfail:
+                            say('451 try again later')
+                        elif sink.refuse_rcpt:
                             say('550 no such mailbox here')
                         else:
                             rcpts.append(cmd.split(':', 1)[1].strip().strip('<>'))
