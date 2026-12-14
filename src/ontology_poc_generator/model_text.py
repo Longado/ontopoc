@@ -146,11 +146,11 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     # stands, the titles of tiles marked model_written (and the board's own name, title_model_written) are the model's until a person edits them or saves the board.
     ('http', r'POST /api/workspace/dashboards/chat/propose', r'proposals\[\d+\]\.(caption|title|summary|change\.(caption|title))',
      "a change the model proposes to a board in the chat: its caption, title and the sentence that quotes them are the model's, shown as a proposal the person accepts or leaves"),
-    ('http', r'POST /api/workspace/dashboards/chat/(start|apply)', r'title|spec\.components\[\d+\]\.(title|text)|tiles\[\d+\]\.(title|query_text)|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
+    ('http', r'POST /api/workspace/dashboards/chat/apply', r'title|spec\.components\[\d+\]\.title|tiles\[\d+\]\.(title|query_text)|preview\.(components\[\d+\]\.title|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a board in the chat: titles accepted from the model keep the mark in `marked` (title_model_written for the board's name) until a person edits them or saves the board; each query_text is code's own text of the spec the board saves and runs"),
     # a board a person saved from a draft (board_drafter, board_chat): the captions the model proposed were shown as the model's, and saving the board is the person's
     # acceptance of them (a board is theirs; nothing saves it but their own press), so the saved board shows them as its own
-    ('http', r'(POST /api/workspace/dashboards(/(update|data|preview))?|GET /api/workspace/dashboards(/\d+(/sources)?)?)',
+    ('http', r'(POST /api/workspace/dashboards(/(update|data))?|GET /api/workspace/dashboards(/\d+(/sources)?)?)',
      r'(dashboards\[\d+\]\.name|name|(spec\.)?components\[\d+\]\.title|sources\[\d+\]\.title|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a saved board's name and captions: the person who saved a draft accepted what the model proposed by saving it, and a board is shown as its owner made it"),
 ]

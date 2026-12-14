@@ -125,9 +125,10 @@ def _sources(query: dict, catalog: dict) -> dict:
 def _tile(component: dict, catalog: dict, derived: dict, marked: list[str]) -> dict:
     """One tile: its caption, how it is drawn, the query it runs (code's own text of the spec) and the types and properties it reads, under this person's access;
     a tile this person can no longer read says only that."""
-    base = {'id': component['id'], 'title': component['title'], 'drawn_as': component['chart']['kind'], 'model_written': component['id'] in marked}
+    base = {'id': component['id'], 'title': component['title'], 'drawn_as': (component.get('chart') or {}).get('kind', 'query' if 'text' in component else None),
+            'model_written': component['id'] in marked}
     try:
-        text = _shown(component, catalog, derived)
+        text = component['text'] if 'text' in component else _shown(component, catalog, derived)   # a text tile is its own query
         return {**base, 'query_text': text, 'sources': _sources(compile_query(text, catalog), catalog), 'unreadable': False}
     except (QueryError, KeyError, TypeError, AttributeError):
         return {**base, 'query_text': None, 'sources': {'types': [], 'properties': []}, 'unreadable': True}
@@ -228,7 +229,7 @@ def _make(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, ident
 
 
 def _kind_of(component: dict, catalog: dict, text: str) -> str:
-    kind = component['chart']['kind']
+    kind = (component.get('chart') or {}).get('kind')
     return kind if kind in KINDS else _guess(compile_query(text, catalog))
 
 
@@ -271,7 +272,7 @@ def _change(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, tit
             marked = [m for m in marked if m != touched] + ([touched] if model else [])
         else:
             try:
-                text = _shown(old, catalog, derived)
+                text = old['text'] if 'text' in old else _shown(old, catalog, derived)
                 old_query = compile_query(text, catalog)
                 kind = _kind_of(old, catalog, text)
             except (QueryError, KeyError, TypeError, AttributeError):
