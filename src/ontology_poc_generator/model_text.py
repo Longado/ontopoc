@@ -54,7 +54,7 @@ LABELS = {
     # what an outside MCP tool returned or says of itself (outside_mcp, A3): a call's text, a tool's description, a value a step wrote that the outside text
     # also says. Marked at its own door (outside_mcp.run) like the model's words, and shown only where this label says it is outside text
     # a board change the model proposed in the chat (board_chat): code's own text of its query, which carries the values the model wrote in its conditions
-    'query_model_written': r'query_text|change\.query|spec\.components\[\d+\]\.query\.filters\[\d+\]\.value|tiles\[\d+\]\.query_text|preview\.components\[\d+\]\.result\.query\.filters\[\d+\]\.value',
+    'query_model_written': r'query_text|change\.query|spec\.components\[\d+\]\.(text|query\.filters\[\d+\]\.value(\[\d+\])?)|tiles\[\d+\]\.query_text|preview\.components\[\d+\]\.result\.(text|answer\.(share\.equals|query\.where\[\d+\]\..+)|query\.filters\[\d+\]\.value(\[\d+\])?)',
     'outside_text': r'text|description|value',
 }
 
@@ -148,7 +148,7 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     # stands, the titles of tiles marked model_written (and the board's own name, title_model_written) are the model's until a person edits them or saves the board.
     ('http', r'POST /api/workspace/dashboards/chat/propose', r'proposals\[\d+\]\.(caption|title|summary|change\.(caption|title))',
      "a change the model proposes to a board in the chat: its caption, title and the sentence that quotes them are the model's, shown as a proposal the person accepts or leaves"),
-    ('http', r'POST /api/workspace/dashboards/chat/apply', r'title|spec\.components\[\d+\]\.title|tiles\[\d+\]\.(title|query_text)|preview\.(components\[\d+\]\.title|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
+    ('http', r'POST /api/workspace/dashboards/chat/apply', r'title|spec\.components\[\d+\]\.title|tiles\[\d+\]\.title|preview\.(components\[\d+\]\.title|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a board in the chat: titles accepted from the model keep the mark in `marked` (title_model_written for the board's name) until a person edits them or saves the board; each query_text is code's own text of the spec the board saves and runs"),
     # a board a person saved from a draft (board_drafter, board_chat): the captions the model proposed were shown as the model's, and saving the board is the person's
     # acceptance of them (a board is theirs; nothing saves it but their own press), so the saved board shows them as its own
@@ -158,9 +158,9 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     # ...and exactly these fields of it: the queries a saved board's tiles read, and the values in their conditions (accepted with the change that put them there)
     ('http', r'GET /api/workspace/dashboards/\d+/sources', r'sources\[\d+\]\.query_text',
      "the query each tile of a saved board reads, as code wrote it from what the person accepted in the chat before saving"),
-    ('http', r'(POST /api/workspace/dashboards(/update)?|GET /api/workspace/dashboards/\d+)', r'spec\.components\[\d+\]\.query\.filters\[\d+\]\.value',
-     "a value in a saved board's tile condition: accepted with the change that put it there, then saved by the person (the save answers with the board as saved)"),
-    ('http', r'POST /api/workspace/dashboards/data', r'components\[\d+\]\.result\.query\.filters\[\d+\]\.value',
+    ('http', r'(POST /api/workspace/dashboards(/update)?|GET /api/workspace/dashboards/\d+)', r'spec\.components\[\d+\]\.(text|query\.filters\[\d+\]\.value(\[\d+\])?)',
+     "a value in a saved board's tile condition (in the tile's query text, or in a filter): accepted with the change that put it there, then saved by the person (the save answers with the board as saved)"),
+    ('http', r'POST /api/workspace/dashboards/data', r'components\[\d+\]\.result\.(text|answer\.(share\.equals|query\.where\[\d+\]\..+)|query\.filters\[\d+\]\.value(\[\d+\])?)',
      "the same value, in the saved board's tile as it is worked out when opened"),
 ]
 

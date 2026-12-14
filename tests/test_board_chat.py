@@ -352,8 +352,11 @@ class BoardChatTests(UseLayerCase):
         self.assertTrue(hits('GET /api/workspace/dashboards/3', 'spec.components[0].query.filters[0].value'))
         self.assertTrue(hits('POST /api/workspace/dashboards/data', 'components[0].result.query.filters[0].value'))
         self.assertEqual(hits('GET /api/workspace/dashboards/3/sources', 'sources[0].types[0]'), [])
-        self.assertEqual(hits('GET /api/workspace/dashboards/3', 'spec.components[0].text'), [])
-        self.assertEqual(hits('POST /api/workspace/dashboards/data', 'components[0].result.text'), [])
+        self.assertTrue(hits('GET /api/workspace/dashboards/3', 'spec.components[0].text'))   # a share() or a code-column condition is a query card: its value is in its text
+        self.assertTrue(hits('POST /api/workspace/dashboards/data', 'components[0].result.text'))
+        self.assertTrue(hits('GET /api/workspace/dashboards/3', 'spec.components[0].query.filters[0].value[1]'))   # a list of values
+        self.assertEqual(hits('GET /api/workspace/dashboards/3', 'spec.components[0].title.x'), [])
+        self.assertEqual(hits('POST /api/workspace/dashboards/chat/apply', 'tiles[0].query_text'), [])   # only under the label, never as an allowance
         self.assertEqual(hits('POST /api/workspace/dashboards/preview', 'components[0].result.query.filters[0].value'), [])
 
     def test_a_refused_propose_gives_the_hourly_ask_back(self):

@@ -122,13 +122,26 @@ def _sources(query: dict, catalog: dict) -> dict:
     return {'types': [catalog['types'][k]['name'] for k in keys], 'properties': list(dict.fromkeys(p for _, p in reads))}
 
 
+def _code_text(text: str, catalog: dict) -> str:
+    """A query as code writes it from what it compiled (no alias or comment of the model's); text that does not compile (a parameter, a type no longer readable) is left as it was."""
+    try:
+        return to_text(compile_query(text, catalog), catalog)
+    except (QueryError, KeyError, TypeError, AttributeError):
+        return text
+
+
+def canonical_spec(spec: dict, catalog: dict) -> dict:
+    """The board with each text tile's query written by code, so no route sends back a query string as it was typed."""
+    return {**spec, 'components': [{**c, 'text': _code_text(c['text'], catalog)} if 'text' in c else c for c in spec['components']]}
+
+
 def _tile(component: dict, catalog: dict, derived: dict, marked: list[str]) -> dict:
     """One tile: its caption, how it is drawn, the query it runs (code's own text of the spec) and the types and properties it reads, under this person's access;
     a tile this person can no longer read says only that."""
     base = {'id': component['id'], 'title': component['title'], 'drawn_as': (component.get('chart') or {}).get('kind', 'query' if 'text' in component else None),
             'model_written': component['id'] in marked}
     try:
-        text = component['text'] if 'text' in component else _shown(component, catalog, derived)   # a text tile is its own query
+        text = _code_text(component['text'], catalog) if 'text' in component else _shown(component, catalog, derived)   # a text tile is its own query, as code writes it
         query = compile_query(text, catalog)
         return {**base, 'query_text': text, 'sources': _sources(query, catalog), 'unreadable': False, 'has_values': bool(query['where'] or query['share'])}   # a value in a condition or in share(ref = value)
     except (QueryError, KeyError, TypeError, AttributeError):
@@ -224,7 +237,7 @@ def _make(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, ident
         raise _Left(str(exc)) from None
     try:
         with _heavy(user):
-            checked = _component(conn, user, sc, catalog, derived, {'kind': kind, 'query': text, 'caption': caption}, ident)
+            checked = _component(conn, user, sc, catalog, derived, {'kind': kind, 'query': to_text(query, catalog), 'caption': caption}, ident)
             _dry_run(conn, user, checked)
     except _Drop:
         raise _Left(hidden_text()) from None
@@ -275,7 +288,7 @@ def _change(conn, user: dict | None, sc: dict, catalog: dict, derived: dict, tit
             marked = [m for m in marked if m != touched] + ([touched] if model else [])
         else:
             try:
-                text = old['text'] if 'text' in old else _shown(old, catalog, derived)
+                text = _code_text(old['text'], catalog) if 'text' in old else _shown(old, catalog, derived)
                 old_query = compile_query(text, catalog)
                 kind = _kind_of(old, catalog, text)
             except (QueryError, KeyError, TypeError, AttributeError):
@@ -325,6 +338,7 @@ def propose(conn, gateway, user: dict | None, payload) -> dict:
     message = _message(payload)
     title, spec, marked = _board(payload)
     sc, catalog, derived = _context(conn, user)
+    spec = canonical_spec(spec, catalog)
     with _heavy(user):   # given back before the model is asked
         parts = _inputs(conn, sc, message)
         sent, definitions = _catalog_for_model(conn, sc, parts)
@@ -371,6 +385,7 @@ def apply_change(conn, user: dict | None, payload) -> dict:
     mark off."""
     title, spec, marked = _board(payload)
     sc, catalog, derived = _context(conn, user)
+    spec = canonical_spec(spec, catalog)
     try:
         title, spec, marked, _ = _change(conn, user, sc, catalog, derived, title, spec, marked, payload.get('change'))
     except _Left as exc:
