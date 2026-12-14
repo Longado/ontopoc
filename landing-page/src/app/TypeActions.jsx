@@ -17,6 +17,7 @@ import { useAuth } from "./Auth.jsx";
 import { isAdmin } from "./authModel.js";
 import { capabilityOf, channelChoices, notSetUpText, ready } from "./readinessModel.js";
 import { useReadiness } from "./useReadiness.js";
+import { NoticeDeliveries, NoticeTemplate } from "./NoticeTemplate.jsx";
 
 /** The notice conditions as rows: a property of the row compared as in the action's own conditions, or an aggregate over one relation (count, sum, average,
  * smallest or largest of a column at the other end) compared with a number. All must hold. */
@@ -182,6 +183,7 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
               </div>
             )}
           </div>
+          <NoticeTemplate name={name} type={type} notify={notify} emailReady={notify.email_ready !== false && ready(readiness, "email")} onSaved={onSaved} />
           <div className="inline">
             <button className="secondary" disabled={!!problem} onClick={() => send(noticePayload(name, notify, settings), () => setSaved(true))}>{t("actions.notice.save")}</button>
             {problem && <span className="muted small">{problem}</span>}
@@ -192,6 +194,7 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
       {wantsEmail && notify.email_ready === false && <p className="warn small">{t("actions.notice.emailNotReady")}</p>}
       {error && <p className="error">{error}</p>}
       {!notify.conditions_hidden && <NoticeRuns runs={notify.runs ?? []} />}
+      {!notify.conditions_hidden && <NoticeDeliveries runs={notify.runs ?? []} onChanged={onSaved} />}
     </div>
   );
 }

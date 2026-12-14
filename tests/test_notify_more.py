@@ -19,6 +19,7 @@ import time
 from unittest import mock
 from urllib.parse import quote
 
+from ontology_poc_generator import notice_email
 from tests.test_derived_properties import DerivedTestCase, ORDER, RELATIONS
 from tests.test_explorer import CUSTOMERS, ORDERS
 from tests.test_object_relations import CUSTOMER
@@ -518,6 +519,12 @@ class Breaker:
 
 
 class SendingTests(NotifyCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(notice_email, 'TRIES', 1)   # these cases look at one try's reason and its time; retries are tests/test_notice_templates.py's
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def smtp_at(self, admin, port, password=SECRET, tls='none'):
         status, body = admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': port, 'from_address': 'ontopoc@example.test', 'tls': tls,
                                                              'username': 'mailer', 'password': password}})
