@@ -26,6 +26,12 @@ A profile may also name outside MCP tools it may call (outside_mcp, A3: `tools`,
 each said when it was written), only with the skill ask_steps. Naming or changing them is an edit like any other, confirmed by another person; what a tool
 says is outside text, shown labelled, and a profile without tools is exactly what it was.
 
+A profile also carries settings for its chat: up to MAX_INSTRUCTIONS characters of instructions, preset questions each with an input hint (`presets`, shown by
+the chat as buttons that fill the box), a follow-up suggestions switch (`follow_ups`: the writer is asked for up to three, code checks and labels them) and a
+rows-per-query cap (`row_cap`, DEFAULT_ROW_CAP, at most MAX_ROW_CAP: it cuts a list's objects and a grouping's groups, workspace_questions; narrow() carries it).
+It may grant published functions (`functions`: a name, or name@version) that its Q&A may call as the asker (function_asks). Each is an edit like any other:
+another person confirms it, a token cannot make it, and a profile that sets none is exactly what it was.
+
 A profile may carry an access list (`access`: {'people': user ids, 'roles': of viewer, builder, admin}): who may pick and use it once it is confirmed. Without
 one it is open to everyone eligible, as before. With one, a confirmed profile is shown, picked and asked through (at the page, over MCP or with a token, and
 through a published link: profile_links, where a reader not on the list reads 410 "gone") only by the people it names, the people whose role it names, its
