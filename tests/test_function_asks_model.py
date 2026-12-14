@@ -14,13 +14,14 @@ class QaAndRowModel:
     model = 'recorded-model'
 
     def __init__(self):
-        self.plans, self.rows = 0, 0
+        self.plans, self.rows, self.prompts, self.plan = 0, 0, [], CALL   # the prompts of the Q&A's own requests; the plan it answers with
 
     def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None, **_):
         request = json.loads(user_prompt)
         if 'asked' in request:
             self.plans += 1
-            return ModelCompletion('test', 'recorded-model', json.dumps(CALL, ensure_ascii=False))
+            self.prompts.append(system_prompt)
+            return ModelCompletion('test', 'recorded-model', json.dumps(self.plan, ensure_ascii=False))
         self.rows += 1
         return ModelCompletion('test', 'recorded-model', json.dumps({'basis': 'the row', 'answer': REPLIES[request['inputs']['order_no']]}), usage=TOKENS)
 

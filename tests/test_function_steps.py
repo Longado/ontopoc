@@ -360,5 +360,20 @@ class PromptAndViewTests(FunctionCase):
             self.assertEqual(model.calls, 0)
 
 
+class MeaningsInputTests(FunctionCase):
+    def test_the_meanings_of_a_column_kept_from_the_model_cannot_feed_a_model_block_but_another_columns_may(self):
+        with self.service() as (base, out):
+            team = self.world(base, switch=False)
+            admin, ann = team['admin'], team['ann']
+            codes = {'name': 'codes', 'meanings': {'type': 'order', 'column': '状态码'}}
+            model = {'prompt': 'Describe $order_no', 'column': 'note'}
+            self.ok(admin.post('/api/workspace/types/privacy', {'id': 'order', 'column': '金额', 'hide_values': True}))
+            self.propose(ann, english_name='other_column', inputs=[codes], model=model)   # the amount is kept from the model, the status codes are not
+            self.ok(admin.post('/api/workspace/types/privacy', {'id': 'order', 'column': '状态码', 'hide_values': True}))
+            refused = self.propose(ann, 409, english_name='kept_column', inputs=[codes], model=model)
+            self.assertEqual(refused['code'], 'unsent')
+            self.assertIn('codes', refused['error'])
+
+
 if __name__ == '__main__':
     unittest.main()
