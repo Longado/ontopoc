@@ -440,11 +440,12 @@ def view(conn, user: dict | None, row: dict) -> dict:
     person = _builder(user) and not _token(user)
     out_pub = None if personal else published_functions.published(conn, row['element_id'])
     shown = content if (person or personal) else out_pub['content']   # a viewer reads what is confirmed
+    closed = lambda c: 'script' in c and not _inputs_visible(conn, user, c['script'])   # a script that reads what this reader may not see reads as no script at all, as run() answers
     pub = None if out_pub is None else {'version': out_pub['version'], 'confirmed_by': out_pub['confirmed_by'], 'confirmed_at': out_pub['confirmed_at'],
-                                        'policy': out_pub['content']['policy'], 'has_script': 'script' in out_pub['content']}
+                                        'policy': 'off' if closed(out_pub['content']) else out_pub['content']['policy'], 'has_script': 'script' in out_pub['content'] and not closed(out_pub['content'])}
     out = {'id': public_id(content), 'name': content['name'], 'description': shown['description'], 'scope': content['scope'], 'outside': True,
-           'state': 'personal' if personal else row['state'], 'version': row['version'], 'files': _files_view(shown['files']), 'policy': shown['policy'],
-           'has_script': 'script' in shown, 'published': pub, 'may_use': may_use(conn, row, user, out_pub['content'] if out_pub else shown), 'proposed_by': row['proposed_by']}
+           'state': 'personal' if personal else row['state'], 'version': row['version'], 'files': _files_view(shown['files']), 'policy': 'off' if closed(shown) else shown['policy'],
+           'has_script': 'script' in shown and not closed(shown), 'published': pub, 'may_use': may_use(conn, row, user, out_pub['content'] if out_pub else shown), 'proposed_by': row['proposed_by']}
     if (person or personal) and 'script' in shown and _inputs_visible(conn, user, shown['script']):   # its code and inputs only for who may see all it reads
         out['script'] = shown['script']
     if personal:
@@ -552,8 +553,9 @@ def attached(conn, user: dict | None, content: dict) -> list[dict]:
     confirmed (one not confirmed, or gone, is left out), then the asker's own personal skills attached to it."""
     out = []
     for name in content.get('library_skills') or []:
-        pub = published_functions.published(conn, element_of('space', name, None)) if NAME.fullmatch(name) else None
-        if pub is not None:
+        row = element_row(conn, element_of('space', name, None)) if NAME.fullmatch(name) else None
+        pub = published_functions.published(conn, row['element_id']) if row is not None and row['content_json'] else None
+        if pub is not None and may_use(conn, row, user, pub['content']):   # the asker's own use right, now: a skill they are not given is not in their prompt
             out.append({k: pub['content'][k] for k in ('name', 'description', 'files')})
     if _me(user) is not None:
         for (element,) in conn.execute("SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ? ORDER BY element_id", (len(f'{PREFIX}u{_me(user)}:'), f'{PREFIX}u{_me(user)}:')):

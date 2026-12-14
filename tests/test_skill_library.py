@@ -578,3 +578,34 @@ class RoundThreeTests(SkillCase):
             kinds = {i['kind'] for i in self.ok(team['bob'].get('/api/workspace/queue'))['items']}
             self.assertIn('skill_run', kinds)
             self.assertNotIn('skill', kinds)
+
+
+class RoundFourTests(SkillCase):
+    def test_a_skill_the_asker_may_not_use_does_not_reach_their_prompt_through_a_shared_profile(self):
+        model = PlanModel(TWO_STEPS, TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            self.publish(bob, self.make(ann, use={'people': [self.user_id(team['admin'], 'ann')], 'roles': []}))
+            self.attached(team, 'sales_desk')
+            self.assertIn('Name the customer first.', self.prompt_of(team, model, 'sales_desk', 'ann'))
+            prompt = self.prompt_of(team, model, 'sales_desk', 'vera')   # Vera is on no use list
+            self.assertNotIn('Name the customer first.', prompt)
+            self.assertNotIn('order-desk-tone', prompt)
+            lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertNotIn('library_skill', lines[-1]['prompt_version'])
+
+    def test_a_skill_whose_script_reads_what_the_reader_may_not_see_reads_as_one_without_a_script(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            self.publish(bob, self.make(ann, script=SCRIPT, policy='allowed'))
+            self.ok(admin.post('/api/workspace/permissions', {'type': 'order', 'visible_to': [self.user_id(admin, 'ann')]}))
+            for who in (bob, team['vera']):
+                shown = self.ok(who.get(f'{URL}/order-desk-tone'))
+                self.assertIs(shown['has_script'], False)
+                self.assertEqual(shown['policy'], 'off')
+                self.assertNotIn('script', shown)
+                self.assertIs(shown['published']['has_script'], False)
+                self.assertEqual(shown['published']['policy'], 'off')
+            self.assertIs(self.ok(ann.get(f'{URL}/order-desk-tone'))['has_script'], True)
