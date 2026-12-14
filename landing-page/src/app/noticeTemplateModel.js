@@ -40,8 +40,10 @@ export function templateProblem(form, placeholders) {
   if (form.subject.length > MAX_SUBJECT || form.body.length > MAX_BODY) return t("notices.tpl.problem.long", { subject: MAX_SUBJECT, body: MAX_BODY });
   const unknown = [...unknownPlaceholders(form.subject, placeholders), ...unknownPlaceholders(form.body, placeholders)];
   if (unknown.length) return t("notices.tpl.problem.unknown", { names: [...new Set(unknown)].map((n) => `{{${n}}}`).join(t("types.semi")) });
-  const rest = `${form.subject} ${form.body}`.replace(PLACEHOLDER, "");
-  if (rest.includes("{{") || rest.includes("}}")) return t("notices.tpl.problem.open");
+  for (const text of [form.subject, form.body]) {   // each on its own: an open one in the subject is not closed by the body
+    const rest = text.replace(PLACEHOLDER, "");
+    if (rest.includes("{{") || rest.includes("}}")) return t("notices.tpl.problem.open");
+  }
   if (form.link && (!form.label.trim() || form.label.length > MAX_LABEL)) return t("notices.tpl.problem.label", { max: MAX_LABEL });
   return "";
 }

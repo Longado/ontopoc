@@ -6,9 +6,10 @@ E-mail goes to the fake SMTP sink of tests/test_notify_more.py."""
 import email
 import email.policy
 import sqlite3
+import unittest
 from unittest import mock
 
-from ontology_poc_generator import notice_email
+from ontology_poc_generator import notice_email, notices
 from tests.api_v1_case import TokenClient
 from tests.test_notify_more import ACTION, ACTION_URL, THE_ORDER, NotifyCase, Sink, SECRET
 
@@ -68,7 +69,7 @@ class SavingTests(TemplateCase):
             self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)
             for bad in ({**TEMPLATE, 'body': 'Hi {{nobody}}'}, {**TEMPLATE, 'subject': '{{金额'}, {**TEMPLATE, 'body': 'x }} y'}, {**TEMPLATE, 'subject': ''},
                         {**TEMPLATE, 'subject': 'S' * 201}, {**TEMPLATE, 'body': 'b' * 4001}, {**TEMPLATE, 'link': {'label': ''}}, {**TEMPLATE, 'link': {'label': 'L' * 41}},
-                        {**TEMPLATE, 'body': '{{ }}'}, {**TEMPLATE, 'extra': 1}, 'text'):
+                        {**TEMPLATE, 'body': '{{ }}'}, {**TEMPLATE, 'subject': 'S {{订单号', 'body': '}} x'}, {**TEMPLATE, 'extra': 1}, 'text'):
                 status, body = self.template(ann, bad)
                 self.assertEqual(status, 400, (bad, body))
             self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)   # refused: nothing changed
@@ -427,7 +428,7 @@ class RevokedAndOldTests(TemplateCase):
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [ids['ann'], ids['bob'], ids['vera']]})[0], 200)
             # the text inserts 金额, kept from Bob (and not in any condition): he is offered nothing and may resend nothing, though Vera may read it
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann'], ids['vera']]})[0], 200)
-            self.assertEqual(self.runs(bob)[0].get('deliveries', []), [])
+            self.assertEqual(self.runs(bob), [])   # the run's only e-mail says what he may not read: no run for him
             self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': shown['id']}), nothing)
             self.assertTrue(self.runs(ann)[0]['deliveries'][0]['can_resend'])
 
@@ -452,3 +453,69 @@ class RevokedAndOldTests(TemplateCase):
             self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': f'{his["id"]}.1'})[0], 200)
             self.drained(out)
             self.assertEqual([m['to'] for m in sink.messages][-1], ['vera@example.test'])
+
+
+class UnitTests(unittest.TestCase):
+    def test_a_5xx_is_for_good_whatever_the_reason_and_a_4xx_or_none_may_pass(self):
+        for reason in ('send_failed', 'connect_failed', 'tls_failed', 'timeout', 'error', 'rejected_recipient', 'rejected_message'):
+            self.assertFalse(notice_email.retryable(reason, 554), reason)
+            self.assertFalse(notice_email.retryable(reason, 500), reason)
+        for reason in ('send_failed', 'connect_failed', 'tls_failed', 'timeout', 'error'):
+            self.assertTrue(notice_email.retryable(reason, None), reason)
+            self.assertTrue(notice_email.retryable(reason, 421), reason)
+
+    def test_the_html_part_splits_paragraphs_on_any_line_ending(self):
+        self.assertEqual(notice_email.html_of('S', 'a\r\n\r\nb\rc\r\nd'), notice_email.html_of('S', 'a\n\nb\nc\nd'))
+        self.assertEqual(notice_email.html_of('S', 'a\r\n\r\nb').count('<p>'), 2)
+
+    def test_a_delivery_a_stopped_service_was_sending_keeps_a_line_for_that_try(self):
+        conn = sqlite3.connect(':memory:')
+        conn.isolation_level = None
+        notices.ensure_schema(conn)
+        conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, at, tries) VALUES (1, 1, 'email', 'sending', 'a@b.test', 's', 't', 'x', 2)")
+        notice_email._interrupted(conn)
+        self.assertEqual(conn.execute('SELECT outcome, reason FROM notify_delivery').fetchone(), ('failed', 'interrupted'))
+        self.assertEqual(conn.execute('SELECT delivery_id, attempt, outcome, reason FROM notify_attempt').fetchall(), [(1, 2, 'failed', 'interrupted')])
+        conn.close()
+
+
+class HiddenRunTests(TemplateCase):
+    def test_a_run_whose_every_delivery_is_unseen_is_not_there_and_other_peoples_tests_do_not_push_real_runs_out(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.address(admin, ids, ann='ann@example.test')
+            self.smtp(admin, sink)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['ann']]}], channel='email')[0], 200)
+            self.change(bob, admin)
+            self.drained(out)
+            self.assertEqual(len(self.runs(ann)), 1)
+            self.assertEqual(self.runs(bob), [])   # all it sent says what Bob may not read: no run for him
+            for _ in range(22):
+                self.assertEqual(ann.post(NOTIFY + '/test', {'action': ACTION['name'], 'key': KEY})[0], 200)
+            self.drained(out)
+            self.assertEqual(len([r for r in self.runs(ann) if not r.get('test')]), 0)   # her own tests fill her list; that is hers
+            self.assertEqual(self.runs(bob), [])
+            self.assertEqual(self.template(ann, {'subject': 'Days {{交付天数}}', 'body': ''}, [{'kind': 'people', 'user_ids': [ids['ann']]}], channel='email')[0], 200)
+            self.change(bob, admin, days='46')
+            self.drained(out)
+            self.assertEqual([r['record'] is not None for r in self.runs(bob)], [True])   # the real run is shown to him, not pushed out by her 22 tests
+
+    def test_a_resend_needs_a_mail_server_and_none_is_offered_without(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            (shown,) = self.runs(ann)[0]['deliveries']
+            self.assertTrue(shown['can_resend'])
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            conn.execute("DELETE FROM setting WHERE key = 'smtp'")
+            conn.commit()
+            conn.close()
+            self.assertFalse(self.runs(ann)[0]['deliveries'][0]['can_resend'])
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 409)

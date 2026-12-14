@@ -152,7 +152,7 @@ def _message(s: dict, to: str, subject: str, body: str, page: str | None = None)
 def html_of(subject: str, body: str, link: str | None = None) -> str:
     """The HTML part of a notice: the subject and the body with every character that HTML reads escaped (what a data value or a person's text holds is text,
     never markup), line breaks kept, and the link's words (and where it goes) as text."""
-    paragraphs = ''.join(f'<p>{html.escape(part, quote=True).replace(chr(10), "<br>")}</p>' for part in body.split('\n\n'))
+    paragraphs = ''.join(f'<p>{html.escape(part, quote=True).replace(chr(10), "<br>")}</p>' for part in body.replace('\r\n', '\n').replace('\r', '\n').split('\n\n'))
     return f'<html><body><h3>{html.escape(subject, quote=True)}</h3>{paragraphs}{f"<p>{html.escape(link, quote=True)}</p>" if link else ""}</body></html>'
 
 
@@ -327,6 +327,9 @@ def _has_table(conn) -> bool:
 def _interrupted(conn) -> None:
     """E-mail a stopped service was sending when it stopped: it may or may not have gone, and is not sent again."""
     if _has_table(conn) and conn.execute("SELECT 1 FROM notify_delivery WHERE outcome = 'sending' LIMIT 1").fetchall():   # only then a write
+        migrate(conn)
+        for delivery_id, tries in conn.execute("SELECT id, tries FROM notify_delivery WHERE outcome = 'sending'").fetchall():   # the try it was in the middle of has its line too
+            conn.execute("INSERT INTO notify_attempt(delivery_id, attempt, at, outcome, reason, smtp_status) VALUES (?, ?, ?, 'failed', 'interrupted', NULL)", (delivery_id, max(tries or 0, 1), now_text()))
         conn.execute("UPDATE notify_delivery SET outcome = 'failed', reason = 'interrupted', at = ? WHERE outcome = 'sending'", (now_text(),))
 
 
@@ -336,7 +339,7 @@ _FOR_GOOD = ('no_mail_server', 'password_unreadable', 'interrupted', 'auth_faile
 def retryable(reason: str | None, status: int | None) -> bool:
     """Whether a failure may pass by itself: the server not reached, a handshake or an answer that took too long, or a 4xx try-again-later. A refusal for good (5xx, a
     refused sign-in) never does."""
-    if reason in _FOR_GOOD:
+    if reason in _FOR_GOOD or (status is not None and status >= 500):   # a 5xx is for good, whatever step it came at
         return False
     if reason in ('rejected_recipient', 'rejected_message'):
         return status is not None and 400 <= status < 500
