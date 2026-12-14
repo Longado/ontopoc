@@ -217,3 +217,51 @@ class ShapeTests(ReportCase):
             made = self.make(team['ann'])
             status, body = team['ann'].post(SCHEDULES, {'kind': 'template', 'target': made['id'], 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC', 'channel': 'in_app'})
             self.assertEqual(status, 400, body)
+
+
+class ReviewTests(ReportCase):
+    def test_a_reader_is_not_given_the_authors_question_or_dimensions_and_a_section_naming_what_is_kept_from_them_asks_no_model(self):
+        model = PlanModel(AMOUNT)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            ann, vera, admin = team['ann'], team['vera'], team['admin']
+            made = self.make(ann, sections=[{'heading': 'Money', 'question': AMOUNT_QUESTION, 'dimensions': {'group_by': '金额'}},
+                                           {'heading': 'Orders', 'question': '订单有多少？'}, {'heading': 'Tickets', 'question': '售后工单有多少？'}])
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            hers = self.run_report(vera, made)
+            self.assertEqual([s['status'] for s in hers['sections']], ['closed', 'answered', 'closed'])
+            self.assertEqual(len(model.requests), 1)   # only the section that names nothing kept from her asked the model
+            shown = json.dumps(hers, ensure_ascii=False)
+            for word in ('金额', '售后工单', 'group_by', 'dimensions'):
+                self.assertNotIn(word, shown)
+            self.assertTrue(all('question' not in s for s in hers['sections']))
+            mine = self.run_report(ann, made)   # the author sees their own question and still gets every answer
+            self.assertEqual(mine['sections'][0]['question'], AMOUNT_QUESTION)
+
+    def test_the_length_check_holds_in_either_language(self):
+        from ontology_poc_generator import report_templates as rt
+        from ontology_poc_generator.workspace_questions import MAX_QUESTION
+        dims = {'group_by': 'g' * 60, 'period': {'field': 'f' * 60, 'from': '2026-01-01', 'to': '2026-03-31'}, 'filters': [{'field': 'a' * 60, 'value': 'b' * 100}] * 4}
+        for length in range(MAX_QUESTION - 100, 1, -1):
+            zh, en = rt._forms({'question': 'q' * length, 'dimensions': dims})
+            if len(zh) <= MAX_QUESTION < len(en):
+                break
+        else:
+            self.fail('no length separates the two languages')
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            for lang in ('zh', 'en'):
+                headers = {'headers': {'Accept-Language': lang}, 'origin': None}
+                status, body = ann.post(URL, template(sections=[{'heading': 'Long', 'question': 'q' * length, 'dimensions': dims}]), **headers)
+                self.assertEqual(status, 400, (lang, body))
+
+    def test_an_id_beyond_the_database_range_is_a_404(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            self.make(ann)
+            for route, payload in ((f'{URL}/run', {}), (f'{URL}/update', {'version': 1}), (f'{URL}/delete', {})):
+                self.assertEqual(ann.post(route, {'id': 10 ** 20, **payload})[0], 404, route)
+            self.assertEqual(ann.get(f'{URL}/{10 ** 8}')[0], 404)

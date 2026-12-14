@@ -75,6 +75,28 @@ class RetrieveTests(unittest.TestCase):
         self.assertLessEqual(len(picked), cs.TOP)
 
 
+class ReviewTests(unittest.TestCase):
+    def test_a_short_name_is_matched_as_a_word_not_inside_another_word(self):
+        sc = {'types': {'customer': {'content': {'name': '客户', 'english_name': 'customer', 'properties': [{'column': 'id', 'name': '客户编号'}, {'column': 'policy_amount', 'name': '保单金额'}]}}}}
+        self.assertNotIn('客户', ''.join(cs.terms('Which motor products are valid?', sc)))   # "id" is inside "valid" only
+        self.assertIn('保单', cs.terms('what is the policy amount?', sc))   # an underscore reads as a space, on both sides
+        self.assertIn('编号', cs.terms('the id of a customer', sc))
+        self.assertIn('编号', cs.terms('客户编号是什么', sc))
+
+    def test_a_fence_closes_only_on_its_own_kind_and_an_inline_triple_backtick_opens_none(self):
+        inline = '## One\n\n```SELECT 1``` returns a row.\n\n## Two\n\ntext\n\n## Three\n\nmore\n'
+        self.assertEqual([p['heading'] for p in cs.split('a.md', inline)], ['One', 'Two', 'Three'])
+        nested = '## One\n\n````\n```\n## not a heading\n```\n````\n\n## Two\n\ntext\n'
+        self.assertEqual([p['heading'] for p in cs.split('b.md', nested)], ['One', 'Two'])
+        tilde = '## One\n\n```\n~~~\n## still code\n```\n\n## Two\n\ntext\n'
+        self.assertEqual([p['heading'] for p in cs.split('c.md', tilde)], ['One', 'Two'])
+
+    def test_the_chunks_of_one_long_section_are_cited_once(self):
+        parts = cs.split('long.md', '## Long\n\n' + 'word ' * 800)
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(cs.cites('s', parts), [{'skill': 's', 'file': 'long.md', 'heading': 'Long'}])
+
+
 class ServiceTests(SkillCase):
     def test_a_question_gets_only_the_relevant_sections_and_the_answer_cites_them(self):
         model = PlanModel(TWO_STEPS)
