@@ -191,14 +191,14 @@ class SelectSomeAsBefore(SmallWorld):
     def test_select_some_picks_and_gives_the_formula_as_before_for_every_reader(self):
         """select_some (an action batch's set, action_batches.submit: it reads its rows with a statement of its own) with query_sql.ON and without picks the
         same rows with the same derived values, whole and stopped early, unfiltered, filtered on the formula and on a stored column, for everyone and for lim."""
-        with self.service() as (base, out):
+        with self.service() as (base, out), mock.patch.object(explorer, 'SOME_PAGE', 17):   # pages of 17: 120 things cross page boundaries, whole and early
             conn, askers = self.world(base, out)
             try:
                 asked = 0
                 for user in askers:
                     for query in ({'type': 'thing'}, {'type': 'thing', 'filters': [{'field': 'derived:said', 'op': 'contains', 'value': '1!'}]},
                                   {'type': 'thing', 'filters': [{'field': 'num', 'op': 'gt', 'value': '30'}]}):
-                        for cap in (7, 1000):
+                        for cap in (7, 40, 1000):
                             read = lambda: explorer.select_some(conn, user, explorer.normalize_query(query), lambda rows: len(rows) > cap)
                             query_sql.ON = False
                             try:
@@ -207,7 +207,7 @@ class SelectSomeAsBefore(SmallWorld):
                                 query_sql.ON = True
                             self.assertEqual(outcome(read), old, (user and user['username'], query, cap))
                             asked += old[0] == 'ok'
-                self.assertEqual(asked, 6 * len(askers))
+                self.assertEqual(asked, 9 * len(askers))
             finally:
                 conn.close()
 
@@ -242,13 +242,15 @@ class OneBadCell(SmallWorld):
 class EveryRowUnderTheDeadline(SmallWorld):
     def test_a_read_of_every_row_for_a_derived_field_past_the_deadline_is_refused_as_query_refuses(self):
         """Open question 2 (agreed): the options of a derived field and a filter on it read every row the person may read; past Query's statement deadline
-        the read is refused with Query's code and words, counted, the same words for lim (whose rule keeps half the rows). A page, which reads its own rows,
-        is answered."""
+        the read is refused with Query's code and words, counted, the same words for lim (whose rule keeps half the rows). An action batch's set (select_some) reads its pages under one deadline,
+        refused the same way. A page, which reads its own rows, is answered."""
         with self.service() as (base, out):
             conn, askers = self.world(base, out)
             try:
                 reads = {'options': lambda u: explorer.explore_meta(conn, u, 'thing'),
-                         'filter': lambda u: explorer.explore_table(conn, u, {'type': 'thing', 'filters': [{'field': 'derived:said', 'op': 'contains', 'value': '1'}]}, 1)}
+                         'filter': lambda u: explorer.explore_table(conn, u, {'type': 'thing', 'filters': [{'field': 'derived:said', 'op': 'contains', 'value': '1'}]}, 1),
+                         'batch set': lambda u: explorer.select_some(conn, u, explorer.normalize_query({'type': 'thing', 'filters': [{'field': 'derived:said', 'op': 'contains', 'value': '1'}]}),
+                                                                     lambda rows: False)}   # an action batch's set (select_some): its pages, read under one deadline
                 said = set()
                 for user in askers:
                     for what, read in reads.items():
