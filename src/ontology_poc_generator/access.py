@@ -285,8 +285,6 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
     '/api/workspace/case-templates/confirm',  # a lab template's column mapping, a convention, confirmed by a person (case_template)
     '/api/workspace/skills/confirm',          # a space skill confirmed by a person who did not write or change it (skill_library)
-    '/api/workspace/skills/run',              # a skill's script run, or asked to run: by a person, who reads what they may (skill_library)
-    '/api/workspace/skills/decide',           # a waiting script run approved or rejected by a person who did not ask for it (skill_library)
     '/api/workspace/functions/confirm',       # a function published: confirmed by a person who did not write or change it (published_functions, D19)
     '/api/workspace/shared/confirm',          # a value type or a shared property, confirmed by a person who did not write or change it (shared_definitions, D19)
     '/api/workspace/measures/confirm',        # a measure, confirmed by a person who did not write or change it, with its whole-data value then (measures, D19)
@@ -323,6 +321,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/ask-schedules/resume', '/api/workspace/ask-schedules/subscribe',
                    '/api/workspace/dashboards/chat/start', '/api/workspace/dashboards/chat/propose', '/api/workspace/dashboards/chat/apply',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
+                   '/api/workspace/skills/run', '/api/workspace/skills/decide',   # a script run asked or approved: by a named person, who reads what they may (skill_library)
                    '/api/workspace/skills', '/api/workspace/skills/update',   # a library skill's text and script are written by a named person at the page (skill_library)
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
