@@ -396,6 +396,14 @@ export const runNeeded = (repeats) => send("/api/workspace/needed/run", { repeat
 
 // agent profiles (agent_profiles.py): the team's agents, put forward by one person and confirmed by another; asked through with askQuestion({profile, test})
 export const getProfiles = () => request("/api/workspace/profiles");
+// published functions (published_functions.py): the list with the limits, one with its history, a test run of the draft and a run of the published version
+export const getFunctions = () => request("/api/workspace/functions");
+export const getFunction = (id) => request(`/api/workspace/functions/${encodeURIComponent(id)}`);
+export const proposeFunction = (fields) => send("/api/workspace/functions", fields);   // functionModel.functionPayload
+export const updateFunction = (fields) => send("/api/workspace/functions/update", fields);   // functionModel.editPayload
+export const publishFunction = (fn) => send("/api/workspace/functions/confirm", { id: fn.id, version: fn.version });
+export const debugFunction = (id) => send("/api/workspace/functions/debug", { id });
+export const callFunction = (id) => send("/api/workspace/functions/call", { function: id });
 export const proposeProfile = (fields) => send("/api/workspace/profiles", fields);   // profileModel.profilePayload
 export const updateProfile = (fields) => send("/api/workspace/profiles/update", fields);   // profileModel.editPayload
 export const confirmProfile = (profile) => send("/api/workspace/profiles/confirm", { id: profile.id, version: profile.version });

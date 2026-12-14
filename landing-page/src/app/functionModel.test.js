@@ -128,7 +128,7 @@ test("each model call, tool call and step is a row, and a failed call says so", 
 
 test("a table keeps its model-written column marked in its head, so a sampled answer is never shown as the team's own", () => {
   const view = tableView(RECORD.trace.steps[1].output.sample);
-  assert.deepEqual(view.head, ["order_no", "note (written by the model)"]);
+  assert.deepEqual(view.head, ["order_no", "note (AI-written)"]);
   assert.deepEqual(view.rows, [["A1", "Fine."]]);
   assert.deepEqual(tableView(null), { head: [], rows: [] });
   assert.deepEqual(tableView({ columns: [{ name: "a" }], rows: [[null]] }).rows, [["-"]]);

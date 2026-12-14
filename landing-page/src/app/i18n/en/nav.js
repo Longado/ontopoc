@@ -28,6 +28,7 @@ export default {
   "group.apps.hint": "AI tools answer only from confirmed definitions and refuse the rest",
   "agents": "AI tool access",
   "profiles": "Team agents",
+  "functions": "Functions",
   "mcpservers": "Outside MCP servers",
   "group.settings": "Settings",
   "group.settings.hint": "Who can sign in and what they can see",

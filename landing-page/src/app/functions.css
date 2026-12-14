@@ -1,0 +1,15 @@
+/* the functions page (FunctionsPage.jsx): its list and detail reuse the agents page's layout (profiles.css) */
+.functions .fn-lines { margin: 0; padding-left: 18px; }
+.functions .fn-code { font-family: var(--mono, monospace); font-size: 13px; max-height: 320px; overflow: auto; }
+.functions .fn-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.functions .fn-history li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--grey-line); border-radius: 8px; }
+.functions .fn-run { display: grid; gap: var(--s2); border-top: 1px solid var(--grey-line); padding-top: var(--s2); }
+.functions .fn-summary { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
+.functions .fn-summary div { display: grid; gap: 2px; }
+.functions .fn-summary dd { margin: 0; font-size: 18px; font-weight: 600; }
+.functions .fn-step { border: 1px solid var(--grey-line); border-radius: 8px; padding: 8px 10px; }
+.functions .fn-step summary { cursor: pointer; }
+.functions .fn-inputs { display: grid; gap: 8px; }
+.functions .fn-input { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.functions .fn-input input[type="text"] { width: auto; flex: 1 1 140px; }
+.functions .py-code { width: 100%; font-family: var(--mono, monospace); }
