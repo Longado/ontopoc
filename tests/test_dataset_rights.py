@@ -312,6 +312,37 @@ class SecondRoundTests(DatasetRightsCase):
                 said.append((status, body.get('state'), body.get('code')))
             self.assertEqual(said[0], said[1])
 
+    def test_the_act_s_own_capability_gates_it_and_the_rows_follow_only_the_edit_lists(self):
+        """Review (agy), exact head 605194cb, item 1: a custom role with decide_actions and confirm but not edit_types was refused (code role) every approval and
+        every confirmation of a pipeline whose output backs a type: the rows asked for edit_types on top. The act's own capability gates it; the rows follow
+        the edit lists only, and a person off one is still refused."""
+        with self.service() as (base, out):
+            team, ids = self.copy_world(base)   # order_copy: Ann's pipeline, confirmed by Bob; the type Order copy on its output, listed to nobody but Ann
+            ann, bob, carl, admin = team['ann'], team['bob'], team['carl'], team['admin']
+            self.listing(ann, 'order_copy', people=[ids['carl']])   # Carl is on Order copy's list; Order has none
+            caps = self.ok(admin.get('/api/users/roles'))['caps']['builder']
+            approver = self.ok(admin.post('/api/users/roles', {'name': 'Approver', 'base': 'builder', 'caps': [c for c in caps if c != 'edit_types']}))['role']
+            self.ok(admin.post('/api/users/update', {'id': ids['carl'], 'custom_role': approver['id']}))
+            for column in ('状态码', None):
+                status, body = self.confirm(bob, column)
+                self.assertEqual(status, 200, body)
+            self.ok(ann.post('/api/workspace/actions', self.ACTION))
+            shown = self.ok(bob.get('/api/workspace/actions/set%20amount'))
+            self.ok(bob.post('/api/workspace/actions/confirm', {'id': self.ACTION['name'], 'version': shown['version']}))
+            record = self.ok(bob.post('/api/workspace/actions/submit', {'action': self.ACTION['name'], 'key': {'订单号': 'A000'}, 'params': {'金额': '201.00'}, 'reason': 'agreed'}))['record']
+            self.assertEqual(self.ok(carl.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'}, **EN))['state'], 'approved')
+            batch = {'action': self.ACTION['name'], 'object_set': {'type': 'order', 'filters': [{'field': '订单号', 'op': 'eq', 'value': 'A001'}]},
+                     'params': {'金额': '202.00'}, 'reason': 'agreed', 'mode': 'all'}
+            made = self.ok(bob.post('/api/workspace/actions/batch', batch, **EN))['id']
+            self.assertEqual(self.ok(carl.post('/api/workspace/actions/batch/decide', {'id': made, 'decision': 'approve'}, **EN))['state'], 'approved')
+            self.ok(ann.post('/api/workspace/pipelines/update', {'id': 'order_copy', 'version': self.ok(ann.get('/api/workspace/pipelines/order_copy'))['version'],
+                                                                 'description': 'orders, copied again'}))
+            shown = self.ok(carl.get('/api/workspace/pipelines/order_copy'))
+            self.ok(carl.post('/api/workspace/pipelines/confirm', {'id': 'order_copy', 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}}, **EN))
+            self.listing(ann, 'order', people=[ids['bob']])   # off a list: still refused, with the list's words
+            record = self.ok(bob.post('/api/workspace/actions/submit', {'action': self.ACTION['name'], 'key': {'订单号': 'A000'}, 'params': {'金额': '203.00'}, 'reason': 'agreed'}))['record']
+            self.refused(carl.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'}, **EN), text=REFUSED)
+
     def test_a_refusal_names_no_dataset_kept_from_the_writer_and_reads_the_same_without_it(self):
         with self.service() as (base, out):
             self.db = FakeDb({'orders': (COLUMNS, orders()), 'secret': (['code', 'v'], [('S1', 'x'), ('S2', 'y')])})
