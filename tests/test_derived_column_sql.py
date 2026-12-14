@@ -128,7 +128,7 @@ class SmallWorld(SigningTestCase):
 
 class FormulaUnderTheRule(SmallWorld):
     def test_a_formula_read_for_a_limited_reader_sits_under_their_rule_in_every_statement(self):
-        """Security review, slice D: in every statement of the explorer (a page, a filter on the formula, a chart, its options, page_after) and of the objects page that
+        """Security review, slice D: in every statement of the explorer (a page, a filter on the formula, a chart, its options, page_after, select_some) and of the objects page that
         works the formula out (onto_derived_text), for lim (a row rule) each reading of it sits under `CASE WHEN <their rule> THEN`, as Query's do: SQLite
         never works it out on a row kept from them, whatever order it reads the WHERE in. For someone no rule limits there is no guard."""
         with self.service() as (base, out):
@@ -139,7 +139,8 @@ class FormulaUnderTheRule(SmallWorld):
                          lambda u: explorer.explore_chart(conn, u, {'type': 'thing'}, {'kind': 'bar', 'group': 'derived:said', 'fn': 'count'}),
                          lambda u: explorer.explore_meta(conn, u, 'thing'),
                          lambda u: object_types.type_objects(conn, 'thing', 2, u),
-                         lambda u: explorer.page_after(conn, u, explorer.normalize_query({'type': 'thing'}), 3, 5)]   # /api/v1/objects/load
+                         lambda u: explorer.page_after(conn, u, explorer.normalize_query({'type': 'thing'}), 3, 5),   # /api/v1/objects/load
+                         lambda u: explorer.select_some(conn, u, explorer.normalize_query({'type': 'thing'}), lambda rows: len(rows) > 7)]   # an action batch's set
                 text = derived_properties.DERIVED_TEXT
                 for user in askers:
                     for i, read in enumerate(reads):
@@ -182,6 +183,31 @@ class PageAfterAsBefore(SmallWorld):
                                 self.assertEqual(outcome(read), old, (user and user['username'], query, after, size))
                                 asked += old[0] == 'ok'
                 self.assertEqual(asked, 32)
+            finally:
+                conn.close()
+
+
+class SelectSomeAsBefore(SmallWorld):
+    def test_select_some_picks_and_gives_the_formula_as_before_for_every_reader(self):
+        """select_some (an action batch's set, action_batches.submit: it reads its rows with a statement of its own) with query_sql.ON and without picks the
+        same rows with the same derived values, whole and stopped early, unfiltered, filtered on the formula and on a stored column, for everyone and for lim."""
+        with self.service() as (base, out):
+            conn, askers = self.world(base, out)
+            try:
+                asked = 0
+                for user in askers:
+                    for query in ({'type': 'thing'}, {'type': 'thing', 'filters': [{'field': 'derived:said', 'op': 'contains', 'value': '1!'}]},
+                                  {'type': 'thing', 'filters': [{'field': 'num', 'op': 'gt', 'value': '30'}]}):
+                        for cap in (7, 1000):
+                            read = lambda: explorer.select_some(conn, user, explorer.normalize_query(query), lambda rows: len(rows) > cap)
+                            query_sql.ON = False
+                            try:
+                                old = outcome(read)
+                            finally:
+                                query_sql.ON = True
+                            self.assertEqual(outcome(read), old, (user and user['username'], query, cap))
+                            asked += old[0] == 'ok'
+                self.assertEqual(asked, 6 * len(askers))
             finally:
                 conn.close()
 
