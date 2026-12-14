@@ -611,7 +611,7 @@ RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))
 
 
 def run_time(key: str, path: str, values) -> bool:
-    return ((' /api/workspace/functions' in key or ' /api/workspace/skills' in key or ' /api/v1/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
+    return ((' /api/workspace/functions' in key or ' /api/v1/functions' in key or key.startswith('mcp call_function')) and RUN_MS.fullmatch(path) is not None
             and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
 
 
@@ -621,7 +621,7 @@ TRACE_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>
 
 
 def trace_time(key: str, path: str, values) -> bool:
-    return (key.startswith('trace ') and TRACE_MS.fullmatch(path) is not None and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
+    return (key.startswith('trace ') and (TRACE_MS.fullmatch(path) is not None or (key.endswith(' skill run') and path == '$.record.ms')) and all(isinstance(v, int) and not isinstance(v, bool) for v in values))   # a skill script run's own time too
 
 
 def compared(key: str, a, b) -> dict:
