@@ -522,9 +522,9 @@ class CaseDraftRightsTests(drafting.Case):
         finally:
             conn.close()
 
-WRITERS = ('import_records', 'apply_upload', '_set_current', 'carry_model_marks', 'set_own_request')   # the calls that store a dataset version, make it current or change what it keeps (changes_json)
-# SQL that stores, changes or removes a version, its columns, or which is current: the tables of workspace_store, by name (f-strings read with their holes)
-DATASET_SQL = re.compile(r'\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?("?(current_dataset|dataset|column)"?)(\s|\(|$)',
+WRITERS = ('import_records', 'apply_upload', '_set_current', 'carry_model_marks', 'set_own_request', 'delete_dataset')   # the calls that store a dataset version, make it current, change what it keeps (changes_json) or remove it
+# SQL that stores, changes or removes a version, its columns, its marks, or which is current: the tables of workspace_store, by name (f-strings and + read with their holes)
+DATASET_SQL = re.compile(r'\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?("?(current_dataset|dataset|column|column_mark)"?)(\s|\(|$)',
                          re.IGNORECASE)
 PRIMITIVES = {   # the writers themselves, and the migration: what calls them is what the sweep holds to a check
     'workspace_store.import_records': 'stores a version; its callers are listed',
@@ -533,39 +533,53 @@ PRIMITIVES = {   # the writers themselves, and the migration: what calls them is
     'workspace_store.open_workspace': 'a file made before current_dataset: the latest version of each name, once, on opening',
     'workspace_store.carry_model_marks': "a version's model-written marks carried from the one it was written over; its callers are listed",
     'workspace_store.set_own_request': "a version's waiting request to own its model-written words; its callers are listed",
+    'workspace_datasets.delete_dataset': 'removes a dataset with every version; its callers are listed',
 }
 
 
 def _text(node) -> str | None:
-    """A string constant, or an f-string with each hole read as ?: what the SQL says around what is filled in."""
+    """A string constant, an f-string, or strings joined with +, with each hole read as ?: what the SQL says around what is filled in."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
         return ''.join(v.value if isinstance(v, ast.Constant) else '?' for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _text(node.left), _text(node.right)
+        return None if left is None and right is None else (left or '?') + (right or '?')
     return None
 
 
-def dataset_writers() -> set[str]:
-    """module.function of every place in the product (subpackages too) that calls a writer, under any name it was imported as or handed on as a value, or
-    whose SQL writes the dataset tables (the innermost function around it)."""
+def _writes(text: str | None) -> bool:
+    return text is not None and DATASET_SQL.search(text) is not None
+
+
+def dataset_writers(root: Path | None = None) -> set[str]:
+    """module.function of every place in the product (subpackages too) that calls a writer, under any name it was imported as, bound to or handed on as a
+    value, or whose SQL writes the dataset tables, written there or in a module-level constant it reads (the innermost function around it)."""
     found = set()
-    root = Path(rights.__file__).parent
+    root = root or Path(rights.__file__).parent
     for path in sorted(root.rglob('*.py')):
         module = '.'.join(path.relative_to(root).with_suffix('').parts)
         tree = ast.parse(path.read_text(encoding='utf-8'))
         names = set(WRITERS) | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.name in WRITERS and a.asname}
+        names |= {t.id for n in tree.body if isinstance(n, ast.Assign) and _writes(_text(n.value)) for t in n.targets if isinstance(t, ast.Name)}   # SQL kept in a constant
+        grown = True
+        while grown:   # fn = import_records, at any depth, and aliases of aliases
+            more = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Name, ast.Attribute))
+                    and (getattr(n.value, 'id', None) in names or getattr(n.value, 'attr', None) in WRITERS) for t in n.targets if isinstance(t, ast.Name)}
+            grown = not more <= names
+            names |= more
 
         def visit(node, where, skip=False):
             for child in ast.iter_child_nodes(node):
                 inner = f'{module}.{child.name}' if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
-                if where and isinstance(child, ast.Name) and child.id in names:   # called, or handed on (a callback)
+                if where and isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and child.id in names:   # called, read, or handed on (a callback)
                     found.add(where)
                 if where and isinstance(child, ast.Attribute) and child.attr in WRITERS:
                     found.add(where)
-                text = None if skip else _text(child)
-                if where and text is not None and DATASET_SQL.search(text):
+                if where and not skip and _writes(_text(child)):
                     found.add(where)
-                visit(child, inner, skip or isinstance(child, ast.JoinedStr))
+                visit(child, inner, skip or isinstance(child, (ast.JoinedStr, ast.BinOp)))
         visit(tree, None)
     return found
 
@@ -579,6 +593,27 @@ class WriterSweepTests(unittest.TestCase):
         self.assertEqual(sorted(found - listed), [], 'a writer with no rights check and no NOT_COVERED entry')
         self.assertEqual(sorted(listed - found), [], 'a listed writer that is no longer there')
         self.assertLessEqual(set(PRIMITIVES), dataset_writers())
+
+    def test_the_sweep_sees_each_way_a_writer_is_reached(self):
+        """Review (agy) round 2, item 4: a module-level SQL constant, SQL built with +, a plain alias (fn = import_records), a write to column_mark, a
+        subpackage, an import alias, and delete_dataset as a writer."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'sub').mkdir()
+            (root / 'a.py').write_text(
+                "from ontology_poc_generator.workspace_store import import_records as stored\n"
+                "from ontology_poc_generator.workspace_datasets import delete_dataset\n"
+                "fn = stored\n"
+                "SQL = 'DELETE FROM current_dataset WHERE name = ?'\n"
+                "def plain(conn):\n    return fn(conn)\n"
+                "def constant(conn):\n    conn.execute(SQL)\n"
+                "def added(conn, n):\n    conn.execute('INSERT INTO ' + 'dataset' + ' (id) VALUES (' + n + ')')\n"
+                "def marks(conn):\n    conn.execute(\"DELETE FROM column_mark WHERE mark = 'ai'\")\n"
+                "def removed(conn):\n    delete_dataset(conn, 'x', None, [])\n"
+                "def reads(conn):\n    conn.execute('SELECT * FROM dataset')\n", encoding='utf-8')
+            (root / 'sub' / 'b.py').write_text("def nested(conn):\n    stored = None\n    import_records(conn)\n", encoding='utf-8')
+            self.assertEqual(sorted(dataset_writers(root)), ['a.added', 'a.constant', 'a.marks', 'a.plain', 'a.removed', 'sub.b.nested'])
 
 
 class NotCoveredTests(DatasetRightsCase):
