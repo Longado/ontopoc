@@ -90,15 +90,25 @@ def _mentions(question: str, name: str, plural: bool = False) -> bool:
     name = name.lower().replace('_', ' ').strip()
     if not name:
         return False
-    if re.search(r'[\u4e00-\u9fff]', name):
+    if not plural and re.search(r'[\u4e00-\u9fff]', name):
         return name in question
     if not plural:
         return re.search(rf'(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])', question) is not None
-    # the wider reading for what a reader may not read: a hyphen, an underscore or a run of spaces is one space, and a plural is -s, -es, or -ies after a consonant and y
+    # the wider reading for what a reader may not read: a hyphen, an underscore or a run of spaces is one space (in a Chinese name too), a plural is -s, -es, or
+    # -ies after a consonant and y, and a name kept in the plural is found in the singular
     flat = lambda text: re.sub(r'[-_\s]+', ' ', text)
     name, question = flat(name), flat(question)
-    stem = re.escape(name[:-1]) + '(?:y|ies)' if re.search(r'[^aeiou ]y$', name) else re.escape(name) + '(?:e?s)?'
-    return re.search(rf'(?<![a-z0-9]){stem}(?![a-z0-9])', question) is not None
+    if re.search(r'[\u4e00-\u9fff]', name):
+        return name in question
+    forms = {name}
+    if name.endswith('ies') and len(name) > 4:
+        forms.add(name[:-3] + 'y')
+    if name.endswith('es') and len(name) > 3:
+        forms.add(name[:-2])
+    if name.endswith('s') and not name.endswith('ss') and len(name) > 3:
+        forms.add(name[:-1])
+    stems = [re.escape(f[:-1]) + '(?:y|ies)' if re.search(r'[^aeiou ]y$', f) else re.escape(f) + '(?:e?s)?' for f in sorted(forms)]
+    return re.search(rf'(?<![a-z0-9])(?:{"|".join(stems)})(?![a-z0-9])', question) is not None
 
 
 def terms(question: str, sc: dict) -> list[str]:

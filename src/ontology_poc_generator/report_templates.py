@@ -333,7 +333,8 @@ def _kept_names(conn, user: dict | None) -> list[str]:
                 for p in content.get('properties') or []:
                     if isinstance(p, dict):
                         (hidden if p.get('column') in kept else visible).extend([p.get('column'), p.get('name'), *other_names.of(p)])
-            shown.update(n.lower() for n in visible if isinstance(n, str))
+            if row['state'] == 'confirmed':   # only what the question path can use (it reads confirmed definitions): a draft does not lift a kept name
+                shown.update(n.lower() for n in visible if isinstance(n, str))
     # Careful rather than clever: a name that something the reader may read also has (a column of the same name on another type, a derived property called like a
     # visible column) is not held against a section. The model is told only what the reader may read, so it cannot reach the hidden one by that name.
     return [n for n in dict.fromkeys(hidden) if isinstance(n, str) and n and n.lower() not in shown]
