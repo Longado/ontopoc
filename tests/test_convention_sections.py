@@ -133,9 +133,6 @@ class ServiceTests(SkillCase):
             self.assertEqual(body['profile']['cited'], [])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class WithLibraryTests(unittest.TestCase):
     """Stage-4 batch: a profile holding both a large imported skill and a library skill. Cutting the imported one to a question's sections keeps the library
@@ -152,3 +149,18 @@ class WithLibraryTests(unittest.TestCase):
         self.assertIn('Skill: order-desk-tone', cut['block'])
         self.assertIn('Motor products', cut['block'])
         self.assertNotIn('Refund desk', cut['block'])
+
+    def test_a_cut_skill_with_no_matching_section_still_keeps_the_library_skill(self):
+        from ontology_poc_generator import agent_profiles
+        content = {'style': {'language': 'en', 'brevity': 'short', 'units': ''}, 'instructions': '', 'english_name': 'desk', 'name': 'desk',
+                   'imported': [{'name': 'desk-rules', 'files': [{'path': 'rules.md', 'text': BIG}]}]}
+        library = [{'name': 'order-desk-tone', 'files': [{'path': 'SKILL.md', 'text': 'Answer in two sentences.'}]}]
+        profile = {'content': content, 'library': library, 'block': agent_profiles.prompt_block(content, library), 'prompt_version': 'v', 'said': {}}
+        cut = cs.retrieved(profile, 'zzqx wvut?', RetrieveTests.SC)
+        self.assertIn('Skill: order-desk-tone', cut['block'])
+        self.assertNotIn('Skill: desk-rules', cut['block'])
+        self.assertEqual(cut['said']['cited'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()
