@@ -369,6 +369,15 @@ class ReviewTests(ScheduleCase):
         tile = {'id': 'd', 'title': 'Cancelled', 'query': {'type': 'customer'}, 'chart': {'kind': 'number', 'fn': 'sum', 'measure': 'derived:cancelled_orders'}}
         self.walked([tile], self.confirmed_cancelled)
 
+    def test_a_tile_filtered_on_a_derived_property_goes_when_an_order_column_is_kept(self):
+        tile = {'id': 'f', 'title': 'With cancellations', 'query': {'type': 'customer', 'filters': [{'field': 'derived:cancelled_orders', 'op': 'gt', 'value': '0'}]},
+                'chart': {'kind': 'number', 'fn': 'count'}}
+        self.walked([tile], self.confirmed_cancelled)
+
+    def test_a_tile_with_a_search_goes_when_a_column_of_a_type_its_derived_properties_walk_is_kept(self):
+        tile = {'id': 's', 'title': 'Found', 'query': {'type': 'customer', 'search': 'KH'}, 'chart': {'kind': 'number', 'fn': 'count'}}
+        self.walked([tile], self.confirmed_cancelled)
+
     def test_a_tile_over_a_view_goes_when_a_column_of_its_type_is_kept(self):
         def view(ann, bob):
             self.assertEqual(ann.post('/api/workspace/types/views', VALID)[0], 200)
