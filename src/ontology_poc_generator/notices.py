@@ -722,8 +722,11 @@ def _delivery_of(conn, handle) -> int | None:
 def _deliveries(conn, run_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> list[dict]:
     """The e-mails of one run, each with every try, and whether this person may send it again."""
     out = []
-    for d in conn.execute("SELECT id, user_id, outcome, reason, smtp_status, at, tries, resend_of FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT ?",
+    kept = hidden_columns(conn, type_id(_content(action_row)['type']), user) if user is not None else set()
+    for d in conn.execute("SELECT id, user_id, outcome, reason, smtp_status, at, tries, resend_of, columns_json FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT ?",
                           (run_id, RUNS_SHOWN)).fetchall():
+        if kept & set(json.loads(d[8] or '[]')):   # it says what this person may not read: not there for them
+            continue
         who = people.get(d[1])
         out.append({'id': _handle(conn, run_id, d[0]), 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
                     'resend_of': _handle(conn, run_id, d[7]) if d[7] else None, 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
@@ -1198,13 +1201,16 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     action = element_row(conn, found[0]) if found else None
     if action is None:
         raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
-    from ontology_poc_generator.object_actions import _action_row
-    _action_row(conn, _content(action)['name'], user)
+    from ontology_poc_generator.object_actions import action_visible
+    if not action_visible(conn, action, user):   # an action this person may not see: the same answer as no such e-mail
+        raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
     english = _content(action)['type']
     info = json.loads(found[2]) if found[2] else {}
     spec = spec_of(conn, action['element_id'])
     from ontology_poc_generator.object_types import _action_line_readable
-    seen = (info.get('by') == user.get('id')) if info.get('test') else (_action_line_readable(conn, action['element_id'], {'record': found[1]}, user) and conditions_readable(conn, english, spec['conditions'], user))
+    inserted = set(json.loads(conn.execute('SELECT columns_json FROM notify_delivery WHERE id = ?', (delivery_id,)).fetchone()[0] or '[]'))
+    seen = not (inserted & hidden_columns(conn, type_id(english), user)) and ((info.get('by') == user.get('id')) if info.get('test')
+                                                                           else (_action_line_readable(conn, action['element_id'], {'record': found[1]}, user) and conditions_readable(conn, english, spec['conditions'], user)))
     if not seen or not counts_readable(conn, english, spec, user):   # a run is shown only to who may read it (action_runs): any other is as if it were not there
         raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
     people = {u['id']: u for u in list_users(conn)}
