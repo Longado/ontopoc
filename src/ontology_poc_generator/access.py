@@ -127,7 +127,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?', 'builder', None),
     ('POST', r'/api/workspace/query(/text)?', 'viewer', None),   # OntoPoc Query: run a text, or read a structured query back as text, within what the person may see (no model)
     # change data, start model work, write definitions
-    ('POST', _UPLOAD_AND_DELETE, 'builder', 'manage_sources'),
+    ('POST', _UPLOAD_AND_DELETE, 'builder', 'manage_sources'),   # and, on the dataset, the edit list of every type it backs (rights.may_write_dataset)
     ('POST', r'/api/workspace/datasets/stage/discard', 'builder', 'manage_sources'),   # the asker's own staged files, removed when the page lets an upload go
     ('POST', r'/api/workspace/datasets/stage', 'builder', 'manage_sources'),   # a table file kept on disk for the person who sent it, until their upload names it (workspace_datasets.stage_file)
     ('POST', r'/api/workspace/datasets/own', 'builder', 'manage_sources'),   # the uploader of a version asks to own the model-written words of columns they changed (workspace_datasets.own_words)
@@ -145,9 +145,9 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/watches/subscribe', 'viewer', 'subscribe'),   # anyone may subscribe to a watch they may read
     ('POST', r'/api/workspace/notices/read', 'viewer', None),
     ('POST', r'/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?', 'builder', by_path('edit_pipelines', {'/api/workspace/pipelines/confirm': 'confirm'})),   # confirming needs a second person who did not edit it (workspace_pipelines.confirm_pipeline)
-    ('POST', r'/api/workspace/sources/(pull|refresh)', 'builder', 'manage_sources'),   # reading a table into a dataset is a builder's, like an upload
+    ('POST', r'/api/workspace/sources/(pull|refresh)', 'builder', 'manage_sources'),   # reading a table into a dataset is a builder's, like an upload (and the dataset's types' edit lists: rights.may_write_dataset)
     ('POST', r'/api/workspace/sources(/(update|delete|test))?', 'admin', 'admin'),   # a new outbound connection, and the password for it: the admin's
-    ('POST', r'/api/workspace/schedules(/(update|delete))?', 'builder', 'manage_sources'),   # a schedule repeats what a builder may already do by hand
+    ('POST', r'/api/workspace/schedules(/(update|delete))?', 'builder', 'manage_sources'),   # a schedule repeats what a builder may already do by hand: the datasets it writes, checked when it is made and on each run (rights.may_write_dataset)
     ('POST', r'/api/workspace/row-rules', 'admin', 'admin'),   # who sees which rows of a type: the admin's, with the permissions page
     ('POST', r'/api/workspace/column-access', 'admin', 'admin'),   # who sees a column of a type: the admin's, with the permissions page
     ('POST', r'/api/ontology/library/import', 'builder', 'edit_types'),

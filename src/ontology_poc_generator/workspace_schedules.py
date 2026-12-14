@@ -14,7 +14,9 @@ needs_look with the cause 数据变了 (recheck_after_write, the same path an up
 
 Whose authority a schedule has. The person who made it: it keeps their account, and each run is made as that person, with what they may see and the role they have
 now. A maker who has lost sight of the dataset or pipeline, was disabled, or is a viewer now, makes a run that is skipped and says why. Making one needs sight of
-what it is for (what is kept from the person reads as what is not there); changing, switching off or deleting one is the maker's or an admin's. A pipeline's run goes the
+what it is for (what is kept from the person reads as what is not there); changing, switching off or deleting one is the maker's or an admin's. Making, changing
+or switching one on also needs the right to write every dataset it writes (rights.may_write_dataset: the edit list of each type the dataset backs), and so does
+each run, of its maker: a maker off such a list makes a run that is skipped, says why (detail `refused`: the reason code) and leaves a line in the log. A pipeline's run goes the
 way a manual run goes: the model is asked first without the lock (fill_answers, with its cap), then the run is written under it.
 """
 from __future__ import annotations
@@ -27,11 +29,13 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ontology_poc_generator import rights
 from ontology_poc_generator.reader_rows import acting_as
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.accounts import get_user, transaction, user_count
 from ontology_poc_generator.object_types import PIPELINE_PREFIX, element_row, one_telling
 from ontology_poc_generator.type_access import dataset_hidden
+from ontology_poc_generator.workspace_store import log_line
 from ontology_poc_generator.workspace_pipelines import ScheduledDefinitionChanged, runnable
 from ontology_poc_generator.workspace_sources import (
     internal_error, NAME_LIMIT, NotFound, _binding, _row as _source_row, claimed, finish_run, is_admin, latest_schedule_run, log_write, now_text, refresh_runs, refresh_table, start_run)
@@ -161,6 +165,12 @@ def _targets(conn, s: dict) -> list[tuple[str | None, str]]:
     return [(None, st['name']) for st in json.loads(row['content_json'])['spec']['steps'] if st['type'] == 'output'] if row else []
 
 
+def _writable(conn, s: dict, user: dict | None) -> list[str]:
+    """The datasets of _targets this person may see: the ones a rights refusal may name. One kept from them is not refreshed by a run as them either (_run_source
+    skips it, saying they cannot see it), so the refusal reads the same whether or not such a dataset exists."""
+    return [d for _, d in _targets(conn, s) if not dataset_hidden(conn, d, user)]
+
+
 def _mine(s: dict, user: dict | None) -> bool:
     return s['created_by_user_id'] == (user['id'] if user else None)
 
@@ -275,6 +285,7 @@ def create_schedule(conn, payload: dict, who: str | None, user: dict | None = No
     _token_refused(user, payload.get('kind'))
     fields = _fields(conn, payload, user)
     _token_refused(user, fields['kind'])
+    rights.refuse_dataset(conn, user, _writable(conn, fields, user))   # a pull or a run later writes these datasets: the right to write them now
     if conn.execute('SELECT 1 FROM schedule WHERE name = ?', (fields['name'],)).fetchone():
         raise ValueError(tr(f'已经有叫“{fields["name"]}”的调度', f'A schedule named “{fields["name"]}” already exists'))
     now = now or datetime.now(timezone.utc)
@@ -314,6 +325,8 @@ def update_schedule(conn, payload: dict, who: str | None, user: dict | None = No
     if set(payload) <= {'id', 'enabled', 'who'}:
         if not isinstance(payload.get('enabled'), bool):
             raise ValueError(tr('enabled 要写成 true 或 false', 'enabled must be true or false'))
+        if payload['enabled']:   # switching one on is making it write again; switching one off writes nothing
+            rights.refuse_dataset(conn, user, _writable(conn, old, user))
         conn.execute('UPDATE schedule SET enabled = ?, updated_at = ? WHERE id = ?', (int(payload['enabled']), now_text(), old['id']))
         log_write(conn, signer, f'schedule:{old["name"]}', 'enabled' if payload['enabled'] else 'disabled')
         return schedule_view(conn, _rows(conn, 'WHERE id = ?', (old['id'],))[0], user, now)
@@ -321,6 +334,7 @@ def update_schedule(conn, payload: dict, who: str | None, user: dict | None = No
                             'time': f'{old["hour"]:02d}:{old["minute"]:02d}' if old['hour'] is not None else None, 'weekday': old['weekday'], **payload}, user)
     if fields['name'] != old['name'] and conn.execute('SELECT 1 FROM schedule WHERE name = ?', (fields['name'],)).fetchone():
         raise ValueError(tr(f'已经有叫“{fields["name"]}”的调度', f'A schedule named “{fields["name"]}” already exists'))
+    rights.refuse_dataset(conn, user, _writable(conn, fields, user))
     slot = slot_at_or_before({**fields, 'id': old['id']}, now)
     seen = _inputs_of(conn, fields)
     conn.execute('UPDATE schedule SET name = ?, kind = ?, target = ?, scope_json = ?, cadence = ?, minute = ?, hour = ?, weekday = ?, tz = ?, last_slot = ?, upstream_seen_json = ?, updated_at = ? WHERE id = ?',
@@ -344,6 +358,26 @@ def _skip(conn, s: dict, reason: str, why: str, item: str = '') -> dict:
     return finish_run(conn, start_run(conn, s['kind'], s['target'], item, reason, who_of(s), s['id']), 'skipped', error=why)
 
 
+def _refused(conn, s: dict, reason: str, user: dict, names: list[str], item: str = '') -> dict | None:
+    """The run of a schedule whose maker may no longer write one of the datasets it writes (rights.may_write_dataset): skipped, saying why, with the reason code in
+    its detail (`refused`), and a line in the workspace log under the maker's name; None when they still may."""
+    for name in names:
+        verdict = rights.may_write_dataset(conn, user, name)
+        if verdict.ok:
+            continue
+        conn.execute('BEGIN IMMEDIATE')   # the run and its log line, together
+        try:
+            run = finish_run(conn, start_run(conn, s['kind'], s['target'], item, reason, who_of(s), s['id']), 'skipped', dataset=name, error=verdict.text,
+                             detail={'refused': verdict.code})
+            log_line(conn, who_of(s), f'schedule:{s["name"]}', 'run_refused', after={'dataset': name, 'code': verdict.code, 'item': item or None}, user_id=user.get('id'))
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
+        return run
+    return None
+
+
 def _run_source(conn, s: dict, reason: str, lock, user: dict) -> list[dict]:
     try:
         source = _source_row(conn, s['target'])
@@ -359,6 +393,8 @@ def _run_source(conn, s: dict, reason: str, lock, user: dict) -> list[dict]:
             out.append(_skip(conn, s, reason, tr(f'“{table}”已经不是数据集了（数据集被删了）', f'“{table}” is no longer a dataset (the dataset was deleted)'), table))
         elif dataset_hidden(conn, bound['dataset'], user):
             out.append(_skip(conn, s, reason, tr(f'建这个调度的人现在看不到“{table}”读成的数据集，没有刷新', f'The person who made this schedule can no longer see the dataset “{table}” is read as, so it was not refreshed'), table))
+        elif (refused := _refused(conn, s, reason, user, [bound['dataset']], table)) is not None:   # the maker is off the edit list of a type it backs
+            out.append(refused)
         else:
             out.append(refresh_table(conn, source, table, bound['dataset'], bound['mode'], bound['key_columns'], who_of(s), reason, lock, schedule_id=s['id'], user=user))
     return out
@@ -372,6 +408,9 @@ def _run_pipeline(conn, s: dict, reason: str, lock, engine, llm, user: dict) -> 
         return [_skip(conn, s, reason, tr('这条管道已经不在了', 'This pipeline no longer exists'))]
     if not pipeline_visible(conn, row, user):
         return [_skip(conn, s, reason, tr('建这个调度的人现在看不到这条管道，没有运行', 'The person who made this schedule can no longer see this pipeline, so it did not run'))]
+    refused = _refused(conn, s, reason, user, _writable(conn, s, user))   # a hidden output is refused by the run itself, as before
+    if refused is not None:
+        return [refused]
     if not runnable(row):
         return [_skip(conn, s, reason, tr(f'管道现在是“{row["state"]}”，它的定义没有人确认过（或确认之后又改了），定时不跑它；确认后下一次再跑', f'The pipeline is now “{row["state"]}”: nobody has confirmed its definition (or it changed after it was confirmed), so the schedule does not run it. Confirm it and the next slot will run'))]
     with claimed(('pipeline', s['target'], '')) as got:

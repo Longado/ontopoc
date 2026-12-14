@@ -20,7 +20,7 @@ import hashlib
 import json
 import time
 
-from ontology_poc_generator import pipeline_llm, pipeline_python, pipeline_regex
+from ontology_poc_generator import pipeline_llm, pipeline_python, pipeline_regex, rights
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
 from ontology_poc_generator.draft_receipts import spend as spend_receipt
@@ -240,6 +240,30 @@ def _check_outputs(conn, spec: dict, own: str, user: dict | None) -> None:
             raise TypeRefused(tr(f'输出“{name}”也是这条管道（或它上游的管道）要读的数据，会绕成一圈', f'The output "{name}" is also data this pipeline (or a pipeline upstream of it) reads, which would go in a circle'), 409)
 
 
+def _outputs(spec: dict) -> list[str]:
+    return [s['name'] for s in spec['steps'] if s['type'] == 'output']
+
+
+def _may_write(conn, names, user: dict | None) -> None:
+    """Refused (403, with the reason code) when one of these outputs backs a type this person may not edit (rights.may_write_dataset): a run writes them, and
+    writing, editing or confirming the definition decides what a later run writes there, so an off-list pair cannot write a listed type's rows through it.
+    An output kept from them is left to _check_outputs, which says it is not there."""
+    rights.refuse_dataset(conn, user, [n for n in dict.fromkeys(names) if not dataset_hidden(conn, n, user)], TypeRefused, detail=lambda code: {'code': code})
+
+
+def _may_write_now(conn, names, user: dict | None) -> None:
+    """_may_write inside the run's write: an output kept from the runner since the run began is not there for them now (the words _check_outputs says), so it is
+    refused here rather than left out of the check and written. The edit lists first, then sight, in the order of the checks before the run (run_now)."""
+    _may_write(conn, names, user)
+    for name in dict.fromkeys(names):
+        if dataset_hidden(conn, name, user):
+            raise TypeRefused(tr(f'没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset called "{name}" to write to, and this name cannot be used to create one'), 409)
+
+
+def _may_write_outputs(conn, spec: dict, user: dict | None) -> None:
+    _may_write(conn, _outputs(spec), user)
+
+
 # --- the definition a person writes -------------------------------------------------------------------------------------------------------------------
 
 def check_definition(conn, engine, payload: dict, user: dict | None, name: str | None = None, own: str | None = None, outputs_free: bool = True) -> dict:
@@ -324,6 +348,11 @@ def create_pipeline(conn, payload: dict, who: str | None, user: dict | None, eng
     engine = engine or conn
     refuse_token_python(user, None, payload.get('spec'))
     found = check_definition(conn, engine, payload, user)
+    try:
+        _may_write(conn, found['outputs'], user)
+    except TypeRefused:
+        drop_temporary(engine, found['resolved'])
+        raise
     if mark := drafted_mark(conn, payload, who, user, 'pipeline', _saved_steps(payload), None, found['content']['name']):
         found['content'] = {**found['content'], 'drafted': mark}
     try:
@@ -355,6 +384,7 @@ def update_pipeline(conn, payload: dict, who: str | None, user: dict | None, eng
     refuse_token_python(user, old['spec'], payload.get('spec', old['spec']))
     found = check_definition(conn, engine, keep_unsaid({**payload, 'spec': payload.get('spec', old['spec'])}, old), user, old['name'], row['element_id'])   # what is not sent stays
     try:
+        _may_write(conn, [*_outputs(old['spec']), *found['outputs']], user)   # what it wrote and what it will write
         new, element_id = found['content'], row['element_id']
         if mark := drafted_mark(conn, payload, who, user, 'pipeline', _saved_steps(payload), old.get('drafted'), old['name']):   # saved from the assistant's draft: who, when (an ordinary save keeps it)
             new = {**new, 'drafted': mark}
@@ -687,6 +717,7 @@ def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService
     asking = [s['id'] for s in content['spec']['steps'] if s['type'] == 'llm']
     if not asking:
         return {}
+    _may_write_outputs(conn, content['spec'], user)   # a run its outputs' edit lists refuse is not paid for either
     _check_outputs(conn, content['spec'], element_id, user)   # a run that cannot be written is not paid for
     resolved = resolve_inputs(conn, engine, content['spec'], user)
     try:
@@ -716,6 +747,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     python_drift(conn)
     row = _pipeline_row(conn, payload.get('id'), user, scheduled_version=scheduled_version)
     content, element_id = _content(row), row['element_id']
+    _may_write_outputs(conn, content['spec'], user)   # before the run is kept: refused, as an upload to the same dataset would be
     started, started_at = time.monotonic(), now_text()
     run_id = conn.execute('INSERT INTO pipeline_run(pipeline_id, definition_version, status, who, who_user_id, started_at) VALUES (?, ?, ?, ?, ?, ?)',
                           (element_id, content['definition_version'], 'running', who, actor_id_for(who), started_at)).lastrowid
@@ -749,7 +781,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
         problems += _keys_made_one_problems(content['spec'], made_one)
         if problems:
             raise PipelineRunError('；'.join(problems))
-        written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {}, result.get('copies') or {})
+        written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {}, result.get('copies') or {}, user)
     except (TypeRefused, ValueError) as exc:   # PipelineRunError is a ValueError
         _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000),
                 **({'nodes_json': [{'id': exc.detail.get('id'), 'type': 'python', 'python': exc.detail}]} if isinstance(exc, pipeline_python.PythonStepFailed) else {}))   # the guest's words stay in the record, never in the error
@@ -769,7 +801,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
 
 
 def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, nodes: list[dict], outputs: dict, who: str | None, marks: dict | None = None,
-                   copies: dict | None = None) -> list[dict]:
+                   copies: dict | None = None, user: dict | None = None) -> list[dict]:
     """Every output as a new dataset or a new version, carrying the run, the definition version and the input versions: all of them in one transaction, so a second
     output that cannot be written takes the first back. When the pipeline is not confirmed, what is confirmed on its outputs goes to needs_look (_flag_takeover). After
     the write, what reads each output is checked again. What the run sends back is told once for the whole run (one_telling)."""
@@ -779,6 +811,7 @@ def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, 
         measured_inputs = not any(not_measured(conn, d) for d in input_versions(conn, versions))   # an input written before marking leaves this unmeasured too
         conn.execute('BEGIN IMMEDIATE')   # apply_upload joins a transaction its caller holds
         try:
+            _may_write_now(conn, [s['name'] for s in content['spec']['steps'] if s['type'] == 'output' and s['id'] in outputs], user)   # again, in the write: a list changed while it computed holds
             for step in content['spec']['steps']:
                 if step['type'] != 'output' or step['id'] not in outputs:
                     continue
@@ -861,6 +894,7 @@ def confirm_pipeline(conn, payload: dict, who: str | None, user: dict | None, en
     if row['state'] == 'rejected':
         raise TypeRefused(tr('已经被退回了：要先按退回的理由改，再重新提出', 'It was sent back: change it as the reason says, then propose it again'), 409)
     content, element_id = _content(row), row['element_id']
+    _may_write_outputs(conn, content['spec'], user)   # confirming lets a schedule write what it says, with nobody watching
     if two_person(conn)['active'] and user is not None and user.get('id') in _editors(conn, element_id):
         raise SelfConfirmation(held_note(conn, row) or tr('这条管道的定义你改过，要另一位来确认', 'You changed the definition of this pipeline, so someone else has to confirm it'))
     waiting = waiting_on(conn, content)

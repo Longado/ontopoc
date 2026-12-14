@@ -1421,6 +1421,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             except UploadRefused as exc:
                 self.reply(400, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
                 return
+            except rights.RightsRefused as exc:   # a dataset that backs a type this person may not edit (rights.may_write_dataset)
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
+                return
             except PreviewTooLarge as exc:   # the page says so and asks before the upload, which is still made
                 self.reply(400, {'error': str(exc), 'preview_unavailable': True})
                 return
@@ -1459,6 +1462,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     try:
                         if dataset_hidden(conn, name, self.user):   # a dataset they may not see is not there to delete, and its readers are not named to them
                             self.reply(404, {'error': tr('没有这个数据集', 'There is no such dataset')})
+                            return
+                        verdict = rights.may_write_dataset(conn, self.user, name)   # the rows of a type follow its edit list, before its readers are named
+                        if not verdict.ok:
+                            self.reply(403, {'error': verdict.text, 'code': verdict.code})
                             return
                         readers = dataset_readers(conn, [p for p in output_dir.glob('*.json') if SAVED_NAME.match(p.name)], name, self.user)
                         try:
@@ -2349,6 +2356,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     conn.close()
             except (case_drafter.DraftRefused, case_check.CaseCheckRefused, case_template.TemplateRefused) as exc:
                 self.reply(exc.status, {'error': str(exc), **({'next': exc.next} if getattr(exc, 'next', None) else {})})   # next: where what is missing is made
+                return
+            except rights.RightsRefused as exc:   # a drafted set that backs a type this person may not edit (rights.may_write_dataset)
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
