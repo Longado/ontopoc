@@ -158,6 +158,10 @@ def extra_writes(team, ids):
     must(admin.post('/api/workspace/ask-schedules/resume', {'id': made['id']}), 'ask schedule resume')
     must(admin.post('/api/workspace/ask-schedules/subscribe', {'id': made['id'], 'on': False}), 'ask schedule subscribe')
     must(admin.post('/api/workspace/ask-schedules/delete', {'id': made['id']}), 'ask schedule delete')
+    sections = [{'heading': 'Orders', 'query': 'SELECT count(o) FROM (o:Order)'}]   # a report template: made, changed and deleted
+    report = must(admin.post('/api/workspace/report-templates', {'name': 'Audit report', 'sections': sections}), 'report template')
+    must(admin.post('/api/workspace/report-templates/update', {'id': report['id'], 'version': report['version'], 'name': 'Audit report 2'}), 'report template update')
+    must(admin.post('/api/workspace/report-templates/delete', {'id': report['id']}), 'report template delete')
     must(vera.post('/api/workspace/ask/threads/delete', {'id': thread}), 'delete thread')
     notices = must(vera.get('/api/workspace/notices'), 'notices')['notices']
     must(vera.post('/api/workspace/notices/read', {'ids': [notices[0]['id']]}), 'notice read')
