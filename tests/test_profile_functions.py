@@ -349,3 +349,24 @@ class DisplayNameTests(AskFunctionCase):
             self.assertEqual([c['column'] for c in body['answer']['objects']['columns']], ['order_no'])
             self.assertNotIn('Amount', model.prompts[0].split('PUBLISHED FUNCTIONS')[1])
             self.assertNotIn('订单总额', model.prompts[0].split('PUBLISHED FUNCTIONS')[1])
+
+
+class ProbeTests(AskFunctionCase):
+    def test_a_call_through_an_unconfirmed_or_hidden_profile_is_answered_as_one_that_is_not_there(self):
+        from ontology_poc_generator import function_asks
+        with self.service(gateway=PlanModel(CALL)) as (base, out):
+            team = self.world(base)
+            admin = team['admin']
+            self.publish(team, FUNCTION)
+            waiting = self.propose(team['ann'], **{**DESK, 'english_name': 'waiting_pin', 'functions': ['order_amounts@1']})
+            listed = self.confirmed(team, **{**DESK, 'english_name': 'listed_pin', 'functions': ['order_amounts@1'], 'access': {'people': [self.user_id(admin, 'bob')], 'roles': []}})
+            asked = lambda who, name: team[who].post('/api/workspace/functions/call', {'function': 'order_amounts', 'profile': name})
+            nothing = asked('vera', 'nothing_here')
+            same = lambda got, name: (got[0], json.dumps(got[1], ensure_ascii=False).replace(name, 'X'))
+            self.assertEqual(same(asked('vera', waiting['id']), waiting['id']), same(nothing, 'nothing_here'))
+            self.assertEqual(same(asked('vera', listed['id']), listed['id']), same(nothing, 'nothing_here'))
+
+    def test_a_one_character_hidden_alias_does_not_drop_unrelated_names(self):
+        from ontology_poc_generator import function_asks
+        self.assertFalse(function_asks._hit('Amount', {'a', 'A'}))
+        self.assertTrue(function_asks._hit('订单金额', {'金额'}))
